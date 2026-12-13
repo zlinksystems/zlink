@@ -1,15 +1,20 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "runtime/protocol/service_wire_codec.hpp"
-#include "runtime/protocol/relocation_wire_object.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
+#include "runtime/protocol/instance_spot_service_record.hpp"
+#include "runtime/protocol/relocation_stream_record.hpp"
 
 #include "runtime/transport/endpoint_notation.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
 
-#include <service_wire_pilot_codec.hpp>
-#include <service_wire_codec.hpp>
-#include <zlink/framework/detail/crc32c.hpp>
+#include "service_wire_validator.generated.hpp"
+#include "runtime/protocol/service_enum_mapping.hpp"
+
 #include <zlink/framework/detail/utf8.hpp>
+
+#include <google/protobuf/arena.h>
+#include <google/protobuf/io/coded_stream.h>
+#include <google/protobuf/wire_format_lite.h>
 
 #include <algorithm>
 #include <array>
@@ -20,30 +25,9 @@
 
 namespace zlink::framework::runtime::protocol
 {
-using relocation_wire_object::from_generated;
-using relocation_wire_object::to_generated;
 
 namespace
 {
-
-constexpr std::size_t liveness_size = prefix_size + sizeof (std::uint64_t);
-constexpr std::array<std::uint8_t, 5> instance_activation_recovery_prefix{'Z', 'L', 'I', 'A', 1};
-constexpr std::size_t instance_activation_recovery_minimum_size =
-  instance_activation_recovery_prefix.size () + sizeof (std::uint16_t) + sizeof (std::uint32_t)
-  + sizeof (std::uint32_t);
-
-enum class descriptor_tlv_t : std::uint8_t
-{
-    runtime_state = 1,
-    application_version = 2,
-    capabilities = 6,
-    object_role = 7,
-    placement_weight = 8,
-    active_capacity_limit = 9,
-    pending_capacity_limit = 10,
-    active_capacity_used = 11,
-    pending_capacity_used = 12,
-};
 
 constexpr std::uint8_t application_payload_version = 1;
 constexpr std::uint8_t application_payload_flow_version = 2;
@@ -134,28 +118,11 @@ template <typename Buffer> void append_u32 (Buffer &bytes, std::uint32_t value)
     bytes.push_back (static_cast<std::uint8_t> (value & 0xffu));
 }
 
-template <typename Buffer> void append_u16 (Buffer &bytes, std::uint16_t value)
-{
-    bytes.push_back (static_cast<std::uint8_t> ((value >> 8u) & 0xffu));
-    bytes.push_back (static_cast<std::uint8_t> (value & 0xffu));
-}
-
 template <typename Buffer> void append_u64 (Buffer &bytes, std::uint64_t value)
 {
     for (std::size_t index = 0; index < 8; ++index) {
         bytes.push_back (static_cast<std::uint8_t> ((value >> ((7 - index) * 8)) & 0xffu));
     }
-}
-
-std::uint16_t read_u16 (std::span<const std::uint8_t> bytes, std::size_t &offset)
-{
-    if (bytes.size () - offset < 2) {
-        throw service_wire_error_t ("truncated u16 field");
-    }
-    const auto value = static_cast<std::uint16_t> (
-      (static_cast<std::uint16_t> (bytes[offset]) << 8u) | bytes[offset + 1]);
-    offset += 2;
-    return value;
 }
 
 std::uint32_t read_u32 (std::span<const std::uint8_t> bytes, std::size_t &offset)
@@ -185,7 +152,7 @@ std::uint64_t read_u64 (std::span<const std::uint8_t> bytes, std::size_t &offset
 template <typename Buffer>
 void append_text8 (Buffer &bytes, const std::string &value, const char *field)
 {
-    if (value.empty () || value.size () > std::numeric_limits<std::uint8_t>::max ()
+    if (value.empty () || value.size () > service_wire::BOUNDS.shortTextBytes
         || !zlink::framework::detail::is_valid_non_nul_utf8 (value)) {
         throw service_wire_error_t (std::string (field)
                                     + " must be nonempty bounded UTF-8 without NUL");
@@ -222,7 +189,7 @@ std::string read_text8 (std::span<const std::uint8_t> bytes, std::size_t &offset
 template <typename Buffer>
 void append_bytes8 (Buffer &bytes, const std::vector<std::uint8_t> &value, const char *field)
 {
-    if (value.empty () || value.size () > std::numeric_limits<std::uint8_t>::max ()) {
+    if (value.empty () || value.size () > service_wire::BOUNDS.ridBytes) {
         throw service_wire_error_t (std::string (field) + " must contain 1..255 bytes");
     }
     bytes.push_back (static_cast<std::uint8_t> (value.size ()));
@@ -246,122 +213,13 @@ read_bytes8 (std::span<const std::uint8_t> bytes, std::size_t &offset, const cha
     return value;
 }
 
-void append_text16 (std::vector<std::uint8_t> &bytes,
-                    const std::string &value,
-                    const char *field,
-                    std::uint64_t maximum_bytes = blobBytes)
+void validate_admission_kind (service_command_t kind)
 {
-    if (value.empty () || value.size () > maximum_bytes
-        || !zlink::framework::detail::is_valid_non_nul_utf8 (value)) {
-        throw service_wire_error_t (std::string (field)
-                                    + " must be nonempty bounded UTF-8 without NUL");
-    }
-    append_u16 (bytes, static_cast<std::uint16_t> (value.size ()));
-    bytes.insert (bytes.end (), value.begin (), value.end ());
-}
-
-std::string read_text16 (std::span<const std::uint8_t> bytes,
-                         std::size_t &offset,
-                         const char *field,
-                         std::uint64_t maximum_bytes = blobBytes)
-{
-    const auto length = read_u16 (bytes, offset);
-    if (length == 0 || length > maximum_bytes || bytes.size () - offset < length) {
-        throw service_wire_error_t (std::string ("invalid ") + field);
-    }
-    const auto value_bytes = bytes.subspan (offset, length);
-    if (!zlink::framework::detail::is_valid_non_nul_utf8 (std::string_view (
-          reinterpret_cast<const char *> (value_bytes.data ()), value_bytes.size ()))) {
-        throw service_wire_error_t (std::string ("invalid UTF-8 in ") + field);
-    }
-    offset += length;
-    return std::string (reinterpret_cast<const char *> (value_bytes.data ()), value_bytes.size ());
-}
-
-void append_tlv (std::vector<std::uint8_t> &extension,
-                 std::uint8_t id,
-                 const std::vector<std::uint8_t> &value)
-{
-    extension.push_back (id);
-    append_u32 (extension, static_cast<std::uint32_t> (value.size ()));
-    extension.insert (extension.end (), value.begin (), value.end ());
-}
-
-constexpr std::array descriptor_runtime_states{
-  mesh::service_node_state_t::preparing, mesh::service_node_state_t::serving,
-  mesh::service_node_state_t::draining, mesh::service_node_state_t::stopped,
-  mesh::service_node_state_t::error};
-
-std::uint8_t runtime_state_wire (mesh::service_node_state_t state)
-{
-    const auto found =
-      std::find (descriptor_runtime_states.begin (), descriptor_runtime_states.end (), state);
-    if (found == descriptor_runtime_states.end ())
-        throw service_wire_error_t (
-          "retiring is a host state and cannot be encoded as a service descriptor");
-    return static_cast<std::uint8_t> (found - descriptor_runtime_states.begin ());
-}
-
-mesh::service_node_state_t runtime_state_from_wire (std::uint8_t value)
-{
-    if (value >= descriptor_runtime_states.size ())
-        throw service_wire_error_t ("invalid runtime state");
-    return descriptor_runtime_states[value];
-}
-
-std::uint8_t object_role_wire (mesh::service_object_role_t role)
-{
-    return static_cast<std::uint8_t> (role);
-}
-
-mesh::service_object_role_t object_role_from_wire (std::uint8_t value)
-{
-    if (value > static_cast<std::uint8_t> (mesh::service_object_role_t::server)) {
-        throw service_wire_error_t ("invalid object role");
-    }
-    return static_cast<mesh::service_object_role_t> (value);
-}
-
-void validate_admission_kind (command kind)
-{
-    if (kind != command::hello && kind != command::admit && kind != command::update) {
+    if (kind != service_command_t::kHello && kind != service_command_t::kAdmit && kind != service_command_t::kUpdate) {
         throw service_wire_error_t ("command is not a RouteMesh admission record");
     }
 }
 
-void validate_kind (command kind)
-{
-    if (kind != command::livenessProbe && kind != command::livenessAck) {
-        throw service_wire_error_t ("command is not a liveness record");
-    }
-}
-
-template <typename Buffer>
-void append_actor_route_fence (Buffer &bytes, const actor_route_fence_t &actor, const char *context)
-{
-    append_text8 (bytes, actor.actor_id, context);
-    append_nonzero_u64 (bytes, actor.object_generation, "Actor generation");
-    append_bytes8 (bytes, actor.target_node_routing_id, "Actor owner node RID");
-    append_nonzero_u64 (bytes, actor.target_node_generation, "Actor owner node generation");
-    append_nonzero_u64 (bytes, actor.authority_owner_generation,
-                        "Actor authority owner generation");
-    append_nonzero_u64 (bytes, actor.owner_lease_generation, "Actor owner lease generation");
-}
-
-actor_route_fence_t read_actor_route_fence (std::span<const std::uint8_t> bytes,
-                                            std::size_t &offset,
-                                            const char *context)
-{
-    actor_route_fence_t actor;
-    actor.actor_id = read_text8 (bytes, offset, context);
-    actor.object_generation = read_nonzero_u64 (bytes, offset, "Actor generation");
-    actor.target_node_routing_id = read_bytes8 (bytes, offset, "Actor owner node RID");
-    actor.target_node_generation = read_nonzero_u64 (bytes, offset, "Actor owner node generation");
-    actor.authority_owner_generation =
-      read_nonzero_u64 (bytes, offset, "Actor authority owner generation");
-    actor.owner_lease_generation = read_nonzero_u64 (bytes, offset, "Actor owner lease generation");
-    return actor;
-}
 
 } // namespace
 
@@ -422,947 +280,6 @@ session_disconnected_identity_t decode_session_disconnected (std::span<const std
     return identity;
 }
 
-std::vector<std::uint8_t>
-pack_infrastructure_reply (const std::vector<std::vector<std::uint8_t>> &parts)
-{
-    std::size_t size = 1;
-    for (const auto &part : parts) {
-        if (part.size () > std::numeric_limits<std::uint32_t>::max ())
-            throw service_wire_error_t ("infrastructure reply part is too large");
-        size += 4 + part.size ();
-    }
-    std::vector<std::uint8_t> packed;
-    packed.reserve (size);
-    packed.push_back (static_cast<std::uint8_t> (parts.size ()));
-    for (const auto &part : parts) {
-        const auto length = static_cast<std::uint32_t> (part.size ());
-        packed.push_back (static_cast<std::uint8_t> ((length >> 24u) & 0xffu));
-        packed.push_back (static_cast<std::uint8_t> ((length >> 16u) & 0xffu));
-        packed.push_back (static_cast<std::uint8_t> ((length >> 8u) & 0xffu));
-        packed.push_back (static_cast<std::uint8_t> (length & 0xffu));
-        packed.insert (packed.end (), part.begin (), part.end ());
-    }
-    return packed;
-}
-
-std::vector<std::vector<std::uint8_t>>
-unpack_infrastructure_reply (std::span<const std::uint8_t> packed)
-{
-    if (packed.empty () || packed.front () == 0 || packed.front () > 2) {
-        throw service_wire_error_t ("invalid packed infrastructure reply");
-    }
-    std::size_t offset = 1;
-    std::vector<std::vector<std::uint8_t>> parts;
-    parts.reserve (packed.front ());
-    for (std::uint8_t index = 0; index < packed.front (); ++index) {
-        const auto length = read_u32 (packed, offset);
-        if (packed.size () - offset < length) {
-            throw service_wire_error_t ("truncated packed infrastructure reply");
-        }
-        parts.emplace_back (packed.begin () + static_cast<std::ptrdiff_t> (offset),
-                            packed.begin () + static_cast<std::ptrdiff_t> (offset + length));
-        offset += length;
-    }
-    if (offset != packed.size ()) {
-        throw service_wire_error_t ("packed infrastructure reply has trailing bytes");
-    }
-    return parts;
-}
-
-
-template <typename Buffer> Buffer encode_node_send_header_into ()
-{
-    auto result = allocate_wire_buffer<Buffer> (prefix_size);
-    result.insert (result.end (), {magic[0], magic[1], wire_major,
-                                   static_cast<std::uint8_t> (command::nodeSend), 0});
-    return result;
-}
-
-std::vector<std::uint8_t> encode_node_send_header ()
-{
-    return encode_node_send_header_into<std::vector<std::uint8_t>> ();
-}
-
-zlink::message_t encode_node_send_header_message ()
-{
-    return encode_node_send_header_into<native_wire_writer_t> ().take ();
-}
-
-template <typename Buffer> Buffer encode_node_request_header_into (std::uint64_t correlation)
-{
-    if (correlation == 0) {
-        throw service_wire_error_t ("request correlation must be nonzero");
-    }
-    auto result = allocate_wire_buffer<Buffer> (prefix_size + 8);
-    result.insert (result.end (), {magic[0], magic[1], wire_major,
-                                   static_cast<std::uint8_t> (command::nodeRequest), 0});
-    append_u64 (result, correlation);
-    return result;
-}
-
-std::vector<std::uint8_t> encode_node_request_header (std::uint64_t correlation)
-{
-    return encode_node_request_header_into<std::vector<std::uint8_t>> (correlation);
-}
-
-zlink::message_t encode_node_request_header_message (std::uint64_t correlation)
-{
-    return encode_node_request_header_into<native_wire_writer_t> (correlation).take ();
-}
-
-std::uint64_t decode_node_request_header (std::span<const std::uint8_t> bytes)
-{
-    const auto header = decode_header (bytes);
-    if (header.kind != command::nodeRequest || header.flags != 0
-        || bytes.size () != prefix_size + 8) {
-        throw service_wire_error_t ("invalid nodeRequest header");
-    }
-    std::size_t offset = prefix_size;
-    const auto correlation = read_u64 (bytes, offset);
-    if (correlation == 0) {
-        throw service_wire_error_t ("request correlation must be nonzero");
-    }
-    return correlation;
-}
-
-template <typename Buffer>
-Buffer encode_channel_request_header_into (std::uint64_t correlation,
-                                           const std::string &channel_name)
-{
-    if (correlation == 0) {
-        throw service_wire_error_t ("request correlation must be nonzero");
-    }
-    auto result = allocate_wire_buffer<Buffer> (prefix_size + 8 + 1 + channel_name.size ());
-    result.insert (result.end (), {magic[0], magic[1], wire_major,
-                                   static_cast<std::uint8_t> (command::channelRequest), 0});
-    append_u64 (result, correlation);
-    append_text8 (result, channel_name, "channel name");
-    return result;
-}
-
-std::vector<std::uint8_t> encode_channel_request_header (std::uint64_t correlation,
-                                                         const std::string &channel_name)
-{
-    return encode_channel_request_header_into<std::vector<std::uint8_t>> (correlation,
-                                                                          channel_name);
-}
-
-zlink::message_t encode_channel_request_header_message (std::uint64_t correlation,
-                                                        const std::string &channel_name)
-{
-    return encode_channel_request_header_into<native_wire_writer_t> (correlation, channel_name)
-      .take ();
-}
-
-channel_request_header_t decode_channel_request_header (std::span<const std::uint8_t> bytes)
-{
-    const auto header = decode_header (bytes);
-    if (header.kind != command::channelRequest || header.flags != 0) {
-        throw service_wire_error_t ("invalid channelRequest header");
-    }
-    std::size_t offset = prefix_size;
-    const auto correlation = read_u64 (bytes, offset);
-    if (correlation == 0) {
-        throw service_wire_error_t ("request correlation must be nonzero");
-    }
-    auto channel_name = read_text8 (bytes, offset, "channel name");
-    if (offset != bytes.size ()) {
-        throw service_wire_error_t ("channelRequest header has trailing bytes");
-    }
-    return {correlation, std::move (channel_name)};
-}
-
-template <typename Buffer> Buffer encode_channel_send_header_into (const std::string &channel_name)
-{
-    auto result = allocate_wire_buffer<Buffer> (prefix_size + 1 + channel_name.size ());
-    result.insert (result.end (), {magic[0], magic[1], wire_major,
-                                   static_cast<std::uint8_t> (command::channelSend), 0});
-    append_text8 (result, channel_name, "channel name");
-    return result;
-}
-
-std::vector<std::uint8_t> encode_channel_send_header (const std::string &channel_name)
-{
-    return encode_channel_send_header_into<std::vector<std::uint8_t>> (channel_name);
-}
-
-zlink::message_t encode_channel_send_header_message (const std::string &channel_name)
-{
-    return encode_channel_send_header_into<native_wire_writer_t> (channel_name).take ();
-}
-
-template <typename Buffer>
-Buffer encode_spot_message_header_into (command kind,
-                                        const std::string &source_spot_id,
-                                        const spot_route_fence_t &target,
-                                        wire_operation_id_t operation,
-                                        std::optional<std::uint64_t> correlation,
-                                        std::uint8_t message_follow_hop_count)
-{
-    if (kind != command::spotSend && kind != command::spotRequest) {
-        throw service_wire_error_t ("command is not a Spot message");
-    }
-    if ((operation.high == 0 && operation.low == 0)
-        || (kind == command::spotRequest) != correlation.has_value ()
-        || (correlation && *correlation == 0) || message_follow_hop_count > messageFollowHopCount
-        || target.object_generation == 0 || target.target_node_generation == 0
-        || target.authority_owner_generation == 0 || target.owner_lease_generation == 0) {
-        throw service_wire_error_t ("invalid Spot route fence");
-    }
-    auto result = allocate_wire_buffer<Buffer> (
-      prefix_size + (correlation ? 8 : 0) + 16 + 1 + 1 + source_spot_id.size () + 1
-      + target.spot_id.size () + 8 + 1 + target.target_node_routing_id.size () + 24);
-    result.insert (result.end (),
-                   {magic[0], magic[1], wire_major, static_cast<std::uint8_t> (kind), 0});
-    if (correlation)
-        append_u64 (result, *correlation);
-    append_u64 (result, operation.high);
-    append_u64 (result, operation.low);
-    result.push_back (message_follow_hop_count);
-    append_text8 (result, source_spot_id, "source SpotId");
-    append_text8 (result, target.spot_id, "target SpotId");
-    append_u64 (result, target.object_generation);
-    append_bytes8 (result, target.target_node_routing_id, "target node RID");
-    append_u64 (result, target.target_node_generation);
-    append_u64 (result, target.authority_owner_generation);
-    append_u64 (result, target.owner_lease_generation);
-    return result;
-}
-
-std::vector<std::uint8_t> encode_spot_message_header (command kind,
-                                                      const std::string &source_spot_id,
-                                                      const spot_route_fence_t &target,
-                                                      wire_operation_id_t operation,
-                                                      std::optional<std::uint64_t> correlation,
-                                                      std::uint8_t message_follow_hop_count)
-{
-    return encode_spot_message_header_into<std::vector<std::uint8_t>> (
-      kind, source_spot_id, target, operation, correlation, message_follow_hop_count);
-}
-
-zlink::message_t encode_spot_message_header_message (command kind,
-                                                     const std::string &source_spot_id,
-                                                     const spot_route_fence_t &target,
-                                                     wire_operation_id_t operation,
-                                                     std::optional<std::uint64_t> correlation,
-                                                     std::uint8_t message_follow_hop_count)
-{
-    return encode_spot_message_header_into<native_wire_writer_t> (
-             kind, source_spot_id, target, operation, correlation, message_follow_hop_count)
-      .take ();
-}
-
-spot_message_header_t decode_spot_message_header (std::span<const std::uint8_t> bytes,
-                                                  command expected_kind)
-{
-    const auto header = decode_header (bytes);
-    if ((expected_kind != command::spotSend && expected_kind != command::spotRequest)
-        || header.kind != expected_kind || header.flags != 0) {
-        throw service_wire_error_t ("invalid Spot message header");
-    }
-    std::size_t offset = prefix_size;
-    std::optional<std::uint64_t> correlation;
-    if (expected_kind == command::spotRequest) {
-        correlation = read_u64 (bytes, offset);
-        if (*correlation == 0) {
-            throw service_wire_error_t ("Spot request correlation must be nonzero");
-        }
-    }
-    const wire_operation_id_t operation{read_u64 (bytes, offset), read_u64 (bytes, offset)};
-    if (offset >= bytes.size ())
-        throw service_wire_error_t ("missing Spot Message Follow hop count");
-    const auto message_follow_hop_count = bytes[offset++];
-    spot_message_header_t result;
-    result.operation = operation;
-    result.message_follow_hop_count = message_follow_hop_count;
-    result.correlation = correlation;
-    result.source_spot_id = read_text8 (bytes, offset, "source SpotId");
-    result.target.spot_id = read_text8 (bytes, offset, "target SpotId");
-    result.target.object_generation = read_u64 (bytes, offset);
-    result.target.target_node_routing_id = read_bytes8 (bytes, offset, "target node RID");
-    result.target.target_node_generation = read_u64 (bytes, offset);
-    result.target.authority_owner_generation = read_u64 (bytes, offset);
-    result.target.owner_lease_generation = read_u64 (bytes, offset);
-    if ((result.operation.high == 0 && result.operation.low == 0)
-        || result.message_follow_hop_count > messageFollowHopCount
-        || result.target.object_generation == 0 || result.target.target_node_generation == 0
-        || result.target.authority_owner_generation == 0
-        || result.target.owner_lease_generation == 0 || offset != bytes.size ()) {
-        throw service_wire_error_t ("invalid or trailing Spot route fence");
-    }
-    return result;
-}
-
-template <typename Buffer>
-Buffer encode_actor_message_header_into (
-  command kind,
-  const std::optional<std::pair<std::string, std::uint64_t>> &source_actor,
-  const actor_route_fence_t &target,
-  wire_operation_id_t operation,
-  std::optional<std::uint64_t> correlation,
-  std::uint8_t message_follow_hop_count,
-  std::optional<actor_message_header_t::bound_session_source_t> bound_session_source)
-{
-    if (kind != command::actorSend && kind != command::actorRequest) {
-        throw service_wire_error_t ("command is not an Actor message");
-    }
-    if ((operation.high == 0 && operation.low == 0)
-        || (kind == command::actorRequest) != correlation.has_value ()
-        || (correlation && *correlation == 0) || message_follow_hop_count > messageFollowHopCount
-        || target.object_generation == 0 || target.target_node_generation == 0
-        || target.authority_owner_generation == 0 || target.owner_lease_generation == 0
-        || (bound_session_source
-            && (bound_session_source->session_routing_id.empty ()
-                || bound_session_source->session_routing_id.size () > ridBytes
-                || bound_session_source->binding_generation == 0
-                || bound_session_source->session_sequence == 0))) {
-        throw service_wire_error_t ("invalid Actor route fence");
-    }
-    const auto flags = static_cast<std::uint8_t> (
-      bound_session_source ? static_cast<std::uint8_t> (flag::boundSession)
-                               | static_cast<std::uint8_t> (flag::sourceSpotId)
-                           : 0);
-    auto result = allocate_wire_buffer<Buffer> (
-      prefix_size + (correlation ? 8 : 0) + 16 + 1 + 1
-      + (source_actor ? source_actor->first.size () + 8 : 0) + 1 + target.actor_id.size () + 8 + 1
-      + target.target_node_routing_id.size () + 24
-      + (bound_session_source ? 1 + bound_session_source->session_routing_id.size () + 16 : 0));
-    result.insert (result.end (),
-                   {magic[0], magic[1], wire_major, static_cast<std::uint8_t> (kind), flags});
-    if (correlation)
-        append_u64 (result, *correlation);
-    append_u64 (result, operation.high);
-    append_u64 (result, operation.low);
-    result.push_back (message_follow_hop_count);
-    if (source_actor) {
-        append_text8 (result, source_actor->first, "source Actor ID");
-        if (source_actor->second == 0) {
-            throw service_wire_error_t ("source Actor generation must be nonzero");
-        }
-        append_u64 (result, source_actor->second);
-    } else {
-        result.push_back (0);
-    }
-    append_text8 (result, target.actor_id, "target Actor ID");
-    append_u64 (result, target.object_generation);
-    append_bytes8 (result, target.target_node_routing_id, "target node RID");
-    append_u64 (result, target.target_node_generation);
-    append_u64 (result, target.authority_owner_generation);
-    append_u64 (result, target.owner_lease_generation);
-    if (bound_session_source) {
-        append_bytes8 (result, bound_session_source->session_routing_id, "source Session RID");
-        append_u64 (result, bound_session_source->binding_generation);
-        append_u64 (result, bound_session_source->session_sequence);
-    }
-    return result;
-}
-
-std::vector<std::uint8_t> encode_actor_message_header (
-  command kind,
-  const std::optional<std::pair<std::string, std::uint64_t>> &source_actor,
-  const actor_route_fence_t &target,
-  wire_operation_id_t operation,
-  std::optional<std::uint64_t> correlation,
-  std::uint8_t message_follow_hop_count,
-  std::optional<actor_message_header_t::bound_session_source_t> bound_session_source)
-{
-    return encode_actor_message_header_into<std::vector<std::uint8_t>> (
-      kind, source_actor, target, operation, correlation, message_follow_hop_count,
-      bound_session_source);
-}
-
-zlink::message_t encode_actor_message_header_message (
-  command kind,
-  const std::optional<std::pair<std::string, std::uint64_t>> &source_actor,
-  const actor_route_fence_t &target,
-  wire_operation_id_t operation,
-  std::optional<std::uint64_t> correlation,
-  std::uint8_t message_follow_hop_count,
-  std::optional<actor_message_header_t::bound_session_source_t> bound_session_source)
-{
-    return encode_actor_message_header_into<native_wire_writer_t> (
-             kind, source_actor, target, operation, correlation, message_follow_hop_count,
-             bound_session_source)
-      .take ();
-}
-
-actor_message_header_t decode_actor_message_header (std::span<const std::uint8_t> bytes,
-                                                    command expected_kind)
-{
-    const auto header = decode_header (bytes);
-    const auto metadata_flag = static_cast<std::uint8_t> (flag::metadata);
-    const auto bound_session_flag = static_cast<std::uint8_t> (flag::boundSession);
-    const auto source_spot_flag = static_cast<std::uint8_t> (flag::sourceSpotId);
-    const auto allowed_flags =
-      static_cast<std::uint8_t> (metadata_flag | bound_session_flag | source_spot_flag);
-    const bool has_bound_session = (header.flags & bound_session_flag) != 0;
-    const bool has_source_spot = (header.flags & source_spot_flag) != 0;
-    if ((expected_kind != command::actorSend && expected_kind != command::actorRequest)
-        || header.kind != expected_kind || (header.flags & ~allowed_flags) != 0
-        || has_bound_session != has_source_spot) {
-        throw service_wire_error_t ("invalid Actor message header");
-    }
-    std::size_t offset = prefix_size;
-    std::optional<std::uint64_t> correlation;
-    if (expected_kind == command::actorRequest) {
-        correlation = read_u64 (bytes, offset);
-        if (*correlation == 0) {
-            throw service_wire_error_t ("Actor request correlation must be nonzero");
-        }
-    }
-    const wire_operation_id_t operation{read_u64 (bytes, offset), read_u64 (bytes, offset)};
-    if (offset >= bytes.size ())
-        throw service_wire_error_t ("missing Actor Message Follow hop count");
-    const auto message_follow_hop_count = bytes[offset++];
-    actor_message_header_t result;
-    result.operation = operation;
-    result.message_follow_hop_count = message_follow_hop_count;
-    result.correlation = correlation;
-    if (offset >= bytes.size ()) {
-        throw service_wire_error_t ("truncated source Actor");
-    }
-    if (bytes[offset] == 0) {
-        ++offset;
-    } else {
-        auto actor_id = read_text8 (bytes, offset, "source Actor ID");
-        const auto generation = read_u64 (bytes, offset);
-        if (generation == 0) {
-            throw service_wire_error_t ("source Actor generation must be nonzero");
-        }
-        result.source_actor = std::pair{std::move (actor_id), generation};
-    }
-    result.target.actor_id = read_text8 (bytes, offset, "target Actor ID");
-    result.target.object_generation = read_u64 (bytes, offset);
-    result.target.target_node_routing_id = read_bytes8 (bytes, offset, "target node RID");
-    result.target.target_node_generation = read_u64 (bytes, offset);
-    result.target.authority_owner_generation = read_u64 (bytes, offset);
-    result.target.owner_lease_generation = read_u64 (bytes, offset);
-    if (has_bound_session) {
-        result.bound_session_source = actor_message_header_t::bound_session_source_t{
-          read_bytes8 (bytes, offset, "source Session RID"),
-          read_nonzero_u64 (bytes, offset, "source binding generation"),
-          read_nonzero_u64 (bytes, offset, "source Session sequence")};
-    }
-    if ((result.operation.high == 0 && result.operation.low == 0)
-        || result.message_follow_hop_count > messageFollowHopCount
-        || result.target.object_generation == 0 || result.target.target_node_generation == 0
-        || result.target.authority_owner_generation == 0
-        || result.target.owner_lease_generation == 0 || offset != bytes.size ()) {
-        throw service_wire_error_t ("invalid or trailing Actor route fence");
-    }
-    return result;
-}
-
-template <typename Buffer>
-Buffer encode_bound_session_send_into (const bound_session_send_t &record)
-{
-    auto result =
-      allocate_wire_buffer<Buffer> (prefix_size + 1 + record.actor.actor_id.size () + 8 + 1
-                                    + record.actor.target_node_routing_id.size () + 24 + 8);
-    result.insert (result.end (), {magic[0], magic[1], wire_major,
-                                   static_cast<std::uint8_t> (command::boundSessionSend), 0});
-    append_actor_route_fence (result, record.actor, "bound session Actor ID");
-    append_nonzero_u64 (result, record.expected_binding_generation, "expected binding generation");
-    return result;
-}
-
-std::vector<std::uint8_t> encode_bound_session_send (const bound_session_send_t &record)
-{
-    return encode_bound_session_send_into<std::vector<std::uint8_t>> (record);
-}
-
-zlink::message_t encode_bound_session_send_message (const bound_session_send_t &record)
-{
-    return encode_bound_session_send_into<native_wire_writer_t> (record).take ();
-}
-
-bound_session_send_t decode_bound_session_send (std::span<const std::uint8_t> bytes)
-{
-    const auto header = decode_header (bytes);
-    if (header.kind != command::boundSessionSend || header.flags != 0)
-        throw service_wire_error_t ("record is not a bound Session send command");
-    std::size_t offset = prefix_size;
-    bound_session_send_t result;
-    result.actor = read_actor_route_fence (bytes, offset, "bound session Actor ID");
-    result.expected_binding_generation =
-      read_nonzero_u64 (bytes, offset, "expected binding generation");
-    if (offset != bytes.size ())
-        throw service_wire_error_t ("bound Session send command has trailing bytes");
-    return result;
-}
-
-std::vector<std::uint8_t> encode_bound_session_bind (const bound_session_bind_t &record)
-{
-    std::vector<std::uint8_t> result{magic[0], magic[1], wire_major,
-                                     static_cast<std::uint8_t> (command::boundSessionBind), 0};
-    append_nonzero_u64 (result, record.correlation, "correlation");
-    append_actor_route_fence (result, record.actor, "bound session Actor ID");
-    append_bytes8 (result, record.session_routing_id, "Session RID");
-    const auto state = static_cast<std::uint8_t> (record.binding.state);
-    if (state != static_cast<std::uint8_t> (bound_session_binding_state_t::active)
-        && state != static_cast<std::uint8_t> (bound_session_binding_state_t::tombstone)) {
-        throw service_wire_error_t ("bound Session binding state is invalid");
-    }
-    result.push_back (state);
-    append_u16 (result, sizeof (std::uint64_t));
-    append_nonzero_u64 (result, record.binding.generation,
-                        record.binding.state == bound_session_binding_state_t::active
-                          ? "binding generation"
-                          : "retired binding generation");
-    return result;
-}
-
-bound_session_bind_t decode_bound_session_bind (std::span<const std::uint8_t> bytes)
-{
-    const auto header = decode_header (bytes);
-    if (header.kind != command::boundSessionBind || header.flags != 0)
-        throw service_wire_error_t ("record is not a bound Session bind command");
-    std::size_t offset = prefix_size;
-    bound_session_bind_t result;
-    result.correlation = read_nonzero_u64 (bytes, offset, "correlation");
-    result.actor = read_actor_route_fence (bytes, offset, "bound session Actor ID");
-    result.session_routing_id = read_bytes8 (bytes, offset, "Session RID");
-    if (offset >= bytes.size ())
-        throw service_wire_error_t ("bound Session binding state is truncated");
-    const auto state = bytes[offset++];
-    if (state != static_cast<std::uint8_t> (bound_session_binding_state_t::active)
-        && state != static_cast<std::uint8_t> (bound_session_binding_state_t::tombstone)) {
-        throw service_wire_error_t ("bound Session binding state is invalid");
-    }
-    const auto body_length = read_u16 (bytes, offset);
-    if (body_length != sizeof (std::uint64_t) || bytes.size () - offset != body_length) {
-        throw service_wire_error_t ("bound Session binding transition length is invalid");
-    }
-    result.binding.state = static_cast<bound_session_binding_state_t> (state);
-    result.binding.generation = read_nonzero_u64 (
-      bytes, offset,
-      result.binding.state == bound_session_binding_state_t::active ? "binding generation"
-                                                                    : "retired binding generation");
-    return result;
-}
-
-std::vector<std::uint8_t> encode_bound_session_replaced (const bound_session_replaced_t &record)
-{
-    std::vector<std::uint8_t> result{magic[0], magic[1], wire_major,
-                                     static_cast<std::uint8_t> (command::boundSessionReplaced), 0};
-    append_actor_route_fence (result, record.actor_authority, "replacement Actor ID");
-    append_bytes8 (result, record.retired_session.session_owner_node_routing_id,
-                   "retired Session owner node RID");
-    append_nonzero_u64 (result, record.retired_session.session_owner_node_generation,
-                        "retired Session owner node generation");
-    append_text8 (result, record.retired_session.session_owner_id, "retired Session owner ID");
-    append_nonzero_u64 (result, record.retired_session.session_owner_lease_generation,
-                        "retired Session owner lease generation");
-    append_bytes8 (result, record.retired_session.session_routing_id, "retired Session RID");
-    append_nonzero_u64 (result, record.retired_session.retired_binding_generation,
-                        "retired binding generation");
-    return result;
-}
-
-bound_session_replaced_t decode_bound_session_replaced (std::span<const std::uint8_t> bytes)
-{
-    const auto header = decode_header (bytes);
-    if (header.kind != command::boundSessionReplaced || header.flags != 0)
-        throw service_wire_error_t ("record is not a bound Session replaced command");
-    std::size_t offset = prefix_size;
-    bound_session_replaced_t result;
-    result.actor_authority = read_actor_route_fence (bytes, offset, "replacement Actor ID");
-    result.retired_session.session_owner_node_routing_id =
-      read_bytes8 (bytes, offset, "retired Session owner node RID");
-    result.retired_session.session_owner_node_generation =
-      read_nonzero_u64 (bytes, offset, "retired Session owner node generation");
-    result.retired_session.session_owner_id =
-      read_text8 (bytes, offset, "retired Session owner ID");
-    result.retired_session.session_owner_lease_generation =
-      read_nonzero_u64 (bytes, offset, "retired Session owner lease generation");
-    result.retired_session.session_routing_id = read_bytes8 (bytes, offset, "retired Session RID");
-    result.retired_session.retired_binding_generation =
-      read_nonzero_u64 (bytes, offset, "retired binding generation");
-    if (offset != bytes.size ())
-        throw service_wire_error_t ("bound Session replaced command has trailing bytes");
-    return result;
-}
-
-namespace
-{
-
-std::vector<std::uint8_t> encode_message_follow_route_body (const message_follow_route_t &route)
-{
-    std::vector<std::uint8_t> body;
-    std::visit (
-      [&body] (const auto &value) {
-          using route_type = std::decay_t<decltype (value)>;
-          if constexpr (std::is_same_v<route_type, actor_route_fence_t>) {
-              append_text8 (body, value.actor_id, "Message Follow Actor ID");
-              append_nonzero_u64 (body, value.object_generation, "Message Follow Actor generation");
-              append_bytes8 (body, value.target_node_routing_id, "Message Follow Actor node RID");
-              append_nonzero_u64 (body, value.target_node_generation,
-                                  "Message Follow Actor node generation");
-              append_nonzero_u64 (body, value.authority_owner_generation,
-                                  "Message Follow Actor authority generation");
-              append_nonzero_u64 (body, value.owner_lease_generation,
-                                  "Message Follow Actor owner lease generation");
-          } else {
-              append_text8 (body, value.spot_id, "Message Follow Spot ID");
-              append_nonzero_u64 (body, value.object_generation, "Message Follow Spot generation");
-              append_bytes8 (body, value.target_node_routing_id, "Message Follow Spot node RID");
-              append_nonzero_u64 (body, value.target_node_generation,
-                                  "Message Follow Spot node generation");
-              append_nonzero_u64 (body, value.authority_owner_generation,
-                                  "Message Follow Spot authority generation");
-              append_nonzero_u64 (body, value.owner_lease_generation,
-                                  "Message Follow Spot owner lease generation");
-          }
-      },
-      route);
-    if (body.size () > std::numeric_limits<std::uint16_t>::max ()) {
-        throw service_wire_error_t ("Message Follow route body exceeds u16 length");
-    }
-    return body;
-}
-
-message_follow_route_t decode_message_follow_route (std::span<const std::uint8_t> bytes,
-                                                    std::size_t &offset)
-{
-    if (offset >= bytes.size ())
-        throw service_wire_error_t ("Message Follow route kind is truncated");
-    const auto kind = bytes[offset++];
-    const auto length = read_u16 (bytes, offset);
-    if (bytes.size () - offset < length)
-        throw service_wire_error_t ("Message Follow route body is truncated");
-    const auto body = bytes.subspan (offset, length);
-    offset += length;
-    std::size_t body_offset = 0;
-    if (kind == 1) {
-        actor_route_fence_t route;
-        route.actor_id = read_text8 (body, body_offset, "Message Follow Actor ID");
-        route.object_generation =
-          read_nonzero_u64 (body, body_offset, "Message Follow Actor generation");
-        route.target_node_routing_id =
-          read_bytes8 (body, body_offset, "Message Follow Actor node RID");
-        route.target_node_generation =
-          read_nonzero_u64 (body, body_offset, "Message Follow Actor node generation");
-        route.authority_owner_generation =
-          read_nonzero_u64 (body, body_offset, "Message Follow Actor authority generation");
-        route.owner_lease_generation =
-          read_nonzero_u64 (body, body_offset, "Message Follow Actor owner lease generation");
-        if (body_offset != body.size ())
-            throw service_wire_error_t ("Message Follow Actor route has trailing bytes");
-        return route;
-    }
-    if (kind == 2) {
-        spot_route_fence_t route;
-        route.spot_id = read_text8 (body, body_offset, "Message Follow Spot ID");
-        route.object_generation =
-          read_nonzero_u64 (body, body_offset, "Message Follow Spot generation");
-        route.target_node_routing_id =
-          read_bytes8 (body, body_offset, "Message Follow Spot node RID");
-        route.target_node_generation =
-          read_nonzero_u64 (body, body_offset, "Message Follow Spot node generation");
-        route.authority_owner_generation =
-          read_nonzero_u64 (body, body_offset, "Message Follow Spot authority generation");
-        route.owner_lease_generation =
-          read_nonzero_u64 (body, body_offset, "Message Follow Spot owner lease generation");
-        if (body_offset != body.size ())
-            throw service_wire_error_t ("Message Follow Spot route has trailing bytes");
-        return route;
-    }
-    throw service_wire_error_t ("unknown Message Follow route kind");
-}
-
-} // namespace
-
-std::vector<std::uint8_t> encode_actor_left (const actor_left_command_t &command)
-{
-    namespace codec = generated::detail;
-    auto encoded = codec::encode_actorLeft_29_frames (
-      {0,
-       {command.actor_id, command.object_generation},
-       {{command.previous_spot_id, command.previous_spot_generation}},
-       command.current_authority_owner_generation});
-    if (encoded.error != codec::error_code::ok)
-        throw service_wire_error_t ("invalid Actor left command");
-    return std::move (encoded.value.front ());
-}
-
-actor_left_command_t decode_actor_left (std::span<const std::uint8_t> bytes)
-{
-    namespace codec = generated::detail;
-    auto decoded = codec::decode_actorLeft_29_frames ({{bytes.begin (), bytes.end ()}});
-    if (decoded.error != codec::error_code::ok)
-        throw service_wire_error_t ("invalid Actor left command");
-    auto &command = decoded.value;
-    return {std::move (command.actor.actorId.value), command.actor.objectGeneration.value,
-            std::move (command.previousMembership.spot.spotId.value),
-            command.previousMembership.spot.objectGeneration.value,
-            command.currentAuthorityOwnerGeneration.value};
-}
-
-std::vector<std::uint8_t> encode_actor_destroy (const actor_destroy_command_t &command)
-{
-    const auto &actor = command.actor;
-    return encode_actor_destroy_27 (
-      {command.correlation,
-       {actor.actor_id, actor.object_generation, actor.target_node_routing_id,
-        actor.target_node_generation, actor.authority_owner_generation,
-        actor.owner_lease_generation}});
-}
-
-actor_destroy_command_t decode_actor_destroy (std::span<const std::uint8_t> bytes)
-{
-    try {
-        auto command = decode_actor_destroy_27 ({bytes.begin (), bytes.end ()});
-        auto &actor = command.actor;
-        return {command.correlation,
-                {std::move (actor.id), actor.generation, std::move (actor.target_node_rid),
-                 actor.target_node_generation, actor.expected_authority_owner_generation,
-                 actor.expected_owner_lease_generation}};
-    }
-    catch (const std::invalid_argument &) {
-        throw service_wire_error_t ("invalid Actor destroy command");
-    }
-}
-
-std::vector<std::uint8_t> encode_message_follow (const message_follow_notice_t &notice)
-{
-    if (notice.hop_count == 0 || notice.hop_count > messageFollowHopCount
-        || (notice.original_operation.high == 0 && notice.original_operation.low == 0)
-        || notice.source.index () != notice.target.index ()) {
-        throw service_wire_error_t ("Message Follow notice contains an invalid fence or bound");
-    }
-    const auto source = encode_message_follow_route_body (notice.source);
-    const auto target = encode_message_follow_route_body (notice.target);
-    std::vector<std::uint8_t> body;
-    body.push_back (notice.source.index () == 0 ? 1 : 2);
-    append_u16 (body, static_cast<std::uint16_t> (source.size ()));
-    body.insert (body.end (), source.begin (), source.end ());
-    body.push_back (notice.target.index () == 0 ? 1 : 2);
-    append_u16 (body, static_cast<std::uint16_t> (target.size ()));
-    body.insert (body.end (), target.begin (), target.end ());
-    body.push_back (notice.hop_count);
-    append_u32 (body, notice.queued_messages);
-    append_u32 (body, notice.queued_bytes);
-    append_u64 (body, notice.original_operation.high);
-    append_u64 (body, notice.original_operation.low);
-    append_u64 (body, notice.original_reply_route_id);
-    if (body.size () > messageFollowControlEnvelopeBytes) {
-        throw service_wire_error_t ("Message Follow notice exceeds its encoded byte bound");
-    }
-    std::vector<std::uint8_t> result{
-      magic[0], magic[1], wire_major, static_cast<std::uint8_t> (command::messageFollow), 0, 1};
-    append_u32 (result, static_cast<std::uint32_t> (body.size ()));
-    result.insert (result.end (), body.begin (), body.end ());
-    return result;
-}
-
-message_follow_notice_t decode_message_follow (std::span<const std::uint8_t> bytes)
-{
-    const auto header = decode_header (bytes);
-    if (header.kind != command::messageFollow || header.flags != 0)
-        throw service_wire_error_t ("record is not a Message Follow notice");
-    std::size_t offset = prefix_size;
-    if (offset >= bytes.size () || bytes[offset++] != 1)
-        throw service_wire_error_t ("Message Follow notice version must be one");
-    const auto body_length = read_u32 (bytes, offset);
-    if (body_length > messageFollowControlEnvelopeBytes || bytes.size () - offset != body_length)
-        throw service_wire_error_t ("Message Follow notice has an invalid body length");
-    const auto body = bytes.subspan (offset, body_length);
-    std::size_t body_offset = 0;
-    message_follow_notice_t notice;
-    notice.source = decode_message_follow_route (body, body_offset);
-    notice.target = decode_message_follow_route (body, body_offset);
-    if (body_offset >= body.size ())
-        throw service_wire_error_t ("Message Follow hop count is truncated");
-    notice.hop_count = body[body_offset++];
-    notice.queued_messages = read_u32 (body, body_offset);
-    notice.queued_bytes = read_u32 (body, body_offset);
-    notice.original_operation.high = read_u64 (body, body_offset);
-    notice.original_operation.low = read_u64 (body, body_offset);
-    notice.original_reply_route_id = read_u64 (body, body_offset);
-    if (body_offset != body.size ())
-        throw service_wire_error_t ("Message Follow notice has trailing bytes");
-    (void) encode_message_follow (notice);
-    return notice;
-}
-
-namespace
-{
-template <typename Action> auto generated_codec_call (Action &&action)
-{
-    try {
-        auto result = std::forward<Action> (action) ();
-        if constexpr (requires {
-                          result.error;
-                          result.value;
-                      }) {
-            if (!result)
-                throw std::invalid_argument (
-                  "error " + std::to_string (static_cast<unsigned> (result.error)));
-            return std::move (result.value);
-        } else {
-            return result;
-        }
-    }
-    catch (const std::invalid_argument &error) {
-        throw service_wire_error_t (std::string ("generated service-wire codec rejected record: ")
-                                    + error.what ());
-    }
-}
-
-std::vector<std::uint8_t> wire_bytes (std::span<const std::uint8_t> bytes);
-template <typename Record = service_wire_pilot_relocation_id>
-Record to_generated (const relocation_id_t &value);
-template <typename Record = service_wire_pilot_coordinator_fence>
-Record to_generated (const relocation_coordinator_fence_t &value);
-service_wire_pilot_relocation_role to_generated (relocation_role_t value);
-relocation_role_t from_generated (service_wire_pilot_relocation_role value);
-template <typename Record = service_wire_pilot_fence>
-Record to_generated (const actor_route_fence_t &value);
-actor_route_fence_t from_generated (const service_wire_pilot_fence &value);
-relocation_id_t from_generated (const service_wire_pilot_relocation_id &value);
-relocation_coordinator_fence_t from_generated (const service_wire_pilot_coordinator_fence &value);
-service_wire_pilot_session_route_update
-to_generated (const session_relocation_route_update_t &value);
-session_relocation_route_update_t
-from_generated (const service_wire_pilot_session_route_update &value);
-template <typename Record>
-service_wire_pilot_session_identity to_generated_session (const Record &value);
-template <typename Record>
-void from_generated_session (Record &record, const service_wire_pilot_session_identity &value);
-void validate_session_relocation_route (const session_relocation_route_t &record);
-}
-
-std::vector<std::uint8_t> encode_bound_session_close (const bound_session_close_t &record)
-{
-    namespace codec = generated::detail;
-    auto frames = generated_codec_call ([&] {
-        const auto &s = record.session;
-        return codec::encode_boundSessionClose_54_frames (
-          {0,
-           {record.correlation},
-           {{record.actor_id}, {record.object_generation}},
-           {{s.session_owner_node_routing_id},
-            {s.session_owner_node_generation},
-            {s.session_owner_id},
-            {s.session_owner_lease_generation},
-            {s.session_routing_id},
-            {s.retired_binding_generation}}});
-    });
-    return std::move (frames.front ());
-}
-
-bound_session_close_t decode_bound_session_close (std::span<const std::uint8_t> bytes)
-{
-    auto decoded = generated_codec_call (
-      [&] { return generated::detail::decode_boundSessionClose_54_frames ({wire_bytes (bytes)}); });
-    const auto &s = decoded.session;
-    return {decoded.correlation.value,
-            decoded.actor.actorId.value,
-            decoded.actor.objectGeneration.value,
-            {s.sessionOwnerNodeRid.value, s.sessionOwnerNodeGeneration.value,
-             s.sessionOwnerId.value, s.sessionOwnerLeaseGeneration.value, s.sessionRid.value,
-             s.retiredBindingGeneration.value}};
-}
-
-std::vector<std::uint8_t> encode_session_relocation_route (const session_relocation_route_t &record)
-{
-    validate_session_relocation_route (record);
-    return generated_codec_call ([&] {
-        return encode_session_relocation_route_44 (
-          {to_generated (record.relocation),
-           to_generated (record.coordinator),
-           to_generated (record.sender_role),
-           {record.actor.actor_id, record.actor.object_generation},
-           to_generated_session (record),
-           to_generated (record.route)});
-    });
-}
-
-std::vector<std::uint8_t> encode_session_relocation_seal (const session_relocation_seal_t &record)
-{
-    namespace codec = generated::detail;
-    auto frames = generated_codec_call ([&] {
-        return codec::encode_sessionRelocationSeal_42_frames (
-          {0,
-           to_generated<codec::relocation_id_t> (record.relocation),
-           to_generated<codec::relocation_coordinator_fence_t> (record.coordinator),
-           static_cast<codec::relocation_role_t> (record.sender_role),
-           to_generated<codec::actor_route_fence_t> (record.actor),
-           {record.session_owner_node_routing_id},
-           {record.session_owner_node_generation},
-           {record.session_owner_id},
-           {record.session_owner_lease_generation},
-           {record.session_routing_id},
-           {record.binding_generation},
-           {record.target_node_routing_id},
-           {record.target_node_generation}});
-    });
-    return std::move (frames.front ());
-}
-
-session_relocation_seal_t decode_session_relocation_seal (std::span<const std::uint8_t> bytes)
-{
-    const auto value = generated_codec_call ([&] {
-        return generated::detail::decode_sessionRelocationSeal_42_frames ({wire_bytes (bytes)});
-    });
-    return {{value.relocation.high.value, value.relocation.low.value},
-            {value.coordinator.coordinatorOwnerId.value,
-             value.coordinator.coordinatorLeaseGeneration.value,
-             value.coordinator.coordinatorNodeRid.value,
-             value.coordinator.coordinatorNodeGeneration.value,
-             value.coordinator.expectedAuthorityStoreVersion.value},
-            static_cast<relocation_role_t> (value.senderRole),
-            {value.actor.actor.actorId.value, value.actor.actor.objectGeneration.value,
-             value.actor.targetNodeRid.value, value.actor.targetNodeGeneration.value,
-             value.actor.expectedAuthorityOwnerGeneration.value,
-             value.actor.expectedOwnerLeaseGeneration.value},
-            value.sessionOwnerNodeRid.value,
-            value.sessionOwnerNodeGeneration.value,
-            value.sessionOwnerId.value,
-            value.sessionOwnerLeaseGeneration.value,
-            value.sessionRid.value,
-            value.bindingGeneration.value,
-            value.targetNodeRid.value,
-            value.targetNodeGeneration.value};
-}
-
-std::vector<std::uint8_t>
-encode_session_relocation_sealed (const session_relocation_sealed_t &record)
-{
-    return generated_codec_call ([&] {
-        return encode_session_relocation_sealed_43 (
-          {to_generated (record.relocation), to_generated (record.coordinator),
-           to_generated (record.actor), to_generated_session (record), record.seal_result});
-    });
-}
-
-session_relocation_sealed_t decode_session_relocation_sealed (std::span<const std::uint8_t> bytes)
-{
-    const auto generated = generated_codec_call (
-      [&] { return decode_session_relocation_sealed_43 (wire_bytes (bytes)); });
-    session_relocation_sealed_t record;
-    record.relocation = from_generated (generated.relocation);
-    record.coordinator = from_generated (generated.coordinator);
-    record.actor = from_generated (generated.actor);
-    from_generated_session (record, generated.session);
-    record.seal_result = generated.seal_result;
-    return record;
-}
-
-session_relocation_route_t decode_session_relocation_route (std::span<const std::uint8_t> bytes)
-{
-    const auto generated = generated_codec_call (
-      [&] { return decode_session_relocation_route_44 (wire_bytes (bytes)); });
-    session_relocation_route_t record;
-    record.relocation = from_generated (generated.relocation);
-    record.coordinator = from_generated (generated.coordinator);
-    record.sender_role = from_generated (generated.sender_role);
-    record.actor = {generated.actor.actor_id, generated.actor.object_generation};
-    from_generated_session (record, generated.session);
-    record.route = from_generated (generated.route);
-    validate_session_relocation_route (record);
-    return record;
-}
 
 namespace
 {
@@ -1383,313 +300,51 @@ read_nonzero_u64 (std::span<const std::uint8_t> bytes, std::size_t &offset, cons
     return value;
 }
 
-relocation_id_t read_relocation_id (std::span<const std::uint8_t> bytes, std::size_t &offset)
+void validate_session_relocation_sender (const session_relocation_route_t &record)
 {
-    relocation_id_t result{read_u64 (bytes, offset), read_u64 (bytes, offset)};
-    if (result.high == 0 && result.low == 0)
-        throw service_wire_error_t ("relocation ID must not be zero");
-    return result;
-}
-
-relocation_role_t read_role (std::span<const std::uint8_t> bytes, std::size_t &offset)
-{
-    if (offset >= bytes.size ())
-        throw service_wire_error_t ("relocation role is truncated");
-    const auto role = static_cast<relocation_role_t> (bytes[offset++]);
-    if (role != relocation_role_t::source && role != relocation_role_t::target
-        && role != relocation_role_t::coordinator)
-        throw service_wire_error_t ("invalid relocation role");
-    return role;
-}
-
-relocation_object_t read_object (std::span<const std::uint8_t> bytes, std::size_t &offset)
-{
-    if (offset >= bytes.size ())
-        throw service_wire_error_t ("relocation object kind is truncated");
-    relocation_object_t result;
-    result.kind = static_cast<relocation_object_kind_t> (bytes[offset++]);
-    const auto length = read_u16 (bytes, offset);
-    if (bytes.size () - offset < length)
-        throw service_wire_error_t ("relocation object body is truncated");
-    const auto body = bytes.subspan (offset, length);
-    offset += length;
-    std::size_t body_offset = 0;
-    switch (result.kind) {
-        case relocation_object_kind_t::actor:
-        case relocation_object_kind_t::user_spot:
-            result.object_id = read_text8 (body, body_offset, "relocation object ID");
-            result.object_generation =
-              read_nonzero_u64 (body, body_offset, "relocation object generation");
-            result.expected_authority_owner_generation =
-              read_nonzero_u64 (body, body_offset, "expected authority owner generation");
+    switch (record.route.action) {
+        case session_relocation_route_action_t::commit:
+            if (record.sender_role == pb::RELOCATION_ROLE_TARGET)
+                return;
             break;
-        case relocation_object_kind_t::instance_spot:
-            result.stable_type = read_text8 (body, body_offset, "Instance Spot type");
-            result.object_id = read_text8 (body, body_offset, "Instance Spot ID");
-            result.object_generation =
-              read_nonzero_u64 (body, body_offset, "Instance Spot generation");
+        case session_relocation_route_action_t::abort:
+            if (record.sender_role == pb::RELOCATION_ROLE_SOURCE)
+                return;
             break;
-        default:
-            throw service_wire_error_t ("invalid relocation object kind");
     }
-    if (body_offset != body.size ())
-        throw service_wire_error_t ("relocation object has trailing bytes");
-    return result;
+    throw service_wire_error_t ("Session relocation route action does not match its sender role");
 }
-
-std::vector<std::uint8_t> wire_bytes (std::span<const std::uint8_t> bytes)
-{
-    return {bytes.begin (), bytes.end ()};
-}
-
-service_wire_pilot_operation_id to_generated (const wire_operation_id_t &value)
-{
-    return {value.high, value.low};
-}
-
-wire_operation_id_t from_generated (const service_wire_pilot_operation_id &value)
-{
-    return {value.high, value.low};
-}
-
-template <typename Record> Record to_generated (const relocation_id_t &value)
-{
-    return {value.high, value.low};
-}
-
-relocation_id_t from_generated (const service_wire_pilot_relocation_id &value)
-{
-    return {value.high, value.low};
-}
-
-template <typename Record> Record to_generated (const relocation_coordinator_fence_t &value)
-{
-    return {value.owner_id, value.lease_generation, value.node_routing_id, value.node_generation,
-            value.expected_authority_store_version};
-}
-
-relocation_coordinator_fence_t from_generated (const service_wire_pilot_coordinator_fence &value)
-{
-    return {value.coordinator_owner_id, value.coordinator_lease_generation,
-            value.coordinator_node_rid, value.coordinator_node_generation,
-            value.expected_authority_store_version};
-}
-
-template <typename Record = service_wire_pilot_target_fence>
-Record to_generated (const relocation_target_fence_t &value)
-{
-    return {value.target_node_routing_id, value.target_node_generation, value.target_owner_id,
-            value.target_owner_lease_generation};
-}
-
-relocation_target_fence_t from_generated (const service_wire_pilot_target_fence &value)
-{
-    return {value.target_node_rid, value.target_node_generation, value.target_owner_id,
-            value.target_owner_lease_generation};
-}
-
-service_wire_pilot_request_source_fence to_generated (const request_source_fence_t &value)
-{
-    return {value.owner_id, value.lease_generation, value.node_routing_id, value.node_generation};
-}
-
-request_source_fence_t from_generated (const service_wire_pilot_request_source_fence &value)
-{
-    return {value.source_owner_id, value.source_owner_lease_generation, value.source_node_rid,
-            value.source_node_generation};
-}
-
-service_wire_pilot_relocation_role to_generated (relocation_role_t value)
-{
-    return static_cast<service_wire_pilot_relocation_role> (value);
-}
-
-relocation_role_t from_generated (service_wire_pilot_relocation_role value)
-{
-    return static_cast<relocation_role_t> (value);
-}
-
-
-template <typename Record> Record to_generated (const actor_route_fence_t &value)
-{
-    return {value.actor_id,
-            value.object_generation,
-            value.target_node_routing_id,
-            value.target_node_generation,
-            value.authority_owner_generation,
-            value.owner_lease_generation};
-}
-
-actor_route_fence_t from_generated (const service_wire_pilot_fence &value)
-{
-    return {value.id,
-            value.generation,
-            value.target_node_rid,
-            value.target_node_generation,
-            value.expected_authority_owner_generation,
-            value.expected_owner_lease_generation};
-}
-
-service_wire_pilot_session_identity
-to_generated_session (const std::vector<std::uint8_t> &owner_node_routing_id,
-                      std::uint64_t owner_node_generation,
-                      const std::string &owner_id,
-                      std::uint64_t owner_lease_generation,
-                      const std::vector<std::uint8_t> &session_routing_id,
-                      std::uint64_t binding_generation)
-{
-    return {owner_node_routing_id,  owner_node_generation, owner_id,
-            owner_lease_generation, session_routing_id,    binding_generation};
-}
-
-template <typename Record>
-service_wire_pilot_session_identity to_generated_session (const Record &value)
-{
-    return to_generated_session (value.session_owner_node_routing_id,
-                                 value.session_owner_node_generation, value.session_owner_id,
-                                 value.session_owner_lease_generation, value.session_routing_id,
-                                 value.binding_generation);
-}
-
-template <typename Record>
-void from_generated_session (Record &record, const service_wire_pilot_session_identity &value)
-{
-    record.session_owner_node_routing_id = value.session_owner_node_rid;
-    record.session_owner_node_generation = value.session_owner_node_generation;
-    record.session_owner_id = value.session_owner_id;
-    record.session_owner_lease_generation = value.session_owner_lease_generation;
-    record.session_routing_id = value.session_rid;
-    record.binding_generation = value.binding_generation;
-}
-
-service_wire_pilot_session_route_update
-to_generated (const session_relocation_route_update_t &value)
-{
-    return {static_cast<service_wire_pilot_session_route_action> (value.action),
-            value.previous_authority_owner_generation,
-            value.target_authority_owner_generation,
-            value.target_node_routing_id,
-            value.target_node_generation,
-            value.target_owner_lease_generation,
-            value.current_authority_owner_generation};
-}
-
-session_relocation_route_update_t
-from_generated (const service_wire_pilot_session_route_update &value)
-{
-    return {static_cast<session_relocation_route_action_t> (value.action),
-            value.previous_authority_owner_generation,
-            value.target_authority_owner_generation,
-            value.target_node_rid,
-            value.target_node_generation,
-            value.current_authority_owner_generation,
-            value.target_owner_lease_generation};
-}
-
-void validate_session_relocation_route (const session_relocation_route_t &record)
-{
-    if (record.route.action == session_relocation_route_action_t::commit) {
-        if (record.sender_role != relocation_role_t::target
-            || record.route.previous_authority_owner_generation == 0
-            || record.route.target_authority_owner_generation
-                 <= record.route.previous_authority_owner_generation
-            || record.route.target_node_generation == 0
-            || record.route.target_owner_lease_generation == 0
-            || record.route.current_authority_owner_generation != 0)
-            throw service_wire_error_t (
-              "Session relocation commit route has an invalid authority fence");
-        return;
-    }
-    if (record.route.action != session_relocation_route_action_t::abort
-        || record.sender_role != relocation_role_t::source
-        || record.route.current_authority_owner_generation == 0
-        || record.route.previous_authority_owner_generation != 0
-        || record.route.target_authority_owner_generation != 0
-        || !record.route.target_node_routing_id.empty () || record.route.target_node_generation != 0
-        || record.route.target_owner_lease_generation != 0)
-        throw service_wire_error_t (
-          "Session relocation abort route has an invalid authority fence");
-}
-
-service_wire_pilot_object_reservation_fence to_generated (const object_reservation_fence_t &value)
-{
-    return {value.reservation_id,         value.expected_store_version,
-            value.object_generation,      value.authority_owner_generation,
-            value.target_node_routing_id, value.target_node_generation,
-            value.target_owner_id,        value.target_owner_lease_generation,
-            value.pending_capacity_delta};
-}
-
-object_reservation_fence_t from_generated (const service_wire_pilot_object_reservation_fence &value)
-{
-    return {value.reservation_id,        value.expected_store_version,
-            value.object_generation,     value.authority_owner_generation,
-            value.target_node_rid,       value.target_node_generation,
-            value.target_owner_id,       value.target_owner_lease_generation,
-            value.pending_capacity_delta};
-}
-}
-
-std::vector<std::uint8_t> encode_reply_relay (const reply_relay_t &record)
-{
-    auto encoded = generated_codec_call ([&] {
-        service_wire_pilot_reply_context context;
-        context.kind = service_wire_pilot_reply_context_kind::maintenance_relocation;
-        context.relocation = to_generated (record.relocation);
-        context.target_attempt_generation = record.target_attempt_generation;
-        context.coordinator = to_generated (record.coordinator);
-        context.participant_id = record.participant_id;
-        context.sequence = record.sequence;
-        return encode_reply_relay_33 (
-          {to_generated (record.operation), record.reply_route_id, std::move (context),
-           record.terminal_result, static_cast<std::uint32_t> (record.failure_code), std::nullopt});
-    });
-    if (encoded.size () != 1)
-        throw service_wire_error_t (
-          "generated maintenance reply relay unexpectedly has a payload frame");
-    return std::move (encoded.front ());
-}
-
-reply_relay_t decode_reply_relay (std::span<const std::uint8_t> bytes)
-{
-    const auto generated =
-      generated_codec_call ([&] { return decode_reply_relay_33 ({wire_bytes (bytes)}); });
-    if (generated.context.kind != service_wire_pilot_reply_context_kind::maintenance_relocation
-        || generated.payload)
-        throw service_wire_error_t (
-          "reply relay context is not payload-free maintenance relocation");
-    return {from_generated (generated.operation),
-            generated.reply_route_id,
-            from_generated (generated.context.relocation),
-            generated.context.target_attempt_generation,
-            from_generated (generated.context.coordinator),
-            generated.context.participant_id,
-            generated.context.sequence,
-            generated.terminal_result,
-            static_cast<framework_error_code> (generated.failure_code)};
-}
+} // namespace
 
 std::vector<std::byte>
 encode_relocation_completion_reply (const reply_relay_t &relay,
                                     const std::optional<application_payload_t> &reply)
 {
+    return encode_relocation_completion_frames (
+      encode_reply_relay_service_record (relay, reply ? &*reply : nullptr));
+}
+
+std::vector<std::byte> encode_relocation_completion_frames (
+  const std::vector<std::vector<std::uint8_t>> &frames)
+{
     std::vector<std::uint8_t> result;
-    append_u32 (result, reply ? 2 : 1);
+    append_u32 (result, static_cast<std::uint32_t> (frames.size ()));
     const auto append_part = [&] (const std::vector<std::uint8_t> &part) {
         if (part.size () > std::numeric_limits<std::uint32_t>::max ())
             throw service_wire_error_t ("Relocation completion reply part exceeds u32");
         append_u32 (result, static_cast<std::uint32_t> (part.size ()));
         result.insert (result.end (), part.begin (), part.end ());
     };
-    append_part (encode_reply_relay (relay));
-    if (reply)
-        append_part (encode_application_payload (*reply));
+    for (const auto &part : frames)
+        append_part (part);
     const auto bytes = std::as_bytes (std::span (result));
     return {bytes.begin (), bytes.end ()};
 }
 
-std::pair<reply_relay_t, std::optional<application_payload_t>>
-decode_relocation_completion_reply (std::span<const std::byte> bytes, bool capture_flow)
+namespace
+{
+std::vector<std::span<const std::uint8_t>> read_completion_parts (
+  std::span<const std::byte> bytes, service::v1::ServiceRecord &record)
 {
     const std::span<const std::uint8_t> input{
       reinterpret_cast<const std::uint8_t *> (bytes.data ()), bytes.size ()};
@@ -1705,468 +360,47 @@ decode_relocation_completion_reply (std::span<const std::byte> bytes, bool captu
         offset += length;
         return part;
     };
-    auto relay = decode_reply_relay (read_part ());
+    std::vector<std::span<const std::uint8_t>> frames;
+    frames.reserve (parts);
+    for (std::uint32_t i = 0; i < parts; ++i)
+        frames.push_back (read_part ());
+    if (offset != input.size ())
+        throw service_wire_error_t ("Relocation completion reply has trailing bytes");
+    if (!parse_service_record_head (frames.front (), record)
+        || !record.has_reply_relay () || !record.reply_relay ().context ().has_case_2 ())
+        throw service_wire_error_t ("Expected a relocation completion ReplyRelay record");
+    validate_service_record (record, parts,
+                              parts == 2 ? std::optional{frames.back ().size ()} : std::nullopt);
+    return frames;
+}
+}
+
+std::vector<std::vector<std::uint8_t>> read_relocation_completion_frames (
+  std::span<const std::byte> bytes)
+{
+    service::v1::ServiceRecord record;
+    const auto parts = read_completion_parts (bytes, record);
+    std::vector<std::vector<std::uint8_t>> frames;
+    frames.reserve (parts.size ());
+    for (const auto part : parts)
+        frames.emplace_back (part.begin (), part.end ());
+    return frames;
+}
+
+std::pair<reply_relay_t, std::optional<application_payload_t>>
+decode_relocation_completion_reply (std::span<const std::byte> bytes)
+{
+    service::v1::ServiceRecord record;
+    const auto frames = read_completion_parts (bytes, record);
+    const auto &wire = record.reply_relay ();
+    auto relay = read_reply_relay (wire);
     std::optional<application_payload_t> reply;
-    if (parts == 2)
-        reply = decode_application_payload (read_part (), capture_flow);
-    if (offset != input.size () || (relay.terminal_result != 0 && reply))
-        throw service_wire_error_t ("Invalid relocation completion reply");
+    if (frames.size () == 2) {
+        const auto &descriptor = wire.payload_descriptor ();
+        reply.emplace (descriptor.packet_name (), descriptor.content_type (),
+                       std::vector<std::uint8_t> (frames.back ().begin (), frames.back ().end ()));
+    }
     return {std::move (relay), std::move (reply)};
-}
-
-std::vector<std::uint8_t> encode_reply_relay_ack (const reply_relay_ack_t &record)
-{
-    return generated_codec_call ([&] {
-        return encode_reply_relay_ack_46 (
-          {to_generated (record.relocation), to_generated (record.coordinator),
-           to_generated (record.operation), record.reply_route_id,
-           to_generated (record.request_source), static_cast<std::uint8_t> (record.status)});
-    });
-}
-
-reply_relay_ack_t decode_reply_relay_ack (std::span<const std::uint8_t> bytes)
-{
-    const auto generated =
-      generated_codec_call ([&] { return decode_reply_relay_ack_46 (wire_bytes (bytes)); });
-    return {from_generated (generated.relocation),
-            from_generated (generated.coordinator),
-            from_generated (generated.operation),
-            generated.reply_route_id,
-            from_generated (generated.request_source),
-            static_cast<reply_relay_ack_status_t> (generated.status)};
-}
-
-std::vector<std::uint8_t> encode_relocation_control (const relocation_control_t &record)
-{
-    return std::visit (
-      [] (const auto &value) {
-          using record_t = std::decay_t<decltype (value)>;
-          if constexpr (std::is_same_v<record_t, relocation_prepare_t>) {
-              if (value.application_version
-                  > static_cast<std::uint64_t> (std::numeric_limits<std::int64_t>::max ()))
-                  throw service_wire_error_t (
-                    "application version exceeds the signed ordinal range");
-              namespace codec = generated::detail;
-              auto frames = generated_codec_call ([&] {
-                  return codec::encode_relocationPrepare_40_frames (
-                    {0,
-                     to_generated<codec::relocation_id_t> (value.relocation),
-                     {value.target_attempt_generation},
-                     to_generated<codec::relocation_coordinator_fence_t> (value.coordinator),
-                     to_generated<codec::relocation_target_fence_t> (value.target),
-                     static_cast<codec::relocation_role_t> (value.initiator_role),
-                     to_generated<codec::relocation_object_identity_t> (value.object),
-                     {value.source_node_routing_id},
-                     {value.source_node_generation},
-                     {value.payload_total_length},
-                     {value.payload_chunk_count},
-                     {value.payload_checksum_crc32c},
-                     {static_cast<std::int64_t> (value.application_version)},
-                     {value.deadline_unix_ms}});
-              });
-              return std::move (frames.front ());
-          } else if constexpr (std::is_same_v<record_t, relocation_ready_t>) {
-              return generated_codec_call ([&] {
-                  return encode_relocation_ready_30 (
-                    {to_generated (value.relocation), value.target_attempt_generation,
-                     to_generated (value.coordinator), to_generated (value.target),
-                     to_generated (value.object), to_generated (value.sender_role)});
-              });
-          } else if constexpr (std::is_same_v<record_t, relocation_failed_t>) {
-              return generated_codec_call ([&] {
-                  return encode_relocation_failed_53 (
-                    {to_generated (value.relocation), value.target_attempt_generation,
-                     to_generated (value.coordinator), to_generated (value.target),
-                     to_generated (value.object), to_generated (value.sender_role),
-                     value.failure_code});
-              });
-          } else if constexpr (std::is_same_v<record_t, relocation_data_t>) {
-              return generated_codec_call ([&] {
-                  auto bytes = b3_header (31);
-                  b3_source_base (bytes, to_generated (value.relocation),
-                                  value.target_attempt_generation, to_generated (value.coordinator),
-                                  to_generated (value.sender_role), to_generated (value.object));
-                  const auto frozen = encode_frozen_record (value.record);
-                  bytes.insert (bytes.end (), frozen.begin (), frozen.end ());
-                  return bytes;
-              });
-          } else if constexpr (std::is_same_v<record_t, relocation_state_t>) {
-              return generated_codec_call ([&] {
-                  return encode_relocation_state_52 (
-                    {to_generated (value.relocation), value.target_attempt_generation,
-                     to_generated (value.coordinator), to_generated (value.sender_role),
-                     to_generated (value.object), value.chunk_ordinal, value.chunk_data});
-              });
-          } else {
-              return generated_codec_call ([&] {
-                  return encode_relocation_cutover_34 (
-                    {to_generated (value.relocation), value.target_attempt_generation,
-                     to_generated (value.coordinator), to_generated (value.sender_role),
-                     to_generated (value.object), value.boundary_record_count,
-                     value.boundary_checksum_crc32c});
-              });
-          }
-      },
-      record);
-}
-
-relocation_control_t decode_relocation_control (std::span<const std::uint8_t> bytes)
-{
-    const auto header = decode_header (bytes);
-    if (header.flags != 0)
-        throw service_wire_error_t ("invalid relocation control flags");
-    switch (header.kind) {
-        case command::relocationPrepare: {
-            namespace codec = generated::detail;
-            const auto value = generated_codec_call (
-              [&] { return codec::decode_relocationPrepare_40_frames ({wire_bytes (bytes)}); });
-            return relocation_prepare_t{
-              {value.relocation.high.value, value.relocation.low.value},
-              value.targetAttemptGeneration.value,
-              {value.coordinator.coordinatorOwnerId.value,
-               value.coordinator.coordinatorLeaseGeneration.value,
-               value.coordinator.coordinatorNodeRid.value,
-               value.coordinator.coordinatorNodeGeneration.value,
-               value.coordinator.expectedAuthorityStoreVersion.value},
-              {value.target.targetNodeRid.value, value.target.targetNodeGeneration.value,
-               value.target.targetOwnerId.value, value.target.targetOwnerLeaseGeneration.value},
-              static_cast<relocation_role_t> (value.initiatorRole),
-              from_generated (value.object),
-              value.sourceNodeRid.value,
-              value.sourceNodeGeneration.value,
-              value.payloadTotalLength.value,
-              value.payloadChunkCount.value,
-              value.payloadChecksumCrc32c.value,
-              static_cast<std::uint64_t> (value.applicationVersion.value),
-              value.deadlineUnixMs.value};
-        }
-
-        case command::relocationReady: {
-            const auto generated = generated_codec_call (
-              [&] { return decode_relocation_ready_30 (wire_bytes (bytes)); });
-            return relocation_ready_t{
-              from_generated (generated.relocation),  generated.target_attempt_generation,
-              from_generated (generated.coordinator), from_generated (generated.target),
-              from_generated (generated.object),      from_generated (generated.sender_role)};
-        }
-        case command::relocationFailed: {
-            const auto generated = generated_codec_call (
-              [&] { return decode_relocation_failed_53 (wire_bytes (bytes)); });
-            return relocation_failed_t{from_generated (generated.relocation),
-                                       generated.target_attempt_generation,
-                                       from_generated (generated.coordinator),
-                                       from_generated (generated.target),
-                                       from_generated (generated.object),
-                                       from_generated (generated.sender_role),
-                                       generated.failure_code};
-        }
-        case command::relocationData: {
-            return generated_codec_call ([&] {
-                const auto frame = wire_bytes (bytes);
-                auto offset = b3_header (frame, 31, "relocationData header");
-                const auto relocation = b3_id (frame, offset, "relocation");
-                const auto attempt = batch_nz (frame, offset, "target attempt");
-                const auto coordinator = b3_coordinator (frame, offset);
-                const auto role = b3_role (frame, offset);
-                const auto object = batch_read_object (frame, offset);
-                return relocation_data_t{
-                  from_generated (relocation),  attempt,
-                  from_generated (coordinator), from_generated (role),
-                  from_generated (object),      decode_frozen_record (bytes.subspan (offset))};
-            });
-        }
-        case command::relocationCutover: {
-            const auto generated = generated_codec_call (
-              [&] { return decode_relocation_cutover_34 (wire_bytes (bytes)); });
-            return relocation_cutover_t{
-              from_generated (generated.relocation),  generated.target_attempt_generation,
-              from_generated (generated.coordinator), from_generated (generated.sender_role),
-              from_generated (generated.object),      generated.boundary_record_count,
-              generated.boundary_checksum_crc32c};
-        }
-        case command::relocationState: {
-            const auto generated = generated_codec_call (
-              [&] { return decode_relocation_state_52 (wire_bytes (bytes)); });
-            return relocation_state_t{from_generated (generated.relocation),
-                                      generated.target_attempt_generation,
-                                      from_generated (generated.coordinator),
-                                      from_generated (generated.sender_role),
-                                      from_generated (generated.object),
-                                      generated.chunk_ordinal,
-                                      generated.chunk_data};
-        }
-        default:
-            throw service_wire_error_t ("record is not a maintenance relocation control command");
-    }
-}
-
-std::uint32_t relocation_checksum_crc32c (std::span<const std::uint8_t> payload) noexcept
-{
-    return zlink::framework::detail::crc32c (payload);
-}
-
-namespace
-{
-bool read_bool8 (std::span<const std::uint8_t> bytes, std::size_t &offset, const char *field)
-{
-    if (offset >= bytes.size () || bytes[offset] > 1)
-        throw service_wire_error_t (std::string ("invalid or truncated ") + field);
-    return bytes[offset++] != 0;
-}
-
-std::span<const std::uint8_t>
-read_body16 (std::span<const std::uint8_t> bytes, std::size_t &offset, const char *field)
-{
-    const auto length = read_u16 (bytes, offset);
-    if (bytes.size () - offset < length)
-        throw service_wire_error_t (std::string (field) + " is truncated");
-    const auto result = bytes.subspan (offset, length);
-    offset += length;
-    return result;
-}
-
-void require_end (std::span<const std::uint8_t> bytes, std::size_t offset, const char *field)
-{
-    if (offset != bytes.size ())
-        throw service_wire_error_t (std::string (field) + " has trailing bytes");
-}
-
-void read_actor_identity (std::span<const std::uint8_t> bytes,
-                          std::size_t &offset,
-                          const char *field)
-{
-    (void) read_text8 (bytes, offset, field);
-    (void) read_nonzero_u64 (bytes, offset, "Actor generation");
-}
-
-void read_spot_identity (std::span<const std::uint8_t> bytes, std::size_t &offset)
-{
-    (void) read_text8 (bytes, offset, "Spot ID");
-    (void) read_nonzero_u64 (bytes, offset, "Spot generation");
-}
-
-frozen_target_identity_t read_spot_route (std::span<const std::uint8_t> bytes, std::size_t &offset)
-{
-    frozen_target_identity_t result;
-    result.kind = relocation_object_kind_t::user_spot;
-    result.object_id = read_text8 (bytes, offset, "Spot ID");
-    result.object_generation = read_nonzero_u64 (bytes, offset, "Spot generation");
-    result.target_node_routing_id = read_bytes8 (bytes, offset, "target node RID");
-    result.target_node_generation = read_nonzero_u64 (bytes, offset, "target node generation");
-    result.authority_owner_generation =
-      read_nonzero_u64 (bytes, offset, "expected authority owner generation");
-    result.owner_lease_generation =
-      read_nonzero_u64 (bytes, offset, "expected owner lease generation");
-    return result;
-}
-
-frozen_target_identity_t read_actor_route (std::span<const std::uint8_t> bytes, std::size_t &offset)
-{
-    frozen_target_identity_t result;
-    result.kind = relocation_object_kind_t::actor;
-    result.object_id = read_text8 (bytes, offset, "Actor ID");
-    result.object_generation = read_nonzero_u64 (bytes, offset, "Actor generation");
-    result.target_node_routing_id = read_bytes8 (bytes, offset, "target node RID");
-    result.target_node_generation = read_nonzero_u64 (bytes, offset, "target node generation");
-    result.authority_owner_generation =
-      read_nonzero_u64 (bytes, offset, "expected authority owner generation");
-    result.owner_lease_generation =
-      read_nonzero_u64 (bytes, offset, "expected owner lease generation");
-    return result;
-}
-
-application_payload_t read_application_payload_envelope (std::span<const std::uint8_t> bytes,
-                                                         std::size_t &offset,
-                                                         bool capture_flow = true)
-{
-    const auto start = offset;
-    if (offset >= bytes.size () || bytes[offset++] != 1)
-        throw service_wire_error_t ("application payload envelope version must be one");
-    const auto length = read_u32 (bytes, offset);
-    if (bytes.size () - offset < length)
-        throw service_wire_error_t ("application payload envelope is truncated");
-    const auto body = bytes.subspan (offset, length);
-    offset += length;
-    std::size_t body_offset = 0;
-    (void) read_text8 (body, body_offset, "packet name");
-    (void) read_text8 (body, body_offset, "content type");
-    const auto payload_length = read_u32 (body, body_offset);
-    if (body.size () - body_offset != payload_length)
-        throw service_wire_error_t ("application payload length does not match its body");
-    /* flow-correlation §4: forward the capture gate so an Off caller does
-     * not materialize the observation-only flow pair here. */
-    return decode_application_payload (bytes.subspan (start, offset - start), capture_flow);
-}
-
-std::uint8_t decode_follow_hop_metadata (std::string_view value)
-{
-    if (value.size () != 1 || value.front () < '0' || value.front () > '0' + messageFollowHopCount)
-        throw service_wire_error_t ("invalid Message Follow hop metadata");
-    return static_cast<std::uint8_t> (value.front () - '0');
-}
-
-std::uint8_t read_metadata_frame (std::span<const std::uint8_t> bytes,
-                                  std::size_t &offset,
-                                  std::vector<frozen_metadata_entry_t> *entries)
-{
-    std::uint8_t hop = 0;
-    const auto start = offset;
-    if (offset >= bytes.size () || bytes[offset++] != 1)
-        throw service_wire_error_t ("metadata frame version must be one");
-    if (offset >= bytes.size ())
-        throw service_wire_error_t ("metadata entry count is truncated");
-    const auto count = bytes[offset++];
-    std::vector<std::string> keys;
-    keys.reserve (count);
-    for (std::uint16_t index = 0; index < count; ++index) {
-        auto key = read_text8 (bytes, offset, "metadata key");
-        if (std::find (keys.begin (), keys.end (), key) != keys.end ())
-            throw service_wire_error_t ("metadata keys must be unique");
-        const auto value = read_text16 (bytes, offset, "metadata value");
-        if (key == message_follow_hop_count_metadata_key)
-            hop = decode_follow_hop_metadata (value);
-        else if (entries)
-            entries->push_back ({key, value});
-        keys.push_back (std::move (key));
-        if (offset - start > metadataBytes)
-            throw service_wire_error_t ("metadata frame exceeds 1024 encoded bytes");
-    }
-    return hop;
-}
-
-void read_membership_snapshot (std::span<const std::uint8_t> bytes, std::size_t &offset)
-{
-    read_actor_identity (bytes, offset, "membership Actor ID");
-    read_spot_identity (bytes, offset);
-}
-
-void read_optional_membership_snapshot (std::span<const std::uint8_t> bytes, std::size_t &offset)
-{
-    const auto present = read_bool8 (bytes, offset, "membership presence");
-    const auto body = read_body16 (bytes, offset, "optional membership");
-    if (!present) {
-        if (!body.empty ())
-            throw service_wire_error_t ("absent membership snapshot has a body");
-        return;
-    }
-    std::size_t body_offset = 0;
-    read_membership_snapshot (body, body_offset);
-    require_end (body, body_offset, "optional membership snapshot");
-}
-
-void read_actor_control (std::span<const std::uint8_t> bytes, std::size_t &offset)
-{
-    if (offset >= bytes.size ())
-        throw service_wire_error_t ("Actor lifecycle kind is truncated");
-    const auto lifecycle = bytes[offset++];
-    if (lifecycle < 1 || lifecycle > 5)
-        throw service_wire_error_t ("invalid Actor lifecycle kind");
-    const auto body = read_body16 (bytes, offset, "Actor control body");
-    std::size_t body_offset = 0;
-    if (lifecycle == 1 || lifecycle == 4)
-        read_membership_snapshot (body, body_offset);
-    else if (lifecycle == 2) {
-        read_optional_membership_snapshot (body, body_offset);
-        read_membership_snapshot (body, body_offset);
-    } else if (lifecycle == 3) {
-        read_membership_snapshot (body, body_offset);
-        read_membership_snapshot (body, body_offset);
-    } else
-        read_membership_snapshot (body, body_offset);
-    require_end (body, body_offset, "Actor control body");
-}
-
-void read_send_ready_destination (std::span<const std::uint8_t> bytes, std::size_t &offset)
-{
-    if (offset >= bytes.size ())
-        throw service_wire_error_t ("send-ready destination is truncated");
-    const auto kind = bytes[offset++];
-    if (kind < 1 || kind > 5)
-        throw service_wire_error_t ("invalid send-ready destination kind");
-    const auto body = read_body16 (bytes, offset, "send-ready destination");
-    std::size_t body_offset = 0;
-    if (kind == 1)
-        (void) read_bytes8 (body, body_offset, "target node RID");
-    else if (kind == 2)
-        (void) read_text8 (body, body_offset, "channel name");
-    else if (kind == 3)
-        read_spot_route (body, body_offset);
-    else {
-        read_actor_route (body, body_offset);
-        if (kind == 5)
-            (void) read_nonzero_u64 (body, body_offset, "binding generation");
-    }
-    require_end (body, body_offset, "send-ready destination");
-}
-
-instance_spot_activation_target_t read_instance_route (std::span<const std::uint8_t> bytes,
-                                                       std::size_t &offset)
-{
-    if (offset >= bytes.size () || (bytes[offset] != 1 && bytes[offset] != 2))
-        throw service_wire_error_t ("invalid Instance route kind");
-    const bool ready = bytes[offset++] == 1;
-    const auto route = read_body16 (bytes, offset, "Instance route");
-    std::size_t route_offset = 0;
-    instance_spot_activation_target_t target;
-    target.target_node_routing_id = read_bytes8 (route, route_offset, "target node RID");
-    target.target_node_generation =
-      read_nonzero_u64 (route, route_offset, "target node generation");
-    target.spot_id = read_text8 (route, route_offset, "target SpotId");
-    if (ready) {
-        target.object_generation = read_nonzero_u64 (route, route_offset, "object generation");
-        target.owner_id = read_text8 (route, route_offset, "owner ID");
-        target.authority_owner_generation =
-          read_nonzero_u64 (route, route_offset, "authority owner generation");
-        target.owner_lease_generation = read_nonzero_u64 (route, route_offset, "lease generation");
-        target.store_version =
-          read_text16 (route, route_offset, "StoreVersion", authorityStoreVersionBytes);
-        target.instance_intent = read_bool8 (route, route_offset, "Instance intent");
-    } else {
-        target.mesh_name = read_text8 (route, route_offset, "target MeshName");
-        target.stable_type = read_text8 (route, route_offset, "stable type");
-        target.descriptor_version = read_text8 (route, route_offset, "target descriptor version");
-        target.deadline_unix_ms = read_nonzero_u64 (route, route_offset, "deadline Unix ms");
-    }
-    if (route_offset != route.size ()) {
-        throw service_wire_error_t ("Instance Spot activation route has trailing bytes");
-    }
-    return target;
-}
-
-void append_instance_route (std::vector<std::uint8_t> &bytes,
-                            const instance_spot_activation_target_t &target)
-{
-    const bool ready = target.authority_owner_generation != 0;
-    if (target.target_node_generation == 0
-        || (ready && (target.object_generation == 0 || target.owner_lease_generation == 0))
-        || (!ready && target.deadline_unix_ms == 0))
-        throw service_wire_error_t ("Instance route contains a zero required field");
-    if (ready && target.store_version.empty ())
-        throw service_wire_error_t ("ready Instance route has an empty StoreVersion");
-    std::vector<std::uint8_t> route;
-    append_bytes8 (route, target.target_node_routing_id, "target node RID");
-    append_u64 (route, target.target_node_generation);
-    append_text8 (route, target.spot_id, "target SpotId");
-    if (ready) {
-        append_u64 (route, target.object_generation);
-        append_text8 (route, target.owner_id, "owner ID");
-        append_u64 (route, target.authority_owner_generation);
-        append_u64 (route, target.owner_lease_generation);
-        append_text16 (route, target.store_version, "StoreVersion", authorityStoreVersionBytes);
-        route.push_back (target.instance_intent ? 1 : 0);
-    } else {
-        append_text8 (route, target.mesh_name, "target MeshName");
-        append_text8 (route, target.stable_type, "stable type");
-        append_text8 (route, target.descriptor_version, "target descriptor version");
-        append_u64 (route, target.deadline_unix_ms);
-    }
-    if (route.size () > std::numeric_limits<std::uint16_t>::max ()) {
-        throw service_wire_error_t ("Instance Spot activation route exceeds u16 bound");
-    }
-
-    bytes.push_back (ready ? 1 : 2);
-    append_u16 (bytes, static_cast<std::uint16_t> (route.size ()));
-    bytes.insert (bytes.end (), route.begin (), route.end ());
 }
 
 std::optional<frozen_target_identity_t>
@@ -2183,386 +417,36 @@ project_instance_target (const instance_spot_activation_target_t &target)
                                     target.owner_lease_generation};
 }
 
-struct frozen_body_validation_t
+void validate_frozen_application_capture (const frozen_application_record_t &record)
 {
-    std::optional<bool> instance_request;
-    std::optional<frozen_instance_spot_route_t> instance_route;
-    std::optional<frozen_target_identity_t> target;
-    std::optional<application_payload_t> application;
-};
-
-frozen_body_validation_t read_frozen_body (std::span<const std::uint8_t> bytes,
-                                           std::size_t &offset,
-                                           frozen_record_kind_t kind,
-                                           bool capture_flow = true)
-{
-    frozen_body_validation_t validation;
-    const auto wire_kind = static_cast<std::uint8_t> (kind);
-    if (wire_kind == 1 || wire_kind == 2) {
-        validation.application = read_application_payload_envelope (bytes, offset, capture_flow);
-    } else if (wire_kind == 3 || wire_kind == 4) {
-        (void) read_text8 (bytes, offset, "channel name");
-        validation.application = read_application_payload_envelope (bytes, offset, capture_flow);
-    } else if (wire_kind == 5 || wire_kind == 6) {
-        validation.target = read_spot_route (bytes, offset);
-        validation.application = read_application_payload_envelope (bytes, offset, capture_flow);
-    } else if (wire_kind == 7) {
-        (void) read_text8 (bytes, offset, "channel name");
-        (void) read_text8 (bytes, offset, "topic");
-        validation.application = read_application_payload_envelope (bytes, offset, capture_flow);
-    } else if (wire_kind == 8) {
-        read_actor_control (bytes, offset);
-    } else if (wire_kind == 9 || wire_kind == 10) {
-        validation.target = read_actor_route (bytes, offset);
-        validation.application = read_application_payload_envelope (bytes, offset, capture_flow);
-    } else if (wire_kind == 11) {
-        const auto terminal = read_u32 (bytes, offset);
-        const auto failure = static_cast<framework_error_code> (read_u32 (bytes, offset));
-        const auto has_payload = read_bool8 (bytes, offset, "completion payload presence");
-        if (!valid_terminal_failure (terminal, failure) || (terminal != 0 && has_payload))
-            throw service_wire_error_t ("completion terminal, failure, and payload do not match");
-        if (has_payload)
-            read_application_payload_envelope (bytes, offset, capture_flow);
-    } else if (wire_kind == 12) {
-        read_send_ready_destination (bytes, offset);
-    } else if (wire_kind == 13) {
-        if (offset >= bytes.size () || bytes[offset] > 9)
-            throw service_wire_error_t ("invalid relocation control phase");
-        ++offset;
-        (void) read_role (bytes, offset);
-        (void) read_relocation_id (bytes, offset);
-        (void) read_object (bytes, offset);
-        const auto terminal = read_u32 (bytes, offset);
-        const auto failure = static_cast<framework_error_code> (read_u32 (bytes, offset));
-        if (!valid_terminal_failure (terminal, failure))
-            throw service_wire_error_t ("relocation control terminal and failure do not match");
-    } else if (wire_kind == 14) {
-        validation.instance_route = frozen_instance_spot_route_t{
-          read_instance_route (bytes, offset),
-          read_nonzero_u64 (bytes, offset, "Instance source node generation")};
-        validation.target = project_instance_target (validation.instance_route->target);
-        if (offset >= bytes.size () || bytes[offset] < 1 || bytes[offset] > 2)
-            throw service_wire_error_t ("invalid Instance activation operation kind");
-        validation.instance_request = bytes[offset++] == 2;
-        validation.application = read_application_payload_envelope (bytes, offset, capture_flow);
-    }
-    return validation;
-}
-
-bool operation_is_zero (const wire_operation_id_t &value) noexcept
-{
-    return value.high == 0 && value.low == 0;
-}
-
-bool metadata_allowed (frozen_record_kind_t kind) noexcept
-{
-    const auto value = static_cast<std::uint8_t> (kind);
-    return (value >= 1 && value <= 7) || value == 9 || value == 10 || value == 14;
-}
-
-void validate_operation_matrix (const frozen_record_t &record, std::optional<bool> instance_request)
-{
-    const auto kind = static_cast<std::uint8_t> (record.kind);
-    const auto zero = operation_is_zero (record.operation);
-    const auto operation = record.operation_kind;
-    bool valid = false;
-    if (kind == 1 || kind == 3 || kind == 7 || kind == 12)
-        valid = operation == 0 && zero;
-    else if (kind == 2)
-        valid = operation == 1 && !zero;
-    else if (kind == 4)
-        valid = operation == 2 && !zero;
-    else if (kind == 5 || kind == 9)
-        valid = operation == 0 && !zero;
-    else if (kind == 6)
-        valid = operation == 3 && !zero;
-    else if (kind == 10)
-        valid = operation == 4 && !zero;
-    else if (kind == 8)
-        valid = (operation == 0 && zero)
-                || ((operation == 6 || operation == 7 || operation == 8) && !zero);
-    else if (kind == 11)
-        valid = operation >= 1 && operation <= 15 && !zero;
-    else if (kind == 13)
-        valid = operation == 0 && zero;
-    else if (kind == 14 && instance_request) {
-        valid = *instance_request ? operation == 12 && !zero : operation == 0 && zero;
-    }
-    if (!valid)
-        throw service_wire_error_t (
-          "frozen record kind, operation kind, and operation ID do not match");
-    const auto requires_reply =
-      operation == 1 || operation == 2 || operation == 3 || operation == 4 || operation == 12;
-    if (requires_reply != record.reply_route_id.has_value ())
-        throw service_wire_error_t ("frozen reply route does not match the operation kind");
-}
-
-void append_frozen_source (std::vector<std::uint8_t> &output,
-                           const frozen_application_record_t &record)
-{
-    std::vector<std::uint8_t> body;
-    append_bytes8 (body, record.source.node_routing_id, "source node RID");
-    if (record.source.node_generation == 0 || record.source.owner_id.empty ()
-        || record.source.lease_generation == 0) {
-        throw service_wire_error_t ("frozen source fence contains a zero required field");
-    }
-    append_u64 (body, record.source.node_generation);
-    append_text8 (body, record.source.owner_id, "source owner ID");
-    append_u64 (body, record.source.lease_generation);
-    if (record.source_kind == frozen_source_kind_t::spot) {
-        if (!record.source_spot_id)
-            throw service_wire_error_t ("frozen Spot source is missing");
-        append_text8 (body, *record.source_spot_id, "source Spot ID");
-    } else if (record.source_kind == frozen_source_kind_t::actor
-               || record.source_kind == frozen_source_kind_t::bound_session) {
-        if (!record.source_actor || record.source_actor->second == 0)
-            throw service_wire_error_t ("frozen Actor source is missing");
-        append_text8 (body, record.source_actor->first, "source Actor ID");
-        append_u64 (body, record.source_actor->second);
-        if (record.source_kind == frozen_source_kind_t::bound_session) {
-            if (!record.source_session_routing_id || record.source_binding_generation == 0
-                || record.source_session_sequence == 0) {
-                throw service_wire_error_t ("frozen bound Session source is incomplete");
+    using kind = frozen_record_kind_t;
+    switch (record.kind) {
+        case kind::spot_send:
+        case kind::spot_request:
+            if (std::holds_alternative<frozen_spot_application_body_t> (record.body))
+                return;
+            break;
+        case kind::actor_send:
+        case kind::actor_request:
+            if (std::holds_alternative<frozen_actor_application_body_t> (record.body))
+                return;
+            break;
+        case kind::instance_spot_activation:
+            if (const auto *body = std::get_if<frozen_instance_spot_application_body_t> (&record.body)) {
+                if (body->request != (record.operation_kind != service::v1::MESH_OPERATION_KIND_UNSPECIFIED))
+                    throw service_wire_error_t ("typed Instance activation does not match its operation");
+                return;
             }
-            append_bytes8 (body, *record.source_session_routing_id, "source Session RID");
-            append_u64 (body, record.source_binding_generation);
-            append_u64 (body, record.source_session_sequence);
-        }
+            break;
+        default:
+            break;
     }
-    if (body.size () > std::numeric_limits<std::uint16_t>::max ())
-        throw service_wire_error_t ("frozen source exceeds u16 bound");
-    append_u16 (output, static_cast<std::uint16_t> (body.size ()));
-    output.insert (output.end (), body.begin (), body.end ());
+    throw service_wire_error_t ("typed frozen application body does not match its record kind");
 }
 
-void append_frozen_metadata (std::vector<std::uint8_t> &output,
-                             const std::vector<frozen_metadata_entry_t> &metadata,
-                             std::uint8_t hop)
+frozen_record_t summarize_frozen_application_record (frozen_application_record_t record)
 {
-    const auto count = metadata.size () + (hop != 0 ? 1 : 0);
-    if (count == 0) {
-        output.push_back (0);
-        return;
-    }
-    if (count > std::numeric_limits<std::uint8_t>::max ())
-        throw service_wire_error_t ("too many frozen metadata entries");
-    output.push_back (1);
-    const auto start = output.size ();
-    output.push_back (1);
-    output.push_back (static_cast<std::uint8_t> (count));
-    const auto append_entry = [&] (const std::string &key, const std::string &value) {
-        const auto encoded_size =
-          sizeof (std::uint8_t) + key.size () + sizeof (std::uint16_t) + value.size ();
-        if (encoded_size > metadataBytes || output.size () - start > metadataBytes - encoded_size)
-            throw service_wire_error_t ("frozen metadata frame exceeds 1024 encoded bytes");
-        append_text8 (output, key, "metadata key");
-        append_text16 (output, value, "metadata value");
-    };
-    for (auto entry = metadata.begin (); entry != metadata.end (); ++entry) {
-        if (entry->key == message_follow_hop_count_metadata_key
-            || std::any_of (metadata.begin (), entry,
-                            [&] (const auto &prior) { return prior.key == entry->key; }))
-            throw service_wire_error_t ("frozen metadata key is reserved or duplicated");
-        append_entry (entry->key, entry->value);
-    }
-    if (hop != 0) {
-        append_entry (message_follow_hop_count_metadata_key,
-                      std::string (1, static_cast<char> ('0' + hop)));
-    }
-}
-
-void append_frozen_spot_route (std::vector<std::uint8_t> &output,
-                               const frozen_spot_application_body_t &body)
-{
-    append_text8 (output, body.target.spot_id, "target Spot ID");
-    if (body.target.object_generation == 0 || body.target.target_node_generation == 0
-        || body.target.authority_owner_generation == 0
-        || body.expected_owner_lease_generation == 0) {
-        throw service_wire_error_t ("frozen Spot route contains a zero required field");
-    }
-    append_u64 (output, body.target.object_generation);
-    append_bytes8 (output, body.target.target_node_routing_id, "target node RID");
-    append_u64 (output, body.target.target_node_generation);
-    append_u64 (output, body.target.authority_owner_generation);
-    append_u64 (output, body.expected_owner_lease_generation);
-}
-
-void append_frozen_actor_route (std::vector<std::uint8_t> &output,
-                                const frozen_actor_application_body_t &body)
-{
-    append_text8 (output, body.target.actor_id, "target Actor ID");
-    if (body.target.object_generation == 0 || body.target.target_node_generation == 0
-        || body.target.authority_owner_generation == 0 || body.target.owner_lease_generation == 0) {
-        throw service_wire_error_t ("frozen Actor route contains a zero required field");
-    }
-    append_u64 (output, body.target.object_generation);
-    append_bytes8 (output, body.target.target_node_routing_id, "target node RID");
-    append_u64 (output, body.target.target_node_generation);
-    append_u64 (output, body.target.authority_owner_generation);
-    append_u64 (output, body.target.owner_lease_generation);
-}
-}
-
-frozen_record_t decode_frozen_record_prefix (std::span<const std::uint8_t> bytes,
-                                             std::size_t &consumed,
-                                             bool capture_flow)
-{
-    std::size_t offset = 0;
-    if (offset >= bytes.size ())
-        throw service_wire_error_t ("frozen record kind is truncated");
-    frozen_record_t result;
-    result.kind = static_cast<frozen_record_kind_t> (bytes[offset++]);
-    if (result.kind < frozen_record_kind_t::node_send
-        || result.kind > frozen_record_kind_t::instance_spot_activation)
-        throw service_wire_error_t ("invalid frozen record kind");
-    if (offset >= bytes.size ())
-        throw service_wire_error_t ("frozen source kind is truncated");
-    result.source_kind = static_cast<frozen_source_kind_t> (bytes[offset++]);
-    if (result.source_kind < frozen_source_kind_t::node
-        || result.source_kind > frozen_source_kind_t::bound_session)
-        throw service_wire_error_t ("invalid frozen source kind");
-    const auto source = read_body16 (bytes, offset, "frozen source");
-    std::size_t source_offset = 0;
-    result.source.node_routing_id = read_bytes8 (source, source_offset, "source node RID");
-    result.source.node_generation =
-      read_nonzero_u64 (source, source_offset, "source node generation");
-    result.source.owner_id = read_text8 (source, source_offset, "source owner ID");
-    result.source.lease_generation =
-      read_nonzero_u64 (source, source_offset, "source owner lease generation");
-    if (result.source_kind == frozen_source_kind_t::spot) {
-        result.source_spot_id = read_text8 (source, source_offset, "source Spot ID");
-    } else if (result.source_kind == frozen_source_kind_t::actor
-               || result.source_kind == frozen_source_kind_t::bound_session) {
-        auto actor_id = read_text8 (source, source_offset, "source Actor ID");
-        const auto generation = read_nonzero_u64 (source, source_offset, "source Actor generation");
-        result.source_actor = std::pair{std::move (actor_id), generation};
-        if (result.source_kind == frozen_source_kind_t::bound_session) {
-            result.source_session_routing_id =
-              read_bytes8 (source, source_offset, "source Session RID");
-            result.source_binding_generation =
-              read_nonzero_u64 (source, source_offset, "source binding generation");
-            result.source_session_sequence =
-              read_nonzero_u64 (source, source_offset, "source Session sequence");
-        }
-    }
-    require_end (source, source_offset, "frozen source");
-    const auto infrastructure = result.kind == frozen_record_kind_t::spot_control
-                                || result.kind == frozen_record_kind_t::send_ready
-                                || result.kind == frozen_record_kind_t::relocation_control;
-    if (infrastructure && result.source_kind != frozen_source_kind_t::node)
-        throw service_wire_error_t ("infrastructure frozen record requires a node source");
-    result.has_metadata = read_bool8 (bytes, offset, "metadata presence");
-    if (result.has_metadata) {
-        if (!metadata_allowed (result.kind))
-            throw service_wire_error_t ("metadata is forbidden for this frozen record kind");
-        result.message_follow_hop_count = read_metadata_frame (
-          bytes, offset,
-          result.kind == frozen_record_kind_t::instance_spot_activation ? &result.instance_metadata
-                                                                        : nullptr);
-    }
-    result.operation.high = read_u64 (bytes, offset);
-    result.operation.low = read_u64 (bytes, offset);
-    result.operation_kind = read_u32 (bytes, offset);
-    if (result.operation_kind > 15)
-        throw service_wire_error_t ("invalid frozen operation kind");
-    const auto reply = read_body16 (bytes, offset, "frozen reply route");
-    std::size_t reply_offset = 0;
-    if (!reply.empty ())
-        result.reply_route_id = read_nonzero_u64 (reply, reply_offset, "reply route ID");
-    require_end (reply, reply_offset, "frozen reply route");
-    auto body = read_frozen_body (bytes, offset, result.kind, capture_flow);
-    validate_operation_matrix (result, body.instance_request);
-    result.target = std::move (body.target);
-    result.instance_route = std::move (body.instance_route);
-    result.application = std::move (body.application);
-    result.canonical_bytes.assign (bytes.begin (),
-                                   bytes.begin () + static_cast<std::ptrdiff_t> (offset));
-    consumed = offset;
-    return result;
-}
-
-frozen_record_t decode_frozen_record (std::span<const std::uint8_t> bytes, bool capture_flow)
-{
-    std::size_t consumed = 0;
-    auto result = decode_frozen_record_prefix (bytes, consumed, capture_flow);
-    require_end (bytes, consumed, "frozen record");
-    return result;
-}
-
-std::vector<std::uint8_t> encode_frozen_record (const frozen_record_t &record)
-{
-    if (record.canonical_bytes.empty ())
-        throw service_wire_error_t ("canonical frozen record bytes must not be empty");
-    const auto decoded = decode_frozen_record (record.canonical_bytes);
-    auto expected = record;
-    expected.canonical_bytes = decoded.canonical_bytes;
-    if (decoded != expected)
-        throw service_wire_error_t ("frozen record summary does not match its canonical bytes");
-    return record.canonical_bytes;
-}
-
-frozen_record_t build_frozen_application_record (frozen_application_record_t record,
-                                                 bool include_canonical)
-{
-    const auto kind = static_cast<std::uint8_t> (record.kind);
-    const auto spot = kind == 5 || kind == 6;
-    const auto actor = kind == 9 || kind == 10;
-    const auto instance = record.kind == frozen_record_kind_t::instance_spot_activation;
-    const auto *activation = std::get_if<frozen_instance_spot_application_body_t> (&record.body);
-    if (!(spot && std::holds_alternative<frozen_spot_application_body_t> (record.body))
-        && !(actor && std::holds_alternative<frozen_actor_application_body_t> (record.body))
-        && !(instance && activation)) {
-        throw service_wire_error_t ("typed frozen application body does not match its record kind");
-    }
-    const auto source_kind = static_cast<std::uint8_t> (record.source_kind);
-    if (source_kind < 1 || source_kind > 4)
-        throw service_wire_error_t ("invalid frozen source kind");
-    if (record.message_follow_hop_count > messageFollowHopCount)
-        throw service_wire_error_t ("invalid Message Follow hop count");
-    if ((!record.metadata.empty () || record.message_follow_hop_count != 0)
-        && !metadata_allowed (record.kind))
-        throw service_wire_error_t ("metadata is forbidden for this frozen record kind");
-
-    std::vector<std::uint8_t> bytes;
-    if (include_canonical) {
-        bytes = {static_cast<std::uint8_t> (record.kind),
-                 static_cast<std::uint8_t> (record.source_kind)};
-        append_frozen_source (bytes, record);
-        append_frozen_metadata (bytes, record.metadata, record.message_follow_hop_count);
-        append_u64 (bytes, record.operation.high);
-        append_u64 (bytes, record.operation.low);
-        append_u32 (bytes, record.operation_kind);
-        if (record.reply_route_id) {
-            if (*record.reply_route_id == 0)
-                throw service_wire_error_t ("frozen reply route ID is zero");
-            append_u16 (bytes, 8);
-            append_u64 (bytes, *record.reply_route_id);
-        } else {
-            append_u16 (bytes, 0);
-        }
-        if (spot) {
-            append_frozen_spot_route (bytes,
-                                      std::get<frozen_spot_application_body_t> (record.body));
-        } else if (actor) {
-            append_frozen_actor_route (bytes,
-                                       std::get<frozen_actor_application_body_t> (record.body));
-        } else {
-            append_instance_route (bytes, activation->route.target);
-            if (activation->route.source_node_generation == 0)
-                throw service_wire_error_t ("Instance source node generation is zero");
-            append_u64 (bytes, activation->route.source_node_generation);
-            bytes.push_back (activation->request ? 2 : 1);
-        }
-        const auto application = std::visit (
-          [] (const auto &body) { return encode_application_payload (body.application); },
-          record.body);
-        bytes.insert (bytes.end (), application.begin (), application.end ());
-    }
-    /* The typed input has already passed the route and payload checks above.
-     * Build the decoded summary directly instead of parsing the canonical
-     * bytes that this function just produced. This keeps the wire codec's
-     * canonical bytes as the relocation representation while avoiding an
-     * encode/decode round trip on every accepted application message. */
+    validate_frozen_application_capture (record);
     frozen_record_t result;
     result.kind = record.kind;
     result.source_kind = record.source_kind;
@@ -2577,427 +461,188 @@ frozen_record_t build_frozen_application_record (frozen_application_record_t rec
     result.operation = record.operation;
     result.operation_kind = record.operation_kind;
     result.reply_route_id = record.reply_route_id;
-    if (spot) {
-        auto &body = std::get<frozen_spot_application_body_t> (record.body);
+    if (const auto *body = std::get_if<frozen_spot_application_body_t> (&record.body)) {
         result.target = frozen_target_identity_t{
-          relocation_object_kind_t::user_spot, body.target.spot_id,
-          body.target.object_generation,       body.target.target_node_routing_id,
-          body.target.target_node_generation,  body.target.authority_owner_generation,
-          body.expected_owner_lease_generation};
-    } else if (actor) {
-        auto &body = std::get<frozen_actor_application_body_t> (record.body);
+          relocation_object_kind_t::user_spot, body->target.spot_id,
+          body->target.object_generation,     body->target.target_node_routing_id,
+          body->target.target_node_generation, body->target.authority_owner_generation,
+          body->expected_owner_lease_generation};
+    } else if (const auto *body = std::get_if<frozen_actor_application_body_t> (&record.body)) {
         result.target = frozen_target_identity_t{
-          relocation_object_kind_t::actor,    body.target.actor_id,
-          body.target.object_generation,      body.target.target_node_routing_id,
-          body.target.target_node_generation, body.target.authority_owner_generation,
-          body.target.owner_lease_generation};
+          relocation_object_kind_t::actor,    body->target.actor_id,
+          body->target.object_generation,      body->target.target_node_routing_id,
+          body->target.target_node_generation, body->target.authority_owner_generation,
+          body->target.owner_lease_generation};
     } else {
-        result.target = project_instance_target (activation->route.target);
-        result.instance_route = activation->route;
-        result.instance_metadata = std::move (record.metadata);
+        const auto &activation = std::get<frozen_instance_spot_application_body_t> (record.body);
+        result.target = project_instance_target (activation.route.target);
+        result.instance_route = activation.route;
     }
-    validate_operation_matrix (result,
-                               activation ? std::optional{activation->request} : std::nullopt);
+    result.instance_metadata = std::move (record.metadata);
     result.application =
       std::visit ([] (auto &body) { return std::move (body.application); }, record.body);
-    if (include_canonical)
-        result.canonical_bytes = std::move (bytes);
     return result;
-}
-
-frozen_record_t encode_frozen_application_record (frozen_application_record_t record)
-{
-    return build_frozen_application_record (std::move (record), true);
-}
-
-frozen_record_t summarize_frozen_application_record (frozen_application_record_t record)
-{
-    return build_frozen_application_record (std::move (record), false);
 }
 
 namespace
 {
-bool valid_instance_spot_operation (const instance_spot_activation_header_t &record)
+template <class Payload> std::uint64_t application_body_size (const Payload &payload)
 {
-    const bool ready_one_way = record.target.authority_owner_generation != 0 && !record.request;
-    return (record.operation == wire_operation_id_t{}) == ready_one_way
-           && record.request == (record.reply_route_id != 0);
-}
-}
-
-std::vector<std::uint8_t>
-encode_instance_spot_activation_header (const instance_spot_activation_header_t &record)
-{
-    const bool ready = record.target.authority_owner_generation != 0;
-    if (record.target.target_node_generation == 0
-        || (!ready
-            && (record.target.deadline_unix_ms == 0
-                || record.target.deadline_unix_ms
-                     > static_cast<std::uint64_t> (std::numeric_limits<std::int64_t>::max ())))
-        || (ready
-            && (record.target.object_generation == 0 || record.target.owner_id.empty ()
-                || record.target.owner_lease_generation == 0
-                || record.target.store_version.empty ()))
-        || record.source_node_generation == 0 || !valid_instance_spot_operation (record)) {
-        throw service_wire_error_t (
-          "Instance Spot activation contains a zero or inconsistent required field");
-    }
-    std::vector<std::uint8_t> bytes{
-      magic[0], magic[1], wire_major, static_cast<std::uint8_t> (command::instanceSpot),
-      static_cast<std::uint8_t> (record.has_metadata ? static_cast<std::uint8_t> (flag::metadata)
-                                                     : 0)};
-    append_instance_route (bytes, record.target);
-    append_u64 (bytes, record.source_node_generation);
-    append_bytes8 (bytes, record.source_node_routing_id, "source node RID");
-    if (record.source_spot_id) {
-        append_text8 (bytes, *record.source_spot_id, "source SpotId");
+    const auto *parts = payload.parts ();
+    std::uint64_t payload_size = 0;
+    if (parts) {
+        if (parts->size () > std::numeric_limits<std::uint32_t>::max ())
+            throw std::length_error ("framework multipart part count is too large");
+        payload_size = 4;
+        for (const auto &part : *parts) {
+            if (part.size () > std::numeric_limits<std::uint32_t>::max ())
+                throw std::length_error ("framework multipart part is too large");
+            payload_size += 4 + part.size ();
+            if (payload_size > std::numeric_limits<std::uint32_t>::max ())
+                throw service_wire_error_t ("application payload exceeds u32");
+        }
     } else {
-        bytes.push_back (0);
+        payload_size = payload.payload_view ().size ();
     }
-    bytes.push_back (record.request ? 2 : 1);
-    append_u64 (bytes, record.operation.high);
-    append_u64 (bytes, record.operation.low);
-    if (record.request) {
-        append_u64 (bytes, record.reply_route_id);
-    }
-    return bytes;
+    return payload_size;
 }
 
-instance_spot_activation_header_t
-decode_instance_spot_activation_header (std::span<const std::uint8_t> bytes)
+template <class Buffer, class Payload>
+void append_application_body (Buffer &result, const Payload &payload)
 {
-    const auto header = decode_header (bytes);
-    const auto metadata_flag = static_cast<std::uint8_t> (flag::metadata);
-    if (header.kind != command::instanceSpot || (header.flags & ~metadata_flag) != 0) {
-        throw service_wire_error_t ("record is not an Instance Spot activation command");
-    }
-    std::size_t offset = prefix_size;
-    instance_spot_activation_header_t record;
-    record.target = read_instance_route (bytes, offset);
-    const bool ready = record.target.authority_owner_generation != 0;
-    record.source_node_generation = read_u64 (bytes, offset);
-    record.source_node_routing_id = read_bytes8 (bytes, offset, "source node RID");
-    if (offset >= bytes.size ()) {
-        throw service_wire_error_t ("Instance Spot activation source SpotId is truncated");
-    }
-    if (bytes[offset] == 0) {
-        ++offset;
+    const auto *parts = payload.parts ();
+    if (parts) {
+        append_u32 (result, static_cast<std::uint32_t> (parts->size ()));
+        for (const auto &part : *parts) {
+            append_u32 (result, static_cast<std::uint32_t> (part.size ()));
+            if constexpr (requires { part.append_to (result); }) {
+                part.append_to (result);
+            } else {
+                const auto bytes = part.bytes ();
+                if (!bytes.empty ()) {
+                    const auto *begin = reinterpret_cast<const std::uint8_t *> (bytes.data ());
+                    result.insert (result.end (), begin, begin + bytes.size ());
+                }
+            }
+        }
     } else {
-        record.source_spot_id = read_text8 (bytes, offset, "source SpotId");
+        const auto &bytes = payload.payload_view ();
+        result.insert (result.end (), bytes.begin (), bytes.end ());
     }
-    if (offset >= bytes.size ()) {
-        throw service_wire_error_t ("Instance Spot activation operation kind is truncated");
-    }
-    const auto operation_kind = bytes[offset++];
-    if (operation_kind != 1 && operation_kind != 2) {
-        throw service_wire_error_t ("Instance Spot activation operation kind is invalid");
-    }
-    record.request = operation_kind == 2;
-    record.operation.high = read_u64 (bytes, offset);
-    record.operation.low = read_u64 (bytes, offset);
-    if (record.request) {
-        record.reply_route_id = read_u64 (bytes, offset);
-    }
-    record.has_metadata = (header.flags & metadata_flag) != 0;
-    if (offset != bytes.size ()
-        || (!ready
-            && (record.target.deadline_unix_ms == 0
-                || record.target.deadline_unix_ms
-                     > static_cast<std::uint64_t> (std::numeric_limits<std::int64_t>::max ())))
-        || record.source_node_generation == 0 || !valid_instance_spot_operation (record)) {
-        throw service_wire_error_t ("Instance Spot activation contains invalid or trailing fields");
-    }
-    return record;
 }
 
-std::vector<std::uint8_t>
-encode_instance_spot_follow_header (const instance_spot_activation_header_t &source,
-                                    const spot_route_fence_t &target,
-                                    std::uint8_t hop)
+[[noreturn]] void throw_recovery_validation_error (const service_wire::ValidationError &error)
 {
-    namespace wire = generated::detail;
-    wire::instanceSpotFollow_55_t follow{
-      .flags = source.has_metadata ? static_cast<std::uint8_t> (flag::metadata) : std::uint8_t{0},
-      .sourceNodeGeneration = {source.source_node_generation},
-      .sourceNodeRid = {source.source_node_routing_id},
-      .sourceSpotId = {source.source_spot_id},
-      .messageFollowHopCount = {hop},
-      .targetSpot = {{{target.spot_id}, {target.object_generation}},
-                     {target.target_node_routing_id},
-                     {target.target_node_generation},
-                     {target.authority_owner_generation},
-                     {target.owner_lease_generation}}};
-    wire::writer_t writer;
-    if (wire::encode_head_instanceSpotFollow_55 (writer, follow) != wire::error_code::ok)
-        throw service_wire_error_t ("invalid Instance Spot Follow header");
-    return std::move (writer.data);
+    throw service_wire_error_t (std::string (error.rule) + " " + std::string (error.field.view ()));
 }
-
-instance_spot_activation_header_t
-decode_instance_spot_follow_header (std::span<const std::uint8_t> bytes)
-{
-    namespace wire = generated::detail;
-    wire::reader_t reader (bytes);
-    wire::instanceSpotFollow_55_t follow;
-    if (wire::decode_head_instanceSpotFollow_55 (reader, follow) != wire::error_code::ok)
-        throw service_wire_error_t ("invalid Instance Spot Follow header");
-    const auto &target = follow.targetSpot;
-    return {.target = {.target_node_routing_id = target.targetNodeRid.value,
-                       .target_node_generation = target.targetNodeGeneration.value,
-                       .spot_id = target.spot.spotId.value,
-                       .object_generation = target.spot.objectGeneration.value,
-                       .authority_owner_generation = target.expectedAuthorityOwnerGeneration.value,
-                       .owner_lease_generation = target.expectedOwnerLeaseGeneration.value},
-            .source_node_generation = follow.sourceNodeGeneration.value,
-            .source_node_routing_id = std::move (follow.sourceNodeRid.value),
-            .source_spot_id = std::move (follow.sourceSpotId.value),
-            .has_metadata = (follow.flags & static_cast<std::uint8_t> (flag::metadata)) != 0,
-            .message_follow_hop_count = follow.messageFollowHopCount.value};
-}
+} // namespace
 
 std::vector<std::uint8_t>
 encode_instance_activation_recovery (const instance_activation_recovery_t &record)
 {
+    namespace wire = service_wire;
     const auto &activation = record.activation;
-    if (activation.has_metadata != record.metadata.has_value ()) {
-        throw service_wire_error_t (
-          "Instance activation recovery metadata presence is inconsistent");
-    }
-    /* Reuse command-39 validation without persisting its transport prefix. */
-    (void) encode_instance_spot_activation_header (activation);
-    std::vector<std::uint8_t> body;
-    append_text8 (body, activation.target.spot_id, "target SpotId");
-    append_text8 (body, activation.target.stable_type, "stable type");
-    append_text8 (body, activation.target.mesh_name, "target MeshName");
-    append_bytes8 (body, activation.target.target_node_routing_id, "target node RID");
-    append_u64 (body, activation.target.target_node_generation);
-    append_text8 (body, activation.target.descriptor_version, "target descriptor version");
-    append_bytes8 (body, activation.source_node_routing_id, "source node RID");
-    append_u64 (body, activation.source_node_generation);
-    body.push_back (activation.source_spot_id ? 1 : 0);
+    const auto &target = activation.target;
+    wire::pb::InstanceActivationRecoveryV2 recovery;
+    recovery.set_target_spot_id (target.spot_id);
+    recovery.set_stable_type (target.stable_type);
+    recovery.set_target_mesh_name (target.mesh_name);
+    recovery.set_target_node_rid (target.target_node_routing_id.data (),
+                                  target.target_node_routing_id.size ());
+    recovery.set_target_node_generation (target.target_node_generation);
+    recovery.set_target_descriptor_version (target.descriptor_version);
+    recovery.set_source_node_rid (activation.source_node_routing_id.data (),
+                                  activation.source_node_routing_id.size ());
+    recovery.set_source_node_generation (activation.source_node_generation);
     if (activation.source_spot_id)
-        append_text8 (body, *activation.source_spot_id, "source SpotId");
-    body.push_back (activation.request ? 2 : 1);
-    append_u64 (body, activation.operation.high);
-    append_u64 (body, activation.operation.low);
+        recovery.set_source_spot_id (*activation.source_spot_id);
+    recovery.set_operation_kind (activation.request ? wire::pb::INSTANCE_OPERATION_KIND_REQUEST
+                                                    : wire::pb::INSTANCE_OPERATION_KIND_SEND);
+    recovery.mutable_operation ()->set_high (activation.operation.high);
+    recovery.mutable_operation ()->set_low (activation.operation.low);
     if (activation.request)
-        append_u64 (body, activation.reply_route_id);
-    append_u64 (body, activation.target.deadline_unix_ms);
-    body.push_back (activation.has_metadata ? 1 : 0);
-    if (record.metadata) {
-        if (record.metadata->empty ())
-            throw service_wire_error_t ("Instance activation recovery metadata frame is empty");
-        body.insert (body.end (), record.metadata->begin (), record.metadata->end ());
-    }
-    const auto application = encode_application_payload (record.application_payload);
-    body.insert (body.end (), application.begin (), application.end ());
-    if (body.size () > std::numeric_limits<std::uint32_t>::max ()) {
-        throw service_wire_error_t ("Instance activation recovery exceeds u32 body bound");
-    }
-    std::vector<std::uint8_t> result (instance_activation_recovery_prefix.begin (),
-                                      instance_activation_recovery_prefix.end ());
-    append_u16 (result, 0);
-    append_u32 (result, static_cast<std::uint32_t> (body.size ()));
-    result.insert (result.end (), body.begin (), body.end ());
-    append_u32 (result, zlink::framework::detail::crc32c (std::span<const std::uint8_t> (result)));
+        recovery.mutable_reply_route ()->set_reply_route_id (activation.reply_route_id);
+    recovery.set_deadline_unix_ms (target.deadline_unix_ms);
+
+    instance_spot_wire::write_metadata (record.metadata, recovery);
+
+    constexpr auto format = wire::DURABLE::InstanceActivationRecoveryV2;
+    constexpr auto max_body = format.maxEnvelopeBytes - wire::DURABLE_OVERHEAD;
+    const auto payload_size = application_body_size (record.application_payload);
+    if (payload_size > max_body)
+        throw service_wire_error_t ("Instance activation payload exceeds durable envelope bound");
+    auto &descriptor = *recovery.mutable_payload_descriptor ();
+    descriptor.set_packet_name (record.application_payload.packet_name ());
+    descriptor.set_content_type (record.application_payload.content_type ());
+    auto &payload = *recovery.mutable_payload ();
+    payload.reserve (payload_size);
+    append_application_body (payload, record.application_payload);
+
+    if (const auto error = wire::validate (recovery))
+        throw_recovery_validation_error (*error);
+    const auto body_size = recovery.ByteSizeLong ();
+    std::vector<std::uint8_t> bytes (body_size + wire::DURABLE_OVERHEAD);
+    // Write directly into the envelope's body region.
+    auto output = std::as_writable_bytes (std::span (bytes));
+    auto body = output.subspan (wire::DURABLE_OVERHEAD - sizeof (std::uint32_t), body_size);
+    if (!recovery.SerializeToArray (body.data (), static_cast<int> (body.size ())))
+        throw service_wire_error_t ("Instance activation protobuf serialization failed");
+    if (const auto sealed = wire::seal_durable (format, body, output);
+        std::holds_alternative<wire::ValidationError> (sealed))
+        throw_recovery_validation_error (std::get<wire::ValidationError> (sealed));
+    return bytes;
+}
+
+instance_activation_recovery_t decode_instance_activation_recovery (
+  std::span<const std::uint8_t> bytes)
+{
+    namespace wire = service_wire;
+    const auto opened =
+      wire::open_durable (wire::DURABLE::InstanceActivationRecoveryV2, std::as_bytes (bytes));
+    if (const auto *error = std::get_if<wire::ValidationError> (&opened))
+        throw_recovery_validation_error (*error);
+    const auto body = std::get<wire::ByteView> (opened);
+    wire::pb::InstanceActivationRecoveryV2 recovery;
+    if (!recovery.ParseFromArray (body.data (), static_cast<int> (body.size ())))
+        throw service_wire_error_t ("Instance activation protobuf parsing failed");
+    if (const auto error = wire::validate (recovery))
+        throw_recovery_validation_error (*error);
+
+    const auto copy_bytes = [] (const std::string &value) -> std::vector<std::uint8_t> {
+        return {value.begin (), value.end ()};
+    };
+    instance_activation_recovery_t result;
+    auto &activation = result.activation;
+    auto &target = activation.target;
+    target.target_node_routing_id = copy_bytes (recovery.target_node_rid ());
+    target.target_node_generation = recovery.target_node_generation ();
+    target.spot_id = recovery.target_spot_id ();
+    target.mesh_name = recovery.target_mesh_name ();
+    target.stable_type = recovery.stable_type ();
+    target.descriptor_version = recovery.target_descriptor_version ();
+    target.deadline_unix_ms = recovery.deadline_unix_ms ();
+    activation.source_node_generation = recovery.source_node_generation ();
+    activation.source_node_routing_id = copy_bytes (recovery.source_node_rid ());
+    if (recovery.has_source_spot_id ())
+        activation.source_spot_id = recovery.source_spot_id ();
+    activation.request = recovery.operation_kind () == wire::pb::INSTANCE_OPERATION_KIND_REQUEST;
+    activation.operation = {recovery.operation ().high (), recovery.operation ().low ()};
+    activation.reply_route_id = recovery.reply_route ().reply_route_id ();
+    result.metadata = instance_spot_wire::read_metadata (recovery.metadata ());
+    activation.has_metadata = result.metadata.has_value ();
+    if (recovery.has_payload ())
+        result.application_payload = application_payload_t{
+          recovery.payload_descriptor ().packet_name (),
+          recovery.payload_descriptor ().content_type (), copy_bytes (recovery.payload ())};
     return result;
-}
-
-instance_activation_recovery_t
-decode_instance_activation_recovery (std::span<const std::uint8_t> bytes, bool capture_flow)
-{
-    if (bytes.size () < instance_activation_recovery_minimum_size
-        || !std::equal (instance_activation_recovery_prefix.begin (),
-                        instance_activation_recovery_prefix.end (), bytes.begin ())) {
-        throw service_wire_error_t ("Instance activation recovery prefix is invalid");
-    }
-    std::size_t offset = instance_activation_recovery_prefix.size ();
-    if (read_u16 (bytes, offset) != 0) {
-        throw service_wire_error_t ("Instance activation recovery flags are invalid");
-    }
-    const auto body_length = read_u32 (bytes, offset);
-    if (body_length != bytes.size () - offset - 4) {
-        throw service_wire_error_t (
-          "Instance activation recovery body length does not match frame");
-    }
-    std::size_t checksum_offset = bytes.size () - 4;
-    auto checksum_read_offset = checksum_offset;
-    const auto expected_checksum = read_u32 (bytes, checksum_read_offset);
-    if (expected_checksum != zlink::framework::detail::crc32c (bytes.first (checksum_offset))) {
-        throw service_wire_error_t ("Instance activation recovery checksum mismatch");
-    }
-    const auto body_end = checksum_offset;
-    instance_activation_recovery_t record;
-    auto &activation = record.activation;
-    activation.target.spot_id = read_text8 (bytes, offset, "target SpotId");
-    activation.target.stable_type = read_text8 (bytes, offset, "stable type");
-    activation.target.mesh_name = read_text8 (bytes, offset, "target MeshName");
-    activation.target.target_node_routing_id = read_bytes8 (bytes, offset, "target node RID");
-    activation.target.target_node_generation = read_u64 (bytes, offset);
-    activation.target.descriptor_version = read_text8 (bytes, offset, "target descriptor version");
-    activation.source_node_routing_id = read_bytes8 (bytes, offset, "source node RID");
-    activation.source_node_generation = read_u64 (bytes, offset);
-    if (offset >= body_end)
-        throw service_wire_error_t ("Instance activation recovery source SpotId is truncated");
-    const auto has_source_spot = bytes[offset++];
-    if (has_source_spot == 1)
-        activation.source_spot_id = read_text8 (bytes, offset, "source SpotId");
-    else if (has_source_spot != 0)
-        throw service_wire_error_t ("Instance activation recovery source SpotId flag is invalid");
-    if (offset >= body_end || (bytes[offset] != 1 && bytes[offset] != 2))
-        throw service_wire_error_t ("Instance activation recovery operation kind is invalid");
-    activation.request = bytes[offset++] == 2;
-    activation.operation.high = read_u64 (bytes, offset);
-    activation.operation.low = read_u64 (bytes, offset);
-    if (activation.request)
-        activation.reply_route_id = read_u64 (bytes, offset);
-    activation.target.deadline_unix_ms = read_u64 (bytes, offset);
-    if (offset >= body_end || bytes[offset] > 1)
-        throw service_wire_error_t ("Instance activation recovery metadata flag is invalid");
-    activation.has_metadata = bytes[offset++] == 1;
-    if (activation.has_metadata) {
-        /* metadata-frame v1: version u8, entry count u16, then
-         * text8 key and u16-length value for each entry. Keep the exact bytes. */
-        const auto metadata_start = offset;
-        if (offset >= body_end || bytes[offset++] != 1)
-            throw service_wire_error_t ("Instance activation recovery metadata version is invalid");
-        if (offset >= body_end)
-            throw service_wire_error_t ("Instance activation recovery metadata count is truncated");
-        const auto count = bytes[offset++];
-        for (std::uint16_t index = 0; index < count; ++index) {
-            (void) read_text8 (bytes, offset, "metadata key");
-            const auto value_length = read_u16 (bytes, offset);
-            if (body_end - offset < value_length)
-                throw service_wire_error_t (
-                  "Instance activation recovery metadata value is truncated");
-            offset += value_length;
-        }
-        record.metadata =
-          std::vector<std::uint8_t> (bytes.begin () + static_cast<std::ptrdiff_t> (metadata_start),
-                                     bytes.begin () + static_cast<std::ptrdiff_t> (offset));
-    }
-    if (offset >= body_end)
-        throw service_wire_error_t ("Instance activation recovery application payload is missing");
-    /* flow-correlation §4: forward the capture gate for the recovered
-     * payload's observation-only flow pair. */
-    record.application_payload =
-      decode_application_payload (bytes.subspan (offset, body_end - offset), capture_flow);
-    activation.has_metadata = record.metadata.has_value ();
-    (void) encode_instance_spot_activation_header (activation);
-    return record;
-}
-
-std::vector<std::uint8_t> encode_user_spot_create_header (const user_spot_create_header_t &record)
-{
-    return generated_codec_call ([&] {
-        return encode_user_spot_create_47 (
-          {record.correlation, to_generated (record.operation), record.source_node_routing_id,
-           record.source_node_generation, record.spot_id, record.stable_type,
-           to_generated (record.reservation), record.deadline_unix_ms});
-    });
-}
-
-user_spot_create_header_t decode_user_spot_create_header (std::span<const std::uint8_t> bytes)
-{
-    const auto generated =
-      generated_codec_call ([&] { return decode_user_spot_create_47 (wire_bytes (bytes)); });
-    return {generated.correlation,
-            from_generated (generated.operation),
-            generated.source_node_rid,
-            generated.source_node_generation,
-            generated.spot_id,
-            generated.stable_type,
-            from_generated (generated.reservation),
-            generated.deadline_unix_ms};
-}
-
-std::vector<std::uint8_t> encode_actor_create_header (const actor_create_header_t &record)
-{
-    return generated_codec_call ([&] {
-        return encode_actor_create_49 (
-          {record.correlation, to_generated (record.operation), record.source_node_routing_id,
-           record.source_node_generation, record.actor_id, record.stable_type,
-           to_generated (record.reservation), record.deadline_unix_ms});
-    });
-}
-
-actor_create_header_t decode_actor_create_header (std::span<const std::uint8_t> bytes)
-{
-    const auto generated =
-      generated_codec_call ([&] { return decode_actor_create_49 (wire_bytes (bytes)); });
-    return {generated.correlation,
-            from_generated (generated.operation),
-            generated.source_node_rid,
-            generated.source_node_generation,
-            generated.actor_id,
-            generated.stable_type,
-            from_generated (generated.reservation),
-            generated.deadline_unix_ms};
-}
-
-std::vector<std::uint8_t> encode_user_spot_close_header (const user_spot_close_header_t &record)
-{
-    return generated_codec_call ([&] {
-        return encode_user_spot_close_48 (
-          {record.correlation,
-           to_generated (record.operation),
-           record.source_node_routing_id,
-           record.source_node_generation,
-           {record.target.spot_id, record.target.object_generation,
-            record.target.target_node_routing_id, record.target.target_node_generation,
-            record.target.authority_owner_generation, record.target.expected_store_version},
-           record.deadline_unix_ms});
-    });
-}
-
-user_spot_close_header_t decode_user_spot_close_header (std::span<const std::uint8_t> bytes)
-{
-    const auto generated =
-      generated_codec_call ([&] { return decode_user_spot_close_48 (wire_bytes (bytes)); });
-    return {generated.correlation,
-            from_generated (generated.operation),
-            generated.source_node_rid,
-            generated.source_node_generation,
-            {generated.target.spot_id, generated.target.object_generation,
-             generated.target.target_node_rid, generated.target.target_node_generation,
-             generated.target.expected_authority_owner_generation,
-             generated.target.expected_store_version},
-            generated.deadline_unix_ms};
-}
-
-service_wire_header_t decode_header (std::span<const std::uint8_t> bytes)
-{
-    if (bytes.size () < prefix_size) {
-        throw service_wire_error_t ("truncated service wire prefix");
-    }
-    if (bytes[0] != magic[0] || bytes[1] != magic[1]) {
-        throw service_wire_error_t ("invalid service wire magic");
-    }
-    if (bytes[2] != wire_major) {
-        throw service_wire_error_t ("unsupported service wire major");
-    }
-    return service_wire_header_t{static_cast<command> (bytes[3]), bytes[4]};
-}
-
-std::string decode_channel_send_header (std::span<const std::uint8_t> bytes)
-{
-    const auto header = decode_header (bytes);
-    if (header.kind != command::channelSend || header.flags != 0) {
-        throw service_wire_error_t ("frame is not a channelSend header");
-    }
-    std::size_t offset = prefix_size;
-    auto channel_name = read_text8 (bytes, offset, "channel name");
-    if (offset != bytes.size ()) {
-        throw service_wire_error_t ("channelSend header has trailing bytes");
-    }
-    return channel_name;
 }
 
 namespace
 {
 bool framework_multipart_profile (std::string_view packet, std::string_view content) noexcept
 {
-    return packet == framework_multipart_packet_name && content == framework_multipart_content_type;
+    return packet == service_wire::CONSTANTS.frameworkMultipartPacketName
+           && content == service_wire::CONSTANTS.frameworkMultipartContentType;
 }
 
 application_payload_t::multipart_t
@@ -3011,29 +656,27 @@ retain_application_messages (std::span<const zlink::message_t> parts)
 }
 } // namespace
 
-namespace
+const std::string &framework_multipart_packet_name_text ()
 {
-const std::string &multipart_packet_name_text ()
-{
-    static const std::string value (framework_multipart_packet_name);
+    static const std::string value (service_wire::CONSTANTS.frameworkMultipartPacketName);
     return value;
 }
-const std::string &multipart_content_type_text ()
+
+const std::string &framework_multipart_content_type_text ()
 {
-    static const std::string value (framework_multipart_content_type);
+    static const std::string value (service_wire::CONSTANTS.frameworkMultipartContentType);
     return value;
 }
-} // namespace
 
 const std::string &application_payload_t::packet_name () const noexcept
 {
-    return parts () || envelope_encoder () ? multipart_packet_name_text ()
+    return parts () || envelope_encoder () ? framework_multipart_packet_name_text ()
                                            : std::get<byte_payload_t> (_body).packet_name;
 }
 
 const std::string &application_payload_t::content_type () const noexcept
 {
-    return parts () || envelope_encoder () ? multipart_content_type_text ()
+    return parts () || envelope_encoder () ? framework_multipart_content_type_text ()
                                            : std::get<byte_payload_t> (_body).content_type;
 }
 
@@ -3045,7 +688,12 @@ application_payload_t::application_payload_t (const application_payload_t &other
     } else if (const auto *parts = other.parts ()) {
         _body = retain_application_messages (*parts);
     } else {
-        _body = std::get<byte_payload_t> (other._body);
+        const auto &body = std::get<byte_payload_t> (other._body);
+        if (const auto *frame = other.service_frame ())
+            _body = byte_payload_t{body.packet_name, body.content_type, frame->copy ()};
+        else
+            _body = byte_payload_t{body.packet_name, body.content_type,
+                                   std::get<std::vector<std::uint8_t>> (body.bytes)};
     }
 }
 
@@ -3067,10 +715,46 @@ application_payload_t::from_envelope_encoder (application_envelope_encoder_t enc
 void application_payload_t::materialize_envelope () const
 {
     if (const auto *encode = envelope_encoder ()) {
-        auto frame = (*encode) (flow_id, flow_origin);
-        auto decoded = decode_application_payload (message_bytes (frame));
-        _body = std::move (decoded._body);
+        _body = byte_payload_t{framework_multipart_packet_name_text (), framework_multipart_content_type_text (),
+                               encode->encode_service_payload ()};
     }
+}
+
+application_payload_t application_payload_t::from_service_frame (
+  std::string packet, std::string content, zlink::message_t frame)
+{
+    application_payload_t result;
+    result._body = byte_payload_t{std::move (packet), std::move (content), std::move (frame)};
+    return result;
+}
+
+const zlink::message_t *application_payload_t::service_frame () const noexcept
+{
+    const auto *body = std::get_if<byte_payload_t> (&_body);
+    return body ? std::get_if<zlink::message_t> (&body->bytes) : nullptr;
+}
+
+std::span<const std::uint8_t> application_payload_t::payload_view () const
+{
+    materialize_envelope ();
+    if (const auto *frame = service_frame ())
+        return message_bytes (*frame);
+    return std::get<std::vector<std::uint8_t>> (std::get<byte_payload_t> (_body).bytes);
+}
+
+const std::vector<std::uint8_t> &application_payload_t::payload_bytes () const
+{
+    materialize_envelope ();
+    auto &bytes = std::get<byte_payload_t> (_body).bytes;
+    if (const auto *frame = service_frame ())
+        bytes = frame->to_bytes ();
+    return std::get<std::vector<std::uint8_t>> (bytes);
+}
+
+std::vector<std::uint8_t> &application_payload_t::payload_bytes ()
+{
+    (void) std::as_const (*this).payload_bytes ();
+    return std::get<std::vector<std::uint8_t>> (std::get<byte_payload_t> (_body).bytes);
 }
 
 application_payload_t application_payload_t::from_parts (const multipart_t &parts)
@@ -3147,8 +831,10 @@ application_payload_t::multipart_t retained_application_parts (const application
         return retain_application_messages (
           std::span<const zlink::message_t> (*parts).first (count));
     }
+    if (const auto *frame = payload.service_frame (); frame && !header_only)
+        return decode_service_multipart (frame->copy ());
     std::size_t index = 0;
-    return decode_application_parts_bytes (payload.payload_bytes (), [&] (auto bytes) {
+    return decode_application_parts_bytes (payload.payload_view (), [&] (auto bytes) {
         // Validate the whole frame stream, retaining only the requested header bytes.
         return !header_only || index++ == 0 ? zlink::message_t::from (bytes) : zlink::message_t{};
     });
@@ -3175,7 +861,7 @@ std::size_t decode_application_part_views (const application_payload_t &payload,
             append (part.bytes ());
     } else {
         read_application_parts_bytes (
-          payload.payload_bytes (), [] (auto) {},
+          payload.payload_view (), [] (auto) {},
           [&] (auto bytes) { append (std::as_bytes (bytes)); });
     }
     return written;
@@ -3189,15 +875,14 @@ zlink::message_t decode_application_header (const application_payload_t &payload
     return std::move (parts.front ());
 }
 
-bool operator== (const application_payload_t &left, const application_payload_t &right)
+bool same_application_body (const application_payload_t &left, const application_payload_t &right)
 {
-    if (left.packet_name () != right.packet_name () || left.content_type () != right.content_type ()
-        || left.flow_id != right.flow_id || left.flow_origin != right.flow_origin)
+    if (left.packet_name () != right.packet_name () || left.content_type () != right.content_type ())
         return false;
     const auto *left_parts = left.parts ();
     const auto *right_parts = right.parts ();
     if (!left_parts && !right_parts)
-        return left.payload_bytes () == right.payload_bytes ();
+        return std::ranges::equal (left.payload_view (), right.payload_view ());
     if (left_parts && right_parts) {
         if (left_parts == right_parts)
             return true;
@@ -3213,7 +898,7 @@ bool operator== (const application_payload_t &left, const application_payload_t 
         return true;
     }
     const auto &parts = left_parts ? *left_parts : *right_parts;
-    const auto &bytes = left_parts ? right.payload_bytes () : left.payload_bytes ();
+    const auto &bytes = left_parts ? right.payload_view () : left.payload_view ();
     std::size_t offset = 0;
     if (bytes.size () < 4 || read_u32 (bytes, offset) != parts.size ())
         return false;
@@ -3231,8 +916,13 @@ bool operator== (const application_payload_t &left, const application_payload_t 
     return offset == bytes.size ();
 }
 
-template <typename Buffer, typename Payload>
-Buffer encode_application_payload_into (const Payload &payload)
+bool operator== (const application_payload_t &left, const application_payload_t &right)
+{
+    return left.flow_id == right.flow_id && left.flow_origin == right.flow_origin
+           && same_application_body (left, right);
+}
+
+std::vector<std::uint8_t> encode_application_payload (const application_payload_t &payload)
 {
     if (payload.flow_id.has_value () != payload.flow_origin.has_value ()) {
         throw service_wire_error_t (
@@ -3241,53 +931,21 @@ Buffer encode_application_payload_into (const Payload &payload)
     if (payload.flow_id && !flow_id_t::is_valid (*payload.flow_id)) {
         throw service_wire_error_t ("application payload flow id is invalid");
     }
-    const auto *parts = payload.parts ();
-    std::uint64_t payload_size = 0;
-    if (parts) {
-        if (parts->size () > std::numeric_limits<std::uint32_t>::max ())
-            throw std::length_error ("framework multipart part count is too large");
-        payload_size = 4;
-        for (const auto &part : *parts) {
-            if (part.size () > std::numeric_limits<std::uint32_t>::max ())
-                throw std::length_error ("framework multipart part is too large");
-            payload_size += 4 + part.size ();
-            if (payload_size > std::numeric_limits<std::uint32_t>::max ())
-                throw service_wire_error_t ("application payload exceeds u32");
-        }
-    } else {
-        payload_size = payload.payload_bytes ().size ();
-    }
+    const auto payload_size = application_body_size (payload);
     const auto body_size = std::uint64_t{6} + payload.packet_name ().size ()
                            + payload.content_type ().size () + payload_size
                            + (payload.flow_id ? 2 + payload.flow_id->size () : 0);
-    if (body_size > std::numeric_limits<std::uint32_t>::max ()) {
+    if (body_size > service_wire::BOUNDS.uint32Max) {
         throw service_wire_error_t ("application payload envelope exceeds u32");
     }
-    auto result = allocate_wire_buffer<Buffer> (5 + body_size);
+    auto result = allocate_wire_buffer<std::vector<std::uint8_t>> (5 + body_size);
     result.push_back (payload.flow_id ? application_payload_flow_version
                                       : application_payload_version);
     append_u32 (result, static_cast<std::uint32_t> (body_size));
     append_text8 (result, payload.packet_name (), "packet name");
     append_text8 (result, payload.content_type (), "content type");
     append_u32 (result, static_cast<std::uint32_t> (payload_size));
-    if (parts) {
-        append_u32 (result, static_cast<std::uint32_t> (parts->size ()));
-        for (const auto &part : *parts) {
-            append_u32 (result, static_cast<std::uint32_t> (part.size ()));
-            if constexpr (requires { part.append_to (result); }) {
-                part.append_to (result);
-            } else {
-                const auto bytes = part.bytes ();
-                if (!bytes.empty ()) {
-                    const auto *begin = reinterpret_cast<const std::uint8_t *> (bytes.data ());
-                    result.insert (result.end (), begin, begin + bytes.size ());
-                }
-            }
-        }
-    } else {
-        const auto &bytes = payload.payload_bytes ();
-        result.insert (result.end (), bytes.begin (), bytes.end ());
-    }
+    append_application_body (result, payload);
     if (payload.flow_id) {
         append_text8 (result, *payload.flow_id, "flow id");
         result.push_back (static_cast<std::uint8_t> (*payload.flow_origin));
@@ -3295,18 +953,22 @@ Buffer encode_application_payload_into (const Payload &payload)
     return result;
 }
 
-std::vector<std::uint8_t> encode_application_payload (const application_payload_t &payload)
+std::vector<std::uint8_t> encode_raw_application_payload (const application_payload_t &payload)
 {
-    if (const auto *encode = payload.envelope_encoder ())
-        return (*encode) (payload.flow_id, payload.flow_origin).to_bytes ();
-    return encode_application_payload_into<std::vector<std::uint8_t>> (payload);
+    auto result = allocate_wire_buffer<std::vector<std::uint8_t>> (application_body_size (payload));
+    append_application_body (result, payload);
+    return result;
 }
 
-zlink::message_t encode_application_payload_message (const application_payload_t &payload)
+zlink::message_t encode_service_payload_frame (const application_payload_t &application)
 {
-    if (const auto *encode = payload.envelope_encoder ())
-        return (*encode) (payload.flow_id, payload.flow_origin);
-    return encode_application_payload_into<native_wire_writer_t> (payload).take ();
+    if (const auto *encode = application.envelope_encoder ())
+        return encode->encode_service_payload ();
+    if (const auto *frame = application.service_frame ())
+        return frame->copy ();
+    auto result = native_wire_writer_t (application_body_size (application));
+    append_application_body (result, application);
+    return std::move (result).take ();
 }
 
 namespace
@@ -3330,27 +992,23 @@ struct envelope_part_t
 struct envelope_parts_t
 {
     std::array<envelope_part_t, 2> messages;
-    std::optional<std::string> flow_id;
-    std::optional<flow_origin_t> flow_origin;
     const auto *parts () const noexcept { return &messages; }
-    const std::string &packet_name () const noexcept { return multipart_packet_name_text (); }
-    const std::string &content_type () const noexcept { return multipart_content_type_text (); }
-    std::span<const std::uint8_t> payload_bytes () const noexcept { return {}; }
+    const std::string &packet_name () const noexcept { return framework_multipart_packet_name_text (); }
+    const std::string &content_type () const noexcept { return framework_multipart_content_type_text (); }
+    std::span<const std::uint8_t> payload_view () const noexcept { return {}; }
 };
 } // namespace
 
 zlink::message_t
 encode_application_envelope_message (std::size_t header_size,
                                      const std::function<void (std::span<std::byte>)> &write_header,
-                                     std::span<const std::byte> body,
-                                     const std::optional<std::string> &flow_id,
-                                     std::optional<flow_origin_t> flow_origin)
+                                     std::span<const std::byte> body)
 {
     envelope_parts_t payload{{envelope_part_t{header_size, &write_header, {}},
-                              envelope_part_t{body.size (), nullptr, body}},
-                             flow_id,
-                             flow_origin};
-    return encode_application_payload_into<native_wire_writer_t> (payload).take ();
+                              envelope_part_t{body.size (), nullptr, body}}};
+    auto frame = native_wire_writer_t (application_body_size (payload));
+    append_application_body (frame, payload);
+    return std::move (frame).take ();
 }
 
 namespace
@@ -3422,39 +1080,12 @@ application_payload_t decode_application_payload (std::span<const std::uint8_t> 
       });
 }
 
-namespace
+std::pmr::vector<std::span<const std::byte>> decode_service_multipart_views (
+  std::span<const std::uint8_t> bytes, std::pmr::memory_resource *resource)
 {
-template <typename CreatePart,
-          typename Allocator =
-            std::allocator<std::invoke_result_t<CreatePart, std::span<const std::uint8_t>>>>
-auto decode_application_parts_with (std::span<const std::uint8_t> bytes,
-                                    bool capture_flow,
-                                    CreatePart create_part,
-                                    Allocator allocator = {})
-{
-    return decode_application_payload_bytes (
-      bytes, capture_flow,
-      [create_part, allocator] (auto packet_name, auto content_type, auto body, auto, auto) {
-          if (!framework_multipart_profile (packet_name, content_type))
-              throw service_wire_error_t ("framework application payload profile is unsupported");
-          return decode_application_parts_bytes (body, create_part, allocator);
-      });
-}
-} // namespace
-
-std::vector<std::span<const std::byte>>
-decode_application_part_views (std::span<const std::uint8_t> bytes, bool capture_flow)
-{
-    return decode_application_parts_with (bytes, capture_flow,
-                                          [] (auto part) { return std::as_bytes (part); });
-}
-
-std::pmr::vector<std::span<const std::byte>> decode_application_part_views (
-  std::span<const std::uint8_t> bytes, bool capture_flow, std::pmr::memory_resource *storage)
-{
-    return decode_application_parts_with (
-      bytes, capture_flow, [] (auto part) { return std::as_bytes (part); },
-      std::pmr::polymorphic_allocator<std::span<const std::byte>> (storage));
+    return decode_application_parts_bytes (
+      bytes, [] (auto part) { return std::as_bytes (part); },
+      std::pmr::polymorphic_allocator<std::span<const std::byte>>{resource});
 }
 
 namespace
@@ -3478,14 +1109,17 @@ struct retained_application_message_t
 };
 }
 
-application_payload_t::multipart_t decode_application_parts (zlink::message_t &&bytes,
-                                                             bool capture_flow)
+namespace
+{
+template <typename Decode>
+application_payload_t::multipart_t retain_application_parts (zlink::message_t &&bytes,
+                                                             Decode decode)
 {
     auto *owner = new retained_application_message_t (std::move (bytes));
     application_payload_t::multipart_t parts;
     try {
-        parts = decode_application_parts_with (
-          message_bytes (owner->bytes), capture_flow, [owner] (auto part) {
+        parts = decode (
+          message_bytes (owner->bytes), [owner] (auto part) {
               owner->references.fetch_add (1, std::memory_order_relaxed);
               auto message = zlink::advanced::external_message_t::from (
                 std::span<std::uint8_t> (const_cast<std::uint8_t *> (part.data ()), part.size ()),
@@ -3509,33 +1143,36 @@ application_payload_t::multipart_t decode_application_parts (zlink::message_t &&
     return parts;
 }
 
+} // namespace
+
+application_payload_t::multipart_t decode_service_multipart (zlink::message_t &&bytes)
+{
+    return retain_application_parts (std::move (bytes), [] (auto data, auto retain) {
+        return decode_application_parts_bytes (data, retain);
+    });
+}
+
+std::size_t service_multipart_hwm_bytes (std::span<const std::uint8_t> bytes)
+{
+    std::size_t application_bytes = 0;
+    read_application_parts_bytes (
+      bytes, [] (auto) {}, [&] (auto part) { application_bytes = part.size (); });
+    return application_bytes;
+}
+
+std::size_t application_payload_hwm_bytes (std::string_view packet, std::string_view content,
+                                           std::span<const std::uint8_t> bytes)
+{
+    return framework_multipart_profile (packet, content)
+             ? service_multipart_hwm_bytes (bytes) : bytes.size ();
+}
+
 std::size_t application_payload_hwm_bytes (const application_payload_t &payload)
 {
-    if (!framework_multipart_profile (payload.packet_name (), payload.content_type ())) {
-        return payload.payload_bytes ().size ();
-    }
     if (const auto *parts = payload.parts ())
         return parts->back ().size ();
-    const std::span<const std::uint8_t> encoded (payload.payload_bytes ());
-    std::size_t offset = 0;
-    const auto count = read_u32 (encoded, offset);
-    if (count == 0 || count > (encoded.size () - offset) / sizeof (std::uint32_t)) {
-        throw service_wire_error_t ("framework multipart part count is invalid");
-    }
-    std::size_t application_bytes = 0;
-    for (std::uint32_t index = 0; index != count; ++index) {
-        const auto part_bytes = read_u32 (encoded, offset);
-        if (part_bytes > encoded.size () - offset) {
-            throw service_wire_error_t ("framework multipart part is truncated");
-        }
-        if (index + 1 == count)
-            application_bytes = part_bytes;
-        offset += part_bytes;
-    }
-    if (offset != encoded.size ()) {
-        throw service_wire_error_t ("framework multipart payload has trailing bytes");
-    }
-    return application_bytes;
+    return application_payload_hwm_bytes (
+      payload.packet_name (), payload.content_type (), payload.payload_view ());
 }
 
 std::size_t application_payload_hwm_bytes (std::span<const std::uint8_t> bytes)
@@ -3574,843 +1211,1726 @@ std::size_t application_payload_hwm_bytes (std::span<const std::uint8_t> bytes)
     if (body_offset != body.size ()) {
         throw service_wire_error_t ("application payload has trailing fields");
     }
-    if (packet_name != framework_multipart_packet_name
-        || content_type != framework_multipart_content_type) {
+    if (packet_name != framework_multipart_packet_name_text ()
+        || content_type != framework_multipart_content_type_text ()) {
         return payload_length;
     }
 
-    std::size_t multipart_offset = 0;
-    const auto count = read_u32 (application, multipart_offset);
-    if (count == 0 || count > (application.size () - multipart_offset) / sizeof (std::uint32_t)) {
-        throw service_wire_error_t ("framework multipart part count is invalid");
-    }
-    std::size_t application_bytes = 0;
-    for (std::uint32_t index = 0; index != count; ++index) {
-        const auto part_bytes = read_u32 (application, multipart_offset);
-        if (part_bytes > application.size () - multipart_offset) {
-            throw service_wire_error_t ("framework multipart part is truncated");
+    return service_multipart_hwm_bytes (application);
+}
+
+bool unsupported_service_hello_version (const service::v1::ServiceRecord &record) noexcept
+{
+    return record.has_hello () && record.hello ().wire_major () != service_wire::CONSTANTS.wireMajor;
+}
+
+bool parse_service_record_head (std::span<const std::uint8_t> head,
+                                service::v1::ServiceRecord &record)
+{
+    return head.size () <= std::numeric_limits<int>::max ()
+           && record.ParseFromArray (head.data (), static_cast<int> (head.size ()))
+           && record.command_case () != service::v1::ServiceRecord::COMMAND_NOT_SET;
+}
+
+void validate_service_record (const service::v1::ServiceRecord &record, std::size_t frame_count,
+                              std::optional<std::size_t> payload_bytes)
+{
+    service_wire::ValidatorContext context;
+    context.frameCount = frame_count;
+    context.payloadBytes = payload_bytes;
+    if (const auto error = service_wire::validate (record, context))
+        throw service_wire_validation_error_t (error->rule, error->field.view ());
+}
+
+namespace
+{
+namespace pb = service::v1;
+
+} // namespace
+
+const service_wire::command_info_t &service_record_command (const pb::ServiceRecord &record)
+{
+    static const auto by_case = [] {
+        // Resolve the oneof fields by schema name; their discriminants are
+        // protobuf implementation details.
+        std::array<const service_wire::command_info_t *,
+                   std::numeric_limits<std::uint8_t>::max () + 1> table{};
+        const auto *descriptor = pb::ServiceRecord::descriptor ();
+        for (const auto &info : service_wire::COMMANDS) {
+            const auto *field = descriptor->FindFieldByName (std::string (info.field));
+            if (!field || field->number () >= static_cast<int> (table.size ()))
+                throw std::logic_error ("ServiceRecord command catalog is out of sync");
+            table[field->number ()] = &info;
         }
-        if (index + 1 == count)
-            application_bytes = part_bytes;
-        multipart_offset += part_bytes;
+        return table;
+    } ();
+    const auto index = static_cast<std::size_t> (record.command_case ());
+    if (index >= by_case.size () || !by_case[index])
+        throw service_wire_error_t ("missing ServiceRecord command");
+    return *by_case[index];
+}
+
+service_wire::command_transfer service_record_transfer (
+  const pb::ServiceRecord &record, const service_wire::command_info_t &info)
+{
+    using transfer = service_wire::command_transfer;
+    if (info.transfer != transfer::operation_kind)
+        return info.transfer;
+    return record.instance_spot ().operation_kind () == pb::INSTANCE_OPERATION_KIND_REQUEST
+             ? transfer::request : transfer::send;
+}
+
+void read_route_mesh_ingress (std::span<const std::uint8_t> head,
+                              std::size_t frames,
+                              std::optional<std::size_t> payload_bytes,
+                              bool has_reply_token,
+                              route_mesh_ingress_t &ingress)
+{
+    auto &record = ingress.record;
+    ingress.reply.reset ();
+    if (!parse_service_record_head (head, record))
+        throw service_wire_error_t ("expected RouteMesh ServiceRecord");
+    const auto &info = service_record_command (record);
+    const auto transfer = service_record_transfer (record, info);
+    if (transfer == service_wire::command_transfer::request) {
+        std::optional<std::uint64_t> correlation;
+        if (info.transfer == service_wire::command_transfer::operation_kind) {
+            correlation = record.instance_spot ().reply_route ().reply_route_id ();
+        } else {
+            const auto *reflection = record.GetReflection ();
+            const auto *oneof = record.GetDescriptor ()->FindOneofByName ("command");
+            const auto &request =
+              reflection->GetMessage (record, reflection->GetOneofFieldDescriptor (record, oneof));
+            if (const auto *field = request.GetDescriptor ()->FindFieldByName ("correlation"))
+                correlation = request.GetReflection ()->GetUInt64 (request, field);
+        }
+        if (correlation)
+            ingress.reply.emplace (record.command_case (), *correlation);
     }
-    if (multipart_offset != application.size ()) {
-        throw service_wire_error_t ("framework multipart payload has trailing bytes");
+    validate_service_record (record, frames, payload_bytes);
+    if (has_reply_token != (transfer == service_wire::command_transfer::request))
+        throw service_wire_error_t ("RouteMesh command does not match the binding receive category");
+}
+
+namespace
+{
+std::vector<std::uint8_t> serialize_service_record (const pb::ServiceRecord &record)
+{
+    validate_service_record (record, 1);
+    std::vector<std::uint8_t> head (record.ByteSizeLong ());
+    if (!record.SerializeToArray (head.data (), static_cast<int> (head.size ())))
+        throw service_wire_error_t ("cannot serialize ServiceRecord");
+    return head;
+}
+
+pb::ServiceRecord read_service_control (std::span<const std::uint8_t> head, service_command_t expected)
+{
+    pb::ServiceRecord record;
+    if (!parse_service_record_head (head, record)
+        || record.command_case () != expected)
+        throw service_wire_error_t ("unexpected service control command");
+    validate_service_record (record, 1);
+    return record;
+}
+
+const pb::ClientServerAdmission &client_server_admission (const pb::ServiceAdmission &value)
+{
+    if (!value.has_case_2 ())
+        throw service_wire_error_t ("expected ClientServer admission");
+    return value.case_2 ().client_server ();
+}
+} // namespace
+
+zlink::message_t encode_service_record_frame (const pb::ServiceRecord &record,
+                                               std::optional<std::size_t> payload_bytes)
+{
+    validate_service_record (record, payload_bytes ? 2 : 1, payload_bytes);
+    auto frame = zlink::message_t::allocate (record.ByteSizeLong ());
+    if (!frame.valid ())
+        throw std::bad_alloc ();
+    if (!record.SerializeToArray (frame.data (), static_cast<int> (frame.size ())))
+        throw service_wire_error_t ("cannot serialize RouteMesh ServiceRecord");
+    return frame;
+}
+
+namespace
+{
+template <class WireFence, class Fence>
+void write_route_mesh_fence (WireFence &wire, const Fence &fence)
+{
+    if constexpr (std::is_same_v<Fence, spot_route_fence_t>) {
+        wire.set_spot_id (fence.spot_id);
+        wire.set_spot_object_generation (fence.object_generation);
+    } else {
+        wire.set_actor_id (fence.actor_id);
+        wire.set_actor_object_generation (fence.object_generation);
     }
-    return application_bytes;
+    wire.set_target_node_rid (fence.target_node_routing_id.data (),
+                              fence.target_node_routing_id.size ());
+    wire.set_target_node_generation (fence.target_node_generation);
+    wire.set_expected_authority_owner_generation (fence.authority_owner_generation);
+    wire.set_expected_owner_lease_generation (fence.owner_lease_generation);
+}
+
+template <class Fence, class WireFence>
+Fence read_route_mesh_fence (const WireFence &wire)
+{
+    Fence fence;
+    if constexpr (std::is_same_v<Fence, spot_route_fence_t>) {
+        fence.spot_id = wire.spot_id ();
+        fence.object_generation = wire.spot_object_generation ();
+    } else {
+        fence.actor_id = wire.actor_id ();
+        fence.object_generation = wire.actor_object_generation ();
+    }
+    fence.target_node_routing_id.assign (wire.target_node_rid ().begin (),
+                                        wire.target_node_rid ().end ());
+    fence.target_node_generation = wire.target_node_generation ();
+    fence.authority_owner_generation = wire.expected_authority_owner_generation ();
+    fence.owner_lease_generation = wire.expected_owner_lease_generation ();
+    return fence;
+}
+
+void write_message_follow_route (pb::MessageFollowRoute &wire, const message_follow_route_t &route)
+{
+    if (const auto *actor = std::get_if<actor_route_fence_t> (&route))
+        write_route_mesh_fence (*wire.mutable_case_1 ()->mutable_actor (), *actor);
+    else
+        write_route_mesh_fence (*wire.mutable_case_2 ()->mutable_spot (),
+                                std::get<spot_route_fence_t> (route));
+}
+
+message_follow_route_t read_message_follow_route (const pb::MessageFollowRoute &wire)
+{
+    if (wire.has_case_1 ())
+        return read_route_mesh_fence<actor_route_fence_t> (wire.case_1 ().actor ());
+    return read_route_mesh_fence<spot_route_fence_t> (wire.case_2 ().spot ());
+}
+
+template <class Wire, class Route>
+void write_application_route (Wire &wire, const Route &route,
+                              const application_payload_t &application)
+{
+    wire.mutable_operation ()->set_high (route.operation.high);
+    wire.mutable_operation ()->set_low (route.operation.low);
+    wire.set_message_follow_hop_count (route.message_follow_hop_count);
+    auto &descriptor = *wire.mutable_payload_descriptor ();
+    descriptor.set_packet_name (application.packet_name ());
+    descriptor.set_content_type (application.content_type ());
+}
+} // namespace
+
+zlink::message_t encode_bound_session_service_send (
+  const bound_session_send_t &send, const application_payload_t &application,
+  std::size_t payload_bytes)
+{
+    pb::ServiceRecord record;
+    auto &wire = *record.mutable_bound_session_send ();
+    write_route_mesh_fence (*wire.mutable_actor (), send.actor);
+    wire.set_expected_binding_generation (send.expected_binding_generation);
+    if (send.channel)
+        wire.set_channel (*send.channel);
+    auto &descriptor = *wire.mutable_payload_descriptor ();
+    descriptor.set_packet_name (application.packet_name ());
+    descriptor.set_content_type (application.content_type ());
+    return encode_service_record_frame (record, payload_bytes);
+}
+
+bound_session_send_t read_bound_session_send (const pb::BoundSessionSend &record)
+{
+    return {read_route_mesh_fence<actor_route_fence_t> (record.actor ()),
+            record.expected_binding_generation (),
+            record.has_channel () ? std::optional{static_cast<std::uint8_t> (record.channel ())}
+                                  : std::nullopt};
+}
+
+namespace
+{
+void write_retired_session (pb::RetiredBoundSessionRouteFence &wire,
+                            const retired_bound_session_route_fence_t &session)
+{
+    wire.set_session_owner_node_rid (session.session_owner_node_routing_id.data (),
+                                     session.session_owner_node_routing_id.size ());
+    wire.set_session_owner_node_generation (session.session_owner_node_generation);
+    wire.set_session_owner_id (session.session_owner_id);
+    wire.set_session_owner_lease_generation (session.session_owner_lease_generation);
+    wire.set_session_rid (session.session_routing_id.data (), session.session_routing_id.size ());
+    wire.set_retired_binding_generation (session.retired_binding_generation);
+}
+
+retired_bound_session_route_fence_t read_retired_session (
+  const pb::RetiredBoundSessionRouteFence &wire)
+{
+    return {{wire.session_owner_node_rid ().begin (), wire.session_owner_node_rid ().end ()},
+            wire.session_owner_node_generation (), wire.session_owner_id (),
+            wire.session_owner_lease_generation (),
+            {wire.session_rid ().begin (), wire.session_rid ().end ()},
+            wire.retired_binding_generation ()};
+}
+} // namespace
+
+std::vector<std::uint8_t> encode_bound_session_bind (const bound_session_bind_t &value)
+{
+    pb::ServiceRecord record;
+    auto &bind = *record.mutable_bound_session_bind ();
+    bind.set_correlation (value.correlation);
+    write_route_mesh_fence (*bind.mutable_actor (), value.actor);
+    bind.set_session_rid (value.session_routing_id.data (), value.session_routing_id.size ());
+    auto &transition = *bind.mutable_binding ();
+    if (value.binding.state == bound_session_binding_state_t::active)
+        transition.mutable_case_1 ()->set_binding_generation (value.binding.generation);
+    else if (value.binding.state == bound_session_binding_state_t::tombstone)
+        transition.mutable_case_2 ()->set_retired_binding_generation (value.binding.generation);
+    return serialize_service_record (record);
+}
+
+bound_session_bind_t read_bound_session_bind (const pb::BoundSessionBind &bind)
+{
+    return {bind.correlation (), read_route_mesh_fence<actor_route_fence_t> (bind.actor ()),
+            {bind.session_rid ().begin (), bind.session_rid ().end ()},
+            bind.binding ().has_case_1 ()
+              ? bound_session_binding_transition_t{bound_session_binding_state_t::active,
+                                                   bind.binding ().case_1 ().binding_generation ()}
+              : bound_session_binding_transition_t{
+                  bound_session_binding_state_t::tombstone,
+                  bind.binding ().case_2 ().retired_binding_generation ()}};
+}
+
+std::vector<std::uint8_t> encode_bound_session_close (const bound_session_close_t &value)
+{
+    pb::ServiceRecord record;
+    auto &close = *record.mutable_bound_session_close ();
+    close.set_correlation (value.correlation);
+    close.set_actor_id (value.actor_id);
+    close.set_actor_object_generation (value.object_generation);
+    write_retired_session (*close.mutable_session (), value.session);
+    return serialize_service_record (record);
+}
+
+bound_session_close_t read_bound_session_close (const pb::BoundSessionClose &close)
+{
+    return {close.correlation (), close.actor_id (), close.actor_object_generation (),
+            read_retired_session (close.session ())};
+}
+
+namespace
+{
+template <class Value, class Wire>
+void write_durable_request (const Value &value, Wire &wire)
+{
+    wire.set_correlation (value.correlation);
+    wire.mutable_operation ()->set_high (value.operation.high);
+    wire.mutable_operation ()->set_low (value.operation.low);
+    wire.set_source_node_rid (value.source_node_routing_id.data (), value.source_node_routing_id.size ());
+    wire.set_source_node_generation (value.source_node_generation);
+    wire.set_deadline_unix_ms (value.deadline_unix_ms);
+}
+
+template <class Value, class Wire>
+Value read_durable_request (const Wire &wire)
+{
+    Value value;
+    value.correlation = wire.correlation ();
+    value.operation = {wire.operation ().high (), wire.operation ().low ()};
+    value.source_node_routing_id.assign (wire.source_node_rid ().begin (), wire.source_node_rid ().end ());
+    value.source_node_generation = wire.source_node_generation ();
+    value.deadline_unix_ms = wire.deadline_unix_ms ();
+    return value;
+}
+
+void write_reservation (const object_reservation_fence_t &value, pb::ObjectReservationFence &wire)
+{
+    wire.set_reservation_id (value.reservation_id);
+    wire.set_expected_store_version (value.expected_store_version);
+    wire.set_object_generation (value.object_generation);
+    wire.set_authority_owner_generation (value.authority_owner_generation);
+    wire.set_target_node_rid (value.target_node_routing_id.data (), value.target_node_routing_id.size ());
+    wire.set_target_node_generation (value.target_node_generation);
+    wire.set_target_owner_id (value.target_owner_id);
+    wire.set_target_owner_lease_generation (value.target_owner_lease_generation);
+    wire.set_pending_capacity_delta (value.pending_capacity_delta);
+}
+
+object_reservation_fence_t read_reservation (const pb::ObjectReservationFence &wire)
+{
+    return {wire.reservation_id (), wire.expected_store_version (), wire.object_generation (),
+            wire.authority_owner_generation (),
+            {wire.target_node_rid ().begin (), wire.target_node_rid ().end ()},
+            wire.target_node_generation (), wire.target_owner_id (),
+            wire.target_owner_lease_generation (), wire.pending_capacity_delta ()};
+}
+} // namespace
+
+std::vector<std::uint8_t> encode_actor_create_header (const actor_create_header_t &value)
+{
+    pb::ServiceRecord record;
+    auto &create = *record.mutable_actor_create ();
+    write_durable_request (value, create);
+    create.set_actor_id (value.actor_id);
+    create.set_stable_type (value.stable_type);
+    write_reservation (value.reservation, *create.mutable_reservation ());
+    return serialize_service_record (record);
+}
+
+actor_create_header_t read_actor_create (const pb::ActorCreate &create)
+{
+    auto value = read_durable_request<actor_create_header_t> (create);
+    value.actor_id = create.actor_id ();
+    value.stable_type = create.stable_type ();
+    value.reservation = read_reservation (create.reservation ());
+    return value;
+}
+
+std::vector<std::uint8_t> encode_user_spot_create_header (const user_spot_create_header_t &value)
+{
+    pb::ServiceRecord record;
+    auto &create = *record.mutable_user_spot_create ();
+    write_durable_request (value, create);
+    create.set_spot_id (value.spot_id);
+    create.set_stable_type (value.stable_type);
+    write_reservation (value.reservation, *create.mutable_reservation ());
+    return serialize_service_record (record);
+}
+
+user_spot_create_header_t read_user_spot_create (const pb::UserSpotCreate &create)
+{
+    auto value = read_durable_request<user_spot_create_header_t> (create);
+    value.spot_id = create.spot_id ();
+    value.stable_type = create.stable_type ();
+    value.reservation = read_reservation (create.reservation ());
+    return value;
+}
+
+std::vector<std::uint8_t> encode_user_spot_close_header (const user_spot_close_header_t &value)
+{
+    pb::ServiceRecord record;
+    auto &close = *record.mutable_user_spot_close ();
+    write_durable_request (value, close);
+    auto &spot = *close.mutable_target ();
+    spot.set_spot_id (value.target.spot_id);
+    spot.set_spot_object_generation (value.target.object_generation);
+    spot.set_target_node_rid (value.target.target_node_routing_id.data (),
+                              value.target.target_node_routing_id.size ());
+    spot.set_target_node_generation (value.target.target_node_generation);
+    spot.set_expected_authority_owner_generation (value.target.authority_owner_generation);
+    spot.set_expected_store_version (value.target.expected_store_version);
+    return serialize_service_record (record);
+}
+
+user_spot_close_header_t read_user_spot_close (const pb::UserSpotClose &close)
+{
+    auto value = read_durable_request<user_spot_close_header_t> (close);
+    const auto &target = close.target ();
+    value.target = {target.spot_id (), target.spot_object_generation (),
+                    {target.target_node_rid ().begin (), target.target_node_rid ().end ()},
+                    target.target_node_generation (), target.expected_authority_owner_generation (),
+                    target.expected_store_version ()};
+    return value;
+}
+
+std::vector<std::uint8_t> encode_bound_session_replaced (const bound_session_replaced_t &record)
+{
+    pb::ServiceRecord head;
+    auto &wire = *head.mutable_bound_session_replaced ();
+    write_route_mesh_fence (*wire.mutable_actor_authority (), record.actor_authority);
+    write_retired_session (*wire.mutable_retired_session (), record.retired_session);
+    return serialize_service_record (head);
+}
+
+bound_session_replaced_t read_bound_session_replaced (const pb::BoundSessionReplaced &record)
+{
+    return {read_route_mesh_fence<actor_route_fence_t> (record.actor_authority ()),
+            read_retired_session (record.retired_session ())};
+}
+
+std::vector<std::uint8_t> encode_actor_left (const actor_left_command_t &command)
+{
+    pb::ServiceRecord record;
+    auto &actor = *record.mutable_actor_left ();
+    actor.set_actor_id (command.actor_id);
+    actor.set_actor_object_generation (command.object_generation);
+    actor.set_previous_membership_spot_id (command.previous_spot_id);
+    actor.set_previous_membership_spot_object_generation (command.previous_spot_generation);
+    actor.set_current_authority_owner_generation (command.current_authority_owner_generation);
+    return serialize_service_record (record);
+}
+
+actor_left_command_t read_actor_left (const pb::ActorLeft &record)
+{
+    return {record.actor_id (), record.actor_object_generation (),
+            record.previous_membership_spot_id (),
+            record.previous_membership_spot_object_generation (),
+            record.current_authority_owner_generation ()};
+}
+
+actor_left_command_t decode_actor_left (std::span<const std::uint8_t> bytes)
+{
+    return read_actor_left (read_service_control (bytes, service_command_t::kActorLeft).actor_left ());
+}
+
+std::vector<std::uint8_t> encode_actor_destroy (const actor_destroy_command_t &command)
+{
+    pb::ServiceRecord record;
+    auto &destroy = *record.mutable_actor_destroy ();
+    destroy.set_correlation (command.correlation);
+    write_route_mesh_fence (*destroy.mutable_actor (), command.actor);
+    return serialize_service_record (record);
+}
+
+actor_destroy_command_t read_actor_destroy (const pb::ActorDestroy &record)
+{
+    return {record.correlation (), read_route_mesh_fence<actor_route_fence_t> (record.actor ())};
+}
+
+std::vector<std::uint8_t> encode_message_follow (const message_follow_notice_t &notice)
+{
+    pb::ServiceRecord record;
+    auto &route = *record.mutable_message_follow ()->mutable_route ();
+    write_message_follow_route (*route.mutable_source (), notice.source);
+    write_message_follow_route (*route.mutable_target (), notice.target);
+    route.set_hop_count (notice.hop_count);
+    route.set_queued_messages (notice.queued_messages);
+    route.set_queued_bytes (notice.queued_bytes);
+    route.mutable_original_operation ()->set_high (notice.original_operation.high);
+    route.mutable_original_operation ()->set_low (notice.original_operation.low);
+    route.set_original_reply_route_id (notice.original_reply_route_id);
+    return serialize_service_record (record);
+}
+
+message_follow_notice_t read_message_follow (const pb::MessageFollow &record)
+{
+    const auto &route = record.route ();
+    return {read_message_follow_route (route.source ()), read_message_follow_route (route.target ()),
+            static_cast<std::uint8_t> (route.hop_count ()), route.queued_messages (),
+            route.queued_bytes (), {route.original_operation ().high (), route.original_operation ().low ()},
+            route.original_reply_route_id ()};
+}
+
+message_follow_notice_t decode_message_follow (std::span<const std::uint8_t> bytes)
+{
+    return read_message_follow (read_service_control (bytes, service_command_t::kMessageFollow).message_follow ());
+}
+
+zlink::message_t encode_route_mesh_spot (const spot_message_header_t &route,
+                                         const application_payload_t &application,
+                                         std::size_t payload_bytes)
+{
+    pb::ServiceRecord record;
+    const auto write = [&] (auto &wire) {
+        write_application_route (wire, route, application);
+        wire.set_source_spot_id (route.source_spot_id);
+        write_route_mesh_fence (*wire.mutable_target_spot (), route.target);
+    };
+    if (route.correlation) {
+        auto &request = *record.mutable_spot_request ();
+        request.set_correlation (*route.correlation);
+        write (request);
+    } else {
+        write (*record.mutable_spot_send ());
+    }
+    return encode_service_record_frame (record, payload_bytes);
+}
+
+zlink::message_t encode_route_mesh_actor (const actor_message_header_t &route,
+                                          const application_payload_t &application,
+                                          std::size_t payload_bytes)
+{
+    pb::ServiceRecord record;
+    const auto write = [&] (auto &wire) {
+        write_application_route (wire, route, application);
+        write_route_mesh_fence (*wire.mutable_target_actor (), route.target);
+        if (route.source_actor) {
+            auto &source = *wire.mutable_source_actor ();
+            source.set_actor_id (route.source_actor->first);
+            source.set_generation (route.source_actor->second);
+        }
+        if (route.bound_session_source) {
+            const auto &source = *route.bound_session_source;
+            auto &session = *wire.mutable_bound_session_tail ();
+            session.set_source_session_rid (source.session_routing_id.data (),
+                                            source.session_routing_id.size ());
+            session.set_source_binding_generation (source.binding_generation);
+            session.set_source_session_sequence (source.session_sequence);
+        }
+    };
+    if (route.correlation) {
+        auto &request = *record.mutable_actor_request ();
+        request.set_correlation (*route.correlation);
+        write (request);
+    } else {
+        write (*record.mutable_actor_send ());
+    }
+    return encode_service_record_frame (record, payload_bytes);
+}
+
+spot_message_header_t read_route_mesh_spot (const pb::ServiceRecord &record)
+{
+    const auto read = [] (const auto &wire, std::optional<std::uint64_t> correlation) {
+        return spot_message_header_t{
+          {wire.operation ().high (), wire.operation ().low ()},
+          static_cast<std::uint8_t> (wire.message_follow_hop_count ()),
+          correlation, wire.source_spot_id (),
+          read_route_mesh_fence<spot_route_fence_t> (wire.target_spot ())};
+    };
+    if (record.has_spot_request ())
+        return read (record.spot_request (), record.spot_request ().correlation ());
+    return read (record.spot_send (), std::nullopt);
+}
+
+actor_message_header_t read_route_mesh_actor (const pb::ServiceRecord &record)
+{
+    const auto read = [] (const auto &wire, std::optional<std::uint64_t> correlation) {
+        actor_message_header_t route{
+          {wire.operation ().high (), wire.operation ().low ()},
+          static_cast<std::uint8_t> (wire.message_follow_hop_count ()),
+          correlation, {}, read_route_mesh_fence<actor_route_fence_t> (wire.target_actor ()), {}};
+        if (wire.has_source_actor ())
+            route.source_actor.emplace (wire.source_actor ().actor_id (),
+                                        wire.source_actor ().generation ());
+        if (wire.has_bound_session_tail ()) {
+            const auto &session = wire.bound_session_tail ();
+            route.bound_session_source = actor_message_header_t::bound_session_source_t{
+              {session.source_session_rid ().begin (), session.source_session_rid ().end ()},
+              session.source_binding_generation (), session.source_session_sequence ()};
+        }
+        return route;
+    };
+    if (record.has_actor_request ())
+        return read (record.actor_request (), record.actor_request ().correlation ());
+    return read (record.actor_send (), std::nullopt);
+}
+
+zlink::message_t encode_actor_join_service_record (
+  const actor_join_request_t &request, const application_payload_t *application,
+  std::optional<std::size_t> payload_bytes)
+{
+    pb::ServiceRecord record;
+    auto &join = *record.mutable_actor_join ();
+    join.set_correlation (request.correlation);
+    join.set_entry (request.entry);
+    write_route_mesh_fence (*join.mutable_actor (), request.actor);
+    write_route_mesh_fence (*join.mutable_target_spot (), request.target_spot);
+    if (application) {
+        auto &descriptor = *join.mutable_payload_descriptor ();
+        descriptor.set_packet_name (application->packet_name ());
+        descriptor.set_content_type (application->content_type ());
+    }
+    return encode_service_record_frame (record, payload_bytes);
+}
+
+actor_join_service_record_t read_actor_join_service_record (
+  const pb::ActorJoin &record, const zlink::message_t *payload)
+{
+    actor_join_service_record_t result{
+      {record.correlation (), read_route_mesh_fence<actor_route_fence_t> (record.actor ()),
+       record.entry (), read_route_mesh_fence<spot_route_fence_t> (record.target_spot ())},
+      std::nullopt};
+    if (payload) {
+        const auto &descriptor = record.payload_descriptor ();
+        result.payload = application_payload_t::from_service_frame (
+          descriptor.packet_name (), descriptor.content_type (), payload->copy ());
+    }
+    return result;
+}
+
+zlink::message_t encode_route_mesh_send (std::optional<std::string_view> channel_name,
+                                         const application_payload_t &application,
+                                         std::size_t payload_size,
+                                         std::optional<std::uint64_t> correlation)
+{
+    pb::ServiceRecord record;
+    pb::PayloadDescriptor *descriptor;
+    if (correlation && channel_name) {
+        auto &request = *record.mutable_channel_request ();
+        request.set_channel_name (*channel_name);
+        request.set_correlation (*correlation);
+        descriptor = request.mutable_payload_descriptor ();
+    } else if (correlation) {
+        auto &request = *record.mutable_node_request ();
+        request.set_correlation (*correlation);
+        descriptor = request.mutable_payload_descriptor ();
+    } else if (channel_name) {
+        auto &send = *record.mutable_channel_send ();
+        send.set_channel_name (*channel_name);
+        descriptor = send.mutable_payload_descriptor ();
+    } else {
+        descriptor = record.mutable_node_send ()->mutable_payload_descriptor ();
+    }
+    descriptor->set_packet_name (application.packet_name ());
+    descriptor->set_content_type (application.content_type ());
+    return encode_service_record_frame (record, payload_size);
+}
+namespace
+{
+void write_reply_status (pb::Reply &wire, const reply_header_t &reply)
+{
+    wire.set_correlation (reply.correlation);
+    wire.set_terminal_result (static_cast<pb::RequestTerminalResult> (reply.terminal_result));
+    if (reply.failure_code != pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)
+        wire.set_failure_code (static_cast<pb::FrameworkErrorCode> (reply.failure_code));
+    (void) wire.mutable_tail ()->mutable_otherwise_case ();
+}
+
+reply_header_t read_reply_status (const pb::Reply &wire)
+{
+    return {wire.correlation (), static_cast<std::uint32_t> (wire.terminal_result ()),
+            static_cast<std::uint32_t> (wire.has_failure_code ()
+                                          ? wire.failure_code ()
+                                          : pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)};
+}
+
+void validate_application_reply (const pb::ServiceRecord &record, service_command_t request,
+                                 std::size_t frames, std::optional<std::size_t> payload_size,
+                                 bool active_binding = true)
+{
+    service_wire::ValidatorContext context;
+    context.frameCount = frames;
+    context.payloadBytes = payload_size;
+    switch (request) {
+        case service_command_t::kNodeRequest:
+            context.originalOperationKind = pb::MESH_OPERATION_KIND_NODE_REQUEST;
+            break;
+        case service_command_t::kChannelRequest:
+            context.originalOperationKind = pb::MESH_OPERATION_KIND_CHANNEL_REQUEST;
+            break;
+        case service_command_t::kSpotRequest:
+            context.originalOperationKind = pb::MESH_OPERATION_KIND_SPOT_REQUEST;
+            break;
+        case service_command_t::kActorRequest:
+            context.originalOperationKind = pb::MESH_OPERATION_KIND_ACTOR_REQUEST;
+            break;
+        case service_command_t::kActorJoin:
+            context.originalOperationKind = pb::MESH_OPERATION_KIND_ACTOR_JOIN;
+            break;
+        case service_command_t::kBoundSessionBind:
+            context.originalOperationKind = active_binding ? pb::MESH_OPERATION_KIND_STREAM_BIND
+                                                           : pb::MESH_OPERATION_KIND_STREAM_UNBIND;
+            break;
+        case service_command_t::kBoundSessionClose:
+            context.originalOperationKind = pb::MESH_OPERATION_KIND_STREAM_CLOSE;
+            break;
+        case service_command_t::kUserSpotCreate:
+            context.originalOperationKind = pb::MESH_OPERATION_KIND_USER_SPOT_CREATE;
+            break;
+        case service_command_t::kUserSpotClose:
+            context.originalOperationKind = pb::MESH_OPERATION_KIND_USER_SPOT_CLOSE;
+            break;
+        case service_command_t::kActorCreate:
+            context.originalOperationKind = pb::MESH_OPERATION_KIND_ACTOR_CREATE;
+            break;
+        case service_command_t::kInstanceSpot:
+            context.originalOperationKind = pb::MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST;
+            break;
+        default:
+            throw service_wire_error_t ("unsupported RouteMesh reply command");
+    }
+    if (const auto error = service_wire::validate (record, context))
+        throw service_wire_validation_error_t (error->rule, error->field.view ());
+}
+}
+
+std::vector<std::uint8_t> encode_route_mesh_reply (
+  service_command_t request, const reply_header_t &header, const application_payload_t *application,
+  std::optional<std::size_t> payload_size)
+{
+    // Initial scratch for the ServiceRecord, reply status and optional descriptor.
+    // Protobuf can allocate more space for larger replies.
+    constexpr std::size_t reply_arena_initial_block_bytes = 512;
+    alignas (std::max_align_t) std::array<char, reply_arena_initial_block_bytes> arena_buffer;
+    google::protobuf::Arena arena (arena_buffer.data (), arena_buffer.size ());
+    auto &record = *google::protobuf::Arena::Create<pb::ServiceRecord> (&arena);
+    auto &reply = *record.mutable_reply ();
+    write_reply_status (reply, header);
+    if (application) {
+        auto &descriptor = *reply.mutable_payload_descriptor ();
+        descriptor.set_packet_name (application->packet_name ());
+        descriptor.set_content_type (application->content_type ());
+    }
+    validate_application_reply (record, request, application ? 2 : 1, payload_size);
+    std::vector<std::uint8_t> head (record.ByteSizeLong ());
+    if (!record.SerializeToArray (head.data (), static_cast<int> (head.size ())))
+        throw service_wire_error_t ("cannot serialize RouteMesh reply");
+    return head;
+}
+
+namespace
+{
+std::vector<std::vector<std::uint8_t>> write_infrastructure_reply_frames (
+  pb::ServiceRecord &record, service_command_t request, const application_payload_t *payload)
+{
+    std::vector<std::vector<std::uint8_t>> frames (1);
+    if (payload) {
+        auto &descriptor = *record.mutable_reply ()->mutable_payload_descriptor ();
+        descriptor.set_packet_name (payload->packet_name ());
+        descriptor.set_content_type (payload->content_type ());
+        frames.push_back (encode_raw_application_payload (*payload));
+    }
+    validate_application_reply (record, request, frames.size (),
+                                payload ? std::optional{frames[1].size ()} : std::nullopt);
+    const auto head = record.SerializeAsString ();
+    frames.front ().assign (head.begin (), head.end ());
+    return frames;
+}
+} // namespace
+
+std::vector<std::vector<std::uint8_t>> encode_service_infrastructure_reply (
+  const user_spot_create_reply_t &reply, const application_payload_t *payload)
+{
+    pb::ServiceRecord record;
+    auto &wire = *record.mutable_reply ();
+    write_reply_status (wire, reply.header);
+    if (reply.header.terminal_result == pb::REQUEST_TERMINAL_RESULT_OK) {
+        auto &tail = *wire.mutable_tail ()->mutable_case_5 ();
+        tail.set_create_result (reply.result);
+        tail.set_spot_id (reply.spot_id);
+        tail.set_spot_object_generation (reply.object_generation);
+    }
+    return write_infrastructure_reply_frames (record, service_command_t::kUserSpotCreate, payload);
+}
+
+std::vector<std::vector<std::uint8_t>> encode_service_infrastructure_reply (
+  const actor_create_reply_t &reply, const application_payload_t *payload)
+{
+    pb::ServiceRecord record;
+    auto &wire = *record.mutable_reply ();
+    write_reply_status (wire, reply.header);
+    if (reply.header.terminal_result == pb::REQUEST_TERMINAL_RESULT_OK) {
+        auto &creation = *wire.mutable_tail ()->mutable_case_7 ()->mutable_creation ();
+        switch (reply.result) {
+            case actor_create_result_t::existing:
+                creation.mutable_case_1 ()->set_actor_id (reply.actor_id);
+                creation.mutable_case_1 ()->set_actor_object_generation (reply.object_generation);
+                break;
+            case actor_create_result_t::created:
+                creation.mutable_case_2 ()->set_actor_id (reply.actor_id);
+                creation.mutable_case_2 ()->set_actor_object_generation (reply.object_generation);
+                break;
+            case actor_create_result_t::rejected:
+                (void) creation.mutable_case_3 ();
+                break;
+        }
+    }
+    return write_infrastructure_reply_frames (record, service_command_t::kActorCreate, payload);
+}
+
+std::vector<std::uint8_t> encode_service_infrastructure_reply (const user_spot_close_reply_t &reply)
+{
+    pb::ServiceRecord record;
+    auto &wire = *record.mutable_reply ();
+    write_reply_status (wire, reply.header);
+    if (reply.header.terminal_result == pb::REQUEST_TERMINAL_RESULT_OK)
+        wire.mutable_tail ()->mutable_case_6 ()->set_closed (reply.closed);
+    return std::move (write_infrastructure_reply_frames (record, service_command_t::kUserSpotClose, nullptr).front ());
+}
+
+std::vector<std::uint8_t> encode_service_binding_reply (
+  const reply_header_t &reply, const std::optional<stream_bind_reply_tail_t> &binding, bool active)
+{
+    pb::ServiceRecord record;
+    auto &wire = *record.mutable_reply ();
+    write_reply_status (wire, reply);
+    if (active && binding) {
+        if (reply.terminal_result == pb::REQUEST_TERMINAL_RESULT_OK) {
+            auto &tail = *wire.mutable_tail ()->mutable_case_3 ();
+            tail.set_binding_generation (binding->binding_generation);
+            tail.set_authority_owner_generation (binding->authority_owner_generation);
+        } else if (binding->rejection_message) {
+            wire.mutable_tail ()->mutable_case_4 ()->set_rejection_message (*binding->rejection_message);
+        }
+    }
+    validate_application_reply (record, service_command_t::kBoundSessionBind, 1, std::nullopt, active);
+    const auto bytes = record.SerializeAsString ();
+    return {bytes.begin (), bytes.end ()};
+}
+
+operation_reply_t complete_service_infrastructure_reply (
+  service_command_t request, std::uint64_t correlation,
+  std::vector<zlink::message_t> frames,
+  std::span<const std::uint8_t> actor_create_node, bool active_binding)
+{
+    pb::ServiceRecord record;
+    if (frames.empty () || !parse_service_record_head (message_bytes (frames.front ()), record) || !record.has_reply ())
+        throw service_wire_error_t ("expected RouteMesh infrastructure reply");
+    validate_application_reply (
+      record, request, frames.size (),
+      frames.size () == 2 ? std::optional{frames[1].size ()} : std::nullopt, active_binding);
+    const auto &wire = record.reply ();
+    const auto reply = read_reply_status (wire);
+    if (reply.correlation != correlation)
+        throw service_wire_error_t ("infrastructure reply correlation does not match");
+    operation_reply_value_t projected = reply;
+    switch (request) {
+        case service_command_t::kBoundSessionBind: {
+            if (!active_binding)
+                break;
+            std::optional<stream_bind_reply_tail_t> binding;
+            if (wire.tail ().has_case_3 ()) {
+                const auto &tail = wire.tail ().case_3 ();
+                binding = stream_bind_reply_tail_t{tail.binding_generation (),
+                                                   tail.authority_owner_generation ()};
+            } else if (wire.tail ().has_case_4 ()) {
+                binding = stream_bind_reply_tail_t{0, 0, wire.tail ().case_4 ().rejection_message ()};
+            }
+            projected = stream_bind_reply_t{reply, std::move (binding)};
+            break;
+        }
+        case service_command_t::kBoundSessionClose:
+            if (wire.has_payload_descriptor ())
+                throw service_wire_error_t ("Bound Session close reply carries an application payload");
+            break;
+        case service_command_t::kUserSpotCreate: {
+            const auto &tail = wire.tail ().case_5 ();
+            const auto result = reply.terminal_result == pb::REQUEST_TERMINAL_RESULT_OK
+                                  ? tail.create_result ()
+                                  : pb::USER_SPOT_CREATE_RESULT_REJECTED;
+            projected = user_spot_create_reply_t{reply, result, tail.spot_id (),
+                                                 tail.spot_object_generation ()};
+            break;
+        }
+        case service_command_t::kUserSpotClose:
+            projected = user_spot_close_reply_t{reply, wire.tail ().case_6 ().closed ()};
+            break;
+        case service_command_t::kActorCreate: {
+            const auto &tail = wire.tail ().case_7 ().creation ();
+            actor_create_reply_t created{};
+            created.header = reply;
+            if (tail.has_case_1 ()) {
+                created.result = actor_create_result_t::existing;
+                created.actor_id = tail.case_1 ().actor_id ();
+                created.object_generation = tail.case_1 ().actor_object_generation ();
+            } else if (tail.has_case_2 ()) {
+                created.result = actor_create_result_t::created;
+                created.actor_id = tail.case_2 ().actor_id ();
+                created.object_generation = tail.case_2 ().actor_object_generation ();
+            }
+            if (created.result != actor_create_result_t::rejected)
+                created.node_routing_id.assign (actor_create_node.begin (),
+                                                actor_create_node.end ());
+            projected = std::move (created);
+            break;
+        }
+        default:
+            throw service_wire_error_t ("unsupported RouteMesh infrastructure terminal");
+    }
+    std::optional<application_payload_t> application;
+    if (wire.has_payload_descriptor ()) {
+        const auto &descriptor = wire.payload_descriptor ();
+        application = application_payload_t::from_service_frame (
+          descriptor.packet_name (), descriptor.content_type (), std::move (frames[1]));
+    }
+    return {std::move (projected), std::move (application)};
+}
+
+zlink::message_t encode_actor_join_service_reply (
+  const actor_join_reply_tail_t &result, const application_payload_t *application,
+  std::optional<std::size_t> payload_bytes)
+{
+    pb::ServiceRecord record;
+    auto &reply = *record.mutable_reply ();
+    write_reply_status (reply, result.header);
+    if (result.header.terminal_result == pb::REQUEST_TERMINAL_RESULT_OK) {
+        auto &join = *reply.mutable_tail ()->mutable_case_2 ()->mutable_join ();
+        if (result.join_result == actor_join_result_t::accepted && result.spot) {
+            auto &accepted = *join.mutable_case_1 ();
+            accepted.set_spot_id (result.spot->spot_id);
+            accepted.set_spot_object_generation (result.spot->object_generation);
+            accepted.set_membership_epoch (result.membership_epoch);
+            accepted.set_receive_chunk_limit_bytes (result.receive_chunk_limit_bytes);
+        } else {
+            auto &rejected = *join.mutable_case_2 ();
+            if (result.spot) {
+                rejected.mutable_spot ()->set_spot_id (result.spot->spot_id);
+                rejected.mutable_spot ()->set_spot_object_generation (result.spot->object_generation);
+            }
+        }
+    }
+    if (application) {
+        auto &descriptor = *reply.mutable_payload_descriptor ();
+        descriptor.set_packet_name (application->packet_name ());
+        descriptor.set_content_type (application->content_type ());
+    }
+    validate_application_reply (record, service_command_t::kActorJoin, payload_bytes ? 2 : 1, payload_bytes);
+    auto frame = zlink::message_t::allocate (record.ByteSizeLong ());
+    if (!frame.valid ())
+        throw std::bad_alloc ();
+    if (!record.SerializeToArray (frame.data (), static_cast<int> (frame.size ())))
+        throw service_wire_error_t ("cannot serialize Actor Join reply");
+    return frame;
+}
+
+std::pair<actor_join_reply_tail_t, std::optional<application_payload_t>>
+decode_actor_join_service_reply (std::uint64_t correlation,
+                                 std::vector<zlink::message_t> frames)
+{
+    pb::ServiceRecord record;
+    if (frames.empty () || !parse_service_record_head (message_bytes (frames.front ()), record) || !record.has_reply ())
+        throw service_wire_error_t ("expected Actor Join reply");
+    validate_application_reply (record, service_command_t::kActorJoin, frames.size (),
+                                frames.size () == 2 ? std::optional{frames[1].size ()} : std::nullopt);
+    const auto &reply = record.reply ();
+    if (reply.correlation () != correlation)
+        throw service_wire_error_t ("Actor Join reply correlation does not match");
+    actor_join_reply_tail_t result;
+    result.header = read_reply_status (reply);
+    const auto &tail = reply.tail ().case_2 ().join ();
+    if (tail.has_case_1 ()) {
+        const auto &accepted = tail.case_1 ();
+        result.join_result = actor_join_result_t::accepted;
+        result.spot.emplace (actor_join_reply_spot_ref_t{
+          accepted.spot_id (), accepted.spot_object_generation ()});
+        result.membership_epoch = accepted.membership_epoch ();
+        result.receive_chunk_limit_bytes = accepted.receive_chunk_limit_bytes ();
+    } else if (tail.case_2 ().has_spot ()) {
+        const auto &spot = tail.case_2 ().spot ();
+        result.spot.emplace (actor_join_reply_spot_ref_t{spot.spot_id (), spot.spot_object_generation ()});
+    }
+    std::optional<application_payload_t> payload;
+    if (reply.has_payload_descriptor ()) {
+        const auto &descriptor = reply.payload_descriptor ();
+        payload = application_payload_t::from_service_frame (
+          descriptor.packet_name (), descriptor.content_type (), std::move (frames[1]));
+    }
+    return {std::move (result), std::move (payload)};
+}
+
+static reply_header_t decode_application_service_reply (service_command_t request, std::uint64_t correlation,
+                                        std::span<const std::uint8_t> head,
+                                        std::size_t frames, std::optional<std::size_t> payload_size,
+                                        std::pair<std::string, std::string> *descriptor)
+{
+    pb::ServiceRecord record;
+    if (!parse_service_record_head (head, record) || !record.has_reply ())
+        throw service_wire_error_t ("expected RouteMesh reply");
+    validate_application_reply (record, request, frames, payload_size);
+    const auto &reply = record.reply ();
+    if (reply.correlation () != correlation)
+        throw service_wire_error_t ("request reply correlation does not match");
+    if (descriptor && reply.has_payload_descriptor ())
+        *descriptor = {reply.payload_descriptor ().packet_name (), reply.payload_descriptor ().content_type ()};
+    return read_reply_status (reply);
+}
+
+reply_header_t decode_route_mesh_reply (service_command_t request, std::uint64_t correlation,
+                                        std::span<const std::uint8_t> head,
+                                        std::size_t frames, std::optional<std::size_t> payload_size,
+                                        std::pair<std::string, std::string> *descriptor)
+{
+    return decode_application_service_reply (
+      request, correlation, head, frames, payload_size, descriptor);
+}
+
+reply_header_t decode_instance_spot_service_reply (
+  std::uint64_t correlation, std::span<const std::uint8_t> head, std::size_t frames,
+  std::optional<std::size_t> payload_size, std::pair<std::string, std::string> &descriptor)
+{
+    return decode_application_service_reply (
+      service_command_t::kInstanceSpot, correlation, head, frames, payload_size, &descriptor);
+}
+
+namespace
+{
+std::vector<std::uint8_t> bytes_from_record (std::string_view value)
+{
+    return {value.begin (), value.end ()};
+}
+
+void write_coordinator (const relocation_coordinator_fence_t &value,
+                        pb::RelocationCoordinatorFence &coordinator)
+{
+    coordinator.set_coordinator_owner_id (value.owner_id);
+    coordinator.set_coordinator_lease_generation (value.lease_generation);
+    coordinator.set_coordinator_node_rid (value.node_routing_id.data (), value.node_routing_id.size ());
+    coordinator.set_coordinator_node_generation (value.node_generation);
+    coordinator.set_expected_authority_store_version (value.expected_authority_store_version);
+}
+
+relocation_coordinator_fence_t read_coordinator (const pb::RelocationCoordinatorFence &coordinator)
+{
+    return {coordinator.coordinator_owner_id (), coordinator.coordinator_lease_generation (),
+            bytes_from_record (coordinator.coordinator_node_rid ()),
+            coordinator.coordinator_node_generation (), coordinator.expected_authority_store_version ()};
+}
+
+template <class Value, class Wire>
+void write_session_barrier (const Value &value, Wire &wire)
+{
+    wire.mutable_relocation ()->set_high (value.relocation.high);
+    wire.mutable_relocation ()->set_low (value.relocation.low);
+    write_coordinator (value.coordinator, *wire.mutable_coordinator ());
+    wire.set_session_owner_node_rid (value.session_owner_node_routing_id.data (),
+                                     value.session_owner_node_routing_id.size ());
+    wire.set_session_owner_node_generation (value.session_owner_node_generation);
+    wire.set_session_owner_id (value.session_owner_id);
+    wire.set_session_owner_lease_generation (value.session_owner_lease_generation);
+    wire.set_session_rid (value.session_routing_id.data (), value.session_routing_id.size ());
+    wire.set_binding_generation (value.binding_generation);
+    if constexpr (requires { value.sender_role; })
+        wire.set_sender_role (value.sender_role);
+}
+
+template <class Value, class Wire>
+Value read_session_barrier (const Wire &wire)
+{
+    Value value;
+    value.relocation = {wire.relocation ().high (), wire.relocation ().low ()};
+    value.coordinator = read_coordinator (wire.coordinator ());
+    value.session_owner_node_routing_id = bytes_from_record (wire.session_owner_node_rid ());
+    value.session_owner_node_generation = wire.session_owner_node_generation ();
+    value.session_owner_id = wire.session_owner_id ();
+    value.session_owner_lease_generation = wire.session_owner_lease_generation ();
+    value.session_routing_id = bytes_from_record (wire.session_rid ());
+    value.binding_generation = wire.binding_generation ();
+    if constexpr (requires { wire.sender_role (); })
+        value.sender_role = wire.sender_role ();
+    return value;
+}
+
+template <typename Value, typename Record>
+void write_relocation_identity (const Value &value, Record &record)
+{
+    auto &id = *record.mutable_relocation ();
+    id.set_high (value.relocation.high);
+    id.set_low (value.relocation.low);
+    record.set_target_attempt_generation (value.target_attempt_generation);
+    write_coordinator (value.coordinator, *record.mutable_coordinator ());
+    write_relocation_object (value.object, *record.mutable_object ());
+    if constexpr (requires { value.target; }) {
+        auto &target = *record.mutable_target ();
+        target.set_target_node_rid (value.target.target_node_routing_id.data (),
+                                    value.target.target_node_routing_id.size ());
+        target.set_target_node_generation (value.target.target_node_generation);
+        target.set_target_owner_id (value.target.target_owner_id);
+        target.set_target_owner_lease_generation (value.target.target_owner_lease_generation);
+    }
+    if constexpr (requires { value.sender_role; })
+        record.set_sender_role (value.sender_role);
+}
+
+template <typename Value, typename Record>
+Value read_relocation_identity (const Record &record)
+{
+    Value value;
+    value.relocation = {record.relocation ().high (), record.relocation ().low ()};
+    value.target_attempt_generation = record.target_attempt_generation ();
+    value.coordinator = read_coordinator (record.coordinator ());
+    value.object = read_relocation_object (record.object ());
+    if constexpr (requires { record.target (); }) {
+        const auto &target = record.target ();
+        value.target = {bytes_from_record (target.target_node_rid ()),
+                        target.target_node_generation (), target.target_owner_id (),
+                        target.target_owner_lease_generation ()};
+    }
+    if constexpr (requires { record.sender_role (); })
+        value.sender_role = record.sender_role ();
+    return value;
+}
+} // namespace
+
+std::vector<std::uint8_t> encode_session_relocation_seal (const session_relocation_seal_t &value)
+{
+    pb::ServiceRecord record;
+    auto &wire = *record.mutable_session_relocation_seal ();
+    write_session_barrier (value, wire);
+    write_route_mesh_fence (*wire.mutable_actor (), value.actor);
+    wire.set_target_node_rid (value.target_node_routing_id.data (),
+                              value.target_node_routing_id.size ());
+    wire.set_target_node_generation (value.target_node_generation);
+    return serialize_service_record (record);
+}
+
+session_relocation_seal_t read_session_relocation_seal (const pb::SessionRelocationSeal &wire)
+{
+    auto value = read_session_barrier<session_relocation_seal_t> (wire);
+    value.actor = read_route_mesh_fence<actor_route_fence_t> (wire.actor ());
+    value.target_node_routing_id = bytes_from_record (wire.target_node_rid ());
+    value.target_node_generation = wire.target_node_generation ();
+    return value;
+}
+
+std::vector<std::uint8_t> encode_session_relocation_sealed (const session_relocation_sealed_t &value)
+{
+    pb::ServiceRecord record;
+    auto &wire = *record.mutable_session_relocation_sealed ();
+    write_session_barrier (value, wire);
+    write_route_mesh_fence (*wire.mutable_actor (), value.actor);
+    wire.set_seal_result (value.seal_result);
+    return serialize_service_record (record);
+}
+
+session_relocation_sealed_t read_session_relocation_sealed (const pb::SessionRelocationSealed &wire)
+{
+    auto value = read_session_barrier<session_relocation_sealed_t> (wire);
+    value.actor = read_route_mesh_fence<actor_route_fence_t> (wire.actor ());
+    value.seal_result = wire.seal_result ();
+    return value;
+}
+
+std::vector<std::uint8_t> encode_session_relocation_route (const session_relocation_route_t &value)
+{
+    validate_session_relocation_sender (value);
+    pb::ServiceRecord record;
+    auto &wire = *record.mutable_session_relocation_route ();
+    write_session_barrier (value, wire);
+    wire.set_actor_id (value.actor.actor_id);
+    wire.set_actor_object_generation (value.actor.object_generation);
+    auto &route = *wire.mutable_route ();
+    if (value.route.action == session_relocation_route_action_t::commit) {
+        auto &commit = *route.mutable_case_1 ();
+        commit.set_previous_authority_owner_generation (value.route.previous_authority_owner_generation);
+        commit.set_target_authority_owner_generation (value.route.target_authority_owner_generation);
+        commit.set_target_node_rid (value.route.target_node_routing_id.data (),
+                                    value.route.target_node_routing_id.size ());
+        commit.set_target_node_generation (value.route.target_node_generation);
+        commit.set_target_owner_lease_generation (value.route.target_owner_lease_generation);
+    } else {
+        route.mutable_case_2 ()->set_current_authority_owner_generation (
+          value.route.current_authority_owner_generation);
+    }
+    return serialize_service_record (record);
+}
+
+session_relocation_route_t read_session_relocation_route (const pb::SessionRelocationRoute &wire)
+{
+    auto value = read_session_barrier<session_relocation_route_t> (wire);
+    value.actor = {wire.actor_id (), wire.actor_object_generation ()};
+    const auto &route = wire.route ();
+    if (route.has_case_1 ()) {
+        const auto &commit = route.case_1 ();
+        value.route = {session_relocation_route_action_t::commit,
+                       commit.previous_authority_owner_generation (),
+                       commit.target_authority_owner_generation (),
+                       bytes_from_record (commit.target_node_rid ()),
+                       commit.target_node_generation (), 0, commit.target_owner_lease_generation ()};
+    } else {
+        value.route.action = session_relocation_route_action_t::abort;
+        value.route.current_authority_owner_generation = route.case_2 ().current_authority_owner_generation ();
+    }
+    validate_session_relocation_sender (value);
+    return value;
+}
+
+session_relocation_route_t decode_session_relocation_route (std::span<const std::uint8_t> bytes)
+{
+    return read_session_relocation_route (
+      read_service_control (bytes, service_command_t::kSessionRelocationRoute).session_relocation_route ());
+}
+
+namespace
+{
+std::size_t write_reply_relay_record (const reply_relay_t &value,
+                                     const application_payload_t *payload,
+                                     pb::ServiceRecord &record)
+{
+    auto &relay = *record.mutable_reply_relay ();
+    relay.mutable_operation ()->set_high (value.operation.high);
+    relay.mutable_operation ()->set_low (value.operation.low);
+    relay.set_reply_route_id (value.reply_route_id);
+    auto &context = *relay.mutable_context ()->mutable_case_2 ();
+    context.mutable_relocation ()->set_high (value.relocation.high);
+    context.mutable_relocation ()->set_low (value.relocation.low);
+    context.set_target_attempt_generation (value.target_attempt_generation);
+    write_coordinator (value.coordinator, *context.mutable_coordinator ());
+    context.set_participant_id (value.participant_id);
+    context.set_sequence (value.sequence);
+    relay.set_terminal_result (static_cast<pb::RequestTerminalResult> (value.terminal_result));
+    if (value.failure_code != pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)
+        relay.set_failure_code (value.failure_code);
+    if (!payload)
+        return 0;
+    auto &descriptor = *relay.mutable_payload_descriptor ();
+    descriptor.set_packet_name (payload->packet_name ());
+    descriptor.set_content_type (payload->content_type ());
+    return application_body_size (*payload);
+}
+} // namespace
+
+std::size_t reply_relay_wire_size (const reply_relay_t &value,
+                                  const application_payload_t *payload)
+{
+    pb::ServiceRecord record;
+    const auto body_size = write_reply_relay_record (value, payload, record);
+    return record.ByteSizeLong () + body_size;
+}
+
+std::vector<std::vector<std::uint8_t>> encode_reply_relay_service_record (
+  const reply_relay_t &value, const application_payload_t *payload)
+{
+    pb::ServiceRecord record;
+    const auto body_size = write_reply_relay_record (value, payload, record);
+    validate_service_record (record, payload ? 2 : 1,
+                              payload ? std::optional{body_size} : std::nullopt);
+    std::vector<std::vector<std::uint8_t>> frames;
+    frames.reserve (payload ? 2 : 1);
+    frames.emplace_back (record.ByteSizeLong ());
+    if (!record.SerializeToArray (frames.front ().data (), static_cast<int> (frames.front ().size ())))
+        throw service_wire_error_t ("cannot serialize ReplyRelay");
+    if (payload) {
+        auto body = allocate_wire_buffer<std::vector<std::uint8_t>> (body_size);
+        append_application_body (body, *payload);
+        frames.push_back (std::move (body));
+    }
+    return frames;
+}
+
+reply_relay_t read_reply_relay (const pb::ReplyRelay &record)
+{
+    if (!record.context ().has_case_2 ())
+        throw service_wire_error_t ("expected maintenance relocation reply relay");
+    const auto &context = record.context ().case_2 ();
+    return {{record.operation ().high (), record.operation ().low ()},
+            record.reply_route_id (),
+            {context.relocation ().high (), context.relocation ().low ()},
+            context.target_attempt_generation (),
+            read_coordinator (context.coordinator ()),
+            context.participant_id (),
+            context.sequence (),
+            static_cast<std::uint32_t> (record.terminal_result ()),
+            record.has_failure_code () ? record.failure_code ()
+                                       : pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
+}
+
+std::vector<std::uint8_t> encode_reply_relay_ack (const reply_relay_ack_t &value)
+{
+    pb::ServiceRecord record;
+    auto &ack = *record.mutable_reply_relay_ack ();
+    ack.mutable_relocation ()->set_high (value.relocation.high);
+    ack.mutable_relocation ()->set_low (value.relocation.low);
+    write_coordinator (value.coordinator, *ack.mutable_coordinator ());
+    ack.mutable_operation ()->set_high (value.operation.high);
+    ack.mutable_operation ()->set_low (value.operation.low);
+    ack.set_reply_route_id (value.reply_route_id);
+    auto &source = *ack.mutable_request_source ();
+    source.set_source_owner_id (value.request_source.owner_id);
+    source.set_source_owner_lease_generation (value.request_source.lease_generation);
+    source.set_source_node_rid (value.request_source.node_routing_id.data (),
+                                value.request_source.node_routing_id.size ());
+    source.set_source_node_generation (value.request_source.node_generation);
+    ack.set_status (value.status);
+    return serialize_service_record (record);
+}
+
+reply_relay_ack_t read_reply_relay_ack (const pb::ReplyRelayAck &record)
+{
+    const auto &source = record.request_source ();
+    return {{record.relocation ().high (), record.relocation ().low ()},
+            read_coordinator (record.coordinator ()),
+            {record.operation ().high (), record.operation ().low ()}, record.reply_route_id (),
+            {source.source_owner_id (), source.source_owner_lease_generation (),
+             bytes_from_record (source.source_node_rid ()), source.source_node_generation ()},
+            record.status ()};
+}
+
+std::vector<std::uint8_t> encode_relocation_service_record (const relocation_control_t &control)
+{
+    pb::ServiceRecord record;
+    std::visit (
+      [&record] (const auto &source) {
+          using source_t = std::decay_t<decltype (source)>;
+          if constexpr (std::is_same_v<source_t, relocation_prepare_t>) {
+              auto &target = *record.mutable_relocation_prepare ();
+              write_relocation_identity (source, target);
+              target.set_initiator_role (source.initiator_role);
+              target.set_source_node_rid (source.source_node_routing_id.data (),
+                                          source.source_node_routing_id.size ());
+              target.set_source_node_generation (source.source_node_generation);
+              target.set_payload_total_length (source.payload_total_length);
+              target.set_payload_chunk_count (source.payload_chunk_count);
+              target.set_payload_checksum_crc32c (source.payload_checksum_crc32c);
+              target.set_application_version (static_cast<std::int64_t> (source.application_version));
+              target.set_deadline_unix_ms (source.deadline_unix_ms);
+          } else if constexpr (std::is_same_v<source_t, relocation_ready_t>) {
+              write_relocation_identity (source, *record.mutable_relocation_ready ());
+          } else if constexpr (std::is_same_v<source_t, relocation_failed_t>) {
+              auto &target = *record.mutable_relocation_failed ();
+              write_relocation_identity (source, target);
+              target.set_failure_code (static_cast<pb::FrameworkErrorCode> (source.failure_code));
+          } else if constexpr (std::is_same_v<source_t, relocation_state_t>) {
+              auto &target = *record.mutable_relocation_state ();
+              write_relocation_identity (source, target);
+              target.set_chunk_ordinal (source.chunk_ordinal);
+              target.set_chunk_data (source.chunk_data.data (), source.chunk_data.size ());
+          } else if constexpr (std::is_same_v<source_t, relocation_cutover_t>) {
+              auto &target = *record.mutable_relocation_cutover ();
+              write_relocation_identity (source, target);
+              target.set_boundary_record_count (source.boundary_record_count);
+              target.set_boundary_checksum_crc32c (source.boundary_checksum_crc32c);
+          } else {
+              throw service_wire_error_t ("relocation data requires a multipart encoder");
+          }
+      },
+      control);
+    return serialize_service_record (record);
+}
+
+std::vector<zlink::message_t> encode_relocation_data_parts (const relocation_data_t &source)
+{
+    pb::ServiceRecord record;
+    auto &target = *record.mutable_relocation_data ();
+    write_relocation_identity (source, target);
+    *target.mutable_record () = source.record.record;
+    const bool has_payload = saved_application_descriptor (source.record.record) != nullptr;
+    validate_service_record (record, has_payload ? 2 : 1,
+                              has_payload ? std::optional{source.record.payload.size ()}
+                                          : std::nullopt);
+    std::vector<zlink::message_t> parts;
+    parts.reserve (has_payload ? 2 : 1);
+    auto &head = parts.emplace_back (record.ByteSizeLong ());
+    if (!record.SerializeToArray (head.data (), static_cast<int> (head.size ())))
+        throw service_wire_error_t ("cannot serialize relocation data");
+    if (has_payload)
+        parts.push_back (source.record.payload.copy ());
+    return parts;
+}
+
+namespace
+{
+template <class Visit>
+void visit_relocation_wire_field (std::span<const std::uint8_t> bytes, int field, Visit visit)
+{
+    using google::protobuf::internal::WireFormatLite;
+    google::protobuf::io::CodedInputStream input (bytes.data (), static_cast<int> (bytes.size ()));
+    const auto wanted = WireFormatLite::MakeTag (field, WireFormatLite::WIRETYPE_LENGTH_DELIMITED);
+    while (static_cast<std::size_t> (input.CurrentPosition ()) < bytes.size ()) {
+        const auto tag = input.ReadTag ();
+        if (tag != wanted) {
+            if (tag == 0 || !WireFormatLite::SkipField (&input, tag))
+                throw service_wire_error_t ("invalid relocation wire field");
+            continue;
+        }
+        int size = 0;
+        if (!input.ReadVarintSizeAsInt (&size))
+            throw service_wire_error_t ("invalid relocation wire field length");
+        const auto offset = static_cast<std::size_t> (input.CurrentPosition ());
+        if (static_cast<std::size_t> (size) > bytes.size () - offset || !input.Skip (size))
+            throw service_wire_error_t ("truncated relocation wire field");
+        visit (bytes.subspan (offset, static_cast<std::size_t> (size)));
+    }
+}
+} // namespace
+
+namespace
+{
+std::vector<std::uint8_t> relocation_data_frozen_bytes (std::span<const std::uint8_t> head)
+{
+    std::vector<std::uint8_t> result;
+    visit_relocation_wire_field (
+      head, pb::ServiceRecord::kRelocationDataFieldNumber, [&] (auto data) {
+          visit_relocation_wire_field (
+            data, pb::RelocationData::kRecordFieldNumber, [&] (auto frozen) {
+                result.insert (result.end (), frozen.begin (), frozen.end ());
+            });
+      });
+    if (result.empty ())
+        throw service_wire_error_t ("relocation data is missing its wire FrozenRecord");
+    return result;
+}
+}
+
+void prepare_relocation_data (relocation_data_t &record)
+{
+    auto parts = encode_relocation_data_parts (record);
+    record.frozen_wire_bytes = relocation_data_frozen_bytes (message_bytes (parts.front ()));
+    record.outbound_frames =
+      std::make_shared<const std::vector<zlink::message_t>> (std::move (parts));
+}
+
+relocation_control_t relocation_service_record (pb::ServiceRecord record,
+                                                 std::span<const std::uint8_t> received_head,
+                                                 const zlink::message_t *payload)
+{
+    switch (record.command_case ()) {
+        case pb::ServiceRecord::kRelocationPrepare: {
+            const auto &source = record.relocation_prepare ();
+            auto value = read_relocation_identity<relocation_prepare_t> (source);
+            value.initiator_role = source.initiator_role ();
+            value.source_node_routing_id = bytes_from_record (source.source_node_rid ());
+            value.source_node_generation = source.source_node_generation ();
+            value.payload_total_length = source.payload_total_length ();
+            value.payload_chunk_count = source.payload_chunk_count ();
+            value.payload_checksum_crc32c = source.payload_checksum_crc32c ();
+            value.application_version = static_cast<std::uint64_t> (source.application_version ());
+            value.deadline_unix_ms = source.deadline_unix_ms ();
+            return value;
+        }
+        case pb::ServiceRecord::kRelocationReady:
+            return read_relocation_identity<relocation_ready_t> (record.relocation_ready ());
+        case pb::ServiceRecord::kRelocationFailed: {
+            const auto &source = record.relocation_failed ();
+            auto value = read_relocation_identity<relocation_failed_t> (source);
+            value.failure_code = static_cast<std::uint32_t> (source.failure_code ());
+            return value;
+        }
+        case pb::ServiceRecord::kRelocationCutover: {
+            const auto &source = record.relocation_cutover ();
+            auto value = read_relocation_identity<relocation_cutover_t> (source);
+            value.boundary_record_count = source.boundary_record_count ();
+            value.boundary_checksum_crc32c = source.boundary_checksum_crc32c ();
+            return value;
+        }
+        case pb::ServiceRecord::kRelocationData: {
+            auto &source = *record.mutable_relocation_data ();
+            auto value = read_relocation_identity<relocation_data_t> (source);
+            value.record.record.Swap (source.mutable_record ());
+            if (payload)
+                value.record.payload = payload->copy ();
+            value.frozen_wire_bytes = relocation_data_frozen_bytes (received_head);
+            return value;
+        }
+        case pb::ServiceRecord::kRelocationState: {
+            const auto &source = record.relocation_state ();
+            auto value = read_relocation_identity<relocation_state_t> (source);
+            value.chunk_ordinal = source.chunk_ordinal ();
+            value.chunk_data = bytes_from_record (source.chunk_data ());
+            return value;
+        }
+        default:
+            throw service_wire_error_t ("expected relocation control");
+    }
+}
+
+relocation_control_t decode_relocation_service_reply (std::span<const std::uint8_t> head,
+                                                       std::size_t frame_count)
+{
+    pb::ServiceRecord record;
+    if (!parse_service_record_head (head, record)
+        || (record.command_case () != pb::ServiceRecord::kRelocationReady
+            && record.command_case () != pb::ServiceRecord::kRelocationFailed))
+        throw service_wire_error_t ("expected relocation prepare reply");
+    validate_service_record (record, frame_count);
+    return relocation_service_record (std::move (record), head);
 }
 
 std::vector<std::uint8_t>
-encode_route_mesh_admission (command kind, const mesh::service_node_descriptor_t &descriptor)
+encode_route_mesh_admission (service_command_t kind, const mesh::service_node_descriptor_t &descriptor)
 {
     validate_admission_kind (kind);
-    if (!mesh::service_topology_registry_t::valid_descriptor (descriptor))
-        throw service_wire_error_t ("local service descriptor is invalid");
-
-    std::vector<std::uint8_t> route;
-    append_text8 (route, descriptor.mesh_name, "mesh name");
-    append_text8 (route, descriptor.security_identity, "security identity");
-    append_u64 (route, descriptor.lifecycle_generation);
-    append_u64 (route, descriptor.descriptor_revision);
-    append_text16 (route, descriptor.advertised_endpoint, "advertised endpoint", endpointBytes);
-    if (descriptor.channels.size () > std::numeric_limits<std::uint16_t>::max ()) {
-        throw service_wire_error_t ("channel vector exceeds u16");
+    pb::ServiceRecord record;
+    pb::ServiceAdmission *admission;
+    if (kind == service_command_t::kHello) {
+        auto &hello = *record.mutable_hello ();
+        hello.set_wire_major (service_wire::CONSTANTS.wireMajor);
+        admission = hello.mutable_admission ();
+    } else if (kind == service_command_t::kAdmit) {
+        admission = record.mutable_admit ()->mutable_admission ();
+    } else {
+        admission = record.mutable_update ()->mutable_admission ();
     }
-    append_u16 (route, static_cast<std::uint16_t> (descriptor.channels.size ()));
+    auto &route = *admission->mutable_case_1 ()->mutable_route_mesh ();
+    route.set_mesh_name (descriptor.mesh_name);
+    route.set_security_identity (descriptor.security_identity);
+    route.set_lifecycle_generation (descriptor.lifecycle_generation);
+    route.set_descriptor_revision (descriptor.descriptor_revision);
+    route.set_advertised_endpoint (descriptor.advertised_endpoint);
+    auto &channels = *route.mutable_channels ();
     for (const auto &channel : descriptor.channels) {
-        append_text8 (route, channel.name, "channel name");
-        append_u32 (route, static_cast<std::uint32_t> (channel.weight));
+        auto &entry = *channels.add_items ();
+        entry.set_channel_name (channel.name);
+        entry.set_weight (channel.weight);
     }
 
-    std::vector<std::uint8_t> extension;
-    append_tlv (extension, static_cast<std::uint8_t> (descriptor_tlv_t::runtime_state),
-                {runtime_state_wire (descriptor.state)});
-    std::vector<std::uint8_t> application_version;
-    append_u64 (application_version, static_cast<std::uint64_t> (descriptor.application_version));
-    append_tlv (extension, static_cast<std::uint8_t> (descriptor_tlv_t::application_version),
-                application_version);
+    auto &extension = *route.mutable_extension ();
+    extension.set_runtime_state (wire_enum::encode (descriptor.state, wire_enum::node_states));
+    extension.set_application_version (descriptor.application_version);
+    auto &spot_types = *extension.mutable_spot_types ();
+    for (const auto &type : descriptor.spot_types)
+        spot_types.add_items (type);
+    auto &capabilities = *extension.mutable_stateful_capabilities ();
+    for (const auto &capability : descriptor.stateful_capabilities) {
+        auto &entry = *capabilities.add_items ();
+        entry.set_object_kind (capability.kind);
+        entry.set_type (capability.type);
+        entry.set_relocation_policy (static_cast<pb::RelocationPolicyKind> (capability.policy));
+    }
+    if (descriptor.maintenance_wave)
+        extension.set_maintenance_wave (*descriptor.maintenance_wave);
+    auto &protocol_capabilities = *extension.mutable_protocol_capabilities ();
+    for (const auto &capability : descriptor.protocol_capabilities)
+        protocol_capabilities.add_items (capability);
+    extension.set_object_role (
+      wire_enum::encode (descriptor.object_role, wire_enum::object_roles));
+    extension.set_placement_weight (descriptor.placement_weight);
+    extension.set_active_capacity_limit (descriptor.active_capacity_limit);
+    extension.set_pending_capacity_limit (descriptor.pending_capacity_limit);
+    extension.set_active_capacity_used (descriptor.active_capacity_used);
+    extension.set_pending_capacity_used (descriptor.pending_capacity_used);
+    return serialize_service_record (record);
+}
 
-    if (descriptor.protocol_capabilities.size () > std::numeric_limits<std::uint16_t>::max ()) {
-        throw service_wire_error_t ("protocol capability vector exceeds u16");
+mesh::service_node_descriptor_t
+route_mesh_descriptor (const pb::ServiceRecord &record, std::vector<std::uint8_t> source_routing_id)
+{
+    const auto &admission = record.has_hello () ? record.hello ().admission ()
+                            : record.has_admit () ? record.admit ().admission ()
+                                                  : record.update ().admission ();
+    if (!admission.has_case_1 ())
+        throw service_wire_error_t ("admission is not RouteMesh topology");
+    const auto &route = admission.case_1 ().route_mesh ();
+    const auto &extension = route.extension ();
+    mesh::service_node_descriptor_t result;
+    result.node_routing_id = std::move (source_routing_id);
+    result.mesh_name = route.mesh_name ();
+    result.security_identity = route.security_identity ();
+    result.lifecycle_generation = route.lifecycle_generation ();
+    result.descriptor_revision = route.descriptor_revision ();
+    result.advertised_endpoint = transport::normalize_endpoint (route.advertised_endpoint ());
+    result.channels.reserve (route.channels ().items_size ());
+    for (const auto &channel : route.channels ().items ())
+        result.channels.push_back ({channel.channel_name (), static_cast<int> (channel.weight ())});
+    result.state = wire_enum::decode (extension.runtime_state (), wire_enum::node_states);
+    result.application_version = extension.application_version ();
+    result.spot_types.assign (extension.spot_types ().items ().begin (),
+                              extension.spot_types ().items ().end ());
+    for (const auto &capability : extension.stateful_capabilities ().items ()) {
+        result.stateful_capabilities.push_back ({
+          capability.object_kind (), capability.type (),
+          static_cast<maintenance_policy_kind_t> (capability.relocation_policy ())});
     }
-    std::vector<std::uint8_t> capabilities;
-    append_u16 (capabilities,
-                static_cast<std::uint16_t> (descriptor.protocol_capabilities.size ()));
-    for (const auto &capability : descriptor.protocol_capabilities) {
-        append_text8 (capabilities, capability, "protocol capability");
-    }
-    append_tlv (extension, static_cast<std::uint8_t> (descriptor_tlv_t::capabilities),
-                capabilities);
-    append_tlv (extension, static_cast<std::uint8_t> (descriptor_tlv_t::object_role),
-                {object_role_wire (descriptor.object_role)});
-    for (const auto &[id, value] : std::array<std::pair<std::uint8_t, std::uint32_t>, 5>{
-           std::pair<std::uint8_t, std::uint32_t>{
-             static_cast<std::uint8_t> (descriptor_tlv_t::placement_weight),
-             static_cast<std::uint32_t> (descriptor.placement_weight)},
-           {static_cast<std::uint8_t> (descriptor_tlv_t::active_capacity_limit),
-            descriptor.active_capacity_limit},
-           {static_cast<std::uint8_t> (descriptor_tlv_t::pending_capacity_limit),
-            descriptor.pending_capacity_limit},
-           {static_cast<std::uint8_t> (descriptor_tlv_t::active_capacity_used),
-            descriptor.active_capacity_used},
-           {static_cast<std::uint8_t> (descriptor_tlv_t::pending_capacity_used),
-            descriptor.pending_capacity_used}}) {
-        std::vector<std::uint8_t> encoded;
-        append_u32 (encoded, value);
-        append_tlv (extension, id, encoded);
-    }
-    append_u32 (route, static_cast<std::uint32_t> (extension.size ()));
-    route.insert (route.end (), extension.begin (), extension.end ());
-
-    std::vector<std::uint8_t> result{
-      magic[0], magic[1], wire_major, static_cast<std::uint8_t> (kind), 0, 1};
-    append_u32 (result, static_cast<std::uint32_t> (route.size ()));
-    result.insert (result.end (), route.begin (), route.end ());
+    if (extension.has_maintenance_wave ())
+        result.maintenance_wave = extension.maintenance_wave ();
+    result.protocol_capabilities.assign (extension.protocol_capabilities ().items ().begin (),
+                                          extension.protocol_capabilities ().items ().end ());
+    result.object_role = wire_enum::decode (extension.object_role (), wire_enum::object_roles);
+    result.placement_weight = static_cast<int> (extension.placement_weight ());
+    result.active_capacity_limit = extension.active_capacity_limit ();
+    result.pending_capacity_limit = extension.pending_capacity_limit ();
+    result.active_capacity_used = extension.active_capacity_used ();
+    result.pending_capacity_used = extension.pending_capacity_used ();
     return result;
 }
 
 mesh::service_node_descriptor_t
 decode_route_mesh_admission (std::span<const std::uint8_t> bytes,
-                             command expected_kind,
+                             service_command_t expected_kind,
                              std::vector<std::uint8_t> source_routing_id)
 {
     validate_admission_kind (expected_kind);
-    const auto header = decode_header (bytes);
-    if (header.kind != expected_kind || header.flags != 0) {
-        throw service_wire_error_t ("unexpected admission command or flags");
-    }
-    std::size_t offset = prefix_size;
-    if (offset >= bytes.size () || bytes[offset++] != 1) {
-        throw service_wire_error_t ("admission is not RouteMesh topology");
-    }
-    const auto route_length = read_u32 (bytes, offset);
-    if (route_length != bytes.size () - offset) {
-        throw service_wire_error_t ("RouteMesh admission length mismatch");
-    }
-
-    mesh::service_node_descriptor_t result;
-    result.node_routing_id = std::move (source_routing_id);
-    result.mesh_name = read_text8 (bytes, offset, "mesh name");
-    result.security_identity = read_text8 (bytes, offset, "security identity");
-    result.lifecycle_generation = read_u64 (bytes, offset);
-    result.descriptor_revision = read_u64 (bytes, offset);
-    result.advertised_endpoint = transport::normalize_endpoint (
-      read_text16 (bytes, offset, "advertised endpoint", endpointBytes));
-    const auto channel_count = read_u16 (bytes, offset);
-    result.channels.reserve (channel_count);
-    for (std::uint16_t index = 0; index < channel_count; ++index) {
-        auto name = read_text8 (bytes, offset, "channel name");
-        const auto weight = read_u32 (bytes, offset);
-        if (weight > 10000)
-            throw service_wire_error_t ("channel weight is outside 0..10000");
-        result.channels.push_back ({std::move (name), static_cast<int> (weight)});
-    }
-
-    const auto extension_length = read_u32 (bytes, offset);
-    if (extension_length != bytes.size () - offset) {
-        throw service_wire_error_t ("descriptor extension length mismatch");
-    }
-    const auto extension_end = offset + extension_length;
-    std::uint16_t required = 0;
-    std::uint8_t previous_id = 0;
-    while (offset < extension_end) {
-        const auto id = bytes[offset++];
-        const auto length = read_u32 (bytes, offset);
-        if (id <= previous_id || length > extension_end - offset) {
-            throw service_wire_error_t ("descriptor TLV order or length is invalid");
-        }
-        previous_id = id;
-        const auto value = bytes.subspan (offset, length);
-        offset += length;
-        std::size_t value_offset = 0;
-        switch (static_cast<descriptor_tlv_t> (id)) {
-            case descriptor_tlv_t::runtime_state:
-                if (value.size () != 1) {
-                    throw service_wire_error_t ("runtime state TLV length");
-                }
-                result.state = runtime_state_from_wire (value[0]);
-                required |= 1u << 0u;
-                break;
-            case descriptor_tlv_t::application_version:
-                if (value.size () != 8) {
-                    throw service_wire_error_t ("application version TLV length");
-                }
-                result.application_version =
-                  static_cast<std::int64_t> (read_u64 (value, value_offset));
-                if (result.application_version < 0) {
-                    throw service_wire_error_t ("negative application version");
-                }
-                required |= 1u << 1u;
-                break;
-            case descriptor_tlv_t::capabilities: {
-                const auto count = read_u16 (value, value_offset);
-                result.protocol_capabilities.clear ();
-                result.protocol_capabilities.reserve (count);
-                for (std::uint16_t index = 0; index < count; ++index) {
-                    result.protocol_capabilities.push_back (
-                      read_text8 (value, value_offset, "protocol capability"));
-                }
-                if (value_offset != value.size ()) {
-                    throw service_wire_error_t ("protocol capability TLV trailing bytes");
-                }
-                required |= 1u << 2u;
-                break;
-            }
-            case descriptor_tlv_t::object_role:
-                if (value.size () != 1) {
-                    throw service_wire_error_t ("object role TLV length");
-                }
-                result.object_role = object_role_from_wire (value[0]);
-                required |= 1u << 3u;
-                break;
-            case descriptor_tlv_t::placement_weight:
-                result.placement_weight = static_cast<int> (read_u32 (value, value_offset));
-                required |= 1u << 4u;
-                break;
-            case descriptor_tlv_t::active_capacity_limit:
-                result.active_capacity_limit = read_u32 (value, value_offset);
-                required |= 1u << 5u;
-                break;
-            case descriptor_tlv_t::pending_capacity_limit:
-                result.pending_capacity_limit = read_u32 (value, value_offset);
-                required |= 1u << 6u;
-                break;
-            case descriptor_tlv_t::active_capacity_used:
-                result.active_capacity_used = read_u32 (value, value_offset);
-                required |= 1u << 7u;
-                break;
-            case descriptor_tlv_t::pending_capacity_used:
-                result.pending_capacity_used = read_u32 (value, value_offset);
-                required |= 1u << 8u;
-                break;
-            default:
-                break;
-        }
-        if (id >= static_cast<std::uint8_t> (descriptor_tlv_t::placement_weight)
-            && id <= static_cast<std::uint8_t> (descriptor_tlv_t::pending_capacity_used)
-            && value_offset != value.size ()) {
-            throw service_wire_error_t ("u32 descriptor TLV length");
-        }
-    }
-    if (required != 0x1ffu) {
-        throw service_wire_error_t ("descriptor extension omits a required field");
-    }
-    if (!mesh::service_topology_registry_t::valid_descriptor (result))
-        throw service_wire_error_t ("local service descriptor is invalid");
-    return result;
+    pb::ServiceRecord record;
+    if (!parse_service_record_head (bytes, record)
+        || record.command_case () != expected_kind)
+        throw service_wire_error_t ("unexpected RouteMesh admission command");
+    validate_service_record (record, 1);
+    return route_mesh_descriptor (record, std::move (source_routing_id));
 }
 
 std::vector<std::uint8_t>
-encode_client_server_client_admission (command kind,
+encode_client_server_client_admission (service_command_t kind,
                                        const client_server_client_admission_t &admission)
 {
-    validate_admission_kind (kind);
-    if (admission.effective_max_message_bytes == 0) {
-        throw service_wire_error_t ("client effective max message bytes must be nonzero");
-    }
-    std::vector<std::uint8_t> body;
-    append_text8 (body, admission.channel_name, "channel name");
-    body.push_back (1);
-    append_text8 (body, admission.security_identity, "security identity");
-    append_u32 (body, admission.effective_max_message_bytes);
-    std::vector<std::uint8_t> client_server{1};
-    append_u16 (client_server, static_cast<std::uint16_t> (body.size ()));
-    client_server.insert (client_server.end (), body.begin (), body.end ());
-    std::vector<std::uint8_t> result{
-      magic[0], magic[1], wire_major, static_cast<std::uint8_t> (kind), 0, 2};
-    append_u32 (result, static_cast<std::uint32_t> (client_server.size ()));
-    result.insert (result.end (), client_server.begin (), client_server.end ());
-    return result;
+    if (kind != service_command_t::kHello)
+        throw service_wire_error_t ("expected ClientServer HELLO");
+    pb::ServiceRecord record;
+    auto &hello = *record.mutable_hello ();
+    hello.set_wire_major (service_wire::CONSTANTS.wireMajor);
+    auto &client = *hello.mutable_admission ()->mutable_case_2 ()->mutable_client_server ()
+                      ->mutable_case_1 ();
+    client.set_channel_name (admission.channel_name);
+    client.set_direction (pb::CLIENT_SERVER_DIRECTION_CLIENT_TO_SERVER);
+    client.set_security_identity (admission.security_identity);
+    client.set_normalized_effective_max_message_bytes (admission.effective_max_message_bytes);
+    return serialize_service_record (record);
+}
+
+client_server_client_admission_t client_server_hello (const pb::ServiceRecord &record)
+{
+    const auto &admission = client_server_admission (record.hello ().admission ());
+    if (!admission.has_case_1 ())
+        throw service_wire_error_t ("expected ClientServer client descriptor");
+    const auto &client = admission.case_1 ();
+    return {client.channel_name (), client.security_identity (),
+            client.normalized_effective_max_message_bytes ()};
 }
 
 client_server_client_admission_t
-decode_client_server_client_admission (std::span<const std::uint8_t> bytes, command expected_kind)
+decode_client_server_client_admission (std::span<const std::uint8_t> bytes, service_command_t expected_kind)
 {
-    validate_admission_kind (expected_kind);
-    const auto header = decode_header (bytes);
-    if (header.kind != expected_kind || header.flags != 0) {
-        throw service_wire_error_t ("unexpected client admission command");
-    }
-    std::size_t offset = prefix_size;
-    if (bytes.size () - offset < 1 || bytes[offset++] != 2) {
-        throw service_wire_error_t ("admission is not ClientServer");
-    }
-    const auto outer_length = read_u32 (bytes, offset);
-    if (outer_length != bytes.size () - offset || bytes.size () - offset < 3
-        || bytes[offset++] != 1) {
-        throw service_wire_error_t ("invalid ClientServer client envelope");
-    }
-    const auto body_length = read_u16 (bytes, offset);
-    if (body_length != bytes.size () - offset) {
-        throw service_wire_error_t ("ClientServer client length mismatch");
-    }
-    client_server_client_admission_t result;
-    result.channel_name = read_text8 (bytes, offset, "channel name");
-    if (offset >= bytes.size () || bytes[offset++] != 1) {
-        throw service_wire_error_t ("invalid ClientServer direction");
-    }
-    result.security_identity = read_text8 (bytes, offset, "security identity");
-    result.effective_max_message_bytes = read_u32 (bytes, offset);
-    if (result.effective_max_message_bytes == 0 || offset != bytes.size ()) {
-        throw service_wire_error_t ("invalid ClientServer client admission");
-    }
-    return result;
+    return client_server_hello (read_service_control (bytes, expected_kind));
 }
 
 std::vector<std::uint8_t>
-encode_client_server_server_admission (command kind,
+encode_client_server_server_admission (service_command_t kind,
                                        const client_server_server_admission_t &admission)
 {
-    validate_admission_kind (kind);
-    if (admission.lifecycle_generation == 0 || admission.descriptor_revision == 0
-        || admission.weight > 10000 || admission.effective_max_message_bytes == 0) {
-        throw service_wire_error_t ("invalid ClientServer server descriptor");
-    }
-    std::vector<std::uint8_t> body;
-    append_text8 (body, admission.channel_name, "channel name");
-    body.push_back (1);
-    append_bytes8 (body, admission.server_routing_id, "server routing id");
-    append_u64 (body, admission.lifecycle_generation);
-    append_u64 (body, admission.descriptor_revision);
-    append_u32 (body, admission.weight);
-    body.push_back (runtime_state_wire (admission.state));
-    append_text8 (body, admission.security_identity, "security identity");
-    append_u32 (body, admission.effective_max_message_bytes);
-    append_text16 (body, admission.advertised_endpoint, "advertised endpoint", endpointBytes);
-    if (body.size () > std::numeric_limits<std::uint16_t>::max ()) {
-        throw service_wire_error_t ("ClientServer server descriptor exceeds u16");
-    }
-    std::vector<std::uint8_t> client_server{2};
-    append_u16 (client_server, static_cast<std::uint16_t> (body.size ()));
-    client_server.insert (client_server.end (), body.begin (), body.end ());
-    std::vector<std::uint8_t> result{
-      magic[0], magic[1], wire_major, static_cast<std::uint8_t> (kind), 0, 2};
-    append_u32 (result, static_cast<std::uint32_t> (client_server.size ()));
-    result.insert (result.end (), client_server.begin (), client_server.end ());
-    return result;
+    pb::ServiceRecord record;
+    pb::ServiceAdmission *body;
+    if (kind == service_command_t::kAdmit)
+        body = record.mutable_admit ()->mutable_admission ();
+    else if (kind == service_command_t::kUpdate)
+        body = record.mutable_update ()->mutable_admission ();
+    else
+        throw service_wire_error_t ("expected ClientServer ADMIT or UPDATE");
+    auto &server = *body->mutable_case_2 ()->mutable_client_server ()->mutable_case_2 ();
+    server.set_channel_name (admission.channel_name);
+    server.set_direction (pb::CLIENT_SERVER_DIRECTION_CLIENT_TO_SERVER);
+    server.set_server_rid (admission.server_routing_id.data (), admission.server_routing_id.size ());
+    server.set_lifecycle_generation (admission.lifecycle_generation);
+    server.set_descriptor_revision (admission.descriptor_revision);
+    server.set_weight (admission.weight);
+    server.set_runtime_state (wire_enum::encode (admission.state, wire_enum::node_states));
+    server.set_security_identity (admission.security_identity);
+    server.set_normalized_effective_max_message_bytes (admission.effective_max_message_bytes);
+    server.set_advertised_endpoint (admission.advertised_endpoint);
+    return serialize_service_record (record);
+}
+
+client_server_server_admission_t client_server_descriptor (const pb::ServiceRecord &record)
+{
+    const auto &body = record.has_admit () ? record.admit ().admission ()
+                                          : record.update ().admission ();
+    const auto &admission = client_server_admission (body);
+    if (!admission.has_case_2 ())
+        throw service_wire_error_t ("expected ClientServer server descriptor");
+    const auto &server = admission.case_2 ();
+    return {server.channel_name (),
+            {server.server_rid ().begin (), server.server_rid ().end ()},
+            server.lifecycle_generation (),
+            server.descriptor_revision (),
+            server.weight (),
+            wire_enum::decode (server.runtime_state (), wire_enum::node_states),
+            server.security_identity (),
+            server.normalized_effective_max_message_bytes (),
+            transport::normalize_endpoint (server.advertised_endpoint ())};
 }
 
 client_server_server_admission_t
-decode_client_server_server_admission (std::span<const std::uint8_t> bytes, command expected_kind)
+decode_client_server_server_admission (std::span<const std::uint8_t> bytes, service_command_t expected_kind)
 {
-    validate_admission_kind (expected_kind);
-    const auto header = decode_header (bytes);
-    if (header.kind != expected_kind || header.flags != 0) {
-        throw service_wire_error_t ("unexpected server admission command");
-    }
-    std::size_t offset = prefix_size;
-    if (bytes.size () - offset < 1 || bytes[offset++] != 2) {
-        throw service_wire_error_t ("admission is not ClientServer");
-    }
-    const auto outer_length = read_u32 (bytes, offset);
-    if (outer_length != bytes.size () - offset || bytes.size () - offset < 3
-        || bytes[offset++] != 2) {
-        throw service_wire_error_t ("invalid ClientServer server envelope");
-    }
-    const auto body_length = read_u16 (bytes, offset);
-    if (body_length != bytes.size () - offset) {
-        throw service_wire_error_t ("ClientServer server length mismatch");
-    }
-    client_server_server_admission_t result;
-    result.channel_name = read_text8 (bytes, offset, "channel name");
-    if (offset >= bytes.size () || bytes[offset++] != 1) {
-        throw service_wire_error_t ("invalid ClientServer direction");
-    }
-    result.server_routing_id = read_bytes8 (bytes, offset, "server routing id");
-    result.lifecycle_generation = read_u64 (bytes, offset);
-    result.descriptor_revision = read_u64 (bytes, offset);
-    result.weight = read_u32 (bytes, offset);
-    if (offset >= bytes.size ()) {
-        throw service_wire_error_t ("truncated ClientServer state");
-    }
-    result.state = runtime_state_from_wire (bytes[offset++]);
-    result.security_identity = read_text8 (bytes, offset, "security identity");
-    result.effective_max_message_bytes = read_u32 (bytes, offset);
-    result.advertised_endpoint = transport::normalize_endpoint (
-      read_text16 (bytes, offset, "advertised endpoint", endpointBytes));
-    if (result.lifecycle_generation == 0 || result.descriptor_revision == 0 || result.weight > 10000
-        || result.effective_max_message_bytes == 0 || offset != bytes.size ()) {
-        throw service_wire_error_t ("invalid ClientServer server admission");
-    }
-    return result;
+    return client_server_descriptor (read_service_control (bytes, expected_kind));
 }
 
-std::vector<std::uint8_t> encode_reject (std::uint32_t reason)
+std::vector<std::uint8_t> encode_service_reject (pb::RejectReason reason)
 {
-    if (reason < 1 || reason > 12) {
-        throw service_wire_error_t ("invalid reject reason");
-    }
-    std::vector<std::uint8_t> result{magic[0], magic[1], wire_major,
-                                     static_cast<std::uint8_t> (command::reject), 0};
-    append_u32 (result, reason);
-    return result;
+    pb::ServiceRecord record;
+    record.mutable_reject ()->set_reason (reason);
+    return serialize_service_record (record);
 }
 
-std::uint32_t decode_reject (std::span<const std::uint8_t> bytes)
+std::vector<std::uint8_t> encode_liveness (service_command_t kind, std::uint64_t probe_id)
 {
-    const auto header = decode_header (bytes);
-    if (header.kind != command::reject || header.flags != 0 || bytes.size () != prefix_size + 4) {
-        throw service_wire_error_t ("invalid reject record");
-    }
-    std::size_t offset = prefix_size;
-    const auto reason = read_u32 (bytes, offset);
-    if (reason < 1 || reason > 12) {
-        throw service_wire_error_t ("invalid reject reason");
-    }
-    return reason;
+    pb::ServiceRecord record;
+    if (kind == service_command_t::kLivenessProbe)
+        record.mutable_liveness_probe ()->set_probe_id (probe_id);
+    else if (kind == service_command_t::kLivenessAck)
+        record.mutable_liveness_ack ()->set_probe_id (probe_id);
+    else
+        throw service_wire_error_t ("expected service liveness command");
+    return serialize_service_record (record);
 }
 
-template <typename Buffer>
-Buffer encode_reply_header_into (std::uint64_t correlation,
-                                 std::uint32_t terminal_result,
-                                 std::uint32_t failure_code)
+liveness_record_t service_liveness (const pb::ServiceRecord &record)
 {
-    if (correlation == 0) {
-        throw service_wire_error_t ("reply correlation must be nonzero");
-    }
-    if (!valid_terminal_failure (terminal_result,
-                                 static_cast<framework_error_code> (failure_code))) {
-        throw service_wire_error_t ("invalid reply terminal fields: terminal="
-                                    + std::to_string (terminal_result)
-                                    + ", failure=" + std::to_string (failure_code));
-    }
-    auto result = allocate_wire_buffer<Buffer> (reply_header_t::encoded_size);
-    result.insert (result.end (),
-                   {magic[0], magic[1], wire_major, static_cast<std::uint8_t> (command::reply), 0});
-    append_u64 (result, correlation);
-    append_u32 (result, terminal_result);
-    append_u32 (result, failure_code);
-    return result;
-}
-
-std::vector<std::uint8_t> encode_reply_header (std::uint64_t correlation,
-                                               std::uint32_t terminal_result,
-                                               std::uint32_t failure_code)
-{
-    return encode_reply_header_into<std::vector<std::uint8_t>> (correlation, terminal_result,
-                                                                failure_code);
-}
-
-zlink::message_t encode_reply_header_message (std::uint64_t correlation,
-                                              std::uint32_t terminal_result,
-                                              std::uint32_t failure_code)
-{
-    return encode_reply_header_into<native_wire_writer_t> (correlation, terminal_result,
-                                                           failure_code)
-      .take ();
-}
-
-reply_header_t decode_reply_header (std::span<const std::uint8_t> bytes)
-{
-    const auto header = decode_header (bytes);
-    if (header.kind != command::reply || header.flags != 0
-        || bytes.size () < reply_header_t::encoded_size) {
-        throw service_wire_error_t ("invalid reply header");
-    }
-    //  service-wire-v1.schema.json: reply(20).tail -> `request-specific-tail`,
-    //  a conditional-union with NO `bodyLengthType`, so any inline tail bytes
-    //  for the selected case (keyed on the original operation kind, which is
-    //  not recoverable from this generic header) follow immediately after
-    //  failureCode. This generic decoder therefore only requires AT LEAST
-    //  the fixed 16-byte body; trailing bytes belong to the tail and are
-    //  validated by the operation-specific reply decoder, matching
-    //  Node/.NET's decodeReplyHeader semantics.
-    std::size_t offset = prefix_size;
-    const auto correlation = read_u64 (bytes, offset);
-    const auto terminal = read_u32 (bytes, offset);
-    const auto failure = read_u32 (bytes, offset);
-    if (correlation == 0
-        || !valid_terminal_failure (terminal, static_cast<framework_error_code> (failure))) {
-        throw service_wire_error_t (
-          "invalid reply terminal fields: correlation=" + std::to_string (correlation)
-          + ", terminal=" + std::to_string (terminal) + ", failure=" + std::to_string (failure));
-    }
-    return {correlation, terminal, failure};
-}
-
-std::vector<std::uint8_t> encode_stream_bind_reply (std::uint64_t correlation,
-                                                    std::uint32_t terminal_result,
-                                                    std::uint32_t failure_code,
-                                                    std::optional<stream_bind_reply_tail_t> binding)
-{
-    auto bytes = encode_reply_header (correlation, terminal_result, failure_code);
-    if (terminal_result == 0) {
-        if (!binding || binding->rejection_message || binding->binding_generation == 0
-            || binding->authority_owner_generation == 0)
-            throw service_wire_error_t ("stream bind success requires accepted binding fence");
-        append_u64 (bytes, binding->binding_generation);
-        append_u64 (bytes, binding->authority_owner_generation);
-    } else if (terminal_result == static_cast<std::uint32_t> (request_terminal_result::rejected)) {
-        if (!binding || !binding->rejection_message || binding->binding_generation != 0
-            || binding->authority_owner_generation != 0)
-            throw service_wire_error_t ("stream bind rejection requires a content message");
-        append_text16 (bytes, *binding->rejection_message, "stream bind rejection message",
-                       0xffffu);
-    } else if (binding) {
-        throw service_wire_error_t ("stream bind failure cannot contain a success tail");
-    }
-    return bytes;
-}
-
-stream_bind_reply_t decode_stream_bind_reply (std::span<const std::uint8_t> bytes)
-{
-    stream_bind_reply_t reply{decode_reply_header (bytes), std::nullopt};
-    std::size_t offset = reply_header_t::encoded_size;
-    if (reply.header.terminal_result == 0) {
-        const auto generation = read_u64 (bytes, offset);
-        const auto authority = read_u64 (bytes, offset);
-        if (generation == 0 || authority == 0)
-            throw service_wire_error_t ("stream bind success fence must be nonzero");
-        reply.binding = stream_bind_reply_tail_t{generation, authority};
-    } else if (reply.header.terminal_result
-               == static_cast<std::uint32_t> (request_terminal_result::rejected)) {
-        reply.binding = stream_bind_reply_tail_t{
-          0, 0, read_text16 (bytes, offset, "stream bind rejection message", 0xffffu)};
-    }
-    if (offset != bytes.size ())
-        throw service_wire_error_t ("stream bind reply has unexpected tail bytes");
-    return reply;
-}
-
-std::vector<std::uint8_t> encode_user_spot_create_reply (std::uint64_t correlation,
-                                                         std::uint32_t terminal_result,
-                                                         std::uint32_t failure_code,
-                                                         user_spot_create_result_t result,
-                                                         const std::string &spot_id,
-                                                         std::uint64_t object_generation)
-{
-    auto bytes = encode_reply_header (correlation, terminal_result, failure_code);
-    if (terminal_result != 0) {
-        return bytes;
-    }
-    const auto result_value = static_cast<std::uint8_t> (result);
-    if (result_value < static_cast<std::uint8_t> (user_spot_create_result_t::existing)
-        || result_value > static_cast<std::uint8_t> (user_spot_create_result_t::rejected)
-        || object_generation == 0) {
-        throw service_wire_error_t ("invalid User Spot create success reply");
-    }
-    bytes.push_back (result_value);
-    append_text8 (bytes, spot_id, "spot ID");
-    append_u64 (bytes, object_generation);
-    return bytes;
-}
-
-user_spot_create_reply_t decode_user_spot_create_reply (std::span<const std::uint8_t> bytes)
-{
-    if (bytes.size () < prefix_size + 16) {
-        throw service_wire_error_t ("truncated User Spot create reply");
-    }
-    const auto header = decode_reply_header (bytes.first (prefix_size + 16));
-    user_spot_create_reply_t reply;
-    reply.header = header;
-    if (header.terminal_result != 0) {
-        if (bytes.size () != prefix_size + 16) {
-            throw service_wire_error_t ("failed User Spot create reply has a tail");
-        }
-        return reply;
-    }
-    std::size_t offset = prefix_size + 16;
-    if (offset >= bytes.size ()
-        || bytes[offset] < static_cast<std::uint8_t> (user_spot_create_result_t::existing)
-        || bytes[offset] > static_cast<std::uint8_t> (user_spot_create_result_t::rejected)) {
-        throw service_wire_error_t ("invalid User Spot create result");
-    }
-    reply.result = static_cast<user_spot_create_result_t> (bytes[offset++]);
-    reply.spot_id = read_text8 (bytes, offset, "spot ID");
-    reply.object_generation = read_u64 (bytes, offset);
-    if (reply.object_generation == 0 || offset != bytes.size ()) {
-        throw service_wire_error_t ("invalid User Spot create success reply");
-    }
-    return reply;
-}
-
-std::vector<std::uint8_t>
-encode_actor_create_reply (std::uint64_t correlation,
-                           std::uint32_t terminal_result,
-                           std::uint32_t failure_code,
-                           actor_create_result_t result,
-                           const std::vector<std::uint8_t> &node_routing_id,
-                           const std::string &actor_id,
-                           std::uint64_t object_generation)
-{
-    auto bytes = encode_reply_header (correlation, terminal_result, failure_code);
-    if (terminal_result != 0)
-        return bytes;
-    const auto encoded = static_cast<std::uint8_t> (result);
-    if (encoded < static_cast<std::uint8_t> (actor_create_result_t::existing)
-        || encoded > static_cast<std::uint8_t> (actor_create_result_t::rejected))
-        throw service_wire_error_t ("invalid Actor create result");
-    std::vector<std::uint8_t> selected;
-    if (result != actor_create_result_t::rejected) {
-        if (node_routing_id.empty () || actor_id.empty () || object_generation == 0)
-            throw service_wire_error_t ("invalid Actor create success reply");
-        append_bytes8 (selected, node_routing_id, "Actor node RID");
-        append_text8 (selected, actor_id, "actor ID");
-        append_u64 (selected, object_generation);
-    }
-    bytes.push_back (encoded);
-    append_u16 (bytes, static_cast<std::uint16_t> (selected.size ()));
-    bytes.insert (bytes.end (), selected.begin (), selected.end ());
-    return bytes;
-}
-
-actor_create_reply_t decode_actor_create_reply (std::span<const std::uint8_t> bytes)
-{
-    if (bytes.size () < prefix_size + 16)
-        throw service_wire_error_t ("truncated Actor create reply");
-    actor_create_reply_t reply;
-    reply.header = decode_reply_header (bytes.first (prefix_size + 16));
-    if (reply.header.terminal_result != 0) {
-        if (bytes.size () != prefix_size + 16)
-            throw service_wire_error_t ("failed Actor create reply has a tail");
-        return reply;
-    }
-    std::size_t offset = prefix_size + 16;
-    if (offset >= bytes.size ()
-        || bytes[offset] < static_cast<std::uint8_t> (actor_create_result_t::existing)
-        || bytes[offset] > static_cast<std::uint8_t> (actor_create_result_t::rejected))
-        throw service_wire_error_t ("invalid Actor create result");
-    reply.result = static_cast<actor_create_result_t> (bytes[offset++]);
-    const auto selected_length = read_u16 (bytes, offset);
-    if (bytes.size () - offset < selected_length)
-        throw service_wire_error_t ("truncated Actor create selected body");
-    const auto selected = bytes.subspan (offset, selected_length);
-    offset += selected_length;
-    if (offset != bytes.size ())
-        throw service_wire_error_t ("Actor create reply has trailing bytes");
-    std::size_t selected_offset = 0;
-    if (reply.result != actor_create_result_t::rejected) {
-        reply.node_routing_id = read_bytes8 (selected, selected_offset, "Actor node RID");
-        reply.actor_id = read_text8 (selected, selected_offset, "actor ID");
-        reply.object_generation = read_u64 (selected, selected_offset);
-        if (reply.node_routing_id.empty () || reply.actor_id.empty ()
-            || reply.object_generation == 0)
-            throw service_wire_error_t ("invalid Actor create success reply");
-    }
-    if (selected_offset != selected.size ())
-        throw service_wire_error_t ("Actor create selected body has trailing bytes");
-    return reply;
-}
-
-std::vector<std::uint8_t> encode_user_spot_close_reply (std::uint64_t correlation,
-                                                        std::uint32_t terminal_result,
-                                                        std::uint32_t failure_code,
-                                                        bool closed)
-{
-    auto bytes = encode_reply_header (correlation, terminal_result, failure_code);
-    if (terminal_result == 0) {
-        bytes.push_back (closed ? 1 : 0);
-    }
-    return bytes;
-}
-
-user_spot_close_reply_t decode_user_spot_close_reply (std::span<const std::uint8_t> bytes)
-{
-    if (bytes.size () < prefix_size + 16) {
-        throw service_wire_error_t ("truncated User Spot close reply");
-    }
-    const auto header = decode_reply_header (bytes.first (prefix_size + 16));
-    user_spot_close_reply_t reply;
-    reply.header = header;
-    if (header.terminal_result != 0) {
-        if (bytes.size () != prefix_size + 16) {
-            throw service_wire_error_t ("failed User Spot close reply has a tail");
-        }
-        return reply;
-    }
-    if (bytes.size () != prefix_size + 17 || (bytes.back () != 0 && bytes.back () != 1)) {
-        throw service_wire_error_t ("invalid User Spot close success reply");
-    }
-    reply.closed = bytes.back () == 1;
-    return reply;
-}
-
-std::vector<std::uint8_t>
-encode_actor_join_reply (std::uint64_t correlation,
-                         std::uint32_t terminal_result,
-                         std::uint32_t failure_code,
-                         actor_join_result_t join_result,
-                         const std::optional<actor_join_reply_spot_ref_t> &spot,
-                         std::uint64_t membership_epoch,
-                         std::uint32_t receive_chunk_limit_bytes)
-{
-    auto bytes = encode_reply_header (correlation, terminal_result, failure_code);
-    if (terminal_result != 0) {
-        return bytes;
-    }
-    if (join_result == actor_join_result_t::accepted) {
-        if (!spot || spot->object_generation == 0) {
-            throw service_wire_error_t ("accepted Actor join reply requires a Spot ref");
-        }
-        if (membership_epoch == 0) {
-            throw service_wire_error_t ("accepted Actor join reply requires a nonzero membership "
-                                        "epoch");
-        }
-        if (receive_chunk_limit_bytes > relocationChunkBytes) {
-            throw service_wire_error_t ("Actor join receiveChunkLimitBytes exceeds the relocation "
-                                        "chunk bound");
-        }
-        std::vector<std::uint8_t> body;
-        append_text8 (body, spot->spot_id, "Actor join Spot ID");
-        append_u64 (body, spot->object_generation);
-        append_u64 (body, membership_epoch);
-        append_u32 (body, receive_chunk_limit_bytes);
-        append_u32 (bytes, 0);
-        append_u16 (bytes, static_cast<std::uint16_t> (body.size ()));
-        bytes.insert (bytes.end (), body.begin (), body.end ());
-    } else if (join_result == actor_join_result_t::rejected) {
-        std::vector<std::uint8_t> optional_body;
-        if (spot) {
-            if (spot->object_generation == 0) {
-                throw service_wire_error_t ("Actor join Spot ref requires a nonzero generation");
-            }
-            std::vector<std::uint8_t> spot_body;
-            append_text8 (spot_body, spot->spot_id, "Actor join Spot ID");
-            append_u64 (spot_body, spot->object_generation);
-            optional_body.push_back (1);
-            append_u16 (optional_body, static_cast<std::uint16_t> (spot_body.size ()));
-            optional_body.insert (optional_body.end (), spot_body.begin (), spot_body.end ());
-        } else {
-            optional_body.push_back (0);
-            append_u16 (optional_body, 0);
-        }
-        append_u32 (bytes, 1);
-        append_u16 (bytes, static_cast<std::uint16_t> (optional_body.size ()));
-        bytes.insert (bytes.end (), optional_body.begin (), optional_body.end ());
-    } else {
-        throw service_wire_error_t ("invalid Actor join result");
-    }
-    return bytes;
-}
-
-actor_join_reply_tail_t decode_actor_join_reply (std::span<const std::uint8_t> bytes)
-{
-    if (bytes.size () < prefix_size + 16) {
-        throw service_wire_error_t ("truncated Actor join reply");
-    }
-    actor_join_reply_tail_t reply;
-    reply.header = decode_reply_header (bytes.first (prefix_size + 16));
-    if (reply.header.terminal_result != 0) {
-        if (bytes.size () != prefix_size + 16) {
-            throw service_wire_error_t ("failed Actor join reply has a tail");
-        }
-        return reply;
-    }
-    std::size_t offset = prefix_size + 16;
-    if (bytes.size () - offset < 6) {
-        throw service_wire_error_t ("truncated Actor join reply tail");
-    }
-    const auto join_result_value = read_u32 (bytes, offset);
-    const auto body_length = read_u16 (bytes, offset);
-    if (bytes.size () - offset < body_length) {
-        throw service_wire_error_t ("truncated Actor join reply body");
-    }
-    const auto body_end = offset + body_length;
-    if (join_result_value == 0) {
-        reply.join_result = actor_join_result_t::accepted;
-        actor_join_reply_spot_ref_t spot;
-        spot.spot_id = read_text8 (bytes, offset, "Actor join Spot ID");
-        spot.object_generation = read_u64 (bytes, offset);
-        if (spot.object_generation == 0) {
-            throw service_wire_error_t ("invalid Actor join Spot generation");
-        }
-        if (offset > body_end || body_end - offset < 8) {
-            throw service_wire_error_t ("truncated Actor join membership epoch");
-        }
-        reply.membership_epoch = read_u64 (bytes, offset);
-        if (reply.membership_epoch == 0) {
-            throw service_wire_error_t ("invalid Actor join membership epoch");
-        }
-        if (body_end - offset != 4) {
-            throw service_wire_error_t ("invalid Actor join reply body length");
-        }
-        reply.receive_chunk_limit_bytes = read_u32 (bytes, offset);
-        if (reply.receive_chunk_limit_bytes > relocationChunkBytes) {
-            throw service_wire_error_t ("Actor join receiveChunkLimitBytes exceeds the relocation "
-                                        "chunk bound");
-        }
-        reply.spot = spot;
-    } else if (join_result_value == 1) {
-        reply.join_result = actor_join_result_t::rejected;
-        if (body_end - offset < 1) {
-            throw service_wire_error_t ("truncated Actor join optional Spot discriminant");
-        }
-        const auto has_spot = bytes[offset++];
-        if (has_spot != 0 && has_spot != 1) {
-            throw service_wire_error_t ("invalid Actor join optional Spot discriminant");
-        }
-        if (body_end - offset < 2) {
-            throw service_wire_error_t ("truncated Actor join optional Spot length");
-        }
-        const auto optional_length = read_u16 (bytes, offset);
-        const auto optional_end = offset + optional_length;
-        if (optional_end > body_end) {
-            throw service_wire_error_t ("truncated Actor join optional Spot body");
-        }
-        if (has_spot == 1) {
-            actor_join_reply_spot_ref_t spot;
-            spot.spot_id = read_text8 (bytes, offset, "Actor join Spot ID");
-            spot.object_generation = read_u64 (bytes, offset);
-            if (spot.object_generation == 0) {
-                throw service_wire_error_t ("invalid Actor join Spot generation");
-            }
-            reply.spot = spot;
-        }
-        if (offset != optional_end) {
-            throw service_wire_error_t ("invalid Actor join optional Spot body length");
-        }
-        if (optional_end != body_end) {
-            throw service_wire_error_t ("invalid Actor join reply body length");
-        }
-    } else {
-        throw service_wire_error_t ("invalid Actor join result discriminant");
-    }
-    if (offset != bytes.size ()) {
-        throw service_wire_error_t ("Actor join reply has trailing bytes");
-    }
-    return reply;
-}
-
-std::vector<std::uint8_t> encode_liveness (command kind, std::uint64_t probe_id)
-{
-    validate_kind (kind);
-    if (probe_id == 0) {
-        throw service_wire_error_t ("liveness probe id must be nonzero");
-    }
-    std::vector<std::uint8_t> bytes (liveness_size);
-    bytes[0] = magic[0];
-    bytes[1] = magic[1];
-    bytes[2] = wire_major;
-    bytes[3] = static_cast<std::uint8_t> (kind);
-    bytes[4] = 0;
-    for (std::size_t index = 0; index < 8; ++index) {
-        bytes[5 + index] = static_cast<std::uint8_t> ((probe_id >> ((7 - index) * 8)) & 0xffu);
-    }
-    return bytes;
-}
-
-liveness_record_t decode_liveness (std::span<const std::uint8_t> bytes)
-{
-    if (bytes.size () < liveness_size) {
-        throw service_wire_error_t ("truncated liveness record");
-    }
-    if (bytes.size () > liveness_size) {
-        throw service_wire_error_t ("liveness record has trailing bytes");
-    }
-    const auto header = decode_header (bytes);
-    const auto kind = header.kind;
-    validate_kind (kind);
-    if (header.flags != 0) {
-        throw service_wire_error_t ("liveness record uses a forbidden flag");
-    }
-    std::uint64_t probe_id = 0;
-    for (std::size_t index = 5; index < bytes.size (); ++index) {
-        probe_id = (probe_id << 8u) | bytes[index];
-    }
-    if (probe_id == 0) {
-        throw service_wire_error_t ("liveness probe id must be nonzero");
-    }
-    return liveness_record_t{kind, probe_id};
+    if (record.has_liveness_probe ())
+        return {service_command_t::kLivenessProbe, record.liveness_probe ().probe_id ()};
+    if (record.has_liveness_ack ())
+        return {service_command_t::kLivenessAck, record.liveness_ack ().probe_id ()};
+    throw service_wire_error_t ("expected service liveness command");
 }
 
 } // namespace zlink::framework::runtime::protocol
+
+namespace zlink::framework::runtime::mesh
+{
+std::string_view route_mesh_required_capability () noexcept
+{
+    return protocol::service_wire::CONSTANTS.requiredCapability;
+}
+} // namespace zlink::framework::runtime::mesh

@@ -4,7 +4,7 @@
 #include "runtime/channels/route_packet_dispatcher.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
-#include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 
 #include <gtest/gtest.h>
 #include <zlink.hpp>
@@ -74,7 +74,7 @@ class EndedRouteClaim : public testing::Test
         source.connect (node.endpoint ());
     }
 
-    void send_admission (zlink::dealer_socket_t &source, wire::command kind)
+    void send_admission (zlink::dealer_socket_t &source, wire::service_command_t kind)
     {
         source.send ()
           .message (zlink::message_t::from (wire::encode_route_mesh_admission (kind, remote)))
@@ -89,10 +89,11 @@ class EndedRouteClaim : public testing::Test
         header.message_name = "Order";
         auto parts = messaging::envelope_codec_t{}.encode_raw_body_parts (
           header, zlink::message_t::from ("1"));
+        auto application = wire::application_payload_t::from_parts (std::move (parts).take_items ());
+        auto payload = wire::encode_service_payload_frame (application);
         source.send ()
-          .message (wire::encode_channel_send_header_message ("orders"))
-          .message (wire::encode_application_payload_message (
-            wire::application_payload_t::from_parts (std::move (parts).take_items ())))
+          .message (wire::encode_route_mesh_send ("orders", application, payload.size ()))
+          .message (std::move (payload))
           .submit ();
     }
 
@@ -126,7 +127,7 @@ class EndedRouteClaim : public testing::Test
 
     void admit (zlink::dealer_socket_t &source)
     {
-        send_admission (source, wire::command::admit);
+        send_admission (source, wire::service_command_t::kAdmit);
         ASSERT_EQ (receive (), mesh::raw_mesh_pump_result_t::infrastructure);
         ASSERT_TRUE (node.peer_route (remote.node_routing_id).second);
     }
@@ -205,8 +206,7 @@ TEST_F (EndedRouteClaim, DispatchesChannelSendFromEndedAdmittedRoute)
       "orders", provider, serializers, handlers, no_internal, options, &filters,
       framework::handler_dispatch_kind_t::channel_send,
       framework::handler_dispatch_kind_t::channel_request);
-    auto parts = wire::decode_application_parts (
-      wire::decode_application_payload (wire::message_bytes (record.parts ().back ()), true));
+    auto parts = wire::decode_service_multipart (record.parts ().back ().copy ());
     messaging::message_parts_t encoded (std::move (parts));
     auto header = messaging::envelope_codec_t{}.decode_header (encoded, true).value ();
     order_handler_t::calls = 0;
@@ -239,7 +239,7 @@ TEST_F (EndedRouteClaim, ReplacementRequiresAdmission)
     send_order (replacement);
     EXPECT_EQ (receive (), mesh::raw_mesh_pump_result_t::infrastructure);
     EXPECT_EQ (node.mailbox ().pending_messages (mesh::service_mailbox_domain_t::application), 0u);
-    send_admission (replacement, wire::command::hello);
+    send_admission (replacement, wire::service_command_t::kHello);
     EXPECT_EQ (receive (), mesh::raw_mesh_pump_result_t::infrastructure);
     const auto pending = node.topology ().peer (remote.node_routing_id);
     ASSERT_TRUE (pending);
@@ -309,7 +309,7 @@ TEST_F (EndedRouteClaim, ExpiryOfPendingReplacementDiscardsEndedAdmission)
 
     zlink::dealer_socket_t replacement (*context);
     connect (replacement);
-    send_admission (replacement, wire::command::hello);
+    send_admission (replacement, wire::service_command_t::kHello);
     ASSERT_EQ (receive (), mesh::raw_mesh_pump_result_t::infrastructure);
     const auto pending = node.topology ().peer (remote.node_routing_id);
     ASSERT_TRUE (pending);
@@ -328,9 +328,9 @@ TEST_F (EndedRouteClaim, DropsHandshakeFromEndedRoute)
     zlink::dealer_socket_t source (*context);
     connect (source);
     ASSERT_NO_FATAL_FAILURE (admit (source));
-    send_admission (source, wire::command::hello);
-    send_admission (source, wire::command::admit);
-    source.send ().message (zlink::message_t::from (wire::encode_reject (3))).submit ();
+    send_admission (source, wire::service_command_t::kHello);
+    send_admission (source, wire::service_command_t::kAdmit);
+    source.send ().message (zlink::message_t::from (wire::encode_service_reject (framework::service::v1::REJECT_REASON_TOPOLOGY_MISMATCH))).submit ();
     ASSERT_NO_FATAL_FAILURE (end (source));
 
     for (int i = 0; i < 3; ++i) {
@@ -346,9 +346,11 @@ TEST_F (EndedRouteClaim, DropsReplyRelayFromEndedAdmittedRoute)
     ASSERT_NO_FATAL_FAILURE (admit (source));
     const wire::reply_relay_t relay{
       {1, 2}, 3, {4, 5}, 6, {"coordinator", 7, remote.node_routing_id, 1, "authority-v1"}, 8, 9};
+    const wire::application_payload_t reply{"Reply", "application/json", {'1'}};
+    const auto frames = wire::encode_reply_relay_service_record (relay, &reply);
     source.send ()
-      .message (zlink::message_t::from (wire::encode_reply_relay (relay)))
-      .message (wire::encode_application_payload_message ({"Reply", "application/json", {'1'}}))
+      .message (zlink::message_t::from (frames[0]))
+      .message (zlink::message_t::from (frames[1]))
       .submit ();
     ASSERT_NO_FATAL_FAILURE (end (source));
 

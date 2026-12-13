@@ -10,12 +10,17 @@
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/foundation/operation_registry.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
+#include "runtime/locations/actor_authority_payload.hpp"
+#include "runtime/locations/base64.hpp"
+#include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/execution/task_result.hpp"
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -23,6 +28,7 @@
 #include <future>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -41,7 +47,8 @@ TEST (NativeIntake, RawAuthorityFailurePreservesTerminalKind)
     namespace wire = rt::protocol;
     using kind = fw::framework_error_kind_t;
     for (const auto expected :
-         {kind::internal_failure, kind::deadline_exceeded, kind::shutting_down, kind::rejected}) {
+         {kind::internal_failure, kind::deadline_exceeded, kind::shutting_down, kind::rejected,
+          kind::data_lost}) {
         SCOPED_TRACE (static_cast<int> (expected));
         int queries = 0;
         relay_peer_pair_t pair (
@@ -74,16 +81,17 @@ TEST (NativeIntake, RawAuthorityFailurePreservesTerminalKind)
           actor_id, 1, pair.target_wire.node_routing_id, pair.target_wire.lifecycle_generation,
           1,        1};
         using reply_t =
-          std::pair<rt::foundation::operation_terminal_t, fw::result_t<zlink::message_t>>;
+          std::pair<rt::foundation::operation_terminal_t, rt::foundation::completion_payload_t>;
         std::promise<reply_t> completion;
         auto reply = completion.get_future ();
         ASSERT_TRUE (
           pair.source->transport ()
             .request_to_actor (pair.target_wire.node_routing_id, std::nullopt, fence,
                                {"Probe", "application/json", {'{', '}'}}, wait_budget,
-                               [&] (auto terminal, fw::result_t<zlink::message_t> payload) {
-                                   completion.set_value ({terminal, std::move (payload)});
-                               })
+                               rt::foundation::completion_sink_t::with_reply (
+                                 [&] (auto terminal, rt::foundation::completion_payload_t payload) {
+                                     completion.set_value ({terminal, std::move (payload)});
+                                 }))
             .result ()
             .value ());
         while (reply.wait_for (0ms) != std::future_status::ready
@@ -92,16 +100,127 @@ TEST (NativeIntake, RawAuthorityFailurePreservesTerminalKind)
         ASSERT_EQ (reply.wait_for (0ms), std::future_status::ready);
         const auto [terminal, payload] = reply.get ();
         EXPECT_EQ (terminal, rt::foundation::operation_terminal_t::transport_failed);
-        ASSERT_TRUE (payload);
-        const auto header = wire::decode_reply_header (payload.value ().to_bytes ());
+        ASSERT_TRUE (payload.frame ());
+        const auto *header = payload.reply_status ();
+        ASSERT_NE (header, nullptr);
         EXPECT_EQ (
           rt::messaging::request_failure_mapper_t{}
-            .reply_header_exception (header.terminal_result, header.failure_code, "authority")
+            .reply_header_exception (header->terminal_result, header->failure_code, "authority")
             .kind (),
           expected);
         EXPECT_EQ (queries, 1);
         EXPECT_EQ (pair.target->objects ().pending (object, st::turn_domain_t::application), 0u);
     }
+}
+
+TEST (NativeIntake, UnreadableStoredAuthorityReachesLocalRequester)
+{
+    namespace rt = fw::runtime;
+    using nlohmann::json;
+    constexpr auto damaged_id = "damaged-authority";
+    constexpr auto healthy_id = "healthy-authority";
+    rt::in_memory_location_store_t store;
+    rt::provider_location_repository_t repository (store);
+    native_intake_fixture_t fixture (
+      {}, rt::stateful::make_location_store_authority_resolver (repository));
+    auto &host = *fixture.host;
+    auto damaged = host.create_actor (actor_type, damaged_id);
+    auto healthy = host.create_actor (actor_type, healthy_id);
+    const auto local = host.transport ().topology ().local_descriptor ();
+    const auto rid = zlink::routing_id_t::from (local.node_routing_id);
+    const auto owner = std::get<fw::owner_lease_claimed_t> (
+      repository.claim_owner_lease ("stored-owner", 15s).result ().value ()).token;
+    ASSERT_EQ (
+      repository.update_mesh_node (
+        {.mesh_name = local.mesh_name, .rid = rid,
+         .lifecycle_generation = local.lifecycle_generation, .descriptor_revision = 1,
+         .endpoint = local.advertised_endpoint, .state = fw::framework_runtime_state_t::serving,
+         .security_identity = "test", .owner_id = owner.owner_id,
+         .lease_generation = owner.lease_generation},
+        fw::location_write_intent_t::new_claim).result ().value ().status,
+      fw::location_write_status_t::stored);
+
+    const auto row_key = [] (std::string_view id) {
+        return fw::store_key_t{std::string ("authority") + '\0' + "actor" + '\0' + std::string (id)};
+    };
+    fw::store_write_request_t seed;
+    for (const auto *id : {damaged_id, healthy_id}) {
+        const auto application = rt::encode_actor_authority_payload (
+          {.stable_type = actor_type, .actor_id = id, .current_spot_id = "entry",
+           .current_spot_generation = 1, .current_spot_kind = rt::actor_authority_spot_kind_t::entry,
+           .owner_id = owner.owner_id,
+           .owner_lease_generation = static_cast<std::uint64_t> (owner.lease_generation),
+           .mesh_name = local.mesh_name, .node_rid = fw::node_rid_t::from_string (rid.to_string ()),
+           .node_generation = local.lifecycle_generation});
+        json row = {{"recordVersion", 1}, {"ownerId", owner.owner_id},
+                    {"ownerLeaseGeneration", std::to_string (owner.lease_generation)},
+                    {"objectGeneration", "1"}, {"authorityOwnerGeneration", "1"},
+                    {"payload", rt::base64_encode (application)}, {"pendingCreation", nullptr},
+                    {"allocation",
+                     {{"state", "active"}, {"objectKind", "actor"}, {"stableType", actor_type},
+                      {"descriptorLifecycleGeneration", std::to_string (local.lifecycle_generation)},
+                      {"descriptor", {{"meshName", local.mesh_name}, {"routingIdHex", rid.to_hex ()}}},
+                      {"capacity", {{"actors", 1}, {"spots", 0}, {"spotType", nullptr}}}}}};
+        if (std::string_view (id) == damaged_id)
+            row["objectGeneration"] = 1;
+        const auto text = row.dump ();
+        const auto bytes = std::as_bytes (std::span (text));
+        seed.mutations.push_back (fw::store_put_t{row_key (id), {bytes.begin (), bytes.end ()},
+                                                 std::nullopt});
+    }
+    ASSERT_TRUE (std::holds_alternative<fw::store_write_applied_t> (
+      store.write (std::move (seed)).result ().value ()));
+    const auto before =
+      std::get<fw::store_found_t> (store.read (row_key (damaged_id)).result ().value ());
+
+    auto wire = fixture.actor_record (1);
+    const auto parts = rt::protocol::decode_service_multipart (std::move (wire.body_parts ().back ()));
+    auto &mailbox = host.transport ().mailbox ();
+    for (const auto &[target, id] :
+         {std::pair{&damaged, damaged_id}, std::pair{&healthy, healthy_id}}) {
+        SCOPED_TRACE (id);
+        const bool corrupt = target == &damaged;
+        rt::host::pending_operation_t operation;
+        ASSERT_EQ (healthy.request_to (target->ref (), parts, operation, zlink::send_flags_t::none,
+                                       wait_budget).result ().value (),
+                   zlink::submit_result_t::ok);
+        auto claim = mailbox.try_claim_owner (
+          rt::mesh::service_mailbox_domain_t::application,
+          rt::mesh::service_mailbox_t::application_owner (rt::host::owner_kind_t::actor, id), 1,
+          rt::dispatch_limits::receive_batch_bytes);
+        ASSERT_TRUE (claim);
+        auto terminal = operation.completion->task ();
+        auto completion = std::make_shared<std::promise<void>> ();
+        auto ready = completion->get_future ();
+        fw::detail::observe_task_completion (terminal, [completion] (const auto &) {
+            completion->set_value ();
+        });
+        const auto accepted = rt::host::public_host_runtime_test_access_t::dispatch_claim (
+          host, claim, [&] (const auto &, const auto &record, auto request_parts, auto) {
+              EXPECT_FALSE (corrupt);
+              ASSERT_TRUE (record.reply_token.local_reply);
+              EXPECT_TRUE (record.reply_token.local_reply (request_parts));
+              ASSERT_TRUE (record.complete_stateful_dispatch);
+              record.complete_stateful_dispatch ();
+          }).result ();
+        ASSERT_TRUE (accepted);
+        EXPECT_EQ (accepted.value (), corrupt ? 0u : 1u);
+        EXPECT_EQ (claim->outstanding (), 0u);
+        ASSERT_EQ (ready.wait_for (wait_budget), std::future_status::ready);
+        const auto result = terminal.result ();
+        if (corrupt) {
+            EXPECT_FALSE (result);
+            EXPECT_EQ (result.error_kind (), fw::framework_error_kind_t::data_lost);
+        } else {
+            ASSERT_TRUE (result);
+            EXPECT_FALSE (result.value ().parts.empty ());
+        }
+    }
+    const auto after = store.read (row_key (damaged_id)).result ().value ();
+    const auto *unchanged = std::get_if<fw::store_found_t> (&after);
+    ASSERT_NE (unchanged, nullptr);
+    EXPECT_EQ (unchanged->value.version.value, before.value.version.value);
+    EXPECT_EQ (unchanged->value.bytes, before.value.bytes);
 }
 
 class ReceiveClaimAuthorityFailure : public ::testing::TestWithParam<std::tuple<bool, int, bool>>
@@ -114,7 +233,8 @@ TEST_P (ReceiveClaimAuthorityFailure, UnexpectedFailureKeepsTerminalAndProcesses
     namespace st = rt::stateful;
     namespace wire = rt::protocol;
     using authority_t = std::optional<st::accepted_record_authority_t>;
-    using reply_t = std::pair<rt::foundation::operation_terminal_t, fw::result_t<zlink::message_t>>;
+    using reply_t =
+      std::pair<rt::foundation::operation_terminal_t, rt::foundation::completion_payload_t>;
     const auto [spot, failed_index, suspended] = GetParam ();
     constexpr int record_count = 4;
     fw::task_completion_source_t<authority_t> authority;
@@ -153,10 +273,10 @@ TEST_P (ReceiveClaimAuthorityFailure, UnexpectedFailureKeepsTerminalAndProcesses
     std::array<std::future<reply_t>, record_count> replies;
     for (int index = 0; index < record_count; ++index) {
         replies[index] = (*completions)[index].get_future ();
-        const auto complete = [completions, index] (auto terminal,
-                                                    fw::result_t<zlink::message_t> payload) {
-            (*completions)[index].set_value ({terminal, std::move (payload)});
-        };
+        auto complete = rt::foundation::completion_sink_t::with_reply (
+          [completions, index] (auto terminal, rt::foundation::completion_payload_t payload) {
+              (*completions)[index].set_value ({terminal, std::move (payload)});
+          });
         const wire::wire_operation_id_t operation{1, static_cast<std::uint64_t> (index + 1)};
         rt::messaging::envelope_header_t envelope;
         envelope.kind = rt::messaging::message_kind_t::request;
@@ -172,12 +292,12 @@ TEST_P (ReceiveClaimAuthorityFailure, UnexpectedFailureKeepsTerminalAndProcesses
                    pair.target_wire.node_routing_id, "claim-source-" + std::to_string (index),
                    {actor_id, 1, pair.target_wire.node_routing_id,
                     pair.target_wire.lifecycle_generation, 1, 1},
-                   payload, wait_budget, complete, operation)
+                   payload, wait_budget, std::move (complete), operation)
                : pair.source->transport ().request_to_actor (
                    pair.target_wire.node_routing_id, std::nullopt,
                    {actor_id, 1, pair.target_wire.node_routing_id,
                     pair.target_wire.lifecycle_generation, 1, 1},
-                   payload, wait_budget, complete, operation);
+                   payload, wait_budget, std::move (complete), operation);
         ASSERT_TRUE (sent.result ().value ());
     }
     auto &mailbox = pair.target->transport ().mailbox ();
@@ -232,16 +352,18 @@ TEST_P (ReceiveClaimAuthorityFailure, UnexpectedFailureKeepsTerminalAndProcesses
     ASSERT_EQ (replies[failed_index].wait_for (0ms), std::future_status::ready);
     const auto [terminal, payload] = replies[failed_index].get ();
     EXPECT_EQ (terminal, rt::foundation::operation_terminal_t::transport_failed);
-    ASSERT_TRUE (payload);
-    const auto header = wire::decode_reply_header (payload.value ().to_bytes ());
-    EXPECT_EQ (header.terminal_result,
-               static_cast<std::uint32_t> (wire::request_terminal_result::internalError));
-    EXPECT_EQ (header.failure_code,
-               static_cast<std::uint32_t> (wire::framework_error_code::requestFailed));
-    EXPECT_EQ (rt::messaging::request_failure_mapper_t{}
-                 .reply_header_exception (header.terminal_result, header.failure_code, "authority")
-                 .kind (),
-               fw::framework_error_kind_t::internal_failure);
+    ASSERT_TRUE (payload.frame ());
+    const auto *header = payload.reply_status ();
+    ASSERT_NE (header, nullptr);
+    EXPECT_EQ (header->terminal_result,
+               static_cast<std::uint32_t> (wire::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR));
+    EXPECT_EQ (header->failure_code,
+               static_cast<std::uint32_t> (wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED));
+    EXPECT_EQ (
+      rt::messaging::request_failure_mapper_t{}
+        .reply_header_exception (header->terminal_result, header->failure_code, "authority")
+        .kind (),
+      fw::framework_error_kind_t::internal_failure);
 }
 
 INSTANTIATE_TEST_SUITE_P (NativeIntake,
@@ -377,7 +499,7 @@ TEST (NativeIntake, LocalSourceRejectionSettlesOnlyOwnedOriginal)
     auto host = fixture.host;
     auto actor = host->create_actor (actor_type, actor_id);
     auto wire = fixture.actor_record (1);
-    auto parts = rt::protocol::decode_application_parts (std::move (wire.body_parts ().back ()));
+    auto parts = rt::protocol::decode_service_multipart (std::move (wire.body_parts ().back ()));
     rt::host::pending_operation_t operation;
     ASSERT_EQ (
       actor.request_to (actor.ref (), parts, operation, zlink::send_flags_t::none, wait_budget)

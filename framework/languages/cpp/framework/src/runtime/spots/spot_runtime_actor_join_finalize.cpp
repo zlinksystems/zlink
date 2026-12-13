@@ -69,8 +69,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
-
 namespace
 {
 class remote_actor_commit_turn_state_t

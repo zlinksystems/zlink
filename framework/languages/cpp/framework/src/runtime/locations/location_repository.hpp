@@ -46,7 +46,7 @@ namespace zlink::framework
 // only the opaque location_store_t and relocation_store_t public SPI.
 
 inline constexpr std::size_t location_page_item_limit = 1000;
-inline constexpr auto creation_terminal_retention = std::chrono::minutes (5);
+extern const std::chrono::milliseconds creation_terminal_retention;
 inline constexpr std::size_t location_record_payload_limit = 1024u * 1024u;
 
 struct authority_key_t
@@ -130,6 +130,21 @@ struct authority_snapshot_t
                && target.node_lifecycle_generation == next.node_lifecycle_generation;
     }
 };
+
+namespace runtime
+{
+inline std::optional<instance_closing_state_t>
+decode_instance_closing_state (const authority_snapshot_t &snapshot)
+{
+    if (const auto instance = decode_instance_spot_authority_payload (snapshot.payload);
+        instance && instance->state == instance_spot_authority_state_t::closing)
+        return instance_closing_state_t{instance->stable_type, instance->spot_id,
+                                       snapshot.object_generation,
+                                       snapshot.authority_owner_generation};
+    return std::nullopt;
+}
+
+} // namespace runtime
 
 struct authority_missing_t
 {
@@ -722,16 +737,13 @@ class location_repository_t
     task_t<authority_read_result_t> read_authority (authority_key_t key,
                                                     std::stop_token cancellation = {})
     {
-        require_admission ();
-        auto result = co_await read_authority_core (key, cancellation);
-        const auto access = std::atomic_load (&_access);
-        const auto *snapshot = std::get_if<authority_snapshot_t> (&result);
-        if (access && access->observe_route)
-            access->observe_route (key, snapshot ? std::make_optional (snapshot->store_version)
-                                                 : std::nullopt);
-        if (access && access->observe && snapshot)
-            access->observe (std::move (key), *snapshot);
-        co_return result;
+        return read_admitted_authority (std::move (key), cancellation,
+                                        framework_error_kind_t::unavailable);
+    }
+    task_t<authority_read_result_t> read_actor_creation_authority (authority_key_t key)
+    {
+        return read_admitted_authority (std::move (key), {},
+                                        framework_error_kind_t::shutting_down);
     }
     virtual task_t<authority_read_result_t>
     read_authority_core (authority_key_t key, std::stop_token cancellation = {}) = 0;
@@ -933,12 +945,26 @@ class location_repository_t
 
   private:
     std::shared_ptr<const access_t> _access;
-    void require_admission () const
+    void require_admission (framework_error_kind_t closed = framework_error_kind_t::unavailable) const
     {
         const auto access = std::atomic_load (&_access);
         if (access && access->admit && !access->admit ())
-            throw framework_exception_t (framework_error_kind_t::unavailable,
-                                         "Location admission is closed");
+            throw framework_exception_t (closed, "Location admission is closed");
+    }
+
+    task_t<authority_read_result_t> read_admitted_authority (
+      authority_key_t key, std::stop_token cancellation, framework_error_kind_t closed)
+    {
+        require_admission (closed);
+        auto result = co_await read_authority_core (key, cancellation);
+        const auto access = std::atomic_load (&_access);
+        const auto *snapshot = std::get_if<authority_snapshot_t> (&result);
+        if (access && access->observe_route)
+            access->observe_route (key, snapshot ? std::make_optional (snapshot->store_version)
+                                                 : std::nullopt);
+        if (access && access->observe && snapshot)
+            access->observe (std::move (key), *snapshot);
+        co_return result;
     }
 
   protected:
@@ -1038,7 +1064,7 @@ class location_repository_t
     std::map<std::pair<std::string, std::int64_t>, std::chrono::steady_clock::time_point>
       _authority_reclaim_observations;
     std::uint64_t _reclaim_sequence = 0;
-    std::chrono::milliseconds _reclaim_margin{detail::default_owner_lease_fencing_margin};
+    std::chrono::milliseconds _reclaim_margin{detail::default_owner_lease_fencing_margin ()};
     std::function<std::chrono::steady_clock::time_point ()> _reclaim_now{
       std::chrono::steady_clock::now};
 };

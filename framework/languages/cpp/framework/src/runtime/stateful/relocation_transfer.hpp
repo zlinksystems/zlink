@@ -9,19 +9,19 @@
  *
  * - the source chunk plan: how one encoded payload maps onto a manifest
  *   (total length, chunk count, CRC-32C) and onto individual wire chunks;
- * - the target assembly: ordered reassembly of chunks bound to one exact
- *   relocation identity, with the manifest checks the contract requires
- *   (exact identity match, in-order ordinals, declared length, and a full
- *   payload CRC-32C comparison; a mismatch is an explicit, non-retryable
- *   failure).
+ * - the target assembly: incremental stream validation bound to one exact
+ *   relocation identity, with a final manifest CRC-32C comparison.
+ *   Restore receives staged records only after the last chunk validates.
  */
 
-#include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/protocol/relocation_envelope_codec.hpp"
 #include <zlink/framework/detail/crc32c.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
+#include <utility>
 #include <span>
 #include <vector>
 
@@ -38,18 +38,14 @@ struct relocation_payload_manifest_t
                             const relocation_payload_manifest_t &) = default;
 };
 
-/* Incremental CRC-32C (Castagnoli) matching
- * protocol::relocation_checksum_crc32c.  Used for the cutover boundary
- * checksum, which covers the concatenated canonical bytes of the
- * pre-boundary relay batch as the records stream in. */
+// Cutover CRC-32C covers FrozenRecord field bodies in relay order.
+// Source supplies bytes from the prepared frame. Target supplies the received bytes.
 using relocation_crc32c_accumulator_t = zlink::framework::detail::crc32c_accumulator_t;
 inline constexpr std::uint64_t first_target_attempt_generation = 1;
 
 class relocation_boundary_checksum_t
 {
   public:
-    void add (const protocol::relocation_data_t &record) { add (record.record.canonical_bytes); }
-
     void add (std::span<const std::uint8_t> frozen_record) { _accumulator.update (frozen_record); }
 
     std::uint32_t value () const noexcept { return _accumulator.value (); }
@@ -63,7 +59,7 @@ std::uint32_t compute_relocation_boundary_checksum (const Records &records, Proj
 {
     relocation_boundary_checksum_t checksum;
     for (const auto &record : records) {
-        checksum.add (project (record));
+        checksum.add (std::invoke (project, record));
     }
     return checksum.value ();
 }
@@ -79,14 +75,10 @@ inline std::uint32_t relocation_chunk_count (std::uint64_t total_length,
     return static_cast<std::uint32_t> ((total_length + chunk_limit - 1) / chunk_limit);
 }
 
-inline relocation_payload_manifest_t plan_relocation_payload (std::span<const std::uint8_t> payload,
-                                                              std::uint64_t chunk_limit)
+inline relocation_payload_manifest_t plan_relocation_payload (
+  std::size_t payload_bytes, std::uint64_t chunk_limit, std::uint32_t checksum)
 {
-    relocation_payload_manifest_t manifest;
-    manifest.total_length = payload.size ();
-    manifest.chunk_count = relocation_chunk_count (payload.size (), chunk_limit);
-    manifest.checksum_crc32c = protocol::relocation_checksum_crc32c (payload);
-    return manifest;
+    return {payload_bytes, relocation_chunk_count (payload_bytes, chunk_limit), checksum};
 }
 
 /* One chunk of the payload as a relocationState wire record.  The chunk
@@ -105,7 +97,7 @@ make_relocation_state_chunk (const protocol::relocation_id_t &relocation,
     chunk.relocation = relocation;
     chunk.target_attempt_generation = target_attempt_generation;
     chunk.coordinator = coordinator;
-    chunk.sender_role = protocol::relocation_role_t::source;
+    chunk.sender_role = protocol::pb::RELOCATION_ROLE_SOURCE;
     chunk.object = object;
     chunk.chunk_ordinal = chunk_ordinal;
     const auto offset = static_cast<std::uint64_t> (chunk_ordinal) * chunk_limit;
@@ -134,9 +126,8 @@ enum class relocation_assembly_result_t
 
 /* Ordered reassembly of one relocation payload.  Bound to a single exact
  * identity (RelocationId + targetAttemptGeneration + coordinator fence +
- * object) and one declared manifest.  Chunks are copied into the assembly
- * buffer immediately so the caller can release its transport ownership of
- * the arriving record right after the call. */
+ * object) and one declared manifest. The generated reader consumes each
+ * chunk before the caller releases its transport ownership. */
 class relocation_state_assembly_t
 {
   public:
@@ -149,17 +140,14 @@ class relocation_state_assembly_t
         _target_attempt_generation (target_attempt_generation),
         _coordinator (std::move (coordinator)),
         _object (std::move (object)),
-        _manifest (manifest)
+        _manifest (manifest),
+        _reader (std::in_place, manifest.total_length, manifest.checksum_crc32c)
     {
-        _payload.reserve (static_cast<std::size_t> (manifest.total_length));
     }
 
-    bool complete () const noexcept
-    {
-        return _next_ordinal == _manifest.chunk_count && _payload.size () == _manifest.total_length;
-    }
+    bool complete () const noexcept { return _envelope.has_value (); }
 
-    bool failed () const noexcept { return _failed; }
+    bool failed () const noexcept { return !_reader && !_envelope; }
 
     const relocation_payload_manifest_t &manifest () const noexcept { return _manifest; }
 
@@ -172,27 +160,30 @@ class relocation_state_assembly_t
             || chunk.target_attempt_generation != _target_attempt_generation
             || chunk.coordinator != _coordinator)
             return relocation_assembly_result_t::ignored;
-        if (_failed || complete () || chunk.chunk_ordinal != _next_ordinal
-            || _payload.size () + chunk.chunk_data.size () > _manifest.total_length) {
-            _failed = true;
-            _payload.clear ();
+        if (!_reader || chunk.chunk_ordinal != _next_ordinal) {
+            _reader.reset ();
+            _envelope.reset ();
             return relocation_assembly_result_t::conflict;
         }
-        _payload.insert (_payload.end (), chunk.chunk_data.begin (), chunk.chunk_data.end ());
-        ++_next_ordinal;
-        if (_next_ordinal != _manifest.chunk_count)
-            return relocation_assembly_result_t::accepted;
-        if (_payload.size () != _manifest.total_length
-            || protocol::relocation_checksum_crc32c (_payload) != _manifest.checksum_crc32c) {
-            _failed = true;
-            _payload.clear ();
+        try {
+            _reader->push (chunk.chunk_data);
+            ++_next_ordinal;
+            if (_next_ordinal != _manifest.chunk_count)
+                return relocation_assembly_result_t::accepted;
+            _envelope = _reader->finish ();
+            _reader.reset ();
+            return relocation_assembly_result_t::completed;
+        }
+        catch (const protocol::service_wire_error_t &) {
+            _reader.reset ();
             return relocation_assembly_result_t::conflict;
         }
-        return relocation_assembly_result_t::completed;
     }
 
-    /* The fully assembled payload. Valid only after completion. */
-    std::vector<std::uint8_t> take_payload () noexcept { return std::move (_payload); }
+    std::optional<protocol::relocation_envelope_t> take_envelope () noexcept
+    {
+        return std::exchange (_envelope, std::nullopt);
+    }
 
   private:
     protocol::relocation_id_t _relocation;
@@ -200,9 +191,9 @@ class relocation_state_assembly_t
     protocol::relocation_coordinator_fence_t _coordinator;
     protocol::relocation_object_t _object;
     relocation_payload_manifest_t _manifest;
-    std::vector<std::uint8_t> _payload;
+    std::optional<protocol::relocation_stream_reader_t> _reader;
+    std::optional<protocol::relocation_envelope_t> _envelope;
     std::uint32_t _next_ordinal = 0;
-    bool _failed = false;
 };
 
 } // namespace zlink::framework::runtime::stateful

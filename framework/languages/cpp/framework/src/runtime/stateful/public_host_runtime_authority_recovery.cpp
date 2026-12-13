@@ -26,13 +26,13 @@
 #include <exception>
 #include <functional>
 #include <iomanip>
+#include <iostream>
 #include <limits>
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_constants.hpp>
-#include <service_wire_pilot_codec.hpp>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <syncstream>
 #include <type_traits>
 #include <utility>
 #include <zlink/framework/contracts/detail/handler_invocation.hpp>
@@ -44,6 +44,28 @@ using public_host_runtime_detail::session_relocation_key;
 using public_host_runtime_detail::stateful_failure_pair;
 using public_host_runtime_detail::trace_mesh_host_enabled;
 using ::zlink::framework::detail::mesh_trace_enabled;
+
+protocol::instance_activation_recovery_t read_stored_instance_activation (
+  const std::optional<std::vector<std::uint8_t>> &payload, std::size_t expected_size,
+  const std::array<std::byte, 32> &expected_hash, std::string_view spot_id,
+  const authority_key_t &key)
+{
+    const auto unreadable = [&] (const char *reason) {
+        std::osyncstream (std::clog)
+          << "DataLost: Instance Spot activation recovery id=" << spot_id
+          << " store_key=" << key.value << " reason=" << reason << '\n';
+        return framework_exception_t (framework_error_kind_t::data_lost, reason);
+    };
+    if (!payload || payload->size () != expected_size
+        || runtime::sha256 (std::as_bytes (std::span (*payload))) != expected_hash)
+        throw unreadable ("Missing or damaged activation recovery payload");
+    try {
+        return protocol::decode_instance_activation_recovery (*payload);
+    }
+    catch (const protocol::service_wire_error_t &error) {
+        throw unreadable (error.what ());
+    }
+}
 
 task_t<std::size_t> public_host_runtime_t::recover_instance_spot_activations ()
 {
@@ -79,7 +101,7 @@ task_t<std::size_t> public_host_runtime_t::recover_instance_spot_activations ()
                       entry.snapshot.pending_creation->request_content_reference);
                 continue;
             }
-            if (const auto closing = decode_instance_closing_state (entry.snapshot.payload);
+            if (const auto closing = decode_instance_closing_state (entry.snapshot);
                 closing
                 && entry.snapshot.allocation.object_kind == placement_object_kind_t::instance_spot
                 && entry.snapshot.allocation.state == placement_allocation_state_t::active
@@ -122,21 +144,15 @@ task_t<std::size_t> public_host_runtime_t::recover_instance_spot_activations ()
                      != state->node_generation)
                 continue;
             const auto recovery_pointer = *state->activation_recovery;
-            const auto payload = relocations->get (recovery_pointer.reference);
-            if (!payload || payload->size () != recovery_pointer.encoded_size)
-                continue;
-            std::vector<std::byte> public_payload;
-            public_payload.reserve (payload->size ());
-            for (const auto value : *payload)
-                public_payload.push_back (static_cast<std::byte> (value));
-            if (runtime::sha256 (public_payload) != recovery_pointer.sha256)
-                continue;
             protocol::instance_activation_recovery_t recovery;
             try {
-                recovery =
-                  protocol::decode_instance_activation_recovery (*payload, capture_flow ());
+                recovery = read_stored_instance_activation (
+                  relocations->get (recovery_pointer.reference), recovery_pointer.encoded_size,
+                  recovery_pointer.sha256, state->spot_id, entry.key);
             }
-            catch (const protocol::service_wire_error_t &) {
+            catch (const framework_exception_t &error) {
+                if (error.kind () != framework_error_kind_t::data_lost)
+                    throw;
                 continue;
             }
             auto completed = entry.snapshot;

@@ -656,7 +656,7 @@ stream_session_registry_t::seal_remote_route (const std::string &connection_id,
                     std::nullopt,
                     {},
                     0,
-                    protocol::session_relocation_seal_result_t::binding_absent};
+                    protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT};
         const auto connection = _connections.find (connection_id);
         if (connection == _connections.end ()
             || aggregate->binding.connection != connection->second.connection

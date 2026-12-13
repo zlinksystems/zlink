@@ -2,45 +2,42 @@
 
 #include "raw_mesh_node_owner.hpp"
 
-#include "runtime/backend/raw_binding_adapter.hpp"
-#include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 
-#include <service_wire_codec_application.hpp>
+#include <array>
 
 namespace zlink::framework::runtime::mesh
 {
 
+std::array<zlink::message_t, 2> raw_mesh_node_owner_t::prepare_logical_multicast (
+  const std::string &channel_name, const std::string &topic, const std::string &source_spot_id,
+  const protocol::application_payload_t &application_payload,
+  const std::map<std::string, std::string> &metadata)
+{
+    ::zlink::framework::service::v1::ServiceRecord record;
+    auto &command = *record.mutable_logical_multicast ();
+    command.set_channel_name (channel_name);
+    command.set_topic (topic);
+    command.set_source_spot_id (source_spot_id);
+    auto &descriptor = *command.mutable_payload_descriptor ();
+    descriptor.set_packet_name (application_payload.packet_name ());
+    descriptor.set_content_type (application_payload.content_type ());
+    for (const auto &[key, value] : metadata) {
+        auto &entry = *command.mutable_metadata ()->add_items ();
+        entry.set_key (key);
+        entry.set_value (value);
+    }
+    auto body = protocol::encode_service_payload_frame (application_payload);
+    auto head = protocol::encode_service_record_frame (record, body.size ());
+    return {std::move (head), std::move (body)};
+}
+
 task_t<zlink::submit_result_t> raw_mesh_node_owner_t::send_logical_multicast (
   const std::vector<std::uint8_t> &target_routing_id,
-  const std::string &channel_name,
-  const std::string &topic,
-  const std::string &source_spot_id,
-  const protocol::application_payload_t &application_payload,
-  const std::vector<std::uint8_t> &metadata)
+  const std::array<zlink::message_t, 2> &prepared)
 {
-    try {
-        namespace wire = protocol::generated::detail;
-        wire::logicalMulticast_23_t command;
-        command.flags =
-          metadata.empty () ? 0 : static_cast<std::uint8_t> (protocol::flag::metadata);
-        command.channelName.value = channel_name;
-        command.topic.value = topic;
-        command.sourceSpotId.value = source_spot_id;
-        wire::writer_t header;
-        if (wire::encode_head_logicalMulticast_23 (header, command) != wire::error_code::ok)
-            throw protocol::service_wire_error_t ("invalid logical multicast header");
-        std::vector<zlink::message_t> parts;
-        parts.reserve (metadata.empty () ? 2 : 3);
-        parts.push_back (detail::backend::materialize_binding_part (std::move (header.data)));
-        if (!metadata.empty ())
-            parts.push_back (zlink::message_t::from (metadata));
-        parts.push_back (protocol::encode_application_payload_message (application_payload));
-        return submit_owned_send_result (target_routing_id, parts, {});
-    }
-    catch (...) {
-        return task_t<zlink::submit_result_t> (
-          detail::current_exception_result<zlink::submit_result_t> ());
-    }
+    std::array parts{prepared[0].copy (), prepared[1].copy ()};
+    return submit_owned_send_result (target_routing_id, parts, {});
 }
 
 } // namespace zlink::framework::runtime::mesh

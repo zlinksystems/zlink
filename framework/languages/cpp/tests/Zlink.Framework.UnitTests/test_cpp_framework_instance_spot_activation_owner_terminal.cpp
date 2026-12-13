@@ -144,7 +144,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, CloseFromRequestReturnsReplyBeforeCl
     EXPECT_EQ (zlink::framework::framework_error_kind_t::unavailable, second.error_kind ());
     ASSERT_NE (nullptr, second.error ());
     EXPECT_EQ (static_cast<std::uint32_t> (
-                 zlink::framework::runtime::protocol::framework_error_code::spotMoving),
+                 zlink::framework::runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING),
                zlink::framework::detail::failure_code (*second.error ()));
 }
 

@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service-wire-v1.pb.h"
+
 #include "../support/m6c_relocation_store_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_stateful_fixture.hpp"
@@ -126,7 +128,7 @@ void test_source_relocation_settles_by_authority (test_context_t &test,
                       late.source_kind = protocol::frozen_source_kind_t::node;
                       late.source = {"source-owner", 1, {'s', 'r', 'c'}, 3};
                       late.operation = {0x1087, 0x44};
-                      late.operation_kind = 4;
+                      late.operation_kind = ::zlink::framework::service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST;
                       late.reply_route_id = 77;
                       late.body = protocol::frozen_actor_application_body_t{
                         {actor.key,

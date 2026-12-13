@@ -3,6 +3,7 @@
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/mesh/mesh_node_host_actor_creation_internal.hpp"
+#include "service-wire-v1.pb.h"
 
 #include "runtime/execution/task_result.hpp"
 #include "runtime/host/runtime_failure_collector.hpp"
@@ -30,7 +31,6 @@ using mesh_node_host_service_detail::actor_terminal_envelope;
 
 namespace
 {
-namespace terminal_codec = zlink::framework::runtime::protocol::generated::detail;
 } // namespace
 
 task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_actor (
@@ -70,8 +70,8 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
     const auto created = std::move (*factory_result);
     if (!created) {
         const auto failed_envelope =
-          actor_terminal_envelope (terminal_codec::request_terminal_result_t::internalError,
-                                   terminal_codec::framework_error_code_t::actorCreateFailed,
+          actor_terminal_envelope (service::v1::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                                   service::v1::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED,
                                    std::nullopt, std::nullopt, std::nullopt);
         const creation_terminal_publication_t failed_publication{operation, failed_envelope,
                                                                  operation_deadline};

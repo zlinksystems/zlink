@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "../support/actor_gateway_cases.hpp"
 #include "../support/actor_gateway_fixture.hpp"
@@ -72,7 +73,7 @@ int relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_
       state->sync ([&] { return state->bound_session_sinks.at ("relocation-prewarm"); });
 
     const protocol::session_relocation_route_t route{
-      .sender_role = protocol::relocation_role_t::target,
+      .sender_role = protocol::pb::RELOCATION_ROLE_TARGET,
       .actor = {"relocation-prewarm", 7},
       .session_owner_node_routing_id = session_owner.to_bytes (),
       .session_owner_node_generation = 11,
@@ -108,13 +109,7 @@ int relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_
     sends->store (0, std::memory_order_release);
     sent_node->clear ();
 
-    const protocol::actor_route_fence_t target_fence{"relocation-prewarm",
-                                                     7,
-                                                     route.route.target_node_routing_id,
-                                                     route.route.target_node_generation,
-                                                     route.route.target_authority_owner_generation,
-                                                     37};
-    if (!gateway.admit_session_relay (target, session_owner, session_rid, 23, 25, &target_fence)
+    if (!gateway.admit_session_relay (target, &session_owner, session_rid, 23, 25)
         || !gateway.prepare_session_relocation_target_route (route, 37)) {
         return 5;
     }
@@ -206,7 +201,7 @@ int stale_binding_registration_and_relocation_prepare_preserve_current_tenure ()
     stale.owner_lease_generation = 37;
     const auto registered = gateway.record_bound_session_route_transition (actor, stale);
     const protocol::session_relocation_route_t route{
-      .sender_role = protocol::relocation_role_t::target,
+      .sender_role = protocol::pb::RELOCATION_ROLE_TARGET,
       .actor = {"stale-binding", 7},
       .session_owner_node_routing_id = session_owner.to_bytes (),
       .session_owner_node_generation = 11,
@@ -244,7 +239,7 @@ int relocation_prepare_preserves_runtime_failure ()
     auto state = std::make_shared<actor_gateway_state_t> ();
     actor_gateway_runtime_t gateway (state);
     const protocol::session_relocation_route_t route{
-      .sender_role = protocol::relocation_role_t::target,
+      .sender_role = protocol::pb::RELOCATION_ROLE_TARGET,
       .actor = {"actor", 7},
       .session_owner_node_routing_id = zlink::routing_id_t::from ("owner").to_bytes (),
       .session_owner_node_generation = 11,
@@ -259,7 +254,7 @@ int relocation_prepare_preserves_runtime_failure ()
         auto &rid = field == 0   ? malformed.session_owner_node_routing_id
                     : field == 1 ? malformed.session_routing_id
                                  : malformed.route.target_node_routing_id;
-        rid.assign (protocol::ridBytes + 1, 1);
+        rid.assign (protocol::service_wire::BOUNDS.ridBytes + 1, 1);
         if (gateway.prepare_session_relocation_target_route (malformed, 31))
             return 1;
         rid.clear ();

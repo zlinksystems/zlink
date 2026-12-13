@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/spot_authority_fixture.hpp"
+#include "../support/authority_aggregate_relocation_case.hpp"
+#include "runtime/locations/base64.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/provider_relocation_repository.hpp"
@@ -11,6 +14,7 @@
 #include "../support/actor_authority_fixture.hpp"
 #include "../support/stateful_object_sync.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <set>
 #include <filesystem>
@@ -96,24 +100,28 @@ TEST (AuthorityAggregateRelocation, CutoverBoundaryChecksumMatchesCanonicalWireR
     // (06-wire-protocol CRC-32C input: relayed frozen record bytes in relay order).
     const auto path =
       std::filesystem::path (ZLINK_AUTHORITY_AGGREGATE_RELOCATION_GOLDEN_PATH).parent_path ()
-      / "canonical-wire-regressions-v1.json";
+      / "canonical-wire-regressions-v2.json";
     std::ifstream input (path);
     ASSERT_TRUE (input.good ()) << "fixture open failed: " << path;
-    const auto vector = nlohmann::json::parse (input).at ("H");
+    const auto fixture = nlohmann::json::parse (input);
+    const auto &canonical = fixture.at ("canonical");
+    const auto boundary = std::find_if (canonical.begin (), canonical.end (), [] (const auto &row) {
+        return row.at ("name") == "H.boundaryChecksum";
+    });
+    ASSERT_NE (boundary, canonical.end ());
     std::vector<std::vector<std::uint8_t>> records;
-    for (const auto &record : vector.at ("frozenRecordHex")) {
+    for (const auto &record : boundary->at ("frozenRecordHex")) {
         auto &frozen = records.emplace_back ();
         for (const auto byte : zlink::framework::tests::from_hex (record.get<std::string> ()))
             frozen.push_back (std::to_integer<std::uint8_t> (byte));
     }
-    const auto &expected = vector.at ("expected");
-    EXPECT_EQ (records.size (), expected.at ("boundaryRecordCount").get<std::size_t> ());
+    EXPECT_EQ (records.size (), boundary->at ("boundaryRecordCount").get<std::size_t> ());
     EXPECT_EQ (compute_relocation_boundary_checksum (records,
                                                      [] (const std::vector<std::uint8_t> &bytes) {
                                                          return std::span<const std::uint8_t> (
                                                            bytes);
                                                      }),
-               expected.at ("boundaryChecksumCrc32c").get<std::uint32_t> ());
+               boundary->at ("expectedCrc32c").get<std::uint32_t> ());
 }
 
 TEST (AuthorityAggregateRelocation, OwnerLocationProjectionMatchesAggregateStorageGolden)
@@ -239,6 +247,21 @@ TEST (AuthorityAggregateRelocation, AuthorityReadCasesUseCommittedAggregateAutho
           provider.write (std::move (seed)).result ().value ()))
           << "could not seed the authority read case";
 
+        const auto unreadable = repository.read_authority (authority_key).result ();
+        ASSERT_FALSE (unreadable);
+        EXPECT_EQ (unreadable.error_kind (), framework_error_kind_t::data_lost);
+
+        // Java preparedSourceReadyHex from actor-authority-storage-java.json.
+        const auto source_payload = zlink::framework::tests::from_hex (
+          "5a4c41550100000000004d0001001d046368617407757365723a34320105656e7472790000000000000001"
+          "01076f776e65722d610000000000000005046d61696e040102030400000000000000010000000000000000"
+          "000077d3ba6c");
+        auto source_record = participant_row.at ("record");
+        source_record["payload"] = base64_encode (source_payload);
+        ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+          provider.write ({{}, {store_put_t{{original_key}, bytes (source_record.dump ()), {}}}})
+            .result ().value ()));
+
         const auto read = repository.read_authority (authority_key).result ().value ();
         const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
         ASSERT_NE (snapshot, nullptr) << "authority read returned a missing row";
@@ -275,6 +298,33 @@ TEST (AuthorityAggregateRelocation, AuthorityReadCasesUseCommittedAggregateAutho
             expect_committed_relocation (*snapshot);
         }
         {
+            SCOPED_TRACE ("committed participant payload missing");
+            const store_key_t authority_row{original_key};
+            const auto before = std::get<store_found_t> (
+              provider.read (authority_row).result ().value ()).value;
+            const auto &payload_row = item.at ("participantPayloadRow");
+            const store_key_t payload_key{payload_row.at ("key").get<std::string> ()};
+            ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+              provider.write ({{}, {store_delete_t{payload_key}}}).result ().value ()));
+            const auto missing = repository.read_authority (authority_key).result ();
+            ASSERT_FALSE (missing);
+            EXPECT_EQ (missing.error_kind (), framework_error_kind_t::data_lost);
+            const auto deleted = repository.compare_exchange_authority (
+              authority_key, before.version.value, authority_delete_t{}).result ();
+            ASSERT_FALSE (deleted);
+            EXPECT_EQ (deleted.error_kind (), framework_error_kind_t::data_lost);
+            const auto after = std::get<store_found_t> (
+              provider.read (authority_row).result ().value ()).value;
+            EXPECT_EQ (before.version.value, after.version.value);
+            EXPECT_EQ (before.bytes, after.bytes);
+
+            ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+              provider.write ({{}, {store_put_t{
+                payload_key, zlink::framework::tests::from_hex (
+                               payload_row.at ("hex").get<std::string> ()), {}}}})
+                .result ().value ()));
+        }
+        {
             SCOPED_TRACE ("after v11 conversion");
             repository.ensure_store_format ({}).result ().value ();
             const auto normalized = repository.read_authority (authority_key).result ().value ();
@@ -290,28 +340,7 @@ TEST (AuthorityAggregateRelocation, SharedRecordsRoundTripAndMalformedRecordsFai
     const auto golden = golden_records ();
     for (const auto &item : golden.at ("cases")) {
         SCOPED_TRACE (item.at ("name").get<std::string> ());
-        const auto &aggregate = item.at ("aggregate");
-        if (aggregate.contains ("relocation")
-            && aggregate.at ("relocation").contains ("completion")) {
-            try {
-                (void) authority_aggregate_codec::read (aggregate);
-                ADD_FAILURE () << "Retired completion metadata was accepted";
-            }
-            catch (const framework_exception_t &failure) {
-                EXPECT_EQ (failure.kind (), framework_error_kind_t::data_lost);
-            }
-        } else if (item.at ("expect") == "reject") {
-            EXPECT_THROW ((void) authority_aggregate_codec::read (aggregate),
-                          std::invalid_argument);
-        } else {
-            const auto decoded = authority_aggregate_codec::read (aggregate);
-            EXPECT_EQ (decoded->encoded.dump (), aggregate.dump ());
-            if (decoded->relocation) {
-                const auto rewritten =
-                  authority_aggregate_codec::replace (decoded, aggregate.at ("relocation"));
-                EXPECT_EQ (rewritten->encoded.dump (), aggregate.dump ());
-            }
-        }
+        EXPECT_NO_THROW (zlink::framework::test::check_authority_aggregate_relocation_case (item));
     }
 }
 
@@ -352,9 +381,20 @@ TEST (AuthorityAggregateRelocation, ForeignPrecommitHoldsItsOriginalSourceFence)
         provider_location_repository_t repository (provider);
         public_authority_store_adapter_t adapter (repository);
         const store_key_t key{std::string{"authority\0actor\0golden-actor", 28}};
+        const auto payload = encode_actor_authority_payload ({
+          .stable_type = "Game.Actor",
+          .actor_id = "golden-actor",
+          .current_spot_id = "entry",
+          .current_spot_generation = 3,
+          .current_spot_kind = actor_authority_spot_kind_t::entry,
+          .owner_id = "owner-src",
+          .owner_lease_generation = 7,
+          .mesh_name = "mesh",
+          .node_rid = node_rid_t::from_string (std::string ("\x0a\x0b", 2)),
+          .node_generation = 3});
         nlohmann::json row = {
           {"recordVersion", 1},
-          {"payload", ""},
+          {"payload", base64_encode (payload)},
           {"objectGeneration", "1"},
           {"authorityOwnerGeneration", "1"},
           {"ownerId", "owner-src"},
@@ -389,7 +429,7 @@ TEST (AuthorityAggregateRelocation, ForeignPrecommitHoldsItsOriginalSourceFence)
         const auto rewritten =
           repository
             .compare_exchange_authority (authority_key, authority->store_version,
-                                         authority_restore_t{{}, {"owner-src", 7}})
+                                         authority_restore_t{payload, {"owner-src", 7}})
             .result ()
             .value ();
         EXPECT_TRUE (std::holds_alternative<authority_stored_t> (rewritten));
@@ -431,7 +471,18 @@ TEST (AuthorityAggregateRelocation, ForeignCommittedRecordFencesItsTargetAttempt
     // The storage codec accepts a full-range record token. The repository's
     // live owner lease counter is bounded, so use a live counter value here.
     aggregate["relocation"]["target"]["ownerLeaseGeneration"] = "8";
-    aggregate["authorityPayloadSha256"] = zlink::framework::detail::sha256_hex ("");
+    const auto payload = encode_actor_authority_payload ({
+      .stable_type = "Game.Actor",
+      .actor_id = "golden-actor",
+      .current_spot_id = "entry",
+      .current_spot_generation = 5,
+      .current_spot_kind = actor_authority_spot_kind_t::entry,
+      .owner_id = "owner-tgt",
+      .owner_lease_generation = 8,
+      .mesh_name = "mesh",
+      .node_rid = node_rid_t::from_string (std::string ("\x0c\x0d", 2)),
+      .node_generation = 5});
+    aggregate["authorityPayloadSha256"] = aggregate_inventory::digest_hex (payload);
     const auto id = aggregate.at ("aggregateId").get<std::string> ();
     const auto generation = aggregate.at ("aggregateGeneration").get<std::string> ();
     const auto suffix = id + ":" + generation;
@@ -444,7 +495,7 @@ TEST (AuthorityAggregateRelocation, ForeignCommittedRecordFencesItsTargetAttempt
       {"targetOwner", {{"ownerId", "owner-tgt"}, {"ownerLeaseGeneration", "8"}}}};
     const nlohmann::json row = {
       {"recordVersion", 1},
-      {"payload", ""},
+      {"payload", base64_encode (payload)},
       {"objectGeneration", "1"},
       {"authorityOwnerGeneration", "12"},
       {"ownerId", "owner-tgt"},
@@ -466,7 +517,7 @@ TEST (AuthorityAggregateRelocation, ForeignCommittedRecordFencesItsTargetAttempt
       store_put_t{{"zlink:v11:aggregate:" + suffix}, bytes (stored_aggregate.dump ()), {}},
       store_put_t{{"zlink:v11:aggregate-inventory:" + suffix
                    + ":participant:" + std::to_string (index) + ":authorityPayload"},
-                  {},
+                  payload,
                   {}}};
     ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
       provider.write (std::move (seed)).result ().value ()));
@@ -920,6 +971,7 @@ class SpotWideAuthorityRelocation : public ActorAuthorityRelocation
         request.key = {placement_object_kind_t::user_spot, "golden-spot"};
         request.intent.stable_type = "Game.Spot";
         request.target = source;
+        request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
         request.capacity_bundle = {
           0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "Game.Spot", 1}};
         const auto reserved = repository.reserve (request).result ().value ();

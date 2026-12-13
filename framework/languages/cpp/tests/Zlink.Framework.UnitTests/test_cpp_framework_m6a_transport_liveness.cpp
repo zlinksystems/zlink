@@ -30,10 +30,10 @@
 #include <zlink/Contracts/Sockets/routed_socket_contracts.hpp>
 #include <zlink/socket/api.h>
 #include "runtime/client_server/weighted_selector.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "../support/cpp_source_root.hpp"
 
-#include <service_wire_pilot_codec.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -309,9 +309,16 @@ void verify_liveness_without_selected_route ()
               receiver->mailbox (), mesh::service_mailbox_domain_t::application, 1, 4096);
         }
         assert (claim && claim->records.size () == 1);
-        assert (protocol::decode_application_payload (
-                  protocol::message_bytes (claim->records.front ()->parts ().at (1)))
-                == payload);
+        const auto &frames = claim->records.front ()->parts ();
+        protocol::route_mesh_ingress_t ingress;
+        protocol::read_route_mesh_ingress (
+          protocol::message_bytes (frames.front ()), frames.size (), frames.at (1).size (),
+          false, ingress);
+        assert (ingress.record.has_node_send ());
+        const auto &descriptor = ingress.record.node_send ().payload_descriptor ();
+        assert (descriptor.packet_name () == payload.packet_name ());
+        assert (descriptor.content_type () == payload.content_type ());
+        assert (std::ranges::equal (protocol::message_bytes (frames.at (1)), payload.payload_view ()));
         assert (receiver->mailbox ().release (*claim));
     }
     survivor.close ();
@@ -335,7 +342,7 @@ void verify_liveness_propagates_binding_failure (bool missing)
     std::vector<std::future<foundation::operation_terminal_t>> terminals;
     for (const auto &peer : {remote, second, third}) {
         assert (
-          source.topology ().admit (peer, bytes ("terminated-route"), now, protocol::command::hello)
+          source.topology ().admit (peer, bytes ("terminated-route"), now, protocol::service_command_t::kHello)
           == mesh::peer_admission_result_t::admitted);
         auto terminal = std::make_shared<std::promise<foundation::operation_terminal_t>> ();
         terminals.push_back (terminal->get_future ());

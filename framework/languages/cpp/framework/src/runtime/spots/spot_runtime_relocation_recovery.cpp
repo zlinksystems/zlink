@@ -23,6 +23,7 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/sha256.hpp"
+#include "runtime/protocol/actor_join_recovery_record.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/configuration/request_defaults.hpp"
@@ -69,7 +70,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
 
 namespace
 {
@@ -103,7 +103,7 @@ task_t<std::optional<result_t<void>>> spot_node_runtime_t::validate_actor_join_r
         co_return std::nullopt;
     struct validation_projection_t
     {
-        std::shared_ptr<service::mesh_node_t> native_node;
+        std::shared_ptr<runtime::host::mesh_node_t> native_node;
         bool matches = false;
     };
     const auto projection = co_await state->lane.run_task ([&] {
@@ -191,28 +191,24 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
             return framework_exception_t (kind,
                                           "Actor Join relocation preparation is stale or invalid");
         };
-        std::optional<runtime::protocol::actor_join_recovery_t> recovery;
+        std::shared_ptr<const runtime::protocol::actor_join_recovery_record_t> recovery;
         auto recovery_record = frozen.pending_application.end ();
         try {
             for (auto current = frozen.pending_application.begin ();
                  current != frozen.pending_application.end (); ++current) {
-                std::optional<runtime::protocol::frozen_record_t> decoded_record;
-                const runtime::protocol::frozen_record_t *canonical = nullptr;
-                if (current->frozen_record)
-                    canonical = &*current->frozen_record;
-                else if (!current->payload.empty ()) {
-                    decoded_record = runtime::protocol::decode_frozen_record (current->payload);
-                    canonical = &*decoded_record;
-                }
-                if (!canonical)
+                if (current->frozen_record
+                    ? !current->frozen_record->record.body ().has_join_relocation_saved_work ()
+                    : current->payload.empty ())
                     continue;
-                auto decoded =
-                  runtime::protocol::decode_actor_join_recovery_saved_work (*canonical);
+                const auto canonical = current->frozen_record
+                  ? runtime::protocol::project_saved_record (*current->frozen_record)
+                  : runtime::protocol::decode_frozen_record (current->payload);
+                auto decoded = runtime::protocol::decode_actor_join_recovery_saved_work (canonical);
                 if (!decoded)
                     continue;
                 if (recovery)
                     throw rejected ();
-                recovery = std::move (*decoded);
+                recovery = std::move (decoded);
                 recovery_record = current;
             }
         }
@@ -238,32 +234,44 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
         bool valid = true;
         if (recovery)
             valid = co_await state->lane.run_task ([&] {
+                const auto &metadata = recovery->payload.metadata ();
+                const auto &body = recovery->header.body ().join_relocation_saved_work ();
+                const auto &wire_coordinator = metadata.coordinator ();
                 const auto local_node = self._state->snapshot.routing_id
                                           ? self._state->snapshot.routing_id->to_bytes ()
                                           : std::vector<std::uint8_t>{};
                 const auto valid =
-                  admission && !local_node.empty () && recovery->relocation == prepare.relocation
-                  && recovery->coordinator == prepare.coordinator && recovery->handoff_id == handoff
-                  && recovery->actor_id == frozen.owner.key
-                  && recovery->actor_type == frozen.stable_type
-                  && recovery->actor_generation == frozen.owner.object_generation
-                  && recovery->actor_authority_owner_generation
+                  admission && !local_node.empty () && runtime::protocol::relocation_id_t{body.relocation ().high (), body.relocation ().low ()} == prepare.relocation
+                  && wire_coordinator.coordinator_owner_id () == prepare.coordinator.owner_id
+                  && wire_coordinator.coordinator_lease_generation () == prepare.coordinator.lease_generation
+                  && wire_coordinator.coordinator_node_generation () == prepare.coordinator.node_generation
+                  && wire_coordinator.coordinator_node_rid () ==
+                       std::string (prepare.coordinator.node_routing_id.begin (),
+                                    prepare.coordinator.node_routing_id.end ())
+                  && wire_coordinator.expected_authority_store_version ()
+                       == prepare.coordinator.expected_authority_store_version
+                  && runtime::protocol::actor_join_handoff_id (
+                       {body.handoff_id ().high (), body.handoff_id ().low ()}) == handoff
+                  && metadata.actor_id () == frozen.owner.key
+                  && metadata.actor_type () == frozen.stable_type
+                  && metadata.actor_generation () == frozen.owner.object_generation
+                  && metadata.actor_authority_owner_generation ()
                        == frozen.owner.authority_owner_generation
-                  && recovery->target_authority_owner_generation
-                       == recovery->actor_authority_owner_generation
-                  && target.key == recovery->actor_id
-                  && target.object_generation == recovery->actor_generation
+                  && metadata.target_authority_owner_generation ()
+                       == metadata.actor_authority_owner_generation ()
+                  && target.key == metadata.actor_id ()
+                  && target.object_generation == metadata.actor_generation ()
                   && target.authority_owner_generation == frozen.owner.authority_owner_generation
-                  && recovery->target_node_routing_id == local_node
-                  && recovery->target_node_generation == prepare.target.target_node_generation
-                  && recovery->target_spot_id == std::string (admission->target_spot_id)
-                  && recovery->target_spot_generation == admission->target_spot_generation
-                  && recovery->target_spot_authority_owner_generation
+                  && metadata.target_node_rid () == std::string (local_node.begin (), local_node.end ())
+                  && metadata.target_node_generation () == prepare.target.target_node_generation
+                  && metadata.target_spot_id () == std::string (admission->target_spot_id)
+                  && metadata.target_spot_generation () == admission->target_spot_generation
+                  && metadata.target_spot_authority_owner_generation ()
                        == admission->target_spot_authority_owner_generation
-                  && recovery->reservation_token == admission->reservation_token
-                  && recovery->reserved_payload_bytes == admission->reserved_payload_bytes
-                  && recovery->actor_node_generation == admission->source_node_generation
-                  && recovery->expected_owner_lease_generation
+                  && metadata.reservation_token () == admission->reservation_token
+                  && metadata.reserved_payload_bytes () == admission->reserved_payload_bytes
+                  && metadata.actor_node_generation () == admission->source_node_generation
+                  && metadata.expected_owner_lease_generation ()
                        == admission->source_owner_lease_generation;
                 return valid;
             });
@@ -306,12 +314,15 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
         };
         co_await state->lane.run_task (verify_target);
 
+        const auto &metadata = recovery->payload.metadata ();
+        const auto &body = recovery->header.body ().join_relocation_saved_work ();
+        const auto &source = recovery->header.source ().case_1 ();
         std::uint64_t prior_spot_generation = 0;
         std::exception_ptr source_leave_resolution_failure;
         try {
             const auto resolved = co_await self.resolve_spot_generation (
-              zlink::routing_id_t::from (recovery->source_node_routing_id),
-              spot_id_t (recovery->source_spot_id));
+              zlink::routing_id_t::from (source.source_node_rid ()),
+              spot_id_t (metadata.source_spot_id ()));
             prior_spot_generation = resolved.value_or (0);
         }
         catch (...) {
@@ -319,14 +330,15 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
         }
         spot_node_builder_state_t::actor_join_relocation_recovery_t prepared{
           handoff,
-          spot_id_t (recovery->source_spot_id),
+          spot_id_t (metadata.source_spot_id ()),
           admission->target_spot_id,
-          recovery->target_node_generation,
-          recovery->target_spot_generation,
+          metadata.target_node_generation (),
+          metadata.target_spot_generation (),
           admission->source_actor,
-          recovery->operation.high,
-          recovery->operation.low,
-          std::move (recovery->reply),
+          body.operation ().high (),
+          body.operation ().low (),
+          body.has_completion (),
+          {recovery->payload.reply ().begin (), recovery->payload.reply ().end ()},
           prior_spot_generation,
           deadline};
         frozen.pending_application.erase (recovery_record);
@@ -355,7 +367,7 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
                     report_spot_dispatch_trace (
                       state, message_flow_outcome_t::completed,
                       dispatch_error_surface_t::spot_actor, dispatch_message_kind_t::control,
-                      "spot_actor_leave", {}, recovery->source_spot_id, recovery->actor_id, handoff,
+                      "spot_actor_leave", {}, metadata.source_spot_id (), metadata.actor_id (), handoff,
                       message_flow_result_t::failed, std::nullopt,
                       "source_spot_generation_unavailable", source_leave_resolution_failure);
                 }

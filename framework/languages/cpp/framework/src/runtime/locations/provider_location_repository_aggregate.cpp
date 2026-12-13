@@ -258,8 +258,7 @@ provider_location_repository_t::aggregate_attempt_condition (const aggregate_fen
     const auto *row = std::get_if<store_found_t> (&read);
     if (!row)
         co_return std::nullopt;
-    const auto snapshot =
-      decode_authority (row->value.bytes, row->value.version, row->value.store_now);
+    const auto snapshot = decode_authority_row (key, *row).second;
     if (!authority_aggregate_codec::holds_aggregate_attempt (
           snapshot, aggregate_inventory::uuid (fence.aggregate_id), attempt.generation, target,
           committed))
@@ -321,10 +320,7 @@ provider_location_repository_t::commit_aggregate (aggregate_fence_t fence,
             const auto *row = std::get_if<store_found_t> (&read);
             if (!row)
                 co_return aggregate_commit_result_t::stale;
-            const auto authority =
-              parse_canonical_record (row->value.bytes, location_record_fields::authority);
-            const auto snapshot =
-              decode_authority (authority, row->value.version.value, row->value.store_now);
+            const auto snapshot = decode_authority_row (authority_key, *row).second;
             if (!snapshot.aggregate
                 || !matches_aggregate_marker (snapshot.aggregate->encoded, fence,
                                               aggregate_inventory::entry (participant, index)))

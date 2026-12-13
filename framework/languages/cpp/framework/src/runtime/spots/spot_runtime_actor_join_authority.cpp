@@ -69,8 +69,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
-
 namespace detail
 {
 
@@ -393,7 +391,7 @@ task_t<result_t<void>> spot_node_runtime_t::commit_remote_actor_authority (
     struct authority_commit_plan_t
     {
         std::shared_ptr<runtime::stateful::authority_relocation_port_t> relocation_authority;
-        std::shared_ptr<service::mesh_node_t> native;
+        std::shared_ptr<runtime::host::mesh_node_t> native;
         runtime::location_lifecycle_t *location_lifecycle = nullptr;
         std::string target_node_id;
         std::string local_mesh_name;

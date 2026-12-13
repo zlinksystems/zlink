@@ -1,11 +1,10 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
-#include "runtime/mesh/mesh_metadata_codec.hpp"
 
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
-#include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
@@ -15,6 +14,7 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
+#include "service_wire_validator.generated.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -27,6 +27,60 @@
 
 namespace zlink::framework::runtime::stateful
 {
+
+protocol::frozen_application_record_t
+accepted_actor_record (const protocol::actor_message_header_t &header,
+                       protocol::request_source_fence_t source,
+                       protocol::application_payload_t application,
+                       bool request)
+{
+    protocol::frozen_application_record_t record;
+    record.kind = request ? protocol::frozen_record_kind_t::actor_request
+                          : protocol::frozen_record_kind_t::actor_send;
+    record.source = std::move (source);
+    if (header.bound_session_source) {
+        record.source_kind = protocol::frozen_source_kind_t::bound_session;
+        record.source_actor =
+          std::make_pair (header.target.actor_id, header.target.object_generation);
+        record.source_session_routing_id = header.bound_session_source->session_routing_id;
+        record.source_binding_generation = header.bound_session_source->binding_generation;
+        record.source_session_sequence = header.bound_session_source->session_sequence;
+    } else {
+        record.source_kind = header.source_actor ? protocol::frozen_source_kind_t::actor
+                                                 : protocol::frozen_source_kind_t::node;
+        record.source_actor = header.source_actor;
+    }
+    record.message_follow_hop_count = header.message_follow_hop_count;
+    record.operation = header.operation;
+    record.operation_kind = request ? service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST
+                                    : service::v1::MESH_OPERATION_KIND_UNSPECIFIED;
+    record.reply_route_id = header.correlation;
+    record.body = protocol::frozen_actor_application_body_t{header.target, std::move (application)};
+    return record;
+}
+protocol::frozen_application_record_t
+accepted_spot_record (const protocol::spot_message_header_t &header,
+                      protocol::request_source_fence_t source,
+                      protocol::application_payload_t application,
+                      bool request)
+{
+    protocol::frozen_application_record_t record;
+    record.kind = request ? protocol::frozen_record_kind_t::spot_request
+                          : protocol::frozen_record_kind_t::spot_send;
+    record.source = std::move (source);
+    record.source_kind = header.source_spot_id.empty () ? protocol::frozen_source_kind_t::node
+                                                        : protocol::frozen_source_kind_t::spot;
+    if (!header.source_spot_id.empty ())
+        record.source_spot_id = header.source_spot_id;
+    record.message_follow_hop_count = header.message_follow_hop_count;
+    record.operation = header.operation;
+    record.operation_kind = request ? service::v1::MESH_OPERATION_KIND_SPOT_REQUEST
+                                    : service::v1::MESH_OPERATION_KIND_UNSPECIFIED;
+    record.reply_route_id = header.correlation;
+    record.body = protocol::frozen_spot_application_body_t{
+      header.target, header.target.owner_lease_generation, std::move (application)};
+    return record;
+}
 
 namespace
 {
@@ -139,34 +193,58 @@ bool valid_relocation_object (const protocol::relocation_object_t &value) noexce
 
 std::size_t retained_bytes (const raw_relocation_terminal_target_registration_t &registration)
 {
-    auto total = protocol::encode_reply_relay (registration.relay).size ();
-    if (registration.application_reply)
-        total += protocol::encode_application_payload (*registration.application_reply).size ();
-    total += registration.request_source.owner_id.size ()
-             + registration.request_source.node_routing_id.size ();
-    return total;
+    auto total = registration.request_source.owner_id.size ()
+                 + registration.request_source.node_routing_id.size ();
+    return total + protocol::reply_relay_wire_size (
+                     registration.relay, registration.application_reply
+                                           ? &*registration.application_reply : nullptr);
 }
 
 }
 
-bool frozen_matches_relocation_participant (const protocol::frozen_record_t &frozen,
+bool frozen_matches_relocation_participant (const service::v1::FrozenRecord &frozen,
                                             const protocol::relocation_object_t &participant)
 {
-    if (!frozen.target)
-        return false;
-    const auto &target = *frozen.target;
-    // Direct Spot records carry a common Spot fence for both kinds of Spot.
-    const bool direct_spot = frozen.kind == protocol::frozen_record_kind_t::spot_send
-                             || frozen.kind == protocol::frozen_record_kind_t::spot_request;
-    const auto expected_kind =
-      participant.kind == protocol::relocation_object_kind_t::instance_spot && direct_spot
-        ? protocol::relocation_object_kind_t::user_spot
-        : participant.kind;
-    return target.kind == expected_kind && target.object_id == participant.object_id
-           && target.object_generation == participant.object_generation
-           && target.authority_owner_generation == participant.expected_authority_owner_generation;
+    using kind_t = protocol::relocation_object_kind_t;
+    using body_t = service::v1::FrozenRecordBody;
+    const auto matches = [&] (std::string_view id, std::uint64_t generation,
+                              std::uint64_t authority_generation) {
+        return id == participant.object_id && generation == participant.object_generation
+               && authority_generation == participant.expected_authority_owner_generation;
+    };
+    const auto matches_spot = [&] (const service::v1::SpotRouteFence &spot) {
+        return participant.kind != kind_t::actor
+               && matches (spot.spot_id (), spot.spot_object_generation (),
+                           spot.expected_authority_owner_generation ());
+    };
+    const auto matches_actor = [&] (const service::v1::ActorRouteFence &actor) {
+        return participant.kind == kind_t::actor
+               && matches (actor.actor_id (), actor.actor_object_generation (),
+                           actor.expected_authority_owner_generation ());
+    };
+    const auto &body = frozen.body ();
+    switch (body.selected_case_case ()) {
+        case body_t::kCase5:
+            return matches_spot (body.case_5 ().target_spot ());
+        case body_t::kCase6:
+            return matches_spot (body.case_6 ().target_spot ());
+        case body_t::kCase9:
+            return matches_actor (body.case_9 ().target_actor ());
+        case body_t::kCase10:
+            return matches_actor (body.case_10 ().target_actor ());
+        case body_t::kCase14: {
+            const auto &route = body.case_14 ().route ();
+            const auto &spot = route.case_1 ();
+            const auto &authority = spot.authority ();
+            return participant.kind == kind_t::instance_spot && route.has_case_1 ()
+                   && authority.authority_owner_generation () != 0
+                   && matches (spot.target_spot_id (), authority.object_generation (),
+                               authority.authority_owner_generation ());
+        }
+        default:
+            return false;
+    }
 }
-
 
 namespace
 {
@@ -233,9 +311,14 @@ accepted_record_authority_resolver_t make_store_authority_resolver (location_rep
                    query.source_node_routing_id, query.source_node_generation},
                   target_lease};
             }
-            catch (...) {
-                co_return std::nullopt;
+            catch (const framework_exception_t &error) {
+                if (error.kind () == framework_error_kind_t::data_lost)
+                    throw;
             }
+            catch (...) {
+                // Other Store failures leave the authority unresolved.
+            }
+            co_return std::nullopt;
         }
     };
     return [reader] (const accepted_record_authority_query_t &query)
@@ -271,6 +354,12 @@ auto raw_stateful_dispatch_t::admit_accepted_ingress (const object_ref_t &owner,
 {
     admission.trace_admitted = detail::message_flow_tracer_t (_transport->dispatch_options ())
                                  .enabled_for (message_flow_outcome_t::admitted);
+    if (admission.trace_admitted && turn.frozen_record) {
+        const auto &saved = *turn.frozen_record;
+        if (const auto *descriptor = protocol::saved_application_descriptor (saved.record))
+            pending.frozen.application = protocol::application_payload_t::from_service_frame (
+              descriptor->packet_name (), descriptor->content_type (), saved.payload.copy ());
+    }
     // The state lane places the turn in the same turn that takes its original, so a cut
     // of the owner's seal is wholly before or after both (relocation flow §4.2).
     return [this, &owner, &turn, &pending, &take, &admission,
@@ -362,8 +451,7 @@ raw_stateful_dispatch_t::register_accepted_ingress (const object_ref_t &owner,
     admission.admitted_operation = pending.frozen.operation;
     // Pending owns terminal identity and reply routing; the native turn owns body bytes.
     pending.frozen.application.reset ();
-    pending.frozen.canonical_bytes.clear ();
-    pending.transport.replace_parts ({});
+    (void) pending.transport.take_parts ();
     try {
         _pending.emplace (admission.pending_key, std::move (pending));
     }
@@ -433,9 +521,9 @@ stateful_error_t raw_stateful_dispatch_t::finish_accepted_ingress (
                 event.flow_id = admission.admitted_application->flow_id;
                 event.flow_origin = admission.admitted_application->flow_origin;
                 if (admission.admitted_application->packet_name ()
-                      == protocol::framework_multipart_packet_name
+                      == protocol::framework_multipart_packet_name_text ()
                     && admission.admitted_application->content_type ()
-                         == protocol::framework_multipart_content_type) {
+                         == protocol::framework_multipart_content_type_text ()) {
                     const messaging::message_parts_t parts (
                       protocol::decode_application_parts (*admission.admitted_application));
                     if (parts.size () != 0) {
@@ -475,12 +563,9 @@ stateful_error_t raw_stateful_dispatch_t::finish_accepted_ingress (
 
 void report_instance_spot_follow_drop (mesh::raw_mesh_node_owner_t &transport,
                                        const protocol::instance_spot_activation_header_t &header,
-                                       const zlink::message_t &wire_payload)
+                                       const protocol::application_payload_t &payload)
 {
     detail::dispatch_error_reporter_t (transport.dispatch_options ()).report_lazy ([&] {
-        const auto payload = protocol::decode_application_payload (
-          protocol::message_bytes (wire_payload),
-          detail::message_flow_tracer_t (transport.dispatch_options ()).capture_enabled ());
         return message_dispatch_error_event_t{
           .surface = dispatch_error_surface_t::instance_spot,
           .message_kind = dispatch_message_kind_t::send,
@@ -509,8 +594,8 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
       turn.instance_follow ? protocol::frozen_record_t{}
       : turn.application_record
         ? protocol::summarize_frozen_application_record (std::move (*turn.application_record))
-      : turn.frozen_record ? std::move (*turn.frozen_record)
-                           : protocol::decode_frozen_record (turn.payload, capture_flow ());
+      : turn.frozen_record ? protocol::project_saved_record (*turn.frozen_record)
+                           : protocol::decode_frozen_record (turn.payload);
     const auto previous_hop = turn.instance_follow
                                 ? turn.instance_follow->header.message_follow_hop_count
                                 : application.message_follow_hop_count;
@@ -519,7 +604,7 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
     const auto hop = previous_hop + (advances ? 1 : 0);
     const bool can_forward = target_authority_generation
                              && *target_authority_generation >= owner.authority_owner_generation
-                             && hop <= protocol::messageFollowHopCount;
+                             && hop <= protocol::service_wire::BOUNDS.messageFollowHopCount;
     if (turn.instance_follow) {
         const auto &send = *turn.instance_follow;
         if (can_forward && advances) {
@@ -528,7 +613,7 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
               target_generation, *target_authority_generation, target_lease_generation};
             const auto submitted =
               co_await runtime::await_result (_transport->send_instance_spot_follow (
-                send.header, target, hop, send.metadata, send.payload.copy ()));
+                send.header, target, hop, send.metadata, send.payload));
             if (submitted && submitted.value ())
                 co_return true;
         }
@@ -545,9 +630,9 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
         std::map<std::string, std::string> entries;
         for (auto &entry : application.instance_metadata)
             entries.emplace (std::move (entry.key), std::move (entry.value));
-        std::optional<std::vector<std::uint8_t>> metadata;
+        std::optional<std::map<std::string, std::string>> metadata;
         if (!entries.empty ())
-            metadata = detail::mesh_metadata_codec_t::encode (entries);
+            metadata = std::move (entries);
         protocol::instance_spot_activation_header_t header{
           .target = std::move (application.instance_route->target),
           .source_node_generation = application.instance_route->source_node_generation,
@@ -561,7 +646,7 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
               target_generation, *target_authority_generation, target_lease_generation};
             co_return co_await _transport->send_instance_spot_follow (
               header, target, hop, std::move (metadata),
-              protocol::encode_application_payload_message (*application.application));
+              std::move (*application.application));
         }
         header.target.target_node_routing_id = std::move (target_routing_id);
         header.target.target_node_generation = target_generation;
@@ -585,34 +670,45 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
           0,
           sequence,
           failure.terminal_result,
-          static_cast<protocol::framework_error_code> (failure.failure_code)};
+          static_cast<protocol::pb::FrameworkErrorCode> (failure.failure_code)};
         co_return co_await complete_relocated_source_async (owner, sequence, relay, std::nullopt);
     }
 
-    auto complete = [this, owner, sequence, operation = application.operation,
-                     reply_route = application.reply_route_id] (
-                      foundation::operation_terminal_t terminal,
-                      ::zlink::framework::result_t<zlink::message_t> completion_payload) {
-        auto bytes = std::move (completion_payload.value ());
+    auto complete = foundation::completion_sink_t::with_reply ([this, owner, sequence,
+                                                                operation = application.operation,
+                                                                reply_route =
+                                                                  application.reply_route_id] (
+                                                                 foundation::operation_terminal_t
+                                                                   terminal,
+                                                                 foundation::completion_payload_t
+                                                                   completion_payload) {
+        const auto *failed = completion_payload.reply_status ();
         // A hop with no observed terminal retains the original delivery for
         // authority settlement. An explicit application failure is a reply.
-        if (terminal != foundation::operation_terminal_t::completed && bytes.is_empty ())
+        if (terminal != foundation::operation_terminal_t::completed && !failed)
             return;
         std::optional<protocol::application_payload_t> reply;
-        protocol::reply_relay_t relay{
-          operation, *reply_route, {}, 0, {}, 0, sequence, 0, protocol::framework_error_code::none};
-        if (terminal == foundation::operation_terminal_t::completed)
-            reply = protocol::decode_application_payload (protocol::message_bytes (bytes),
-                                                          capture_flow ());
-        else {
-            const auto failed = protocol::decode_reply_header (protocol::message_bytes (bytes));
-            relay.terminal_result = failed.terminal_result;
-            relay.failure_code = static_cast<protocol::framework_error_code> (failed.failure_code);
+        protocol::reply_relay_t relay{operation,
+                                      *reply_route,
+                                      {},
+                                      0,
+                                      {},
+                                      0,
+                                      sequence,
+                                      protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                                      protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
+        if (terminal == foundation::operation_terminal_t::completed) {
+            if (completion_payload.application ())
+                reply = std::move (*completion_payload.application ());
+        } else {
+            relay.terminal_result = failed->terminal_result;
+            relay.failure_code =
+              static_cast<protocol::pb::FrameworkErrorCode> (failed->failure_code);
         }
         auto completion = std::make_shared<task_t<bool>> (
           complete_relocated_source_async (owner, sequence, relay, reply));
         detail::observe_task_completion (*completion, [completion] (const result_t<bool> &) {});
-    };
+    });
     bool sent = false;
     if (owner.kind == object_kind_t::actor) {
         protocol::actor_route_fence_t target{owner.key, owner.object_generation,      {},
@@ -687,12 +783,16 @@ claimed_ingress_t claimed_ingress_t::prepare (mesh::service_mailbox_record_t &or
     query.source_original = original.source_original;
     query.bound_session = original.bound_session_source.has_value ();
     if (original.parts ().size () == 2) {
-        query.header.emplace (original.parts ().front ().copy ());
         query.body.emplace (original.parts ()[1].copy ());
         try {
-            query.body_bytes = protocol::application_payload_hwm_bytes (
-              protocol::message_bytes (original.parts ()[1]));
             query.service_header = original.service_header ();
+            query.application_route = original.application_route;
+            const auto body = protocol::message_bytes (original.parts ()[1]);
+            if (query.application_route) {
+                const auto &route = *query.application_route;
+                query.body_bytes =
+                  protocol::application_payload_hwm_bytes (route.packet_name, route.content_type, body);
+            }
         }
         catch (...) {
             query.error = std::current_exception ();
@@ -731,15 +831,15 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
     protocol::frozen_application_record_t frozen;
     protocol::application_payload_t payload;
     std::size_t application_payload_bytes = 0;
-    std::optional<protocol::command> application_command;
+    std::optional<protocol::service_command_t> application_command;
     std::optional<protocol::actor_message_header_t> actor_header;
     std::optional<protocol::spot_message_header_t> spot_header;
     std::optional<accepted_record_authority_t> accepted_authority;
     try {
         if (prepared->error)
             std::rethrow_exception (prepared->error);
-        if (!prepared->header || !_authority_resolver || prepared->source_routing_id.empty ()
-            || !prepared->source_node_generation)
+        if (!prepared->application_route || !_authority_resolver
+            || prepared->source_routing_id.empty () || !prepared->source_node_generation)
             validation = result_t<stateful_error_t>::success (stateful_error_t::invalid);
         else {
             application_payload_bytes = prepared->body_bytes;
@@ -747,15 +847,15 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
 
         if (validation.value () != stateful_error_t::none)
             throw protocol::service_wire_error_t ("invalid application wire record");
-        const auto header_bytes = protocol::message_bytes (*prepared->header);
         const auto header = prepared->service_header.value ();
 
         if (validation.value () == stateful_error_t::none && owner.kind == object_kind_t::actor) {
-            if (header.kind != protocol::command::actorSend
-                && header.kind != protocol::command::actorRequest) {
+            if (header.kind != protocol::service_command_t::kActorSend
+                && header.kind != protocol::service_command_t::kActorRequest) {
                 validation = result_t<stateful_error_t>::success (stateful_error_t::invalid);
             } else {
-                auto actor = protocol::decode_actor_message_header (header_bytes, header.kind);
+                auto actor =
+                  std::get<protocol::actor_message_header_t> (prepared->application_route->route);
                 auto [error, authority] = co_await accepted_actor_authority (
                   owner, actor, std::move (prepared->source_routing_id),
                   prepared->source_node_generation, std::move (prepared->source_original),
@@ -768,11 +868,12 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
                 }
             }
         } else if (validation.value () == stateful_error_t::none) {
-            if (header.kind != protocol::command::spotSend
-                && header.kind != protocol::command::spotRequest) {
+            if (header.kind != protocol::service_command_t::kSpotSend
+                && header.kind != protocol::service_command_t::kSpotRequest) {
                 validation = result_t<stateful_error_t>::success (stateful_error_t::invalid);
             } else {
-                auto spot = protocol::decode_spot_message_header (header_bytes, header.kind);
+                auto spot =
+                  std::get<protocol::spot_message_header_t> (prepared->application_route->route);
                 auto [error, authority] = co_await accepted_spot_authority (
                   owner, spot, std::move (prepared->source_routing_id),
                   prepared->source_node_generation, std::move (prepared->source_original),
@@ -797,10 +898,9 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
     bool malformed = false;
     if (validation && validation.value () == stateful_error_t::none) {
         try {
-            /* flow-correlation §4: at Off the wire flow pair is neither validated
-             * nor materialized at this ingress (structural skip only). */
-            payload = protocol::decode_application_payload (
-              protocol::message_bytes (*prepared->body), capture_flow ());
+            const auto &route = *prepared->application_route;
+            payload = protocol::application_payload_t::from_service_frame (
+              route.packet_name, route.content_type, std::move (*prepared->body));
             if (actor_header) {
                 auto accepted_target = actor_header->target;
                 accepted_target.object_generation = owner.object_generation;
@@ -809,7 +909,7 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
                 actor_header->target = std::move (accepted_target);
                 frozen = accepted_actor_record (
                   *actor_header, accepted_authority->source, std::move (payload),
-                  *application_command == protocol::command::actorRequest);
+                  *application_command == protocol::service_command_t::kActorRequest);
             } else {
                 auto accepted_target = spot_header->target;
                 accepted_target.owner_lease_generation =
@@ -817,7 +917,7 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
                 spot_header->target = std::move (accepted_target);
                 frozen = accepted_spot_record (
                   *spot_header, accepted_authority->source, std::move (payload),
-                  *application_command == protocol::command::spotRequest);
+                  *application_command == protocol::service_command_t::kSpotRequest);
             }
         }
         catch (const protocol::service_wire_error_t &) {
@@ -836,8 +936,9 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
                 claim_guard.dismiss ();
                 reply_failure_then_release_claim (
                   *_transport, std::move (record),
-                  static_cast<std::uint32_t> (protocol::request_terminal_result::protocolError),
-                  static_cast<std::uint32_t> (protocol::framework_error_code::requestProtocolError),
+                  static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR),
+                  static_cast<std::uint32_t> (
+                    protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR),
                   reservation);
             }
             co_return stateful_error_t::invalid;
@@ -857,19 +958,21 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
               failure ? failure->terminal_result
               : validation.value () == stateful_error_t::generation_stale
                   || validation.value () == stateful_error_t::moving
-                ? static_cast<std::uint32_t> (protocol::request_terminal_result::conflict)
+                ? static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT)
               : validation.value () == stateful_error_t::conflict
-                ? static_cast<std::uint32_t> (protocol::request_terminal_result::rejected)
-                : static_cast<std::uint32_t> (protocol::request_terminal_result::protocolError);
+                ? static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED)
+                : static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR);
             const auto failure_code =
               failure ? failure->failure_code
               : validation.value () == stateful_error_t::generation_stale
-                ? static_cast<std::uint32_t> (protocol::framework_error_code::spotGenerationStale)
+                ? static_cast<std::uint32_t> (
+                    protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE)
               : validation.value () == stateful_error_t::moving
-                ? static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving)
+                ? static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING)
               : validation.value () == stateful_error_t::conflict
-                ? static_cast<std::uint32_t> (protocol::framework_error_code::requestRejected)
-                : static_cast<std::uint32_t> (protocol::framework_error_code::requestProtocolError);
+                ? static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED)
+                : static_cast<std::uint32_t> (
+                    protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR);
             claim_guard.dismiss ();
             reply_failure_then_release_claim (*_transport, std::move (record), terminal_result,
                                               failure_code, reservation);
@@ -926,8 +1029,8 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
     if (rejected && rejected->reply_token () && rejected->correlation)
         reply_failure_then_release_claim (
           *_transport, std::move (*rejected),
-          static_cast<std::uint32_t> (protocol::request_terminal_result::rejected),
-          static_cast<std::uint32_t> (protocol::framework_error_code::requestRejected),
+          static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED),
+          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED),
           reservation);
     else
         mailbox_claim_release_guard_t release (std::move (reservation));
@@ -993,7 +1096,7 @@ raw_stateful_dispatch_t::claim_turn (const object_ref_t &owner,
         }
         auto frozen = turn.application_record
                         ? protocol::summarize_frozen_application_record (*turn.application_record)
-                        : *turn.frozen_record;
+                        : protocol::project_saved_record (*turn.frozen_record);
         const auto request = frozen.reply_route_id.has_value ();
         return {stateful_error_t::none,
                 stateful_delivery_t{owner, std::move (turn), std::move (frozen), request,
@@ -1276,11 +1379,12 @@ stateful_error_t raw_stateful_dispatch_t::complete_with_claim (
         completed = pending.relocated_terminal (reply);
     } else if (delivery.request) {
         completed =
-          !reply ? _transport->reply_failure (
-                     pending.transport,
-                     static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-                     static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed))
-                 : _transport->reply (pending.transport, *reply);
+          !reply
+            ? _transport->reply_failure (
+                pending.transport,
+                static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+                static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED))
+            : _transport->reply (pending.transport, *reply);
     }
     const auto claim_error = application_guard.release ();
     return claim_error != stateful_error_t::none ? claim_error
@@ -1297,20 +1401,27 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::stage_relocated (
     turn.accepted_owner.reset ();
     protocol::frozen_record_t frozen;
     try {
-        /* flow-correlation §4: the frozen application flow pair is
-         * observation-only — skip validation/materialization at Off. */
-        frozen =
-          turn.application_record
-            ? protocol::summarize_frozen_application_record (std::move (*turn.application_record))
-            : protocol::decode_frozen_record (turn.payload, capture_flow ());
+        if (!turn.frozen_record) {
+            if (turn.application_record) {
+                auto captured = protocol::freeze_saved_record (*turn.application_record);
+                if (const auto error = protocol::service_wire::validate (captured.record))
+                    throw protocol::service_wire_validation_error_t (error->rule,
+                                                                     error->field.view ());
+                turn.frozen_record = std::move (captured);
+            } else {
+                turn.frozen_record = protocol::decode_saved_record (turn.payload);
+            }
+        }
         turn.application_record.reset ();
+        turn.payload.clear ();
+        frozen = protocol::project_saved_record_header (turn.frozen_record->record);
         if (!frozen.application)
             co_return stateful_error_t::invalid;
-        turn.application_payload_bytes =
-          protocol::application_payload_hwm_bytes (*frozen.application);
-        turn.frozen_record = frozen;
-        turn.payload.clear ();
-        frozen.canonical_bytes.clear ();
+        if (!turn.application_payload_bytes)
+            turn.application_payload_bytes = protocol::application_payload_hwm_bytes (
+              frozen.application->packet_name (), frozen.application->content_type (),
+              protocol::message_bytes (turn.frozen_record->payload));
+        frozen.application.reset ();
     }
     catch (...) {
         co_return stateful_error_t::invalid;
@@ -1373,14 +1484,16 @@ task_t<bool> raw_stateful_dispatch_t::complete_relocated_source_async (
     bool delivered = false;
     try {
         if (relocated_terminal)
-            delivered = relocated_terminal (relay.terminal_result == 0 ? reply : std::nullopt);
-        else if (relay.terminal_result == 0 && reply)
+            delivered = relocated_terminal (
+              relay.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK ? reply
+                                                                                : std::nullopt);
+        else if (relay.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK && reply)
             delivered = _transport->reply (*reply_source, *reply);
         else
             delivered = _transport->reply_failure (
               *reply_source,
-              relay.terminal_result == 0
-                ? static_cast<std::uint32_t> (protocol::request_terminal_result::internalError)
+              relay.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK
+                ? static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR)
                 : relay.terminal_result,
               static_cast<std::uint32_t> (relay.failure_code));
     }
@@ -1742,20 +1855,19 @@ raw_relocation_replay_coordinator_t::process (const mesh::service_mailbox_record
         co_return raw_relocation_replay_result_t::invalid;
     try {
         const auto header = record.service_header ();
-        if (header.kind == protocol::command::relocationData) {
-            const auto control = protocol::decode_relocation_control (
-              protocol::message_bytes (record.parts ().front ()));
-            const auto *data = std::get_if<protocol::relocation_data_t> (&control);
+        if (header.kind == protocol::service_command_t::kRelocationData) {
+            auto *data = std::get_if<protocol::relocation_data_t> (
+              record.relocation_control.get ());
             co_return data ? process_data (record, *data) : raw_relocation_replay_result_t::invalid;
         }
-        if (header.kind == protocol::command::replyRelay)
+        if (header.kind == protocol::service_command_t::kReplyRelay)
             co_return co_await process_reply_relay (
               record,
-              protocol::decode_reply_relay (protocol::message_bytes (record.parts ().front ())));
-        if (header.kind == protocol::command::replyRelayAck)
+              protocol::read_reply_relay (record.service_control->record.reply_relay ()));
+        if (header.kind == protocol::service_command_t::kReplyRelayAck)
             co_return co_await process_reply_relay_ack (
-              record, protocol::decode_reply_relay_ack (
-                        protocol::message_bytes (record.parts ().front ())));
+              record, protocol::read_reply_relay_ack (
+                        record.service_control->record.reply_relay_ack ()));
     }
     catch (const protocol::service_wire_error_t &) {
         co_return raw_relocation_replay_result_t::invalid;
@@ -1765,20 +1877,14 @@ raw_relocation_replay_coordinator_t::process (const mesh::service_mailbox_record
 
 raw_relocation_replay_result_t
 raw_relocation_replay_coordinator_t::process_data (const mesh::service_mailbox_record_t &record,
-                                                   const protocol::relocation_data_t &data)
+                                                   protocol::relocation_data_t &data)
 {
-    if (record.parts ().size () != 1 || !nonzero (data.relocation)
-        || data.target_attempt_generation == 0 || !valid_coordinator (data.coordinator)
-        || data.sender_role != protocol::relocation_role_t::source
-        || !valid_relocation_object (data.object))
-        return raw_relocation_replay_result_t::invalid;
-
     const auto state_key = key (data.relocation, data.target_attempt_generation, data.object);
     target_activity_guard_t activity_guard (this, state_key);
     struct stage_work_t
     {
         raw_relocation_replay_result_t result = raw_relocation_replay_result_t::restore_failed;
-        std::function<bool (const protocol::relocation_data_t &)> stage;
+        std::function<bool (protocol::relocation_data_t &)> stage;
         std::function<void (const protocol::relocation_data_t &)> rollback;
     };
     auto work =
@@ -1795,7 +1901,8 @@ raw_relocation_replay_coordinator_t::process_data (const mesh::service_mailbox_r
             if (registration.coordinator != data.coordinator
                 || record.source_routing_id != registration.relocation_source_node_routing_id
                 || record.source_node_generation != registration.relocation_source_node_generation
-                || !frozen_matches_relocation_participant (data.record, registration.object)) {
+                || !frozen_matches_relocation_participant (
+                     data.record.record, registration.object)) {
                 work.result = raw_relocation_replay_result_t::stale_fence;
                 return work;
             }
@@ -1849,9 +1956,10 @@ bool raw_relocation_replay_coordinator_t::register_terminal_target (
         || relay.target_attempt_generation == 0 || relay.participant_id == 0 || relay.sequence == 0
         || relay.reply_route_id == 0 || !registration.persist_ack
         || !registration.persist_source_lease_expiry
-        || (relay.terminal_result != 0 && registration.application_reply)
-        || (relay.terminal_result != 0
-            && relay.failure_code == protocol::framework_error_code::none))
+        || (relay.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK
+            && registration.application_reply)
+        || (relay.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK
+            && relay.failure_code == protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED))
         return false;
     const auto bytes = retained_bytes (registration);
     const auto registered =
@@ -1918,6 +2026,7 @@ raw_relocation_replay_coordinator_t::retry_due_terminal_relays (clock_t::time_po
         .get ();
     std::size_t sent = 0;
     for (auto &item : pending) {
+        std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> outbound;
         if (item.prepare) {
             const auto retire = [&] {
                 _lane
@@ -1932,7 +2041,7 @@ raw_relocation_replay_coordinator_t::retry_due_terminal_relays (clock_t::time_po
             };
             raw_relocation_delivery_t delivery;
             try {
-                delivery = item.prepare (item.relay, item.reply);
+                delivery = item.prepare (item.relay, item.reply, outbound);
             }
             catch (...) {
                 retire ();
@@ -1951,8 +2060,12 @@ raw_relocation_replay_coordinator_t::retry_due_terminal_relays (clock_t::time_po
                 continue;
         }
         try {
-            if (co_await _transport->send_reply_relay (item.key.source.node_routing_id, item.relay,
-                                                       std::move (item.reply)))
+            auto delivery =
+              outbound ? _transport->send_reply_relay_frames (item.key.source.node_routing_id,
+                                                               *outbound)
+                       : _transport->send_reply_relay (item.key.source.node_routing_id, item.relay,
+                                                      std::move (item.reply));
+            if (co_await delivery)
                 ++sent;
         }
         catch (...) {
@@ -1968,22 +2081,15 @@ task_t<raw_relocation_replay_result_t> raw_relocation_replay_coordinator_t::proc
     if (!_transport->authenticates_relocation_reply (record, relay.coordinator))
         co_return raw_relocation_replay_result_t::stale_fence;
     std::optional<protocol::application_payload_t> reply;
-    if (record.parts ().size () == 2) {
-        try {
-            /* flow-correlation §4: reply flow pair is observation-only —
-             * skip validation/materialization at Off. */
-            reply = protocol::decode_application_payload (
-              protocol::message_bytes (record.parts ()[1]), capture_flow ());
-        }
-        catch (const protocol::service_wire_error_t &) {
-            co_return raw_relocation_replay_result_t::invalid;
-        }
-    } else if (record.parts ().size () != 1) {
-        co_return raw_relocation_replay_result_t::invalid;
+    const auto &wire = record.service_control->record.reply_relay ();
+    if (wire.has_payload_descriptor ()) {
+        const auto &descriptor = wire.payload_descriptor ();
+        reply = protocol::application_payload_t::from_service_frame (
+          descriptor.packet_name (), descriptor.content_type (), record.parts ()[1].copy ());
     }
-    if ((relay.terminal_result == 0) != reply.has_value ()
-        || (relay.terminal_result != 0
-            && relay.failure_code == protocol::framework_error_code::none))
+    if ((relay.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK) != reply.has_value ()
+        || (relay.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK
+            && relay.failure_code == protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED))
         co_return raw_relocation_replay_result_t::invalid;
 
     const auto source = _transport->local_relocation_reply_source ();
@@ -1996,8 +2102,8 @@ task_t<raw_relocation_replay_result_t> raw_relocation_replay_coordinator_t::proc
                                           relay.reply_route_id,
                                           *source,
                                           completed
-                                            ? protocol::reply_relay_ack_status_t::terminal_received
-                                            : protocol::reply_relay_ack_status_t::already_terminal};
+                                            ? ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED
+                                            : ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_ALREADY_TERMINAL};
     try {
         if (!(co_await _transport->send_reply_relay_ack (record.source_routing_id, ack)))
             co_return raw_relocation_replay_result_t::transport_failed;

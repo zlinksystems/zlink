@@ -32,6 +32,8 @@
 #include <utility>
 #include <vector>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace mesh = zlink::framework::runtime::mesh;
 namespace foundation = zlink::framework::runtime::foundation;
 namespace host = zlink::framework::runtime::host;
@@ -425,19 +427,19 @@ void complete_remote_request (mesh::raw_mesh_node_owner_t &source,
                               metric_test::provider_t &provider,
                               std::string surface,
                               mesh::service_mailbox_domain_t domain,
+                              const protocol::application_payload_t &expected,
                               Submit submit,
                               Reply reply)
 {
-    std::promise<request_result_t> promise;
+    std::promise<std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>>
+      promise;
     auto completion = promise.get_future ();
     require (
-      await_task (submit (
-        [&promise] (foundation::operation_terminal_t terminal,
-                    ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-            auto native_payload = std::move (completion_payload.value ());
-            auto payload = native_payload.to_bytes ();
+      await_task (submit (foundation::completion_sink_t::with_reply (
+        [promise = std::move (promise)] (foundation::operation_terminal_t terminal,
+                                         foundation::completion_payload_t payload) mutable {
             promise.set_value ({terminal, std::move (payload)});
-        })),
+        }))),
       surface + " request was not submitted");
     auto claim = claim_request (target, domain);
     require (claim && claim->records.size () == 1, surface + " request was not delivered");
@@ -459,8 +461,20 @@ void complete_remote_request (mesh::raw_mesh_node_owner_t &source,
     }
     require (completion.wait_for (0ms) == std::future_status::ready,
              surface + " request completion timed out");
-    require (completion.get ().first == foundation::operation_terminal_t::completed,
+    const auto [terminal, payload] = completion.get ();
+    require (terminal == foundation::operation_terminal_t::completed,
              surface + " request did not complete successfully");
+    if (const auto *application = payload.application ()) {
+        require (application->packet_name () == expected.packet_name ()
+                   && application->content_type () == expected.content_type ()
+                   && std::ranges::equal (application->payload_view (), expected.payload_view ()),
+                 surface + " request did not receive the expected application reply");
+    } else {
+        const auto &frame = payload.frame ();
+        require (frame && std::ranges::equal (protocol::message_bytes (frame.value ()),
+                                             expected.payload_view ()),
+                 surface + " request did not receive the expected reply frame");
+    }
     require_metric (provider, "zlink.mesh_node.requests.inflight", "updown", "{request}",
                     inflight_labels, 0);
     require_metric (
@@ -504,6 +518,7 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
 
     complete_remote_request (
       source, target, provider, "node", mesh::service_mailbox_domain_t::application,
+      reply_payload,
       [&] (auto callback) {
           return source.request_to_node (remote.node_routing_id, request_payload, 2s,
                                          std::move (callback));
@@ -511,6 +526,7 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
       [&] (const auto &record) { return target.reply (record, reply_payload); });
     complete_remote_request (
       source, target, provider, "channel", mesh::service_mailbox_domain_t::application,
+      reply_payload,
       [&] (auto callback) {
           return source.request_to_channel ("work", request_payload, 2s, std::move (callback));
       },
@@ -520,6 +536,7 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
       "spot-1", 1, remote.node_routing_id, remote.lifecycle_generation, 1, 1};
     complete_remote_request (
       source, target, provider, "spot", mesh::service_mailbox_domain_t::application,
+      reply_payload,
       [&] (auto callback) {
           return source.request_to_spot (remote.node_routing_id, "source-spot", spot,
                                          request_payload, 2s, std::move (callback));
@@ -530,6 +547,7 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
       "actor-1", 1, remote.node_routing_id, remote.lifecycle_generation, 1, 1};
     complete_remote_request (
       source, target, provider, "actor", mesh::service_mailbox_domain_t::application,
+      reply_payload,
       [&] (auto callback) {
           return source.request_to_actor (remote.node_routing_id, std::nullopt, actor,
                                           request_payload, 2s, std::move (callback));
@@ -555,34 +573,34 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
       false};
     complete_remote_request (
       source, target, provider, "instance_spot", mesh::service_mailbox_domain_t::infrastructure,
+      reply_payload,
       [&] (auto callback) {
           return source.request_instance_spot_activation (remote.node_routing_id, activation,
                                                           std::nullopt, request_payload, 2s,
                                                           std::move (callback));
       },
       [&] (const auto &record) {
-          const auto decoded = protocol::decode_instance_spot_activation_header (
-            protocol::message_bytes (record.parts ().front ()));
-          require (decoded.request && decoded.reply_route_id != 0,
+          require (record.instance_spot && record.instance_spot->activation.request
+                     && record.instance_spot->activation.reply_route_id != 0,
                    "instance activation was not encoded as a request");
           require (record.reply_token ().has_value (), "cold request did not use Core request");
-          return target.reply_instance_spot_activation (record, 0, 0, reply_payload);
+          return target.reply_instance_spot_activation (record, wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                                        wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+                                                        reply_payload);
       });
 
-    std::promise<request_result_t> activation_failure_promise;
+    std::promise<std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>> activation_failure_promise;
     auto activation_failure = activation_failure_promise.get_future ();
     auto failed_activation = activation;
     failed_activation.operation.low = 92;
     require (
       await_task (source.request_instance_spot_activation (
         remote.node_routing_id, std::move (failed_activation), std::nullopt, request_payload, 2s,
-        [&activation_failure_promise] (
-          foundation::operation_terminal_t terminal,
-          ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-            auto native_payload = std::move (completion_payload.value ());
-            auto payload = native_payload.to_bytes ();
-            activation_failure_promise.set_value ({terminal, std::move (payload)});
-        })),
+        foundation::completion_sink_t::with_reply (
+          [&activation_failure_promise] (foundation::operation_terminal_t terminal,
+                                         foundation::completion_payload_t payload) {
+              activation_failure_promise.set_value ({terminal, std::move (payload)});
+          }))),
       "failed instance activation was not submitted");
     auto failed_activation_claim =
       claim_request (target, mesh::service_mailbox_domain_t::infrastructure);
@@ -590,8 +608,10 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
              "failed instance activation was not delivered");
     require_metric (provider, "zlink.mesh_node.requests.inflight", "updown", "{request}",
                     {{"mesh_name", "metrics-requests"}, {"surface", "instance_spot"}}, 1);
-    require (target.reply_instance_spot_activation ((*failed_activation_claim->records.front ()),
-                                                    104, 16, std::nullopt),
+    require (target.reply_instance_spot_activation (
+               (*failed_activation_claim->records.front ()),
+               wire_pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR,
+               wire_pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR, std::nullopt),
              "failed instance activation reply could not be sent");
     require (target.mailbox ().release (*failed_activation_claim),
              "failed instance activation mailbox release failed");
@@ -607,14 +627,14 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
     const auto failed_activation_result = activation_failure.get ();
     require (failed_activation_result.first == foundation::operation_terminal_t::completed,
              "instance activation reply changed its callback terminal");
-    const auto failed_activation_parts =
-      protocol::unpack_infrastructure_reply (failed_activation_result.second);
-    require (failed_activation_parts.size () == 1,
+    require (!failed_activation_result.second.application (),
              "failed instance activation reply carried an invalid payload");
-    const auto failed_activation_header =
-      protocol::decode_reply_header (failed_activation_parts.front ());
-    require (failed_activation_header.terminal_result == 104
-               && failed_activation_header.failure_code == 16,
+    const auto *failed_activation_header = failed_activation_result.second.reply_status ();
+    require (failed_activation_header
+               && failed_activation_header->terminal_result
+                    == wire_pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR
+               && failed_activation_header->failure_code
+                    == wire_pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR,
              "failed instance activation reply lost its wire failure");
     require_metric (provider, "zlink.mesh_node.requests.inflight", "updown", "{request}",
                     {{"mesh_name", "metrics-requests"}, {"surface", "instance_spot"}}, 0);
@@ -651,8 +671,8 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
                     {{"mesh_name", "metrics-requests"}, {"surface", "node"}}, 1);
     require (target.reply_failure (
                (*failed_claim->records.front ()),
-               static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-               static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed)),
+               static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+               static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED)),
              "failed request reply could not be sent");
     require (target.mailbox ().release (*failed_claim), "failed request mailbox release failed");
     const auto failed_deadline = std::chrono::steady_clock::now () + 2s;
@@ -719,24 +739,25 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
 
     // The following terminal reply on the same route is the ordering barrier
     // for the asynchronously consumed late reply above.
-    std::promise<request_result_t> wire_timeout_promise;
+    std::promise<std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>>
+      wire_timeout_promise;
     auto wire_timeout = wire_timeout_promise.get_future ();
     require (await_task (source.request_to_node (
                remote.node_routing_id, request_payload, 2s,
-               [&wire_timeout_promise] (
-                 foundation::operation_terminal_t terminal,
-                 ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-                   auto native_payload = std::move (completion_payload.value ());
-                   auto payload = native_payload.to_bytes ();
-                   wire_timeout_promise.set_value ({terminal, std::move (payload)});
-               })),
+               foundation::completion_sink_t::with_reply (
+                 [&wire_timeout_promise] (foundation::operation_terminal_t terminal,
+                                          foundation::completion_payload_t payload) {
+                     wire_timeout_promise.set_value ({terminal, std::move (payload)});
+                 }))),
              "wire timeout request was not submitted");
     auto wire_timeout_claim = claim_request (target, mesh::service_mailbox_domain_t::application);
     require (wire_timeout_claim && wire_timeout_claim->records.size () == 1,
              "wire timeout request was not delivered");
     require_metric (provider, "zlink.mesh_node.requests.inflight", "updown", "{request}",
                     {{"mesh_name", "metrics-requests"}, {"surface", "node"}}, 1);
-    require (target.reply_failure ((*wire_timeout_claim->records.front ()), 101, 0),
+    require (target.reply_failure ((*wire_timeout_claim->records.front ()),
+                                   wire_pb::REQUEST_TERMINAL_RESULT_TIMED_OUT,
+                                   wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED),
              "wire timeout reply could not be sent");
     require (target.mailbox ().release (*wire_timeout_claim),
              "wire timeout mailbox release failed");
@@ -752,8 +773,10 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
     const auto wire_timeout_result = wire_timeout.get ();
     require (wire_timeout_result.first == foundation::operation_terminal_t::transport_failed,
              "wire timeout changed its callback terminal");
-    const auto wire_timeout_header = protocol::decode_reply_header (wire_timeout_result.second);
-    require (wire_timeout_header.terminal_result == 101,
+    const auto *wire_timeout_header = wire_timeout_result.second.reply_status ();
+    require (wire_timeout_header
+               && wire_timeout_header->terminal_result
+                    == wire_pb::REQUEST_TERMINAL_RESULT_TIMED_OUT,
              "wire timeout reply lost its terminal result");
     require_metric (provider, "zlink.mesh_node.requests.inflight", "updown", "{request}",
                     {{"mesh_name", "metrics-requests"}, {"surface", "node"}}, 0);

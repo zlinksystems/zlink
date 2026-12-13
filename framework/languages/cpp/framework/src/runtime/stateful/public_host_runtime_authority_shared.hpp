@@ -50,6 +50,11 @@ struct activation_terminal_t
     }
 };
 
+protocol::instance_activation_recovery_t read_stored_instance_activation (
+  const std::optional<std::vector<std::uint8_t>> &payload, std::size_t expected_size,
+  const std::array<std::byte, 32> &expected_hash, std::string_view spot_id,
+  const authority_key_t &key);
+
 std::vector<std::byte> ready_user_spot_authority_payload (const stateful::object_ref_t &object,
                                                           const std::string &stable_type,
                                                           const object_creation_target_t &target);

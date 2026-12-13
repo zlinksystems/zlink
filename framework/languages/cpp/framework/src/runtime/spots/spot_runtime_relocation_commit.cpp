@@ -69,8 +69,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
-
 namespace
 {
 using detail::actor_request_dedup_prefix;
@@ -108,6 +106,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
         std::uint64_t target_owner_lease_generation = 0;
         std::uint64_t operation_high = 0;
         std::uint64_t operation_low = 0;
+        bool completion_requested = false;
         std::vector<std::uint8_t> reply;
         std::chrono::steady_clock::time_point deadline;
         std::shared_ptr<spot_context_state_t> target_context;
@@ -154,6 +153,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                            target.authority_owner_generation, 0,
                            recovery->second.completion_operation_id_high,
                            recovery->second.completion_operation_id_low,
+                           recovery->second.completion_requested,
                            recovery->second.admission_reply, recovery->second.deadline,
                            context->second._state, instance->second, admission->second});
                     }
@@ -191,7 +191,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                     if (context == _state->spot_contexts_by_id.end () || !context->second._state)
                         return false;
                     if (const auto node = _state->native_node.lock ()) {
-                        auto native = std::make_shared<service::spot_t> (
+                        auto native = std::make_shared<runtime::host::spot_t> (
                           node->bind_relocation_spot (authority->target));
                         _state->native_spots_by_id.insert_or_assign (key, native);
                         context->second._state->native_spot = native;
@@ -425,7 +425,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                   [delivery_scope] (result_t<void> result,
                                     std::function<void (result_t<void>)> settled) mutable {
                       delivery_scope->settle (std::move (result), std::move (settled));
-                  });
+                  }, nullptr, completion.completion_requested);
             };
             // The location is committed: a callback failure is only reported.
             auto finish_join_callback = [node, completion_record, finish_join, fail_join,

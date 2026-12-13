@@ -5,6 +5,7 @@
 #include "../support/actor_gateway_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/scope_exit.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
@@ -53,21 +54,21 @@ int bound_session_relay_admission_is_exact_and_monotonic ()
                                              0)) {
         return 2;
     }
-    if (!gateway.admit_session_relay (actor, session_owner, session_rid, 17, 1))
+    if (!gateway.admit_session_relay (actor, &session_owner, session_rid, 17, 1))
         return 4;
-    if (gateway.admit_session_relay (actor, session_owner, session_rid, 17, 1)
-        || gateway.admit_session_relay (
-          actor, zlink::routing_id_t::from (std::string ("other-owner")), session_rid, 17, 2)) {
+    const auto other_owner_rid = zlink::routing_id_t::from ("other-owner");
+    if (gateway.admit_session_relay (actor, &session_owner, session_rid, 17, 1)
+        || gateway.admit_session_relay (actor, &other_owner_rid, session_rid, 17, 2)) {
         return 7;
     }
-    if (!gateway.admit_session_relay (actor, session_owner, session_rid, 17, 2))
+    if (!gateway.admit_session_relay (actor, &session_owner, session_rid, 17, 2))
         return 9;
     const auto route = gateway.bound_session_route_async (actor).result ().value ();
     if (!route || route->session_sequence != 2)
         return 11;
-    if (!gateway.admit_session_relay (actor, session_owner, session_rid, 17, 4)
-        || gateway.admit_session_relay (actor, session_owner, session_rid, 17, 3)
-        || gateway.admit_session_relay (actor, session_owner, session_rid, 17, 4))
+    if (!gateway.admit_session_relay (actor, &session_owner, session_rid, 17, 4)
+        || gateway.admit_session_relay (actor, &session_owner, session_rid, 17, 3)
+        || gateway.admit_session_relay (actor, &session_owner, session_rid, 17, 4))
         return 22;
     const auto after_gap = gateway.bound_session_route_async (actor).result ().value ();
     if (!after_gap || after_gap->session_sequence != 4)
@@ -127,7 +128,7 @@ int bound_session_relay_admission_is_exact_and_monotonic ()
         return 18;
     if (sessions.complete_inbound (*third) != stateful::stateful_error_t::none
         || sessions.complete_inbound (*third) == stateful::stateful_error_t::none
-        || gateway.admit_session_relay (actor, session_owner, session_rid, 17, 3)
+        || gateway.admit_session_relay (actor, &session_owner, session_rid, 17, 3)
         || sessions.complete_inbound (*other) != stateful::stateful_error_t::none)
         return 19;
     const auto [seal_error, seal] = sessions.try_seal_actor (owner);
@@ -258,6 +259,23 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
                                      .actor = actor};
     spot_node_runtime_t spots (node);
 
+    const auto dispatch_record = [&] (const host::receive_record_t &record) {
+        const bool request = record.kind == host::record_kind_t::actor_request;
+        auto encoded = zlink::framework::detail::encode_actor_packet (
+          messaging::envelope_header_t{.kind = request ? messaging::message_kind_t::request
+                                                       : messaging::message_kind_t::command,
+                                       .channel_name = "actor",
+                                       .message_name = "MoveMsg",
+                                       .correlation_id = "relay-sequence",
+                                       .flow_id = "019fc5b9-9df3-786b-bb69-d55358f6d48b",
+                                       .flow_origin = flow_origin_t::application},
+          zlink::message_t::from (std::string ("move")));
+        auto parts = std::move (encoded).take_items ();
+        return spots.dispatch_mesh_record (
+          owner, record, parts,
+          zlink::framework::runtime::decode_mesh_record_header (record, parts, true).value (),
+          provider, serializers, [] {});
+    };
     const auto dispatch = [&] (protocol::actor_route_fence_t target, std::uint64_t sequence,
                                bool request = false, bool fenced = true) {
         host::receive_record_t record{.kind = request ? host::record_kind_t::actor_request
@@ -269,18 +287,7 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
         record.source_session_sequence = sequence;
         if (fenced)
             record.actor_route = std::move (target);
-        auto encoded = zlink::framework::detail::encode_actor_packet (
-          messaging::envelope_header_t{.kind = request ? messaging::message_kind_t::request
-                                                       : messaging::message_kind_t::command,
-                                       .channel_name = "actor",
-                                       .message_name = "MoveMsg",
-                                       .correlation_id = "relay-sequence"},
-          zlink::message_t::from (std::string ("move")));
-        auto parts = std::move (encoded).take_items ();
-        return spots.dispatch_mesh_record (
-          owner, record, parts,
-          zlink::framework::runtime::decode_mesh_record_header (record, parts, false).value (),
-          provider, serializers);
+        return dispatch_record (record);
     };
     const auto wait_for_calls = [&] (int expected) {
         const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (1);
@@ -303,10 +310,25 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
         return 6;
     }
 
-    auto stale_target = exact_target;
-    ++stale_target.authority_owner_generation;
-    (void) dispatch (std::move (stale_target), 2);
-    if (!wait_for_calls (2) || location_reads.load (std::memory_order_acquire) != 0) {
+    // A rejected owner fence must leave sequence 2 available to the current route.
+    auto stale_authority = exact_target;
+    ++stale_authority.authority_owner_generation;
+    auto stale_lease = exact_target;
+    ++stale_lease.owner_lease_generation;
+    (void) dispatch (stale_authority, 2);
+    (void) dispatch (stale_lease, 2);
+    test::acknowledge_delivery ();
+    if (handler_calls.load () != 1 || location_reads.load (std::memory_order_acquire) != 0) {
+        node->worker_executor.reset ();
+        return 4;
+    }
+    const auto stale_fence_drops = flows->snapshot ();
+    if (stale_fence_drops.size () != 2) {
+        node->worker_executor.reset ();
+        return 4;
+    }
+    (void) dispatch (exact_target, 2);
+    if (!wait_for_calls (2)) {
         node->worker_executor->drain ();
         node->worker_executor.reset ();
         return 4;
@@ -317,7 +339,6 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
         node->worker_executor.reset ();
         return 7;
     }
-    node->worker_executor->drain ();
     // Duplicate and lower sequences share the existing Actor owner admission.
     // Neither kind may reach the handler; each rejection must be observable.
     for (const auto fenced : {true, false}) {
@@ -328,10 +349,13 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
     }
     test::acknowledge_delivery ();
     const auto rejected_requests = errors->snapshot ();
-    const auto rejected_sends = flows->snapshot ();
-    node->worker_executor->drain ();
-    node->worker_executor.reset ();
-    zlink::framework::detail::spot_node_runtime_t (node).release_native_handles ();
+    auto rejected_sends = flows->snapshot ();
+    rejected_sends.erase (rejected_sends.begin (), rejected_sends.begin () + stale_fence_drops.size ());
+    const scope_exit_t release_dispatch ([&] {
+        node->worker_executor->drain ();
+        node->worker_executor.reset ();
+        spots.release_native_handles ();
+    });
     if (handler_calls.load () != 3 || rejected_requests.size () != 4
         || rejected_sends.size () != 4) {
         std::cerr << "relay rejection records: requests=" << rejected_requests.size ()
@@ -366,6 +390,69 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
             || event.correlation_id != "relay-sequence")
             return 11;
     }
+
+    host::receive_record_t relay{.kind = host::record_kind_t::actor_send,
+                                 .domain = host::ready_domain_t::application};
+    relay.source_node_rid = zlink::routing_id_t::from ("previous-actor-owner");
+    relay.source_session_rid = session_rid;
+    relay.source_binding_generation = 19;
+    relay.source_session_sequence = 4;
+    relay.message_follow_hop_count = 1;
+    relay.actor_route = exact_target;
+    // A changed owner or lease fence means the followed route expired: Unavailable
+    // (01-location-runtime.ko.md:1324-1326; only ObjectGeneration mismatch is InvalidOperation).
+    for (const auto &fence : {stale_authority, stale_lease}) {
+        auto stale_follow = relay;
+        stale_follow.kind = host::record_kind_t::actor_request;
+        stale_follow.actor_route = fence;
+        auto rejections = std::make_shared<std::atomic_int> (0);
+        stale_follow.reply_token.host = native;
+        stale_follow.reply_token.local_reply = [rejections] (const auto &parts) {
+            const auto reply = decode_actor_reply (messaging::message_parts_t::borrow (parts));
+            if (!reply && reply.error_kind () == framework_error_kind_t::unavailable)
+                ++*rejections;
+            return true;
+        };
+        if (!dispatch_record (stale_follow) || rejections->load () != 1)
+            return 15;
+    }
+    const auto accepts_followed_relay_from_another_node = [&] {
+        return dispatch_record (relay) && wait_for_calls (4);
+    };
+    if (!accepts_followed_relay_from_another_node ())
+        return 12;
+
+    relay.kind = host::record_kind_t::actor_request;
+    relay.source_session_sequence = 5;
+    const auto rejects_as_unavailable = [&] (host::receive_record_t request) {
+        auto unavailable_replies = std::make_shared<std::atomic_int> (0);
+        request.reply_token.host = native;
+        request.reply_token.local_reply = [unavailable_replies] (const auto &parts) {
+            const auto reply = decode_actor_reply (messaging::message_parts_t::borrow (parts));
+            unavailable_replies->fetch_add (
+              !reply && reply.error_kind () == framework_error_kind_t::unavailable ? 1 : 2);
+            return true;
+        };
+        return dispatch_record (request) && unavailable_replies->load () == 1;
+    };
+    const auto rejects_direct_relay_from_another_node = [&] {
+        auto direct = relay;
+        direct.message_follow_hop_count = 0;
+        return rejects_as_unavailable (std::move (direct));
+    };
+    if (!rejects_direct_relay_from_another_node ())
+        return 13;
+
+    const auto rejects_followed_relay_with_stale_binding = [&] {
+        auto wrong_generation = relay;
+        ++wrong_generation.source_binding_generation;
+        auto wrong_session = relay;
+        wrong_session.source_session_rid = zlink::routing_id_t::from ("other-session");
+        return rejects_as_unavailable (std::move (wrong_generation))
+               && rejects_as_unavailable (std::move (wrong_session));
+    };
+    if (!rejects_followed_relay_with_stale_binding ())
+        return 14;
     return 0;
 }
 

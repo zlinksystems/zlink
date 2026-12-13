@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service-wire-v1.pb.h"
+
+#include "../support/frozen_record_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_stateful_fixture.hpp"
 #include "../support/m6c_task.hpp"
@@ -354,13 +357,14 @@ void test_relocation_hold_restores_without_dedicated_limits (test_context_t &tes
         held.source_binding_generation = 5;
         held.source_session_sequence = 9;
         held.operation = {0x991, 0x992};
-        held.operation_kind = 4;
+        held.operation_kind = ::zlink::framework::service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST;
         held.reply_route_id = 61;
         held.body = protocol::frozen_actor_application_body_t{
           {"held-actor", 5, node_rid, 1, 1, 19},
-          {protocol::framework_multipart_packet_name, protocol::framework_multipart_content_type,
+          {protocol::framework_multipart_packet_name_text (), protocol::framework_multipart_content_type_text (),
            multipart ({'h', 'e', 'l', 'd'})}};
-        return protocol::encode_frozen_record (protocol::encode_frozen_application_record (held));
+        return ::zlink::framework::tests::encode_saved_turn_fixture (
+          protocol::summarize_frozen_application_record (held));
     }();
     stateful_object_runtime_t failed_capture;
     const auto failed_spot =

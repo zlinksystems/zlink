@@ -13,6 +13,8 @@
 #include <string_view>
 #include <utility>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace zlink::framework::detail
 {
 using mesh_node_runtime_internal::configuration_error;
@@ -89,7 +91,7 @@ std::exception_ptr request_completion_failure (std::uint32_t terminal,
                                                std::uint32_t failure_code,
                                                std::string_view operation_name)
 {
-    if (terminal == static_cast<std::uint32_t> (zlink::request_result_t::ok))
+    if (terminal == wire_pb::REQUEST_TERMINAL_RESULT_OK)
         return {};
     return std::make_exception_ptr (
       runtime::messaging::request_failure_mapper_t{}.reply_header_exception (
@@ -407,31 +409,36 @@ void mesh_node_runtime_t::submit_node_request_reply (const zlink::routing_id_t &
 {
     runtime::foundation::operation_registry_t::callback_t completion;
     try {
-        completion = runtime::foundation::operation_registry_t::callback_t (
+        completion = runtime::foundation::completion_sink_t::with_reply (
           receiver.complete.template capture<runtime::foundation::operation_terminal_t,
-                                             result_t<zlink::message_t>> (
-            [host = _node, complete = receiver.complete.borrow (),
-             admitted = receiver.admitted] (runtime::foundation::operation_terminal_t terminal,
-                                            result_t<zlink::message_t> payload) mutable {
+                                             runtime::foundation::completion_payload_t> (
+            [host = _node, complete = receiver.complete.borrow (), admitted = receiver.admitted] (
+              runtime::foundation::operation_terminal_t terminal,
+              runtime::foundation::completion_payload_t payload) mutable {
                 try {
-                    const auto &message = payload.value ();
-                    const auto status = runtime::messaging::request_failure_mapper_t{}
-                                          .operation_reply_status (terminal, message)
-                                          .value ();
+                    const auto &message = payload.frame ().value ();
+                    const auto *reply_status = payload.reply_status ();
+                    const auto status =
+                      runtime::messaging::request_failure_mapper_t{}
+                        .operation_reply_status (terminal, reply_status)
+                        .value ();
                     if (const auto failure = request_completion_failure (
                           status.terminal_result, status.failure_code, "MeshNode request"))
                         std::rethrow_exception (failure);
-                    auto views = runtime::protocol::decode_application_part_views (
-                      runtime::protocol::message_bytes (message), host->capture_flow (),
-                      complete.resource ());
+                    if (message.is_empty () && reply_status) {
+                        complete (result_t<node_reply_t>::success (node_reply_t::success ({})));
+                        return;
+                    }
+                    auto views = runtime::protocol::decode_service_multipart_views (
+                      runtime::protocol::message_bytes (message), complete.resource ());
                     complete (result_t<node_reply_t>::success (
                       node_reply_t::success (runtime::messaging::message_parts_t::borrow (views))));
                 }
                 catch (const runtime::protocol::service_wire_error_t &) {
                     auto failure = result_access_t::failure<runtime::messaging::message_parts_t> (
                       runtime::messaging::request_failure_mapper_t{}.reply_header_exception (
-                        static_cast<std::uint32_t> (zlink::request_result_t::protocol_error), 0,
-                        "MeshNode request"));
+                        wire_pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR,
+                        wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED, "MeshNode request"));
                     admitted->complete (result_access_t::failure<void> (failure.exception ()));
                     complete (result_t<node_reply_t>::success (std::move (failure)));
                 }

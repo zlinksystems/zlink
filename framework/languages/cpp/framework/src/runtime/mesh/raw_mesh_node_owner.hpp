@@ -224,13 +224,14 @@ class raw_mesh_node_owner_t
     task_t<zlink::submit_result_t>
     send_to_node_result (std::span<const std::uint8_t> target_routing_id,
                          protocol::application_payload_t application_payload);
+    static std::array<zlink::message_t, 2>
+    prepare_logical_multicast (const std::string &channel_name, const std::string &topic,
+                               const std::string &source_spot_id,
+                               const protocol::application_payload_t &application_payload,
+                               const std::map<std::string, std::string> &metadata);
     task_t<zlink::submit_result_t>
     send_logical_multicast (const std::vector<std::uint8_t> &target_routing_id,
-                            const std::string &channel_name,
-                            const std::string &topic,
-                            const std::string &source_spot_id,
-                            const protocol::application_payload_t &application_payload,
-                            const std::vector<std::uint8_t> &metadata);
+                            const std::array<zlink::message_t, 2> &prepared);
     task_t<bool> request_to_node (std::span<const std::uint8_t> target_routing_id,
                                   const protocol::application_payload_t &application_payload,
                                   std::chrono::milliseconds timeout,
@@ -351,7 +352,7 @@ class raw_mesh_node_owner_t
       std::optional<protocol::wire_operation_id_t> operation = std::nullopt,
       std::uint8_t message_follow_hop_count = 0);
     using physical_receiver_t =
-      std::function<void (foundation::operation_terminal_t, result_t<zlink::message_t>, bool)>;
+      std::function<void (foundation::operation_terminal_t, foundation::completion_payload_t, bool)>;
     task_t<bool> request_to_actor (
       const std::vector<std::uint8_t> &target_routing_id,
       const std::optional<std::pair<std::string, std::uint64_t>> &source_actor,
@@ -391,8 +392,8 @@ class raw_mesh_node_owner_t
                                               infrastructure_submit_t submit = {});
     bool reply_bound_session_bind (
       const service_mailbox_record_t &request,
-      std::uint32_t terminal_result = 0,
-      std::uint32_t failure_code = 0,
+      std::uint32_t terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+      std::uint32_t failure_code = protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
       std::optional<protocol::stream_bind_reply_tail_t> binding = std::nullopt);
     task_t<bool> request_user_spot_create (const std::vector<std::uint8_t> &target_routing_id,
                                            protocol::user_spot_create_header_t request,
@@ -405,23 +406,23 @@ class raw_mesh_node_owner_t
     task_t<bool>
     request_instance_spot_activation (const std::vector<std::uint8_t> &target_routing_id,
                                       protocol::instance_spot_activation_header_t request,
-                                      std::optional<std::vector<std::uint8_t>> metadata,
+                                      std::optional<std::map<std::string, std::string>> metadata,
                                       protocol::application_payload_t application_payload,
                                       std::chrono::milliseconds timeout,
                                       foundation::operation_registry_t::callback_t callback);
     task_t<bool> relay_instance_spot_send (protocol::instance_spot_activation_header_t header,
-                                           std::optional<std::vector<std::uint8_t>> metadata,
+                                           std::optional<std::map<std::string, std::string>> metadata,
                                            protocol::application_payload_t application);
     task_t<bool>
     send_instance_spot_follow (const protocol::instance_spot_activation_header_t &source,
                                const protocol::spot_route_fence_t &target,
                                std::uint8_t hop,
-                               std::optional<std::vector<std::uint8_t>> metadata,
-                               zlink::message_t payload);
+                               std::optional<std::map<std::string, std::string>> metadata,
+                               protocol::application_payload_t application);
     task_t<bool>
     send_instance_spot_activation (const std::vector<std::uint8_t> &target_routing_id,
                                    protocol::instance_spot_activation_header_t request,
-                                   std::optional<std::vector<std::uint8_t>> metadata,
+                                   std::optional<std::map<std::string, std::string>> metadata,
                                    protocol::application_payload_t application_payload);
     task_t<bool> request_user_spot_close (std::vector<std::uint8_t> target_routing_id,
                                           protocol::user_spot_close_header_t request,
@@ -463,6 +464,9 @@ class raw_mesh_node_owner_t
     task_t<bool>
     send_session_relocation_sealed (const std::vector<std::uint8_t> &target_routing_id,
                                     const protocol::session_relocation_sealed_t &sealed);
+    task_t<bool> send_reply_relay_frames (
+      const std::vector<std::uint8_t> &target_routing_id,
+      const std::vector<std::vector<std::uint8_t>> &frames);
     task_t<bool> send_reply_relay (
       const std::vector<std::uint8_t> &target_routing_id,
       const protocol::reply_relay_t &relay,
@@ -501,8 +505,8 @@ class raw_mesh_node_owner_t
       const std::optional<protocol::actor_join_reply_spot_ref_t> &spot,
       std::uint64_t membership_epoch,
       std::uint32_t receive_chunk_limit_bytes,
-      std::uint32_t terminal_result = 0,
-      std::uint32_t failure_code = 0,
+      std::uint32_t terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+      std::uint32_t failure_code = protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
       std::optional<protocol::application_payload_t> application_reply = std::nullopt);
     task_t<raw_mesh_pump_result_t> pump_one (service_liveness_registry_t::clock_t::time_point now,
                                              bool accept_application_receive = true);
@@ -639,18 +643,20 @@ class raw_mesh_node_owner_t
     submit_owned_send_result (std::span<const std::uint8_t> target_routing_id,
                               std::span<zlink::message_t> parts,
                               detail::backend::raw_send_stage_trace_t trace);
+    using application_send_header_t = std::function<zlink::message_t (const protocol::application_payload_t &, std::size_t)>;
     task_t<zlink::submit_result_t> send_with_header_result (
       std::span<const std::uint8_t> target_routing_id,
-      zlink::message_t header,
+      std::variant<zlink::message_t, application_send_header_t> header,
       std::variant<protocol::application_payload_t, zlink::message_t> payload,
       detail::backend::raw_send_stage_trace_t trace = {},
       bool target_claimed = false,
-      std::optional<std::vector<std::uint8_t>> metadata = {},
       std::uint64_t target_lifecycle_generation = 0);
     task_t<bool> send_header_only (const std::vector<std::uint8_t> &target_routing_id,
                                    std::vector<std::uint8_t> header);
     task_t<bool> send_control (std::vector<std::uint8_t> target_routing_id,
                                detail::backend::raw_message_t parts);
+    task_t<bool> send_control_parts (std::vector<std::uint8_t> target_routing_id,
+                                     std::vector<zlink::message_t> parts);
     raw_mesh_pump_result_t admit_control (const service_node_descriptor_t &local,
                                           const service_node_descriptor_t &actual_source,
                                           service_mailbox_record_t record);
@@ -667,7 +673,8 @@ class raw_mesh_node_owner_t
     observe_request_peer_on_lane (const std::vector<std::uint8_t> &target_routing_id) const;
     task_t<bool> request_with_header (
       std::span<const std::uint8_t> target_routing_id,
-      const std::function<zlink::message_t (std::uint64_t)> &header,
+      const std::function<zlink::message_t (std::uint64_t, std::size_t)> &header,
+      protocol::service_command_t request_command,
       const protocol::application_payload_t &application_payload,
       foundation::operation_registry_t::clock_t::time_point deadline,
       foundation::operation_registry_t::callback_t &&callback,
@@ -682,7 +689,8 @@ class raw_mesh_node_owner_t
       std::optional<foundation::call_id_t> registered_operation = {});
     std::shared_ptr<task_completion_source_t<void>> start_request_with_header (
       std::span<const std::uint8_t> target_routing_id,
-      const std::function<zlink::message_t (std::uint64_t)> &header,
+      const std::function<zlink::message_t (std::uint64_t, std::size_t)> &header,
+      protocol::service_command_t request_command,
       const protocol::application_payload_t &application_payload,
       foundation::operation_registry_t::clock_t::time_point deadline,
       foundation::operation_registry_t::callback_t &&callback,
@@ -698,7 +706,7 @@ class raw_mesh_node_owner_t
     task_t<bool> request_infrastructure (
       const std::vector<std::uint8_t> &target_routing_id,
       const std::function<std::vector<std::uint8_t> (std::uint64_t)> &header,
-      const std::function<std::vector<std::uint8_t> (const detail::backend::raw_message_t &)>
+      const std::function<protocol::operation_reply_t (std::vector<zlink::message_t>, std::uint64_t)>
         &decode_reply,
       foundation::operation_registry_t::clock_t::time_point deadline,
       foundation::operation_registry_t::callback_t callback,
@@ -708,10 +716,11 @@ class raw_mesh_node_owner_t
                                  foundation::call_id_t operation,
                                  std::uint64_t correlation,
                                  result_t<detail::backend::raw_request_completion_t> settled,
+                                 protocol::service_command_t request_command,
                                  physical_receiver_t receiver = {});
     void trace_admission_phase (const std::vector<std::uint8_t> &node_routing_id,
                                 std::uint64_t lifecycle_generation,
-                                protocol::command command,
+                                protocol::service_command_t command,
                                 peer_admission_result_t result);
     // The one route observer of this ROUTER (Core ROUTER §10.1): reads the
     // selected-route snapshot, ends admission of every route that ended or
@@ -725,8 +734,8 @@ class raw_mesh_node_owner_t
     raw_mesh_pump_result_t
     dispatch_admission_record (const std::vector<std::uint8_t> &source_routing_id,
                                std::uint64_t route_generation,
-                               protocol::command kind,
-                               std::span<const std::uint8_t> bytes,
+                               protocol::service_command_t kind,
+                               std::optional<service_node_descriptor_t> descriptor,
                                service_liveness_registry_t::clock_t::time_point now);
     bool route_current_locked (const std::vector<std::uint8_t> &node_routing_id,
                                std::uint64_t route_generation) const;
@@ -779,7 +788,7 @@ class raw_mesh_node_owner_t
     {
         std::uint64_t generation;
         // The admission exchange retains its first HELLO until ADMIT or route end.
-        std::vector<std::uint8_t> hello;
+        std::optional<service_node_descriptor_t> hello;
     };
     std::map<std::vector<std::uint8_t>, selected_route_t, raw_mesh_byte_vector_less_t> _routes;
     std::map<std::string,

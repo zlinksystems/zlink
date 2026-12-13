@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/service_control_fixture.hpp"
+
+#include "runtime/protocol/service_record_codec.hpp"
 #include "mailbox_claim_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "../support/stateful_object_sync.hpp"
@@ -21,7 +24,7 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/timers/timer_runtime.hpp"
 #include <gtest/gtest.h>
-#include <service_wire_pilot_codec.hpp>
+#include <zlink/Contracts/Sockets/message_socket_contracts.hpp>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -66,21 +69,21 @@ TEST (FrameworkRelocationSealContract, malformed_command_42_records_invalid_fram
         .dispatch = dispatch,
         .runtime_failures =
           std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()}});
-    const auto source_rid = zlink::routing_id_t::from ("malformed-command-42-source");
-    const std::vector<std::uint8_t> malformed{0x5a, 0x4d, 0x01, 0x2a, 0x00};
-    ASSERT_TRUE (
-      owner->transport ().mailbox ().try_enqueue (mesh::service_mailbox_record_t::from_parts (
-        "malformed-command-42", mesh::service_mailbox_domain_t::infrastructure,
-        zlink::framework::detail::backend::materialize_binding_parts ({malformed}),
-        source_rid.to_bytes (), std::nullopt, 1)));
+    owner->start ();
+    auto &transport = owner->transport ();
+    zlink::dealer_socket_t source (transport.context ());
+    source.set_routing_id (zlink::routing_id_t::from ("malformed-command-42-source"));
+    source.connect (transport.endpoint ());
 
-    const auto noop_dispatch = [] (const host::ready_record_t &, const host::receive_record_t &,
-                                   std::vector<zlink::message_t>, auto) {};
-    try {
-        (void) owner->dispatch_ready (noop_dispatch).result ();
-    }
-    catch (const protocol::service_wire_error_t &) {
-    }
+    protocol::pb::ServiceRecord malformed;
+    (void) malformed.mutable_session_relocation_seal ();
+    source.send ().message (zlink::message_t::from (malformed.SerializeAsString ())).submit ();
+    ASSERT_TRUE (eventually ([&] {
+        return transport.pump_one (std::chrono::steady_clock::now ()).result ().value ()
+               == mesh::raw_mesh_pump_result_t::protocol_error;
+    }));
+    EXPECT_EQ (transport.mailbox ().pending_messages (mesh::service_mailbox_domain_t::infrastructure),
+               0u);
 
     zlink::framework::test::acknowledge_delivery ();
     const auto errors = observations->snapshot ();
@@ -104,12 +107,15 @@ TEST (FrameworkRelocationSealContract, binding_absent_wire_result_round_trips_th
                                                  11,
                                                  {'r'},
                                                  13};
-    auto generated = protocol::decode_session_relocation_sealed_43 (
-      protocol::encode_session_relocation_sealed (record));
-    generated.seal_result = protocol::service_wire_pilot_session_seal_result::binding_absent;
-    const auto foreign_wire = protocol::encode_session_relocation_sealed_43 (generated);
+    zlink::framework::service::v1::ServiceRecord generated;
+    ASSERT_TRUE (protocol::parse_service_record_head (
+      protocol::encode_session_relocation_sealed (record), generated));
+    generated.mutable_session_relocation_sealed ()->set_seal_result (
+      zlink::framework::service::v1::SESSION_SEAL_RESULT_BINDING_ABSENT);
+    const auto encoded = generated.SerializeAsString ();
+    const std::vector<std::uint8_t> foreign_wire (encoded.begin (), encoded.end ());
     EXPECT_EQ (protocol::encode_session_relocation_sealed (
-                 protocol::decode_session_relocation_sealed (foreign_wire)),
+                 ::zlink::framework::test::decode_session_relocation_sealed (foreign_wire)),
                foreign_wire);
 }
 

@@ -6,6 +6,7 @@
 #include "runtime/diagnostics/session_binding_diagnostics.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/streams/stream_host_ingress.hpp"
+#include <service_wire_validator.generated.hpp>
 #include "runtime/timers/async_delay.hpp"
 #include <boost/asio/post.hpp>
 #include <algorithm>
@@ -19,6 +20,9 @@ using stream_host_detail::session_creation_failed_diagnostic;
 
 namespace
 {
+
+constexpr auto session_replacement_close_delay = std::chrono::milliseconds (
+  protocol::service_wire::CONSTANTS.actor_binding_replacement_close_delay_ms);
 
 constexpr auto session_binding_retirement_timeout = std::chrono::seconds (5);
 
@@ -404,7 +408,7 @@ bool stream_host_service_t::listener_t::begin_actor_binding_replacement (
         catch (const boost::system::system_error &) {
         }
         auto delay = std::make_shared<asio::steady_timer> (asio::system_executor{});
-        delay->expires_after (std::chrono::milliseconds (100));
+        delay->expires_after (session_replacement_close_delay);
         delay->async_wait (
           [weak, replacement_copy, delay] (const boost::system::error_code &error) {
               if (error)

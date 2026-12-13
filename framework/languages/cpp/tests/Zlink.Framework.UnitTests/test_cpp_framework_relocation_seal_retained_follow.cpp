@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "service_wire_validator.generated.hpp"
+#include "../support/frozen_record_fixture.hpp"
 #include "mailbox_claim_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "../support/stateful_object_sync.hpp"
@@ -26,7 +28,6 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/timers/timer_runtime.hpp"
 #include <gtest/gtest.h>
-#include <service_wire_pilot_codec.hpp>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -189,7 +190,9 @@ TEST (FrameworkRelocationSealContract, native_follow_increments_wire_hop_and_sto
                          source_node.lifecycle_generation};
         record.operation = {33, sequence++};
         if (request) {
-            record.operation_kind = actor ? 4 : 3;
+            record.operation_kind =
+              actor ? ::zlink::framework::service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST
+                    : ::zlink::framework::service::v1::MESH_OPERATION_KIND_SPOT_REQUEST;
             record.reply_route_id = 900 + sequence;
         }
         record.message_follow_hop_count = 7;
@@ -221,23 +224,28 @@ TEST (FrameworkRelocationSealContract, native_follow_increments_wire_hop_and_sto
         ASSERT_TRUE (claim);
         ASSERT_EQ (claim->records.size (), 1u);
         const auto &received = (*claim->records.front ());
-        const auto bytes = protocol::message_bytes (received.parts ().front ());
+        ASSERT_TRUE (received.application_route);
         if (actor) {
-            const auto header = protocol::decode_actor_message_header (
-              bytes, request ? protocol::command::actorRequest : protocol::command::actorSend);
+            ASSERT_EQ (received.service_header ().kind,
+                       request ? protocol::service_command_t::kActorRequest : protocol::service_command_t::kActorSend);
+            const auto &header =
+              std::get<protocol::actor_message_header_t> (received.application_route->route);
             EXPECT_EQ (header.message_follow_hop_count, 8);
             EXPECT_EQ (header.operation, record.operation);
             EXPECT_EQ (header.target.object_generation, 7u);
         } else {
-            const auto header = protocol::decode_spot_message_header (
-              bytes, request ? protocol::command::spotRequest : protocol::command::spotSend);
+            ASSERT_EQ (received.service_header ().kind,
+                       request ? protocol::service_command_t::kSpotRequest : protocol::service_command_t::kSpotSend);
+            const auto &header =
+              std::get<protocol::spot_message_header_t> (received.application_route->route);
             EXPECT_EQ (header.message_follow_hop_count, 8);
             EXPECT_EQ (header.operation, record.operation);
             EXPECT_EQ (header.target.object_generation, 7u);
         }
-        EXPECT_EQ (
-          protocol::decode_application_payload (protocol::message_bytes (received.parts ()[1])),
-          payload);
+        EXPECT_EQ (protocol::application_payload_t::from_service_frame (
+                     received.application_route->packet_name,
+                     received.application_route->content_type, received.parts ()[1].copy ()),
+                   payload);
         if (request)
             ASSERT_TRUE (target.reply (received, payload));
         target.mailbox ().release (*claim);
@@ -420,7 +428,7 @@ TEST (FrameworkRelocationSealContract, ReadyInstanceOneWayKeepsTheOriginalSender
                  .value (),
                stateful::stateful_error_t::none);
 
-    const auto metadata = mesh_metadata_codec_t::encode ({{"trace", "preserved"}});
+    const auto metadata = std::map<std::string, std::string>{{"trace", "preserved"}};
     const protocol::application_payload_t payload{"instance-probe", "application/json", {1, 2, 3}};
     protocol::instance_spot_activation_header_t first;
     first.target = {.target_node_routing_id = old.node_routing_id,
@@ -493,7 +501,7 @@ TEST (FrameworkRelocationSealContract, ReadyInstanceOneWayKeepsTheOriginalSender
                      first,
                      {owner.key, owner.object_generation, old.node_routing_id,
                       old.lifecycle_generation, owner.authority_owner_generation, lease},
-                     8, metadata, protocol::encode_application_payload_message (payload))
+                     8, metadata, payload)
                    .result ()
                    .value ());
     drop_once ();
@@ -570,18 +578,40 @@ TEST (FrameworkRelocationSealContract, accepted_follow_preserves_actor_and_spot_
     EXPECT_EQ (actor_record.message_follow_hop_count, 7);
     EXPECT_EQ (spot_record.message_follow_hop_count, 8);
     for (const auto &record : {actor_record, spot_record}) {
-        const auto frozen = protocol::encode_frozen_application_record (record);
-        const auto decoded = protocol::decode_frozen_record (frozen.canonical_bytes);
+        const auto bytes = ::zlink::framework::tests::encode_saved_turn_fixture (record);
+        const auto decoded = protocol::decode_frozen_record (bytes);
         EXPECT_EQ (decoded.message_follow_hop_count,
                    protocol::summarize_frozen_application_record (record).message_follow_hop_count);
         EXPECT_EQ (decoded.operation, record.operation);
         auto oversized = record;
-        oversized.metadata.push_back ({"oversized", std::string (protocol::metadataBytes, 'x')});
-        EXPECT_THROW (protocol::encode_frozen_application_record (oversized),
+        oversized.metadata.push_back (
+          {"oversized", std::string (protocol::service_wire::BOUNDS.metadataBytes, 'x')});
+        EXPECT_THROW (::zlink::framework::tests::make_saved_application_fixture (oversized),
                       protocol::service_wire_error_t);
         auto invalid = record;
         invalid.message_follow_hop_count = 9;
-        EXPECT_THROW (protocol::encode_frozen_application_record (invalid),
+        EXPECT_THROW (
+          (void) protocol::decode_frozen_record (
+            ::zlink::framework::tests::encode_saved_turn_fixture (invalid)),
+          protocol::service_wire_error_t);
+        auto saved = protocol::freeze_saved_record (record);
+        protocol::pb::RelocationRecordHeader header;
+        header.set_payload_length (saved.payload.size ());
+        header.mutable_saved_work ()->set_participant_id (1);
+        header.mutable_saved_work ()->set_order (1);
+        auto &frozen = *header.mutable_saved_work ()->mutable_record ();
+        frozen.Swap (&saved.record);
+        auto *metadata = frozen.mutable_metadata ()->mutable_items (0);
+        ASSERT_EQ (metadata->key (), protocol::message_follow_hop_count_metadata_key);
+        metadata->set_value ("9");
+        const auto size = static_cast<std::uint32_t> (header.ByteSizeLong ());
+        using google::protobuf::io::CodedOutputStream;
+        std::vector<std::uint8_t> malformed (CodedOutputStream::VarintSize32 (size) + size);
+        auto *head = CodedOutputStream::WriteVarint32ToArray (size, malformed.data ());
+        ASSERT_TRUE (header.SerializeToArray (head, static_cast<int> (size)));
+        const auto body = protocol::message_bytes (saved.payload);
+        malformed.insert (malformed.end (), body.begin (), body.end ());
+        EXPECT_THROW ((void) protocol::decode_frozen_record (malformed),
                       protocol::service_wire_error_t);
     }
     actor.message_follow_hop_count = 0;
@@ -846,15 +876,15 @@ TEST (FrameworkRelocationSealContract, committed_payload_release_keeps_later_fol
     ASSERT_EQ (host->objects ().commit_create (created.attempt), stateful::stateful_error_t::none);
     const auto turn = [&] (std::uint64_t operation) {
         auto wire = native_spot_record (*host, spot, operation, operation + 70);
-        const auto header = protocol::decode_spot_message_header (
-          protocol::message_bytes (wire.parts ().front ()), protocol::command::spotRequest);
-        const auto application =
-          protocol::decode_application_payload (protocol::message_bytes (wire.parts ().back ()));
+        EXPECT_EQ (wire.service_header ().kind, protocol::service_command_t::kSpotRequest);
+        const auto &route = *wire.application_route;
+        const auto &header = std::get<protocol::spot_message_header_t> (route.route);
+        const auto application = protocol::application_payload_t::from_service_frame (
+          route.packet_name, route.content_type, std::move (wire.body_parts ().back ()));
         stateful::turn_record_t record;
         record.sequence = operation;
-        record.payload = protocol::encode_frozen_application_record (
-                           stateful::accepted_spot_record (header, source, application, true))
-                           .canonical_bytes;
+        record.payload = ::zlink::framework::tests::encode_saved_turn_fixture (
+          stateful::accepted_spot_record (header, source, application, true));
         return record;
     };
     auto &dispatch = access_t::dispatch (*host);
@@ -893,14 +923,16 @@ TEST (FrameworkRelocationSealContract, committed_payload_release_keeps_later_fol
     dispatch.release_relocated_payloads (spot, captured_requests);
     auto forwarded = protocol::decode_frozen_record (turn (2).payload);
     const auto relay = stateful::maintenance_runtime_t::terminal_identity (
-      {2119, 7}, 1, {"source", 3, {1}, 1, "committed-authority"}, 1, forwarded);
+      {2119, 7}, 1, {"source", 3, {1}, 1, "committed-authority"}, 1, forwarded.operation,
+      forwarded.reply_route_id.value ());
     EXPECT_TRUE (dispatch.complete_relocated_source_async (spot, 2, relay, forwarded.application)
                    .result ()
                    .value ());
     EXPECT_EQ (follow_completions, 1);
     const auto captured = protocol::decode_frozen_record (turn (1).payload);
     const auto retired = stateful::maintenance_runtime_t::terminal_identity (
-      {2119, 7}, 1, {"source", 3, {1}, 1, "committed-authority"}, 1, captured);
+      {2119, 7}, 1, {"source", 3, {1}, 1, "committed-authority"}, 1, captured.operation,
+      captured.reply_route_id.value ());
     EXPECT_FALSE (dispatch.complete_relocated_source_async (spot, 1, retired, captured.application)
                     .result ()
                     .value ());

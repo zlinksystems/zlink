@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/service_control_fixture.hpp"
+
 #include "../support/m6a_bound_session_fixture.hpp"
 #include "m6a_runtime_tests.hpp"
 #include "../support/m6a_mesh_fixture.hpp"
@@ -33,7 +35,6 @@
 #include "runtime/client_server/weighted_selector.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 
-#include <service_wire_pilot_codec.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -56,6 +57,8 @@
 #include <thread>
 #include <type_traits>
 #include <vector>
+
+namespace wire_pb = ::zlink::framework::service::v1;
 
 namespace zlink::framework::test::m6a
 {
@@ -104,7 +107,7 @@ void verify_bound_session_close_reply_grammar ()
         }
         assert (claim && claim->records.size () == 1);
         auto &request = *claim->records.front ();
-        const auto decoded = protocol::decode_bound_session_close (
+        const auto decoded = ::zlink::framework::test::decode_bound_session_close (
           protocol::message_bytes (request.parts ().front ()));
         assert (decoded.actor_id == "close-actor");
         if (reply_case == reply_case_t::correlation_mismatch)
@@ -112,7 +115,8 @@ void verify_bound_session_close_reply_grammar ()
         if (reply_case == reply_case_t::payload)
             assert (target.reply (request, {"forbidden", "application/json", bytes ("{}")}));
         else
-            assert (target.reply_bound_session_bind (request, 0, 0));
+            assert (target.reply_bound_session_bind (request, wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                                     wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED));
         assert (target.mailbox ().release (*claim));
         while (!close.await_ready () && std::chrono::steady_clock::now () < deadline)
             (void) await_task (
@@ -133,7 +137,8 @@ void verify_bound_session_close_reply_grammar ()
 
 void verify_bound_session_bind_retries_until_route_is_admitted ()
 {
-    using completion_t = std::pair<foundation::operation_terminal_t, std::vector<std::uint8_t>>;
+    using completion_t =
+      std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>;
     mesh::raw_mesh_node_owner_t source (mesh::raw_mesh_node_options_t{
       .descriptor = descriptor ("bind-delay-source"),
       .runtime_failures =
@@ -151,13 +156,11 @@ void verify_bound_session_bind_retries_until_route_is_admitted ()
     assert (await_task (source.request_bound_session_bind (
       target_descriptor.node_routing_id,
       bound_session_bind_request (target_descriptor, "delayed-bind-actor"), 2s,
-      [&completion_promise] (
-        foundation::operation_terminal_t terminal,
-        ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-          auto native_payload = std::move (completion_payload.value ());
-          auto payload = native_payload.to_bytes ();
-          completion_promise.set_value ({terminal, std::move (payload)});
-      })));
+      foundation::completion_sink_t::with_reply (
+        [&completion_promise] (foundation::operation_terminal_t terminal,
+                               foundation::completion_payload_t payload) mutable {
+            completion_promise.set_value ({terminal, std::move (payload)});
+        }))));
     assert (completion.wait_for (0ms) == std::future_status::timeout);
 
     admit_pair (source, target, target_descriptor);
@@ -168,7 +171,8 @@ void verify_bound_session_bind_retries_until_route_is_admitted ()
 
 void verify_bound_session_bind_exposes_only_accepted_attempt ()
 {
-    using completion_t = std::pair<foundation::operation_terminal_t, std::vector<std::uint8_t>>;
+    using completion_t =
+      std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>;
     mesh::raw_mesh_node_owner_t source (mesh::raw_mesh_node_options_t{
       .descriptor = descriptor ("bind-stage-source"),
       .runtime_failures =
@@ -187,12 +191,11 @@ void verify_bound_session_bind_exposes_only_accepted_attempt ()
     auto completion = completion_promise.get_future ();
     assert (await_task (source.request_bound_session_bind (
       remote.node_routing_id, bound_session_bind_request (remote, "stage-bind-actor"), 2s,
-      [&completion_promise] (foundation::operation_terminal_t terminal,
-                             ::zlink::framework::result_t<zlink::message_t> completion_payload) {
-          auto native_payload = std::move (completion_payload.value ());
-          auto payload = native_payload.to_bytes ();
-          completion_promise.set_value ({terminal, std::move (payload)});
-      },
+      foundation::completion_sink_t::with_reply (
+        [&completion_promise] (foundation::operation_terminal_t terminal,
+                               foundation::completion_payload_t payload) {
+            completion_promise.set_value ({terminal, std::move (payload)});
+        }),
       accepted)));
     assert (!admission.await_ready ());
     assert (completion.wait_for (0ms) == std::future_status::timeout);
@@ -210,7 +213,7 @@ void verify_bound_session_bind_exposes_only_accepted_attempt ()
 }
 
 using bound_session_completion_t =
-  std::pair<foundation::operation_terminal_t, std::vector<std::uint8_t>>;
+  std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>;
 
 zlink::framework::request_task_t<bound_session_completion_t>
 bound_session_request (mesh::raw_mesh_node_owner_t &source,
@@ -224,10 +227,9 @@ bound_session_request (mesh::raw_mesh_node_owner_t &source,
     request_task_t<bound_session_completion_t> result (reply->task (), admitted);
     assert (await_task (source.request_bound_session_bind (
       target.node_routing_id, bound_session_bind_request (target, "durable-bind-actor"), timeout,
-      [reply] (foundation::operation_terminal_t terminal,
-               ::zlink::framework::result_t<zlink::message_t> completion_payload) {
-          auto native_payload = std::move (completion_payload.value ());
-          auto payload = native_payload.to_bytes ();
+      foundation::completion_sink_t::with_reply ([reply] (
+                                                   foundation::operation_terminal_t terminal,
+                                                   foundation::completion_payload_t payload) {
           if (terminal == foundation::operation_terminal_t::completed) {
               reply->complete (
                 result_t<bound_session_completion_t>::success ({terminal, std::move (payload)}));
@@ -238,7 +240,7 @@ bound_session_request (mesh::raw_mesh_node_owner_t &source,
               reply->complete (result_t<bound_session_completion_t>::failure (
                 kind, "Bound Session request did not complete"));
           }
-      },
+      }),
       admitted)));
     return result;
 }
@@ -278,9 +280,11 @@ void verify_bound_session_bind_missing_descriptor (std::string_view outcome)
     assert (await_task (source.request_bound_session_bind (
       remote.node_routing_id, bound_session_bind_request (remote, "missing-bind-actor"),
       request_timeout,
-      [&promise] (foundation::operation_terminal_t terminal, result_t<zlink::message_t> payload) {
-          promise.set_value ({terminal, payload.value ().to_bytes ()});
-      },
+      foundation::completion_sink_t::with_reply (
+        [&promise] (foundation::operation_terminal_t terminal,
+                    foundation::completion_payload_t payload) {
+            promise.set_value ({terminal, std::move (payload)});
+        }),
       admitted)));
     assert (!admitted->task ().await_ready ());
     assert (completion.wait_for (0ms) == std::future_status::timeout);
@@ -404,7 +408,7 @@ void verify_bound_session_bind_does_not_replay_after_route_change ()
         return claim;
     };
     auto first = receive ();
-    const auto bind = protocol::decode_bound_session_bind (
+    const auto bind = ::zlink::framework::test::decode_bound_session_bind (
       protocol::message_bytes (first->records.front ()->parts ().front ()));
     // Bind replies select their wire terminal from the original request header.
     auto first_record = target.mailbox ().take ({first, 0});
@@ -429,7 +433,7 @@ void verify_bound_session_bind_does_not_replay_after_route_change ()
     assert (&admitted.result () == first_admission && submissions == 1);
     const auto terminal = request.result ().exception ();
     (void) target.reply_bound_session_bind (
-      *first_record, 0, 0,
+      *first_record, wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
       protocol::stream_bind_reply_tail_t{bind.binding.generation,
                                          bind.actor.authority_owner_generation});
     for (int turn = 0; turn < 32; ++turn) {
@@ -470,7 +474,8 @@ void verify_bound_session_bind_unadmitted_deadline_fails_both_stages ()
 
 void verify_bound_session_bind_permanent_absence_is_bounded ()
 {
-    using completion_t = std::pair<foundation::operation_terminal_t, std::vector<std::uint8_t>>;
+    using completion_t =
+      std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>;
     mesh::raw_mesh_node_owner_t source (mesh::raw_mesh_node_options_t{
       .descriptor = descriptor ("bind-timeout-source"),
       .runtime_failures =
@@ -485,13 +490,11 @@ void verify_bound_session_bind_permanent_absence_is_bounded ()
     assert (await_task (source.request_bound_session_bind (
       target_descriptor.node_routing_id,
       bound_session_bind_request (target_descriptor, "missing-bind-actor"), 50ms,
-      [&completion_promise] (
-        foundation::operation_terminal_t terminal,
-        ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-          auto native_payload = std::move (completion_payload.value ());
-          auto payload = native_payload.to_bytes ();
-          completion_promise.set_value ({terminal, std::move (payload)});
-      })));
+      foundation::completion_sink_t::with_reply (
+        [&completion_promise] (foundation::operation_terminal_t terminal,
+                               foundation::completion_payload_t payload) mutable {
+            completion_promise.set_value ({terminal, std::move (payload)});
+        }))));
     const auto deadline = started + 500ms;
     while (completion.wait_for (0ms) != std::future_status::ready
            && std::chrono::steady_clock::now () < deadline) {
@@ -506,7 +509,8 @@ void verify_bound_session_bind_permanent_absence_is_bounded ()
 
 void verify_bound_session_bind_reply_completes_registered_operation ()
 {
-    using completion_t = std::pair<foundation::operation_terminal_t, std::vector<std::uint8_t>>;
+    using completion_t =
+      std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>;
     mesh::raw_mesh_node_owner_t source (mesh::raw_mesh_node_options_t{
       .descriptor = descriptor ("bind-reply-source"),
       .runtime_failures =
@@ -525,13 +529,11 @@ void verify_bound_session_bind_reply_completes_registered_operation ()
     assert (await_task (source.request_bound_session_bind (
       target_descriptor.node_routing_id,
       bound_session_bind_request (target_descriptor, "reply-bind-actor"), 2s,
-      [&completion_promise] (
-        foundation::operation_terminal_t terminal,
-        ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-          auto native_payload = std::move (completion_payload.value ());
-          auto payload = native_payload.to_bytes ();
-          completion_promise.set_value ({terminal, std::move (payload)});
-      })));
+      foundation::completion_sink_t::with_reply (
+        [&completion_promise] (foundation::operation_terminal_t terminal,
+                               foundation::completion_payload_t payload) mutable {
+            completion_promise.set_value ({terminal, std::move (payload)});
+        }))));
     complete_bound_session_bind (source, target, completion, "reply-bind-actor");
     source.close ();
     target.close ();

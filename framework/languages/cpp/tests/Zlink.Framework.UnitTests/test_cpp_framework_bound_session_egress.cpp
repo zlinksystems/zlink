@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/stateful_ingress_fixture.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
@@ -103,15 +104,13 @@ int close_follows_session_delivery_submission ()
                                                             actor.authority_owner_generation, 19},
                                                            binding.binding_generation};
         const runtime::protocol::application_payload_t application{
-          std::string (runtime::protocol::framework_multipart_packet_name),
-          std::string (runtime::protocol::framework_multipart_content_type),
+          std::string (runtime::protocol::framework_multipart_packet_name_text ()),
+          std::string (runtime::protocol::framework_multipart_content_type_text ()),
           {0, 0, 0, 1, 0, 0, 0, 2, 0x7b, 0x7d}};
         if (!owner->transport ().mailbox ().try_enqueue (
               runtime::mesh::service_mailbox_record_t::from_parts (
                 "bound-session:" + actor.key, runtime::mesh::service_mailbox_domain_t::application,
-                backend::materialize_binding_parts (
-                  {runtime::protocol::encode_bound_session_send (send),
-                   runtime::protocol::encode_application_payload (application)}),
+                zlink::framework::test::stateful_route_frames (send, application),
                 actor_rid.to_bytes (), std::nullopt, 17)))
             return 2;
         const auto dispatched =

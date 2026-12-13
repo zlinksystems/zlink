@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
+
 #include <zlink/json_profile.hpp>
 
 #include "runtime/spots/spot_route_packets.hpp"
@@ -7,7 +9,6 @@
 #include "runtime/streams/stream_runtime.hpp"
 
 #include <nlohmann/json.hpp>
-#include <service_wire_constants.hpp>
 #include <zlink/framework/detail/binary_text_codec.hpp>
 #include <zlink/framework/detail/base64.hpp>
 
@@ -155,7 +156,8 @@ void validate_handoff_backlog_json (const nlohmann::json &backlog)
         const auto metadata = item.find (packet_field::metadata);
         if (metadata == item.end ())
             continue;
-        if (!metadata->is_object () || metadata->size () > runtime::protocol::metadataBytes) {
+        if (!metadata->is_object ()
+            || metadata->size () > runtime::protocol::service_wire::BOUNDS.metadataBytes) {
             throw std::invalid_argument ("Actor handoff backlog metadata is invalid");
         }
         for (const auto &[key, value] : metadata->items ()) {
@@ -402,7 +404,7 @@ void from_json (const nlohmann::json &json, spot_actor_packet_route_request_t &v
       json.value (packet_field::contentType, zlink::detail::json_profile::content_type);
     value.message_follow_hop_count =
       json.value (packet_field::messageFollowHopCount, std::uint8_t{0});
-    if (value.message_follow_hop_count > runtime::protocol::messageFollowHopCount)
+    if (value.message_follow_hop_count > runtime::protocol::service_wire::BOUNDS.messageFollowHopCount)
         throw std::invalid_argument ("Actor packet Message Follow hop count exceeds 8");
     const bool has_any_target_fence = value.actor_node_generation != 0
                                       || value.actor_authority_owner_generation != 0
@@ -553,7 +555,7 @@ spot_actor_packet_route_request_t make_spot_actor_packet_route_request (
     std::uint8_t message_follow_hop_count = 0;
     if (const auto hop = metadata.find (runtime::protocol::message_follow_hop_count_metadata_key)) {
         const auto parsed = std::stoul (std::string (*hop));
-        if (parsed > runtime::protocol::messageFollowHopCount)
+        if (parsed > runtime::protocol::service_wire::BOUNDS.messageFollowHopCount)
             throw std::invalid_argument ("Actor packet Message Follow hop count exceeds 8");
         message_follow_hop_count = static_cast<std::uint8_t> (parsed);
     }

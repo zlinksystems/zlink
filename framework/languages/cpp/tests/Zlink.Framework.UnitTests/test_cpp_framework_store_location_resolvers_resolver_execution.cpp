@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/spot_authority_fixture.hpp"
 #include <zlink/json.hpp>
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/host_readiness.hpp"
@@ -341,7 +342,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
     request.key = {fw::placement_object_kind_t::user_spot, "spot-1"};
     request.intent.stable_type = "room";
     request.target = {"mesh-1", fw::node_rid_t::from_string ("node-1"), 1, claimed->token};
-    request.creating_payload = {std::byte{0}};
+    request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
     request.capacity_bundle.spot_slots = 1;
     request.capacity_bundle.spot_type =
       fw::spot_type_capacity_delta_t{fw::placement_object_kind_t::user_spot, "room", 1};
@@ -350,7 +351,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
     ASSERT_NE (reservation, nullptr);
     const auto committed =
       repository
-        .commit ({request.key, reservation->fence, user_spot_authority_payload ("spot-1", 1)})
+        .commit ({request.key, reservation->fence, zlink::framework::test::spot_authority_fixture (request, false)})
         .result ()
         .value ();
     ASSERT_TRUE (std::holds_alternative<fw::object_committed_t> (committed));

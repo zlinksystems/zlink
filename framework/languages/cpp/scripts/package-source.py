@@ -58,8 +58,10 @@ MAPPED_PATHS = (
 )
 REQUIRED_FILES = (
     "CMakeLists.txt",
+    "runtime/wire/schema/service-wire-v1.proto",
+    "runtime/wire/generated/validators/cpp/service_wire_validator.generated.cpp",
+    "runtime/wire/generated/validators/cpp/service_wire_validator.generated.hpp",
     "runtime/wire/generated/cpp/service_wire_constants.hpp",
-    "runtime/wire/generated/cpp/service_wire_pilot_codec.hpp",
     "tools/hide_static_archive_internals.sh",
     "LICENSE",
     "http-client/LICENSE",
@@ -127,10 +129,12 @@ def main():
     if subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *pathspecs], cwd=root).returncode != 0:
         fail("archived paths have uncommitted changes; commit them first (the archive is built from HEAD)")
 
-    # The codec generator is the one --check entry point for every generated
-    # service-wire output (framework/runtime/wire/gen, fetched from zlink-wire).
     subprocess.run(
         ["node", f"{WIRE_DIR}/gen/generate-service-wire-codecs.mjs", "--check"],
+        cwd=root, check=True,
+    )
+    subprocess.run(
+        ["node", f"{WIRE_DIR}/gen/generate-service-wire-validators.mjs", "--lang", "cpp", "--check"],
         cwd=root, check=True,
     )
 

@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/service_control_fixture.hpp"
+
 #include "m6a_runtime_tests.hpp"
 #include "metric_test_reader.hpp"
 #include "../support/m6a_mesh_fixture.hpp"
@@ -11,6 +13,7 @@
 
 
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include <limits>
 #include <zlink/framework/contracts/dispatch/request_task.hpp>
 #include "runtime/diagnostics/dispatch_options_access.hpp"
@@ -33,7 +36,6 @@
 #include "runtime/client_server/weighted_selector.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 
-#include <service_wire_pilot_codec.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -56,6 +58,8 @@
 #include <thread>
 #include <type_traits>
 #include <vector>
+
+namespace wire_pb = ::zlink::framework::service::v1;
 
 namespace zlink::framework::test::m6a
 {
@@ -332,14 +336,19 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
     auto claim = zlink::framework::test::claim_mailbox (
       second.mailbox (), mesh::service_mailbox_domain_t::application, 1, 1024);
     assert (claim && claim->records.size () == 1);
-    assert (
-      protocol::decode_header (protocol::message_bytes (claim->records.front ()->parts ().front ()))
-        .kind
-      == protocol::command::nodeSend);
+    const auto &record = *claim->records.front ();
+    assert (record.service_header ().kind == protocol::service_command_t::kNodeSend);
     const protocol::application_payload_t expected_payload{"Probe", "application/json",
                                                            bytes ("payload")};
-    assert (protocol::decode_application_payload (
-              protocol::message_bytes (claim->records.front ()->parts ().at (1)))
+    protocol::route_mesh_ingress_t node_ingress;
+    assert (record.parts ().size () == 2);
+    protocol::read_route_mesh_ingress (protocol::message_bytes (record.parts ().front ()),
+                                       record.parts ().size (), record.parts ().back ().size (),
+                                       false, node_ingress);
+    assert (node_ingress.record.has_node_send ());
+    const auto &descriptor = node_ingress.record.node_send ().payload_descriptor ();
+    assert (protocol::application_payload_t::from_service_frame (
+              descriptor.packet_name (), descriptor.content_type (), record.parts ().at (1).copy ())
             == expected_payload);
     assert (second.mailbox ().release (*claim));
 
@@ -380,9 +389,13 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
     auto channel_claim = zlink::framework::test::claim_mailbox (
       second.mailbox (), mesh::service_mailbox_domain_t::application, 1, 1024);
     assert (channel_claim && channel_claim->owner == "channel:alpha");
-    assert (protocol::decode_channel_send_header (
-              protocol::message_bytes (channel_claim->records.front ()->parts ().front ()))
-            == "alpha");
+    const auto &channel_parts = channel_claim->records.front ()->parts ();
+    protocol::route_mesh_ingress_t channel_ingress;
+    protocol::read_route_mesh_ingress (protocol::message_bytes (channel_parts.front ()),
+                                       channel_parts.size (), channel_parts.back ().size (), false,
+                                       channel_ingress);
+    assert (channel_ingress.record.has_channel_send ()
+            && channel_ingress.record.channel_send ().channel_name () == "alpha");
     assert (second.mailbox ().release (*channel_claim));
 
     using request_result_t = std::pair<foundation::operation_terminal_t, std::vector<std::uint8_t>>;
@@ -412,10 +425,32 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
     const auto &request_record = (*request_claim->records.front ());
     assert (request_record.reply_token ());
     assert (request_record.correlation);
-    assert (protocol::decode_node_request_header (
-              protocol::message_bytes (request_record.parts ().front ()))
-            == *request_record.correlation);
-    assert (second.reply (request_record, {"RequestReply", "application/json", bytes ("reply")}));
+    protocol::route_mesh_ingress_t request_ingress;
+    protocol::read_route_mesh_ingress (
+      protocol::message_bytes (request_record.parts ().front ()), request_record.parts ().size (),
+      request_record.parts ().back ().size (), true, request_ingress);
+    assert (request_ingress.reply && request_ingress.reply->first == protocol::service_command_t::kNodeRequest
+            && request_ingress.reply->second == *request_record.correlation);
+    const auto application_reply = [] (std::string_view packet_name) {
+        const runtime::messaging::envelope_header_t header{
+          .kind = runtime::messaging::message_kind_t::response,
+          .channel_name = "node",
+          .message_name = packet_name,
+          .content_type = "application/json",
+          .correlation_id = "1"};
+        return runtime::messaging::envelope_codec_t{}
+          .encode_raw_body_parts (header, zlink::message_t::from ("reply"))
+          .take_application_payload ();
+    };
+    const auto assert_application_reply = [] (zlink::message_t native, std::string_view packet_name) {
+        runtime::messaging::message_parts_t parts (
+          protocol::decode_service_multipart (std::move (native)));
+        const auto header = runtime::messaging::envelope_codec_t{}.decode_header (parts, false);
+        assert (header && header.value ().message_name == packet_name);
+        assert (header.value ().content_type == "application/json");
+        assert (parts[1].to_string () == "reply");
+    };
+    assert (second.reply (request_record, application_reply ("RequestReply")));
     assert (second.mailbox ().release (*request_claim));
     const auto request_deadline = mesh::service_liveness_registry_t::clock_t::now () + 2s;
     // Reply/error completion is pre-classified on the binding completion
@@ -431,14 +466,22 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
     assert (request_future.wait_for (0ms) == std::future_status::ready);
     auto request_result = request_future.get ();
     assert (request_result.first == foundation::operation_terminal_t::completed);
-    const protocol::application_payload_t expected_reply{"RequestReply", "application/json",
-                                                         bytes ("reply")};
-    assert (protocol::decode_application_payload (request_result.second) == expected_reply);
+    assert_application_reply (zlink::message_t::from (request_result.second), "RequestReply");
     assert (first.unregister_local_operation (*local_operation));
     assert (local_operation_callbacks.load (std::memory_order_acquire) == 0);
 
-    std::promise<request_result_t> actor_create_promise;
-    auto actor_create_future = actor_create_promise.get_future ();
+    using actor_create_result_t =
+      std::pair<foundation::operation_terminal_t, std::optional<protocol::actor_create_reply_t>>;
+    const auto actor_create_completion = [] (std::shared_ptr<std::promise<actor_create_result_t>> promise) {
+        return foundation::completion_sink_t::with_reply (
+          [promise = std::move (promise)] (foundation::operation_terminal_t terminal,
+                                          foundation::completion_payload_t payload) {
+              auto *reply = payload.typed_reply<protocol::actor_create_reply_t> ();
+              promise->set_value ({terminal, reply ? std::optional{std::move (*reply)} : std::nullopt});
+          });
+    };
+    auto actor_create_promise = std::make_shared<std::promise<actor_create_result_t>> ();
+    auto actor_create_future = actor_create_promise->get_future ();
     protocol::actor_create_header_t actor_create{
       0,
       {first_descriptor.lifecycle_generation, 91},
@@ -453,13 +496,7 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
                                     .count ())};
     assert (await_task (first.request_actor_create (
       second_descriptor.node_routing_id, actor_create, 2s,
-      [&actor_create_promise] (
-        foundation::operation_terminal_t terminal,
-        ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-          auto native_payload = std::move (completion_payload.value ());
-          auto payload = native_payload.to_bytes ();
-          actor_create_promise.set_value ({terminal, std::move (payload)});
-      })));
+      actor_create_completion (std::move (actor_create_promise)))));
     mesh::raw_mesh_pump_result_t actor_create_pump = mesh::raw_mesh_pump_result_t::no_data;
     while (actor_create_pump != mesh::raw_mesh_pump_result_t::infrastructure
            && mesh::service_liveness_registry_t::clock_t::now () < deadline) {
@@ -472,11 +509,13 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
       second.mailbox ().try_claim (mesh::service_mailbox_domain_t::infrastructure, 1, 4096);
     assert (actor_create_claim && actor_create_claim->records.size () == 1);
     const auto &actor_create_record = (*actor_create_claim->records.front ());
-    const auto decoded_actor_create = protocol::decode_actor_create_header (
+    const auto decoded_actor_create = ::zlink::framework::test::decode_actor_create_header (
       protocol::message_bytes (actor_create_record.parts ().front ()));
     assert (decoded_actor_create.operation == actor_create.operation);
     assert (decoded_actor_create.actor_id == "actor-remote");
-    protocol::actor_create_reply_t actor_create_reply{{*actor_create_record.correlation, 0, 0},
+    protocol::actor_create_reply_t actor_create_reply{{*actor_create_record.correlation,
+                                                       wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                                       wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
                                                       protocol::actor_create_result_t::created,
                                                       second_descriptor.node_routing_id,
                                                       "actor-remote",
@@ -492,25 +531,21 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
     assert (actor_create_future.wait_for (0ms) == std::future_status::ready);
     const auto actor_create_result = actor_create_future.get ();
     assert (actor_create_result.first == foundation::operation_terminal_t::completed);
-    assert (!actor_create_result.second.empty ());
+    assert (actor_create_result.second && actor_create_result.second->actor_id == actor_create_reply.actor_id
+            && actor_create_result.second->result == protocol::actor_create_result_t::created);
 
     constexpr std::size_t actor_create_burst_size = 8;
-    std::vector<std::future<request_result_t>> actor_create_burst_futures;
+    std::vector<std::future<actor_create_result_t>> actor_create_burst_futures;
     actor_create_burst_futures.reserve (actor_create_burst_size);
     for (std::size_t index = 0; index < actor_create_burst_size; ++index) {
-        auto promise = std::make_shared<std::promise<request_result_t>> ();
+        auto promise = std::make_shared<std::promise<actor_create_result_t>> ();
         actor_create_burst_futures.push_back (promise->get_future ());
         auto burst_request = actor_create;
         burst_request.operation.low = 100 + index;
         burst_request.actor_id = "actor-burst-" + std::to_string (index);
         assert (await_task (first.request_actor_create (
           second_descriptor.node_routing_id, burst_request, 2s,
-          [promise] (foundation::operation_terminal_t terminal,
-                     ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-              auto native_payload = std::move (completion_payload.value ());
-              auto payload = native_payload.to_bytes ();
-              promise->set_value ({terminal, std::move (payload)});
-          })));
+          actor_create_completion (std::move (promise)))));
     }
 
     std::size_t burst_received = 0;
@@ -532,9 +567,11 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
         assert (claim && !claim->records.empty ());
         for (const auto &slot : claim->records) {
             const auto &record = *slot;
-            const auto decoded = protocol::decode_actor_create_header (
+            const auto decoded = ::zlink::framework::test::decode_actor_create_header (
               protocol::message_bytes (record.parts ().front ()));
-            protocol::actor_create_reply_t burst_reply{{*record.correlation, 0, 0},
+            protocol::actor_create_reply_t burst_reply{{*record.correlation,
+                                                        wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                                        wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
                                                        protocol::actor_create_result_t::created,
                                                        second_descriptor.node_routing_id,
                                                        decoded.actor_id,
@@ -550,7 +587,7 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
            && mesh::service_liveness_registry_t::clock_t::now () < deadline) {
         burst_completed = static_cast<std::size_t> (
           std::count_if (actor_create_burst_futures.begin (), actor_create_burst_futures.end (),
-                         [] (std::future<request_result_t> &future) {
+                         [] (std::future<actor_create_result_t> &future) {
                              return future.wait_for (0ms) == std::future_status::ready;
                          }));
         if (burst_completed < actor_create_burst_size) {
@@ -560,10 +597,11 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
         }
     }
     assert (burst_completed == actor_create_burst_size);
-    for (auto &future : actor_create_burst_futures) {
-        const auto result = future.get ();
-        assert (result.first == foundation::operation_terminal_t::completed);
-        assert (!result.second.empty ());
+    for (std::size_t index = 0; index < actor_create_burst_futures.size (); ++index) {
+        const auto [terminal, reply] = actor_create_burst_futures[index].get ();
+        assert (terminal == foundation::operation_terminal_t::completed);
+        assert (reply && reply->result == protocol::actor_create_result_t::created);
+        assert (reply->actor_id == "actor-burst-" + std::to_string (index));
     }
 
     // The paused probe advanced the registry's logical next-probe time by
@@ -610,10 +648,15 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
     const auto verify_retained_payloads =
       [] (const zlink::framework::test::mailbox_claim_t &claim) {
           for (const auto &record : claim.records) {
-              const auto payload = protocol::decode_application_payload (
-                protocol::message_bytes (record->parts ().back ()), false);
-              assert (payload.packet_name () == "SaturatedControl");
-              const auto &body = payload.payload_bytes ();
+              const auto &parts = record->parts ();
+              protocol::route_mesh_ingress_t ingress;
+              protocol::read_route_mesh_ingress (
+                protocol::message_bytes (parts.front ()), parts.size (), parts.back ().size (),
+                false, ingress);
+              assert (ingress.record.has_node_send ());
+              assert (ingress.record.node_send ().payload_descriptor ().packet_name ()
+                      == "SaturatedControl");
+              const auto body = protocol::message_bytes (parts.back ());
               assert (body.size () == 512u * 1024u);
               assert (
                 std::all_of (body.begin (), body.end (), [] (auto byte) { return byte == 0x5a; }));
@@ -701,8 +744,7 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
     constexpr std::size_t request_count = 4'200;
     const protocol::application_payload_t request_payload{"ConcurrentRequest", "application/json",
                                                           bytes ("payload")};
-    const protocol::application_payload_t expected_concurrent_reply{
-      "ConcurrentReply", "application/json", bytes ("reply")};
+    const auto concurrent_reply = application_reply ("ConcurrentReply");
     std::atomic_size_t completed_requests{0};
     std::vector<std::shared_ptr<zlink::framework::task_t<bool>>> requests;
     requests.reserve (request_count);
@@ -713,10 +755,8 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
             [&] (foundation::operation_terminal_t terminal,
                  ::zlink::framework::result_t<zlink::message_t> completion_payload) {
                 auto native_payload = std::move (completion_payload.value ());
-                auto payload = native_payload.to_bytes ();
                 assert (terminal == foundation::operation_terminal_t::completed);
-                assert (protocol::decode_application_payload (payload)
-                        == expected_concurrent_reply);
+                assert_application_reply (std::move (native_payload), "ConcurrentReply");
                 completed_requests.fetch_add (1, std::memory_order_release);
             })));
     }
@@ -738,7 +778,7 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
                 const auto &record = *slot;
                 assert (record.reply_token ());
                 assert (
-                  second.reply (record, {"ConcurrentReply", "application/json", bytes ("reply")}));
+                  second.reply (record, concurrent_reply));
             }
             assert (second.mailbox ().release (*claim));
         }

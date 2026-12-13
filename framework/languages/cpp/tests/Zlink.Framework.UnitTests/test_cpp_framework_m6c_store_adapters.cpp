@@ -189,27 +189,27 @@ void test_public_authority_store_adapter (test_context_t &test)
           &object_ref_t::authority_owner_generation, expected_source.authority_owner_generation - 1,
           "committed restore must reject a target authority owner generation below source");
 
-        authority_relocation_reference_t legacy;
-        legacy.source = expected_source;
-        legacy.target = target;
-        legacy.target_owner = target_owner;
-        legacy.relocation_reference = "direct:0:1:3";
-        legacy.checksum_crc32c = 42;
-        legacy.inventory_digest = digest_with (9);
+        authority_relocation_reference_t direct;
+        direct.source = expected_source;
+        direct.target = target;
+        direct.target_owner = target_owner;
+        direct.relocation_reference = "direct:0:1:3";
+        direct.checksum_crc32c = 42;
+        direct.inventory_digest = digest_with (9);
         test.require (authority_relocation_payload_codec_t::matches_restore_identity (
-                        legacy, expected_source, target, 9, target_owner, "direct:0:1:3", 42),
-                      "legacy ZLRA3 restore identity must remain readable");
+                        direct, expected_source, target, 9, target_owner, "direct:0:1:3", 42),
+                      "direct restore must accept matching in-memory identity");
         auto other_source = expected_source;
         other_source.authority_owner_generation = 2;
         test.require (!authority_relocation_payload_codec_t::matches_restore_identity (
-                        legacy, other_source, target, 9, target_owner, "direct:0:1:3", 42),
-                      "legacy restore must reject another source authority owner generation");
+                        direct, other_source, target, 9, target_owner, "direct:0:1:3", 42),
+                      "direct restore must reject another source authority owner generation");
         test.require (!authority_relocation_payload_codec_t::matches_restore_identity (
-                        legacy, expected_source, target, 9, target_owner, "direct:0:2:3", 42),
-                      "legacy restore must reject another reference");
+                        direct, expected_source, target, 9, target_owner, "direct:0:2:3", 42),
+                      "direct restore must reject another reference");
         test.require (!authority_relocation_payload_codec_t::matches_restore_identity (
-                        legacy, expected_source, target, 9, target_owner, "direct:0:1:3", 43),
-                      "legacy restore must reject another CRC32C");
+                        direct, expected_source, target, 9, target_owner, "direct:0:1:3", 43),
+                      "direct restore must reject another CRC32C");
     }
     {
         namespace runtime = zlink::framework::runtime;
@@ -336,26 +336,26 @@ void test_public_authority_store_adapter (test_context_t &test)
         test.require (!codec::same_settlement_identity (committed, changed_digest),
                       "committed settlement must reject another source inventory SHA-256");
 
-        authority_relocation_reference_t legacy;
-        legacy.source = source;
-        legacy.target = committed.target;
-        legacy.target_owner = committed.target_owner;
-        test.require (!codec::same_settlement_identity (committed, legacy),
-                      "settlement must reject committed identity followed by legacy identity");
-        test.require (!codec::same_settlement_identity (legacy, committed),
-                      "settlement must reject legacy identity followed by committed identity");
-        legacy.relocation_reference = "direct:1:2:5";
-        legacy.checksum_crc32c = 42;
-        legacy.inventory_digest = sealed_digest;
-        const auto equal_legacy = legacy;
-        test.require (codec::same_settlement_identity (legacy, equal_legacy),
-                      "settlement must match equal legacy identities");
-        rejects_change (legacy, &authority_relocation_reference_t::relocation_reference,
-                        "direct:1:3:5", "legacy settlement must reject another reference");
-        rejects_change (legacy, &authority_relocation_reference_t::checksum_crc32c, 43,
-                        "legacy settlement must reject another CRC32C");
-        rejects_change (legacy, &authority_relocation_reference_t::inventory_digest, target_digest,
-                        "legacy settlement must reject another inventory digest");
+        authority_relocation_reference_t direct;
+        direct.source = source;
+        direct.target = committed.target;
+        direct.target_owner = committed.target_owner;
+        test.require (!codec::same_settlement_identity (committed, direct),
+                      "settlement must reject committed identity followed by direct identity");
+        test.require (!codec::same_settlement_identity (direct, committed),
+                      "settlement must reject direct identity followed by committed identity");
+        direct.relocation_reference = "direct:1:2:5";
+        direct.checksum_crc32c = 42;
+        direct.inventory_digest = sealed_digest;
+        const auto equal_direct = direct;
+        test.require (codec::same_settlement_identity (direct, equal_direct),
+                      "settlement must match equal direct identities");
+        rejects_change (direct, &authority_relocation_reference_t::relocation_reference,
+                        "direct:1:3:5", "direct settlement must reject another reference");
+        rejects_change (direct, &authority_relocation_reference_t::checksum_crc32c, 43,
+                        "direct settlement must reject another CRC32C");
+        rejects_change (direct, &authority_relocation_reference_t::inventory_digest, target_digest,
+                        "direct settlement must reject another inventory digest");
     }
     {
         namespace runtime = zlink::framework::runtime;
@@ -408,11 +408,16 @@ void test_public_authority_store_adapter (test_context_t &test)
             && located->authority_owner_generation == spots.snapshot->authority_owner_generation,
           "fresh resolver must locate a committed single Spot before completion cleanup");
         runtime::store_location_resolvers_t other (spots);
-        test.require (!other.resolve_spot_address ("mesh", "other-spot").result ().value (),
+        const auto other_result = other.resolve_spot_address ("mesh", "other-spot").result ();
+        test.require (!other_result
+                        && other_result.error_kind () == zlink::framework::framework_error_kind_t::data_lost,
                       "relocation metadata must not authorize a different Spot ID");
         spots.snapshot->payload.pop_back ();
         runtime::store_location_resolvers_t malformed (spots);
-        test.require (!malformed.resolve_spot_address ("mesh", "matchmaking").result ().value (),
+        const auto malformed_result =
+          malformed.resolve_spot_address ("mesh", "matchmaking").result ();
+        test.require (!malformed_result
+                        && malformed_result.error_kind () == zlink::framework::framework_error_kind_t::data_lost,
                       "truncated relocation authority must not produce a Spot address");
     }
 
@@ -629,12 +634,6 @@ void test_public_authority_store_adapter (test_context_t &test)
     test.require (read && read->target.key == "actor-public" && read->target.object_generation == 7
                     && read->target.node_id == "node-b" && read->target_owner.lease_generation == 5,
                   "public authority adapter must decode its canonical actor authority row");
-
-    store.snapshot->payload = authority_relocation_payload_codec_t::encode (*read);
-    const auto legacy_read = adapter.read (object_kind_t::actor, "actor-public");
-    test.require (legacy_read && legacy_read->target.node_id == "node-b"
-                    && legacy_read->application_payload == read->application_payload,
-                  "public authority adapter must read an existing ZLRA3 relocation row");
 
     store.snapshot.reset ();
     test.require (adapter.observe_relocation (captured_fence)

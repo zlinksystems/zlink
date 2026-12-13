@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/spot_authority_fixture.hpp"
 #include <zlink/json.hpp>
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/host_readiness.hpp"
@@ -445,11 +446,15 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadyAuthorityWithExpiredOwnerIsUnav
     test_location_repository_t store;
     const auto owner =
       claim_test_owner (store, "owner-expired-authority", std::chrono::milliseconds (20));
+    const zlink::framework::object_creation_target_t target{
+      "mesh-expired", zlink::framework::node_rid_t::from_string ("node-expired"), 1, owner};
     store.set_authority (
       "zla1:s:12:expired-spot",
       zlink::framework::authority_snapshot_t{
         .store_version = "1",
-        .payload = user_spot_authority_payload ("expired-spot", 1),
+        .payload = zlink::framework::test::spot_authority_fixture (
+          {zlink::framework::placement_object_kind_t::instance_spot, "expired-spot"},
+          "play", target, false),
         .object_generation = 1,
         .authority_owner_generation = 1,
         .owner = owner,
@@ -457,10 +462,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadyAuthorityWithExpiredOwnerIsUnav
           .state = zlink::framework::placement_allocation_state_t::active,
           .object_kind = zlink::framework::placement_object_kind_t::instance_spot,
           .stable_type = "play",
-          .target = {.mesh_name = "mesh-expired",
-                     .node_rid = zlink::framework::node_rid_t::from_string ("node-expired"),
-                     .node_lifecycle_generation = 1,
-                     .owner = owner}}});
+          .target = target}});
     std::this_thread::sleep_for (std::chrono::milliseconds (30));
 
     store_location_resolvers_t resolvers (store);
@@ -495,7 +497,9 @@ TEST (ZLinkFrameworkStoreLocationResolvers, RejectsMalformedActorAuthorityPayloa
                                 .node_lifecycle_generation = 1,
                                 .owner = owner}}};
     store.set_authority ("zla1:a:14:actor-observed", authority);
-    EXPECT_FALSE (resolvers.resolve_actor_address ("actor-observed").result ().value ());
+    const auto malformed = resolvers.resolve_actor_address ("actor-observed").result ();
+    ASSERT_FALSE (malformed);
+    EXPECT_EQ (malformed.error_kind (), zlink::framework::framework_error_kind_t::data_lost);
     authority.payload = zlink::framework::runtime::encode_actor_authority_payload (
       zlink::framework::detail::actor_ref_access_t::make (
         zlink::framework::node_rid_t::from_string ("node"), "player", "actor-observed", 3),

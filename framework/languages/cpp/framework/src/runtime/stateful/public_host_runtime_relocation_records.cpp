@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/protocol/actor_join_recovery_codec.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/stateful/public_host_runtime_internal.hpp"
 
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
@@ -16,7 +17,6 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
-#include "runtime/protocol/actor_join_recovery_codec.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 
@@ -26,8 +26,6 @@
 #include <limits>
 #include <memory>
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_constants.hpp>
-#include <service_wire_pilot_codec.hpp>
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
@@ -73,7 +71,8 @@ bool public_host_runtime_t::register_relocation_completion (
   const std::optional<protocol::application_payload_t> &reply)
 {
     using relocation_completion::delivery_t;
-    auto saved_reply = std::make_shared<std::optional<std::vector<std::byte>>> ();
+    auto saved_frames =
+      std::make_shared<std::shared_ptr<const std::vector<std::vector<std::uint8_t>>>> ();
     const auto confirm = [this, identity] (delivery_t state) {
         return infrastructure_result (
                  [&] { return relocation_replies ().confirm (identity, state); })
@@ -82,37 +81,50 @@ bool public_host_runtime_t::register_relocation_completion (
     return _relocation_wire->register_terminal_target (
       {std::move (relay), source, reply,
        [confirm] (protocol::reply_relay_ack_status_t status) {
-           return confirm (status == protocol::reply_relay_ack_status_t::terminal_received
-                             ? delivery_t::terminal_received
-                             : delivery_t::already_terminal);
+           const auto delivery = relocation_completion::acknowledged_delivery (status);
+           return delivery && confirm (*delivery);
        },
        [confirm] { return confirm (delivery_t::source_lease_expired); },
-       [this, identity = std::move (identity), saved_reply] (
-         protocol::reply_relay_t &wire, std::optional<protocol::application_payload_t> &payload) {
+       [this, identity = std::move (identity), saved_frames] (
+         const protocol::reply_relay_t &wire,
+         const std::optional<protocol::application_payload_t> &payload,
+         std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> &outbound) {
            using stateful::raw_relocation_delivery_t;
            try {
-               if (!*saved_reply) {
+               if (!*saved_frames) {
                    auto &rows = relocation_replies ();
                    auto failure = wire;
-                   failure.terminal_result =
-                     static_cast<std::uint32_t> (protocol::request_terminal_result::internalError);
-                   failure.failure_code = protocol::framework_error_code::requestFailed;
+                   failure.terminal_result = static_cast<std::uint32_t> (
+                     protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
+                   failure.failure_code = protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED;
+                   auto frames = protocol::encode_reply_relay_service_record (
+                     wire, payload ? &*payload : nullptr);
+                   const auto encoded = protocol::encode_relocation_completion_frames (frames);
                    const auto saved =
                      infrastructure_result ([&] {
                          return rows.record_result (
-                           identity, protocol::encode_relocation_completion_reply (wire, payload),
+                           identity, encoded,
                            protocol::encode_relocation_completion_reply (failure, std::nullopt));
                      }).value ();
                    if (!saved || saved->state != delivery_t::pending)
                        return raw_relocation_delivery_t::already_confirmed;
-                   *saved_reply = saved->reply;
+                   if (saved->reply != encoded) {
+                       try {
+                           frames = protocol::read_relocation_completion_frames (saved->reply);
+                       }
+                       catch (const protocol::service_wire_error_t &error) {
+                           throw framework_exception_t (framework_error_kind_t::data_lost,
+                                                        error.what ());
+                       }
+                   }
+                   *saved_frames = std::make_shared<const std::vector<std::vector<std::uint8_t>>> (
+                     std::move (frames));
                }
                if (!infrastructure_result ([&] {
                         return relocation_replies ().source_lease_live (identity.source);
                     }).value ())
                    return raw_relocation_delivery_t::source_lease_expired;
-               std::tie (wire, payload) =
-                 protocol::decode_relocation_completion_reply (**saved_reply, capture_flow ());
+               outbound = *saved_frames;
                return raw_relocation_delivery_t::ready;
            }
            catch (const framework_exception_t &error) {
@@ -125,8 +137,8 @@ bool public_host_runtime_t::register_relocation_completion (
 
 task_t<bool> public_host_runtime_t::accept_relocated_instance_spot_send (
   const protocol::instance_spot_activation_header_t &header,
-  const std::optional<std::vector<std::uint8_t>> &metadata,
-  const zlink::message_t &payload,
+  const std::optional<std::map<std::string, std::string>> &metadata,
+  const protocol::application_payload_t &payload,
   const std::vector<std::uint8_t> &peer,
   std::uint64_t peer_generation)
 {
@@ -176,11 +188,9 @@ task_t<bool> public_host_runtime_t::accept_relocated_instance_spot_send (
         stateful::report_instance_spot_follow_drop (*_transport, header, payload);
         co_return true;
     }
-    auto application =
-      protocol::decode_application_payload (protocol::message_bytes (payload), capture_flow ());
     stateful::turn_record_t turn;
     turn.application_record = freeze_ready_instance_spot (
-      {header, metadata, std::move (application)},
+      {header, metadata, payload},
       {sender->owner_id, static_cast<std::uint64_t> (sender->lease_generation),
        header.source_node_routing_id, header.source_node_generation},
       capture_flow ());
@@ -195,16 +205,21 @@ task_t<bool> public_host_runtime_t::accept_relocated_instance_spot_send (
 
 task_t<bool>
 public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &target,
-                                                const protocol::relocation_data_t &data,
+                                                protocol::relocation_data_t &data,
                                                 std::uint64_t participant_id,
                                                 const location_owner_token_t &writer,
-                                                std::vector<store_put_t> &accepted)
+                                                std::vector<store_put_t> &accepted,
+                                                std::optional<std::size_t> payload_bytes)
 {
     if (!_stateful_dispatch)
         co_return false;
     std::optional<store_put_t> row;
     std::function<bool (const std::optional<protocol::application_payload_t> &)> complete;
-    if (data.record.reply_route_id) {
+    const auto &frozen = data.record.record;
+    if (const auto reply_route = protocol::saved_reply_route_id (frozen)) {
+        auto source = protocol::saved_request_source (frozen);
+        const protocol::wire_operation_id_t operation{frozen.operation_id ().high (),
+                                                      frozen.operation_id ().low ()};
         (void) relocation_replies ();
         const auto local = _transport->topology ().local_descriptor ();
         const protocol::relocation_coordinator_fence_t relay_peer{
@@ -212,23 +227,24 @@ public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &ta
           local.node_routing_id, local.lifecycle_generation,
           data.coordinator.expected_authority_store_version};
         auto relay = stateful::maintenance_runtime_t::terminal_identity (
-          data.relocation, data.target_attempt_generation, relay_peer, participant_id, data.record);
-        auto identity = completion_identity (target, data.record.source, relay, writer);
+          data.relocation, data.target_attempt_generation, relay_peer, participant_id, operation,
+          *reply_route);
+        auto identity = completion_identity (target, source, relay, writer);
         row = relocation_completion::accepted (identity);
-        complete = [this, source = data.record.source, identity = std::move (identity), relay,
-                    kind = data.record.kind] (
+        complete = [this, source = std::move (source), identity = std::move (identity), relay,
+                    instance_activation = frozen.body ().has_case_14 ()] (
                      const std::optional<protocol::application_payload_t> &reply) {
             auto terminal = relay;
             const auto failure = !reply
                                    ? messaging::request_failure_mapper_t{}.target_failure_reply (
                                        framework_error_kind_t::internal_failure)
-                                 : kind == protocol::frozen_record_kind_t::instance_spot_activation
+                                 : instance_activation
                                    ? messaging::instance_spot_reply_failure (*reply)
                                    : std::nullopt;
             if (failure) {
                 terminal.terminal_result = failure->terminal_result;
                 terminal.failure_code =
-                  static_cast<protocol::framework_error_code> (failure->failure_code);
+                  static_cast<protocol::pb::FrameworkErrorCode> (failure->failure_code);
             }
             return register_relocation_completion (identity, source, std::move (terminal),
                                                    failure ? std::nullopt : reply);
@@ -236,7 +252,8 @@ public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &ta
     } else
         complete = [] (const auto &) { return true; };
     const auto staged = co_await _stateful_dispatch->stage_relocated (
-      target, {0, protocol::encode_frozen_record (data.record)}, std::move (complete));
+      target, {.application_payload_bytes = payload_bytes, .frozen_record = std::move (data.record)},
+      std::move (complete));
     if (staged != stateful::stateful_error_t::none)
         co_return false;
     if (row)

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include <zlink/json.hpp>
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/spot_authority_fixture.hpp"
 #include "../support/host_readiness.hpp"
 #include "../support/location_reclaim_clock.hpp"
 
@@ -53,6 +54,8 @@
 #include <vector>
 #include "../support/store_location_resolver_repository_fixture.hpp"
 #include "../support/store_location_resolver_user_spot_fixture.hpp"
+
+namespace wire_pb = ::zlink::framework::service::v1;
 
 namespace
 {
@@ -661,6 +664,7 @@ static void verify_ended_user_policy_source (bool provider, unsigned policy)
     reserve.key = {fw::placement_object_kind_t::user_spot, "ended-user"};
     reserve.intent.stable_type = "room";
     reserve.target = {old.mesh_name, fw::node_rid_t::from_string ("old-user-node"), 1, owner};
+    reserve.creating_payload = fw::test::spot_authority_fixture (reserve, true);
     reserve.capacity_bundle = {
       0, 1, fw::spot_type_capacity_delta_t{fw::placement_object_kind_t::user_spot, "room", 1}};
     const auto first =
@@ -851,24 +855,37 @@ TEST (ZLinkFrameworkStoreLocationResolvers, UserSpotTerminalMappingPreservesExac
                map_user_spot_operation_failure (operation_terminal_t::timed_out, {}, true));
     EXPECT_EQ (
       framework_error_kind_t::invalid_operation,
-      map_user_spot_operation_failure (operation_terminal_t::completed, {1, 107, 33}, true));
-    EXPECT_EQ (
-      framework_error_kind_t::unavailable,
-      map_user_spot_operation_failure (operation_terminal_t::completed, {1, 107, 34}, false));
-    EXPECT_EQ (
-      framework_error_kind_t::type_mismatch,
-      map_user_spot_operation_failure (operation_terminal_t::completed, {1, 107, 7}, true));
+      map_user_spot_operation_failure (operation_terminal_t::completed,
+                                       {1, wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+                                        wire_pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE},
+                                       true));
+    EXPECT_EQ (framework_error_kind_t::unavailable,
+               map_user_spot_operation_failure (operation_terminal_t::completed,
+                                                {1, wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+                                                 wire_pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING},
+                                                false));
+    EXPECT_EQ (framework_error_kind_t::type_mismatch,
+               map_user_spot_operation_failure (operation_terminal_t::completed,
+                                                {1, wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+                                                 wire_pb::FRAMEWORK_ERROR_CODE_SPOT_TYPE_MISMATCH},
+                                                true));
     // A peer's Busy(108)+None identifies an unavailable remote target.
-    EXPECT_EQ (
-      framework_error_kind_t::unavailable,
-      map_user_spot_operation_failure (operation_terminal_t::completed, {1, 108, 0}, true));
+    EXPECT_EQ (framework_error_kind_t::unavailable,
+               map_user_spot_operation_failure (operation_terminal_t::completed,
+                                                {1, wire_pb::REQUEST_TERMINAL_RESULT_BUSY,
+                                                 wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                                                true));
     // Legacy Backpressured(113)+None identifies an unavailable remote target.
-    EXPECT_EQ (
-      framework_error_kind_t::unavailable,
-      map_user_spot_operation_failure (operation_terminal_t::completed, {1, 113, 0}, true));
-    EXPECT_EQ (
-      framework_error_kind_t::rejected,
-      map_user_spot_operation_failure (operation_terminal_t::completed, {1, 106, 15}, true));
+    EXPECT_EQ (framework_error_kind_t::unavailable,
+               map_user_spot_operation_failure (operation_terminal_t::completed,
+                                                {1, wire_pb::REQUEST_TERMINAL_RESULT_BACKPRESSURED,
+                                                 wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                                                true));
+    EXPECT_EQ (framework_error_kind_t::rejected,
+               map_user_spot_operation_failure (operation_terminal_t::completed,
+                                                {1, wire_pb::REQUEST_TERMINAL_RESULT_REJECTED,
+                                                 wire_pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED},
+                                                true));
     EXPECT_EQ (framework_error_kind_t::invalid_operation,
                map_user_spot_operation_failure (operation_terminal_t::cancelled, {}, false));
     EXPECT_EQ (framework_error_kind_t::shutting_down,

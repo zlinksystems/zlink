@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/spot_authority_fixture.hpp"
 #include "../support/location_reclaim_clock.hpp"
 #include "../support/manual_deadlines.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -205,6 +206,7 @@ static void verify_ended_instance_intent (bool provider, bool disabled)
     initial.capacity_bundle = {0, 1,
                                fw::spot_type_capacity_delta_t{
                                  fw::placement_object_kind_t::instance_spot, "traced-player", 1}};
+    initial.creating_payload = fw::test::spot_authority_fixture (initial, true);
     const auto initial_result = store->reserve (initial).result ().value ();
     ASSERT_TRUE (std::holds_alternative<fw::object_reserved_t> (initial_result))
       << initial_result.index ();
@@ -440,7 +442,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, StoredActivationMismatchPreservesAut
                   true};
                 rt::protocol::application_payload_t payload{"probe", "application/json", {1}};
                 const auto metadata =
-                  fw::detail::mesh_metadata_codec_t::encode ({{"key", "value"}});
+                  std::map<std::string, std::string>{{"key", "value"}};
                 const auto encoded =
                   rt::protocol::encode_instance_activation_recovery ({original, metadata, payload});
                 const auto receipt =
@@ -461,6 +463,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, StoredActivationMismatchPreservesAut
                   0, 1,
                   fw::spot_type_capacity_delta_t{fw::placement_object_kind_t::instance_spot, "room",
                                                  1}};
+                reserve.creating_payload = fw::test::spot_authority_fixture (reserve, true);
                 const auto reserved_result = store->reserve (reserve).result ().value ();
                 ASSERT_TRUE (std::holds_alternative<fw::object_reserved_t> (reserved_result));
                 if (active) {
@@ -493,7 +496,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, StoredActivationMismatchPreservesAut
                     .result ()
                     .value ());
                 auto wrong = original;
-                auto changed_metadata = std::optional<std::vector<std::uint8_t>> (metadata);
+                auto changed_metadata = std::optional<std::map<std::string, std::string>> (metadata);
                 switch (input) {
                     case 0:
                         wrong.target.mesh_name = "other-mesh";
@@ -517,7 +520,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, StoredActivationMismatchPreservesAut
                         break;
                     case 6:
                         changed_metadata =
-                          fw::detail::mesh_metadata_codec_t::encode ({{"key", "other"}});
+                          std::map<std::string, std::string>{{"key", "other"}};
                         break;
                     case 7:
                         break; // Matching retransmission uses the current authority.
@@ -540,10 +543,11 @@ TEST (ZLinkFrameworkInstanceSpotActivation, StoredActivationMismatchPreservesAut
                 }
                 ASSERT_EQ (std::future_status::ready, result.wait_for (0ms));
                 const auto terminal = result.get ();
-                const auto expected =
-                  input != 7 && input != 4 ? rt::protocol::request_terminal_result::protocolError
-                  : active                 ? rt::protocol::request_terminal_result::ok
-                                           : rt::protocol::request_terminal_result::internalError;
+                const auto expected = input != 7 && input != 4
+                                        ? rt::protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR
+                                      : active
+                                        ? rt::protocol::pb::REQUEST_TERMINAL_RESULT_OK
+                                        : rt::protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR;
                 EXPECT_EQ (static_cast<std::uint32_t> (expected), terminal.terminal_result);
                 const auto after = std::get<fw::authority_snapshot_t> (
                   store->read_authority (rt::spot_authority_key ("stored-room"))

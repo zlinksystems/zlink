@@ -1608,7 +1608,7 @@ TEST (ZLinkStateLane, TaskReturningTurnPreservesInnerAndInvocationFailureFacets)
             if (queued)
                 ASSERT_TRUE (lane.try_post ([] {}));
             const auto code =
-              static_cast<std::uint32_t> (runtime::protocol::framework_error_code::spotMoving);
+              static_cast<std::uint32_t> (runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING);
             auto pending = lane.run_task ([code, inner_failure] () -> task_t<int> {
                 const auto error = detail::with_failure_code (
                   detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
@@ -1788,7 +1788,7 @@ TEST (ZLinkStateLane, RunTaskPreservesFrameworkFailureFacets)
             entered.get_future ().wait ();
         }
         const auto code =
-          static_cast<std::uint32_t> (runtime::protocol::framework_error_code::spotMoving);
+          static_cast<std::uint32_t> (runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING);
         auto failed = lane.run_task ([code] () -> int {
             throw detail::with_failure_code (
               detail::make_framework_origin_exception (framework_error_kind_t::unavailable,

@@ -363,7 +363,7 @@ struct bound_session_bind_operation_result_t
     stateful::stateful_error_t error = stateful::stateful_error_t::none;
     std::optional<protocol::bound_session_replaced_t> replacement;
     std::optional<std::uint32_t> terminal_result;
-    std::uint32_t failure_code = 0;
+    std::uint32_t failure_code = protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED;
     std::optional<protocol::stream_bind_reply_tail_t> reply_tail;
 };
 
@@ -430,8 +430,8 @@ struct actor_join_operation_result_t
 {
     // A Store/fence/type failure is a command-20 typed terminal, distinct
     // from the application-level accepted/rejected actorJoin tail.
-    std::uint32_t terminal_result = 0;
-    std::uint32_t failure_code = 0;
+    std::uint32_t terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_OK;
+    std::uint32_t failure_code = protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED;
     protocol::actor_join_result_t join_result = protocol::actor_join_result_t::rejected;
     std::optional<protocol::actor_join_reply_spot_ref_t> spot;
     std::uint64_t membership_epoch = 0;
@@ -465,8 +465,8 @@ using session_relocation_seal_completion_t = std::function<void (
 
 struct instance_spot_activation_result_t
 {
-    std::uint32_t terminal_result = 0;
-    std::uint32_t failure_code = 0;
+    std::uint32_t terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_OK;
+    std::uint32_t failure_code = protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED;
     std::optional<protocol::application_payload_t> application_reply;
     // Releases the accepted application turn only after its reply is handed
     // to the transport. Instance Spot close waits on this terminal.
@@ -577,7 +577,7 @@ class spot_handle_t
     task_t<void> publish (std::string channel_name,
                           std::string topic,
                           std::vector<zlink::message_t> parts,
-                          std::vector<std::uint8_t> metadata = {},
+                          std::map<std::string, std::string> metadata = {},
                           std::function<void (const zlink::routing_id_t &, zlink::submit_result_t)>
                             failure_observer = {});
     void set_subscription (const std::string &channel_name, const std::string &topic);
@@ -822,14 +822,14 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                       session_relocation_seal_completion_t completion);
     task_t<bool> activate_instance_spot_remote (const zlink::routing_id_t &target_node,
                                                 protocol::instance_spot_activation_header_t request,
-                                                std::optional<std::vector<std::uint8_t>> metadata,
+                                                std::optional<std::map<std::string, std::string>> metadata,
                                                 protocol::application_payload_t application_payload,
                                                 std::chrono::milliseconds timeout,
                                                 instance_spot_activation_completion_t completion);
     task_t<bool>
     send_instance_spot_activation_remote (const zlink::routing_id_t &target_node,
                                           protocol::instance_spot_activation_header_t request,
-                                          std::optional<std::vector<std::uint8_t>> metadata,
+                                          std::optional<std::map<std::string, std::string>> metadata,
                                           protocol::application_payload_t application_payload);
     // failure_kind, when non-null, is set only for an exact-identity-fenced
     // explicit relocationFailed(53) reply (mapped from its wire failure_code
@@ -925,10 +925,11 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                      std::chrono::milliseconds timeout,
                      foundation::operation_registry_t::callback_t &&completion,
                      std::shared_ptr<task_completion_source_t<void>> admitted = {});
-    result_t<receive_record_t> decode_operation_record (call_id_t operation,
-                                                        operation_kind_t kind,
-                                                        foundation::operation_terminal_t terminal,
-                                                        const zlink::message_t &payload) const;
+    result_t<receive_record_t>
+    decode_operation_record (call_id_t operation,
+                             operation_kind_t kind,
+                             foundation::operation_terminal_t terminal,
+                             const protocol::reply_header_t *reply) const;
     task_t<zlink::submit_result_t> request_to_node (const zlink::routing_id_t &target,
                                                     std::vector<zlink::message_t> parts,
                                                     pending_operation_t &operation,
@@ -1130,11 +1131,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     decode_operation_completion (const pending_operation_t &operation,
                                  operation_kind_t kind,
                                  foundation::operation_terminal_t terminal,
-                                 zlink::message_t payload);
-    void complete_operation (const pending_operation_t &operation,
-                             operation_kind_t kind,
-                             foundation::operation_terminal_t terminal,
-                             zlink::message_t payload);
+                                 foundation::completion_payload_t payload);
     task_t<std::pair<std::size_t, receive_batch_budget_t>> dispatch_user_spot_batch (
       std::shared_ptr<location_repository_t> store,
       user_spot_materializer_t materializer,
@@ -1281,8 +1278,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     void start_relocation_target_finalize (relocation_attempt_key_t key);
     task_t<bool>
     accept_relocated_instance_spot_send (const protocol::instance_spot_activation_header_t &header,
-                                         const std::optional<std::vector<std::uint8_t>> &metadata,
-                                         const zlink::message_t &payload,
+                                         const std::optional<std::map<std::string, std::string>> &metadata,
+                                         const protocol::application_payload_t &payload,
                                          const std::vector<std::uint8_t> &peer,
                                          std::uint64_t peer_generation);
     static protocol::frozen_application_record_t
@@ -1422,10 +1419,11 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     task_t<void>
     reply_relocation_assembly_failure (relocation_attempt_key_t key,
                                        std::shared_ptr<const pending_relocation_assembly_t> pending,
-                                       protocol::framework_error_code code);
-    void reply_relocation_assembly_failure (
-      const pending_relocation_assembly_t &pending,
-      protocol::framework_error_code code = protocol::framework_error_code::relocationDataLost);
+                                       protocol::pb::FrameworkErrorCode code);
+    void
+    reply_relocation_assembly_failure (const pending_relocation_assembly_t &pending,
+                                       protocol::pb::FrameworkErrorCode code =
+                                         protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST);
     task_t<void> rollback_actor_join_recoveries (
       const std::vector<std::pair<std::string, stateful::object_ref_t>> &consumed,
       const protocol::relocation_prepare_t &prepare);
@@ -1468,10 +1466,11 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                            const protocol::relocation_object_t &wire_object,
                                            std::uint64_t participant_id);
     task_t<bool> stage_relocation_record (const stateful::object_ref_t &target,
-                                          const protocol::relocation_data_t &data,
+                                          protocol::relocation_data_t &data,
                                           std::uint64_t participant_id,
                                           const location_owner_token_t &writer,
-                                          std::vector<store_put_t> &accepted);
+                                          std::vector<store_put_t> &accepted,
+                                          std::optional<std::size_t> payload_bytes = {});
     relocation_completion::repository_t &relocation_replies () const;
     bool
     register_relocation_completion (relocation_completion::row_t identity,
@@ -1501,12 +1500,14 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     relocation_target_metrics_t _relocation_target_metrics;
     struct user_spot_terminal_record_t
     {
-        protocol::command kind = protocol::command::userSpotCreate;
+        protocol::service_command_t kind = protocol::service_command_t::kUserSpotCreate;
         std::uint64_t deadline_unix_ms = 0;
         std::vector<std::uint8_t> request_fingerprint;
         // Empty while the operation runs; its one terminal result afterwards.
-        result_t<std::vector<std::uint8_t>> header =
-          result_t<std::vector<std::uint8_t>>::success ({});
+        using reply_t = std::variant<std::monostate,
+                                     protocol::user_spot_create_reply_t,
+                                     protocol::user_spot_close_reply_t>;
+        result_t<reply_t> reply = result_t<reply_t>::success ({});
         std::optional<protocol::application_payload_t> application_reply;
         // Retransmissions of the running operation, with their correlations.
         // They receive the same terminal result (§7.1 operation ID).
@@ -1583,7 +1584,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                              std::string channel_name,
                              std::string topic,
                              std::vector<zlink::message_t> parts,
-                             std::shared_ptr<const std::vector<std::uint8_t>> metadata,
+                             std::shared_ptr<const std::map<std::string, std::string>> metadata,
                              zlink::routing_id_t source_node,
                              std::function<void ()> before_application_handler = {},
                              application_job_queue_t::permit_t application_permit = {});

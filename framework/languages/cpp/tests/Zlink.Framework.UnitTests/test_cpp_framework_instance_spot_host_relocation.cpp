@@ -6,7 +6,6 @@
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
-#include "runtime/locations/relocation_authority_payload.hpp"
 #include "runtime/locations/relocation_completion_store.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
@@ -98,10 +97,7 @@ TEST_F (InstanceSpotHostRelocation, MovesAnInstanceOnlyHost)
     ASSERT_EQ (after.allocation.target.node_rid.value (), target_rid);
     EXPECT_EQ (after.object_generation, before.object_generation);
     EXPECT_GT (after.authority_owner_generation, before.authority_owner_generation);
-    auto application = after;
-    fw::runtime::stateful::authority_relocation_payload_codec_t::project_application_payload (
-      application);
-    const auto ready = fw::runtime::decode_instance_spot_authority_payload (application.payload);
+    const auto ready = fw::runtime::decode_instance_spot_authority_payload (after.payload);
     ASSERT_TRUE (ready);
     EXPECT_EQ (ready->state, fw::runtime::instance_spot_authority_state_t::ready);
     EXPECT_EQ (ready->spot_id, spot_id);
@@ -144,16 +140,17 @@ TEST_F (InstanceSpotHostRelocation, MovesAnInstanceOnlyHost)
     ASSERT_EQ (sent.value (), zlink::submit_result_t::ok);
 
     using terminal_t = fw::runtime::foundation::operation_terminal_t;
-    using response_t = std::pair<terminal_t, fw::result_t<zlink::message_t>>;
+    using response_t = std::pair<terminal_t, fw::runtime::foundation::completion_payload_t>;
     const auto response = std::make_shared<fw::task_completion_source_t<response_t>> ();
     const auto submitted =
       transport
         .request_to_spot (old_rid, caller_spot, old_fence,
                           encode (messaging::message_kind_t::request, request_t{}), wait_budget,
-                          [response] (terminal_t terminal, fw::result_t<zlink::message_t> payload) {
+                          fw::runtime::foundation::completion_sink_t::with_reply (
+                          [response] (terminal_t terminal, fw::runtime::foundation::completion_payload_t payload) {
                               response->complete (fw::result_t<response_t>::success (
                                 {terminal, std::move (payload)}));
-                          })
+                          }))
         .result ();
     ASSERT_TRUE (submitted && submitted.value ())
       << (submitted.error () ? submitted.error ()->what () : "");
@@ -161,9 +158,9 @@ TEST_F (InstanceSpotHostRelocation, MovesAnInstanceOnlyHost)
     ASSERT_TRUE (received && *received);
     const auto &[terminal, payload] = received->value ();
     ASSERT_EQ (terminal, terminal_t::completed);
-    ASSERT_TRUE (payload) << (payload.error () ? payload.error ()->what () : "");
-    const auto parts = wire::decode_application_parts (
-      wire::decode_application_payload (wire::message_bytes (payload.value ())));
+    ASSERT_TRUE (payload.frame ()) << (payload.frame ().error () ? payload.frame ().error ()->what () : "");
+    ASSERT_TRUE (payload.application ());
+    const auto parts = wire::decode_application_parts (*payload.application ());
     const auto reply = codec.decode_envelope_reply<reply_t> (messaging::message_parts_t (parts),
                                                              serializers, "Empty Spot reply",
                                                              "Invalid Spot reply", "Spot request");
@@ -174,7 +171,7 @@ TEST_F (InstanceSpotHostRelocation, MovesAnInstanceOnlyHost)
     EXPECT_EQ (late_close.error_kind (), fw::framework_error_kind_t::unavailable);
     EXPECT_EQ (
       fw::detail::failure_code (*late_close.error ()),
-      static_cast<std::uint32_t> (fw::runtime::protocol::framework_error_code::spotMoving));
+      static_cast<std::uint32_t> (fw::runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
     const auto after_close = std::get<fw::authority_snapshot_t> (read_authority ());
     EXPECT_TRUE (after_close.same_incarnation (after));
 }
@@ -326,7 +323,9 @@ TEST_F (InstanceSpotHostRelocation, SkipsAnInstanceWhoseClosingFenceCommittedFir
     ASSERT_TRUE (observe ([&] { return closing_started->task ().await_ready (); }));
     const auto reads_before_observation = locations->authority_reads.load ();
     const auto current = std::get<fw::authority_snapshot_t> (read_authority ());
-    ASSERT_TRUE (fw::runtime::decode_instance_closing_state (current.payload));
+    const auto closing_payload = fw::runtime::decode_instance_spot_authority_payload (current.payload);
+    ASSERT_TRUE (closing_payload);
+    ASSERT_EQ (closing_payload->state, fw::runtime::instance_spot_authority_state_t::closing);
     const auto reads_after_closing_observed = locations->authority_reads.load ();
     ASSERT_EQ (reads_after_closing_observed, reads_before_observation + 1);
 
@@ -479,7 +478,7 @@ TEST_F (InstanceSpotHostRelocation, InstanceRequestFollowsStaleAuthorityWithOrig
         const std::lock_guard lock (observation->mutex);
         ASSERT_EQ (observation->failures.size (), 1u);
         EXPECT_EQ (observation->failures.front (),
-                   static_cast<std::uint32_t> (wire::framework_error_code::spotMoving));
+                   static_cast<std::uint32_t> (wire::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
         ASSERT_EQ (observation->sends.size (), 2u);
         EXPECT_EQ (observation->sends.front ().first, target_rid);
         EXPECT_EQ (observation->sends.back ().first, source_rid);

@@ -8,7 +8,8 @@
 #include <zlink/Contracts/Sockets/connection_attempt.hpp>
 #include <zlink/framework/contracts/errors/result.hpp>
 
-#include <service_wire_constants.hpp>
+#include "service-wire-v1.pb.h"
+#include "service_wire_validator.generated.hpp"
 #include <opentelemetry/metrics/meter.h>
 #include <opentelemetry/metrics/async_instruments.h>
 #include <opentelemetry/metrics/sync_instruments.h>
@@ -26,11 +27,32 @@
 #include <tuple>
 #include <unordered_map>
 #include <vector>
+#include <zlink/framework/contracts/locations/values.hpp>
+
+namespace zlink::framework::service::v1
+{
+enum StatefulObjectKind : int;
+}
+
+namespace zlink::framework::runtime::protocol
+{
+using service_command_t = service::v1::ServiceRecord::CommandCase;
+}
 
 namespace zlink::framework::runtime::mesh
 {
 
-inline constexpr char legacy_protocol_capability[] = "framework-service-v12";
+std::string_view route_mesh_required_capability () noexcept;
+
+struct service_stateful_capability_t
+{
+    service::v1::StatefulObjectKind kind{};
+    std::string type;
+    maintenance_policy_kind_t policy;
+
+    friend bool operator== (const service_stateful_capability_t &,
+                            const service_stateful_capability_t &) = default;
+};
 
 std::uint64_t sum_service_weights (std::span<const int> weights);
 
@@ -82,15 +104,16 @@ struct service_node_descriptor_t
     service_node_state_t state = service_node_state_t::preparing;
     std::string security_identity = transport::default_security_identity;
     std::int64_t application_version = 0;
-    // v13 is the current schema capability. Keep v12 advertised during the
-    // rolling cross-language migration: older Node peers still require it,
-    // while newer peers require v13. The vector remains byte-sorted on wire.
-    std::vector<std::string> protocol_capabilities{
-      legacy_protocol_capability, zlink::framework::runtime::protocol::required_capability};
+    std::vector<std::string> protocol_capabilities{std::string (route_mesh_required_capability ())};
+    std::vector<std::string> spot_types;
+    std::vector<service_stateful_capability_t> stateful_capabilities;
+    std::optional<std::string> maintenance_wave;
     service_object_role_t object_role = service_object_role_t::none;
     int placement_weight = 100;
-    std::uint32_t active_capacity_limit = protocol::nodeActiveCapacityDefault;
-    std::uint32_t pending_capacity_limit = protocol::nodePendingCapacityDefault;
+    std::uint32_t active_capacity_limit =
+      protocol::service_wire::CONSTANTS.nodeActiveCapacityDefault;
+    std::uint32_t pending_capacity_limit =
+      protocol::service_wire::CONSTANTS.nodePendingCapacityDefault;
     std::uint32_t active_capacity_used = 0;
     std::uint32_t pending_capacity_used = 0;
 
@@ -179,13 +202,13 @@ class service_topology_registry_t
                                    std::vector<std::uint8_t> connection_id,
                                    service_liveness_registry_t::clock_t::time_point now =
                                      service_liveness_registry_t::clock_t::now (),
-                                   protocol::command command = protocol::command::admit);
+                                   protocol::service_command_t command = protocol::service_command_t::kAdmit);
     peer_admission_result_t admit (service_node_descriptor_t descriptor,
                                    std::vector<std::uint8_t> connection_id,
                                    const service_node_descriptor_t &expected_descriptor,
                                    service_liveness_registry_t::clock_t::time_point now =
                                      service_liveness_registry_t::clock_t::now (),
-                                   protocol::command command = protocol::command::admit);
+                                   protocol::service_command_t command = protocol::service_command_t::kAdmit);
     bool disconnect (const std::vector<std::uint8_t> &node_routing_id,
                      const std::vector<std::uint8_t> &connection_id);
     std::vector<admitted_peer_t> peers () const;
@@ -220,7 +243,7 @@ class service_topology_registry_t
                    std::vector<std::uint8_t> connection_id,
                    const service_node_descriptor_t *expected_descriptor,
                    service_liveness_registry_t::clock_t::time_point now,
-                   protocol::command command);
+                   protocol::service_command_t command);
     enum class peer_disconnect_t
     {
         removal,
@@ -239,7 +262,7 @@ class service_topology_registry_t
                                         std::vector<std::uint8_t> connection_id,
                                         const service_node_descriptor_t *expected_descriptor,
                                         service_liveness_registry_t::clock_t::time_point now,
-                                        protocol::command command);
+                                        protocol::service_command_t command);
     std::function<void ()>
     publish_connection_attempts_on_lane (std::vector<zlink::connection_attempt_t> attempts);
     std::function<void ()> publish_topology (std::shared_ptr<topology_state_t> next,

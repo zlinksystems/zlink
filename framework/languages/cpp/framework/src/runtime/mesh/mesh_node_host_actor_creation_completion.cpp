@@ -3,6 +3,7 @@
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/mesh/mesh_node_host_actor_creation_internal.hpp"
+#include "service-wire-v1.pb.h"
 
 #include "runtime/execution/task_result.hpp"
 #include "runtime/dispatch/owned_task.hpp"
@@ -28,7 +29,6 @@ using mesh_node_host_service_detail::target_actor_authority_payload;
 
 namespace
 {
-namespace terminal_codec = zlink::framework::runtime::protocol::generated::detail;
 
 /* The reservation's immutable creation intent is an Application payload
  * envelope (packet name + content type + serialized body), not the bare
@@ -85,7 +85,7 @@ read_actor_creation_request (const std::shared_ptr<location_repository_t> &store
     if (!store)
         return std::nullopt;
     const auto read = infrastructure_result ([&] {
-                          return store->read_authority (actor_authority_key (request.actor_id));
+                          return store->read_actor_creation_authority (actor_authority_key (request.actor_id));
                       }).value ();
     const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
     if (!snapshot || snapshot->allocation.object_kind != placement_object_kind_t::actor
@@ -259,14 +259,16 @@ mesh_node_host_service_t::complete_remote_actor_creation (
                   user_spot_terminal::map_user_spot_operation_failure (completed_remote.terminal,
                                                                        {}, true),
                   "Remote Actor creation transport did not complete");
-            } else if (completed_remote.reply.header.terminal_result != 0
+            } else if (completed_remote.reply.header.terminal_result
+                         != protocol::pb::REQUEST_TERMINAL_RESULT_OK
                        && completed_remote.reply.header.failure_code
                             == static_cast<std::uint32_t> (
-                              protocol::framework_error_code::routeNotConnected)) {
+                              protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)) {
                 //  Actor model §6.3: the target has no Entry Spot accepting the type; it ended
                 //  the creation before the factory and cancelled the reservation.
                 co_return remote_result_t::success (std::nullopt);
-            } else if (completed_remote.reply.header.terminal_result != 0) {
+            } else if (completed_remote.reply.header.terminal_result
+                       != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
                 //  A carried wire terminal + fine failure code classifies via the
                 //  shared ownership-aware remote-reply mapper (spec 32:83-118,
                 //  99-108) — e.g. Busy+None -> Unavailable and workerTimedOut ->
@@ -282,7 +284,7 @@ mesh_node_host_service_t::complete_remote_actor_creation (
                 std::optional<message_t> rejected_reply;
                 if (completed_remote.application_reply)
                     rejected_reply = message_t::from_raw (
-                      zlink::message_t::from (completed_remote.application_reply->payload_bytes ()),
+                      protocol::encode_service_payload_frame (*completed_remote.application_reply),
                       _serializers);
                 co_return remote_result_t::success (
                   actor_create_rejected_t{std::move (rejected_reply)});
@@ -315,7 +317,7 @@ mesh_node_host_service_t::complete_remote_actor_creation (
                 std::optional<message_t> reply;
                 if (completed_remote.application_reply)
                     reply = message_t::from_raw (
-                      zlink::message_t::from (completed_remote.application_reply->payload_bytes ()),
+                      protocol::encode_service_payload_frame (*completed_remote.application_reply),
                       _serializers);
                 co_return remote_result_t::success (
                   actor_create_created_t{created, std::move (reply)});
@@ -369,8 +371,8 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
     }
     if (!joined) {
         const auto failed_envelope =
-          actor_terminal_envelope (terminal_codec::request_terminal_result_t::internalError,
-                                   terminal_codec::framework_error_code_t::actorCreateFailed,
+          actor_terminal_envelope (service::v1::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                                   service::v1::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED,
                                    std::nullopt, std::nullopt, std::nullopt);
         const creation_terminal_publication_t failed_publication{operation, failed_envelope,
                                                                  operation_deadline};
@@ -388,9 +390,9 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
         terminal_reply = protocol::application_payload_t{stable_type, "application/octet-stream",
                                                          joined.value ().reply.to_bytes ()};
     const auto envelope = actor_terminal_envelope (
-      terminal_codec::request_terminal_result_t::ok, terminal_codec::framework_error_code_t::none,
-      accepted ? terminal_codec::actor_create_result_t::created
-               : terminal_codec::actor_create_result_t::rejected,
+      service::v1::REQUEST_TERMINAL_RESULT_OK, std::nullopt,
+      accepted ? protocol::actor_create_result_t::created
+               : protocol::actor_create_result_t::rejected,
       accepted ? std::make_optional (created) : std::nullopt, terminal_reply);
     const creation_terminal_publication_t publication{operation, envelope, operation_deadline};
     object_creation_completion_t completion;

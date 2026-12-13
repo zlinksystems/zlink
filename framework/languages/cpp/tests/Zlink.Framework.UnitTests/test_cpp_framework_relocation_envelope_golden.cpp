@@ -1,15 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-// Golden conformance pin for the relocation-envelope-v1 logical stream
-// (28-relocation-flow.md §4.2). This test consumes
-// golden/relocation-envelope-v1.json directly, decodes the logical hex
-// stream with the production codec, verifies every decoded field against
-// the golden's declared decode, re-encodes the decoded model byte-exactly,
-// and checks the store-derived participant inventory ordering
-// (participantId = sorted-UTF-8-authority-key index + 1) against the
-// golden's declared inventory, following the store-record golden test's
-// conventions.
+#include "service-wire-v1.pb.h"
 
+#include "../support/frozen_record_fixture.hpp"
 #include "runtime/protocol/relocation_envelope_codec.hpp"
 #include "runtime/stateful/maintenance_runtime.hpp"
 
@@ -17,9 +10,13 @@
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
+#include <google/protobuf/io/coded_stream.h>
 #include <iostream>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace
@@ -47,17 +44,6 @@ std::vector<std::uint8_t> from_hex (const std::string &value)
     return result;
 }
 
-std::uint64_t u64 (const nlohmann::json &value)
-{
-    return std::stoull (value.get<std::string> ());
-}
-
-std::vector<std::uint8_t> fixture_bytes (const nlohmann::json &value)
-{
-    const auto text = value.get<std::string> ();
-    return {text.begin (), text.end ()};
-}
-
 int failures = 0;
 
 void require (bool condition, const char *message)
@@ -78,184 +64,147 @@ int main ()
         return EXIT_FAILURE;
     nlohmann::json golden;
     input >> golden;
-    require (golden.at ("format").get<std::string> () == "relocation-envelope-v1",
-             "golden format tag must match");
+    require (golden.at ("format") == "relocation-envelope-v2", "golden format tag must match");
+    const auto &fixture = golden.at ("canonical").at (0);
+    const auto stream = from_hex (fixture.at ("streamHex").get<std::string> ());
+    const auto length = fixture.at ("streamLength").get<std::size_t> ();
+    const auto crc = fixture.at ("streamCrc32c").get<std::uint32_t> ();
+    protocol::frozen_record_t saved;
+    saved.kind = protocol::frozen_record_kind_t::spot_request;
+    saved.source = {"request-source", 6, {'n'}, 1};
+    saved.operation = {0, 42};
+    saved.operation_kind = ::zlink::framework::service::v1::MESH_OPERATION_KIND_SPOT_REQUEST;
+    saved.reply_route_id = 99;
+    saved.target = protocol::frozen_target_identity_t{
+      protocol::relocation_object_kind_t::user_spot, "room", 1, {'m'}, 2, 7, 1};
+    saved.application.emplace ("ChatRequest", "application/json",
+                               std::vector<std::uint8_t>{'{', '"', 'i', 'd', '"', ':', '1', '}'});
+    const protocol::relocation_envelope_t expected{
+      {0, 9},
+      {protocol::relocation_object_kind_t::user_spot, {}, "room", 1, 7},
+      1,
+      {{1, true, {}}, {2, true, {'{', '}'}}, {3, false, {}}},
+      {{2, 1, protocol::freeze_saved_record (saved)}},
+      {{3, "heartbeat", "HeartbeatTimer", 1000, 1, 1, false, 4, 5, 1760000000000ULL}},
+      {{3, 2, "heartbeat", 5, 6, 1760000000000ULL, 1}},
+      {{1, {'s'}, 3, "session-owner", 4, {'c'}, 2}}};
 
-    const auto logical = from_hex (golden.at ("logicalHex").get<std::string> ());
-    protocol::relocation_envelope_t envelope;
-    try {
-        envelope = protocol::decode_relocation_envelope (logical);
+    std::uint32_t encoded_crc = 0;
+    require (protocol::encode_relocation_envelope (expected, &encoded_crc) == stream,
+             "v2 encoder must match every golden header and payload byte");
+    require (encoded_crc == crc, "v2 stream encoder must accumulate the golden checksum");
+    protocol::relocation_stream_reader_t reader (length, crc);
+    reader.push (stream);
+    const auto envelope = reader.finish ();
+    require (envelope == expected, "v2 decoder must preserve every golden field");
+    require (envelope.saved_work.size () == 1
+               && protocol::project_saved_record (
+                    std::get<protocol::stored_frozen_record_t> (envelope.saved_work.front ().record)) == saved,
+             "v2 saved work must project every golden execution field");
+    require (protocol::encode_relocation_envelope (envelope) == stream,
+             "restored v2 saved work must retain every golden header and payload byte");
+    google::protobuf::io::CodedInputStream coded (stream.data (), static_cast<int> (stream.size ()));
+    // The golden has a Root and three ApplicationState entries before SavedWork.
+    for (int index = 0; index < 4; ++index) {
+        int header_size = 0;
+        zlink::framework::service::v1::RelocationRecordHeader header;
+        require (coded.ReadVarintSizeAsInt (&header_size), "golden header length must be present");
+        const auto previous_limit = coded.PushLimit (header_size);
+        require (header.ParseFromCodedStream (&coded), "golden header must parse");
+        coded.PopLimit (previous_limit);
+        require (coded.Skip (static_cast<int> (header.payload_length ())),
+                 "golden record must carry its declared payload");
     }
-    catch (const std::exception &error) {
-        std::cerr << "decode failed: " << error.what () << '\n';
-        return EXIT_FAILURE;
+    const auto saved_offset = coded.CurrentPosition ();
+    int saved_header_size = 0;
+    zlink::framework::service::v1::RelocationRecordHeader saved_header;
+    require (coded.ReadVarintSizeAsInt (&saved_header_size), "saved header length must be present");
+    const auto saved_limit = coded.PushLimit (saved_header_size);
+    require (saved_header.ParseFromCodedStream (&coded) && saved_header.has_saved_work (),
+             "golden SavedWork header must parse");
+    coded.PopLimit (saved_limit);
+    require (coded.Skip (static_cast<int> (saved_header.payload_length ())),
+             "golden SavedWork must carry its declared payload");
+    auto saved_source = expected;
+    saved_source.saved_work.front ().record =
+      std::vector<std::uint8_t> (stream.begin () + saved_offset,
+                                 stream.begin () + coded.CurrentPosition ());
+    require (protocol::encode_relocation_envelope (saved_source) == stream,
+             "stored SavedWork must match the independent v2 golden bytes");
+    const auto payload = std::span<const std::uint8_t> (stream).subspan (
+      coded.CurrentPosition () - saved_header.payload_length (), saved_header.payload_length ());
+    auto remapped = saved_header;
+    remapped.mutable_saved_work ()->set_participant_id (1);
+    remapped.mutable_saved_work ()->set_order (2);
+    saved_source.saved_work.front ().record =
+      zlink::framework::tests::frame_relocation_record (remapped, payload);
+    require (protocol::encode_relocation_envelope (saved_source) == stream,
+             "valid original SavedWork can be assigned to the envelope participant and order");
+    for (const auto order : {std::uint64_t{0}, std::numeric_limits<std::uint64_t>::max ()}) {
+        auto invalid_destination = saved_source;
+        invalid_destination.saved_work.front ().order = order;
+        try {
+            (void) protocol::encode_relocation_envelope (invalid_destination);
+            require (false, "SavedWork writer must reject an out-of-range destination order");
+        }
+        catch (const protocol::service_wire_error_t &) {
+        }
     }
-
-    const auto &decoded = golden.at ("decoded");
-    require (envelope.relocation.high == u64 (decoded.at ("relocationHigh"))
-               && envelope.relocation.low == u64 (decoded.at ("relocationLow")),
-             "relocation id must match");
-    const auto &object = decoded.at ("object");
-    require (object.at ("objectKind").get<std::string> () == "userSpot"
-               && envelope.object.kind == protocol::relocation_object_kind_t::user_spot,
-             "object kind must match");
-    require (envelope.object.object_id == object.at ("spotIdUtf8Fixture").get<std::string> (),
-             "object id must match");
-    require (envelope.object.object_generation == u64 (object.at ("spotGeneration")),
-             "object generation must match");
-    require (envelope.object.expected_authority_owner_generation
-               == u64 (object.at ("expectedAuthorityOwnerGeneration")),
-             "object owner generation must match");
-    require (envelope.application_version
-               == static_cast<std::int64_t> (u64 (decoded.at ("applicationVersion"))),
-             "application version must match");
-
-    const auto &states = decoded.at ("applicationStates");
-    require (envelope.application_states.size () == states.size (),
-             "application state count must match");
-    for (std::size_t index = 0;
-         index < states.size () && index < envelope.application_states.size (); ++index) {
-        const auto &expected = states[index];
-        const auto &actual = envelope.application_states[index];
-        require (actual.participant_id == u64 (expected.at ("participantId")),
-                 "state participant id must match");
-        const auto &application = expected.at ("applicationState");
-        const auto has_state = application.at ("hasState").get<bool> ();
-        require (actual.has_state == has_state, "state presence must match");
-        if (has_state)
-            require (actual.state == fixture_bytes (application.at ("payloadUtf8Fixture")),
-                     "state payload must match");
+    for (const bool corrupt_order : {false, true}) {
+        auto invalid = saved_header;
+        if (corrupt_order)
+            invalid.mutable_saved_work ()->clear_order ();
         else
-            require (actual.state.empty (), "an absent state must decode empty");
-    }
-
-    const auto &saved_work = decoded.at ("savedWork");
-    require (envelope.saved_work.size () == saved_work.size (), "saved work count must match");
-    for (std::size_t index = 0; index < saved_work.size () && index < envelope.saved_work.size ();
-         ++index) {
-        const auto &expected = saved_work[index];
-        const auto &actual = envelope.saved_work[index];
-        require (actual.participant_id == u64 (expected.at ("participantId")),
-                 "saved work participant must match");
-        require (actual.order == u64 (expected.at ("order")), "saved work order must match");
-        const auto &record = expected.at ("record");
-        require (record.at ("recordKind").get<std::string> () == "spotRequest"
-                   && actual.record.kind == protocol::frozen_record_kind_t::spot_request,
-                 "record kind must match");
-        const auto &source = record.at ("source");
-        require (source.at ("sourceKind").get<std::string> () == "node"
-                   && actual.record.source_kind == protocol::frozen_source_kind_t::node,
-                 "record source kind must match");
-        require (actual.record.source.node_routing_id
-                   == fixture_bytes (source.at ("sourceNodeRidUtf8Fixture")),
-                 "record source node rid must match");
-        require (actual.record.source.node_generation == u64 (source.at ("sourceNodeGeneration")),
-                 "record source node generation must match");
-        require (actual.record.source.owner_id == source.at ("sourceOwnerId").get<std::string> (),
-                 "record source owner must match");
-        require (actual.record.source.lease_generation
-                   == u64 (source.at ("sourceOwnerLeaseGeneration")),
-                 "record source lease must match");
-        require (record.at ("metadata").is_null () == !actual.record.has_metadata,
-                 "record metadata presence must match");
-        require (actual.record.operation.high == u64 (record.at ("operationId").at ("high"))
-                   && actual.record.operation.low == u64 (record.at ("operationId").at ("low")),
-                 "record operation id must match");
-        require (record.at ("operationKind").get<std::string> () == "spotRequest"
-                   && actual.record.operation_kind == 3,
-                 "record operation kind must match");
-        require (actual.record.reply_route_id
-                   == std::optional<std::uint64_t>{u64 (record.at ("replyRouteId"))},
-                 "record reply route must match");
-        const auto &body = record.at ("body");
-        const auto &target_spot = body.at ("targetSpot");
-        require (actual.record.target.has_value (), "record target must decode");
-        if (actual.record.target) {
-            require (actual.record.target->object_id
-                         == target_spot.at ("spotIdUtf8Fixture").get<std::string> ()
-                       && actual.record.target->object_generation
-                            == u64 (target_spot.at ("spotGeneration"))
-                       && actual.record.target->target_node_routing_id
-                            == fixture_bytes (target_spot.at ("targetNodeRidUtf8Fixture"))
-                       && actual.record.target->target_node_generation
-                            == u64 (target_spot.at ("targetNodeGeneration"))
-                       && actual.record.target->authority_owner_generation
-                            == u64 (target_spot.at ("expectedAuthorityOwnerGeneration"))
-                       && actual.record.target->owner_lease_generation
-                            == u64 (target_spot.at ("expectedOwnerLeaseGeneration")),
-                     "record target fence must match");
+            invalid.mutable_saved_work ()->clear_participant_id ();
+        auto bytes = zlink::framework::tests::frame_relocation_record (invalid, payload);
+        try {
+            (void) protocol::decode_saved_record (bytes);
+            require (false, "SavedWork reader must reject the original zero identity");
         }
-        const auto &payload = body.at ("payload");
-        require (actual.record.application.has_value (), "record payload must decode");
-        if (actual.record.application) {
-            require (actual.record.application->packet_name ()
-                         == payload.at ("packetName").get<std::string> ()
-                       && actual.record.application->content_type ()
-                            == payload.at ("contentType").get<std::string> ()
-                       && actual.record.application->payload_bytes ()
-                            == fixture_bytes (payload.at ("payloadUtf8Fixture")),
-                     "record application payload must match");
+        catch (const protocol::service_wire_error_t &) {
+        }
+        saved_source.saved_work.front ().record = std::move (bytes);
+        try {
+            (void) protocol::encode_relocation_envelope (saved_source);
+            require (false, "SavedWork writer must reject the original zero identity");
+        }
+        catch (const protocol::service_wire_error_t &) {
         }
     }
-
-    const auto &timers = decoded.at ("timerRegistrations");
-    require (envelope.timer_registrations.size () == timers.size (),
-             "timer registration count must match");
-    for (std::size_t index = 0;
-         index < timers.size () && index < envelope.timer_registrations.size (); ++index) {
-        const auto &expected = timers[index];
-        const auto &actual = envelope.timer_registrations[index];
-        require (actual.participant_id == u64 (expected.at ("participantId"))
-                   && actual.name == expected.at ("name").get<std::string> ()
-                   && actual.handler_type == expected.at ("handlerType").get<std::string> ()
-                   && actual.period_milliseconds == u64 (expected.at ("periodMilliseconds"))
-                   && (expected.at ("overrunPolicy").get<std::string> () != "skipLateTicks"
-                       || actual.overrun_policy == 1)
-                   && actual.max_catch_up_ticks == u64 (expected.at ("maxCatchUpTicks"))
-                   && actual.stop_on_unhandled_exception
-                        == expected.at ("stopOnUnhandledException").get<bool> ()
-                   && actual.last_completed_delivery_index
-                        == u64 (expected.at ("lastCompletedDeliveryIndex"))
-                   && actual.last_completed_scheduled_index
-                        == u64 (expected.at ("lastCompletedScheduledIndex"))
-                   && actual.next_scheduled_at_unix_milliseconds
-                        == u64 (expected.at ("nextScheduledAtUnixMilliseconds")),
-                 "timer registration fields must match");
+    for (std::size_t split = 0; split <= stream.size (); ++split) {
+        protocol::relocation_stream_reader_t reader (length, crc);
+        const std::span<const std::uint8_t> view (stream);
+        reader.push (view.first (split));
+        reader.push (view.subspan (split));
+        require (reader.finish () == expected, "two-chunk stream must preserve the envelope");
     }
+    protocol::relocation_stream_reader_t byte_reader (length, crc);
+    for (const auto &byte : stream)
+        byte_reader.push ({&byte, 1});
+    require (byte_reader.finish () == expected, "single-byte chunks must preserve the envelope");
 
-    const auto &pending = decoded.at ("pendingTimerTicks");
-    require (envelope.pending_timer_ticks.size () == pending.size (),
-             "pending tick count must match");
-    for (std::size_t index = 0;
-         index < pending.size () && index < envelope.pending_timer_ticks.size (); ++index) {
-        const auto &expected = pending[index];
-        const auto &actual = envelope.pending_timer_ticks[index];
-        require (actual.participant_id == u64 (expected.at ("participantId"))
-                   && actual.order == u64 (expected.at ("order"))
-                   && actual.timer_name == expected.at ("timerName").get<std::string> ()
-                   && actual.delivery_index == u64 (expected.at ("deliveryIndex"))
-                   && actual.scheduled_index == u64 (expected.at ("scheduledIndex"))
-                   && actual.scheduled_at_unix_milliseconds
-                        == u64 (expected.at ("scheduledAtUnixMilliseconds"))
-                   && actual.skipped_ticks == u64 (expected.at ("skippedTicks")),
-                 "pending timer tick fields must match");
-    }
-
-    // Byte-exact re-encode of every decoded golden field.
-    try {
-        require (protocol::encode_relocation_envelope (envelope) == logical,
-                 "re-encoded stream must be byte-exact");
-    }
-    catch (const std::exception &error) {
-        std::cerr << "re-encode failed: " << error.what () << '\n';
-        ++failures;
+    for (const auto &rejected : golden.at ("reject")) {
+        const auto bytes = from_hex (rejected.at ("streamHex").get<std::string> ());
+        protocol::relocation_stream_reader_t reader (
+          rejected.at ("declaredBytes").get<std::uint64_t> (),
+          rejected.at ("expectedCrc32c").get<std::uint32_t> ());
+        try {
+            reader.push (bytes);
+            (void) reader.finish ();
+            require (false, "invalid golden relocation stream accepted");
+        }
+        catch (const protocol::service_wire_error_t &error) {
+            const auto rule = rejected.at ("rule").get<std::string> () + ": ";
+            require (std::string_view (error.what ()).starts_with (rule),
+                     "validator rejected the fixture with the wrong rule");
+        }
     }
 
     // Store-derived participant inventory ordering: participantId is the
     // zero-based index plus one after sorting by UTF-8 authority-key bytes.
     // The golden's inventory fixtures are "actor:z" < "actor:é" < "spot:a".
     {
-        const auto &inventory = golden.at ("participantAuthorityKeyInventory");
+        const auto &inventory = golden.at ("passthrough").at ("participantAuthorityKeyInventory");
         require (inventory.size () == 3
                    && inventory[0].at ("authorityKeyUtf8Fixture").get<std::string> () == "actor:z"
                    && inventory[1].at ("authorityKeyUtf8Fixture").get<std::string> () == "actor:é"

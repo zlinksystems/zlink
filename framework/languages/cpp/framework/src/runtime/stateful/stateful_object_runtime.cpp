@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
 #include "runtime/stateful/stateful_object_runtime.hpp"
 #include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/execution/serial_application_record.hpp"
@@ -11,7 +12,6 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdlib>
-#include <service_wire_constants.hpp>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
@@ -135,7 +135,9 @@ void stateful_object_runtime_t::replace_placement_candidates (
 {
     if (std::any_of (candidates.begin (), candidates.end (),
                      [] (const placement_candidate_t &candidate) {
-                         return candidate.weight < 0 || candidate.weight > 10000;
+                         return candidate.weight < 0
+                                || candidate.weight
+                                     > static_cast<int> (protocol::service_wire::BOUNDS.weightMax);
                      }))
         throw std::invalid_argument ("placement weight must be in range 0..10000");
     return _lane.run ([&, this] () -> void { _candidates = std::move (candidates); }).get ();
@@ -150,7 +152,8 @@ task_t<create_result_t> stateful_object_runtime_t::begin_create_async (create_re
 {
     return _lane.run_task ([this, request = std::move (request)] () -> create_result_t {
         if (!valid_text (request.key) || !valid_text (request.stable_type)
-            || request.creation_request.size () > protocol::creationIntentBytes) {
+            || request.creation_request.size ()
+                 > protocol::service_wire::BOUNDS.creationIntentBytes) {
             return {create_status_t::failed, stateful_error_t::invalid, 0, {}, false};
         }
         if (_maintenance_inventory_active) {
@@ -229,7 +232,7 @@ task_t<create_result_t> stateful_object_runtime_t::begin_reserved_object_async (
             || !valid_text (reserved.key) || !valid_text (stable_type)
             || reserved.object_generation == 0 || reserved.authority_owner_generation == 0
             || !valid_text (reserved.mesh_name) || !valid_text (reserved.node_id)
-            || creation_request.size () > protocol::creationIntentBytes) {
+            || creation_request.size () > protocol::service_wire::BOUNDS.creationIntentBytes) {
             return {create_status_t::failed, stateful_error_t::invalid, 0, {}, false};
         }
         if (_maintenance_inventory_active) {
@@ -660,8 +663,8 @@ stateful_error_t match_relocation_follow_source (const object_ref_t &source,
 
 task_t<stateful_error_t> stateful_object_runtime_t::forward_committed_instance_spot (
   const protocol::instance_spot_activation_header_t &header,
-  const std::optional<std::vector<std::uint8_t>> &metadata,
-  const zlink::message_t &payload)
+  const std::optional<std::map<std::string, std::string>> &metadata,
+  const protocol::application_payload_t &payload)
 {
     std::function<void (const object_ref_t &, const turn_record_t &)> forward;
     object_ref_t owner;
@@ -691,7 +694,7 @@ task_t<stateful_error_t> stateful_object_runtime_t::forward_committed_instance_s
     if (forward)
         forward (owner, turn_record_t{.instance_follow =
                                         std::make_shared<const ready_instance_spot_send_t> (
-                                          header, metadata, payload.copy ())});
+                                          header, metadata, payload)});
     co_return result;
 }
 

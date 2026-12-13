@@ -69,8 +69,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
-
 namespace
 {
 using detail::actor_request_dedup_prefix;
@@ -315,7 +313,7 @@ task_t<bool> spot_node_runtime_t::materialize_actor_relocation_state (
                                       .run ([&] {
                                           return context->node
                                                    ? context->node->native_node.lock ()
-                                                   : std::shared_ptr<service::mesh_node_t>{};
+                                                   : std::shared_ptr<runtime::host::mesh_node_t>{};
                                       })
                                       .get ();
     const auto target_node_generation =

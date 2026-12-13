@@ -30,7 +30,6 @@
 
 namespace zlink::framework
 {
-namespace service = runtime::host;
 
 namespace
 {
@@ -63,8 +62,8 @@ task_t<T> run_close_step (std::function<task_t<T> ()> step, const detail::task_s
 } // namespace
 
 void spot_context_state_t::close_now (
-  service::spot_close_begin_t begin,
-  service::spot_close_done_t done,
+  runtime::host::spot_close_begin_t begin,
+  runtime::host::spot_close_done_t done,
   detail::task_scheduler_t resume,
   spot_close_reason_t reason,
   std::shared_ptr<spot_serial_executor_t::preparation_t> operation,
@@ -147,12 +146,12 @@ void spot_context_state_t::close_now (
         for (auto &waiter : merged)
             waiter (result);
     };
-    service::after_close_step (
-      run_close_step<service::spot_close_commit_t> (
+    runtime::host::after_close_step (
+      run_close_step<runtime::host::spot_close_commit_t> (
         begin ? std::move (begin) : start.authority_begin, resume),
       resume,
       [self = shared_from_this (), owner, token, settle, reason, resume, operation, deadline,
-       cleanup_cancellation] (result_t<service::spot_close_commit_t> commit) mutable {
+       cleanup_cancellation] (result_t<runtime::host::spot_close_commit_t> commit) mutable {
           if (!commit) {
               settle (result_t<bool>::failure (commit.error_kind (),
                                                commit.error () ? commit.error ()->what ()
@@ -178,7 +177,7 @@ void spot_context_state_t::run_local_close_steps (
   std::function<task_t<bool> ()> release,
   std::function<task_t<authority_snapshot_t> ()> reincarnate,
   std::function<task_t<bool> (const authority_snapshot_t &)> discard_reincarnation,
-  service::spot_close_done_t done,
+  runtime::host::spot_close_done_t done,
   detail::task_scheduler_t resume,
   spot_close_reason_t reason,
   std::shared_ptr<spot_serial_executor_t::preparation_t> operation,
@@ -262,7 +261,7 @@ void spot_context_state_t::run_local_close_steps (
         auto pending = self->serial_queue ? self->serial_queue->first_pending_message_or_close ()
                                           : task_t<std::shared_ptr<const void>> (
                                               result_t<std::shared_ptr<const void>>::success ({}));
-        service::after_close_step (
+        runtime::host::after_close_step (
           std::move (pending), resume,
           [self, owner, done, release, reincarnate, discard_reincarnation, resume,
            operation] (result_t<std::shared_ptr<const void>> probed) mutable {
@@ -278,7 +277,7 @@ void spot_context_state_t::run_local_close_steps (
                       ? self->serial_queue->pending_messages ()
                       : task_t<std::vector<std::shared_ptr<const void>>> (
                           result_t<std::vector<std::shared_ptr<const void>>>::success ({}));
-                  service::after_close_step (
+                  runtime::host::after_close_step (
                     std::move (pending), resume,
                     [self, owner, failure, done, terminal] (
                       result_t<std::vector<std::shared_ptr<const void>>> messages) mutable {
@@ -333,7 +332,7 @@ void spot_context_state_t::run_local_close_steps (
                   })
                   .get ();
               if (original && !boundary && reincarnate) {
-                  service::after_close_step (
+                  runtime::host::after_close_step (
                     run_close_step<authority_snapshot_t> (reincarnate, resume), resume,
                     [self, owner, done, resume, original, discard_reincarnation, fail_pending,
                      operation] (result_t<authority_snapshot_t> snapshot) {
@@ -346,7 +345,7 @@ void spot_context_state_t::run_local_close_steps (
                             return;
                         }
                         const auto next = snapshot.value ();
-                        service::after_close_step (
+                        runtime::host::after_close_step (
                           run_close_step<bool> (
                             [self, owner, next, original, operation] () -> task_t<bool> {
                                 return initialize_reincarnation_t::run (self, owner, next, original,
@@ -360,7 +359,7 @@ void spot_context_state_t::run_local_close_steps (
                                   done (initialized);
                                   return;
                               }
-                              service::after_close_step (
+                              runtime::host::after_close_step (
                                 run_close_step<bool> (
                                   [discard_reincarnation, next] {
                                       return discard_reincarnation (next);
@@ -380,7 +379,7 @@ void spot_context_state_t::run_local_close_steps (
                     });
                   return;
               }
-              service::after_close_step (
+              runtime::host::after_close_step (
                 run_close_step<bool> (release, resume), resume,
                 [done, owner, self, original, boundary,
                  fail_pending] (result_t<bool> result) mutable {
@@ -414,7 +413,7 @@ void spot_context_state_t::run_local_close_steps (
         }
         // Host relocation §14: keep membership through OnClosing, then use
         // the Actor owner to retire each member before releasing the Spot.
-        service::after_close_step (
+        runtime::host::after_close_step (
           run_close_step<bool> (
             [self, owner] () -> task_t<bool> {
                 const auto node = owner;
@@ -456,7 +455,7 @@ void spot_context_state_t::run_local_close_steps (
         auto on_closing =
           owner->lane.run ([&] { return std::exchange (lifecycle.on_closing, {}); }).get ();
         if (on_closing && instance) {
-            service::after_close_step (
+            runtime::host::after_close_step (
               invoke_spot_closing (std::move (on_closing), instance.get (),
                                    spot_closing_context_t{reason, deadline}, cleanup_cancellation),
               resume,

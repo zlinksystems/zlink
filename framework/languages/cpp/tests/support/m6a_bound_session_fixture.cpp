@@ -1,8 +1,12 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_control_fixture.hpp"
+
 #include "m6a_bound_session_fixture.hpp"
 #include <cassert>
 #include <utility>
+
+namespace wire_pb = ::zlink::framework::service::v1;
 
 namespace zlink::framework::test::m6a
 {
@@ -21,7 +25,8 @@ bound_session_bind_request (const mesh::service_node_descriptor_t &target, std::
 void complete_bound_session_bind (
   mesh::raw_mesh_node_owner_t &source,
   mesh::raw_mesh_node_owner_t &target,
-  std::future<std::pair<foundation::operation_terminal_t, std::vector<std::uint8_t>>> &completion,
+  std::future<std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>>
+    &completion,
   std::string_view expected_actor)
 {
     std::shared_ptr<mesh::service_mailbox_claim_t> claim;
@@ -38,7 +43,7 @@ void complete_bound_session_bind (
     assert (claim && claim->records.size () == 1);
     const auto &record = (*claim->records.front ());
     const auto decoded =
-      protocol::decode_bound_session_bind (protocol::message_bytes (record.parts ().front ()));
+      ::zlink::framework::test::decode_bound_session_bind (protocol::message_bytes (record.parts ().front ()));
     assert (decoded.actor.actor_id == expected_actor);
     assert (record.correlation && decoded.correlation == *record.correlation);
     const auto accepted =
@@ -46,7 +51,8 @@ void complete_bound_session_bind (
         ? std::make_optional (protocol::stream_bind_reply_tail_t{
             decoded.binding.generation, decoded.actor.authority_owner_generation})
         : std::nullopt;
-    assert (target.reply_bound_session_bind (record, 0, 0, accepted));
+    assert (target.reply_bound_session_bind (record, wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                             wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED, accepted));
     assert (target.mailbox ().release (*claim));
 
     const auto completion_deadline = std::chrono::steady_clock::now () + 2s;
@@ -57,11 +63,14 @@ void complete_bound_session_bind (
         assert (pumped != mesh::raw_mesh_pump_result_t::protocol_error);
     }
     assert (completion.wait_for (0ms) == std::future_status::ready);
-    const auto settled = completion.get ();
+    auto settled = completion.get ();
     assert (settled.first == foundation::operation_terminal_t::completed);
-    const auto reply = protocol::decode_reply_header (settled.second);
-    assert (reply.terminal_result == 0 && reply.failure_code == 0);
-    if (accepted)
-        assert (protocol::decode_stream_bind_reply (settled.second).binding == accepted);
+    const auto *reply = settled.second.reply_status ();
+    assert (reply && reply->terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK
+            && reply->failure_code == wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED);
+    if (accepted) {
+        const auto *bind = settled.second.typed_reply<protocol::stream_bind_reply_t> ();
+        assert (bind && bind->binding == accepted);
+    }
 }
 }

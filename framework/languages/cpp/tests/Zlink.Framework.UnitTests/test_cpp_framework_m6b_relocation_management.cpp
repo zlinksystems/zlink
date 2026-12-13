@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/reply_failure_fixture.hpp"
+#include "service-wire-v1.pb.h"
+
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "../support/m6b_cases.hpp"
 #include "../support/m6b_host_access.hpp"
@@ -28,6 +31,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+namespace wire_pb = ::zlink::framework::service::v1;
 
 namespace mesh = zlink::framework::runtime::mesh;
 namespace protocol = zlink::framework::runtime::protocol;
@@ -249,8 +254,15 @@ void verify_pending_relocation_management_bounds_dispatch_wait ()
     const protocol::relocation_coordinator_fence_t coordinator{
       "management-owner", 7, local.node_routing_id, local.lifecycle_generation, "management-store"};
     const protocol::request_source_fence_t source{"request-owner", 9, bytes ("source"), 11};
-    const protocol::reply_relay_t relay{
-      {1, 2}, 3, {4, 5}, 6, coordinator, 7, 8, 0, protocol::framework_error_code::none};
+    const protocol::reply_relay_t relay{{1, 2},
+                                        3,
+                                        {4, 5},
+                                        6,
+                                        coordinator,
+                                        7,
+                                        8,
+                                        wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                        protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
     assert (host->relocation_wire ().register_terminal_target (
       {relay, source, std::nullopt, [] (protocol::reply_relay_ack_status_t) { return true; },
        [] { return true; }}));
@@ -284,8 +296,15 @@ void verify_failed_relay_persistence_rearms_dispatch_wait ()
           "management-owner", 7, local.node_routing_id, local.lifecycle_generation,
           "management-store"};
         const protocol::request_source_fence_t source{"request-owner", 9, bytes ("source"), 11};
-        const protocol::reply_relay_t relay{
-          {1, 2}, 3, {4, 5}, 6, coordinator, 7, 8, 0, protocol::framework_error_code::none};
+        const protocol::reply_relay_t relay{{1, 2},
+                                            3,
+                                            {4, 5},
+                                            6,
+                                            coordinator,
+                                            7,
+                                            8,
+                                            wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                            protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
         std::promise<void> persist_entered;
         auto entered = persist_entered.get_future ();
         std::promise<void> release_persist;
@@ -300,7 +319,7 @@ void verify_failed_relay_persistence_rearms_dispatch_wait ()
            [&] (protocol::reply_relay_ack_status_t) { return fail_persist (); }, fail_persist}));
         const protocol::reply_relay_ack_t ack{
           relay.relocation,     coordinator, relay.operation,
-          relay.reply_route_id, source,      protocol::reply_relay_ack_status_t::terminal_received};
+          relay.reply_route_id, source,      ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED};
         const auto record = mesh::service_mailbox_record_t::from_parts (
           "relay", mesh::service_mailbox_domain_t::infrastructure,
           zlink::framework::detail::backend::materialize_binding_parts (
@@ -344,8 +363,11 @@ void verify_relocation_assembly_rejects_mismatched_identity_chunk ()
       "coordinator", 7, bytes ("coordinator-node"), 9, "store-v1"};
     const protocol::relocation_object_t object{
       protocol::relocation_object_kind_t::actor, {}, "assembly-actor", 2, 4};
-    const std::vector<std::uint8_t> payload = bytes ("assembly-payload");
-    const auto manifest = stateful::plan_relocation_payload (payload, payload.size ());
+    const protocol::relocation_envelope_t envelope{
+      relocation, object, 1, {{1, true, bytes ("assembly-payload")}}};
+    std::uint32_t checksum = 0;
+    const auto payload = protocol::encode_relocation_envelope (envelope, &checksum);
+    const auto manifest = stateful::plan_relocation_payload (payload.size (), payload.size (), checksum);
     assert (manifest.chunk_count == 1);
 
     stateful::relocation_state_assembly_t assembly (relocation, 31, coordinator, object, manifest);
@@ -377,7 +399,7 @@ void verify_relocation_assembly_rejects_mismatched_identity_chunk ()
     assert (assembly.accept (matching) == stateful::relocation_assembly_result_t::completed);
     assert (assembly.complete ());
     assert (!assembly.failed ());
-    assert (assembly.take_payload () == payload);
+    assert (assembly.take_envelope () == envelope);
 }
 
 // Spec 28 §12: "On a checksum mismatch, the target doesn't proceed to CAS,
@@ -394,12 +416,15 @@ void verify_relocation_assembly_rejects_checksum_mismatch ()
       "coordinator", 7, bytes ("coordinator-node"), 9, "store-v1"};
     const protocol::relocation_object_t object{
       protocol::relocation_object_kind_t::actor, {}, "checksum-actor", 2, 4};
-    const std::vector<std::uint8_t> honest_payload = bytes ("honest-payload");
+    const protocol::relocation_envelope_t envelope{
+      relocation, object, 1, {{1, true, bytes ("honest-payload")}}};
+    std::uint32_t checksum = 0;
+    const auto honest_payload = protocol::encode_relocation_envelope (envelope, &checksum);
     // The manifest declares the checksum of the honest payload, exactly as
     // the source's plan_relocation_payload would when the sender computes
     // it from its own captured bytes.
     const auto manifest =
-      stateful::plan_relocation_payload (honest_payload, honest_payload.size ());
+      stateful::plan_relocation_payload (honest_payload.size (), honest_payload.size (), checksum);
     assert (manifest.chunk_count == 1);
 
     stateful::relocation_state_assembly_t assembly (relocation, 41, coordinator, object, manifest);
@@ -408,7 +433,8 @@ void verify_relocation_assembly_rejects_checksum_mismatch ()
     // bytes that don't hash to the manifest's checksum -- the contracted
     // fault-injection point spec 28 §12 describes: the wire bytes a target
     // actually receives diverge from what its own manifest declares.
-    const std::vector<std::uint8_t> corrupted_payload = bytes ("dishonest-payloadX");
+    auto corrupted_payload = honest_payload;
+    corrupted_payload.back () ^= 1;
     auto corrupted_chunk = stateful::make_relocation_state_chunk (
       relocation, 41, coordinator, object, corrupted_payload, 0, honest_payload.size ());
     assert (corrupted_chunk.chunk_data != honest_payload);
@@ -423,7 +449,7 @@ void verify_relocation_assembly_rejects_checksum_mismatch ()
     // and holds nothing an accidental subsequent read could restore from.
     assert (assembly.failed ());
     assert (!assembly.complete ());
-    assert (assembly.take_payload ().empty ());
+    assert (!assembly.take_envelope ());
 }
 
 void verify_relocation_id_generation_retries_collisions ()
@@ -490,7 +516,7 @@ void verify_draining_target_relocation_prepare (bool already_accepted)
        source_status.lifecycle_generation (), "prepare-store"},
       {target_status.routing_id ().to_bytes (), target_status.lifecycle_generation (),
        "prepare-owner", 7},
-      protocol::relocation_role_t::source,
+      protocol::pb::RELOCATION_ROLE_SOURCE,
       {protocol::relocation_object_kind_t::actor, {}, "prepare-actor", 1, 1},
       source_status.routing_id ().to_bytes (),
       source_status.lifecycle_generation (),
@@ -542,13 +568,15 @@ void verify_draining_target_relocation_prepare (bool already_accepted)
         assert (response.failed);
         const auto accepted = await_task (std::move (*initial));
         assert (accepted.failed);
-        assert (accepted.failed->failure_code
-                == static_cast<std::uint32_t> (protocol::framework_error_code::relocationDataLost));
+        assert (
+          accepted.failed->failure_code
+          == static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST));
         assert (response.failed->failure_code == accepted.failed->failure_code);
     } else {
         assert (response.failed);
-        assert (response.failed->failure_code
-                == static_cast<std::uint32_t> (protocol::framework_error_code::routeNotConnected));
+        assert (
+          response.failed->failure_code
+          == static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED));
     }
     target->close ();
     source->close ();
@@ -560,23 +588,23 @@ void verify_relocation_failure_code_classification_is_distinct ()
 {
     using zlink::framework::framework_error_kind_t;
     assert (host::classify_relocation_failure_code (
-              static_cast<std::uint32_t> (protocol::framework_error_code::relocationDataLost))
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST))
             == zlink::framework::framework_error_kind_t::data_lost);
     assert (host::classify_relocation_failure_code (
-              static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed))
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED))
             == zlink::framework::framework_error_kind_t::internal_failure);
     assert (host::classify_relocation_failure_reason (
-              static_cast<std::uint32_t> (protocol::framework_error_code::relocationDataLost))
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST))
             == stateful::relocation_reason_t::checksum_mismatch);
     // A remote node's full queue is not a source permit failure (spec 32:
     // foreign capacity classifies as Unavailable).
     assert (host::classify_relocation_failure_reason (
-              static_cast<std::uint32_t> (protocol::framework_error_code::workerQueueFull))
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL))
             == stateful::relocation_reason_t::restore_failed);
     assert (host::classify_relocation_failure_code (
-              static_cast<std::uint32_t> (protocol::framework_error_code::relocationDataLost))
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST))
             != host::classify_relocation_failure_code (
-              static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed)));
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED)));
     std::ifstream mapping_input (ZLINK_ERROR_MAPPING_CONFORMANCE_PATH);
     const auto fixture = nlohmann::json::parse (mapping_input);
     const std::map<std::string, framework_error_kind_t> kinds{
@@ -591,8 +619,10 @@ void verify_relocation_failure_code_classification_is_distinct ()
       {"DataLost", framework_error_kind_t::data_lost},
       {"InternalFailure", framework_error_kind_t::internal_failure}};
     for (const auto &row : fixture.at ("receive"))
-        assert (host::classify_relocation_failure_code (row.at ("failureCode"))
-                == kinds.at (row.at ("kind")));
+        assert (
+          host::classify_relocation_failure_code (zlink::framework::test::conformance_failure_code (
+            row.at ("failureCode").get<std::uint32_t> ()))
+          == kinds.at (row.at ("kind")));
     // An unrecognized wire code is internal_failure, not ignored/dropped.
     assert (host::classify_relocation_failure_code (999999u)
             == zlink::framework::framework_error_kind_t::internal_failure);

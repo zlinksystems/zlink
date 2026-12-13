@@ -162,9 +162,11 @@ void test_relocation_ready_boundary (test_context_t &test, ready_boundary_case_t
         bindings.push_back ({{actor.key, actor.object_generation},
                              {0, session_node.node_routing_id, session_node.lifecycle_generation,
                               "session-owner", 17, bytes ("bound-session"), 1}});
+    std::uint32_t checksum = 0;
     const auto payload = maintenance_runtime_t::encode_envelope (
-      {frozen_object_state_t{actor, "production.actor", {}, {}, {}}}, relocation, 1, bindings);
-    const auto manifest = plan_relocation_payload (payload, 1024);
+      {frozen_object_state_t{actor, "production.actor", {}, {}, {}}}, relocation, 1, bindings,
+      &checksum);
+    const auto manifest = plan_relocation_payload (payload.size (), 1024, checksum);
     const p::relocation_object_t object{p::relocation_object_kind_t::actor, "production.actor",
                                         actor.key, 1, 1};
     const p::relocation_prepare_t prepare{
@@ -172,7 +174,7 @@ void test_relocation_ready_boundary (test_context_t &test, ready_boundary_case_t
       target_node.lifecycle_generation,
       coordinator,
       {target_node.node_routing_id, target_node.lifecycle_generation, "target-owner", 9},
-      p::relocation_role_t::source,
+      p::pb::RELOCATION_ROLE_SOURCE,
       object,
       source_node.node_routing_id,
       source_node.lifecycle_generation,
@@ -195,12 +197,14 @@ void test_relocation_ready_boundary (test_context_t &test, ready_boundary_case_t
         {zlink::message_t::from (std::string ("early-relay"))})};
     const p::relocation_data_t relay_data{
       relocation,  target_node.lifecycle_generation,
-      coordinator, p::relocation_role_t::source,
-      object,      p::encode_frozen_application_record (accepted)};
-    const auto relay_record = mesh::service_mailbox_record_t::from_parts (
+      coordinator, p::pb::RELOCATION_ROLE_SOURCE,
+      object,      p::freeze_saved_record (p::summarize_frozen_application_record (accepted))};
+    auto relay_record = mesh::service_mailbox_record_t::from_parts (
       "boundary-target", mesh::service_mailbox_domain_t::infrastructure,
-      {zlink::message_t::from (p::encode_relocation_control (relay_data))},
+      p::encode_relocation_data_parts (relay_data),
       source_node.node_routing_id, std::nullopt, source_node.lifecycle_generation);
+    relay_record.relocation_control =
+      std::make_unique<p::relocation_control_t> (relay_data);
     auto ready = source.request_relocation_prepare (target_node.node_routing_id, prepare, 5s);
     for (std::uint32_t ordinal = 0; ordinal != manifest.chunk_count; ++ordinal)
         (void) await_task (source.send_relocation_control (
@@ -224,7 +228,7 @@ void test_relocation_ready_boundary (test_context_t &test, ready_boundary_case_t
         (void) await_task (source.send_relocation_control (
           target_node.node_routing_id,
           p::relocation_cutover_t{relocation, target_node.lifecycle_generation, coordinator,
-                                  p::relocation_role_t::source, object, 0, 0}));
+                                  p::pb::RELOCATION_ROLE_SOURCE, object, 0, 0}));
         (void) await_task (source.send_to_node_result (
           target_node.node_routing_id,
           p::application_payload_t::from_parts (
@@ -278,9 +282,10 @@ void test_relocation_ready_boundary (test_context_t &test, ready_boundary_case_t
         test.require (response.failed.has_value () && !response.ready,
                       "deadline or stop must send explicit failure before readiness");
         if (expired && response.failed)
-            test.require (response.failed->failure_code
-                            == static_cast<std::uint32_t> (p::framework_error_code::workerTimedOut),
-                          "an expired source deadline must preserve DeadlineExceeded");
+            test.require (
+              response.failed->failure_code
+                == static_cast<std::uint32_t> (p::pb::FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT),
+              "an expired source deadline must preserve DeadlineExceeded");
         test.require (aborts == 1
                         && target->objects ().inventory_async ().result ().value ().empty (),
                       "failed target readiness must discard staging exactly once");

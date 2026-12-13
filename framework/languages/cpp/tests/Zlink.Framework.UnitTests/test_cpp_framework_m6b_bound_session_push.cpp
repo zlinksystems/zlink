@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/stateful_ingress_fixture.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "../support/m6b_cases.hpp"
 #include "../support/m6b_mesh_fixture.hpp"
@@ -85,8 +86,8 @@ void verify_bound_session_push_uses_session_registry_when_gateway_projection_rej
                                 std::optional<protocol::stream_bind_reply_tail_t>)>
               submit_terminal_reply) {
             (void) submit_terminal_reply (
-              static_cast<std::uint32_t> (protocol::request_terminal_result::ok),
-              static_cast<std::uint32_t> (protocol::framework_error_code::none),
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED),
               protocol::stream_bind_reply_tail_t{bind.binding.generation,
                                                  bind.actor.authority_owner_generation});
             using bind_result_t = host::bound_session_bind_operation_result_t;
@@ -133,15 +134,13 @@ void verify_bound_session_push_uses_session_registry_when_gateway_projection_rej
                                     19, target.authority_owner_generation, 23},
       binding.binding_generation};
     const protocol::application_payload_t application{
-      std::string (protocol::framework_multipart_packet_name),
-      std::string (protocol::framework_multipart_content_type),
+      std::string (protocol::framework_multipart_packet_name_text ()),
+      std::string (protocol::framework_multipart_content_type_text ()),
       {0, 0, 0, 1, 0, 0, 0, 2, 0x7b, 0x7d}};
     auto queued = mesh::service_mailbox_record_t::from_parts (
       "bound-session:" + target.key, mesh::service_mailbox_domain_t::application,
-      zlink::framework::detail::backend::materialize_binding_parts (
-        {protocol::encode_bound_session_send (send),
-         protocol::encode_application_payload (application)}),
-      source_node.to_bytes (), std::nullopt, 19);
+      zlink::framework::test::stateful_route_frames (send, application), source_node.to_bytes (),
+      std::nullopt, 19);
     auto permit = jobs->try_reserve_supply ();
     assert (permit);
     queued.application_permit.emplace (std::move (*permit));
@@ -191,8 +190,8 @@ void verify_bound_session_push_admission_uses_only_session_owned_fields ()
                                 std::optional<protocol::stream_bind_reply_tail_t>)>
               submit_terminal_reply) {
             (void) submit_terminal_reply (
-              static_cast<std::uint32_t> (protocol::request_terminal_result::ok),
-              static_cast<std::uint32_t> (protocol::framework_error_code::none),
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED),
               protocol::stream_bind_reply_tail_t{bind.binding.generation,
                                                  bind.actor.authority_owner_generation});
             using bind_result_t = host::bound_session_bind_operation_result_t;
@@ -212,8 +211,8 @@ void verify_bound_session_push_admission_uses_only_session_owned_fields ()
                                              std::uint64_t) { return true; }});
 
     const protocol::application_payload_t application{
-      std::string (protocol::framework_multipart_packet_name),
-      std::string (protocol::framework_multipart_content_type),
+      std::string (protocol::framework_multipart_packet_name_text ()),
+      std::string (protocol::framework_multipart_content_type_text ()),
       {0, 0, 0, 1, 0, 0, 0, 2, 0x7b, 0x7d}};
     const auto noop_dispatch = [] (const host::ready_record_t &, const host::receive_record_t &,
                                    std::vector<zlink::message_t>, auto) {};
@@ -226,9 +225,7 @@ void verify_bound_session_push_admission_uses_only_session_owned_fields ()
         assert (session_owner->transport ().mailbox ().try_enqueue (
           mesh::service_mailbox_record_t::from_parts (
             "bound-session:" + actor.key, mesh::service_mailbox_domain_t::application,
-            zlink::framework::detail::backend::materialize_binding_parts (
-              {protocol::encode_bound_session_send (send),
-               protocol::encode_application_payload (application)}),
+            zlink::framework::test::stateful_route_frames (send, application),
             actor_node.to_bytes (), std::nullopt, 13)));
         (void) session_owner->dispatch_ready (noop_dispatch).result ();
     };

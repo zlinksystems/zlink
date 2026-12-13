@@ -3,6 +3,7 @@
 #include "actor_maintenance_join_host_access.hpp"
 #include "stateful_object_lane_test_access.hpp"
 #include "runtime/execution/task_result.hpp"
+#include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include <gtest/gtest.h>
 #include <utility>
@@ -281,7 +282,7 @@ task_t<bool> public_host_runtime_test_access_t::restore_accepted_spot (
               const auto &turn = frozen.pending_application.front ();
               EXPECT_TRUE (turn.frozen_record.has_value ());
               if (turn.frozen_record)
-                  EXPECT_EQ (turn.frozen_record->source, source);
+                  EXPECT_EQ (protocol::project_saved_record (*turn.frozen_record).source, source);
           }
           co_return true;
       });
@@ -294,18 +295,22 @@ task_t<bool> public_host_runtime_test_access_t::restore_accepted_spot (
     auto target = owner;
     target.node_id = "target-node";
     target.authority_owner_generation = 2;
-    protocol::frozen_record_t record;
-    record.kind = protocol::frozen_record_kind_t::spot_send;
-    record.source = source;
-    record.operation = {1, 1};
-    record.application = protocol::application_payload_t{"Probe", "application/json", {'{', '}'}};
+    const protocol::spot_message_header_t header{
+      .operation = {1, 1},
+      .source_spot_id = "requester-spot",
+      .target = {owner.key, owner.object_generation,
+                 zlink::routing_id_t::from (owner.node_id).to_bytes (), 1,
+                 owner.authority_owner_generation, 1}};
     stateful::turn_record_t turn;
     turn.sequence = 1;
-    turn.frozen_record = std::move (record);
+    turn.frozen_record = protocol::freeze_saved_record (stateful::accepted_spot_record (
+      header, source, {"Probe", "application/json", {'{', '}'}}, false));
     staging->frozen.push_back ({owner, "room", {}, {std::move (turn)}, {}});
     staging->sources.push_back (owner);
     staging->targets.push_back (target);
-    staging->wire_objects.push_back ({});
+    staging->wire_objects.push_back ({protocol::relocation_object_kind_t::user_spot, "room",
+                                     owner.key, owner.object_generation,
+                                     owner.authority_owner_generation});
     staging->restore_identity.reference = "accepted-source-boundary";
     return host.restore_relocation_assembly (pending, staging, std::nullopt);
 }
@@ -318,9 +323,11 @@ task_t<bool> public_host_runtime_test_access_t::activate_stale_actor_attempt (
   std::string stable_type)
 {
     const public_host_runtime_t::relocation_attempt_key_t key{1, 2, 3};
+    const auto empty_assembly = [] {
+        return stateful::relocation_state_assembly_t{{}, 0, {}, {}, {}};
+    };
     auto pending = std::make_shared<public_host_runtime_t::pending_relocation_assembly_t> (
-      public_host_runtime_t::pending_relocation_assembly_t{
-        .assembly = stateful::relocation_state_assembly_t{{}, 0, {}, {}, {}}});
+      public_host_runtime_t::pending_relocation_assembly_t{.assembly = empty_assembly ()});
     pending->prepare.relocation = {1, 2};
     pending->prepare.target_attempt_generation = 3;
     auto staging = std::make_shared<public_host_runtime_t::relocation_assembly_staging_t> ();
@@ -363,7 +370,7 @@ task_t<bool> public_host_runtime_test_access_t::activate_stale_actor_attempt (
                         std::make_shared<public_host_runtime_t::pending_relocation_assembly_t> (
                           public_host_runtime_t::pending_relocation_assembly_t{
                             .prepare = pending->prepare,
-                            .assembly = pending->assembly,
+                            .assembly = empty_assembly (),
                             .expires_at = pending->expires_at,
                             .ready = pending->ready,
                             .cancellation = pending->cancellation});

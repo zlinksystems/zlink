@@ -254,7 +254,7 @@ class actor_gateway_state_t
                                                 std::string,
                                                 std::chrono::milliseconds)>;
     using join_entry_spot_dispatcher_t = std::function<task_t<actor_join_reply_t> (
-      const actor_ref_t &, const zlink::message_t &, std::chrono::milliseconds)>;
+      const actor_ref_t &, const zlink::message_t &, std::chrono::milliseconds, bool)>;
     using relay_dispatcher_t = std::function<request_task_t<std::optional<zlink::message_t>> (
       const actor_ref_t &,
       actor_context_t,
@@ -475,18 +475,17 @@ class actor_gateway_runtime_t
                                                 std::uint64_t binding_generation);
     result_t<void>
     admit_session_relay (const actor_ref_t &actor_ref,
-                         const zlink::routing_id_t &source_node_rid,
+                         const zlink::routing_id_t *direct_source_node_rid,
                          const zlink::routing_id_t &session_rid,
                          std::uint64_t binding_generation,
-                         std::uint64_t session_sequence,
-                         const runtime::protocol::actor_route_fence_t *target_route = nullptr);
+                         std::uint64_t session_sequence);
     result_t<actor_context_t> admit_session_relay_context (
       const actor_ref_t &actor_ref,
-      const zlink::routing_id_t &source_node_rid,
+      const zlink::routing_id_t *direct_source_node_rid,
       const zlink::routing_id_t &session_rid,
       std::uint64_t binding_generation,
       std::uint64_t session_sequence,
-      const runtime::protocol::actor_route_fence_t *target_route = nullptr);
+      const runtime::protocol::actor_route_fence_t *target = nullptr);
     result_t<void> retire_bound_session_route (const actor_ref_t &actor_ref,
                                                const zlink::routing_id_t &session_owner_node,
                                                const zlink::routing_id_t &session_rid,
@@ -508,12 +507,14 @@ class actor_gateway_runtime_t
     result_t<void> dispatch_bound_session_send (const actor_ref_t &actor_ref,
                                                 std::string packet_name,
                                                 stream_codec_t codec,
-                                                const zlink::message_t &payload) const;
+                                                const zlink::message_t &payload,
+                                                std::optional<std::uint8_t> channel = std::nullopt) const;
     using admitted_bound_session_delivery_t =
       std::function<task_t<void> (std::string, stream_codec_t, const zlink::message_t &)>;
     std::optional<admitted_bound_session_delivery_t>
     admit_bound_session_delivery (const actor_ref_t &actor_ref,
-                                  std::uint64_t binding_generation) const;
+                                  std::uint64_t binding_generation,
+                                  std::optional<std::uint8_t> channel = std::nullopt) const;
     std::shared_ptr<bound_session_replacement_handler_t>
     register_bound_session_replacement_handler (const zlink::routing_id_t &session_rid,
                                                 bound_session_replacement_handler_t handler);

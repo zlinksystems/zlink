@@ -6,6 +6,7 @@
 #include <zlink/json.hpp>
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/scope_exit.hpp"
+#include "../support/service_control_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 
 #include "runtime/client_server/raw_client_server_owner.hpp"
@@ -802,7 +803,7 @@ struct overlap_batch_t
         auto admission = await_overlap_wire_reply (
           source.request ()
             .message (zlink::message_t::from (protocol::encode_client_server_client_admission (
-              protocol::command::hello, {"overlap", "default", 16 * 1024 * 1024})))
+              protocol::service_command_t::kHello, {"overlap", "default", 16 * 1024 * 1024})))
             .timeout (5s)
             .async ()
             .reply);
@@ -1376,14 +1377,14 @@ void verify_invalid_metadata_never_dispatches (const std::string &endpoint)
     zlink::framework::test::completion_poller_driver_t completions (source);
     source.connect (endpoint);
     const auto hello = protocol::encode_client_server_client_admission (
-      protocol::command::hello, {"metadata", "default", 16 * 1024 * 1024});
+      protocol::service_command_t::kHello, {"metadata", "default", 16 * 1024 * 1024});
     const auto admitted =
       await_metadata_wire_reply (
         source.request ().message (zlink::message_t::from (hello)).timeout (5s).async ().reply)
         .result ();
     assert (admitted && admitted.value ().size () == 1);
     assert (protocol::decode_client_server_server_admission (
-              bytes (admitted.value ().front ().to_string ()), protocol::command::admit)
+              bytes (admitted.value ().front ().to_string ()), protocol::service_command_t::kAdmit)
               .channel_name
             == "metadata");
     // Transport liveness §3: the admitted raw peer answers the initial probe.
@@ -1391,11 +1392,13 @@ void verify_invalid_metadata_never_dispatches (const std::string &endpoint)
     zlink::received_t probe;
     assert (source.recv (probe) == 0);
     assert (probe.parts ().size () == 1);
-    const auto liveness = protocol::decode_liveness (bytes (probe.parts ().front ().to_string ()));
-    assert (liveness.kind == protocol::command::livenessProbe && liveness.probe_id != 0);
+    const auto liveness = protocol::service_liveness (
+      zlink::framework::test::decode_service_control (
+        protocol::message_bytes (probe.parts ().front ())));
+    assert (liveness.kind == protocol::service_command_t::kLivenessProbe && liveness.probe_id != 0);
     (void) source.send ()
       .message (zlink::message_t::from (
-        protocol::encode_liveness (protocol::command::livenessAck, liveness.probe_id)))
+        protocol::encode_liveness (protocol::service_command_t::kLivenessAck, liveness.probe_id)))
       .async ();
     zlink::framework::runtime::messaging::envelope_header_t valid_envelope;
     valid_envelope.kind = zlink::framework::runtime::messaging::message_kind_t::command;
@@ -1523,7 +1526,7 @@ void verify_invalid_metadata_is_a_protocol_error ()
         assert (result == expected);
     };
     const auto hello = protocol::encode_client_server_client_admission (
-      protocol::command::hello, {"metadata", "default", 16 * 1024 * 1024});
+      protocol::service_command_t::kHello, {"metadata", "default", 16 * 1024 * 1024});
     auto admission = await_metadata_wire_reply (
       source.request ().message (zlink::message_t::from (hello)).timeout (5s).async ().reply);
     pump (client_server::client_server_pump_result_t::infrastructure);
@@ -1629,7 +1632,7 @@ std::size_t server_receive_turn_records (std::uint32_t queue_capacity,
     zlink::framework::test::completion_poller_driver_t completions (source);
     source.connect (server->endpoint ());
     const auto hello = protocol::encode_client_server_client_admission (
-      protocol::command::hello, {"receive-turn", "default", 16 * 1024 * 1024});
+      protocol::service_command_t::kHello, {"receive-turn", "default", 16 * 1024 * 1024});
     auto admission = await_metadata_wire_reply (
       source.request ().message (zlink::message_t::from (hello)).timeout (5s).async ().reply);
     const auto deadline = std::chrono::steady_clock::now () + 5s;
@@ -1831,7 +1834,7 @@ void verify_client_server_closed_reply_finishes_without_server_lane ()
         assert (result == expected);
     };
     const auto hello = protocol::encode_client_server_client_admission (
-      protocol::command::hello, {"closed-reply", "default", 16 * 1024 * 1024});
+      protocol::service_command_t::kHello, {"closed-reply", "default", 16 * 1024 * 1024});
     auto admission = await_metadata_wire_reply (
       source.request ().message (zlink::message_t::from (hello)).timeout (5s).async ().reply);
     pump (client_server::client_server_pump_result_t::infrastructure);
@@ -1908,7 +1911,7 @@ void verify_sealed_client_server_rejects_request ()
         assert (result == expected);
     };
     const auto hello = protocol::encode_client_server_client_admission (
-      protocol::command::hello, {"sealed-request", "default", 16 * 1024 * 1024});
+      protocol::service_command_t::kHello, {"sealed-request", "default", 16 * 1024 * 1024});
     auto admission = await_metadata_wire_reply (
       source.request ().message (zlink::message_t::from (hello)).timeout (5s).async ().reply);
     pump (client_server::client_server_pump_result_t::infrastructure);

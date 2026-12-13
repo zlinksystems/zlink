@@ -11,6 +11,8 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
+
 namespace
 {
 using namespace zlink::framework;
@@ -98,27 +100,13 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
     void reject_unprojectable_relocation (location_repository_t &repository,
                                           placement_object_kind_t invalid_kind)
     {
-        auto request = make_request (repository);
-        actor_authority_payload_t actor;
-        actor.stable_type = "player";
-        actor.current_spot_id = "spot";
-        actor.current_spot_generation = 1;
-        set_authority_owner_location (actor, source);
-        if (invalid_kind != placement_object_kind_t::actor) {
-            for (std::size_t index = 0; index != 2; ++index) {
-                actor.actor_id = index == 0 ? "actor-a" : "actor-b";
-                request.participants[index].authority_payload =
-                  encode_actor_authority_payload (actor);
-            }
-        }
+        std::vector<std::vector<std::byte>> source_payloads;
+        auto request = make_request (repository, &source_payloads);
         auto &representative = request.participants.back ();
-        if (invalid_kind != placement_object_kind_t::user_spot) {
-            user_spot_authority_payload_t spot;
-            spot.stable_type = "room";
-            spot.spot_id = "spot";
-            set_authority_owner_location (spot, source);
-            representative.authority_payload = encode_user_spot_authority_payload (spot);
-        }
+        auto &unprojectable = invalid_kind == placement_object_kind_t::actor
+                                ? request.participants.front ()
+                                : representative;
+        unprojectable.authority_payload = bytes ("invalid");
         auto coordinator = position (source);
         coordinator["expectedStoreVersion"] = representative.expected_store_version;
         auto destination = position (target);
@@ -139,12 +127,13 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
         EXPECT_FALSE (result);
         if (!result)
             EXPECT_EQ (result.error ()->kind (), framework_error_kind_t::data_lost);
+        std::size_t index = 0;
         for (const auto &participant : request.participants) {
             SCOPED_TRACE (participant.key.value);
             const auto found = current (repository, participant.key);
             EXPECT_EQ (found.owner.owner_id, source.owner.owner_id);
             EXPECT_EQ (found.owner.lease_generation, source.owner.lease_generation);
-            EXPECT_EQ (found.payload, bytes ("before"));
+            EXPECT_EQ (found.payload, source_payloads[index++]);
         }
         EXPECT_EQ (repository.abort_aggregate (fence).result ().value (),
                    aggregate_abort_result_t::aborted);
@@ -166,7 +155,8 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
         in_memory_location_repository_t memory;
         auto &repository = use_provider ? static_cast<location_repository_t &> (persistent)
                                         : static_cast<location_repository_t &> (memory);
-        auto request = make_request (repository);
+        std::vector<std::vector<std::byte>> source_payloads;
+        auto request = make_request (repository, &source_payloads);
         auto &first = request.participants[0];
         auto &second = request.participants[1];
         auto &representative = request.participants[2];
@@ -232,15 +222,18 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
             const auto observed = pending_read->result ().value ();
             ASSERT_TRUE (std::holds_alternative<authority_snapshot_t> (observed));
             EXPECT_EQ (std::get<authority_snapshot_t> (observed).payload,
-                       bytes (commit ? "after" : "before"));
+                       commit ? second.authority_payload : source_payloads[1]);
         }
         EXPECT_FALSE (repository.read_aggregate_participants (fence).result ().value ());
         EXPECT_FALSE (repository.read_relocation_inventory (fence, digest).result ().value ());
+        std::size_t index = 0;
         for (const auto &participant : {first, second, representative}) {
             const auto snapshot = current (repository, participant.key);
             EXPECT_EQ (snapshot.owner.owner_id,
                        commit ? target.owner.owner_id : source.owner.owner_id);
-            EXPECT_EQ (snapshot.payload, bytes (commit ? "after" : "before"));
+            EXPECT_EQ (snapshot.payload,
+                       commit ? participant.authority_payload : source_payloads[index]);
+            ++index;
             EXPECT_FALSE (snapshot.aggregate);
         }
 

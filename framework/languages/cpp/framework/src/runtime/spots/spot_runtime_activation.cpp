@@ -68,8 +68,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
-
 namespace detail
 {
 
@@ -115,7 +113,7 @@ resolve_target_spot_generation (std::shared_ptr<detail::spot_node_builder_state_
     }
     std::shared_ptr<runtime::spot_address_resolver_t> resolver;
     std::string mesh_name;
-    std::shared_ptr<service::spot_t> local_spot;
+    std::shared_ptr<runtime::host::spot_t> local_spot;
     co_await state->lane.run_task ([&] {
         mesh_name = state->snapshot.name;
         resolver = state->spot_location_resolver;
@@ -266,8 +264,8 @@ task_t<bool> spot_node_runtime_t::close_spot (spot_id_t spot_id,
 void spot_node_runtime_t::close_user_spot_owner (const std::string &spot_id,
                                                  std::uint64_t object_generation,
                                                  std::chrono::system_clock::time_point deadline,
-                                                 service::spot_close_begin_t begin,
-                                                 service::spot_close_done_t done)
+                                                 runtime::host::spot_close_begin_t begin,
+                                                 runtime::host::spot_close_done_t done)
 {
     auto state = _state->lane
                    .run ([&] {
@@ -285,7 +283,7 @@ void spot_node_runtime_t::close_user_spot_owner (const std::string &spot_id,
     }
     // 해당 generation의 local activation이 없으면 기존 authority owner가
     // Missing·다른 generation·owner fence를 분류합니다.
-    service::run_authority_close (std::move (begin), std::move (done), {});
+    runtime::host::run_authority_close (std::move (begin), std::move (done), {});
 }
 
 bool spot_node_runtime_t::close_all_spots (std::chrono::steady_clock::time_point deadline_at,
@@ -521,7 +519,7 @@ void spot_node_runtime_t::cancel_timers () noexcept
     }
 }
 
-void spot_node_runtime_t::attach_native_node (std::shared_ptr<service::mesh_node_t> node)
+void spot_node_runtime_t::attach_native_node (std::shared_ptr<runtime::host::mesh_node_t> node)
 {
     struct attach_plan_t
     {
@@ -533,7 +531,7 @@ void spot_node_runtime_t::attach_native_node (std::shared_ptr<service::mesh_node
     const auto native = node;
     _state->actor_transfer_coordinator = node->objects ().actor_transfers ();
     _state->actor_transfer_coordinator->set_activity_handler (
-      [weak = std::weak_ptr<service::mesh_node_t> (node)] {
+      [weak = std::weak_ptr<runtime::host::mesh_node_t> (node)] {
           if (const auto host = weak.lock ())
               host->signal_dispatch_activity ();
       });
@@ -557,7 +555,7 @@ void spot_node_runtime_t::attach_native_node (std::shared_ptr<service::mesh_node
         return result;
     });
     if (plan.create_control_spot && native) {
-        auto control = std::make_shared<service::spot_t> (native->entry_spot ());
+        auto control = std::make_shared<runtime::host::spot_t> (native->entry_spot ());
         _state->lane.run_sync ([&] {
             if (_state->spot_contexts_by_id.empty () && !_state->routed_control_spot)
                 _state->routed_control_spot = std::move (control);
@@ -587,7 +585,7 @@ void spot_node_runtime_t::detach_native_node ()
 {
     detail::core_timer_drain_loop_t *idle_timer = nullptr;
     auto native_spots = _state->lane.run_sync ([&] {
-        std::vector<std::shared_ptr<service::spot_t>> result;
+        std::vector<std::shared_ptr<runtime::host::spot_t>> result;
         idle_timer = _state->instance_spot_idle_timer.get ();
         result.reserve (_state->native_spots_by_id.size ());
         for (const auto &[_, native] : _state->native_spots_by_id) {
@@ -747,12 +745,12 @@ void spot_node_runtime_t::bind_spot_location_resolver (
     _state->lane.run ([&] { _state->spot_location_resolver = std::move (resolver); }).get ();
 }
 
-std::shared_ptr<service::mesh_node_t> spot_node_runtime_t::native_node () const
+std::shared_ptr<runtime::host::mesh_node_t> spot_node_runtime_t::native_node () const
 {
     return native_node_async ().result ().value ();
 }
 
-task_t<std::shared_ptr<service::mesh_node_t>> spot_node_runtime_t::native_node_async () const
+task_t<std::shared_ptr<runtime::host::mesh_node_t>> spot_node_runtime_t::native_node_async () const
 {
     const auto state = _state;
     return state->lane.run_task ([state] { return state->native_node.lock (); });
@@ -811,7 +809,7 @@ spot_node_runtime_t::send_spot_mesh_parts_exact (const spot_id_t &source_spot_id
         const auto found = _state->native_spots_by_id.find (source_spot_id);
         if (found != _state->native_spots_by_id.end ())
             return found->second;
-        return std::shared_ptr<service::spot_t>{};
+        return std::shared_ptr<runtime::host::spot_t>{};
     });
     if (!source || target_spot_generation == 0) {
         throw framework_exception_t (
@@ -896,7 +894,7 @@ task_t<std::pair<std::size_t, std::size_t>> spot_node_runtime_t::monitoring_coun
 
 } // namespace detail
 
-std::shared_ptr<service::spot_t> detail::spot_node_runtime_t::attach_native_spot (
+std::shared_ptr<runtime::host::spot_t> detail::spot_node_runtime_t::attach_native_spot (
   const std::shared_ptr<detail::spot_context_state_t> &state, bool relocation_restore, bool publish)
 {
     if (!state || !state->node) {
@@ -904,8 +902,8 @@ std::shared_ptr<service::spot_t> detail::spot_node_runtime_t::attach_native_spot
     }
     struct attachment_plan_t
     {
-        std::shared_ptr<service::mesh_node_t> native_node;
-        std::shared_ptr<service::spot_t> native;
+        std::shared_ptr<runtime::host::mesh_node_t> native_node;
+        std::shared_ptr<runtime::host::spot_t> native;
         std::string rid;
         std::string spot_name;
         std::string mesh_name;
@@ -944,7 +942,7 @@ std::shared_ptr<service::spot_t> detail::spot_node_runtime_t::attach_native_spot
     auto native = plan.native;
     if (!native) {
         if (plan.entry_spot) {
-            native = std::make_shared<service::spot_t> (plan.native_node->entry_spot ());
+            native = std::make_shared<runtime::host::spot_t> (plan.native_node->entry_spot ());
         } else {
             try {
                 auto spot = [&] {
@@ -965,7 +963,7 @@ std::shared_ptr<service::spot_t> detail::spot_node_runtime_t::attach_native_spot
                       .result ()
                       .value ();
                 }();
-                native = std::make_shared<service::spot_t> (std::move (spot));
+                native = std::make_shared<runtime::host::spot_t> (std::move (spot));
             }
             catch (const std::exception &error) {
                 throw framework_exception_t (framework_error_kind_t::internal_failure,

@@ -168,7 +168,7 @@ struct serial_application_record_t
         if (frozen) {
             auto &turn = *frozen;
             if (!turn.application_record && !turn.frozen_record && !turn.payload.empty ())
-                turn.frozen_record = protocol::decode_frozen_record (turn.payload);
+                turn.frozen_record = protocol::decode_saved_record (turn.payload);
             auto header = application_header ();
             set_frozen_invocation (std::move (turn), std::move (header),
                                    {std::move (body), std::move (metadata)});
