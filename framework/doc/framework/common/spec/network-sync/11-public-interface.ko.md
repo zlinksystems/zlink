@@ -430,7 +430,7 @@ public readonly ref struct NetworkSyncInterestWriter
 }
 ```
 
-- `Select(actorId, objects, interest)`: 이번 기회에 `CaptureObjects`로 받은 객체(`objects`)에서 그 수신자에게 보이는 객체를 `interest.Show`로 고른다. `objects`와 `interest`는 이 호출 안에서만 유효하다. 같은 ID를 두 번 `Show`하면 뒤의 배율을 쓴다. weight가 0보다 큰 유한 값이 아니면 `ArgumentOutOfRangeException`이다. `objects`에 없는 ID를 `Show`하면 `ArgumentException`이다(틱 처리 오류, §2.1).
+- `Select(actorId, objects, interest)`: 이번 기회에 `CaptureObjects`로 받은 객체(`objects`)에서 그 수신자에게 보이는 객체를 `interest.Show`로 고른다. `objects`와 `interest`는 이 호출 안에서만 유효하다. 같은 ID를 두 번 `Show`하면 뒤의 배율을 쓴다. weight가 0보다 큰 유한 값이 아니면 `ArgumentOutOfRangeException`이다. `objects`에 없는 ID를 `Show`하면 `ArgumentException`이다(틱 처리 오류, §2.1). weight와 ID가 둘 다 잘못되면 weight 검사가 먼저여서 `ArgumentOutOfRangeException`이다(#78, 사용자 결정 2026-12-13).
 - `objects.Cells(cellSize, position)`: 셀(공간 격자) 후보 검색 보조이며 선택 사항이다. 동작은 [관심 영역 §4](13-area-of-interest.ko.md#4-셀-후보-검색-보조)가 정한다. 반환값은 이 `Select` 호출 안에서만 유효하다. cellSize가 0보다 큰 유한 값이 아니거나 `position`이 돌려준 좌표가 유한하지 않거나 셀 번호가 32비트 정수 범위를 넘으면 `ArgumentOutOfRangeException`이다. `position`이 null이면 `ArgumentNullException`이다. `position`이 던진 예외는 그대로 전달된다. 모두 틱 처리 오류다(§2.1).
 - `Near(center, radius, destination)`: radius가 0 이상의 유한 값이 아니거나 center가 유한하지 않으면 `ArgumentOutOfRangeException`, destination이 null이면 `ArgumentNullException`이다(틱 처리 오류, §2.1).
 - 0.36.0의 `CaptureFor(recipientActorId)`, `INetworkSyncDeltaEncoder`, `INetworkSyncDeltaDecoder`는 없다(호환 없음, §12).

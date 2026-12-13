@@ -25,6 +25,124 @@ public sealed class ObjectSnapshotTests
     }
 
     [Fact]
+    public async Task RejectedRemovalIsRetriedAtNextOpportunity()
+    {
+        var game = await Game.Start();
+        game.Tick();
+        game.Values.Remove(1);
+        game.Transport.RejectNextReliable = true;
+        game.Tick();
+        Assert.DoesNotContain(game.Transport.Packets, packet => packet.Message is NetworkSyncObjectsV2 objects
+            && objects.Packet.Removed.Contains(1u));
+
+        game.Tick();
+
+        Assert.Contains(game.Transport.Packets, packet => packet.Message is NetworkSyncObjectsV2 objects
+            && objects.Packet.Tick == 3 && objects.Packet.Removed.Contains(1u));
+    }
+
+    [Fact]
+    public async Task RejectedRemovalIsNotRetriedAfterObjectReappears()
+    {
+        var game = await Game.Start();
+        game.Tick();
+        game.Values.Remove(1);
+        game.Transport.RejectNextReliable = true;
+        game.Tick();
+        game.Values[1] = "returned";
+        game.Transport.Packets.Clear();
+
+        game.Tick();
+
+        Assert.DoesNotContain(game.Transport.Packets, packet => packet.Message is NetworkSyncObjectsV2 objects
+            && objects.Packet.Removed.Contains(1u));
+        Assert.Contains(game.Transport.Packets, packet => packet.Channel.HasValue
+            && packet.Message is NetworkSyncObjectsV2 objects && objects.Packet.Records.Any(record => record.Id == 1u));
+    }
+
+    [Fact]
+    public async Task RejectedExitIsRetriedOnlyForRecipientsThatStillCannotSeeTheObject()
+    {
+        var game = await Game.Start();
+        var second = await game.Join("second");
+        game.Values[2] = "two";
+        game.Visible[1] = 1;
+        game.Visible[2] = 1;
+        game.Tick();
+
+        game.Visible.Remove(1);
+        game.Transport.RejectNextReliable = true;
+        second.RejectNextReliable = true;
+        game.Tick();
+        Assert.False(game.Transport.RejectNextReliable);
+        Assert.False(second.RejectNextReliable);
+        game.Transport.Packets.Clear();
+        second.Packets.Clear();
+
+        game.SecondVisible = new() { [1] = 1, [2] = 1 };
+        game.Values[1] = "returned";
+        game.Tick();
+
+        Assert.Contains(game.Transport.Packets, packet => packet.Channel is null
+            && packet.Message is NetworkSyncObjectsV2 objects
+            && objects.Packet.Tick == 3 && objects.Packet.Removed.SequenceEqual(new uint[] { 1 }));
+        Assert.DoesNotContain(second.Packets, packet => packet.Message is NetworkSyncObjectsV2 objects
+            && objects.Packet.Removed.Contains(1u));
+        Assert.Contains(second.Packets, packet => packet.Message is NetworkSyncObjectsV2 objects
+            && objects.Packet.Tick == 3 && objects.Packet.Records.Any(record => record.Id == 1
+                && System.Text.Json.JsonSerializer.Deserialize<string>(record.Value) == "returned"));
+
+        game.Transport.Packets.Clear();
+        game.Tick();
+        Assert.DoesNotContain(game.Transport.Packets, packet => packet.Message is NetworkSyncObjectsV2 objects
+            && objects.Packet.Removed.Contains(1u));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnsubmittedDeletionDoesNotBlockReuse(bool previousFaulted)
+    {
+        var game = await Game.Start();
+        game.Tick();
+        var transport = game.Transport;
+        var preceding = new TaskCompletionSource();
+        transport.HoldPeriodic = preceding.Task;
+        game.Tick();
+        game.Values.Remove(1);
+        game.Tick();
+        var deletion = game.PendingSnapshot();
+
+        if (previousFaulted)
+        {
+            preceding.SetException(new InvalidOperationException("preceding send failed"));
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => deletion);
+            Assert.Equal("preceding send failed", error.Message);
+            // Observe both the queued removal and the preceding selection before the next opportunity.
+            Assert.Throws<InvalidOperationException>(game.ObserveRecipient);
+            Assert.Throws<InvalidOperationException>(game.ObserveRecipient);
+        }
+        else
+        {
+            await game.Disconnect();
+            preceding.SetResult();
+            await deletion;
+            game.ReplaceTransport();
+            game.Ping();
+        }
+
+        Assert.DoesNotContain(transport.Packets, packet => packet.Message is NetworkSyncObjectsV2 objects
+            && objects.Packet.Removed.Contains(1u));
+        transport.HoldPeriodic = null;
+        game.Values[1] = "reused";
+        game.Tick();
+        Assert.Equal(0, game.PendingDeletionIds());
+        Assert.Contains(game.Transport.Packets, packet => packet.Message is NetworkSyncObjectsV2 objects
+            && objects.Packet.Tick == 4 && objects.Packet.Records.Any(record => record.Id == 1
+                && System.Text.Json.JsonSerializer.Deserialize<string>(record.Value) == "reused"));
+    }
+
+    [Fact]
     public async Task OnlyReliableSnapshotPacketsCarryTheReliableFlag()
     {
         var game = await Game.Start();
@@ -59,11 +177,12 @@ public sealed class ObjectSnapshotTests
     [InlineData("weight-zero", typeof(ArgumentOutOfRangeException))]
     [InlineData("weight-infinity", typeof(ArgumentOutOfRangeException))]
     [InlineData("weight-negative-infinity", typeof(ArgumentOutOfRangeException))]
+    [InlineData("weight-and-id", typeof(ArgumentOutOfRangeException))]
     public async Task InvalidPutPropagatesAndClosesSpot(string invalid, Type exception)
     {
         var game = await Game.Start();
         game.Invalid = invalid;
-        if (invalid.StartsWith("weight-", StringComparison.Ordinal))
+        if (invalid.StartsWith("weight-", StringComparison.Ordinal) || invalid == "weight-and-id")
             game.Values[1] = "weighted";
         Assert.IsType(exception, Record.Exception(() => game.Tick()));
         Assert.Contains("CloseAsync", FakeProxy.CallsOf(game.Context));
@@ -99,6 +218,41 @@ public sealed class ObjectSnapshotTests
                 Assert.Equal(9UL, message.Packet.Feedback.Input?.T1Us);
             }
         }
+    }
+
+    [Fact]
+    public async Task EqualScoresAreOrderedByObjectId()
+    {
+        var game = await Game.Start(2);
+        game.Values[2] = new string('b', 500);
+        game.Visible[2] = 1;
+        game.Visible[1] = 1;
+        game.Tick();
+        game.Transport.Packets.Clear();
+
+        game.Tick();
+
+        Assert.Equal(new uint[] { 1, 2 }, game.PeriodicPackets().SelectMany(packet => packet.Records).Select(record => record.Id));
+    }
+
+    [Fact]
+    public async Task NewlyVisibleObjectsContinueIntoTheNextFragment()
+    {
+        var game = await Game.Start(2);
+        game.Values[1] = new string('a', 500);
+        game.Visible[1] = 1;
+        game.Tick();
+        game.Values[2] = new string('b', 500);
+        game.Values[3] = new string('c', 500);
+        game.Visible.Remove(1);
+        game.Visible[2] = 1;
+        game.Visible[3] = 1;
+        game.Transport.Packets.Clear();
+
+        game.Tick();
+
+        Assert.Equal(new uint[] { 2, 3 }, game.PeriodicPackets()
+            .SelectMany(packet => packet.Records).Select(record => record.Id));
     }
 
     [Theory]
@@ -510,6 +664,7 @@ public sealed class ObjectSnapshotTests
         public Transport Transport => transports["actor"];
         public Dictionary<uint, string> Values { get; } = new() { [1] = "one" };
         public Dictionary<uint, float> Visible { get; } = [];
+        public Dictionary<uint, float>? SecondVisible { get; set; }
         public string? Invalid { get; set; }
         protected override NetworkSyncOptions Options => new() { TickRate = 20, SnapshotRate = 20, SnapshotFragments = fragments };
 
@@ -574,6 +729,12 @@ public sealed class ObjectSnapshotTests
             (Task)typeof(SnapshotRecipient).GetField("_tail", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .GetValue(Recipient)!;
 
+        internal void ObserveRecipient() => Recipient.Observe();
+
+        internal int PendingDeletionIds() =>
+            ((System.Collections.IDictionary)typeof(NetworkSyncSpot<Game, IZLinkActor, int, int, string>)
+                .GetField("_deletions", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(this)!).Count;
+
         internal long SentTimestamp(long tick) =>
             ((Dictionary<long, long>)typeof(RewindValidator).GetField("_sentTicks", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .GetValue(Recipient.Rewind)!)[tick];
@@ -609,14 +770,17 @@ public sealed class ObjectSnapshotTests
 
         public void Select(string actorId, NetworkSyncObjectView<string> objects, NetworkSyncInterestWriter interest)
         {
-            if (Visible.Count == 0)
+            var visible = actorId == "second" ? SecondVisible ?? Visible : Visible;
+            if (visible.Count == 0)
                 foreach (var id in Values.Keys)
                     interest.Show(new(id));
             else
-                foreach (var (id, score) in Visible)
+                foreach (var (id, score) in visible)
                     interest.Show(new(id), score);
             if (Invalid?.StartsWith("weight-", StringComparison.Ordinal) == true)
                 interest.Show(new(1), InvalidValue(Invalid));
+            if (Invalid == "weight-and-id")
+                interest.Show(new(999), float.NaN);
         }
 
         private static float InvalidValue(string invalid) => invalid switch

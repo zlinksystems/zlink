@@ -16826,6 +16826,8 @@ public sealed partial class EntrySpotActorDispatchTests
 
         public Action<ZLinkBackendActorRef>? BeforeDestroy { get; set; }
 
+        public Action? BeforeCreateReservedActor { get; set; }
+
         public Action<ZLinkBackendActorRef>? BeforeNoBindReply { get; set; }
 
         public Exception? DestroyFailure { get; set; }
@@ -17233,6 +17235,7 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             _ = authorityOwnerGeneration;
             _ = createRequest;
+            BeforeCreateReservedActor?.Invoke();
             var actor = new ZLinkBackendActorRef(RoutingId, actorId, objectGeneration);
             lock (_createdActorsGate)
             {
