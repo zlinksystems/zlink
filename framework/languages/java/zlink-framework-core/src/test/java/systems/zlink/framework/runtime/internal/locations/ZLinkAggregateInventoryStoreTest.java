@@ -6,6 +6,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFix
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -23,6 +24,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStorePut;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
+import systems.zlink.framework.locationprovider.ZLinkStoreScanItem;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
@@ -567,7 +569,7 @@ final class ZLinkAggregateInventoryStoreTest {
         new ZLinkAggregateInventoryStore(provider).delete(fence, digest, () -> false)
                 .toCompletableFuture().join();
 
-        assertTrue(provider.maxConcurrentReads <= ZLinkAggregateInventoryStore.INVENTORY_VERIFY_READ_CONCURRENCY);
+        assertTrue(provider.maxConcurrentReads <= 1);
     }
 
     @Test
@@ -589,6 +591,99 @@ final class ZLinkAggregateInventoryStoreTest {
                 systems.zlink.framework.errors.ZLinkFrameworkException.class, failure.getCause());
         assertEquals(systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
                 frameworkFailure.kind());
+    }
+
+    @Test
+    void cleanupReverifiesWhenParticipantVersionChangesBeforeDelete() {
+        var backing = new ZLinkInMemoryProviderLocationStore();
+        var fence = new ZLinkAggregateFence(UUID.randomUUID(), 6);
+        var participants = List.of(
+                new ZLinkAggregateParticipant(
+                        ZLinkAuthorityKeyCodec.actor("version-race"), 1, 2, "v1",
+                        ZLinkAuthorityGenerationTransition.NEW_OWNER,
+                        new byte[] {1}, new byte[] {2}));
+        byte[] digest = new ZLinkAggregateInventoryStore(backing)
+                .store(fence, participants, () -> false)
+                .toCompletableFuture().join();
+        var provider = new ParticipantVersionRaceProvider(backing, false);
+
+        new ZLinkAggregateInventoryStore(provider).delete(fence, digest, () -> false)
+                .toCompletableFuture().join();
+
+        assertEquals(1, provider.versionBumps);
+        assertTrue(provider.rootReadCount > 2,
+                "version conflict must restart inventory verification: root reads=" + provider.rootReadCount);
+        assertTrue(inventoryItems(backing, fence).isEmpty());
+    }
+
+    @Test
+    void cleanupVersionChangesBeyondRestartLimitAreUnavailableAndPreserved() {
+        var backing = new ZLinkInMemoryProviderLocationStore();
+        var fence = new ZLinkAggregateFence(UUID.randomUUID(), 7);
+        var participants = List.of(
+                new ZLinkAggregateParticipant(
+                        ZLinkAuthorityKeyCodec.actor("version-race-limit"), 1, 2, "v1",
+                        ZLinkAuthorityGenerationTransition.NEW_OWNER,
+                        new byte[] {1}, new byte[] {2}));
+        byte[] digest = new ZLinkAggregateInventoryStore(backing)
+                .store(fence, participants, () -> false)
+                .toCompletableFuture().join();
+        var provider = new ParticipantVersionRaceProvider(backing, true);
+
+        var failure = assertThrows(java.util.concurrent.CompletionException.class,
+                () -> new ZLinkAggregateInventoryStore(provider).delete(fence, digest, () -> false)
+                        .toCompletableFuture().join());
+
+        var frameworkFailure = assertInstanceOf(
+                systems.zlink.framework.errors.ZLinkFrameworkException.class, failure.getCause());
+        assertEquals(systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
+                frameworkFailure.kind());
+        assertTrue(provider.versionBumps > 1);
+        assertFalse(inventoryItems(backing, fence).isEmpty(), "failed cleanup must preserve inventory");
+    }
+
+    private static List<systems.zlink.framework.locationprovider.ZLinkStoreScanItem> inventoryItems(
+            ZLinkLocationStore provider, ZLinkAggregateFence fence) {
+        return ((ZLinkStoreScanPageResult) provider.scan(
+                new ZLinkStoreScanRequest("zlink:v11:aggregate-inventory:" + fence.aggregateId()
+                        + ":" + fence.aggregateGeneration() + ":", null, 1_000), () -> false)
+                .toCompletableFuture().join()).value().items();
+    }
+
+    private static final class ParticipantVersionRaceProvider implements ZLinkLocationStore {
+        private final ZLinkLocationStore delegate;
+        private final boolean changeEveryDelete;
+        private ZLinkStoreScanItem target;
+        private int rootReadCount;
+        private int versionBumps;
+
+        private ParticipantVersionRaceProvider(ZLinkLocationStore delegate, boolean changeEveryDelete) {
+            this.delegate = delegate;
+            this.changeEveryDelete = changeEveryDelete;
+        }
+
+        public CompletionStage<ZLinkStoreReadResult> read(ZLinkStoreKey key, ZLinkStoreCancellation c) {
+            if (key.value().endsWith(":root")) rootReadCount++;
+            return delegate.read(key, c).thenApply(result -> {
+                if (target == null && key.value().endsWith(":authorityPayload")
+                        && result instanceof ZLinkStoreReadFound found) {
+                    target = new ZLinkStoreScanItem(key, found.value());
+                }
+                return result;
+            });
+        }
+        public CompletionStage<ZLinkStoreWriteResult> write(ZLinkStoreWriteRequest request, ZLinkStoreCancellation c) {
+            boolean deleting = request.mutations().stream().anyMatch(ZLinkStoreDelete.class::isInstance);
+            if (deleting && target != null && (versionBumps == 0 || changeEveryDelete)) {
+                versionBumps++;
+                delegate.write(new ZLinkStoreWriteRequest(List.of(), List.of(new ZLinkStorePut(
+                        target.key(), target.value().bytes(), null))), c).toCompletableFuture().join();
+            }
+            return delegate.write(request, c);
+        }
+        public CompletionStage<ZLinkStoreScanResult> scan(ZLinkStoreScanRequest request, ZLinkStoreCancellation c) {
+            return delegate.scan(request, c);
+        }
     }
 
     private static final class ReadConcurrencyProvider implements ZLinkLocationStore {
