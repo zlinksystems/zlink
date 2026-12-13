@@ -355,6 +355,9 @@ class provider_location_repository_t final : public location_repository_t
 
     task_t<bool> put_inventory_record (store_key_t key, std::vector<std::byte> bytes);
 
+    task_t<bool> write_inventory_batch (std::string scan_prefix,
+                                        std::vector<store_put_t> records);
+
     task_t<bool> write_inventory (const aggregate_fence_t &fence,
                                   const std::vector<aggregate_participant_t> &participants,
                                   const aggregate_inventory::tree_t &inventory);

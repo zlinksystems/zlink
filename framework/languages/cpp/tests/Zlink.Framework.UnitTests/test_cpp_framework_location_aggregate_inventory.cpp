@@ -5,11 +5,15 @@
 #include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/locations/location_store_limits.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "../support/location_aggregate_fixture.hpp"
 #include "../support/scope_exit.hpp"
 
 #include <gtest/gtest.h>
+
+#include <set>
+#include <type_traits>
 
 namespace
 {
@@ -44,6 +48,28 @@ class observed_inventory_store_t final : public location_store_t
 
     task_t<store_write_result_t> write (store_write_request_t request) override
     {
+        if (!seeded && (seed_identical_on_first_write || seed_different_on_first_write)) {
+            const auto first = std::find_if (request.mutations.begin (), request.mutations.end (),
+                                             [] (const auto &mutation) {
+                                                 return std::holds_alternative<store_put_t> (
+                                                   mutation);
+                                             });
+            if (first != request.mutations.end ()) {
+                const auto &put = std::get<store_put_t> (*first);
+                auto value = put.bytes;
+                if (seed_different_on_first_write && !value.empty ())
+                    value.front () = static_cast<std::byte> (
+                      std::to_integer<unsigned int> (value.front ()) ^ 0x01u);
+                const auto seeded_write = inner.write (
+                  {{store_missing_condition_t{put.key}},
+                   {store_put_t{put.key, value, std::nullopt}}})
+                                            .result ()
+                                            .value ();
+                if (!std::holds_alternative<store_write_applied_t> (seeded_write))
+                    throw std::runtime_error ("failed to seed inventory conflict");
+                seeded = true;
+            }
+        }
         bool interrupt = false;
         for (const auto &mutation : request.mutations) {
             if (const auto *put = std::get_if<store_put_t> (&mutation);
@@ -55,6 +81,7 @@ class observed_inventory_store_t final : public location_store_t
                     || removed->key.value.starts_with ("zlink:v11:aggregate:")))
                 deletion_order.push_back (removed->key.value);
         }
+        write_requests.push_back (request);
         auto written = co_await inner.write (std::move (request));
         if (interrupt && std::holds_alternative<store_write_applied_t> (written)) {
             // Simulate interruption after the Store applied the write and before
@@ -67,7 +94,11 @@ class observed_inventory_store_t final : public location_store_t
     }
 
     in_memory_location_store_t inner;
+    std::vector<store_write_request_t> write_requests;
     std::vector<std::string> deletion_order;
+    bool seed_identical_on_first_write = false;
+    bool seed_different_on_first_write = false;
+    bool seeded = false;
     std::optional<std::string> interrupt_after_put;
     std::optional<std::string> interrupted_read;
     std::optional<store_key_t> pause_after_read;
@@ -259,6 +290,88 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
     }
 };
 
+std::vector<aggregate_participant_t> batch_test_participants (std::size_t count,
+                                                               std::size_t body_bytes)
+{
+    std::vector<aggregate_participant_t> participants;
+    participants.reserve (count);
+    for (std::size_t index = 0; index < count; ++index) {
+        auto id = std::to_string (index);
+        id.insert (0, 6 - std::min<std::size_t> (6, id.size ()), '0');
+        id = "inventory-batch-" + id;
+        aggregate_participant_t participant;
+        participant.key = actor_authority_key (id);
+        participant.expected_store_version = "1";
+        participant.owner_transition = authority_generation_transition_t::preserve;
+        participant.authority_payload.assign (body_bytes, std::byte{0x01});
+        participant.membership_mutation.assign (body_bytes, std::byte{0x02});
+        participants.push_back (std::move (participant));
+    }
+    return participants;
+}
+
+bool seal_batch_test_inventory (provider_location_repository_t &repository,
+                                const std::vector<aggregate_participant_t> &participants)
+{
+    aggregate_fence_t fence;
+    fence.aggregate_id.value[6] = std::byte{0x40};
+    fence.aggregate_id.value[8] = std::byte{0x80};
+    fence.aggregate_id.value[15] = std::byte{0x26};
+    fence.aggregate_generation = 1;
+    const auto tree = aggregate_inventory::build_tree (participants);
+    return repository
+      .seal_relocation_inventory (
+        fence, tree.root.at ("digestSha256").get<std::string> (), participants)
+      .result ()
+      .value ();
+}
+
+std::size_t request_unique_keys (const store_write_request_t &request)
+{
+    std::set<std::string> keys;
+    for (const auto &condition : request.conditions)
+        std::visit (
+          [&] (const auto &value) {
+              if constexpr (std::is_same_v<std::decay_t<decltype (value)>,
+                                           store_sum_at_most_condition_t>) {
+                  for (const auto &key : value.keys)
+                      keys.insert (key.value);
+              }
+              else
+                  keys.insert (value.key.value);
+          },
+          condition);
+    for (const auto &mutation : request.mutations)
+        std::visit ([&] (const auto &value) { keys.insert (value.key.value); }, mutation);
+    return keys.size ();
+}
+
+std::size_t request_encoded_size (const store_write_request_t &request)
+{
+    std::size_t size = 0;
+    for (const auto &condition : request.conditions)
+        std::visit (
+          [&] (const auto &value) {
+              if constexpr (std::is_same_v<std::decay_t<decltype (value)>,
+                                           store_sum_at_most_condition_t>) {
+                  for (const auto &key : value.keys)
+                      size += key.value.size ();
+              }
+              else
+                  size += value.key.value.size ();
+          },
+          condition);
+    for (const auto &mutation : request.mutations)
+        std::visit (
+          [&] (const auto &value) {
+              size += value.key.value.size ();
+              if constexpr (std::is_same_v<std::decay_t<decltype (value)>, store_put_t>)
+                  size += value.bytes.size ();
+          },
+          mutation);
+    return size;
+}
+
 TEST_F (LocationAggregateInventory, ProviderRejectsUnprojectableRelocationPayload)
 {
     for (const auto kind : {placement_object_kind_t::actor, placement_object_kind_t::user_spot}) {
@@ -359,6 +472,98 @@ TEST_F (LocationAggregateInventory, SealsInventoryBeforePreparingClaim)
         const auto repeated = restarted.prepare_aggregate (request).result ().value ();
         EXPECT_TRUE (std::holds_alternative<aggregate_already_prepared_t> (repeated));
     }
+}
+
+TEST_F (LocationAggregateInventory, InventoryParticipantBatchesSplitAt2048UniqueKeys)
+{
+    observed_inventory_store_t provider;
+    provider_location_repository_t repository (provider);
+    const auto participants = batch_test_participants (1'025, 1);
+
+    ASSERT_TRUE (seal_batch_test_inventory (repository, participants));
+    ASSERT_GE (provider.write_requests.size (), 2u);
+    EXPECT_EQ (request_unique_keys (provider.write_requests[0]), 2'048u);
+    EXPECT_EQ (provider.write_requests[0].mutations.size (), 2'048u);
+    EXPECT_EQ (request_unique_keys (provider.write_requests[1]), 2u);
+    EXPECT_EQ (provider.write_requests[1].mutations.size (), 2u);
+    for (std::size_t index = 0; index < 2; ++index) {
+        EXPECT_LE (request_unique_keys (provider.write_requests[index]),
+                   location_store_limits::write_keys);
+        EXPECT_LE (request_encoded_size (provider.write_requests[index]),
+                   location_store_limits::write_bytes);
+    }
+}
+
+TEST_F (LocationAggregateInventory, InventoryParticipantBatchesSplitAtFourMiB)
+{
+    observed_inventory_store_t provider;
+    provider_location_repository_t repository (provider);
+    const auto participants = batch_test_participants (3, 750'000);
+
+    ASSERT_TRUE (seal_batch_test_inventory (repository, participants));
+    ASSERT_GE (provider.write_requests.size (), 2u);
+    EXPECT_EQ (provider.write_requests[0].mutations.size (), 4u);
+    EXPECT_EQ (provider.write_requests[1].mutations.size (), 2u);
+    for (std::size_t index = 0; index < 2; ++index) {
+        EXPECT_LE (request_unique_keys (provider.write_requests[index]),
+                   location_store_limits::write_keys);
+        EXPECT_LE (request_encoded_size (provider.write_requests[index]),
+                   location_store_limits::write_bytes);
+    }
+}
+
+TEST_F (LocationAggregateInventory, InventoryParticipantBatchesUse22WritesFor10100Participants)
+{
+    observed_inventory_store_t provider;
+    provider_location_repository_t repository (provider);
+    const auto participants = batch_test_participants (10'100, 1);
+    const auto tree = aggregate_inventory::build_tree (participants);
+    ASSERT_EQ (tree.pages.size (), 11u);
+
+    ASSERT_TRUE (seal_batch_test_inventory (repository, participants));
+    ASSERT_EQ (provider.write_requests.size (), 22u);
+    for (std::size_t index = 0; index < 10; ++index) {
+        const auto &request = provider.write_requests[index];
+        EXPECT_TRUE (std::all_of (request.mutations.begin (), request.mutations.end (),
+                                  [] (const auto &mutation) {
+                                      const auto *put = std::get_if<store_put_t> (&mutation);
+                                      return put && put->key.value.find (":participant:")
+                                                       != std::string::npos;
+                                  }));
+        EXPECT_LE (request_unique_keys (request), location_store_limits::write_keys);
+        EXPECT_LE (request_encoded_size (request), location_store_limits::write_bytes);
+    }
+    for (std::size_t index = 10; index < 21; ++index)
+        EXPECT_TRUE (std::get<store_put_t> (provider.write_requests[index].mutations.front ())
+                       .key.value.find (":page:")
+                     != std::string::npos);
+    EXPECT_TRUE (std::get<store_put_t> (provider.write_requests.back ().mutations.front ())
+                   .key.value.ends_with (":root"));
+}
+
+TEST_F (LocationAggregateInventory, IdenticalBatchConflictRetriesOnlyMissingRecords)
+{
+    observed_inventory_store_t provider;
+    provider.seed_identical_on_first_write = true;
+    provider_location_repository_t repository (provider);
+    const auto participants = batch_test_participants (3, 1);
+
+    ASSERT_TRUE (seal_batch_test_inventory (repository, participants));
+    ASSERT_GE (provider.write_requests.size (), 2u);
+    EXPECT_EQ (provider.write_requests.front ().mutations.size (), 6u);
+    EXPECT_EQ (provider.write_requests[1].mutations.size (), 5u);
+    EXPECT_EQ (provider.write_requests[1].conditions.size (), 5u);
+}
+
+TEST_F (LocationAggregateInventory, DifferentBatchConflictRemainsAConflict)
+{
+    observed_inventory_store_t provider;
+    provider.seed_different_on_first_write = true;
+    provider_location_repository_t repository (provider);
+    const auto participants = batch_test_participants (3, 1);
+
+    EXPECT_FALSE (seal_batch_test_inventory (repository, participants));
+    ASSERT_EQ (provider.write_requests.size (), 1u);
 }
 
 TEST_F (LocationAggregateInventory, DifferentInventoryConflictsBeforeClaim)

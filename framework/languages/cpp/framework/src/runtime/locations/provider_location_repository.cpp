@@ -1711,22 +1711,124 @@ task_t<bool> provider_location_repository_t::put_inventory_record (store_key_t k
     co_return found && found->value.bytes == bytes;
 }
 
+task_t<bool> provider_location_repository_t::write_inventory_batch (
+  std::string scan_prefix, std::vector<store_put_t> records)
+{
+    const auto make_request = [] (const std::vector<store_put_t> &puts) {
+        store_write_request_t request;
+        request.conditions.reserve (puts.size ());
+        request.mutations.reserve (puts.size ());
+        for (const auto &put : puts) {
+            request.conditions.emplace_back (missing_condition (put.key));
+            request.mutations.emplace_back (put);
+        }
+        return request;
+    };
+    if (records.empty ())
+        co_return true;
+
+    auto request = make_request (records);
+    if (!batch_fits (request))
+        throw std::invalid_argument ("aggregate inventory batch exceeds Location Store limits");
+    auto written = co_await write_async (std::move (request));
+    if (std::holds_alternative<store_write_applied_t> (written))
+        co_return true;
+    if (!std::holds_alternative<store_write_conflict_t> (written))
+        co_return false;
+
+    std::map<std::string, const store_put_t *, std::less<>> expected;
+    for (const auto &put : records)
+        expected.emplace (put.key.value, &put);
+
+    for (;;) {
+        std::map<std::string, std::vector<std::byte>, std::less<>> observed;
+        std::size_t scan_restarts = 0;
+        for (;;) {
+            std::optional<store_scan_cursor_t> cursor;
+            bool expired = false;
+            do {
+                auto page_result = co_await _store.scan (
+                  {scan_prefix, cursor, static_cast<std::uint32_t> (location_page_item_limit)});
+                const auto *page = std::get_if<store_scan_page_t> (&page_result);
+                if (!page) {
+                    expired = true;
+                    break;
+                }
+                for (const auto &item : page->items)
+                    if (expected.contains (item.key.value))
+                        observed.emplace (item.key.value, item.value.bytes);
+                cursor = page->next_cursor;
+            } while (cursor);
+            if (!expired)
+                break;
+            if (scan_restarts == 8)
+                throw std::runtime_error (
+                  "aggregate inventory conflict scan repeatedly expired");
+            ++scan_restarts;
+            observed.clear ();
+        }
+
+        std::vector<store_put_t> missing;
+        missing.reserve (records.size ());
+        for (const auto &put : records) {
+            const auto found = observed.find (put.key.value);
+            if (found == observed.end ())
+                missing.push_back (put);
+            else if (found->second != put.bytes)
+                co_return false;
+        }
+        if (missing.empty ())
+            co_return true;
+
+        request = make_request (missing);
+        if (!batch_fits (request))
+            throw std::invalid_argument (
+              "aggregate inventory retry batch exceeds Location Store limits");
+        written = co_await write_async (std::move (request));
+        if (std::holds_alternative<store_write_applied_t> (written))
+            co_return true;
+        if (!std::holds_alternative<store_write_conflict_t> (written))
+            co_return false;
+    }
+}
+
 task_t<bool> provider_location_repository_t::write_inventory (
   const aggregate_fence_t &fence,
   const std::vector<aggregate_participant_t> &participants,
   const aggregate_inventory::tree_t &inventory)
 {
+    std::vector<store_put_t> batch;
+    batch.reserve (location_store_limits::write_keys);
+    std::size_t batch_bytes = 0;
+    const auto prefix = inventory_prefix (aggregate_inventory::key_suffix (fence));
     for (std::size_t index = 0; index != participants.size (); ++index) {
         const auto &participant = participants[index];
-        if (!co_await put_inventory_record (key_inventory_payload (fence, index),
-                                            participant.authority_payload))
-            co_return false;
         const auto membership =
           aggregate_inventory::membership_bytes (participant.membership_mutation);
-        if (!co_await put_inventory_record (key_inventory_membership (fence, index),
-                                            {membership.begin (), membership.end ()}))
-            co_return false;
+        const auto payload_key = key_inventory_payload (fence, index);
+        const auto membership_key = key_inventory_membership (fence, index);
+        const auto pair_bytes = 2 * (payload_key.value.size () + membership_key.value.size ())
+                                + participant.authority_payload.size () + membership.size ();
+        if (participant.authority_payload.size () > location_store_limits::value_bytes
+            || membership.size () > location_store_limits::value_bytes
+            || pair_bytes > location_store_limits::write_bytes)
+            throw std::invalid_argument ("aggregate inventory participant exceeds batch limits");
+        if (!batch.empty ()
+            && (batch.size () + 2 > location_store_limits::write_keys
+                || batch_bytes + pair_bytes > location_store_limits::write_bytes)) {
+            if (!co_await write_inventory_batch (prefix, std::move (batch)))
+                co_return false;
+            batch.clear ();
+            batch_bytes = 0;
+        }
+        batch.emplace_back (
+          store_put_t{payload_key, participant.authority_payload, std::nullopt});
+        batch.emplace_back (store_put_t{
+          membership_key, {membership.begin (), membership.end ()}, std::nullopt});
+        batch_bytes += pair_bytes;
     }
+    if (!batch.empty () && !co_await write_inventory_batch (prefix, std::move (batch)))
+        co_return false;
     for (const auto &page : inventory.pages) {
         if (!co_await put_inventory_record (key_inventory_page (fence, page.body),
                                             to_bytes (page.body.dump ())))
