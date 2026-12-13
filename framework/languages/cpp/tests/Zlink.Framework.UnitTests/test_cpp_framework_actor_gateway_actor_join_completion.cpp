@@ -2,6 +2,7 @@
 
 #include "../support/actor_gateway_cases.hpp"
 #include "../support/actor_gateway_fixture.hpp"
+#include "../support/scope_exit.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
@@ -67,7 +68,9 @@ int join_completion_waits_for_bound_session_delivery_terminal ()
     const auto fence = gateway.begin_join_completion_delivery_fence (actor);
     auto submitted =
       gateway.actor_context (actor).bound_session ().send (std::string ("join-response")).async ();
-    if (!submitted.result ())
+    test::scope_exit_t release_delivery (
+      [&] { delivery->complete (result_t<void>::success ()); });
+    if (submitted.await_ready ())
         return 2;
 
     auto &mutex = shared->mutex;
@@ -102,11 +105,16 @@ int join_completion_waits_for_bound_session_delivery_terminal ()
                             .bound_session ()
                             .send (std::string ("after-settlement-observer"))
                             .async ();
-    if (!next_submitted.result () || !next_delivery_started.load (std::memory_order_acquire)) {
+    const auto next_admission = next_submitted.result_for (std::chrono::seconds (1));
+    if (!next_admission || !*next_admission
+        || !next_delivery_started.load (std::memory_order_acquire)) {
         return 5;
     }
     delivery->complete (
       result_t<void>::failure (framework_error_kind_t::unavailable, "join callback push failed"));
+    const auto admission = submitted.result_for (std::chrono::seconds (1));
+    if (!admission || *admission || admission->error_kind () != framework_error_kind_t::unavailable)
+        return 2;
     {
         std::unique_lock lock (mutex);
         if (!changed.wait_for (lock, std::chrono::seconds (1),

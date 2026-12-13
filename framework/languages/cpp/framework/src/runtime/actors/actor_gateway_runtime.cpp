@@ -1144,17 +1144,14 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                   }
               };
           }
-          std::optional<task_t<void>> unreliable_completion;
-          if (channel) {
-              auto completion = std::make_shared<task_completion_source_t<void>> ();
-              unreliable_completion.emplace (completion->task ());
-              complete = [completion = std::move (completion),
-                          after = std::move (complete)] (result_t<void> terminal) {
-                  completion->complete (terminal);
-                  if (after)
-                      after (std::move (terminal));
-              };
-          }
+          auto completion = std::make_shared<task_completion_source_t<void>> ();
+          auto admitted = completion->task ();
+          complete = [completion = std::move (completion),
+                      after = std::move (complete)] (result_t<void> terminal) {
+              completion->complete (terminal);
+              if (after)
+                  after (std::move (terminal));
+          };
           const auto legacy_sink = native_session ? nullptr : sink;
           const auto submitted = enqueue_bound_session_send (
             state, queue_key, queue_key.actor_id,
@@ -1203,9 +1200,9 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                 state, queue_key.actor_id, "fifo_accepted", [] { return "accepted"; }, nullptr,
                 queue_key.session_rid ? &*queue_key.session_rid : nullptr);
           }
-          if (unreliable_completion)
-              return std::move (*unreliable_completion);
-          return task_t<void> (submitted);
+          if (!submitted)
+              return task_t<void> (submitted);
+          return admitted;
       }));
 }
 
