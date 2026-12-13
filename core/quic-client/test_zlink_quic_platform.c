@@ -66,6 +66,9 @@ static quic_platform_mutex gate_mutex = QUIC_PLATFORM_MUTEX_INITIALIZER;
 static quic_platform_cond gate_changed = QUIC_PLATFORM_COND_INITIALIZER;
 static unsigned arrived;
 static bool released;
+/* Set once the racing clear has returned; a post that starts after it must survive. */
+static bool clear_done;
+static bool late_post;
 
 static void *post_together(void *arg)
 {
@@ -75,6 +78,8 @@ static void *post_together(void *arg)
         quic_platform_cond_broadcast(&gate_changed);
     while (!released)
         quic_platform_cond_wait(&gate_changed, &gate_mutex);
+    const bool after_clear = clear_done;
+    late_post |= after_clear;
     quic_platform_mutex_unlock(&gate_mutex);
     quic_platform_wake_post(*wake);
     return NULL;
@@ -85,6 +90,8 @@ static void test_coalescing(quic_platform_wake wake, bool clear_during_posts)
     quic_platform_thread threads[PRODUCERS];
     arrived = 0;
     released = false;
+    clear_done = false;
+    late_post = false;
     for (unsigned i = 0; i < PRODUCERS; ++i)
         CHECK(quic_platform_thread_create(&threads[i], post_together, &wake));
 
@@ -98,6 +105,9 @@ static void test_coalescing(quic_platform_wake wake, bool clear_during_posts)
     if (clear_during_posts) {
         expect_wait(wake, WAKE_WAIT_MS, QUIC_PLATFORM_OK);
         quic_platform_wake_clear(wake);
+        quic_platform_mutex_lock(&gate_mutex);
+        clear_done = true;
+        quic_platform_mutex_unlock(&gate_mutex);
     }
     for (unsigned i = 0; i < PRODUCERS; ++i)
         quic_platform_thread_join(threads[i]);
@@ -105,7 +115,9 @@ static void test_coalescing(quic_platform_wake wake, bool clear_during_posts)
     quic_platform_udp_wait udp = {.socket = QUIC_PLATFORM_INVALID_SOCKET};
     bool ready;
     const quic_platform_result result = quic_platform_wait(wake, &udp, 0, &ready);
-    CHECK(result == QUIC_PLATFORM_OK || (clear_during_posts && result == QUIC_PLATFORM_TIMEOUT));
+    /* Posts that all landed before the clear may be consumed by it; a later one may not. */
+    CHECK(result == QUIC_PLATFORM_OK ||
+          (clear_during_posts && result == QUIC_PLATFORM_TIMEOUT && !late_post));
     CHECK(ready == (result == QUIC_PLATFORM_OK) && !udp.read_ready);
     if (ready)
         quic_platform_wake_clear(wake);
@@ -191,10 +203,10 @@ int main(int argc, char **argv)
 {
     quic_platform_wake wake = create_wake();
     if (argc == 2 && strcmp(argv[1], "--race") == 0) {
-        for (unsigned trial = 0; trial < 1000; ++trial)
+        for (unsigned trial = 0; trial < TEST_RACE_TRIALS; ++trial)
             test_coalescing(wake, true);
         quic_platform_wake_destroy(wake);
-        puts("PASS concurrent wake producers (1000 trials)");
+        printf("PASS concurrent wake producers (%u trials)\n", TEST_RACE_TRIALS);
         return 0;
     }
     CHECK(argc == 1);

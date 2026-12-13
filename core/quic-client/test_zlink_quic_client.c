@@ -570,9 +570,9 @@ static void test_unreliable_receive_queue_full(void)
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--race") == 0) {
-        for (unsigned trial = 0; trial < 1000; ++trial)
+        for (unsigned trial = 0; trial < TEST_RACE_TRIALS; ++trial)
             test_inflight_destroy(inflight_close);
-        puts("PASS in-flight close/destroy with wake (1000 trials)");
+        printf("PASS in-flight close/destroy with wake (%u trials)\n", TEST_RACE_TRIALS);
         return 0;
     }
     CHECK(argc == 1);

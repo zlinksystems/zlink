@@ -8,6 +8,9 @@
 #include <stdlib.h>
 #include <time.h>
 
+/* Iterations of each --race test, shared so the reported count stays one value. */
+#define TEST_RACE_TRIALS 1000u
+
 #ifndef ZLINK_QUIC_TEST_CA_FILE
 #define ZLINK_QUIC_TEST_CA_FILE NULL
 #endif
