@@ -70,6 +70,10 @@ function(zlink_add_msquic)
     set(LIB_SSL "${ZLINK_QUIC_OPENSSL_SSL}")
     set(LIB_CRYPTO "${ZLINK_QUIC_OPENSSL_CRYPTO}")
     add_subdirectory(third_party/msquic EXCLUDE_FROM_ALL)
+    # The vendor builds its core with /analyze and /WX. MSVC 14.52 reports
+    # C28020 (SAL range of the QuicVarIntSize argument) in crypto_tls.c, which
+    # msquic v2.6.5 does not address; keep every other analysis warning fatal.
+    target_compile_options(core PRIVATE /wd28020)
     set_property(TARGET OpenSSLQuic APPEND PROPERTY INTERFACE_LINK_LIBRARIES
       ws2_32 crypt32 advapi32 user32)
     return()
