@@ -23,31 +23,21 @@
 #define TEST_BROKEN_SOCKET INT_MAX
 #endif
 
-/* Supply an invalid reader without closing a descriptor owned by a worker. */
+#ifdef _WIN32
 static inline quic_platform_wake test_invalid_wake(void)
 {
-#ifdef _WIN32
     static struct quic_win_wake invalid = { .reader = TEST_BROKEN_SOCKET };
     return &invalid;
-#else
-    static struct quic_posix_wake invalid = { .reader = TEST_BROKEN_SOCKET };
-    return &invalid;
-#endif
 }
 
 /* Make posting fail while keeping the reader valid and waitable. */
 static inline void test_fail_wake_post(quic_platform_wake wake)
 {
-#ifdef _WIN32
     if (shutdown(wake->writer, SD_SEND) != 0)
         abort();
     quic_platform_wake_post(wake);
-#else
-    struct quic_posix_wake broken = *wake;
-    broken.writer = TEST_BROKEN_SOCKET;
-    quic_platform_wake_post(&broken);
-#endif
 }
+#endif
 
 static inline uint64_t test_deadline_ms(unsigned ms)
 {

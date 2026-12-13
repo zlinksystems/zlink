@@ -2,6 +2,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <stdlib.h>
+#include <sys/eventfd.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -92,52 +93,36 @@ static inline void quic_platform_thread_join(quic_platform_thread thread)
     pthread_join(thread, NULL);
 }
 
-struct quic_posix_wake {
-    int reader;
-    int writer;
-};
-
 static inline quic_platform_wake quic_platform_wake_create(void)
 {
-    quic_platform_wake wake = malloc(sizeof(*wake));
-    if (!wake)
-        return QUIC_PLATFORM_INVALID_WAKE;
-
-    int ends[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, ends) != 0) {
-        free(wake);
-        return QUIC_PLATFORM_INVALID_WAKE;
-    }
-    *wake = (struct quic_posix_wake){ends[0], ends[1]};
-    return wake;
+    return eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
 }
 
 static inline void quic_platform_wake_post(quic_platform_wake wake)
 {
-    const char byte = 1;
+    const uint64_t signal = 1;
     ssize_t written;
     do {
-        written = send(wake->writer, &byte, sizeof(byte), MSG_NOSIGNAL);
+        written = write(wake, &signal, sizeof(signal));
     } while (written < 0 && errno == EINTR);
-    /* A full buffer already holds wakes. On failure, hang up the reader even
-     * if the writer is unusable. Keep both descriptors owned until teardown. */
-    if (written < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
-        shutdown(wake->reader, SHUT_RDWR);
+    if (written < 0 && errno == EAGAIN)
+        return;
+    /* Any other failure violates the owned eventfd's lifetime or write contract. */
+    if (written != (ssize_t)sizeof(signal))
+        abort();
 }
 
 static inline void quic_platform_wake_clear(quic_platform_wake wake)
 {
-    char bytes[4096];
-    /* Bound the drain so continuous posts cannot starve UDP or expiry. */
-    ssize_t ignored = recv(wake->reader, bytes, sizeof(bytes), 0);
+    uint64_t signal;
+    /* On EINTR the eventfd remains readable on the next pass. */
+    ssize_t ignored = read(wake, &signal, sizeof(signal));
     (void)ignored;
 }
 
 static inline void quic_platform_wake_destroy(quic_platform_wake wake)
 {
-    close(wake->reader);
-    close(wake->writer);
-    free(wake);
+    close(wake);
 }
 
 static inline uint64_t quic_platform_monotonic_ns(void)
@@ -209,7 +194,7 @@ static inline quic_platform_result quic_platform_wait(
     quic_platform_wake wake, quic_platform_udp_wait *udp, int timeout_ms, bool *wake_ready)
 {
     struct pollfd fds[] = {
-        {.fd = wake->reader, .events = POLLIN},
+        {.fd = wake, .events = POLLIN},
         {.fd = udp->socket,
          .events = (udp->want_read ? POLLIN : 0) | (udp->want_write ? POLLOUT : 0)}
     };

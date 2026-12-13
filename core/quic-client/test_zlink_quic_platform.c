@@ -62,6 +62,7 @@ static void test_wait_then_post(quic_platform_wake wake)
     quic_platform_wake_destroy(test.entered);
 }
 
+#ifdef _WIN32
 static void *wait_for_fault(void *arg)
 {
     const waiter *test = arg;
@@ -85,6 +86,7 @@ static void test_failed_post(quic_platform_wake wake)
     quic_platform_wake_destroy(test.done);
     quic_platform_wake_destroy(test.entered);
 }
+#endif
 
 static quic_platform_mutex gate_mutex = QUIC_PLATFORM_MUTEX_INITIALIZER;
 static quic_platform_cond gate_changed = QUIC_PLATFORM_COND_INITIALIZER;
@@ -150,14 +152,17 @@ static void test_coalescing(quic_platform_wake wake, bool clear_during_posts)
 
 static void test_saturated_wake(quic_platform_wake wake)
 {
+#ifdef _WIN32
     char bytes[4096] = {0};
     int sent = 0;
     for (unsigned i = 0; i < 4096 && sent >= 0; ++i)
         sent = (int)send(wake->writer, bytes, sizeof(bytes), 0);
-#ifdef _WIN32
     CHECK(sent == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK);
 #else
-    CHECK(sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
+    const uint64_t capacity = UINT64_MAX - 1;
+    const uint64_t signal = 1;
+    CHECK(write(wake, &capacity, sizeof(capacity)) == (ssize_t)sizeof(capacity));
+    CHECK(write(wake, &signal, sizeof(signal)) == -1 && errno == EAGAIN);
 #endif
     quic_platform_wake_post(wake);
     expect_wait(wake, WAKE_WAIT_MS, QUIC_PLATFORM_OK);
@@ -232,7 +237,13 @@ int main(int argc, char **argv)
     if (argc == 2 && strcmp(argv[1], "--fault") == 0) {
         quic_platform_udp_wait udp = {.socket = QUIC_PLATFORM_INVALID_SOCKET};
         bool ready;
-        const quic_platform_result result = quic_platform_wait(test_invalid_wake(), &udp, 0, &ready);
+#ifdef _WIN32
+        const quic_platform_wake invalid = test_invalid_wake();
+#else
+        const quic_platform_wake invalid = create_wake();
+        CHECK(close(invalid) == 0);
+#endif
+        const quic_platform_result result = quic_platform_wait(invalid, &udp, 0, &ready);
         printf("invalid wake wait result=%d (expected FATAL=%d)\n", result, QUIC_PLATFORM_FATAL);
         fflush(stdout);
         CHECK(result == QUIC_PLATFORM_FATAL && !ready && !udp.read_ready);
@@ -240,8 +251,12 @@ int main(int argc, char **argv)
         udp.want_read = true;
         CHECK(quic_platform_wait(wake, &udp, 0, &ready) == QUIC_PLATFORM_FATAL);
         CHECK(!ready && !udp.read_ready);
+#ifdef _WIN32
         test_failed_post(wake);
         puts("PASS invalid UDP wait and failed wake post with a pending waiter");
+#else
+        puts("PASS closed eventfd and invalid UDP wait");
+#endif
         quic_platform_wake_destroy(wake);
         return 0;
     }
@@ -277,14 +292,10 @@ int main(int argc, char **argv)
     }
     quic_platform_network_release();
 #else
-    int ends[] = {wake->reader, wake->writer};
-    for (size_t i = 0; i < sizeof(ends) / sizeof(*ends); ++i) {
-        CHECK(fcntl(ends[i], F_GETFD) == FD_CLOEXEC);
-        CHECK((fcntl(ends[i], F_GETFL) & O_NONBLOCK) != 0);
-    }
+    CHECK(fcntl(wake, F_GETFD) == FD_CLOEXEC);
+    CHECK((fcntl(wake, F_GETFL) & O_NONBLOCK) != 0);
     quic_platform_wake_destroy(wake);
-    for (size_t i = 0; i < sizeof(ends) / sizeof(*ends); ++i)
-        CHECK(fcntl(ends[i], F_GETFD) == -1 && errno == EBADF);
+    CHECK(fcntl(wake, F_GETFD) == -1 && errno == EBADF);
 #endif
     return 0;
 }

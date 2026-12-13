@@ -32,13 +32,13 @@ typedef int quic_platform_socklen;
 typedef pthread_mutex_t quic_platform_mutex;
 typedef pthread_cond_t quic_platform_cond;
 typedef pthread_t quic_platform_thread;
-typedef struct quic_posix_wake *quic_platform_wake;
+typedef int quic_platform_wake;
 typedef int quic_platform_socket;
 typedef socklen_t quic_platform_socklen;
 
 #define QUIC_PLATFORM_MUTEX_INITIALIZER PTHREAD_MUTEX_INITIALIZER
 #define QUIC_PLATFORM_COND_INITIALIZER PTHREAD_COND_INITIALIZER
-#define QUIC_PLATFORM_INVALID_WAKE NULL
+#define QUIC_PLATFORM_INVALID_WAKE (-1)
 #define QUIC_PLATFORM_INVALID_SOCKET (-1)
 #define QUIC_PLATFORM_REQUIRES_CA false
 #endif
@@ -57,8 +57,9 @@ static inline bool quic_platform_thread_create_detached(void *(*entry)(void *), 
 static inline void quic_platform_thread_join(quic_platform_thread thread);
 
 /* A post leaves the wake readable even before the I/O thread enters wait.
- * Concurrent posts can coalesce. A permanent post failure makes wait return
- * FATAL. The I/O thread alone clears the wake, then rechecks the command
+ * Concurrent posts can coalesce. On Windows a permanent post failure makes wait return FATAL.
+ * A POSIX eventfd post fails only on an internal error and stops the process.
+ * The I/O thread alone clears the wake, then rechecks the command
  * predicates. Keep the wake alive through the last producer and join the I/O
  * thread before destroying it. */
 static inline quic_platform_wake quic_platform_wake_create(void);

@@ -143,12 +143,25 @@ static bool worker_started;
 static atomic_uint idle_waits;
 static enum { WAKE_HEALTHY, WAKE_FAIL_IDLE, WAKE_FAIL_CONNECTING } wake_fault;
 
+static quic_platform_wake fault_wait_handle(quic_platform_wake wake)
+{
+#ifdef _WIN32
+    test_fail_wake_post(wake);
+    return wake;
+#else
+    /* Close a duplicate to inject POLLNVAL while keeping posts and teardown valid. */
+    const int invalid = dup(wake);
+    CHECK(invalid >= 0 && close(invalid) == 0);
+    return invalid;
+#endif
+}
+
 void zlink_quic_test_worker_started(quic_platform_wake wake)
 {
     if (wake_fault != WAKE_FAIL_IDLE)
         return;
 
-    test_fail_wake_post(wake);
+    wake = fault_wait_handle(wake);
     quic_platform_udp_wait udp = {.socket = QUIC_PLATFORM_INVALID_SOCKET};
     bool ready;
     CHECK(quic_platform_wait(wake, &udp, 0, &ready) == QUIC_PLATFORM_FATAL);
@@ -158,12 +171,17 @@ void zlink_quic_test_worker_started(quic_platform_wake wake)
     quic_platform_mutex_unlock(&event_mutex);
 }
 
-void zlink_quic_test_before_wait(quic_platform_wake wake, bool has_udp)
+quic_platform_wake zlink_quic_test_before_wait(quic_platform_wake wake, bool has_udp)
 {
-    if (wake_fault == WAKE_FAIL_IDLE)
+    if (wake_fault == WAKE_FAIL_IDLE) {
         atomic_fetch_add(&idle_waits, 1);
+#ifndef _WIN32
+        return fault_wait_handle(wake);
+#endif
+    }
     if (wake_fault == WAKE_FAIL_CONNECTING && has_udp)
-        test_fail_wake_post(wake);
+        return fault_wait_handle(wake);
+    return wake;
 }
 
 static uint64_t process_cpu_us(void)

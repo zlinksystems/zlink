@@ -134,7 +134,7 @@ static uintptr_t next_handle = 1;
 void zlink_quic_test_call_acquired(void);
 void zlink_quic_test_destroy_waiting(void);
 void zlink_quic_test_worker_started(quic_platform_wake wake);
-void zlink_quic_test_before_wait(quic_platform_wake wake, bool has_udp);
+quic_platform_wake zlink_quic_test_before_wait(quic_platform_wake wake, bool has_udp);
 void zlink_quic_test_event_published(void);
 #endif
 
@@ -823,12 +823,13 @@ static int wait_io(client_state *client, quic_platform_udp_wait *udp, ngtcp2_tst
     }
 
     bool wake_ready;
+    quic_platform_wake wake = client->wake;
 #ifdef ZLINK_QUIC_CLIENT_TEST
-    zlink_quic_test_before_wait(client->wake, udp->socket != QUIC_PLATFORM_INVALID_SOCKET);
+    wake = zlink_quic_test_before_wait(wake, udp->socket != QUIC_PLATFORM_INVALID_SOCKET);
 #endif
-    quic_platform_result result = quic_platform_wait(client->wake, udp, timeout, &wake_ready);
+    quic_platform_result result = quic_platform_wait(wake, udp, timeout, &wake_ready);
     if (wake_ready)
-        quic_platform_wake_clear(client->wake);
+        quic_platform_wake_clear(wake);
     return result == QUIC_PLATFORM_FATAL ? COMPLETE_UDP_ERROR : 0;
 }
 
