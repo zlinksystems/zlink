@@ -31,11 +31,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cstdlib>
 #include <functional>
-#include <iostream>
 #include <limits>
-#include <string_view>
 #include <tuple>
 #include <utility>
 
@@ -124,13 +121,6 @@ void application_dispatch_terminal_owner_t::invoke (const Callback &callback) no
 
 namespace
 {
-void trace_mesh_host_stop (const char *stage)
-{
-    const char *value = std::getenv ("ZLINK_CPP_HOST_STOP_TRACE");
-    if (value != nullptr && std::string_view (value) != "" && std::string_view (value) != "0")
-        std::cerr << "zlink-cpp-host-stop stage=mesh-host-" << stage << std::endl;
-}
-
 handler_registry_t &empty_handler_filters ()
 {
     static handler_registry_t filters;

@@ -3,7 +3,6 @@
 #include <zlink/framework/contracts/configuration/logging.hpp>
 
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
-#include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/process_telemetry_delivery.hpp"
 #include "runtime/execution/state_lane.hpp"
 
@@ -380,26 +379,6 @@ void diagnostic_event_sink_t::bind_log_registration (logger_t<> &logger, std::ui
 std::uint64_t diagnostic_event_sink_t::log_registration (const logger_t<> &logger) noexcept
 {
     return logger._state ? logger._state->registration : 0;
-}
-
-void diagnostic_event_sink_t::log_application_failure (const logging_builder_t &logging,
-                                                       std::string_view message) noexcept
-{
-    // run() catches after teardown on its caller; outside README.ko.md:33 processing resources.
-    std::cerr << message << '\n';
-    try {
-        const auto logger = logging.create_logger ("zlink.framework.host");
-        constexpr auto level = log_level_t::critical;
-        if (logger.is_enabled (level))
-            submit_application_failure_log (
-              logger._state->configuration,
-              make_log_record (level, logger.category (), std::string (message), {}));
-    }
-    catch (const std::exception &error) {
-        format_diagnostic_stderr ([&] (std::ostream &line) {
-            line << "zlink application failure logging failed: " << error.what ();
-        });
-    }
 }
 
 void diagnostic_event_sink_t::log_host_termination (const logger_t<> &logger,

@@ -4256,6 +4256,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     target_link_libraries(test_cpp_framework_diagnostic_stderr PRIVATE opentelemetry-cpp::metrics)
     target_include_directories(test_cpp_framework_diagnostic_stderr PRIVATE
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    add_zlink_framework_test(
+      test_cpp_framework_run_failure_diagnostic
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_run_failure_diagnostic.cpp
+      "framework-unit;framework-regression;framework-observability;diagnostics" unit)
+    target_use_zlink_gtest_main(test_cpp_framework_run_failure_diagnostic)
   endif()
   add_zlink_framework_test(
     test_cpp_framework_telemetry_process_exit

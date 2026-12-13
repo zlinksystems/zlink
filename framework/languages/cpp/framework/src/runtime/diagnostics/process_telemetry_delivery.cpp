@@ -36,7 +36,6 @@ struct queued_log_t
 {
     std::shared_ptr<logging_configuration_t> configuration;
     log_record_t record;
-    bool application_failure = false;
 };
 
 struct queued_stderr_t
@@ -366,6 +365,7 @@ class process_telemetry_delivery_t
 
     void deliver (const queued_stderr_t &record) noexcept
     {
+        // A failed diagnostic write also disables stderr as a provider fallback.
         if (std::fwrite (record.line.data (), 1, record.line.size (), stderr) != record.line.size ()
             || std::fflush (stderr) == EOF)
             failure (provider_role_t::fallback);
@@ -374,21 +374,7 @@ class process_telemetry_delivery_t
     void deliver (const queued_log_t &log) noexcept
     {
         try {
-            diagnostic_event_sink_t::write_log_record (
-              *log.configuration, log.record,
-              log.application_failure ? record_process_diagnostic_failure : logger_failure);
-        }
-        catch (const std::exception &error) {
-            if (!log.application_failure) {
-                failure (provider_role_t::logger);
-                return;
-            }
-            record_process_diagnostic_failure ();
-            if (std::fprintf (stderr, "zlink application failure logging failed: %s\n",
-                              error.what ())
-                  < 0
-                || std::fflush (stderr) == EOF)
-                failure (provider_role_t::fallback);
+            diagnostic_event_sink_t::write_log_record (*log.configuration, log.record, logger_failure);
         }
         catch (...) {
             failure (provider_role_t::logger);
@@ -496,11 +482,6 @@ void submit_process_telemetry_log (const std::shared_ptr<logging_configuration_t
                                    log_record_t record)
 {
     delivery ().submit (queued_log_t{configuration, std::move (record)}, registration);
-}
-void submit_application_failure_log (const std::shared_ptr<logging_configuration_t> &configuration,
-                                     log_record_t record)
-{
-    delivery ().submit (queued_log_t{configuration, std::move (record), true}, std::nullopt);
 }
 
 void submit_diagnostic_stderr (std::string_view message, std::uint64_t registration) noexcept

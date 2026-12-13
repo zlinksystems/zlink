@@ -1,30 +1,26 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
-#include "runtime/diagnostics/message_flow_tracer.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/diagnostics/process_telemetry_delivery.hpp"
 #include "runtime/streams/stream_host_service_internal.hpp"
 #include "metric_test_reader.hpp"
-
-#include <zlink/framework/contracts/configuration/app.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
 #include <future>
-#include <iostream>
 #include <memory>
-#include <mutex>
 #include <poll.h>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 
 namespace
 {
@@ -136,18 +132,6 @@ TEST (DiagnosticStderr, StreamReceiveTraceDoesNotWaitForStderr)
     }
 }
 
-class failing_start_service_t final : public fw::hosted_service_t
-{
-  public:
-    fw::task_t<void> start (fw::service_provider_t &) override
-    {
-        throw std::runtime_error ("diagnostic stderr test failure");
-        co_return;
-    }
-
-    void stop () noexcept override {}
-};
-
 TEST (DiagnosticStderr, HostLeaseAdmitsOnlyRecordsSubmittedBeforeRetirement)
 {
     ASSERT_EQ (::setenv ("ZLINK_CPP_STREAM_TRACE", "1", 1), 0);
@@ -189,65 +173,46 @@ TEST (DiagnosticStderr, HostLeaseAdmitsOnlyRecordsSubmittedBeforeRetirement)
     EXPECT_EQ (::poll (&late_record, 1, 50), 0);
 }
 
-TEST (DiagnosticStderr, RunFailureWritesSynchronouslyWithBlockedAndSaturatedWorker)
+TEST (DiagnosticStderr, FailedStderrIsNotRetriedForProviderFailures)
 {
-    struct blocker_t
-    {
-        std::mutex mutex;
-        std::condition_variable changed;
-        bool entered = false;
-    };
-    const auto blocker = std::make_shared<blocker_t> ();
-    auto app = fw::app_t::create ();
-    auto &dispatch = app.add_zlink_framework ().configure_dispatch ();
-    dispatch.message_flow (fw::message_flow_log_mode_t::normal);
-    fw::detail::dispatch_options_access_t::set_observer_for_tests (
-      dispatch, [blocker] (const fw::message_flow_event_t &) {
-          std::unique_lock lock (blocker->mutex);
-          blocker->entered = true;
-          blocker->changed.notify_all ();
-          blocker->changed.wait (lock, [] { return false; });
-      });
-    fw::detail::message_flow_tracer_t (dispatch).trace (
-      fw::message_flow_event_t{.outcome = fw::message_flow_outcome_t::received,
-                               .surface = fw::dispatch_error_surface_t::channel,
-                               .message_kind = fw::dispatch_message_kind_t::request});
-    {
-        std::unique_lock lock (blocker->mutex);
-        ASSERT_TRUE (blocker->changed.wait_for (lock, 2s, [&] { return blocker->entered; }));
-    }
-
+    ASSERT_EQ (::setenv ("ZLINK_CPP_HOST_STOP_TRACE", "0", 1), 0);
     stderr_pipe_t pipe;
     ASSERT_EQ (::pipe2 (pipe.ends, O_CLOEXEC | O_NONBLOCK), 0);
+    ASSERT_EQ (std::fflush (stderr), 0);
     pipe.saved_stderr = ::dup (STDERR_FILENO);
     ASSERT_GE (pipe.saved_stderr, 0);
+    // The read end rejects writes even though the process still has fd 2 open.
+    ASSERT_EQ (::dup2 (pipe.ends[0], STDERR_FILENO), STDERR_FILENO);
+
+    const auto registration = fw::detail::register_process_telemetry ();
+    const auto wait_for_delivery = [&] {
+        auto delivered = std::make_shared<std::promise<void>> ();
+        auto done = delivered->get_future ();
+        fw::detail::telemetry_record_t record{};
+        record.observer = [delivered] (const void *) { delivered->set_value (); };
+        fw::detail::submit_process_telemetry (registration->id, std::move (record));
+        return done.wait_for (2s);
+    };
+    const auto failures = fw::detail::telemetry_failure_count ().load ();
+    fw::detail::submit_diagnostic_stderr ("write must fail");
+    ASSERT_EQ (wait_for_delivery (), std::future_status::ready);
+    EXPECT_EQ (fw::detail::telemetry_failure_count ().load (), failures + 1);
+    EXPECT_TRUE (std::ferror (stderr));
+    std::clearerr (stderr);
     ASSERT_EQ (::dup2 (pipe.ends[1], STDERR_FILENO), STDERR_FILENO);
 
-    auto run_failure = [] {
-        auto failing = fw::app_t::create ();
-        failing.add_hosted_service (std::make_unique<failing_start_service_t> ());
-        char program[] = "diagnostic-stderr-test";
-        char *arguments[]{program, nullptr};
-        return failing.run (1, arguments);
-    };
-    const auto read_failure_line = [&] {
-        std::array<char, 1024> buffer{};
-        const auto count = ::read (pipe.ends[0], buffer.data (), buffer.size ());
-        return count > 0 ? std::string (buffer.data (), static_cast<std::size_t> (count))
-                         : std::string{};
-    };
-
-    ASSERT_EQ (run_failure (), 1);
-    EXPECT_NE (
-      read_failure_line ().find ("zlink application failed: diagnostic stderr test failure\n"),
-      std::string::npos);
-
-    constexpr std::size_t capacity = 8192;
-    for (std::size_t index = 0; index < capacity; ++index)
-        fw::detail::submit_diagnostic_stderr ("queued");
-    ASSERT_EQ (run_failure (), 1);
-    EXPECT_NE (
-      read_failure_line ().find ("zlink application failed: diagnostic stderr test failure\n"),
-      std::string::npos);
+    for (int index = 0; index < 2; ++index) {
+        fw::detail::telemetry_record_t record{};
+        record.observer = [] (const void *) { throw std::runtime_error ("trace provider failed"); };
+        fw::detail::submit_process_telemetry (registration->id, std::move (record));
+    }
+    const std::string marker = "stderr available again";
+    fw::detail::submit_diagnostic_stderr (marker);
+    ASSERT_EQ (wait_for_delivery (), std::future_status::ready);
+    EXPECT_EQ (fw::detail::telemetry_failure_count ().load (), failures + 3);
+    std::array<char, 256> bytes{};
+    const auto count = ::read (pipe.ends[0], bytes.data (), bytes.size ());
+    ASSERT_GT (count, 0);
+    EXPECT_EQ (std::string (bytes.data (), static_cast<std::size_t> (count)), marker + '\n');
 }
 } // namespace

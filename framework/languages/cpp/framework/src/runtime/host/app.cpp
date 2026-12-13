@@ -20,6 +20,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <exception>
+#include <iostream>
 #include <stdexcept>
 #include <typeinfo>
 
@@ -378,6 +379,20 @@ app_t &app_t::use_metric_provider (runtime::metric_provider_t provider)
     return *this;
 }
 
+static int report_run_failure (detail::app_state_t &state, const std::string &message)
+{
+    state.runtime_state.store (framework_runtime_state_t::error, std::memory_order_release);
+    // run() reports its final error on the caller after teardown.
+    std::cerr << message << '\n';
+    try {
+        state.logging.create_logger ("zlink.framework.host").critical (message);
+    }
+    catch (const std::exception &logging_error) {
+        std::cerr << "zlink application failure logging failed: " << logging_error.what () << '\n';
+    }
+    return 1;
+}
+
 int app_t::run (int argc, char **argv)
 try {
     {
@@ -480,16 +495,10 @@ try {
     return 0;
 }
 catch (const std::exception &error) {
-    _state->runtime_state.store (framework_runtime_state_t::error, std::memory_order_release);
-    const auto message = std::string ("zlink application failed: ") + error.what ();
-    detail::diagnostic_event_sink_t::log_application_failure (_state->logging, message);
-    return 1;
+    return report_run_failure (*_state, std::string ("zlink application failed: ") + error.what ());
 }
 catch (...) {
-    _state->runtime_state.store (framework_runtime_state_t::error, std::memory_order_release);
-    constexpr std::string_view message = "zlink application failed with an unknown exception";
-    detail::diagnostic_event_sink_t::log_application_failure (_state->logging, message);
-    return 1;
+    return report_run_failure (*_state, "zlink application failed with an unknown exception");
 }
 
 bool app_t::is_ready () const noexcept
