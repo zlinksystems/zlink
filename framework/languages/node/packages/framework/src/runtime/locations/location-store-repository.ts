@@ -456,8 +456,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     if (scan.kind === 'expired') return { kind: 'scanExpired' };
     const items = [];
     for (const item of scan.value.items) {
-      const encodedKey = authorityContractValueFromPreimage(item.key.value);
-      if (!encodedKey.startsWith(prefix)) continue;
+      const key = tryDecodeScannedAuthorityKey(item.key);
+      if (key === undefined || !key.value.startsWith(prefix)) continue;
       const record = decodeScannedAuthorityRecord(item.key, item.value.bytes);
       if (record === undefined) continue;
       try {
@@ -468,7 +468,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           item.value.storeNow,
           signal
         );
-        items.push({ key: authorityContractKey(encodedKey), snapshot });
+        items.push({ key, snapshot });
       } catch (error) {
         if (!isAuthorityDataLost(error)) throw error;
       }
@@ -1944,6 +1944,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         );
         if (page.kind === 'expired') continue membershipSnapshot;
         for (const item of page.value.items) {
+          if (tryDecodeScannedAuthorityKey(item.key) === undefined) continue;
           const record = decodeScannedAuthorityRecord(item.key, item.value.bytes);
           if (record === undefined) continue;
           const authority = record.snapshot;
@@ -3216,6 +3217,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       const current = await this.provider.read(candidate.key, signal);
       if (current.kind === 'missing' || current.value.version.value !== candidate.scanVersion.value)
         continue;
+      const key = tryDecodeScannedAuthorityKey(candidate.key);
+      if (key === undefined) continue;
       const record = decodeScannedAuthorityRecord(candidate.key, current.value.bytes);
       if (record === undefined) continue;
       if (
@@ -3224,11 +3227,9 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         record.aggregate !== undefined
       )
         continue;
-      const encodedAuthority = authorityContractValueFromPreimage(candidate.key.value);
-      const identity = decodeAuthorityKey({ value: encodedAuthority } as ZLinkAuthorityKey);
       if (record.snapshot.allocation.state === 'active') {
         const result = await this.compareExchangeAuthorityRequest(
-          { value: encodedAuthority } as ZLinkAuthorityKey,
+          key,
           current.value.version as unknown as ZLinkAuthorityStoreVersion,
           { kind: 'delete' },
           signal
@@ -3240,7 +3241,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       if (reservationId === undefined) continue;
       const aborted = await this.abortRequest(
         {
-          key: identity,
+          key: decodeAuthorityKey(key),
           reservationId,
           expectedStoreVersion: current.value.version.value,
           target: {
@@ -3259,7 +3260,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       else if (aborted.kind === 'stale') {
         if (
           await this.releaseEndedReservationRequest(
-            { value: encodedAuthority } as ZLinkAuthorityKey,
+            key,
             current.value.version.value,
             signal,
             undefined,
@@ -3851,6 +3852,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         continue;
       }
       for (const authority of page.value.items) {
+        if (tryDecodeScannedAuthorityKey(authority.key) === undefined) continue;
         const record = decodeScannedAuthorityRecord(authority.key, authority.value.bytes);
         if (record === undefined) {
           settled = false;
@@ -4083,6 +4085,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         continue;
       }
       const matching = result.value.items.filter((item) => {
+        if (tryDecodeScannedAuthorityKey(item.key) === undefined) return false;
         const record = decodeScannedAuthorityRecord(item.key, item.value.bytes);
         return (
           record?.aggregate?.aggregateId === fence.aggregateId.value &&
@@ -4447,22 +4450,23 @@ function authorityPreimage(value: string): string {
   return opaqueRecordPreimage('authority', segment, requireNoNul(decoded.globalId, 'Authority Id'));
 }
 
-// Reverses authorityPreimage(): recovers the framework-internal zla1-encoded
-// ZLinkAuthorityKey contract value from a scanned opaque record's logical
-// key. Used by the authority list/cleanup scans below, which see raw
-// preimages (authority\0actor\0{id} | authority\0spot\0{id}) and must hand
-// callers back the same encodeAuthorityKey() representation authorityKey()
-// was given.
-function authorityContractValueFromPreimage(logicalKey: string): string {
-  if (!logicalKey.startsWith(AUTHORITY_PREIMAGE_PREFIX)) {
-    throw new Error('Authority scan returned a non-authority logical key.');
+function tryDecodeScannedAuthorityKey(key: ZLinkStoreKey): ZLinkAuthorityKey | undefined {
+  const [namespace, segment, globalId, extra] = key.value.split('\0', 4);
+  try {
+    if (
+      namespace !== 'authority' ||
+      (segment !== 'actor' && segment !== 'spot') ||
+      globalId === undefined ||
+      extra !== undefined
+    ) {
+      throw new TypeError('Authority logical key preimage is malformed.');
+    }
+    return encodeAuthorityKey(segment === 'actor' ? 'actor' : 'user_spot', globalId);
+  } catch (error) {
+    if (!(error instanceof TypeError || error instanceof RangeError)) throw error;
+    unreadableAuthorityRecord(key, error);
+    return undefined;
   }
-  const rest = logicalKey.slice(AUTHORITY_PREIMAGE_PREFIX.length);
-  const separator = rest.indexOf('\0');
-  if (separator < 0) throw new Error('Authority logical key preimage is malformed.');
-  const segment = rest.slice(0, separator);
-  const globalId = rest.slice(separator + 1);
-  return encodeAuthorityKey(segment === 'actor' ? 'actor' : 'user_spot', globalId).value;
 }
 
 function requireNoNul(value: string, name: string): string {
@@ -4470,10 +4474,6 @@ function requireNoNul(value: string, name: string): string {
     throw new TypeError(`${name} must not contain a NUL byte.`);
   }
   return value;
-}
-
-function authorityContractKey(value: string): ZLinkAuthorityKey {
-  return { value } as ZLinkAuthorityKey;
 }
 
 function aggregateId(value: string): ZLinkAggregateId {
