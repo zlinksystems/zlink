@@ -3002,33 +3002,31 @@ final class ZLinkProviderAuthorityRepository {
                             conditions.add(
                                     new ZLinkStoreVersionCondition(
                                             marker, found.value().version()));
+                            // One cleanup order (01-location-runtime.ko.md:1685-1686): the
+                            // inventory first, the aggregate record last. readAggregateProgress
+                            // has already verified the inventory against the record's digest.
                             return requireLiveOwner(
                                             aggregate.targetOwner(), conditions, opaqueCancellation)
                                     .thenCompose(
                                             live ->
                                                     !live
                                                             ? completed(false)
-                                                            : write(
-                                                                            new ZLinkStoreWriteRequest(
-                                                                                    conditions,
-                                                                                    List.of(
-                                                                                            new ZLinkStoreDelete(
-                                                                                                    marker))),
-                                                                            opaqueCancellation)
+                                                            : aggregateInventory
+                                                                    .delete(fence, opaqueCancellation)
                                                                     .thenCompose(
+                                                                            ignored ->
+                                                                                    write(
+                                                                                            new ZLinkStoreWriteRequest(
+                                                                                                    conditions,
+                                                                                                    List.of(
+                                                                                                            new ZLinkStoreDelete(
+                                                                                                                    marker))),
+                                                                                            opaqueCancellation))
+                                                                    .thenApply(
                                                                             result ->
                                                                                     result
-                                                                                                    instanceof
-                                                                                                    ZLinkStoreWriteApplied
-                                                                                            ? aggregateInventory
-                                                                                                    .delete(
-                                                                                                            fence,
-                                                                                                            opaqueCancellation)
-                                                                                                    .thenApply(
-                                                                                                            ignored ->
-                                                                                                                    true)
-                                                                                            : completed(
-                                                                                                    false)));
+                                                                                            instanceof
+                                                                                            ZLinkStoreWriteApplied));
                         });
     }
 
