@@ -84,10 +84,17 @@ static inline int quic_platform_cond_wait_until(quic_platform_cond *cond,
                                                 uint64_t deadline_ns)
 {
 #ifdef __APPLE__
+    /* Darwin conditions wait on CLOCK_REALTIME. Convert the remaining
+     * monotonic time instead of using pthread_cond_timedwait_relative_np,
+     * which strict POSIX translation units (_POSIX_C_SOURCE) do not declare.
+     * Callers recheck the monotonic deadline after every return. */
     const uint64_t now = quic_platform_monotonic_ns();
     if (now >= deadline_ns)
         return ETIMEDOUT;
-    const uint64_t ns = deadline_ns - now;
+    struct timespec real;
+    clock_gettime(CLOCK_REALTIME, &real);
+    const uint64_t ns = (uint64_t)real.tv_sec * UINT64_C(1000000000) + (uint64_t)real.tv_nsec +
+                        (deadline_ns - now);
 #else
     const uint64_t ns = deadline_ns;
 #endif
@@ -95,11 +102,7 @@ static inline int quic_platform_cond_wait_until(quic_platform_cond *cond,
         .tv_sec = (time_t)(ns / UINT64_C(1000000000)),
         .tv_nsec = (long)(ns % UINT64_C(1000000000))
     };
-#ifdef __APPLE__
-    return pthread_cond_timedwait_relative_np(cond, mutex, &time);
-#else
     return pthread_cond_timedwait(cond, mutex, &time);
-#endif
 }
 
 static inline void quic_platform_cond_broadcast(quic_platform_cond *cond)
