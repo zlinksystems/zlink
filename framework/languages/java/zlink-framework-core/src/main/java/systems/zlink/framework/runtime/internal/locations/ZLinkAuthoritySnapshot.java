@@ -4,6 +4,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
@@ -11,6 +12,8 @@ import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCod
 import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 public record ZLinkAuthoritySnapshot(
         String storeVersion,
@@ -109,8 +112,12 @@ public record ZLinkAuthoritySnapshot(
         ZLinkStoreKey storeKey = ZLinkAuthorityKeyCodec.storeKey(authorityKey);
         String message = "Unreadable authority record kind=" + identity.kind()
                 + " id=" + identity.id() + " storeKey=" + storeKey.value().replace("\0", "\\0");
-        System.getLogger(ZLinkAuthoritySnapshot.class.getName())
-                .log(System.Logger.Level.ERROR, message, cause);
+        ZLinkTelemetryOwner.log(
+                null,
+                Logger.getLogger(ZLinkAuthoritySnapshot.class.getName()),
+                Level.SEVERE,
+                () -> message,
+                cause);
         return new ZLinkFrameworkException(ZLinkFrameworkErrorKind.DATA_LOST, message, cause);
     }
 

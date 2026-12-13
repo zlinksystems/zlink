@@ -6,6 +6,7 @@ import com.fasterxml.jackson.core.json.JsonWriteFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 
 import java.io.ByteArrayOutputStream;
@@ -19,6 +20,8 @@ import java.util.Arrays;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import java.util.regex.Pattern;
 
 /** The independently fenced Location Store record for one captured request. */
@@ -213,8 +216,12 @@ public record ZLinkRelocationReplyRow(
             return row;
         } catch (IOException | IllegalArgumentException failure) {
             String message = "Unreadable relocation reply row storeKey=" + key.value();
-            System.getLogger(ZLinkRelocationReplyRow.class.getName())
-                    .log(System.Logger.Level.ERROR, message, failure);
+            ZLinkTelemetryOwner.log(
+                    null,
+                    Logger.getLogger(ZLinkRelocationReplyRow.class.getName()),
+                    Level.SEVERE,
+                    () -> message,
+                    failure);
             throw new ZLinkAggregateRelocationCoordinator.RelocationDataLostException(
                     message, failure);
         }

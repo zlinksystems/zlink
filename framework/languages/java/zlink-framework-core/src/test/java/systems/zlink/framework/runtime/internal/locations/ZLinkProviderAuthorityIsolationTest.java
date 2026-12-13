@@ -27,6 +27,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -112,6 +113,7 @@ final class ZLinkProviderAuthorityIsolationTest {
                     .removeAllByOwner(new ZLinkLocationOwnerToken("idle-owner", 1))
                     .toCompletableFuture()
                     .join();
+            ZLinkTelemetryTestFence.awaitIdle();
         } finally {
             root.removeHandler(capture);
         }

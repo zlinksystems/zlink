@@ -17,6 +17,7 @@ import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.locations.ZLinkPlacementCapacity;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.locations.ZLinkSpotTypeCapacity;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
@@ -42,6 +43,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /** Implements Framework-owned authority records over the opaque provider SPI. */
 final class ZLinkProviderAuthorityRepository {
@@ -3076,12 +3079,14 @@ final class ZLinkProviderAuthorityRepository {
                                     : failure;
                     if (cause instanceof ZLinkFrameworkException lost
                             && lost.kind() == ZLinkFrameworkErrorKind.DATA_LOST) {
-                        System.getLogger(ZLinkProviderAuthorityRepository.class.getName())
-                                .log(
-                                        System.Logger.Level.ERROR,
+                        ZLinkTelemetryOwner.log(
+                                null,
+                                Logger.getLogger(ZLinkProviderAuthorityRepository.class.getName()),
+                                Level.SEVERE,
+                                () ->
                                         "Unsettled v11 aggregate storeKey="
                                                 + item.key().value().replace("\0", "\\0"),
-                                        lost);
+                                lost);
                         return completed(null);
                     }
                     return failed(cause);
@@ -5330,16 +5335,18 @@ final class ZLinkProviderAuthorityRepository {
             int separator = rest.indexOf('\0');
             String kind = separator < 0 ? rest : rest.substring(0, separator);
             String id = separator < 0 ? "" : rest.substring(separator + 1);
-            System.getLogger(ZLinkProviderAuthorityRepository.class.getName())
-                    .log(
-                            System.Logger.Level.ERROR,
+            ZLinkTelemetryOwner.log(
+                    null,
+                    Logger.getLogger(ZLinkProviderAuthorityRepository.class.getName()),
+                    Level.SEVERE,
+                    () ->
                             "Unreadable authority record kind="
                                     + kind
                                     + " id="
                                     + id
                                     + " storeKey="
                                     + preimage.replace("\0", "\\0"),
-                            invalid);
+                    invalid);
             return null;
         }
     }

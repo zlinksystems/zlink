@@ -14,6 +14,7 @@ import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteIntent;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStatus;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
@@ -355,6 +356,7 @@ final class ZLinkLocationStoreFormatStartupTest {
         root.addHandler(capture);
         try (var host = start(store)) {
             startup(host);
+            ZLinkTelemetryTestFence.awaitIdle();
         } finally {
             root.removeHandler(capture);
         }
