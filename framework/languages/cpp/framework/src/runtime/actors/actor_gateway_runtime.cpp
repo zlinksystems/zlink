@@ -1020,6 +1020,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
     stream_header_t header;
     auto actor_id = std::string (_actor_ref->actor_id ().value ());
     detail::actor_gateway_state_t::bound_session_send_queue_key_t queue_key;
+    detail::actor_gateway_state_t::actor_destroyed_query_t actor_destroyed;
     const auto admission = _state->sync ([&] () -> std::optional<result_t<void>> {
         const auto found = _state->actors_by_id.find (actor_id);
         if (const auto fence = _state->join_completion_delivery_fences.find (
@@ -1031,6 +1032,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
         // The gateway lane removes the current binding when it marks the Actor
         // disconnected. The retained disconnect terminal is for callbacks (§12).
         if (found == _state->actors_by_id.end () || !found->second.bound) {
+            actor_destroyed = _state->actor_destroyed_query;
             return result_t<void>::failure (framework_error_kind_t::invalid_operation,
                                             "actor has no bound session");
         } else if (!actor_types_compatible (found->second.ref, *_actor_ref)) {
@@ -1069,8 +1071,14 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
         }
         return std::nullopt;
     });
-    if (admission)
+    if (admission) {
+        // The Actor lifecycle owns this lookup on the Spot lane.
+        if (actor_destroyed && actor_destroyed (*_actor_ref)) {
+            return bound_session_send_call_t (send_call_t (result_t<void>::failure (
+              framework_error_kind_t::not_found, "actor has been destroyed")));
+        }
         return bound_session_send_call_t (send_call_t (std::move (*admission)));
+    }
     if (queue_key.actor_id.empty ()) {
         queue_key = {actor_id, {}, std::nullopt, _expected_binding_generation, 0, true};
     }

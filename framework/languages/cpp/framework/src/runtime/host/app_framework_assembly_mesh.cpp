@@ -278,12 +278,16 @@ void app_state_t::framework_assembly_t::bind_mesh_membership (const mesh_assembl
 {
     auto &actor_gateway_runtime = assembly.actor_gateway_runtime;
     const auto &application_mesh_registration = assembly.application_mesh_registration;
-    actor_gateway_runtime.on_membership (
-      [node = std::weak_ptr<detail::spot_node_builder_state_t> (
-         (*application_mesh_registration)->spot_state)] (const actor_ref_t &actor) {
-          const auto owner = node.lock ();
-          return owner ? detail::spot_node_runtime_t (owner).actor_spot (actor) : std::nullopt;
-      });
+    const auto node = std::weak_ptr<detail::spot_node_builder_state_t> (
+      (*application_mesh_registration)->spot_state);
+    actor_gateway_runtime.on_membership ([node] (const actor_ref_t &actor) {
+        const auto owner = node.lock ();
+        return owner ? detail::spot_node_runtime_t (owner).actor_spot (actor) : std::nullopt;
+    });
+    actor_gateway_runtime.bind_actor_destroyed_query ([node] (const actor_ref_t &actor) {
+        const auto owner = node.lock ();
+        return owner && detail::spot_node_runtime_t (owner).actor_destroyed (actor);
+    });
 }
 
 void app_state_t::framework_assembly_t::register_mesh_host_services (

@@ -87,6 +87,64 @@ class sealed_gap_session_t final : public fw::packet_stream_session_t
     std::shared_ptr<sealed_gap_binding_t> _binding;
 };
 
+TEST (BoundSessionPush, DistinguishesUnboundActorFromCompletedDestroy)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto binding = std::make_shared<sealed_gap_binding_t> ();
+    sealed_gap_session_t::binding = binding;
+    struct binding_reset_t
+    {
+        ~binding_reset_t () { sealed_gap_session_t::binding.reset (); }
+    } binding_reset;
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    host_t owner;
+    configure (owner, evidence, first_rid, store, relocations);
+    owner.app.add_zlink_framework ()
+      .add_stream_node (stream_name)
+      .bind ("tcp://127.0.0.1:0")
+      .register_session<sealed_gap_session_t> ();
+    owner.start ();
+    ASSERT_TRUE (ready (owner));
+    auto services = owner.app.advanced ().services ().build_provider ();
+    auto &actors = services.get_required<fw::actor_manager_t> ();
+    const auto created =
+      actors.get_or_create (fw::actor_id_t (actor_id), actor_type).async ().result ();
+    ASSERT_TRUE (created);
+    ASSERT_TRUE (std::holds_alternative<fw::actor_create_created_t> (created.value ()));
+    const auto actor = std::get<fw::actor_create_created_t> (created.value ()).actor;
+    auto &gateway = services.get_required<fw::detail::actor_gateway_runtime_t> ();
+    const auto unbound =
+      gateway.actor_context (actor).bound_session ().send (view_t{1}).async ().result ();
+    ASSERT_FALSE (unbound);
+    EXPECT_EQ (unbound.error_kind (), fw::framework_error_kind_t::invalid_operation);
+
+    {
+        std::lock_guard lock (binding->mutex);
+        binding->actor = actor;
+    }
+    view_client_t connection (services.get_required<fw::framework_runtime_t> ()
+                                .listener_status (fw::listener_kind_t::stream, stream_name)
+                                .endpoint);
+    ASSERT_TRUE (connection.connect ());
+    {
+        std::unique_lock lock (binding->mutex);
+        ASSERT_TRUE (
+          binding->changed.wait_for (lock, wait_budget, [&] { return binding->bound.has_value (); }));
+        binding->bound.reset ();
+    }
+    auto session = gateway.actor_context (actor).bound_session ();
+    ASSERT_TRUE (session.send (view_t{2}).async ().result ());
+    ASSERT_EQ (connection.wait_view (0), std::optional<int>{2});
+
+    const auto destroyed = actors.destroy (actor).result ();
+    ASSERT_TRUE (destroyed);
+    ASSERT_TRUE (destroyed.value ());
+    const auto after_destroy = session.send (view_t{3}).async ().result ();
+    ASSERT_FALSE (after_destroy);
+    EXPECT_EQ (after_destroy.error_kind (), fw::framework_error_kind_t::not_found);
+}
+
 void expired_sealed_request_preserves_next_live_actor_relay (bool remote)
 {
     namespace st = fw::runtime::stateful;
