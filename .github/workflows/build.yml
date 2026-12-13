@@ -562,9 +562,6 @@ jobs:
     name: Test macOS x86_64 (Intel runner)
     runs-on: macos-15-intel
     needs: read-versions
-    # MACOS_INTEL_TEST_JOB_TIMEOUT: about twice the normal job time on this runner (55 min in run
-    # 49116722160), so a stalled test ends the job instead of the 360 min GitHub default.
-    timeout-minutes: 120
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -577,6 +574,11 @@ jobs:
             openssl@3
 
       - name: Build libzlink and the UDP client, then test libzlink
+        # MACOS_INTEL_BUILD_TEST_TIMEOUT: bounds build + ctest only, not the Homebrew install before
+        # it (83 min on a slow day, run 49138777834). Normal build + test is about 18 min (run
+        # 49116722160) and the slow day took 52 min, so 75 min ends a stalled test without failing
+        # a slow runner.
+        timeout-minutes: 75
         run: |
           # Intel Homebrew (x86_64) lives under /usr/local
           export OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)
