@@ -16,6 +16,7 @@
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/spots/activation_admission.hpp"
+#include "runtime/streams/stream_runtime.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 
@@ -816,8 +817,6 @@ public_host_runtime_t::dispatch_bound_session_send (mesh::service_mailbox_record
         co_return false;
     auto operations =
       _lifecycle_configuration_lane.run_sync ([&] { return _bound_session_operations; });
-    if (!operations.send)
-        co_return false;
     const auto frame_bytes = std::span (
       reinterpret_cast<const std::uint8_t *> (views.front ().data ()), views.front ().size ());
     auto [header, payload] = detail::stream_runtime_t::decode_frame_view (
@@ -842,7 +841,10 @@ public_host_runtime_t::dispatch_bound_session_send (mesh::service_mailbox_record
       record.actor.actor_id, record.actor.object_generation, record.expected_binding_generation,
       _options.mesh.dispatch, [&] (const stateful::stream_binding_t &binding, auto *reason) {
           entry ();
-          return operations.send (record, binding, std::move (frame), reason);
+          if (operations)
+              return operations->send (record, binding, std::move (frame), reason);
+          return task_t<void> (detail::boundary_failure<void> (
+            detail::boundary_error_t::disconnected, "Session writer is not configured"));
       });
     co_return static_cast<bool> (submitted);
 }

@@ -1205,7 +1205,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
           static_cast<std::uint64_t> (fence.target.owner.lease_generation),
           fence.capacity_bundle.spot_slots};
         const auto invalid_reply = send_create_and_wait (invalid_create);
-        assert (invalid_reply.header.terminal_result == 105);
+        assert (invalid_reply.header.terminal_result
+                == wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
         assert (invalid_reply.header.failure_code
                 == static_cast<std::uint32_t> (wire_pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED));
         assert (materialize_count == 0);
@@ -1219,6 +1220,14 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
             .result ()
             .value ();
         assert (stored);
+        const auto stored_failure =
+          runtime::mesh_node_host_service_detail::decode_user_spot_creation_terminal (
+            stored->terminal_envelope, invalid_create);
+        assert (stored_failure);
+        assert (stored_failure->reply.header.terminal_result
+                == wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
+        assert (stored_failure->reply.header.failure_code
+                == wire_pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED);
         assert (std::holds_alternative<authority_missing_t> (
           store->read_authority (runtime::spot_authority_key (invalid_create.spot_id))
             .result ()
@@ -1227,9 +1236,6 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                    .result ()
                    .value ());
     }
-    assert (invalid_reply);
-    assert (invalid_reply->header.terminal_result
-            == wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
     const auto prepare_create = [&] (const std::string &id, std::uint64_t operation_low) {
         auto request = reserve;
         request.key.global_id = id;
@@ -1270,24 +1276,35 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
 
     const auto [throws, thrown_reservation] = prepare_create ("callback-throws", 1);
     const auto thrown = send_create_and_wait (throws);
-    assert (thrown.header.terminal_result == 105);
+    assert (thrown.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
     assert (thrown.header.failure_code
             == static_cast<std::uint32_t> (wire_pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED));
     const auto failed_terminal = read_terminal (throws);
     assert (failed_terminal);
+    const auto stored_exception =
+      runtime::mesh_node_host_service_detail::decode_user_spot_creation_terminal (
+        failed_terminal->terminal_envelope, throws);
+    assert (stored_exception);
+    assert (stored_exception->reply.header.terminal_result
+            == wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
+    assert (stored_exception->reply.header.failure_code
+            == wire_pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED);
     check_released (throws, thrown_reservation);
     assert (send_create_and_wait (throws).header.failure_code == thrown.header.failure_code);
     assert (exceptional_callback_count == 1);
 
     const auto [rejects, rejected_reservation] = prepare_create ("callback-rejects", 2);
     const auto rejected = send_create_and_wait (rejects);
-    assert (rejected.header.terminal_result == 0);
+    assert (rejected.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
     assert (rejected.result == wire_pb::USER_SPOT_CREATE_RESULT_REJECTED);
     const auto rejected_terminal = read_terminal (rejects);
     assert (rejected_terminal);
     const auto decoded_rejection =
       runtime::mesh_node_host_service_detail::decode_user_spot_creation_terminal (
         rejected_terminal->terminal_envelope, rejects);
+    assert (decoded_rejection);
+    assert (decoded_rejection->reply.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
+    assert (decoded_rejection->reply.result == wire_pb::USER_SPOT_CREATE_RESULT_REJECTED);
     assert (decoded_rejection && decoded_rejection->application_reply);
     assert (decoded_rejection->application_reply->payload_bytes ()
             == std::vector<std::uint8_t>{0x52});
@@ -1633,7 +1650,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         std::this_thread::sleep_for (1ms);
     }
     const auto ready_replay = send_create_to (replay_source, replay_target, create);
-    assert (ready_replay.header.terminal_result == 0 && ready_replay.header.failure_code == 0);
+    assert (ready_replay.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK
+            && ready_replay.header.failure_code == 0);
     assert (ready_replay.result == wire_pb::USER_SPOT_CREATE_RESULT_CREATED);
     assert (ready_replay.spot_id == create.spot_id);
     assert (ready_replay.object_generation == create.reservation.object_generation);

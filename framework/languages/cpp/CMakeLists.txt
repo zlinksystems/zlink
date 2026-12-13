@@ -4529,6 +4529,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     test_cpp_framework_actor_header_allocations
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_header_allocations.cpp
     "framework-unit;framework-regression;messaging;stream")
+  add_zlink_framework_test(
+    test_cpp_framework_actor_create_abort
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_create_abort.cpp
+    "framework-unit;framework-regression;actor")
+  target_use_zlink_gtest_main(test_cpp_framework_actor_create_abort)
   target_use_zlink_gtest_main(test_cpp_framework_actor_header_allocations)
   target_include_directories(test_cpp_framework_actor_header_allocations PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)

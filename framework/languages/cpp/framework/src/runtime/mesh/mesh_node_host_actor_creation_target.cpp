@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
+#include "runtime/mesh/mesh_node_host_actor_creation_internal.hpp"
 #include "service-wire-v1.pb.h"
 
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -22,6 +23,15 @@ namespace zlink::framework::runtime
 
 namespace mesh_node_host_service_detail
 {
+bool actor_abort_allows_refusal (const object_abort_result_t *outcome)
+{
+    if (!outcome)
+        return false;
+    const auto *conflict = std::get_if<object_abort_conflict_t> (outcome);
+    return !(conflict && std::holds_alternative<authority_snapshot_t> (conflict->current))
+           && !std::holds_alternative<authority_generation_exhausted_t> (*outcome);
+}
+
 namespace
 {
 using terminal = service::v1::RequestTerminalResult;
@@ -117,8 +127,12 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
                    const object_reservation_fence_t &fence, const auto &finish,
                    std::uint64_t correlation, messaging::request_wire_failure_t wire_failure)
                  -> task_t<void> {
-            (void) co_await await_result (store.abort ({key, fence}));
-            finish (actor_create_failure (correlation, wire_failure));
+            const auto aborted = co_await await_result (store.abort ({key, fence}));
+            finish (actor_abort_allows_refusal (aborted ? &aborted.value () : nullptr)
+                      ? actor_create_failure (correlation, wire_failure)
+                      : actor_create_failure (correlation,
+                                              terminal::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                                              code::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED));
         }(*store, key, fence, finish, request.correlation,
                  failure_mapper.target_failure_reply (failure).value ());
     };

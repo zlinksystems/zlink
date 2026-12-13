@@ -179,6 +179,7 @@ decode_user_spot_creation_terminal (const std::vector<std::byte> &envelope,
     if (decoded->terminal_result () != proto::REQUEST_TERMINAL_RESULT_OK
         || !decoded->creation ().has_case_3 ())
         return std::nullopt;
+    result.reply.result = proto::USER_SPOT_CREATE_RESULT_REJECTED;
     result.reply.spot_id = request.spot_id;
     result.reply.object_generation = request.reservation.object_generation;
     result.application_reply = decode_terminal_reply (*decoded);

@@ -1029,9 +1029,10 @@ class location_repository_t
             throw framework_exception_t (closed, "Location admission is closed");
     }
 
-    task_t<authority_read_result_t> read_admitted_authority (authority_key_t key,
-                                                             std::stop_token cancellation,
-                                                             framework_error_kind_t closed)
+    task_t<authority_read_result_t>
+    read_admitted_authority (authority_key_t key,
+                             location_store_cancellation_t cancellation,
+                             framework_error_kind_t closed)
     {
         require_admission (closed);
         auto result = co_await read_authority_core (key, cancellation);

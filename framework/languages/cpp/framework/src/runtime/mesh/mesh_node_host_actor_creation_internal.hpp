@@ -11,6 +11,8 @@
 namespace zlink::framework::runtime::mesh_node_host_service_detail
 {
 
+bool actor_abort_allows_refusal (const object_abort_result_t *outcome);
+
 actor_create_result_t
 actor_result_from_terminal (const creation_terminal_record_t &terminal,
                             const node_rid_t &target_node_rid,

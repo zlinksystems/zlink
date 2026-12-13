@@ -599,10 +599,13 @@ void verify_bound_session_push_uses_session_registry_when_gateway_projection_rej
       protocol::actor_route_fence_t{target.key, target.object_generation, source_node.to_bytes (),
                                     19, target.authority_owner_generation, 23},
       binding.binding_generation};
-    const protocol::application_payload_t application{
-      std::string (protocol::framework_multipart_packet_name_text ()),
-      std::string (protocol::framework_multipart_content_type_text ()),
-      {0, 0, 0, 1, 0, 0, 0, 2, 0x7b, 0x7d}};
+    const stream_header_t push_header (stream_message_kind_t::send, stream_codec_t::message_pack,
+                                       stream_header_flags_t::none, std::nullopt, "ProjectionPush");
+    const auto push_frame =
+      stream_runtime_t::encode_frame_message (push_header, zlink::message_t::from ("{}"));
+    assert (push_frame);
+    const auto application =
+      protocol::application_payload_t::from_parts ({push_frame.value ().copy ()});
     auto queued = mesh::service_mailbox_record_t::from_parts (
       "bound-session:" + target.key, mesh::service_mailbox_domain_t::application,
       zlink::framework::test::stateful_route_frames (send, application), source_node.to_bytes (),
@@ -677,10 +680,14 @@ void verify_bound_session_push_admission_uses_only_session_owned_fields ()
       .prepare_relocation_target_route = [] (const protocol::session_relocation_route_t &,
                                              std::uint64_t) { return true; }});
 
-    const protocol::application_payload_t application{
-      std::string (protocol::framework_multipart_packet_name_text ()),
-      std::string (protocol::framework_multipart_content_type_text ()),
-      {0, 0, 0, 1, 0, 0, 0, 2, 0x7b, 0x7d}};
+    const detail::stream_header_t push_header (
+      detail::stream_message_kind_t::send, stream_codec_t::raw, detail::stream_header_flags_t::none,
+      std::nullopt, "ProjectionPush");
+    const auto push_frame =
+      detail::stream_runtime_t::encode_frame_message (push_header, zlink::message_t::from ("{}"));
+    assert (push_frame);
+    const auto application =
+      protocol::application_payload_t::from_parts ({push_frame.value ().copy ()});
     const auto noop_dispatch = [] (const host::ready_record_t &, const host::receive_record_t &,
                                    std::vector<zlink::message_t>, auto) {};
     const auto push = [&] (std::uint64_t authority_owner_generation,

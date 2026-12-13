@@ -10,7 +10,6 @@
 #include "runtime/locations/location_key_codec.hpp"
 #include "runtime/locations/location_record_fields.hpp"
 #include "runtime/locations/location_store_limits.hpp"
-#include "runtime/locations/pending_creation_projection.hpp"
 #include "runtime/locations/relocation_authority_payload.hpp"
 #include "runtime/utils/uuid.hpp"
 #include "service_wire_constants.hpp"
