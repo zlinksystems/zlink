@@ -7772,8 +7772,12 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             Throwable failure) {
         boolean request = packetHeader.requestSeq().isPresent();
         if (!request && ZLinkRuntimeMetrics.enabled()) {
+            var metricReason =
+                    reason == ZLinkDispatchErrorReason.ACTIVATION_REJECTED
+                            ? ZLinkDispatchErrorReason.STALE_TARGET
+                            : reason;
             ZLinkMeshMessageMetrics.forMesh(meshNameForSpot(spotId))
-                    .dropped("actor", reason.traceName());
+                    .dropped("actor", metricReason.traceName());
         }
         reportDispatchError(
                 DispatchFailureReport.of(

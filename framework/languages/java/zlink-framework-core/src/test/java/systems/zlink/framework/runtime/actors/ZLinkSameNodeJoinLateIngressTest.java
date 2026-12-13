@@ -30,6 +30,7 @@ import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
@@ -41,6 +42,7 @@ import systems.zlink.framework.spots.ZLinkSpotActorSendHandler;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 
 import java.time.Duration;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
@@ -74,7 +76,22 @@ final class ZLinkSameNodeJoinLateIngressTest {
         objects.addActorFactory(
                 "player", Player.class, Factory.class, factory -> factory.disableRelocation());
 
-        try (var drops = new NoticeDrops();
+        var actorDropReason = new CompletableFuture<String>();
+        try (var metrics =
+                        ZLinkRuntimeMetrics.install(
+                                new ZLinkRuntimeMetrics.Sink() {
+                                    @Override
+                                    public void increment(String name, Map<String, String> tags) {
+                                        if (name.equals(
+                                                        ZLinkRuntimeMetrics.Metric.MESSAGES_DROPPED
+                                                                .metricName())
+                                                && "game".equals(tags.get("mesh_name"))
+                                                && "actor".equals(tags.get("surface"))) {
+                                            actorDropReason.complete(tags.get("reason"));
+                                        }
+                                    }
+                                });
+                var drops = new NoticeDrops();
                 var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
             await(ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime));
             assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)));
@@ -133,6 +150,7 @@ final class ZLinkSameNodeJoinLateIngressTest {
                         () -> assertEquals(0, player.requests.get()));
                 await(client.sendToActor(ACTOR, new Notice()).submit());
                 assertTrue(await(drops.notice).contains("reason=activation_rejected"));
+                assertEquals("stale_target", actorDropReason.getNow(null));
                 assertEquals(0, player.notices.get());
             } else {
                 assertEquals("late", reply);
