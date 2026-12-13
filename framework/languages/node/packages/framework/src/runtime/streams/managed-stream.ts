@@ -176,11 +176,15 @@ export class ZLinkManagedStream implements ZLinkStream {
   }
 
   get shutdownTransportClosed(): boolean {
-    return this.transportEnd !== undefined;
+    return this.isTransportClosed();
   }
 
   isShutdownForced(): boolean {
     return this.shutdownSignal?.aborted === true;
+  }
+
+  private isTransportClosed(): boolean {
+    return this.transportEnd !== undefined;
   }
 
   private sendTerminal(): ZLinkSubmitStatus.Shutdown | ZLinkSubmitStatus.RouteNotConnected | undefined {
@@ -496,7 +500,7 @@ export class ZLinkManagedStream implements ZLinkStream {
           `Actor '${actor.actorId}' native session bind completed without a binding snapshot.`
         );
       }
-      if (this.shutdownTransportClosed) {
+      if (this.isTransportClosed()) {
         try {
           await this.requireSuccessfulCompletion(
             route.completions.submit(
