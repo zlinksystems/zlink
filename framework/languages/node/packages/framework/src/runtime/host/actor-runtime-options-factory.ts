@@ -1,3 +1,7 @@
+import {
+  createInternalFrameworkException,
+  ZLinkFrameworkInternalErrorKind
+} from '../framework-errors-internal';
 import type { RequestRuntime } from '../foundation/request-runtime';
 import type { ActorRef, RoutingId, ZLinkActor, ZLinkMessage } from '../../contracts';
 import {
@@ -71,6 +75,7 @@ export interface ZLinkActorRuntimeOptionsFactoryOptions {
   readonly actorMeshName: (actorType: string) => string | undefined;
   readonly createLocationSpotRouteResolver: () => ZLinkSpotRouteResolver | undefined;
   readonly createActorLocationResolver: () => ZLinkStoreLocationResolvers | undefined;
+  readonly hasDestroyedActorRef: (actorId: string) => boolean;
   readonly forgetDestroyedActorRef: (actorId: string) => void;
   readonly rememberDestroyedActorRef: (actorId: string, actorRef: ActorRef) => void;
   /**
@@ -230,6 +235,12 @@ export class ZLinkActorRuntimeOptionsFactory {
           routedTransport: this.options.routeTransport,
           targetProvider: () => {
             const state = this.options.actorManager()?.getState(actorId);
+            if (state === undefined && this.options.hasDestroyedActorRef(actorId)) {
+              throw createInternalFrameworkException(
+                ZLinkFrameworkInternalErrorKind.RequestTargetNotFound,
+                `Actor '${actorId}' was destroyed.`
+              );
+            }
             const actorRef = state?.nativeActorRef;
             const meshName =
               state?.meshName ??
