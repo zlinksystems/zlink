@@ -101,26 +101,24 @@ internal static class PerCallAllocation
     }
 
     /// <summary>
-    ///     Two actions measured in alternating windows with a fixed JIT code version,
-    ///     for tests that compare one against the other with Equal. Both
-    ///     actions share a window, which is discarded if a GC overlaps either action.
-    ///     Returns the pair of the window whose difference (first - second) is smallest (the
-    ///     smaller window among equal differences), so
-    ///     Equal on the pair means min over windows of (first - second) == 0. Both actions run
-    ///     the same calls in every window, so a real per-call difference shows in every window
-    ///     and stays in that minimum. Picking each side's minimum separately could take the two
-    ///     values from a window that the current-thread counter under-read by different amounts
-    ///     (osx-arm64, #25: one window read 96-152 B low on both sides while seven matched).
+    ///     Two actions measured in alternating windows with a fixed JIT code version, for
+    ///     tests that compare one against the other. Both actions run the same calls in one
+    ///     window, which is discarded if a GC overlaps either action. Returns the pair of
+    ///     every valid window; callers assert that their relation holds in at least one
+    ///     window. A real per-call cost appears in every window, so no window can satisfy
+    ///     the relation while the contract is broken. The current-thread counter can under-read
+    ///     one side of a window by up to ~150 B (osx-arm64, #25: either side, 7 of 30 runs),
+    ///     so neither a per-side minimum nor the window with the smallest difference is a
+    ///     reliable single sample.
     /// </summary>
-    public static (long First, long Second) MinWindowPair(
+    public static IReadOnlyList<(long First, long Second)> WindowPairs(
         Action<int> first,
         Action<int> second,
         int callsPerWindow,
         int windows = Windows
     )
     {
-        var hasPair = false;
-        (long First, long Second) selected = default;
+        var pairs = new List<(long First, long Second)>(windows);
         for (var window = 0; window < windows; window++)
         {
             var measurement = MeasureWindowAsync(() =>
@@ -137,24 +135,12 @@ internal static class PerCallAllocation
                 })
                 .GetAwaiter()
                 .GetResult();
-            if (!measurement.IsValid)
-                continue;
-            var pair = measurement.Value;
-            var difference = pair.First - pair.Second;
-            var selectedDifference = selected.First - selected.Second;
-            // Among equal differences keep the smaller window, so a one-time runtime allocation
-            // that landed on both sides of one window does not reach absolute checks.
-            if (
-                !hasPair
-                || difference < selectedDifference
-                || (difference == selectedDifference && pair.First < selected.First)
-            )
-                selected = pair;
-            hasPair = true;
+            if (measurement.IsValid)
+                pairs.Add(measurement.Value);
         }
-        if (!hasPair)
+        if (pairs.Count == 0)
             RequireMinimum(long.MaxValue);
-        return selected;
+        return pairs;
     }
 
     public static async Task<long> MinWindowAsync(
