@@ -657,7 +657,7 @@ final class ZLinkAggregateInventoryStoreTest {
                         .store(fence, participants, () -> false)
                         .toCompletableFuture()
                         .join();
-        var provider = new ParticipantVersionRaceProvider(backing, false);
+        var provider = new ParticipantVersionRaceProvider(backing, false, false);
 
         new ZLinkAggregateInventoryStore(provider)
                 .delete(fence, digest, () -> false)
@@ -669,7 +669,58 @@ final class ZLinkAggregateInventoryStoreTest {
                 provider.rootReadCount > 2,
                 "version conflict must restart inventory verification: root reads="
                         + provider.rootReadCount);
+        assertTrue(
+                provider.targetReadCount >= 2,
+                "changed participant must be read again before deletion: reads="
+                        + provider.targetReadCount);
+        assertTrue(
+                provider.targetReadAfterVersionBump,
+                "participant re-verification read must follow its version change");
         assertTrue(inventoryItems(backing, fence).isEmpty());
+    }
+
+    @Test
+    void cleanupRejectsParticipantBytesChangedBeforeReverification() {
+        var backing = new ZLinkInMemoryProviderLocationStore();
+        var fence = new ZLinkAggregateFence(UUID.randomUUID(), 8);
+        var participants =
+                List.of(
+                        new ZLinkAggregateParticipant(
+                                ZLinkAuthorityKeyCodec.actor("version-race-bytes"),
+                                1,
+                                2,
+                                "v1",
+                                ZLinkAuthorityGenerationTransition.NEW_OWNER,
+                                new byte[] {1},
+                                new byte[] {2}));
+        byte[] digest =
+                new ZLinkAggregateInventoryStore(backing)
+                        .store(fence, participants, () -> false)
+                        .toCompletableFuture()
+                        .join();
+        var provider = new ParticipantVersionRaceProvider(backing, false, true);
+
+        var failure =
+                assertThrows(
+                        java.util.concurrent.CompletionException.class,
+                        () ->
+                                new ZLinkAggregateInventoryStore(provider)
+                                        .delete(fence, digest, () -> false)
+                                        .toCompletableFuture()
+                                        .join());
+
+        var frameworkFailure =
+                assertInstanceOf(
+                        systems.zlink.framework.errors.ZLinkFrameworkException.class,
+                        failure.getCause());
+        assertEquals(
+                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST,
+                frameworkFailure.kind());
+        assertTrue(
+                provider.targetReadAfterVersionBump,
+                "changed participant bytes must be read again before deletion");
+        assertFalse(
+                inventoryItems(backing, fence).isEmpty(), "failed cleanup must preserve inventory");
     }
 
     @Test
@@ -691,7 +742,7 @@ final class ZLinkAggregateInventoryStoreTest {
                         .store(fence, participants, () -> false)
                         .toCompletableFuture()
                         .join();
-        var provider = new ParticipantVersionRaceProvider(backing, true);
+        var provider = new ParticipantVersionRaceProvider(backing, true, false);
 
         var failure =
                 assertThrows(
@@ -736,19 +787,31 @@ final class ZLinkAggregateInventoryStoreTest {
     private static final class ParticipantVersionRaceProvider implements ZLinkLocationStore {
         private final ZLinkLocationStore delegate;
         private final boolean changeEveryDelete;
+        private final boolean changeBytes;
         private ZLinkStoreScanItem target;
+        private ZLinkStoreKey targetKey;
         private int rootReadCount;
         private int versionBumps;
+        private int targetReadCount;
+        private boolean targetReadAfterVersionBump;
 
         private ParticipantVersionRaceProvider(
-                ZLinkLocationStore delegate, boolean changeEveryDelete) {
+                ZLinkLocationStore delegate, boolean changeEveryDelete, boolean changeBytes) {
             this.delegate = delegate;
             this.changeEveryDelete = changeEveryDelete;
+            this.changeBytes = changeBytes;
         }
 
         public CompletionStage<ZLinkStoreReadResult> read(
                 ZLinkStoreKey key, ZLinkStoreCancellation c) {
             if (key.value().endsWith(":root")) rootReadCount++;
+            if (targetKey == null && key.value().endsWith(":authorityPayload")) {
+                targetKey = key;
+            }
+            if (key.equals(targetKey)) {
+                targetReadCount++;
+                if (versionBumps > 0) targetReadAfterVersionBump = true;
+            }
             return delegate.read(key, c)
                     .thenApply(
                             result -> {
@@ -773,7 +836,9 @@ final class ZLinkAggregateInventoryStoreTest {
                                         List.of(
                                                 new ZLinkStorePut(
                                                         target.key(),
-                                                        target.value().bytes(),
+                                                        changeBytes
+                                                                ? new byte[] {9}
+                                                                : target.value().bytes(),
                                                         null))),
                                 c)
                         .toCompletableFuture()
