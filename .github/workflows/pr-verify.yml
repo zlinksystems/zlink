@@ -85,8 +85,9 @@ jobs:
           emit core '^(VERSION|core/|bindings/(c|cpp|python|tools)/|bindings/(go|rust)/include/|\.github/workflows/pr-verify\.yml)'
           # Terminator inventory and §16 source changes run both language gates.
           emit framework_java '^(VERSION|core/|bindings/(java|tools)/|framework/languages/java/|framework/runtime/|framework/doc/contract-inventory/terminators\.json|framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion\.ko\.md|\.github/workflows/pr-verify\.yml)'
-          # scripts/format/format.sh source_roots: format runs whenever a formatted root changes.
-          emit framework_format '^(framework/languages/(cpp/(quickstart|tutorial|samples|framework|http-client|connector|extensions|cross-language|tests)|dotnet/(quickstart|tutorial|samples|src|tests|contract|cross-language|testapps)|java/(quickstart|tutorial|samples|zlink-[^/]+)|node/(quickstart|tutorial|samples|packages|test|cross-language)|engines/Server)/|scripts/format/|\.github/workflows/(pr-verify|framework-format)\.yml)'
+          # format.sh owns the formatted roots; this job only adds the two workflow files.
+          format_roots=$(bash scripts/format/format.sh --print-roots-regex)
+          emit framework_format "${format_roots}|^\.github/workflows/(pr-verify|framework-format)\.yml"
           emit windows_x64_contract '^(VERSION|core/builds/windows/.*\.ps1$|bindings/(cpp|dotnet|java|node|tools)/|framework/languages/(cpp|dotnet|java|node)/|framework/doc/contract-inventory/terminators\.json|framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion\.ko\.md|scripts/(local-package/.*\.ps1|gate/rebuild-dev\.ps1)|\.github/workflows/pr-verify\.yml)'
 
   framework-format:
