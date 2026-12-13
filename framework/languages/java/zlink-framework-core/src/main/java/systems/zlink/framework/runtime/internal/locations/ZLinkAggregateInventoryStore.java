@@ -500,20 +500,10 @@ final class ZLinkAggregateInventoryStore {
                 .thenCompose(
                         read -> {
                             if (!(read instanceof ZLinkStoreReadFound root)) {
-                                return provider.scan(
-                                                new ZLinkStoreScanRequest(
-                                                        inventoryPrefix(fence), null, 1),
-                                                cancellation)
-                                        .thenAccept(
-                                                scan -> {
-                                                    if (scan instanceof ZLinkStoreScanPageResult page
-                                                            && !page.value().items().isEmpty()) {
-                                                        throw dataLost(
-                                                                "aggregate inventory records remain"
-                                                                        + " without a root: "
-                                                                        + inventoryPrefix(fence));
-                                                    }
-                                                });
+                                // The root is written last and deleted last: without one there is
+                                // nothing to verify (01-location-runtime.ko.md:1688); leftovers
+                                // of a cancelled seal go with the prefix delete (:1691-1695).
+                                return completed(null);
                             }
                             byte[] expected = digest != null ? digest : rootDigest(root.value().bytes());
                             // Pages and participant records are deleted before the root, so a root
