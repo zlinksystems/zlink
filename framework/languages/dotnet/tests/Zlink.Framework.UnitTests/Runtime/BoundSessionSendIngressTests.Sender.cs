@@ -263,6 +263,7 @@ public sealed partial class BoundSessionSendIngressTests
                 else
                     await Task.Delay(10, deadline.Token);
             }
+            Assert.Equal(head + 2, frames.Count);
             return [frames[head], frames[head + 1]];
         }
     }
