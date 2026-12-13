@@ -105,7 +105,11 @@ struct quic_ios_wake {
 
 static inline bool quic_ios_configure_fd(int fd)
 {
-    return fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 && fcntl(fd, F_SETFL, O_NONBLOCK) == 0;
+    const int descriptor_flags = fcntl(fd, F_GETFD);
+    const int status_flags = fcntl(fd, F_GETFL);
+    return descriptor_flags >= 0 && status_flags >= 0 &&
+           fcntl(fd, F_SETFD, descriptor_flags | FD_CLOEXEC) == 0 &&
+           fcntl(fd, F_SETFL, status_flags | O_NONBLOCK) == 0;
 }
 
 static inline quic_platform_wake quic_platform_wake_create(void)
