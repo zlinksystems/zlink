@@ -1,6 +1,7 @@
 'use strict';
 // The process lifecycle and native MeshNode setup follow the repository's
 // test/contract/fixtures/user-spot-native-process.js harness.
+const { inspect } = require('node:util');
 const flow = require('../helpers/telemetry-log-capture');
 const { testRedisUrl } = require('../helpers/test-redis');
 const { inspectRuntime } = require('../../../packages/framework/dist/runtime/internal-observation');
@@ -327,7 +328,7 @@ async function onMessage(message) {
           e instanceof f.ZLinkFrameworkException ? internalFrameworkErrorKind(e) : undefined,
         message: e.message,
         stack: e.stack,
-        cause: e.cause?.stack
+        cause: e.cause === undefined ? undefined : inspect(e.cause)
       })
     });
   }
@@ -341,6 +342,6 @@ async function stop() {
   process.exit(0);
 }
 start().catch((e) => {
-  send({ type: 'fatal', message: e.stack });
-  process.exit(1);
+  if (!process.connected) process.exit(1);
+  process.send({ type: 'fatal', message: inspect(e) }, () => process.exit(1));
 });

@@ -245,6 +245,14 @@ jobs:
         if: startsWith(matrix.target.name, 'linux-')
         uses: ./.github/actions/test-redis
 
+      - name: Install Redis for isolated tests
+        if: matrix.target.name == 'linux-arm64'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes redis-server
+          redis-server --version
+
       # STREAM connect token tests issue tokens with the Core UDP issuer through two Node-API
       # addons. Without ZLINK_UDP_NATIVE_DIR their suites skip, so build the issuer (shared;
       # OpenSSL on Linux and Windows, libsodium on macOS) and the addons here and point the
@@ -256,7 +264,8 @@ jobs:
           temp="${RUNNER_TEMP}"
           if [ "${RUNNER_OS}" = Linux ]; then
             sudo apt-get update
-            sudo apt-get install --yes libssl-dev
+            sudo apt-get install --yes libssl-dev redis-server
+            redis-server --version
           elif [ "${RUNNER_OS}" = Windows ]; then
             temp="$(cygpath -m "${RUNNER_TEMP}")"
           fi
