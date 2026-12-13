@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime.actors;
 
 import systems.zlink.framework.actors.ZLinkBoundSession;
 import systems.zlink.framework.actors.ZLinkBoundSessionSendCall;
-import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 
@@ -30,9 +29,7 @@ final class ZLinkUnboundSession implements ZLinkBoundSession {
     private static ZLinkFrameworkException terminalFailure(ZLinkActorContextState state) {
         var destroyed = state.boundPushDestroyFailure();
         return destroyed == null
-                ? new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.INVALID_OPERATION,
-                        "actor has no bound session: " + state.actorId())
+                ? ZLinkActorContextState.sessionNotBound(state.actorId())
                 : destroyed;
     }
 

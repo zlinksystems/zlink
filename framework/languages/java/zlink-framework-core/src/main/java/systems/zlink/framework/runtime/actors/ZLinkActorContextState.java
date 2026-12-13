@@ -188,11 +188,18 @@ final class ZLinkActorContextState {
 
     ZLinkBoundSession requireBoundSession() {
         if (boundSession == null) {
-            throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.INVALID_OPERATION,
-                    "actor has no bound session: " + actorId);
+            throw sessionNotBound(actorId);
         }
         return boundSession;
+    }
+
+    static ZLinkFrameworkException sessionNotBound(String actorId) {
+        return systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin.framework(
+                ZLinkFrameworkErrorKind.INVALID_OPERATION,
+                "actor has no bound session: " + actorId,
+                (int)
+                        systems.zlink.framework.runtime.protocol.ServiceWireConstants
+                                .FRAMEWORK_ERROR_ACTOR_SESSION_NOT_BOUND);
     }
 
     // Relocation and teardown can also clear the ref. Destroy closes its own admission first.
