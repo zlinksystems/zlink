@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export LC_ALL=C
-allowed='zlink_quic_client_close zlink_quic_client_connect zlink_quic_client_create zlink_quic_client_destroy zlink_quic_client_get_stats zlink_quic_client_poll zlink_quic_client_poll_packet zlink_quic_client_send zlink_quic_client_send_unreliable zlink_quic_event_release'
+allowed='zlink_quic_client_close zlink_quic_client_connect zlink_quic_client_create zlink_quic_client_destroy zlink_quic_client_get_stats zlink_quic_client_poll zlink_quic_client_poll_packet zlink_quic_client_send zlink_quic_client_send_unreliable zlink_quic_client_wait zlink_quic_event_release'
 
 if [[ ${1:-} == --macho ]]; then
   if [[ $# -ne 5 ]]; then

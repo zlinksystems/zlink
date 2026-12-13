@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include <assert.h>
+#include <errno.h>
 #include <intrin.h>
 #include <limits.h>
 #include <process.h>
@@ -45,6 +46,21 @@ static inline void quic_platform_cond_destroy(quic_platform_cond *cond)
 static inline void quic_platform_cond_wait(quic_platform_cond *cond, quic_platform_mutex *mutex)
 {
     SleepConditionVariableSRW(cond, mutex, INFINITE, 0);
+}
+
+static inline int quic_platform_cond_wait_until(quic_platform_cond *cond,
+                                                quic_platform_mutex *mutex,
+                                                uint64_t deadline_ns)
+{
+    const uint64_t now = quic_platform_monotonic_ns();
+    if (now >= deadline_ns)
+        return ETIMEDOUT;
+    const uint64_t ms = (deadline_ns - now + UINT64_C(999999)) / UINT64_C(1000000);
+    /* INFINITE is reserved, including when timeout_ms was UINT32_MAX. */
+    const DWORD timeout = ms >= INFINITE ? INFINITE - 1 : (DWORD)ms;
+    if (SleepConditionVariableSRW(cond, mutex, timeout, 0))
+        return 0;
+    return GetLastError() == ERROR_TIMEOUT ? ETIMEDOUT : EIO;
 }
 
 static inline void quic_platform_cond_broadcast(quic_platform_cond *cond)
