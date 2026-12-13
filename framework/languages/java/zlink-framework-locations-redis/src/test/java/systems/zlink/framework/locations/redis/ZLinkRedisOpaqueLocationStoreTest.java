@@ -10,6 +10,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import io.lettuce.core.FlushMode;
 import io.lettuce.core.RedisClient;
 import io.lettuce.core.RedisCommandExecutionException;
+import io.lettuce.core.event.command.CommandListener;
+import io.lettuce.core.event.command.CommandStartedEvent;
 
 import org.junit.jupiter.api.Test;
 
@@ -37,7 +39,7 @@ import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.regex.Pattern;
+import java.util.concurrent.atomic.LongAdder;
 
 class ZLinkRedisOpaqueLocationStoreTest {
     @Test
@@ -50,27 +52,39 @@ class ZLinkRedisOpaqueLocationStoreTest {
                         List.of(), List.of(new ZLinkStorePut(key, new byte[] {1}, null)));
         var keys = new ZLinkRedisLocationKeys(prefix);
         String sequenceKey = keys.opaqueSequenceKey();
+        // Count only the commands this store's own client sends. INFO commandstats is
+        // server-wide, so any other client on a shared Redis changes it.
+        var eval = new LongAdder();
+        var evalSha = new LongAdder();
+        var connection = ZLinkRedisLocationConnection.forBytes(options(endpoint, prefix), keys.schemaKey());
+        connection.client()
+                .addListener(
+                        new CommandListener() {
+                            @Override
+                            public void commandStarted(CommandStartedEvent event) {
+                                String type = event.getCommand().getType().name();
+                                if (type.equals("EVAL")) eval.increment();
+                                if (type.equals("EVALSHA")) evalSha.increment();
+                            }
+                        });
         try (var client = RedisClient.create(endpoint);
-                var connection = client.connect();
-                var store =
-                        new ZLinkRedisLocationStore(
-                                new ZLinkRedisLocationOptions()
-                                        .setConnectionString(endpoint)
-                                        .setKeyPrefix(prefix))) {
-            var commands = connection.sync();
+                var own = client.connect();
+                var closing = (AutoCloseable) () -> connection.closeAsync().toCompletableFuture().join()) {
+            var store = new ZLinkRedisOpaqueLocationStore(connection, keys);
+            var commands = own.sync();
             exerciseOpaqueScripts(store, key, write);
-            String warmed = commands.info("commandstats");
+            long[] warmed = {eval.sum(), evalSha.sum()};
 
             for (int repeat = 0; repeat < 3; repeat++) {
                 exerciseOpaqueScripts(store, key, write);
             }
-            String repeated = commands.info("commandstats");
+            long[] repeated = {eval.sum(), evalSha.sum()};
             assertScriptCalls("warm", warmed, repeated, 0, 9);
 
             long sequence = Long.parseLong(commands.get(sequenceKey));
             commands.scriptFlush(FlushMode.SYNC);
             exerciseOpaqueScripts(store, key, write);
-            String recovered = commands.info("commandstats");
+            long[] recovered = {eval.sum(), evalSha.sum()};
             assertScriptCalls("after SCRIPT FLUSH", repeated, recovered, 3, 3);
             long recoveredSequence = Long.parseLong(commands.get(sequenceKey));
             assertEquals(sequence + 1, recoveredSequence);
@@ -78,7 +92,7 @@ class ZLinkRedisOpaqueLocationStoreTest {
                     "Write sequence after SCRIPT FLUSH: %d -> %d%n", sequence, recoveredSequence);
 
             exerciseOpaqueScripts(store, key, write);
-            String rewarmed = commands.info("commandstats");
+            long[] rewarmed = {eval.sum(), evalSha.sum()};
             assertScriptCalls("rewarmed", recovered, rewarmed, 0, 3);
 
             commands.set(keys.opaqueRecordKey(key.value()), "invalid record type");
@@ -88,22 +102,26 @@ class ZLinkRedisOpaqueLocationStoreTest {
                             () -> store.read(key, () -> false).toCompletableFuture().get());
             assertInstanceOf(RedisCommandExecutionException.class, failure.getCause());
             assertTrue(failure.getCause().getMessage().startsWith("WRONGTYPE"));
-            String failed = commands.info("commandstats");
+            long[] failed = {eval.sum(), evalSha.sum()};
             assertScriptCalls("WRONGTYPE", rewarmed, failed, 0, 1);
         }
     }
 
+    private static ZLinkRedisLocationOptions options(String endpoint, String prefix) {
+        return new ZLinkRedisLocationOptions().setConnectionString(endpoint).setKeyPrefix(prefix);
+    }
+
     private static void assertScriptCalls(
-            String phase, String before, String after, long expectedEval, long expectedEvalSha) {
-        long eval = scriptCalls(after, "eval") - scriptCalls(before, "eval");
-        long evalSha = scriptCalls(after, "evalsha") - scriptCalls(before, "evalsha");
-        System.out.printf("Redis commandstats %s: EVAL %+d, EVALSHA %+d%n", phase, eval, evalSha);
+            String phase, long[] before, long[] after, long expectedEval, long expectedEvalSha) {
+        long eval = after[0] - before[0];
+        long evalSha = after[1] - before[1];
+        System.out.printf("Redis client commands %s: EVAL %+d, EVALSHA %+d%n", phase, eval, evalSha);
         assertEquals(expectedEval, eval, phase + " EVAL");
         assertEquals(expectedEvalSha, evalSha, phase + " EVALSHA");
     }
 
     private static void exerciseOpaqueScripts(
-            ZLinkRedisLocationStore store, ZLinkStoreKey key, ZLinkStoreWriteRequest write)
+            ZLinkLocationStore store, ZLinkStoreKey key, ZLinkStoreWriteRequest write)
             throws Exception {
         assertInstanceOf(
                 ZLinkStoreWriteApplied.class,
@@ -116,12 +134,6 @@ class ZLinkRedisOpaqueLocationStoreTest {
                 store.scan(new ZLinkStoreScanRequest("descriptor/", null, 1), () -> false)
                         .toCompletableFuture()
                         .get());
-    }
-
-    private static long scriptCalls(String commandStats, String command) {
-        var matcher =
-                Pattern.compile("(?m)^cmdstat_" + command + ":calls=(\\d+),").matcher(commandStats);
-        return matcher.find() ? Long.parseLong(matcher.group(1)) : 0;
     }
 
     @Test
