@@ -371,6 +371,8 @@ scheme → transport 매핑은 [공통 스펙 §3.1](../../32-stream-connector.k
 - **UDP(QUIC)는 `CaCertificatePath`(PEM 파일)와 `ServerName`을 받는다.** 규칙은
   [공통 스펙 §6.1](../../32-stream-connector.ko.md)이 소유한다. 접속 토큰은 connector option이 아니라
   앱의 인증 Request payload에 담는다.
+- **UDP(QUIC) native 모듈은 프로세스 수명 동안 상주해야 한다.** 기본 DllImport와 Unity native plug-in은
+  모듈을 내리지 않는다. 호스트가 모듈을 직접 로드·해제하면 안 된다(모듈 안 DNS 조회 스레드를 drain하지 않는다).
 
 ## 10. 종료 사유
 

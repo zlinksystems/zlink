@@ -436,6 +436,10 @@ this as the `ZlinkStreamTransport` enum (`Tcp`, `Tls`, `WebSocket`,
   [Common Spec §6.1](../../32-stream-connector.en.md) owns the rule. The
   connect token is not a connector option; the app puts it in its
   authentication Request payload.
+- **The UDP (QUIC) native module must stay loaded for the life of the
+  process.** Default DllImport and Unity native plug-ins never unload it.
+  A host must not load and free the module itself (the module does not
+  drain its DNS lookup threads).
 
 ## 10. Close Reason
 
