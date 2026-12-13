@@ -184,8 +184,8 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                 context.createStreamSocket(),
                                 new ZLinkStateLane(),
                                 (socket, route, parts, timeout) ->
-                                        CompletableFuture.completedFuture(null))) {
-            installRegistry(stream, registry);
+                                        CompletableFuture.completedFuture(null),
+                                registry)) {
             stream.onTransportError(
                     (rid, event, code, message) -> {
                         if (event == MonitorEventType.CONNECTION_READY) {
@@ -220,8 +220,8 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                 context.createStreamSocket(),
                                 new ZLinkStateLane(),
                                 (socket, route, parts, timeout) ->
-                                        CompletableFuture.completedFuture(null))) {
-            installRegistry(stream, registry);
+                                        CompletableFuture.completedFuture(null),
+                                registry)) {
 
             admitTestBinding(stream, target, 1);
             for (int peer = 1; peer < bindings; peer++) {
@@ -232,13 +232,6 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
             admitTestBinding(stream, target, 2);
             return registry.scannedEntries;
         }
-    }
-
-    private static void installRegistry(ZLinkJavaStreamSocket stream, ScanCountingRegistry registry)
-            throws ReflectiveOperationException {
-        var field = ZLinkJavaStreamSocket.class.getDeclaredField("bindingEgressLanes");
-        field.setAccessible(true);
-        field.set(stream, registry);
     }
 
     private static void admitTestBinding(ZLinkJavaStreamSocket stream, RoutingId rid, int slot)
@@ -259,17 +252,20 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
         }
     }
 
-    private static final class ScanCountingRegistry extends ConcurrentHashMap<Object, Object> {
+    private static final class ScanCountingRegistry
+            extends ConcurrentHashMap<RoutingId, ZLinkJavaStreamSocket.SessionBindingEgress> {
         private int scannedEntries;
 
         @Override
-        public Set<Map.Entry<Object, Object>> entrySet() {
+        public Set<Map.Entry<RoutingId, ZLinkJavaStreamSocket.SessionBindingEgress>> entrySet() {
             scannedEntries += size();
             return super.entrySet();
         }
 
         @Override
-        public void forEach(BiConsumer<? super Object, ? super Object> action) {
+        public void forEach(
+                BiConsumer<? super RoutingId, ? super ZLinkJavaStreamSocket.SessionBindingEgress>
+                        action) {
             scannedEntries += size();
             super.forEach(action);
         }

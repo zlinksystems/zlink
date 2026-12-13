@@ -75,8 +75,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     private final BoundSessionLifecycle boundSessionLifecycle;
     private final Map<BindingKey, SessionBinding> bindings = new ConcurrentHashMap<>();
     // Core admission waits belong to the affected Session/Actor binding, not this socket owner.
-    private final Map<RoutingId, SessionBindingEgress> bindingEgressLanes =
-            new ConcurrentHashMap<>();
+    private final Map<RoutingId, SessionBindingEgress> bindingEgressLanes;
     private final AtomicLong nextBoundSessionSequence = new AtomicLong(1);
     private final AtomicLong nextBoundSessionRequestSequence = new AtomicLong(1);
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -128,6 +127,15 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         this(socket, null, null, null, stateLane, streamAdmission);
     }
 
+    /** Lets a test observe the binding egress registry; production sockets own a fresh map. */
+    ZLinkJavaStreamSocket(
+            StreamSocket socket,
+            ZLinkStateLane stateLane,
+            FrameworkStreamOperations.Access streamAdmission,
+            Map<RoutingId, SessionBindingEgress> bindingEgressRegistry) {
+        this(socket, null, null, null, stateLane, streamAdmission, null, bindingEgressRegistry);
+    }
+
     private ZLinkJavaStreamSocket(
             StreamSocket socket,
             ZLinkJavaRawMeshNode meshNode,
@@ -168,6 +176,27 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             ZLinkStateLane stateLane,
             FrameworkStreamOperations.Access streamAdmission,
             ZLinkTelemetryOwner.Host telemetryHost) {
+        this(
+                socket,
+                meshNode,
+                boundSessionSink,
+                boundSessionLifecycle,
+                stateLane,
+                streamAdmission,
+                telemetryHost,
+                new ConcurrentHashMap<>());
+    }
+
+    private ZLinkJavaStreamSocket(
+            StreamSocket socket,
+            ZLinkJavaRawMeshNode meshNode,
+            BoundSessionSink boundSessionSink,
+            BoundSessionLifecycle boundSessionLifecycle,
+            ZLinkStateLane stateLane,
+            FrameworkStreamOperations.Access streamAdmission,
+            ZLinkTelemetryOwner.Host telemetryHost,
+            Map<RoutingId, SessionBindingEgress> bindingEgressLanes) {
+        this.bindingEgressLanes = Objects.requireNonNull(bindingEgressLanes, "bindingEgressLanes");
         this.telemetryHost = telemetryHost;
         this.socket = socket;
         this.streamAdmission = Objects.requireNonNull(streamAdmission, "streamAdmission");
@@ -1453,7 +1482,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
     private record BindingEgressSlot(String actorId, ZLinkStateLane lane) {}
 
-    private final class SessionBindingEgress {
+    final class SessionBindingEgress {
         // Data sends address lanes by slot. The actor index and both maps' writes share the
         // Session RID's registry compute with eviction after the last slot drains.
         private final Map<Integer, BindingEgressSlot> bySlot = new ConcurrentHashMap<>();
