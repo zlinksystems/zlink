@@ -9596,10 +9596,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var changed = false;
         store.Inspect = async write =>
         {
-            if (
-                !changed
-                && write.Mutations.OfType<ZLinkStoreMutation.Delete>().Any()
-            )
+            if (!changed && write.Mutations.OfType<ZLinkStoreMutation.Delete>().Any())
             {
                 changed = true;
                 var replaced = Assert.IsType<ZLinkStoreWriteResult.Applied>(
@@ -9659,7 +9656,13 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     await fixture.Provider.WriteAsync(
                         new(
                             [new ZLinkStoreCondition.Version(changedKey, current.Value.Version)],
-                            [new ZLinkStoreMutation.Put(changedKey, current.Value.Bytes.ToArray(), null)]
+                            [
+                                new ZLinkStoreMutation.Put(
+                                    changedKey,
+                                    current.Value.Bytes.ToArray(),
+                                    null
+                                ),
+                            ]
                         )
                     )
                 );
@@ -9709,7 +9712,13 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     await fixture.Provider.WriteAsync(
                         new(
                             [new ZLinkStoreCondition.Version(changedKey, latest.Value.Version)],
-                            [new ZLinkStoreMutation.Put(changedKey, current.Value.Bytes.ToArray(), null)]
+                            [
+                                new ZLinkStoreMutation.Put(
+                                    changedKey,
+                                    current.Value.Bytes.ToArray(),
+                                    null
+                                ),
+                            ]
                         )
                     )
                 );
