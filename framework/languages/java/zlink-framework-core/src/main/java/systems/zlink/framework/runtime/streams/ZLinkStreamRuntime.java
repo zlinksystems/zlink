@@ -1027,6 +1027,10 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             ZLinkServiceM6AWireCodec.ApplicationPayload payload,
             boolean traceDrops) {
         var dropTrace = traceDrops ? flow : null;
+        if (stateLane.isOnLane()) {
+            return bindingIndex.submitOnLane(command, payload, dropTrace, sourceNodeRid);
+        }
+        // Keep the mesh receive reservation until the queued STREAM turn starts.
         var permit = ZLinkApplicationJobContext.transferToQueuedJob();
         CompletionStage<CompletionStage<Boolean>> ordered;
         try {
