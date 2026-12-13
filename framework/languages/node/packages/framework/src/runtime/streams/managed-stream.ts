@@ -187,7 +187,8 @@ export class ZLinkManagedStream implements ZLinkStream {
     return this.transportEnd !== undefined;
   }
 
-  private sendTerminal(): ZLinkSubmitStatus.Shutdown | ZLinkSubmitStatus.RouteNotConnected | undefined {
+  private sendTerminal():
+    ZLinkSubmitStatus.Shutdown | ZLinkSubmitStatus.RouteNotConnected | undefined {
     return this.isShutdownForced() ? ZLinkSubmitStatus.Shutdown : this.transportEnd;
   }
 
@@ -697,8 +698,9 @@ export class ZLinkManagedStream implements ZLinkStream {
 
   /** @internal Marks transport teardown before asynchronous lifecycle cleanup begins. */
   markTransportClosed(
-    status: ZLinkSubmitStatus.Shutdown | ZLinkSubmitStatus.RouteNotConnected =
-      ZLinkSubmitStatus.RouteNotConnected
+    status:
+      | ZLinkSubmitStatus.Shutdown
+      | ZLinkSubmitStatus.RouteNotConnected = ZLinkSubmitStatus.RouteNotConnected
   ): void {
     if (this.shutdownTransportClosed) return;
     this.transportEnd = status;

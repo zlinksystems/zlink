@@ -2611,9 +2611,14 @@ class RawStreamSessionService implements StreamSessionService {
           // Let the socket monitor drive the existing STREAM close/unbind
           // lifecycle instead of maintaining a second session-close state.
           disconnectSocketPeer(this.stream, toNativeRoutingId(target));
-          throw new ZLinkBackendResultError('submit', SubmitResult.NotConnected, error.nativeErrno, {
-            cause: error
-          });
+          throw new ZLinkBackendResultError(
+            'submit',
+            SubmitResult.NotConnected,
+            error.nativeErrno,
+            {
+              cause: error
+            }
+          );
         case SubmitResult.Terminated:
         case SubmitResult.Backpressured:
         case SubmitResult.NotAdmitted:

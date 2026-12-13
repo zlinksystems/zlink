@@ -276,7 +276,8 @@ export class ZLinkActorRuntimeOptionsFactory {
                 true
               );
             }
-            const binding = projection === undefined ? state?.boundSession : (projection ?? undefined);
+            const binding =
+              projection === undefined ? state?.boundSession : (projection ?? undefined);
             return {
               remoteTarget: state?.remoteBoundSessionTargetFor(binding),
               actorRef:

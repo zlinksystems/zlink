@@ -58,6 +58,7 @@ async function fixture(onSubmit = () => Promise.resolve()) {
   const registry = new ZLinkActorSessionBindingRegistry();
   const stream = new ZLinkManagedStream(
     {
+      disconnectPeer() {},
       submit(_routingId, frame) {
         const header = decodeStreamHeader(decodeStreamFrame(frame.data()).header);
         frames.push(header);
@@ -294,7 +295,6 @@ test('bound push distinguishes local graceful close from peer disconnect', async
   ]) {
     const { registry, context, factory, frames } = await fixture();
     const stream = context.stream;
-    stream.socket.disconnectPeer = () => {};
     if (local) await stream.closeForDrain();
     else stream.markTransportClosed();
     assert.equal(stream.isShutdownForced(), false);
