@@ -5,6 +5,8 @@
 #include "testutil.hpp"
 #include "testutil_unity.hpp"
 
+#include <chrono>
+
 inline void open_stream_quic_test_listener (void *&context_, void *&server_, void *&monitor_,
                                             const tls_test_files_t &certs_, int wait_ms_)
 {
@@ -28,4 +30,27 @@ inline void open_stream_quic_test_listener (void *&context_, void *&server_, voi
     options.events = ZLINK_EVENT_ACCEPTED | ZLINK_EVENT_CONNECTION_READY | ZLINK_EVENT_DISCONNECTED;
     monitor_ = zlink_socket_monitor_open (server_, &options);
     TEST_ASSERT_NOT_NULL (monitor_);
+}
+
+inline zlink_monitor_event_t wait_for_server_event (void *monitor_,
+                                                    uint64_t expected_,
+                                                    int wait_ms_,
+                                                    bool skip_other_events_ = false)
+{
+    using clock = std::chrono::steady_clock;
+    const auto end = clock::now () + std::chrono::milliseconds (wait_ms_);
+    zlink_monitor_event_t event = {};
+    do {
+        const auto result = zlink_socket_monitor_recv (monitor_, &event, ZLINK_RECV_FLAGS_DONTWAIT);
+        if (result == ZLINK_RECV_OK) {
+            if (skip_other_events_ && event.event != expected_)
+                continue;
+            TEST_ASSERT_EQUAL_UINT64 (expected_, event.event);
+            return event;
+        }
+        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA, result);
+        msleep (1);
+    } while (clock::now () < end);
+    TEST_FAIL_MESSAGE ("Expected S1 STREAM monitor event");
+    return event;
 }

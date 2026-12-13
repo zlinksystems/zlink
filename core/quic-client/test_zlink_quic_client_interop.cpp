@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-#include "zlink_quic_client.h"
+#include "quic_client_test_events.h"
 #include "stream_quic_listener_fixture.hpp"
 
 #include <msquic.h>
@@ -77,31 +77,14 @@ HQUIC listener;
 
 zlink_quic_event next_client_event (bool use_packet_ = false)
 {
-    const auto end = clock_type::now () + std::chrono::milliseconds (wait_ms);
-    zlink_quic_event event = {};
-    do {
-        size_t count;
-        if (use_packet_) {
-            zlink_quic_packet_event packet;
-            memset (&packet, 0xff, sizeof packet);
-            count = zlink_quic_client_poll_packet (client, &packet, 1);
-            if (count == 1) {
-                TEST_ASSERT_EQUAL_UINT (0, packet.info.sequence);
-                TEST_ASSERT_EQUAL_UINT (0, packet.info.binding_generation);
-                TEST_ASSERT_EQUAL_UINT (0, packet.info.channel);
-                TEST_ASSERT_EQUAL_UINT (0, packet.info.unreliable);
-                event = packet.event;
-            }
-        } else {
-            count = zlink_quic_client_poll (client, &event, 1);
-        }
-        TEST_ASSERT_NOT_EQUAL ((size_t) -1, count);
-        if (count == 1)
-            return event;
-        msleep (1);
-    } while (clock_type::now () < end);
-    TEST_FAIL_MESSAGE ("Expected client event");
-    return event;
+    const auto packet = wait_for_client_event (client, wait_ms, use_packet_);
+    if (use_packet_) {
+        TEST_ASSERT_EQUAL_UINT (0, packet.info.sequence);
+        TEST_ASSERT_EQUAL_UINT (0, packet.info.binding_generation);
+        TEST_ASSERT_EQUAL_UINT (0, packet.info.channel);
+        TEST_ASSERT_EQUAL_UINT (0, packet.info.unreliable);
+    }
+    return packet.event;
 }
 
 void expect_client_event (zlink_quic_event_type type_, int reason_ = 0)
@@ -114,21 +97,7 @@ void expect_client_event (zlink_quic_event_type type_, int reason_ = 0)
 
 zlink_monitor_event_t next_server_event (uint64_t expected_, bool skip_other_events_ = false)
 {
-    const auto end = clock_type::now () + std::chrono::milliseconds (wait_ms);
-    zlink_monitor_event_t event = {};
-    do {
-        const auto result = zlink_socket_monitor_recv (monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT);
-        if (result == ZLINK_RECV_OK) {
-            if (skip_other_events_ && event.event != expected_)
-                continue;
-            TEST_ASSERT_EQUAL_UINT64 (expected_, event.event);
-            return event;
-        }
-        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA, result);
-        msleep (1);
-    } while (clock_type::now () < end);
-    TEST_FAIL_MESSAGE ("Expected S1 STREAM monitor event");
-    return event;
+    return wait_for_server_event (monitor, expected_, wait_ms, skip_other_events_);
 }
 
 uint16_t bind_core_listener (int cap_ = 0, uint64_t rcvhwm_ = 0, uint64_t sndhwm_ = 0)

@@ -1434,6 +1434,9 @@ set(ZLINK_QUIC_TEST_CLIENT_LIBRARY "" CACHE FILEPATH
   "Standalone QUIC client shared library for the Core interop test")
 set(ZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY "" CACHE FILEPATH
   "Standalone QUIC client fixture library for DATAGRAM replacement and congestion tests")
+if(ZLINK_WITH_QUIC_SERVER)
+  include("${ZLINK_CORE_SOURCE_DIR}/quic-client/v2-server.cmake")
+endif()
 function(add_quic_client_interop_test target source client_library)
   add_executable(${target}
     "${ZLINK_CORE_SOURCE_DIR}/quic-client/${source}"
