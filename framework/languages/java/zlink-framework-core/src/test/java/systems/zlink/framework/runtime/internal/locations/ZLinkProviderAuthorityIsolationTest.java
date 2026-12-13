@@ -123,7 +123,7 @@ final class ZLinkProviderAuthorityIsolationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"root-missing", "page-missing", "participant-corrupt"})
+    @ValueSource(strings = {"root-missing", "participant-corrupt"})
     void terminalAbortWithBrokenInventoryEndsOnlyThatAggregateWithDataLostAndKeepsEverything(
             String damage) {
         var fixture = ZLinkProviderAuthorityRepositoryTest.preparedFixture(2, UUID.randomUUID(), 1);
@@ -216,6 +216,154 @@ final class ZLinkProviderAuthorityIsolationTest {
         // one page, two participants (payload + membership each) and the root
         assertEquals(6, order.stream().filter(key -> key.startsWith(prefix)).count());
         assertTrue(snapshot(recording, AGGREGATE_ROWS).isEmpty());
+    }
+
+    private static ZLinkAggregateFence sealAndPrepare(
+            ZLinkProviderAuthorityRepositoryTest.AggregateFixture fixture,
+            ZLinkProviderAuthorityRepository repository) {
+        var request = fixture.request();
+        var fence = new ZLinkAggregateFence(request.aggregateId(), request.aggregateGeneration());
+        repository.sealAggregateInventory(fence, request.participants(), REPO_OPEN)
+                .toCompletableFuture().join();
+        var representative =
+                request.participants().get(request.representativeIndex()).authorityKey();
+        var source = assertInstanceOf(ZLinkAuthoritySnapshot.class,
+                repository.read(representative, REPO_OPEN).toCompletableFuture().join());
+        assertInstanceOf(ZLinkAggregatePrepared.class,
+                repository.prepareAggregate(withPreparedAttempt(request, source), REPO_OPEN)
+                        .toCompletableFuture().join());
+        return fence;
+    }
+
+    private static String inventoryPrefix(ZLinkAggregateFence fence) {
+        return "zlink:v11:aggregate-inventory:" + fence.aggregateId() + ":"
+                + fence.aggregateGeneration() + ":";
+    }
+
+    private static String aggregateState(ZLinkLocationStore store, ZLinkAggregateFence fence) {
+        var found = assertInstanceOf(ZLinkStoreReadFound.class,
+                store.read(ZLinkProviderAuthorityRepository.aggregateKey(fence), OPEN)
+                        .toCompletableFuture().join());
+        var text = new String(found.value().bytes(), java.nio.charset.StandardCharsets.UTF_8);
+        return text.contains("\"state\":\"aborted\"") ? "aborted"
+                : text.contains("\"state\":\"prepared\"") ? "prepared" : "other";
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"root-missing", "page-missing"})
+    void preparedAggregateWithBrokenInventoryIsDataLostAndKeepsEverything(String damage) {
+        var fixture = ZLinkProviderAuthorityRepositoryTest.preparedFixture(2, UUID.randomUUID(), 1);
+        var fence = sealAndPrepare(fixture, fixture.repository());
+        var provider = fixture.store();
+        remove(provider, inventoryPrefix(fence) + (damage.equals("root-missing") ? "root" : "page:0:0"));
+        var before = snapshot(provider, AGGREGATE_ROWS);
+
+        var failure =
+                assertThrows(
+                        CompletionException.class,
+                        () -> fixture.repository().abortAggregate(fence, REPO_OPEN)
+                                .toCompletableFuture().join());
+
+        assertEquals(
+                ZLinkFrameworkErrorKind.DATA_LOST,
+                assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+        assertEquals(before, snapshot(provider, AGGREGATE_ROWS));
+        assertEquals("prepared", aggregateState(provider, fence));
+    }
+
+    @Test
+    void crashBeforeAbortedStateWriteLeavesPreparedAggregateAndRetryRedoesEverything() {
+        var fixture = ZLinkProviderAuthorityRepositoryTest.preparedFixture(2, UUID.randomUUID(), 1);
+        var fence = sealAndPrepare(fixture, fixture.repository());
+        String aggregate = ZLinkProviderAuthorityRepository.aggregateKey(fence).value();
+        var before = snapshot(fixture.store(), AGGREGATE_ROWS);
+        var crash = new CrashStore(fixture.store(), request -> request.mutations().stream()
+                .anyMatch(m -> m instanceof ZLinkStorePut put && put.key().value().equals(aggregate)));
+
+        assertThrows(CompletionException.class,
+                () -> new ZLinkProviderAuthorityRepository(crash).abortAggregate(fence, REPO_OPEN)
+                        .toCompletableFuture().join());
+
+        assertEquals(before, snapshot(fixture.store(), AGGREGATE_ROWS));
+        assertEquals("prepared", aggregateState(fixture.store(), fence));
+        assertEquals(ZLinkAggregateAbortResult.ABORTED,
+                fixture.repository().abortAggregate(fence, REPO_OPEN).toCompletableFuture().join());
+        assertTrue(snapshot(fixture.store(), AGGREGATE_ROWS).isEmpty());
+    }
+
+    @Test
+    void crashAfterAbortedStateWriteContinuesCleanupEvenWhenPagesAreAlreadyGone() {
+        var fixture = ZLinkProviderAuthorityRepositoryTest.preparedFixture(2, UUID.randomUUID(), 1);
+        var fence = sealAndPrepare(fixture, fixture.repository());
+        String prefix = inventoryPrefix(fence);
+        var crash = new CrashStore(fixture.store(), request -> request.mutations().stream()
+                .anyMatch(m -> m instanceof ZLinkStoreDelete delete
+                        && delete.key().value().startsWith(prefix)));
+
+        assertThrows(CompletionException.class,
+                () -> new ZLinkProviderAuthorityRepository(crash).abortAggregate(fence, REPO_OPEN)
+                        .toCompletableFuture().join());
+
+        assertEquals("aborted", aggregateState(fixture.store(), fence));
+        assertTrue(snapshot(fixture.store(), prefix).containsKey(prefix + "root"));
+        // a cleanup that already removed a page before it stopped
+        remove(fixture.store(), prefix + "page:0:0");
+        assertEquals(ZLinkAggregateAbortResult.ABORTED,
+                fixture.repository().abortAggregate(fence, REPO_OPEN).toCompletableFuture().join());
+        assertTrue(snapshot(fixture.store(), AGGREGATE_ROWS).isEmpty());
+    }
+
+    @Test
+    void crashBeforeAggregateRecordDeleteLeavesAbortedWithoutRootAndRetryFinishes() {
+        var fixture = ZLinkProviderAuthorityRepositoryTest.preparedFixture(2, UUID.randomUUID(), 1);
+        var fence = sealAndPrepare(fixture, fixture.repository());
+        String aggregate = ZLinkProviderAuthorityRepository.aggregateKey(fence).value();
+        var crash = new CrashStore(fixture.store(), request -> request.mutations().stream()
+                .anyMatch(m -> m instanceof ZLinkStoreDelete delete && delete.key().value().equals(aggregate)));
+
+        assertThrows(CompletionException.class,
+                () -> new ZLinkProviderAuthorityRepository(crash).abortAggregate(fence, REPO_OPEN)
+                        .toCompletableFuture().join());
+
+        var rows = snapshot(fixture.store(), AGGREGATE_ROWS);
+        assertEquals(java.util.Set.of(aggregate), rows.keySet());
+        assertEquals("aborted", aggregateState(fixture.store(), fence));
+        assertEquals(ZLinkAggregateAbortResult.ABORTED,
+                fixture.repository().abortAggregate(fence, REPO_OPEN).toCompletableFuture().join());
+        assertTrue(snapshot(fixture.store(), AGGREGATE_ROWS).isEmpty());
+    }
+
+    private static final class CrashStore implements ZLinkLocationStore {
+        private final ZLinkLocationStore delegate;
+        private final java.util.function.Predicate<ZLinkStoreWriteRequest> crashOn;
+
+        CrashStore(ZLinkLocationStore delegate,
+                java.util.function.Predicate<ZLinkStoreWriteRequest> crashOn) {
+            this.delegate = delegate;
+            this.crashOn = crashOn;
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreReadResult> read(ZLinkStoreKey key,
+                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            return delegate.read(key, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreWriteResult> write(ZLinkStoreWriteRequest request,
+                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            if (crashOn.test(request)) {
+                return java.util.concurrent.CompletableFuture.failedFuture(
+                        new IllegalStateException("simulated crash"));
+            }
+            return delegate.write(request, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreScanResult> scan(ZLinkStoreScanRequest request,
+                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            return delegate.scan(request, cancellation);
+        }
     }
 
     private static void put(ZLinkLocationStore store, ZLinkStoreKey key, byte[] bytes) {
