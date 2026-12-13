@@ -363,19 +363,65 @@ int main ()
     {
         in_memory_location_store_t store;
         provider_location_repository_t repository (store);
-        const auto text = valid.dump ();
-        const auto bytes = std::as_bytes (std::span (text));
+        using namespace std::chrono_literals;
+        const auto owner = std::get<owner_lease_claimed_t> (
+                             repository.claim_owner_lease ("owner", 30s).result ().value ())
+                             .token;
+        mesh_node_descriptor_t descriptor;
+        descriptor.mesh_name = "mesh";
+        descriptor.rid = zlink::routing_id_t::from ("node");
+        descriptor.lifecycle_generation = 3;
+        descriptor.descriptor_revision = 1;
+        descriptor.endpoint = "tcp://127.0.0.1:1";
+        descriptor.state = framework_runtime_state_t::serving;
+        descriptor.security_identity = "test";
+        descriptor.owner_id = owner.owner_id;
+        descriptor.lease_generation = owner.lease_generation;
+        descriptor.capacity.spots.limit = 1;
+        descriptor.capacity.spot_types.push_back (
+          {placement_object_kind_t::user_spot, "room", {0, 0, 1}});
+        descriptor.object_capabilities = {{placement_object_kind_t::user_spot, "room",
+                                           maintenance_policy_kind_t::snapshot, true, 1}};
+        if (repository.update_mesh_node (std::move (descriptor), location_write_intent_t::new_claim)
+              .result ()
+              .value ()
+              .status
+            != location_write_status_t::stored)
+            return 2;
+        const auto owned_payload = encode_user_spot_authority_payload (
+          {user_spot_authority_state_t::ready, "room", "spot", owner.owner_id,
+           owner.lease_generation, "mesh", node_rid_t::from_string ("node"), 3});
+        object_reserve_request_t reserve;
+        reserve.key = {placement_object_kind_t::user_spot, "spot"};
+        reserve.intent.stable_type = "room";
+        reserve.target = {"mesh", node_rid_t::from_string ("node"), 3, owner};
+        reserve.capacity_bundle = {
+          0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1}};
+        const auto reservation = repository.reserve (std::move (reserve)).result ().value ();
+        if (!std::holds_alternative<object_reserved_t> (reservation))
+            return 2;
+        const auto object_fence = std::get<object_reserved_t> (reservation).fence;
+        const auto committed = repository
+                                 .commit ({
+                                   {placement_object_kind_t::user_spot, "spot"},
+                                   object_fence,
+                                   owned_payload,
+                                 })
+                                 .result ()
+                                 .value ();
+        if (!std::holds_alternative<object_committed_t> (committed))
+            return 2;
         const std::string prefix = std::string ("authority") + '\0' + "spot" + '\0';
         const store_key_t malformed{prefix};
         const store_key_t normal{prefix + "spot"};
+        const auto normal_row =
+          std::get<store_found_t> (store.read (normal).result ().value ()).value.bytes;
         store_write_request_t seed;
-        for (const auto &key : {malformed, normal})
-            seed.mutations.push_back (
-              store_put_t{key, {bytes.begin (), bytes.end ()}, std::nullopt});
+        seed.mutations.push_back (store_put_t{malformed, normal_row, std::nullopt});
         (void) store.write (std::move (seed)).result ().value ();
 
         const auto before = std::get<store_found_t> (store.read (malformed).result ().value ());
-        const auto removed = repository.remove_all_by_owner ({"owner", 2}).result ().value ();
+        const auto removed = repository.remove_all_by_owner (owner).result ().value ();
         const auto malformed_after = store.read (malformed).result ().value ();
         const auto normal_after = store.read (normal).result ().value ();
         const auto *preserved = std::get_if<store_found_t> (&malformed_after);

@@ -287,10 +287,13 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
         EXPECT_TRUE (
           std::holds_alternative<store_missing_t> (provider.read (aggregate).result ().value ()));
 
-        ASSERT_EQ (provider.deletion_order.size (), fixture_inventory_record_count + 1);
-        EXPECT_EQ (provider.deletion_order.back (), aggregate.value);
         const auto children =
           fixture_inventory_record_count - (root.value == missing_key.value ? 1u : 2u);
+        // The missing inventory row is already absent when the resumed scan starts, so it
+        // contributes no delete. The root and aggregate are retired after remaining children.
+        ASSERT_EQ (provider.deletion_order.size (),
+                   children + (root.value == missing_key.value ? 1u : 2u));
+        EXPECT_EQ (provider.deletion_order.back (), aggregate.value);
         if (root.value != missing_key.value)
             EXPECT_EQ (provider.deletion_order[children], root.value);
         for (std::size_t index = 0; index < children; ++index) {
@@ -473,13 +476,30 @@ TEST_F (LocationAggregateInventory, CleanupBoundsVerificationReadsAndScanPages)
 {
     observed_inventory_store_t provider;
     provider_location_repository_t repository (provider);
-    auto request = make_request (repository);
-    const auto original = request.participants.back ();
+    auto request = make_request (repository, nullptr, 40);
+
     for (std::size_t index = 0; index < 36; ++index) {
-        auto participant = original;
-        participant.key.value = "zz-extra-" + std::to_string (index);
-        request.participants.push_back (std::move (participant));
+        const auto id = "zz-extra-" + std::to_string (index);
+        object_reserve_request_t reserve;
+        reserve.key = {placement_object_kind_t::actor, id};
+        reserve.intent.stable_type = "player";
+        reserve.target = source;
+        reserve.capacity_bundle = {1, 0, {}};
+        const auto reserved = repository.reserve (reserve).result ().value ();
+        ASSERT_TRUE (std::holds_alternative<object_reserved_t> (reserved));
+        const auto fence = std::get<object_reserved_t> (reserved).fence;
+        const auto source_payload = ready_payload (reserve.key, source);
+        const auto committed =
+          repository.commit ({reserve.key, fence, source_payload}).result ().value ();
+        ASSERT_TRUE (std::holds_alternative<object_committed_t> (committed));
+        const auto &snapshot = std::get<object_committed_t> (committed).ready;
+        request.participants.push_back ({actor_authority_key (id),
+                                         snapshot.store_version,
+                                         authority_generation_transition_t::new_owner,
+                                         ready_payload (reserve.key, target),
+                                         {}});
     }
+    request.capacity_bundle.actor_slots = 38;
     std::ranges::sort (request.participants, {}, [] (const auto &participant) -> const auto & {
         return participant.key.value;
     });
@@ -493,7 +513,7 @@ TEST_F (LocationAggregateInventory, CleanupBoundsVerificationReadsAndScanPages)
     EXPECT_GT (provider.inventory_read_calls, 0u);
     EXPECT_LE (provider.max_active_reads, 1u);
     EXPECT_LE (provider.max_scan_limit, 64u);
-    const auto prefix = inventory_prefix_for (aggregate_inventory::key_suffix (fence)) + ":";
+    const auto prefix = inventory_prefix_for (aggregate_inventory::key_suffix (fence));
     const auto remaining = provider.scan ({prefix, {}, 64}).result ().value ();
     EXPECT_TRUE (std::get<store_scan_page_t> (remaining).items.empty ());
 }
@@ -552,14 +572,19 @@ TEST_F (LocationAggregateInventory, CleanupReportsDataLostWhenConflictedRecordCh
     provider.injected_inventory_key = key.value;
     provider.injected_inventory_bytes = bytes ("damaged");
     provider.inject_before_inventory_delete = true;
-    const auto writes = provider.write_attempts;
-
     const auto cleaned = repository.delete_relocation_inventory (fence).result ();
     ASSERT_FALSE (cleaned);
     EXPECT_EQ (cleaned.error_kind (), framework_error_kind_t::data_lost);
-    EXPECT_EQ (provider.write_attempts, writes + 1);
+    const auto writes_after_data_lost = provider.write_attempts;
+    const auto damaged_after_data_lost =
+      std::get<store_found_t> (provider.read (key).result ().value ());
+    const auto repeated = repository.delete_relocation_inventory (fence).result ();
+    ASSERT_FALSE (repeated);
+    EXPECT_EQ (repeated.error_kind (), framework_error_kind_t::data_lost);
+    EXPECT_EQ (provider.write_attempts, writes_after_data_lost);
     const auto after = std::get<store_found_t> (provider.read (key).result ().value ());
     EXPECT_EQ (after.value.bytes, bytes ("damaged"));
+    EXPECT_EQ (after.value.version.value, damaged_after_data_lost.value.version.value);
     // Store versions are opaque strings: the injected re-put must have produced a new one.
     EXPECT_NE (after.value.version.value, before.value.version.value);
 }
