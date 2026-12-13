@@ -2251,7 +2251,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             var root = ZLinkAggregateInventory.RootKey(Prefix, fence);
             var prefix = ZLinkAggregateInventory.KeyPrefix(Prefix, fence);
             var scan = await _provider
-                .ScanAsync(new(prefix, null, InventoryScanPageItems), cancellationToken)
+                .ScanAsync(new(prefix, null, 2), cancellationToken)
                 .ConfigureAwait(false);
             if (
                 scan is not ZLinkStoreScanResult.Page { Value.NextCursor: null } page
