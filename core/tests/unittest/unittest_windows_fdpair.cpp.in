@@ -127,6 +127,22 @@ static int closesocket (SOCKET)
     errno = EBADF;
     return 0;
 }
+// Same contract as zlink::bind_socket and zlink::close_socket (ip.hpp) on
+// Windows: report the Winsock error through errno.
+static int bind_socket (SOCKET s_, const sockaddr *addr_, socklen_t addrlen_)
+{
+    const int rc = bind (s_, const_cast<sockaddr *> (addr_), addrlen_);
+    if (rc != 0)
+        errno = wsa_error_to_errno (WSAGetLastError ());
+    return rc;
+}
+static int close_socket (SOCKET s_)
+{
+    const int rc = closesocket (s_);
+    if (rc != 0)
+        errno = wsa_error_to_errno (WSAGetLastError ());
+    return rc;
+}
 static int fake_unlink (const char *)
 {
     errno = ERANGE;

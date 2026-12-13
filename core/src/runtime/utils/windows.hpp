@@ -30,6 +30,9 @@
 #include <iphlpapi.h>
 
 #if !defined __MINGW32__
+// mstcpip.h declares the RtlIpv6* string helpers that msquic.h uses only when
+// ws2ipdef.h came first (#ifdef _WS2IPDEF_); include it before mstcpip.h.
+#include <ws2ipdef.h>
 #include <mstcpip.h>
 #endif
 
