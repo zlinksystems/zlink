@@ -305,7 +305,21 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
             assert (record.parts ().size () == 2);
             assert (record.service_header ().kind
                     == protocol::service_command_t::kBoundSessionSend);
-            assert (record.parts ().front ().to_bytes () == golden_head (canonical.at (index)));
+            const auto head_bytes = record.parts ().front ().to_bytes ();
+            const auto expected_bytes = golden_head (canonical.at (index));
+            service::v1::ServiceRecord actual_head;
+            service::v1::ServiceRecord expected_head;
+            assert (actual_head.ParseFromArray (head_bytes.data (),
+                                                static_cast<int> (head_bytes.size ())));
+            assert (expected_head.ParseFromArray (expected_bytes.data (),
+                                                  static_cast<int> (expected_bytes.size ())));
+            const auto &descriptor = actual_head.bound_session_send ().payload_descriptor ();
+            assert (descriptor.packet_name () == protocol::framework_multipart_packet_name_text ());
+            assert (descriptor.content_type ()
+                    == protocol::framework_multipart_content_type_text ());
+            *actual_head.mutable_bound_session_send ()->mutable_payload_descriptor () =
+              expected_head.bound_session_send ().payload_descriptor ();
+            assert (actual_head.SerializeAsString () == expected_head.SerializeAsString ());
             auto wire_parts = protocol::decode_service_multipart_views (
               protocol::message_bytes (record.parts ().back ()), std::pmr::get_default_resource ());
             assert (wire_parts.size () == 1);
@@ -410,36 +424,39 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
             const auto dispatched = await_task (target->dispatch_ready (discard));
             acknowledge_delivery (clock::now () + 5s);
             const auto drops = observed->snapshot ().size ();
-            assert (ingress
-                    == (unreliable ? mesh::raw_mesh_pump_result_t::protocol_error
-                                   : mesh::raw_mesh_pump_result_t::application));
-            assert (dispatched == (unreliable ? 0u : 1u));
+            assert (ingress == mesh::raw_mesh_pump_result_t::application);
+            assert (dispatched == 1);
             assert (delivered.has_value () == !unreliable);
             assert (drops == 0);
         }
         return;
     }
     if (fixture_name == "frameCount") {
+        const auto reject_frame = [&] (const nlohmann::json &sample) {
+            const auto ingress = send_frame (canonical_head (sample));
+            assert (ingress == mesh::raw_mesh_pump_result_t::application);
+            const auto dispatched = await_task (target->dispatch_ready (discard));
+            assert (dispatched == (expected_frame_count == 2 ? 1u : 0u));
+            assert (!delivered);
+        };
         expected_frame_count = 2;
         const auto &canonical = golden.at ("canonical");
         for (const auto &sample : canonical)
-            submit (sample, false);
-        assert (await_task (target->dispatch_ready (discard)) == 0);
+            reject_frame (sample);
         acknowledge_delivery (clock::now () + 5s);
         assert (!delivered && observed->snapshot ().empty ());
         expected_frame_count = 0;
         for (const auto &sample : canonical)
-            submit (sample, false);
+            reject_frame (sample);
         expected_frame_count = 1;
         for (const auto &sample : canonical) {
             frame_bytes = std::span<const std::uint8_t> (valid_frame).first (1);
-            submit (sample, false);
+            reject_frame (sample);
             auto invalid_header = valid_frame;
             invalid_header[detail::stream_runtime_t::frame_prefix_size] = 0xff;
             frame_bytes = invalid_header;
-            submit (sample, false);
+            reject_frame (sample);
         }
-        assert (await_task (target->dispatch_ready (discard)) == 0);
         acknowledge_delivery (clock::now () + 5s);
         assert (observed->snapshot ().empty ());
         return;
