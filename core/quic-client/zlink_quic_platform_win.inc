@@ -31,6 +31,17 @@ static inline void quic_platform_mutex_unlock(quic_platform_mutex *mutex)
     ReleaseSRWLockExclusive(mutex);
 }
 
+static inline bool quic_platform_cond_init(quic_platform_cond *cond)
+{
+    InitializeConditionVariable(cond);
+    return true;
+}
+
+static inline void quic_platform_cond_destroy(quic_platform_cond *cond)
+{
+    (void)cond;
+}
+
 static inline void quic_platform_cond_wait(quic_platform_cond *cond, quic_platform_mutex *mutex)
 {
     SleepConditionVariableSRW(cond, mutex, INFINITE, 0);
@@ -303,14 +314,13 @@ static inline quic_platform_result quic_platform_wait(
     };
     const ULONG count = udp->socket == INVALID_SOCKET ? 1 : 2;
     const int ready = WSAPoll(fds, count, timeout_ms);
-    *wake_ready = (fds[0].revents & POLLRDNORM) != 0;
-    udp->read_ready = (fds[1].revents & (POLLRDNORM | POLLERR | POLLHUP)) != 0;
-    if (ready == SOCKET_ERROR) {
-        *wake_ready = false;
-        udp->read_ready = false;
+    *wake_ready = false;
+    udp->read_ready = false;
+    if (ready == SOCKET_ERROR)
         return WSAGetLastError() == WSAEINTR ? QUIC_PLATFORM_INTERRUPTED : QUIC_PLATFORM_FATAL;
-    }
-    if ((fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) || (fds[1].revents & POLLNVAL))
+    if (quic_platform_wait_has_error(fds[0].revents | fds[1].revents))
         return QUIC_PLATFORM_FATAL;
+    *wake_ready = (fds[0].revents & POLLRDNORM) != 0;
+    udp->read_ready = (fds[1].revents & POLLRDNORM) != 0;
     return ready == 0 ? QUIC_PLATFORM_TIMEOUT : QUIC_PLATFORM_OK;
 }

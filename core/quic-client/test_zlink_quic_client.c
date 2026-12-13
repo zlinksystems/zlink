@@ -139,6 +139,77 @@ static atomic_bool destroy_returned;
 static quic_platform_mutex event_mutex = QUIC_PLATFORM_MUTEX_INITIALIZER;
 static quic_platform_cond event_changed = QUIC_PLATFORM_COND_INITIALIZER;
 static unsigned event_count;
+static bool worker_started;
+static atomic_uint idle_waits;
+static enum { WAKE_HEALTHY, WAKE_FAIL_IDLE, WAKE_FAIL_CONNECTING } wake_fault;
+
+void zlink_quic_test_worker_started(quic_platform_wake wake)
+{
+    if (wake_fault != WAKE_FAIL_IDLE)
+        return;
+
+    test_fail_wake_post(wake);
+    quic_platform_udp_wait udp = {.socket = QUIC_PLATFORM_INVALID_SOCKET};
+    bool ready;
+    CHECK(quic_platform_wait(wake, &udp, 0, &ready) == QUIC_PLATFORM_FATAL);
+    quic_platform_mutex_lock(&event_mutex);
+    worker_started = true;
+    quic_platform_cond_broadcast(&event_changed);
+    quic_platform_mutex_unlock(&event_mutex);
+}
+
+void zlink_quic_test_before_wait(quic_platform_wake wake, bool has_udp)
+{
+    if (wake_fault == WAKE_FAIL_IDLE)
+        atomic_fetch_add(&idle_waits, 1);
+    if (wake_fault == WAKE_FAIL_CONNECTING && has_udp)
+        test_fail_wake_post(wake);
+}
+
+static uint64_t process_cpu_us(void)
+{
+#ifdef _WIN32
+    FILETIME created, exited, kernel, user;
+    CHECK(GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user));
+    const uint64_t kernel_ticks = (uint64_t)kernel.dwHighDateTime << 32 | kernel.dwLowDateTime;
+    const uint64_t user_ticks = (uint64_t)user.dwHighDateTime << 32 | user.dwLowDateTime;
+    return (kernel_ticks + user_ticks) / 10;
+#else
+    struct timespec cpu;
+    CHECK(clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &cpu) == 0);
+    return (uint64_t)cpu.tv_sec * 1000000 + cpu.tv_nsec / 1000;
+#endif
+}
+
+static void test_idle_wake_fault(void)
+{
+    wake_fault = WAKE_FAIL_IDLE;
+    zlink_quic_client *client = zlink_quic_client_create(&valid);
+    CHECK(client);
+    const uint64_t deadline = test_deadline_ms(3000);
+    quic_platform_mutex_lock(&event_mutex);
+    while (!worker_started)
+        CHECK(test_wait_until(&event_changed, &event_mutex, deadline));
+    quic_platform_mutex_unlock(&event_mutex);
+
+    const uint64_t started = quic_platform_monotonic_ns();
+    const uint64_t cpu_started = process_cpu_us();
+#ifdef _WIN32
+    Sleep(150);
+#else
+    test_delay_us(150000);
+#endif
+    const uint64_t cpu = process_cpu_us() - cpu_started;
+    const uint64_t elapsed = (quic_platform_monotonic_ns() - started) / 1000;
+    const unsigned waits = atomic_load(&idle_waits);
+    printf("idle wait calls=%u wall_us=%llu process_cpu_us=%llu\n",
+           waits, (unsigned long long)elapsed, (unsigned long long)cpu);
+    fflush(stdout);
+    zlink_quic_event event;
+    CHECK(zlink_quic_client_poll(client, &event, 1) == 0);
+    zlink_quic_client_destroy(&client);
+    CHECK(!client && waits == 0);
+}
 
 void zlink_quic_test_event_published(void)
 {
@@ -357,7 +428,7 @@ static void test_split_receive(void)
     zlink_quic_client_destroy(&client);
 }
 
-static void test_close_once(void)
+static void test_disconnect_once(bool break_wake)
 {
     CHECK(quic_platform_network_acquire());
     quic_platform_socket fd = test_udp_peer(AF_INET);
@@ -371,16 +442,18 @@ static void test_close_once(void)
     config.port = ntohs(address.sin_port);
     zlink_quic_client *client = zlink_quic_client_create(&config);
     CHECK(client);
-    CHECK(zlink_quic_client_connect(client, token, sizeof(token) - 1) == 0);
-    /* Hold a silent endpoint open until the worker has sent a QUIC Initial. */
-    CHECK(test_udp_peer_ready(fd, 3000));
     quic_platform_mutex_lock(&event_mutex);
     unsigned previous = event_count;
     quic_platform_mutex_unlock(&event_mutex);
-    errno = 0;
-    CHECK(zlink_quic_client_send(client, empty_packet, sizeof(empty_packet)) == -1 && errno == ENOTCONN);
-    CHECK(zlink_quic_client_close(client) == 0);
-    CHECK(zlink_quic_client_close(client) == 0);
+    CHECK(zlink_quic_client_connect(client, token, sizeof(token) - 1) == 0);
+    /* Hold a silent endpoint open until the worker has sent a QUIC Initial. */
+    CHECK(test_udp_peer_ready(fd, 3000));
+    if (!break_wake) {
+        errno = 0;
+        CHECK(zlink_quic_client_send(client, empty_packet, sizeof(empty_packet)) == -1 && errno == ENOTCONN);
+        CHECK(zlink_quic_client_close(client) == 0);
+        CHECK(zlink_quic_client_close(client) == 0);
+    }
 
     const uint64_t deadline = test_deadline_ms(5000);
     quic_platform_mutex_lock(&event_mutex);
@@ -389,7 +462,8 @@ static void test_close_once(void)
     quic_platform_mutex_unlock(&event_mutex);
     zlink_quic_event event;
     CHECK(zlink_quic_client_poll(client, &event, 1) == 1);
-    CHECK(event.type == ZLINK_QUIC_DISCONNECTED && event.reason == ZLINK_QUIC_CLOSED_BY_APP);
+    CHECK(event.type == ZLINK_QUIC_DISCONNECTED);
+    CHECK(event.reason == (break_wake ? ZLINK_QUIC_NETWORK_ERROR : ZLINK_QUIC_CLOSED_BY_APP));
     zlink_quic_event_release(&event);
     errno = 0;
     CHECK(zlink_quic_client_send(client, empty_packet, sizeof(empty_packet)) == -1 && errno == ENOTCONN);
@@ -575,6 +649,16 @@ int main(int argc, char **argv)
         printf("PASS in-flight close/destroy with wake (%u trials)\n", TEST_RACE_TRIALS);
         return 0;
     }
+    if (argc == 2 && strcmp(argv[1], "--idle-wake-fault") == 0) {
+        test_idle_wake_fault();
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--connecting-wake-fault") == 0) {
+        wake_fault = WAKE_FAIL_CONNECTING;
+        test_disconnect_once(true);
+        puts("PASS connecting wake failure: one DISCONNECTED(NETWORK_ERROR)");
+        return 0;
+    }
     CHECK(argc == 1);
     test_input();
     puts("PASS config and token validation");
@@ -596,7 +680,7 @@ int main(int argc, char **argv)
     test_unreliable_receive();
     test_unreliable_receive_queue_full();
     puts("PASS DATAGRAM receive format, serial arithmetic, drop stats and legacy poll");
-    test_close_once();
+    test_disconnect_once(false);
     puts("PASS single DISCONNECTED");
     return 0;
 }
