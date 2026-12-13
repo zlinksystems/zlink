@@ -2,6 +2,15 @@
 # SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
 
+QUIC_OPENSSL_VERSION=${QUIC_OPENSSL_VERSION:-3.5.10}
+QUIC_OPENSSL_SHA256=${QUIC_OPENSSL_SHA256:-809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03}
+QUIC_OPENSSL_URL=${QUIC_OPENSSL_URL:-https://github.com/openssl/openssl/releases/download/}
+if [[ $# == 1 && $1 == --print-inputs ]]; then
+  printf 'QUIC_OPENSSL_VERSION=%s\nQUIC_OPENSSL_SHA256=%s\nQUIC_OPENSSL_URL=%s\n' \
+    "$QUIC_OPENSSL_VERSION" "$QUIC_OPENSSL_SHA256" "$QUIC_OPENSSL_URL"
+  exit
+fi
+
 source_dir=$(mktemp -d)
 trap 'rm -rf -- "$source_dir"' EXIT
 cd "$source_dir"

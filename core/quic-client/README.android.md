@@ -1,13 +1,14 @@
 # Android native QUIC client
 
 Build on Linux or WSL with CMake, Ninja, Perl, make and NDK r27c
-(`27.2.12479018`). The Linux x86_64 archive
-(`https://dl.google.com/android/repository/android-ndk-r27c-linux.zip`) has
-SHA-256 `59c2f6dc96743b5daf5d1626684640b20a6bd2b1d85b13156b90333741bad5cc`.
+(`27.2.12479018`). Download the [Linux x86_64 NDK archive](https://dl.google.com/android/repository/android-ndk-r27c-linux.zip)
+and keep the zip alongside the extracted NDK. The build verifies the
+archive using the pinned SHA-256 in [build-android.sh](build-android.sh).
 
 From the repository root in Linux or WSL:
 
 ```sh
+ANDROID_NDK_ARCHIVE=/path/to/android-ndk-r27c-linux.zip \
 ANDROID_NDK_ROOT=/path/to/android-ndk-r27c \
   bash core/quic-client/build-android.sh /path/to/build /path/to/package
 ```
@@ -18,14 +19,17 @@ It verifies and builds static OpenSSL 3.5.10 for each ABI. Set
 as the source. The same SHA-256 check applies. The package contains
 `include/zlink_quic_client.h` and `lib/<ABI>/libzlink_quic_client.so`, with
 executables, the fixture CA and the CTest manifest in `tests/<ABI>`.
-The build checks every library LOAD segment for 16 KiB alignment and
-runs the shared C ABI symbol check. Applications supply a PEM CA file.
+The build checks that every LOAD segment in the library and native test
+executables has at least 16 KiB alignment. It runs the shared C ABI symbol
+check on the library. Applications supply a PEM CA file.
 
 Build the Linux S1 fixture from the same checkout:
 
 ```sh
 bash core/quic-client/build-v2-s1.sh "$PWD" /path/to/s1 /path/to/linux-openssl
 ```
+
+## Windows host and 16 KiB emulator
 
 On Windows, use SDK Manager to install `emulator` and
 `system-images;android-35;google_apis_ps16k;x86_64`. Boot an AVD with
@@ -35,12 +39,38 @@ the harness from Windows with Python 3.9 or later:
 ```powershell
 python core/quic-client/run-v2-android.py --adb C:/path/to/platform-tools/adb.exe `
   --serial emulator-5554 --package D:/path/to/package --distro Ubuntu-24.04 `
-  --wsl-address 172.18.0.2 --fixture /path/to/s1/core/bin/test_zlink_quic_v2_server
+  --wsl-address 172.18.0.2 --fixture /path/to/s1/core/bin/test_zlink_quic_v2_server `
+  --fixture-address 10.0.2.2 --page-size 16384
 ```
 
 Use the WSL guest IPv4 reachable from Windows (see `hostname -I` in WSL).
-The harness checks the emulator ABI and page size, pushes the native tests,
-runs the CTest manifest, and runs the shared V2 vectors ten times. Each V2
-trial creates a Windows loopback UDP relay. The emulator reaches that relay
-through `10.0.2.2`, and the relay sends datagrams to the S1 listener in WSL.
-The harness reports native exit status and tagged logcat output.
+The harness selects the package ABI from ADB, checks the kernel page size,
+and checks the CTest list against the build's test count before staging the
+tests. It runs the native tests and ten V2 trials and reports native exit
+status and tagged logcat output. Both device types use the same Windows
+UDP relay to reach the S1 listener in WSL. The emulator reaches the relay
+on the host loopback through `10.0.2.2`.
+
+## USB arm64-v8a device with a 4 KiB kernel
+
+1. Enable Developer options and USB debugging, connect the phone over USB,
+   accept its authorization prompt, and copy its serial from `adb devices -l`.
+2. Connect the phone to the same LAN as the Windows PC. Use `ipconfig` to
+   find the IPv4 address of the PC interface on that LAN. Pass that address
+   as `--fixture-address`, and keep using the WSL guest address for
+   `--wsl-address`.
+3. Choose a free UDP port on Windows. Allow inbound UDP to that port in
+   Windows Defender Firewall on the active LAN profile, scoped to the
+   local subnet. Pass the same port as `--relay-port`. If the relay receives
+   no packets, check that the phone can reach the PC's LAN address and
+   that the firewall rule covers the chosen port.
+
+```powershell
+python core/quic-client/run-v2-android.py --adb C:/path/to/platform-tools/adb.exe `
+  --serial YOUR_DEVICE_SERIAL --package D:/path/to/package --distro Ubuntu-24.04 `
+  --wsl-address 172.18.0.2 --fixture /path/to/s1/core/bin/test_zlink_quic_v2_server `
+  --device-mode --fixture-address 192.168.1.25 --relay-port 35426 --page-size 4096
+```
+
+This runs the 16 KiB-aligned arm64-v8a module on the device's 4 KiB
+kernel. The x86_64 emulator run covers execution on a 16 KiB kernel.
