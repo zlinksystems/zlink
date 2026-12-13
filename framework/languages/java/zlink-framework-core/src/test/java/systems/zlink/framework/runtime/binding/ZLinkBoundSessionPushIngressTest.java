@@ -14,9 +14,12 @@ import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.sockets.SubmitResult;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
+import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -35,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -248,6 +252,42 @@ final class ZLinkBoundSessionPushIngressTest {
                                                 fixture.flow.tracedCount() - localTraces,
                                                 "remote one-way refusal"),
                                 () -> assertEquals(2, attempted.get()));
+                    });
+        }
+    }
+
+    @Test
+    void staleSameNodePushIsUnavailableWithoutADropTrace() {
+        try (var fixture = new ZLinkStreamBoundPushTestFixture();
+                var frame = streamFrame(false)) {
+            withNode(
+                    node -> {
+                        node.setRoutingId(RoutingId.from("session-owner"));
+                        node.setBoundSessionSendHandler(fixture.runtime::handleBoundSessionSend);
+                        var binding =
+                                new ZLinkJavaRawSpotNode.ActorSessionBinding(
+                                        node.routingId(),
+                                        2,
+                                        "owner",
+                                        1,
+                                        RoutingId.from("session"),
+                                        new ZLinkBackendActorRef(SOURCE, "retired-actor", 1),
+                                        2,
+                                        5,
+                                        3,
+                                        4,
+                                        true);
+                        var submission =
+                                ZLinkOneWayCalls.adaptBoundSession(
+                                        node.sendBoundSession(binding, List.of(frame), 0), 0);
+                        var failure =
+                                assertThrows(
+                                        CompletionException.class,
+                                        submission.toCompletableFuture()::join);
+                        assertEquals(
+                                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                ((ZLinkFrameworkException) failure.getCause()).kind());
+                        assertEquals(0, fixture.flow.tracedCount(), "same-node stale binding");
                     });
         }
     }
