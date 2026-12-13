@@ -16,16 +16,6 @@
 #include <string>
 #include <vector>
 
-#include <dirent.h>
-#include <poll.h>
-#include <signal.h>
-#include <spawn.h>
-#include <sys/wait.h>
-#include <unistd.h>
-#ifdef __GLIBC__
-#include <malloc.h>
-#endif
-
 namespace
 {
 using clock_type = std::chrono::steady_clock;
@@ -85,7 +75,7 @@ std::deque<client_t> limit_clients;
 int connection_limit = 32;
 tls_test_files_t tls_files;
 uint16_t port;
-int relay;
+fd_t relay;
 
 QUIC_STATUS QUIC_API client_t::on_connection (
   HQUIC handle_, void *context_, QUIC_CONNECTION_EVENT *event_)
@@ -423,35 +413,14 @@ void test_missing_client_certificate ()
     expect_quiet ();
 }
 
-size_t fd_count ()
-{
-    DIR *directory = opendir ("/proc/self/fd");
-    TEST_ASSERT_NOT_NULL (directory);
-    size_t count = 0;
-    while (const auto *entry = readdir (directory)) {
-        if (entry->d_name[0] != '.')
-            ++count;
-    }
-    TEST_ASSERT_EQUAL_INT (0, closedir (directory));
-    return count - 1; // Exclude the directory descriptor.
-}
+// Embedded Linux MsQuic exposes only the fixture client's counters here.
+#ifdef ZLINK_TEST_SHARED_MSQUIC
+constexpr unsigned counted_endpoints_per_connection = 2;
+#else
+constexpr unsigned counted_endpoints_per_connection = 1;
+#endif
 
-unsigned long rss_kib ()
-{
-    FILE *file = fopen ("/proc/self/smaps_rollup", "r");
-    if (!file)
-        return 0;
-    char line[128];
-    unsigned long kib = 0;
-    while (fgets (line, sizeof line, file)) {
-        if (sscanf (line, "Rss: %lu kB", &kib) == 1)
-            break;
-    }
-    fclose (file);
-    return kib;
-}
-
-uint64_t active_client_connections ()
+uint64_t active_msquic_connections ()
 {
     uint64_t counters[QUIC_PERF_COUNTER_MAX] = {};
     uint32_t size = sizeof counters;
@@ -467,9 +436,9 @@ void test_connection_limit_reclaims_resources ()
     open_client_configuration (clients[0], alpn, true, 0);
     limit_clients.resize (connection_limit);
     std::vector<zlink_routing_id_t> routes (limit_clients.size ());
-    const size_t idle_fds = fd_count ();
-    const auto idle_rss = rss_kib ();
-    TEST_ASSERT_EQUAL_UINT64 (0, active_client_connections ());
+    const size_t idle_handles = test_process_handle_count ();
+    const auto idle_kib = test_process_resident_kib ();
+    TEST_ASSERT_EQUAL_UINT64 (0, active_msquic_connections ());
 
     // Refilling the same listener verifies that every slot from the first
     // wave was returned, including the last slot needed in the second wave.
@@ -478,9 +447,10 @@ void test_connection_limit_reclaims_resources ()
             start_client_connection (limit_clients[i], configuration, port);
             routes[i] = expect_ready (i + 1);
         }
-        const auto open_rss = rss_kib ();
-        const size_t open_fds = fd_count ();
-        TEST_ASSERT_EQUAL_UINT64 (limit_clients.size (), active_client_connections ());
+        const auto open_kib = test_process_resident_kib ();
+        const size_t open_handles = test_process_handle_count ();
+        TEST_ASSERT_EQUAL_UINT64 (counted_endpoints_per_connection * limit_clients.size (),
+                                  active_msquic_connections ());
 
         auto &overflow = clients[1];
         start_client_connection (overflow, configuration, port);
@@ -505,17 +475,18 @@ void test_connection_limit_reclaims_resources ()
             wait_until ([&] { return client.stopped.load (); });
             reset_client (client);
         }
-        wait_until ([] { return active_client_connections () == 0; });
+        wait_until ([] { return active_msquic_connections () == 0; });
         // MsQuic closes datapath sockets on its own thread after the
-        // connection counters drop, so wait for the descriptors themselves.
-        wait_until ([&] { return fd_count () == idle_fds; });
-        const size_t closed_fds = fd_count ();
-        const auto closed_rss = rss_kib ();
-        printf ("QUIC limit=%d wave=%d RSS_KiB idle=%lu open=%lu closed=%lu "
-                "FDs idle=%zu open=%zu closed=%zu active_client_handles_closed=0\n",
-                connection_limit, wave, idle_rss, open_rss, closed_rss,
-                idle_fds, open_fds, closed_fds);
-        TEST_ASSERT_EQUAL_UINT64 (idle_fds, closed_fds);
+        // connection counters drop, so wait for the OS resources themselves.
+        wait_until ([&] { return test_process_handle_count () == idle_handles; });
+        const size_t closed_handles = test_process_handle_count ();
+        const auto closed_kib = test_process_resident_kib ();
+        printf ("QUIC limit=%d wave=%d %s idle=%zu open=%zu closed=%zu "
+                "%s idle=%zu open=%zu closed=%zu active_msquic_connections_closed=0\n",
+                connection_limit, wave, test_process_resident_metric (),
+                idle_kib, open_kib, closed_kib, test_process_handle_metric (),
+                idle_handles, open_handles, closed_handles);
+        TEST_ASSERT_EQUAL_UINT64 (idle_handles, closed_handles);
     }
 }
 
@@ -556,7 +527,7 @@ void test_close_during_handshake ()
     bind_server (100);
     // Forward the client's Initial and withhold the server's answer.
     relay = socket (AF_INET, SOCK_DGRAM, 0);
-    TEST_ASSERT_TRUE (relay >= 0);
+    TEST_ASSERT_TRUE (relay != retired_fd);
     sockaddr_in address = {};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
@@ -566,12 +537,11 @@ void test_close_during_handshake ()
     TEST_ASSERT_EQUAL_INT (
       0, getsockname (relay, reinterpret_cast<sockaddr *> (&address), &size));
     start_client (clients[0], alpn, true, ntohs (address.sin_port));
-    const auto receive = [] (char *buffer_, size_t capacity_, sockaddr_in *source_) {
-        pollfd ready = {relay, POLLIN, 0};
-        TEST_ASSERT_EQUAL_INT (1, poll (&ready, 1, wait_ms));
+    const auto receive = [] (char *buffer_, int capacity_, sockaddr_in *source_) {
+        wait_for_test_socket_readable (relay, wait_ms);
         socklen_t length = sizeof *source_;
-        return recvfrom (relay, buffer_, capacity_, 0,
-                         reinterpret_cast<sockaddr *> (source_), &length);
+        return static_cast<int> (recvfrom (
+          relay, buffer_, capacity_, 0, reinterpret_cast<sockaddr *> (source_), &length));
     };
     char buffer[2048];
     sockaddr_in source = {};
@@ -633,7 +603,7 @@ void test_version_negotiation_after_reopen ()
     bind_server ();
 
     relay = socket (AF_INET, SOCK_DGRAM, 0);
-    TEST_ASSERT_TRUE (relay >= 0);
+    TEST_ASSERT_TRUE (relay != retired_fd);
     sockaddr_in address = {};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
@@ -645,9 +615,9 @@ void test_version_negotiation_after_reopen ()
       0xd0, 0x6b, 0x33, 0x43, 0xcf,
       8, 1, 2, 3, 4, 5, 6, 7, 8,
       8, 9, 10, 11, 12, 13, 14, 15, 16};
-    TEST_ASSERT_EQUAL_INT (sizeof initial, send (relay, initial, sizeof initial, 0));
-    pollfd ready = {relay, POLLIN, 0};
-    TEST_ASSERT_EQUAL_INT (1, poll (&ready, 1, wait_ms));
+    TEST_ASSERT_EQUAL_INT (sizeof initial, send (
+      relay, reinterpret_cast<const char *> (initial), sizeof initial, 0));
+    wait_for_test_socket_readable (relay, wait_ms);
     uint8_t reply[sizeof initial];
     constexpr size_t version_size = 4;
     constexpr size_t cid_field_size = 1 + 8;
@@ -655,7 +625,7 @@ void test_version_negotiation_after_reopen ()
     constexpr size_t second_cid = first_cid + cid_field_size;
     constexpr size_t header_size = second_cid + cid_field_size;
     TEST_ASSERT_EQUAL_INT (header_size + 2 * version_size,
-                           recv (relay, reply, sizeof reply, 0));
+                           recv (relay, reinterpret_cast<char *> (reply), sizeof reply, 0));
     TEST_ASSERT_TRUE (reply[0] & 0x80);
     const uint8_t vn_version[version_size] = {};
     TEST_ASSERT_EQUAL_MEMORY (vn_version, reply + 1, version_size);
@@ -668,7 +638,7 @@ void test_version_negotiation_after_reopen ()
     TEST_ASSERT_EQUAL_MEMORY (v1, reply + header_size + version_size, version_size);
 }
 
-char exit_child_arg[] = "--exit-with-live-quic-connection";
+const char exit_child_arg[] = "--exit-with-live-quic-connection";
 
 void exit_with_live_quic_connection ()
 {
@@ -686,31 +656,7 @@ void test_exit_without_context_term ()
     size_t size = sizeof handshake_ivl;
     TEST_ASSERT_SUCCESS_ERRNO (zlink_get_option (
       server, ZLINK_OPT_HANDSHAKE_IVL, &handshake_ivl, &size));
-    char executable[] = "/proc/self/exe";
-    char *args[] = {executable, exit_child_arg, nullptr};
-    pid_t child;
-    TEST_ASSERT_EQUAL_INT (0, posix_spawn (&child, executable, nullptr, nullptr,
-                                         args, environ));
-
-    const auto deadline = clock_type::now () + std::chrono::milliseconds (handshake_ivl);
-    int status = 0;
-    pid_t waited;
-    do {
-        waited = waitpid (child, &status, WNOHANG);
-        if (waited == child) {
-            TEST_ASSERT_TRUE_MESSAGE (WIFEXITED (status), "QUIC child terminated by a signal");
-            TEST_ASSERT_EQUAL_INT (0, WEXITSTATUS (status));
-            return;
-        }
-        if (waited == -1 && errno != EINTR)
-            TEST_FAIL_MESSAGE ("waitpid failed for the QUIC child");
-        msleep (1);
-    } while (clock_type::now () < deadline);
-
-    kill (child, SIGKILL);
-    while (waitpid (child, &status, 0) == -1 && errno == EINTR) {
-    }
-    TEST_FAIL_MESSAGE ("QUIC child did not exit within HANDSHAKE_IVL");
+    TEST_ASSERT_EQUAL_INT (0, run_test_child (exit_child_arg, handshake_ivl));
 }
 
 // The 128 KiB receive window is the #85 supervisor decision (design v3 §2.13,
@@ -750,7 +696,7 @@ void test_receive_window ()
 void setUp ()
 {
     port = 0;
-    relay = -1;
+    relay = retired_fd;
     open_server ();
     tls_files = make_tls_test_files ();
     TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, MsQuicOpen2 (&quic));
@@ -777,7 +723,7 @@ void tearDown ()
     if (quic)
         MsQuicClose (quic);
     quic = nullptr;
-    if (relay >= 0)
+    if (relay != retired_fd)
         close (relay);
     cleanup_tls_test_files (tls_files);
 }
@@ -792,15 +738,14 @@ int main (int argc_, char **argv_)
     }
     if (argc_ == 2 && strcmp (argv_[1], "--connection-limit-1000") == 0) {
         connection_limit = 1000;
-        const auto initial_rss = rss_kib ();
+        const auto initial_kib = test_process_resident_kib ();
         RUN_TEST (test_connection_limit_reclaims_resources);
-        printf ("QUIC fixture RSS_KiB before_setup=%lu after_teardown=%lu\n",
-                initial_rss, rss_kib ());
-#ifdef __GLIBC__
-        // Report allocator-retained pages separately from untrimmed RSS.
-        malloc_trim (0);
-        printf ("QUIC fixture RSS_KiB after_malloc_trim=%lu\n", rss_kib ());
-#endif
+        printf ("QUIC fixture %s before_setup=%zu after_teardown=%zu\n",
+                test_process_resident_metric (), initial_kib, test_process_resident_kib ());
+        // Report allocator-retained pages separately when the heap can be trimmed.
+        if (trim_test_process_heap ())
+            printf ("QUIC fixture %s after_malloc_trim=%zu\n",
+                    test_process_resident_metric (), test_process_resident_kib ());
         return UNITY_END ();
     }
     RUN_TEST (test_exit_without_context_term);

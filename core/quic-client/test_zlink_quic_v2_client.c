@@ -74,13 +74,13 @@ void tearDown (void)
 
 int main (int argc_, char **argv_)
 {
-    if (argc_ != 5)
+    if (argc_ != 5 && argc_ != 6)
         return 2;
     trial = strtoul (argv_[1], NULL, 10);
     config.size = sizeof config;
     config.host = argv_[2];
     config.port = (uint16_t) strtoul (argv_[3], NULL, 10);
-    config.server_name = "localhost";
+    config.server_name = argc_ == 6 ? argv_[5] : "localhost";
     config.ca_file = argv_[4];
     UNITY_BEGIN ();
     RUN_TEST (test_cross_platform_v2);
