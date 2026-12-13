@@ -257,9 +257,11 @@ int quic_packet_round_trip (const char *cert, const char *key)
              "first reliable PACKET is the application Request");
     auto response = request.value ();
     response.kind = sc::message_kind_t::response;
+    response.name.clear ();
     response.correlation_id.clear ();
-    auto encoded = detail::header_codec_t{}.encode (response);
-    require (static_cast<bool> (encoded), "encode reply header");
+    const auto encoded = detail::header_codec_t{}.encode (response);
+    if (!encoded)
+        throw std::runtime_error ("encode reply header: " + encoded.error ()->message);
     const auto framed = detail::frame_codec_t::encode (encoded.value (), {'"', 'o', 'k', '"'});
     require (static_cast<bool> (framed), "frame the reliable reply");
     message_t reply_message (framed.value ().size ());
