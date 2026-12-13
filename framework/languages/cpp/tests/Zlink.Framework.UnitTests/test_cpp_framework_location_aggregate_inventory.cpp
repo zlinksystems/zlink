@@ -443,8 +443,8 @@ TEST_F (LocationAggregateInventory, CleanupBoundsVerificationReadsAndScanPages)
 
     ASSERT_TRUE (repository.delete_relocation_inventory (fence).result ().value ());
     EXPECT_GT (provider.inventory_read_calls, 0u);
-    EXPECT_LE (provider.max_active_reads, inventory_verify_read_concurrency);
-    EXPECT_LE (provider.max_scan_limit, inventory_scan_page_items);
+    EXPECT_LE (provider.max_active_reads, 1u);
+    EXPECT_LE (provider.max_scan_limit, 64u);
 }
 
 TEST_F (LocationAggregateInventory, CleanupRestartsWhenInventoryVersionChangesAfterScan)
@@ -479,7 +479,7 @@ TEST_F (LocationAggregateInventory, CleanupFailsAfterInventoryVersionRestartLimi
     const auto cleaned = repository.delete_relocation_inventory (fence).result ();
     ASSERT_TRUE (cleaned);
     EXPECT_FALSE (cleaned.value ());
-    EXPECT_EQ (provider.scan_calls, inventory_scan_restart_limit + 1);
+    EXPECT_EQ (provider.scan_calls, 9u);
 }
 
 TEST_F (LocationAggregateInventory, ProviderRejectsUnprojectableRelocationPayload)
