@@ -14,9 +14,9 @@ void *context;
 void *server;
 void *monitor;
 unsigned trial;
-const char *cert;
-const char *key;
 const char *ready_path;
+std::string pending_path;
+tls_test_files_t certificates;
 
 zlink_monitor_event_t expect_server_event (uint64_t expected_)
 {
@@ -38,22 +38,18 @@ zlink_monitor_event_t expect_server_event (uint64_t expected_)
 
 void test_cross_platform_v2 ()
 {
-    tls_test_files_t certificates = {};
-    certificates.server_cert = cert;
-    certificates.server_key = key;
     open_stream_quic_test_listener (context, server, monitor, certificates, v2_wait_ms);
     char endpoint[MAX_SOCKET_STRING];
     test_bind (server, "udp://0.0.0.0:*", endpoint, sizeof endpoint);
     const char *port = std::strrchr (endpoint, ':');
     TEST_ASSERT_NOT_NULL (port);
     TEST_ASSERT_GREATER_THAN_INT (0, std::atoi (port + 1));
-    const auto pending = std::string (ready_path) + ".tmp";
-    FILE *ready = std::fopen (pending.c_str (), "w");
+    FILE *ready = std::fopen (pending_path.c_str (), "w");
     TEST_ASSERT_NOT_NULL (ready);
     const int written = std::fprintf (ready, "%s\n", port + 1);
     TEST_ASSERT_SUCCESS_ERRNO (std::fclose (ready));
     TEST_ASSERT_GREATER_THAN_INT (0, written);
-    TEST_ASSERT_SUCCESS_ERRNO (std::rename (pending.c_str (), ready_path));
+    TEST_ASSERT_SUCCESS_ERRNO (std::rename (pending_path.c_str (), ready_path));
     std::printf ("S1 listening on %s (trial %u)\n", endpoint, trial);
 
     expect_server_event (ZLINK_EVENT_ACCEPTED);
@@ -75,7 +71,9 @@ void test_cross_platform_v2 ()
             v2_fill (token, sizeof token, trial);
             TEST_ASSERT_EQUAL_UINT (0, zlink_msg_size (&header));
             TEST_ASSERT_EQUAL_UINT (sizeof token, zlink_msg_size (&body));
-            TEST_ASSERT_EQUAL_MEMORY (token, zlink_msg_data (&body), sizeof token);
+            TEST_ASSERT_TRUE_MESSAGE (std::memcmp (token, zlink_msg_data (&body), sizeof token)
+                                        == 0,
+                                      "Connect token bytes differ");
         } else {
             uint8_t frame[v2_packet_prefix + v2_max_payload];
             const size_t frame_size = v2_packet (frame, trial, exchange);
@@ -134,9 +132,10 @@ int main (int argc_, char **argv_)
     if (argc_ != 5)
         return 2;
     trial = std::strtoul (argv_[1], nullptr, 10);
-    cert = argv_[2];
-    key = argv_[3];
+    certificates.server_cert = argv_[2];
+    certificates.server_key = argv_[3];
     ready_path = argv_[4];
+    pending_path = std::string (ready_path) + ".tmp";
     setup_test_environment ();
     UNITY_BEGIN ();
     RUN_TEST (test_cross_platform_v2);

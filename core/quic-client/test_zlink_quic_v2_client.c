@@ -3,6 +3,7 @@
 #include "unity.h"
 
 #include <windows.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 static unsigned trial;
@@ -16,7 +17,9 @@ static zlink_quic_packet_event expect_client_event (zlink_quic_event_type expect
     do {
         const size_t count = zlink_quic_client_poll_packet (client, &packet, 1);
         if (count == 1) {
-            TEST_ASSERT_EQUAL_INT (expected_, packet.event.type);
+            char reason[48];
+            snprintf (reason, sizeof reason, "Client event reason %d", packet.event.reason);
+            TEST_ASSERT_EQUAL_INT_MESSAGE (expected_, packet.event.type, reason);
             return packet;
         }
         TEST_ASSERT_EQUAL_UINT (0, count);
