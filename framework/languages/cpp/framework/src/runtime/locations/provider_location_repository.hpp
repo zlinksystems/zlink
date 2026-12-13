@@ -353,10 +353,16 @@ class provider_location_repository_t final : public location_repository_t
     task_t<std::optional<store_version_condition_t>> aggregate_attempt_condition (
       const aggregate_fence_t &fence, const object_creation_target_t &target, bool committed);
 
-    task_t<bool> put_inventory_record (store_key_t key, std::vector<std::byte> bytes);
-
-    task_t<bool> write_inventory_batch (std::string scan_prefix,
-                                        std::vector<store_put_t> records);
+    enum class inventory_batch_result_t
+    {
+        written,
+        sealed,
+        conflict
+    };
+    task_t<std::optional<bool>> matches_sealed_inventory (const store_put_t &root);
+    task_t<inventory_batch_result_t> write_inventory_batch (const std::string &scan_prefix,
+                                                            const store_put_t &root,
+                                                            std::vector<store_put_t> records);
 
     task_t<bool> write_inventory (const aggregate_fence_t &fence,
                                   const std::vector<aggregate_participant_t> &participants,

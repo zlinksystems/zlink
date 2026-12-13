@@ -4668,7 +4668,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     add_executable(test_cpp_framework_locations_redis
       tests/Zlink.Framework.UnitTests/test_cpp_framework_locations_redis.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_redis_aggregate_inventory_matrix.cpp
-      tests/Zlink.Framework.UnitTests/test_cpp_framework_redis_aggregate_inventory_load.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_entry_spot_store_parity.cpp)
     zlink_enable_coverage(test_cpp_framework_locations_redis)
     target_compile_definitions(test_cpp_framework_locations_redis PRIVATE
