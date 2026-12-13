@@ -108,7 +108,7 @@ import {
 import { decodeAuthorityKey, encodeAuthorityKey } from './authority-key-codec';
 import { ZLinkInMemoryLocationStore } from './in-memory-location-store';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
-import { CREATION_REQUEST_RECORD_REFERENCE, describeCreationRequest } from './creation-request-record';
+import { describeCreationRequest } from './creation-request-record';
 import {
   ZLinkInternalMeshNodeWriteIntent,
   type ZLinkMeshNodeWriteIntent
@@ -4913,15 +4913,6 @@ function parseAuthorityRecord(bytes: Uint8Array): AuthorityRecord {
       pending.requestContentReference,
       'requestContentReference'
     );
-    // Instance activation stores its recovery request in the Relocation Store (§7.1).
-    if (
-      objectKind !== 'instance_spot' &&
-      requestContentReference !== CREATION_REQUEST_RECORD_REFERENCE
-    ) {
-      throw new TypeError(
-        'Location Store authority requestContentReference is not the creation request record reference.'
-      );
-    }
     pendingCreation = {
       reservationId: authorityRecordText(pending.reservationId, 'reservationId'),
       requestContentReference,

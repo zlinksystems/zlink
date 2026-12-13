@@ -6,7 +6,7 @@ import type {
 } from './internal-location-contracts';
 import type { ZLinkObjectCreationStore } from './internal-store-contracts';
 
-export const CREATION_REQUEST_RECORD_REFERENCE = 'record-v1';
+const RECORD_REFERENCE = 'record-v1';
 
 export function describeCreationRequest(request: ZLinkObjectReserveRequest): {
   content: Omit<ZLinkPendingObjectCreation, 'reservationId'>;
@@ -35,7 +35,7 @@ export function describeCreationRequest(request: ZLinkObjectReserveRequest): {
   return {
     bytes,
     content: {
-      requestContentReference: CREATION_REQUEST_RECORD_REFERENCE,
+      requestContentReference: RECORD_REFERENCE,
       requestSha256: createHash('sha256').update(bytes).digest(),
       requestEncodedSize: BigInt(bytes.byteLength)
     }
@@ -47,7 +47,7 @@ export async function readCreationRequest(
   pending: ZLinkPendingObjectCreation,
   signal?: AbortSignal
 ): Promise<Uint8Array | undefined> {
-  if (pending.requestContentReference !== CREATION_REQUEST_RECORD_REFERENCE) return undefined;
+  if (pending.requestContentReference !== RECORD_REFERENCE) return undefined;
   const bytes = await store.readCreationRequest(pending.reservationId, signal);
   if (
     bytes === undefined ||

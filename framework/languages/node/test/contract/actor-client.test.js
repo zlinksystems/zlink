@@ -195,6 +195,7 @@ test('Actor reply encoder preserves response schema and uses default JSON for er
   assert.equal(framework.decodeStreamHeader(frame.header).codec, framework.ZLinkStreamCodec.Json);
   assert.deepEqual(JSON.parse(Buffer.from(frame.payload).toString()), { value: 2147483648 });
   const { decodeActorCompletion } = require('../../packages/framework/dist/runtime/actors/actor-client');
+  const Reply = require('protobufjs').parse('syntax = "proto3"; message Reply { int32 value = 1; }').root.lookupType('Reply').ctor;
   const protobuf = Buffer.from([0x08, 0x07]);
   const protobufSerializers = new Map([['application/x-protobuf', {
     canSerialize: () => true,
@@ -212,7 +213,7 @@ test('Actor reply encoder preserves response schema and uses default JSON for er
     terminalResult: RequestResult.Ok,
     failureCode: 0,
     parts: [Message.from(typedReply)]
-  }, protobufSerializers, 'ActorReplyCodecContract'), { value: 7 });
+  }, protobufSerializers, 'ActorReplyCodecContract', Reply), { value: 7 });
 });
 
 const actorErrorFixture = require('../../../../runtime/conformance/actor-error-payload-v1.json');

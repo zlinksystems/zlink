@@ -9,12 +9,11 @@ import { encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
 import { readCreationRequest } from '../locations/creation-request-record';
 import { randomOperationId } from '../locations/creation-operation-id';
 import {
-  decodeCreationOperationTerminalV1,
-  encodeCreationOperationTerminalV1,
-  enumWireFrameworkErrorCode,
-  enumWireRequestTerminalResult
-} from '../protocol/service_wire_codec.generated';
-import { CREATION_TERMINAL_ENVELOPE_MAX_BYTES } from '../../contracts/Configuration/InternalDefaults';
+  decodeCreationOperationTerminal,
+  encodeCreationOperationTerminal
+} from '../foundation/creation-operation-terminal-codec';
+import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants';
+import { RequestResult } from '../backend/runtime-values';
 import {
   type RoutingId,
   type SpotRef,
@@ -56,21 +55,12 @@ import type {
 import { isCreationPreparationError } from '../creation-preparation-error';
 import type { ZLinkLocalSpotCreateResult } from '../spots/spot-manager-internal-contracts';
 const DEFAULT_USER_SPOT_POLL_INTERVAL_MS = 10;
-const CREATION_TERMINAL_CODEC_CONTEXT = {
-  effectiveCompleteMessageBytesMinusActualEnvelopeOverhead: CREATION_TERMINAL_ENVELOPE_MAX_BYTES,
-  effectiveCompleteMessageBytes: CREATION_TERMINAL_ENVELOPE_MAX_BYTES
-};
 // The one typed Failed terminal every User Spot creation failure records
 // (spec 01-location-runtime §7 Exception row; error model SpotCreateFailed).
-const SPOT_CREATE_FAILED_TERMINAL = encodeCreationOperationTerminalV1(
-  {
-    terminalResult: 'internalError',
-    failureCode: 'spotCreateFailed',
-    hasCreation: 'false',
-    hasApplicationPayload: 'false'
-  },
-  CREATION_TERMINAL_CODEC_CONTEXT
-);
+const SPOT_CREATE_FAILED_TERMINAL = encodeCreationOperationTerminal({
+  terminalResult: RequestResult.InternalError,
+  failureCode: ServiceWireFrameworkErrorCode.spotCreateFailed
+});
 
 export interface ZLinkUserSpotCreationCoordinatorOptions {
   readonly store: ZLinkObjectCreationStore & ZLinkAuthorityStore;
@@ -550,13 +540,11 @@ export class ZLinkUserSpotCreationCoordinator {
               kind: 'rejected',
               terminal: {
                 operation,
-                terminalEnvelope: encodeCreationOperationTerminalV1(
+                terminalEnvelope: encodeCreationOperationTerminal(
                   {
-                    terminalResult: 'ok',
-                    failureCode: 'none',
-                    hasCreation: 'true',
+                    terminalResult: RequestResult.Ok,
+                    failureCode: ServiceWireFrameworkErrorCode.none,
                     creation: { createResult: 'rejected' },
-                    hasApplicationPayload: encodedReply === undefined ? 'false' : 'true',
                     ...(encodedReply === undefined
                       ? {}
                       : {
@@ -566,8 +554,7 @@ export class ZLinkUserSpotCreationCoordinator {
                             payload: Buffer.from(encodedReply)
                           }
                         })
-                  },
-                  CREATION_TERMINAL_CODEC_CONTEXT
+                  }
                 ),
                 operationDeadline: new Date(Number(record.deadlineUnixMs))
               }
@@ -687,7 +674,7 @@ export class ZLinkUserSpotCreationCoordinator {
     record: ServiceUserSpotCreateRecord & { readonly meshName: string },
     bytes: Uint8Array
   ): ZLinkUserSpotCreationResult {
-    const terminal = decodeCreationOperationTerminalV1(bytes, CREATION_TERMINAL_CODEC_CONTEXT);
+    const terminal = decodeCreationOperationTerminal(bytes);
     if (terminal.creation?.createResult !== 'rejected') {
       throw failedCreationException(terminal);
     }
@@ -1033,11 +1020,11 @@ export class ZLinkUserSpotCreationCoordinator {
 }
 
 function failedCreationException(
-  terminal: ReturnType<typeof decodeCreationOperationTerminalV1>
+  terminal: ReturnType<typeof decodeCreationOperationTerminal>
 ): ZLinkFrameworkException {
   return wireReplyFailureException(
-    enumWireRequestTerminalResult(terminal.terminalResult),
-    enumWireFrameworkErrorCode(terminal.failureCode),
+    terminal.terminalResult,
+    terminal.failureCode,
     'User Spot creation failed.'
   );
 }

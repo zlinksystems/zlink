@@ -157,9 +157,9 @@ test('remote Actor create reports ShuttingDown while Location admission is tempo
   const source = fixture(async ({ parts, record }) => {
     ownerOpen = false;
     const response = new Promise(resolve => { reply = resolve; });
-    const { command, flags } = meshWire.decodeHeader(parts[0]);
     assert.equal(await receive({
-      command, flags, parts, requestSequence: 1n,
+      wire: meshWire.decodeRouteMeshIngress(parts, true).wire,
+      parts, requestSequence: 1n,
       sourceRoutingId: record.sourceNodeRid,
       sourceNodeGeneration: record.sourceNodeGeneration
     }), 'infrastructure');
@@ -217,9 +217,9 @@ test('remote Spot create reports ShuttingDown while Location admission is tempor
   const source = fixture(async ({ parts, record }) => {
     ownerOpen = false;
     const response = new Promise(resolve => { reply = resolve; });
-    const { command, flags } = meshWire.decodeHeader(parts[0]);
     assert.equal(await receive({
-      command, flags, parts, requestSequence: 1n,
+      wire: meshWire.decodeRouteMeshIngress(parts, true).wire,
+      parts, requestSequence: 1n,
       sourceRoutingId: record.sourceNodeRid,
       sourceNodeGeneration: record.sourceNodeGeneration
     }), 'infrastructure');

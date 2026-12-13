@@ -550,7 +550,7 @@ function decodeFollowRelay(route, parts, wire, requestOperation) {
   };
 }
 
-function harness(messageFollowDurationMs = 30, requestReply, onMessageFollowRelayed) {
+function harness(messageFollowDurationMs = 30, requestReply, onMessageFollowRelayed, sendResult) {
   const followed = [];
   const followRecords = [];
   const markers = [];
@@ -577,6 +577,9 @@ function harness(messageFollowDurationMs = 30, requestReply, onMessageFollowRela
     async relayMessageFollow(actor, route, parts, wire, requestOperation) {
       if (wire.kind === 'actorRequest') {
         return requestReply?.(actor, route, parts, wire, requestOperation);
+      }
+      if (sendResult?.status === 'routeNotConnected') {
+        throw new Error('Actor relay route is not connected');
       }
       const relay = decodeFollowRelay(route, parts, wire);
       followRecords.push(relay.record);
