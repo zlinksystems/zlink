@@ -111,7 +111,7 @@ package_slice() {
     "${renamed[@]:1}" -o "$slice/zlink_quic_client.o"
   xcrun --sdk "$sdk" libtool -static -o "$slice/libzlink_quic_client.a" "$slice/zlink_quic_client.o"
   xcrun lipo -info "$slice/libzlink_quic_client.a"
-  xcrun lipo -verify_arch "$arch" "$slice/libzlink_quic_client.a"
+  xcrun lipo "$slice/libzlink_quic_client.a" -verify_arch "$arch"
   local build_info expected_platform=ios
   if [[ "$sdk" == iphonesimulator ]]; then expected_platform=iossimulator; fi
   build_info=$("$LLVM_BIN/llvm-objdump" --macho --private-headers "$slice/zlink_quic_client.o" |
