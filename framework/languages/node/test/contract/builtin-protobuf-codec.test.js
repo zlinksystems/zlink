@@ -557,13 +557,14 @@ test('remote Actor replies and pushes preserve generated Protobuf across two Mes
       return { status: 'submitted' };
     }
   });
-  await streamRuntime.routes.bind(context, { actorId }, 'protobuf-binding');
+  const actorRef = { actorId, nodeRid: 'actor-owner', objectGeneration: 1n, meshName };
+  await streamRuntime.routes.bind(context, { actorId, ref: actorRef }, 'protobuf-binding');
 
   const target = { routerChannelId: meshName, targetNodeRid: 'session-owner', spotId: 'session-owner' };
   const boundSession = new ZLinkNativeFallbackBoundSession({
     runtime: actorRuntime,
     routedTransport: actorOwner.routedTransport,
-    targetProvider: () => ({ remoteTarget: target }),
+    targetProvider: () => ({ actorRef, remoteTarget: target }),
     nativeActorNodeProvider: () => undefined,
     remoteActorPacketTargetProvider: () => undefined,
     actorId,
