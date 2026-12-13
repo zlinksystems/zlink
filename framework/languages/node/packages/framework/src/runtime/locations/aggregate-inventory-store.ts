@@ -176,7 +176,7 @@ export class ZLinkAggregateInventoryStore {
     }
 
     const root = rows.get(inventoryRootKey.value);
-    if (root !== undefined || claimed) {
+    if (state !== undefined && (root !== undefined || claimed)) {
       try {
         if (root === undefined) throw missingInventoryValue(fence, inventoryRootKey);
         if (record !== undefined && !isSha256(record.inventoryDigestSha256)) {
