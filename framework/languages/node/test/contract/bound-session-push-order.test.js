@@ -286,3 +286,29 @@ for (const [name, send] of Object.entries(operations)) {
     assert.equal(closed, true);
   });
 }
+
+test('bound push distinguishes local graceful close from peer disconnect', async () => {
+  for (const [local, kind] of [
+    [true, ZLinkFrameworkErrorKind.ShuttingDown],
+    [false, ZLinkFrameworkErrorKind.Unavailable]
+  ]) {
+    const { registry, context, factory, frames } = await fixture();
+    const stream = context.stream;
+    stream.socket.disconnectPeer = () => {};
+    if (local) await stream.closeForDrain();
+    else stream.markTransportClosed();
+    assert.equal(stream.isShutdownForced(), false);
+    assert.equal(stream.shutdownTransportClosed, true);
+    frames.length = 0;
+
+    const service = new ZLinkBoundSessionService(registry, factory, {
+      transport: { send: (_actorId, frame) => stream.captureBoundSessionSubmission('actor')(frame) }
+    });
+    for (const unreliable of [false, true]) {
+      const send = new DefaultZLinkBoundSessionSendCall(service, 'actor', {}).packetName('push');
+      if (unreliable) send.unreliable(0);
+      await assert.rejects(send.submit(), { kind });
+    }
+    assert.deepEqual(frames, []);
+  }
+});

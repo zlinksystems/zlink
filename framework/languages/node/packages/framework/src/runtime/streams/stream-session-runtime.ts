@@ -1,6 +1,6 @@
 import { NODE_MAX_TIMER_DELAY_MS } from '../execution/deadline-timer';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
-import { requireOneWayCompletion } from '../messaging/submission-result';
+import { requireOneWayCompletion, ZLinkSubmitStatus } from '../messaging/submission-result';
 import { diag } from '@opentelemetry/api';
 import { logs, SeverityNumber } from '@opentelemetry/api-logs';
 import { ZlinkStreamControlPacket } from '@zlink-systems/stream-wire';
@@ -715,9 +715,11 @@ export class ZLinkStreamSessionRuntime {
     this.context.tokenLifecycle.finish(false);
     this.completeAuthenticationRequests();
     this.stopLivenessChecks();
-    if (this.stream.route === undefined) this.stream.markTransportClosed();
+    if (this.stream.route === undefined) {
+      this.stream.markTransportClosed(ZLinkSubmitStatus.Shutdown);
+    }
     await this.waitForShutdown(this.serial.dispose());
-    this.stream.markTransportClosed();
+    this.stream.markTransportClosed(ZLinkSubmitStatus.Shutdown);
     if (!this.disconnected && !this.stream.isShutdownForced()) {
       this.disconnected = true;
       await this.waitForShutdown(this.complete(undefined));
@@ -737,7 +739,9 @@ export class ZLinkStreamSessionRuntime {
     let failure: { error: unknown } | undefined;
     try {
       this.closeReason = 'server_drain';
-      if (this.stream.route === undefined) this.stream.markTransportClosed();
+      if (this.stream.route === undefined) {
+        this.stream.markTransportClosed(ZLinkSubmitStatus.Shutdown);
+      }
       if (isRelocationDebugEnabled())
         relocationDebug(
           'drainClose.final.submit',
@@ -810,7 +814,7 @@ export class ZLinkStreamSessionRuntime {
   private async waitForShutdown(operation: Promise<void>): Promise<void> {
     try {
       await awaitWithAbort(operation, this.stream.shutdownSignal, () => {
-        this.stream.markTransportClosed();
+        this.stream.markTransportClosed(ZLinkSubmitStatus.Shutdown);
         this.stopLivenessChecks();
         this.serial.discardPending(createAbortError());
       });
@@ -1162,7 +1166,7 @@ export class ZLinkStreamSessionRuntime {
     if (this.disconnected) {
       return;
     }
-    this.stream.markTransportClosed();
+    this.stream.markTransportClosed(ZLinkSubmitStatus.Shutdown);
     this.disconnected = true;
     this.closeReason = closeReason;
     this.stopLivenessChecks();
