@@ -4110,6 +4110,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     TIER contract
     TIMEOUT 30)
   zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_stream_send_after_listener_stop
+    COMMAND test_cpp_framework_stream_framework --stream-send-after-listener-stop
+    LABELS "framework-unit;framework-contract;stream;stream-session"
+    TIER contract
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
     NAME test_cpp_framework_stream_close_completion
     COMMAND test_cpp_framework_stream_framework --stream-close-completion
     LABELS "framework-unit;framework-contract;stream;stream-session"
