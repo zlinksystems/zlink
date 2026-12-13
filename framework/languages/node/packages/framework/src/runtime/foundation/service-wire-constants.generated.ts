@@ -54,6 +54,7 @@ export const ServiceWireFlag = {
   boundSession: 2,
   sourceSpotId: 4,
   extension: 8,
+  unreliable: 16,
 } as const;
 export const ServiceWireFrameworkErrorCode = {
   none: 0,

@@ -144,6 +144,8 @@ void log_flow (const telemetry_record_t &record)
         } else if (event.error_reason) {
             add (dispatch_event_field::reason, std::string (enum_name (*event.error_reason)));
         }
+        if (event.error_action)
+            add (dispatch_event_field::action, std::string (enum_name (*event.error_action)));
         if (event.message_size && effective_mode == message_flow_log_mode_t::detailed
             && record.include_sizes) {
             add (dispatch_event_field::size, std::to_string (*event.message_size));
@@ -374,7 +376,8 @@ class process_telemetry_delivery_t
     void deliver (const queued_log_t &log) noexcept
     {
         try {
-            diagnostic_event_sink_t::write_log_record (*log.configuration, log.record, logger_failure);
+            diagnostic_event_sink_t::write_log_record (*log.configuration, log.record,
+                                                       logger_failure);
         }
         catch (...) {
             failure (provider_role_t::logger);

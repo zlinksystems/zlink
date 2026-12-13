@@ -169,6 +169,7 @@ interface ZlinkStreamSendCall {
   metadata(key: string, value: string): ZlinkStreamSendCall;
   metadata(metadata: ZlinkStreamMetadata): ZlinkStreamSendCall;
   compress(): ZlinkStreamSendCall;
+  unreliable(channel: number): ZlinkStreamSendCall;   // 비신뢰 송신(§4 아래 문단)
   submit(): Promise<void>;
 }
 
@@ -417,6 +418,8 @@ connector 생성은 `zlinkStreamConnectorFactory.create(options)`를 사용한�
 option의 기본값은 [공통 스펙 §6.1](../../32-stream-connector.ko.md)이 소유한다. TypeScript는 이를
 `ZlinkStreamConnectorOptions`의 필드로 표현하며, 해석된 전체 값을 `RequiredZlinkStreamConnectorOptions`로
 노출한다.
+
+**비신뢰 송신.** `unreliable(channel)`은 이 one-way 송신을 [공통 스펙 §5.1](../../32-stream-connector.ko.md#51-message-kind)의 비신뢰 송신으로 보낸다. 채널은 0-255이고 채널마다 가장 최근 1건만 남는다. 0-255 정수가 아니면 `unreliable(...)` 호출이 `ValidationFailed`를 담은 `ZlinkStreamException`을 던진다. `compress()`를 함께 설정한 호출은 제출 때 `ValidationFailed`로 실패한다(비신뢰 packet은 압축하지 않는다). 수신한 message와 header에 채널·binding 세대를 드러내지 않는다 — 둘은 connector 내부 값이다.
 
 ### 4.1 테스트 대기 표면
 

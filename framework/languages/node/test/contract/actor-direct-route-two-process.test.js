@@ -120,12 +120,14 @@ for (const scenario of [
             ZLinkFrameworkInternalErrorKind.RequestTargetNotFound
         );
         assert.equal(await source.command('actorRouteCached'), false);
-        await assert.rejects(
-          source.command('ask'),
-          (error) =>
-            JSON.parse(error.message).internalKind ===
-            ZLinkFrameworkInternalErrorKind.ActorRouteNotFound
-        );
+        for (const command of ['ask', 'prepareAsk']) {
+          await assert.rejects(
+            source.command(command),
+            (error) =>
+              JSON.parse(error.message).internalKind ===
+              ZLinkFrameworkInternalErrorKind.ActorRouteNotFound
+          );
+        }
       }
       if (scenario === 'owner-change') {
         assert.equal(await source.command('actorRouteCached'), true);

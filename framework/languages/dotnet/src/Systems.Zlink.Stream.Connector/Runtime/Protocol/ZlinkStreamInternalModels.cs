@@ -33,5 +33,8 @@ internal sealed record ZlinkStreamHeader(
     string? CorrelationId = null,
     string? FlowId = null,
     ZlinkStreamFlowOrigin? FlowOrigin = null,
-    ushort? ActorSlot = null
+    ushort? ActorSlot = null,
+    // Unreliable (kind 6) fixed fields (stream-connector spec §4.2). Other kinds keep 0.
+    byte Channel = 0,
+    ushort BindingGeneration = 0
 );

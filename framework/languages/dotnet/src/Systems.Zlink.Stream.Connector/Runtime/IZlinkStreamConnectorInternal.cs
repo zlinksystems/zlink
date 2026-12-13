@@ -11,10 +11,20 @@ internal interface IZlinkStreamConnectorInternal : IZlinkStreamConnector
         ushort? actorSlot
     );
 
-    ValueTask SubmitFrameAsync(
-        ZlinkStreamOutboundFrame frame,
-        byte? unreliableChannel,
+    ValueTask SubmitFrameAsync(ZlinkStreamOutboundFrame frame, CancellationToken cancellationToken);
+
+    /// <summary>
+    ///     Sends a <c>Send</c> unreliably. The route is read once from the current connection and
+    ///     the frame is built once for it: <c>Send</c> plus the native prefix on UDP, or an
+    ///     <c>Unreliable</c> (kind 6) header on TCP, TLS and WS (stream-connector spec §5.1).
+    /// </summary>
+    void SubmitUnreliable(
+        string name,
+        ZlinkStreamEncodedPayload payload,
+        ZlinkStreamMetadata metadata,
+        bool compress,
         ZlinkStreamActor? actor,
+        byte channel,
         CancellationToken cancellationToken
     );
 

@@ -127,6 +127,11 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                         cancellationToken
                     )
             );
+        if (node is IZLinkBackendBoundSessionSend boundSessionSend)
+            boundSessionSend.SetBoundSessionSendHandler(
+                (sourceNodeRid, record, frame) =>
+                    runtime.AdmitBoundSessionSendAsync(sourceNodeRid, record, frame)
+            );
         if (node is IZLinkBackendBoundSessionClose boundSessionClose)
             boundSessionClose.SetBoundSessionCloseHandler(
                 (request, cancellationToken) =>

@@ -181,6 +181,7 @@ set(tests
   ${INTEGRATION_TEST_ROOT}/test_stream_send_blocking_wakeup
   ${INTEGRATION_TEST_ROOT}/test_stream_rx_backpressure
   ${INTEGRATION_TEST_ROOT}/test_stream_fastpath
+  ${INTEGRATION_TEST_ROOT}/test_stream_unreliable_queue
   ${INTEGRATION_TEST_ROOT}/test_transport_matrix
   ${INTEGRATION_TEST_ROOT}/routing-id/test_router_auto_id_format
   ${INTEGRATION_TEST_ROOT}/routing-id/test_stream_routing_id_size
@@ -641,6 +642,9 @@ if(TARGET test_stream_socket)
 endif()
 if(TARGET test_stream_fastpath)
   set_tests_properties(test_stream_fastpath PROPERTIES TIMEOUT 30)
+endif()
+if(TARGET test_stream_unreliable_queue)
+  set_tests_properties(test_stream_unreliable_queue PROPERTIES TIMEOUT 120)
 endif()
 if(TARGET test_stream_rx_backpressure)
   set_tests_properties(test_stream_rx_backpressure PROPERTIES TIMEOUT 180)

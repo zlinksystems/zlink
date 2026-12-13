@@ -9,7 +9,7 @@
 namespace zlink::framework::detail
 {
 
-void restore_session_stream_on_lane (const std::shared_ptr<actor_gateway_state_t> &state,
+bool restore_session_stream_on_lane (const std::shared_ptr<actor_gateway_state_t> &state,
                                      const std::string &actor_id,
                                      const std::string &session_id,
                                      std::uint64_t binding_token,

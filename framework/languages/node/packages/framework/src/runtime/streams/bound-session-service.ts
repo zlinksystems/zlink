@@ -6,10 +6,8 @@ import { ZLinkBufferMessage as ZLinkBindingMessage } from '../backend/runtime-me
 import type { ActorRef } from '../../contracts';
 import {
   ZLinkSubmitStatus,
-  classifySubmitResult,
   type ZLinkSubmitResult
 } from '../messaging/submission-result';
-import { SubmitResult } from '../backend/runtime-values';
 import type { Message } from '../../contracts/Common/Message';
 import {
   ZLinkDispatchErrorSurface,
@@ -109,6 +107,11 @@ export class ZLinkBoundSessionService {
         unreliableChannel
       );
       if (result.status !== ZLinkSubmitStatus.TargetNotFound) return result;
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.InvalidOperation,
+        `Unreliable bound session send for actor '${actorId}' has no local session route.`,
+        true
+      );
     }
     const route = await this.routes.requireRoute(actorId);
     const frame = this.frameMessages.createJsonFrameMessage(
@@ -147,6 +150,21 @@ export class ZLinkBoundSessionService {
     if (route === undefined) {
       return { status: ZLinkSubmitStatus.TargetNotFound };
     }
+    if (unreliableChannel !== undefined) {
+      const frame = this.frameMessages.createJsonSendFrame(
+        resolvePacketName(message, packetName),
+        metadata,
+        message
+      );
+      const result = await this.routes.submitCurrent(actorId, route.bindingToken, (current) => {
+        throwIfAborted(signal);
+        const { stream } = current.context;
+        const submit = (payload: typeof frame) =>
+          stream.submitUnreliableFrame(payload, unreliableChannel, current);
+        return (stream.captureBoundActorSubmission?.(actorId, submit) ?? submit)(frame);
+      });
+      return result ?? { status: ZLinkSubmitStatus.RouteNotConnected };
+    }
     const frame = this.frameMessages.createJsonFrameMessage(
       ZLinkStreamMessageKind.Send,
       resolvePacketName(message, packetName),
@@ -161,17 +179,8 @@ export class ZLinkBoundSessionService {
       return (
         (await this.routes.submitCurrent(actorId, route.bindingToken, (current) => {
           throwIfAborted(signal);
-          const generation =
-            unreliableChannel === undefined
-              ? undefined
-              : current.context.udpBindingGenerationForSlot(current.actorSlot);
-          return captureBoundSessionSubmission(
-            current.context,
-            actorId,
-            unreliableChannel,
-            generation
-          )(frame);
-        })) ?? classifySubmitResult(SubmitResult.NotConnected, 'Actor bound-session send')
+          return captureBoundSessionSubmission(current.context, actorId)(frame);
+        })) ?? { status: ZLinkSubmitStatus.RouteNotConnected }
       );
     } finally {
       frame.close();

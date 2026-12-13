@@ -4,6 +4,9 @@
 #include "../support/actor_gateway_cases.hpp"
 #include "../support/actor_gateway_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
+#include "../support/runtime_failure_fixture.hpp"
+#include "runtime/stateful/stream_session_registry.hpp"
+#include "runtime/streams/stream_runtime.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include <zlink/framework/contracts/configuration/app.hpp>
@@ -30,7 +33,8 @@ zlink::framework::task_t<zlink::framework::result_t<void>>
 invoke_app_bound_session_sender_with_temporary_arguments (
   const zlink::framework::detail::actor_gateway_state_t::bound_session_sender_t &sender,
   const zlink::framework::node_rid_t &node_rid,
-  const std::string &actor_id)
+  const std::string &actor_id,
+  zlink::framework::detail::actor_bound_session_route_t route)
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
@@ -43,7 +47,7 @@ invoke_app_bound_session_sender_with_temporary_arguments (
     auto payload =
       std::make_unique<zlink::message_t> (zlink::message_t::from (std::string (256, 'p')));
     auto local_sender = sender;
-    return local_sender (*actor, 19, *header, *payload);
+    return local_sender (*actor, route, *header, *payload, std::nullopt);
 }
 
 int app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends ()
@@ -135,8 +139,10 @@ int app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends (
     }
 
     const auto sender = state->bound_session_sender;
+    const actor_bound_session_route_t route{
+      node_rid, zlink::routing_id_t::from ("bound-session-lifetime-session"), 7, 11, 13, 17, 19};
     auto pending = invoke_app_bound_session_sender_with_temporary_arguments (
-      sender, framework_node_rid, actor_id);
+      sender, framework_node_rid, actor_id, route);
     const bool suspended_on_route_lookup = !pending.result_for (std::chrono::milliseconds (0));
     lane_release.set_value ();
     lane_thread.join ();
@@ -153,6 +159,40 @@ int app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends (
     // its actor, header, and payload after route lookup has yielded.
     (void) sent;
     return suspended_on_route_lookup ? 0 : 6;
+}
+
+int slotless_terminal_reply_is_submitted_without_slot_lookup ()
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+
+    // An admission failure answers a request that carries no actor slot. The
+    // terminal header then has no slot either, and the session owner must submit
+    // it as is instead of dereferencing the empty slot.
+    serializer_registry_t serializers;
+    actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (serializers);
+    auto manager = gateway.manager ();
+    stream_t stream;
+    session_actor_manager_access_t::attach (manager, stream);
+    const stream_header_t request (stream_message_kind_t::request, stream_codec_t::raw,
+                                   stream_header_flags_t::has_request_seq, 1, "admission.rejected");
+    const auto reply =
+      stream_runtime_t::make_terminal_header (stream_message_kind_t::error, request);
+    if (reply.actor_slot ())
+        return 1;
+    int submitted = 0;
+    auto sent = session_actor_manager_access_t::submit_terminal (
+      stream, reply, zlink::message_t::from (std::string ("rejected")),
+      [&] (const stream_header_t &header, const zlink::message_t &) {
+          ++submitted;
+          if (header.kind () != stream_message_kind_t::error || header.actor_slot ())
+              submitted = 100;
+          return task_t<void> (result_t<void>::success ());
+      });
+    if (!sent.result ())
+        return 2;
+    return submitted == 1 ? 0 : 3;
 }
 
 int bound_session_push_detaches_before_direct_sink_entry ()
@@ -268,137 +308,102 @@ int admitted_bound_session_delivery_keeps_original_session_after_rebind ()
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
 
+    namespace stateful = runtime::stateful;
+    auto builder = test::runtime_failure_builder ();
+    builder.stream ("trace").bind ("udp://127.0.0.1:0");
+    serializer_registry_t serializers;
+    bind_stream_serializers (builder, serializers);
+    auto streams = stream_runtime_t::from (builder);
+    auto stream = streams.open_session ("trace");
+    streams.attach_unreliable_receive (stream, {});
     actor_gateway_runtime_t gateway;
-    const auto actor = test_actor_ref ("actor-owner", "player", "admitted-rebind", 7);
+    gateway.bind_serializers (serializers);
+    auto manager = gateway.manager ();
+    session_actor_manager_access_t::attach (manager, stream);
+    auto registry = std::make_shared<stateful::stream_session_registry_t> (
+      [] (const std::string &) { return std::optional<stateful::object_ref_t>{}; });
+    session_actor_manager_access_t::bind_disconnect (manager, {}, {}, registry);
+
+    const auto ref = test_actor_ref ("actor-owner", "player", "admitted-rebind", 7);
     const auto owner = zlink::routing_id_t::from ("session-owner");
-    const auto original_rid = zlink::routing_id_t::from ("original-session");
-    const auto replacement_rid = zlink::routing_id_t::from ("replacement-session");
-    auto observations = std::make_shared<test::telemetry_observations_t<message_flow_event_t>> ();
-    std::vector<message_flow_event_t> events;
-    auto live_mode =
+    const stateful::object_ref_t actor{
+      stateful::object_kind_t::actor, "admitted-rebind", 7, 13, "mesh", "actor-owner"};
+    const auto observations =
+      std::make_shared<test::telemetry_observations_t<message_flow_event_t>> ();
+    const auto mode =
       std::make_shared<std::atomic<message_flow_log_mode_t>> (message_flow_log_mode_t::detailed);
-    dispatch_options_t trace_options;
-    trace_options.message_flow (message_flow_log_mode_t::detailed);
-    dispatch_options_access_t::set_live_mode (trace_options, live_mode);
+    dispatch_options_t dispatch;
+    dispatch.message_flow (message_flow_log_mode_t::detailed);
+    dispatch_options_access_t::set_live_mode (dispatch, mode);
     dispatch_options_access_t::set_observer_for_tests (
-      trace_options,
-      [observations] (const message_flow_event_t &event) { observations->record (event); });
-    gateway.set_dispatch (std::move (trace_options));
+      dispatch, [observations] (const auto &event) { observations->record (event); });
+    gateway.set_dispatch (std::move (dispatch));
 
-    const auto original_route =
-      actor_bound_session_route_t{owner, original_rid, 7, 11, 13, 17, 19, 0, 0};
-    auto replacement_route =
-      actor_bound_session_route_t{owner, replacement_rid, 7, 11, 13, 17, 23, 0, 0};
-    if (!gateway.replace_session_route (
-          actor,
-          [] (std::string, stream_codec_t, const zlink::message_t &) {
-              return task_t<void> (result_t<void>::success ());
-          },
-          original_route))
+    const auto publish = [&] (const zlink::routing_id_t &rid, std::uint64_t generation) {
+        auto connection = registry->open (rid.to_hex ());
+        const auto [error, binding] =
+          registry->bind_remote (connection, actor, 11, 17, {}, generation);
+        if (error != stateful::stateful_error_t::none || binding.binding_generation != generation)
+            return false;
+        gateway.bind_session_stream (actor.key, stream, stream_codec_t::json, stream.session_id (),
+                                     generation, ref, 1);
+        return static_cast<bool> (
+          gateway.record_bound_session_route (ref, owner, rid, 11, 13, 17, generation));
+    };
+    auto current = zlink::routing_id_t::from ("original-session");
+    if (!publish (current, 19))
         return 1;
-    auto admitted = gateway.admit_bound_session_delivery (actor, 19);
-    if (!admitted)
-        return 2;
-    if (!gateway.replace_session_route (
-          actor,
-          [] (std::string, stream_codec_t, const zlink::message_t &) {
-              return task_t<void> (result_t<void>::success ());
-          },
-          replacement_route))
-        return 3;
-    if (!(*admitted) ("push", stream_codec_t::message_pack, zlink::message_t::from ("body"))
-           .result ())
-        return 4;
-    test::acknowledge_delivery ();
-    events = observations->snapshot ();
-    const auto original_hex = original_rid.to_hex ();
-    const auto completion = std::find_if (events.begin (), events.end (), [&] (const auto &event) {
-        return event.detail_stage
-                 == std::optional<std::string> ("session_node_stream_write_terminal")
-               && event.detail_result == std::optional<std::string> ("ok");
-    });
-    if (completion == events.end () || completion->stream_session_id != original_hex)
-        return 5;
-
-    replacement_route.session_rid = zlink::routing_id_t::from ("failed-session");
-    replacement_route.binding_generation = 29;
-    if (!gateway.replace_session_route (
-          actor,
-          [] (std::string, stream_codec_t, const zlink::message_t &) {
-              return task_t<void> (
-                result_t<void>::failure (framework_error_kind_t::unavailable, "sink failure"));
-          },
-          replacement_route))
-        return 6;
-    admitted = gateway.admit_bound_session_delivery (actor, 29);
-    if (!admitted)
-        return 7;
-    replacement_route.session_rid = zlink::routing_id_t::from ("later-session");
-    replacement_route.binding_generation = 31;
-    if (!gateway.replace_session_route (
-          actor,
-          [] (std::string, stream_codec_t, const zlink::message_t &) {
-              return task_t<void> (result_t<void>::success ());
-          },
-          replacement_route))
-        return 8;
-    if ((*admitted) ("push", stream_codec_t::message_pack, zlink::message_t::from ("body"))
-          .result ())
-        return 9;
-    test::acknowledge_delivery ();
-    events = observations->snapshot ();
-    const auto failed_hex = zlink::routing_id_t::from ("failed-session").to_hex ();
-    const auto failure = std::find_if (events.begin (), events.end (), [&] (const auto &event) {
-        return event.detail_stage == std::optional<std::string> ("detached_delivery")
-               && event.detail_result
-               && event.detail_result->starts_with ("session_node_stream_write_terminal failed")
-               && event.outcome == message_flow_outcome_t::dropped;
-    });
-    if (failure == events.end () || failure->stream_session_id != failed_hex)
-        return 10;
-    const auto failure_stage =
-      std::find_if (events.begin (), events.end (), [&] (const auto &event) {
-          return event.detail_stage
-                   == std::optional<std::string> ("session_node_stream_write_terminal")
-                 && event.outcome == message_flow_outcome_t::admitted && event.detail_result
-                 && event.detail_result->starts_with ("failed");
-      });
-    if (failure_stage == events.end () || failure_stage->stream_session_id != failed_hex)
-        return 11;
-
-    live_mode->store (message_flow_log_mode_t::off, std::memory_order_relaxed);
-    const auto event_count_before_off = events.size ();
-    admitted = gateway.admit_bound_session_delivery (actor, 31);
-    test::acknowledge_delivery ();
-    events = observations->snapshot ();
-    if (!admitted || events.size () != event_count_before_off)
-        return 12;
-    replacement_route.session_rid = zlink::routing_id_t::from ("newest-session");
-    replacement_route.binding_generation = 37;
-    if (!gateway.replace_session_route (
-          actor,
-          [] (std::string, stream_codec_t, const zlink::message_t &) {
-              return task_t<void> (result_t<void>::success ());
-          },
-          replacement_route))
-        return 13;
-    live_mode->store (message_flow_log_mode_t::detailed, std::memory_order_relaxed);
-    if (!(*admitted) ("push", stream_codec_t::message_pack, zlink::message_t::from ("body"))
-           .result ())
-        return 14;
-    test::acknowledge_delivery ();
-    events = observations->snapshot ();
-    const auto switched_completion = std::find_if (
-      events.begin () + static_cast<std::ptrdiff_t> (event_count_before_off), events.end (),
-      [&] (const auto &event) {
-          return event.detail_stage
-                   == std::optional<std::string> ("session_node_stream_write_terminal")
-                 && event.detail_result == std::optional<std::string> ("ok");
-      });
-    return switched_completion != events.end ()
-               && switched_completion->stream_session_id
-                    == zlink::routing_id_t::from ("later-session").to_hex ()
-             ? 0
-             : 15;
+    for (int attempt = 0; attempt != 3; ++attempt) {
+        const bool fails = attempt == 1;
+        auto writer = std::make_shared<task_completion_source_t<void>> ();
+        std::promise<void> entered;
+        auto started = entered.get_future ();
+        streams.attach_transport_writer (
+          stream, [writer, &entered] (const stream_header_t &, const zlink::message_t &) {
+              entered.set_value ();
+              return writer->task ();
+          });
+        if (attempt == 2)
+            mode->store (message_flow_log_mode_t::off);
+        auto call = gateway.actor_context (ref).bound_session ().send (std::string ("push"));
+        test::acknowledge_delivery ();
+        if (!observations->snapshot ().empty ())
+            return 2;
+        mode->store (message_flow_log_mode_t::detailed);
+        auto pending = call.unreliable (255).async ();
+        if (started.wait_for (std::chrono::seconds (2)) != std::future_status::ready)
+            return 3;
+        auto next = zlink::routing_id_t::from ("next-session-" + std::to_string (attempt));
+        if (!publish (next, 20 + attempt))
+            return 4;
+        writer->complete (
+          fails ? result_t<void>::failure (framework_error_kind_t::unavailable, "sink failure")
+                : result_t<void>::success ());
+        const auto terminal = pending.result ();
+        if (fails ? terminal.error_kind () != framework_error_kind_t::unavailable : !terminal)
+            return 5;
+        const auto expected_id = current.to_hex ();
+        const auto completion = [&] (const auto &event) {
+            return event.detail_stage == "detached_delivery_complete"
+                   && event.detail_result == (fails ? "failed" : "ok")
+                   && event.stream_session_id == expected_id;
+        };
+        {
+            std::unique_lock lock (observations->mutex);
+            if (!observations->changed.wait_for (lock, std::chrono::seconds (2), [&] {
+                    return std::any_of (observations->events.begin (), observations->events.end (),
+                                        completion);
+                }))
+                return 6;
+            const auto drops = std::count_if (
+              observations->events.begin (), observations->events.end (),
+              [] (const auto &event) { return event.outcome == message_flow_outcome_t::dropped; });
+            if (drops != 0)
+                return 7;
+            observations->events.clear ();
+        }
+        current = std::move (next);
+    }
+    return 0;
 }
 } // namespace zlink::framework::test::actor_gateway

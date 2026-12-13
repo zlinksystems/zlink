@@ -277,13 +277,21 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
     @Test
     void finalGeneratedCodecConformsToEveryIndexedFixture() throws Exception {
         JsonNode fixtures = fixtureIndex().path("fixtures");
-        assertEquals(9, fixtures.size());
+        assertEquals(10, fixtures.size());
+        byte[] applicationPayload =
+                HexFormat.of()
+                        .parseHex(
+                                fixture("actor-join-request-v1.json")
+                                        .at("/valid/1/framesHex/1")
+                                        .asText());
+        int fixturesExercised = 0;
         int canonicalCount = 0;
         int malformedCount = 0;
         for (JsonNode indexed : fixtures) {
             String file = indexed.path("goldenFixture").asText().substring("golden/".length());
             JsonNode golden = fixture(file);
             String kind = indexed.path("kind").asText();
+            int commandId = indexed.path("surface").path("commandId").asInt();
             for (JsonNode canonical : indexed.path("canonical")) {
                 canonicalCount++;
                 JsonNode pointers = canonical.path("pointers");
@@ -323,7 +331,9 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
                                 file);
                     }
                     case "command" -> {
-                        List<byte[]> frames = pointedFrames(golden, pointers);
+                        List<byte[]> frames =
+                                indexedCommandFrames(
+                                        golden, pointers, commandId, applicationPayload);
                         assertFramesEqual(
                                 frames,
                                 ServiceWireCodec.encodeCommandFrames(
@@ -335,16 +345,23 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
             if (kind.equals("command")) {
                 for (JsonNode malformed : indexed.path("malformed")) {
                     malformedCount++;
-                    List<byte[]> frames = pointedFrames(golden, malformed.path("pointers"));
+                    List<byte[]> frames =
+                            indexedCommandFrames(
+                                    golden,
+                                    malformed.path("pointers"),
+                                    commandId,
+                                    applicationPayload);
                     assertThrows(
                             Exception.class,
                             () -> ServiceWireCodec.decodeCommand(frames, CONTEXT),
                             file + ":" + malformed.path("name").asText());
                 }
             }
+            fixturesExercised++;
         }
-        assertEquals(11, canonicalCount);
-        assertEquals(12, malformedCount);
+        assertEquals(fixtures.size(), fixturesExercised);
+        assertEquals(14, canonicalCount);
+        assertEquals(19, malformedCount);
         JsonNode operationCases = fixtureIndex().path("operationCases");
         assertEquals(100, operationCases.size());
         Map<String, Set<String>> boundaryPairs = new HashMap<>();
@@ -389,6 +406,9 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
         for (Map.Entry<String, Set<String>> pair : boundaryPairs.entrySet()) {
             assertEquals(Set.of("accept", "reject"), pair.getValue(), pair.getKey());
         }
+        System.out.printf(
+                "Service-wire conformance exercised %d indexed fixtures (command 36 head and payload)%n",
+                fixturesExercised);
     }
 
     private static void assertOperationCaseAccepted(
@@ -969,6 +989,13 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
             return frames;
         }
         return List.of(pointedHex(fixture, pointers, "hex"));
+    }
+
+    private static List<byte[]> indexedCommandFrames(
+            JsonNode fixture, JsonNode pointers, int commandId, byte[] applicationPayload) {
+        List<byte[]> frames = pointedFrames(fixture, pointers);
+        // The shared command 36 vectors carry only the header.
+        return commandId == 36 ? List.of(frames.get(0), applicationPayload) : frames;
     }
 
     private static void assertFramesEqual(List<byte[]> expected, List<byte[]> actual) {

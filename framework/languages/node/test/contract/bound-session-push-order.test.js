@@ -177,9 +177,9 @@ for (const generation of [1n, 2n]) {
 
 test('public local unreliable push is unavailable when its binding retires before admission', async () => {
   const { registry, context, factory, service, frames } = await fixture();
-  const create = factory.createJsonFrameMessage.bind(factory);
+  const create = factory.createJsonSendFrame.bind(factory);
   let unbind;
-  factory.createJsonFrameMessage = (...args) => {
+  factory.createJsonSendFrame = (...args) => {
     const frame = create(...args);
     unbind = registry.unbind('actor', context, 'token');
     return frame;

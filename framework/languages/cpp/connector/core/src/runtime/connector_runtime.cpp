@@ -478,8 +478,9 @@ result_t<void> callback_scope_t::validate_blocking_request ()
         if (scope->_kind == kind_t::request_sending
             || (scope->_kind == kind_t::receive
                 && scope->_state.options.dispatch_mode == dispatch_mode_t::immediate)) {
-            return result_t<void>::failure (error_code_t::validation_failed,
-                                            "cannot submit a synchronous stream request in this callback");
+            return result_t<void>::failure (
+              error_code_t::validation_failed,
+              "cannot submit a synchronous stream request in this callback");
         }
     }
     return result_t<void>::success ();
@@ -556,7 +557,8 @@ void close_bound_actors (const std::shared_ptr<connector_state_t> &state)
     {
         std::lock_guard<std::mutex> lock (state->lifecycle_mutex);
         actors.reserve (state->actors_by_slot.size ());
-        for (const auto &[_, actor] : state->actors_by_slot) {
+        for (const auto &entry : state->actors_by_slot) {
+            const auto &actor = entry.actor;
             actor_access_t::close (actor);
             actors.push_back (actor);
         }
@@ -1768,8 +1770,8 @@ std::vector<std::shared_ptr<actor_t>> connector_t::actors () const
     std::lock_guard<std::mutex> lock (state->lifecycle_mutex);
     std::vector<std::shared_ptr<actor_t>> actors;
     actors.reserve (state->actors_by_slot.size ());
-    for (const auto &[_, actor] : state->actors_by_slot)
-        actors.push_back (actor);
+    for (const auto &entry : state->actors_by_slot)
+        actors.push_back (entry.actor);
     return actors;
 }
 

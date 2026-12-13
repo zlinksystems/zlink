@@ -152,6 +152,7 @@ public interface IZlinkStreamSendCall
     IZlinkStreamSendCall Metadata(string key, string value);
     IZlinkStreamSendCall Metadata(ZlinkStreamMetadata metadata);
     IZlinkStreamSendCall Compress();
+    IZlinkStreamSendCall Unreliable(byte channel);   // 비신뢰 송신(§4 아래 문단)
     ValueTask Async(CancellationToken cancellationToken = default); // 비동기 완료와 실패만 전달한다.
 }
 
@@ -183,6 +184,8 @@ public interface IZlinkStreamWaitCall
 - **`On(...)`은 지속적인 push handler, `WaitFor(...)`는 한 번성 대기**다. production의 push 처리는
   `On(...)`, sample·CLI·E2E의 대기는 `WaitFor(...)`를 사용한다.
 - **`Metadata`는 전송 시점에 불변 snapshot으로 복사된다.**
+
+**비신뢰 송신.** `Unreliable(channel)`은 이 one-way 송신을 [공통 스펙 §5.1](../../32-stream-connector.ko.md#51-message-kind)의 비신뢰 송신으로 보낸다. 채널은 0-255이고 채널마다 가장 최근 1건만 남는다. typed builder의 `Unreliable(byte)`도 같다. `Compress()`를 함께 설정한 호출은 제출 때 `ValidationFailed`로 실패한다(비신뢰 packet은 압축하지 않는다). 수신한 message와 header에 채널·binding 세대를 드러내지 않는다 — 둘은 connector 내부 값이다.
 
 ### 4.1 요청 hook
 
@@ -480,6 +483,7 @@ ZlinkStreamTypedSendBuilder Send<TPayload>(this IZlinkStreamConnector connector,
 ZlinkStreamTypedSendBuilder Send<TPayload>(this IZlinkStreamActor actor, TPayload payload);
 ZlinkStreamTypedSendBuilder Metadata(ZlinkStreamMetadata metadata);
 ZlinkStreamTypedSendBuilder Compress();
+ZlinkStreamTypedSendBuilder Unreliable(byte channel);
 ```
 
 ```csharp

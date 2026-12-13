@@ -21,6 +21,7 @@
 #include <set>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace zlink::framework::runtime::protocol
@@ -34,6 +35,7 @@ struct session_relocation_route_t;
 namespace zlink::framework::runtime::stateful
 {
 struct stream_binding_t;
+class stream_session_registry_t;
 }
 
 namespace zlink::framework::runtime::host
@@ -124,6 +126,11 @@ struct actor_bound_session_route_t
                && session_rid == other.session_rid;
     }
 
+    bool is_same_session_binding (const actor_bound_session_route_t &other) const
+    {
+        return is_same_physical_session (other) && binding_generation == other.binding_generation;
+    }
+
     friend bool operator== (const actor_bound_session_route_t &,
                             const actor_bound_session_route_t &) = default;
 };
@@ -137,8 +144,42 @@ struct actor_bound_session_transition_t
 
 using bound_session_reliable_sink_t =
   std::function<task_t<void> (std::string, stream_codec_t, const zlink::message_t &)>;
-using bound_session_sink_t = std::function<task_t<void> (
-  std::string, stream_codec_t, const zlink::message_t &, std::optional<std::uint8_t>)>;
+using bound_session_native_sink_t =
+  std::function<task_t<void> (std::string,
+                              stream_codec_t,
+                              const zlink::message_t &,
+                              std::optional<std::uint8_t>,
+                              std::optional<message_flow_reason_t> *)>;
+
+class bound_session_sink_t
+{
+  public:
+    explicit bound_session_sink_t (bound_session_reliable_sink_t sink) : _sink (std::move (sink)) {}
+    explicit bound_session_sink_t (bound_session_native_sink_t sink) : _sink (std::move (sink)) {}
+
+    bool is_native () const { return std::holds_alternative<bound_session_native_sink_t> (_sink); }
+
+    task_t<void> operator() (std::string name,
+                             stream_codec_t codec,
+                             const zlink::message_t &payload,
+                             std::optional<std::uint8_t> channel,
+                             std::optional<message_flow_reason_t> *drop_reason) const
+    {
+        if (const auto *reliable = std::get_if<bound_session_reliable_sink_t> (&_sink)) {
+            if (channel)
+                return task_t<void> (
+                  result_t<void>::failure (framework_error_kind_t::invalid_operation,
+                                           "actor bound Session sink only supports reliable push"));
+            return (*reliable) (std::move (name), codec, payload);
+        }
+        return std::get<bound_session_native_sink_t> (_sink) (std::move (name), codec, payload,
+                                                              channel, drop_reason);
+    }
+
+  private:
+    std::variant<bound_session_reliable_sink_t, bound_session_native_sink_t> _sink;
+};
+
 using bound_session_replacement_handler_t =
   std::function<bool (const runtime::protocol::bound_session_replaced_t &)>;
 
@@ -166,9 +207,27 @@ struct actor_session_binding_snapshot_t
     std::shared_ptr<bound_session_sink_t> sink;
 };
 
+struct provisional_session_binding_t
+{
+    // A published Gateway binding and the Session context can have different
+    // predecessors, since context reservation happens before publication.
+    std::optional<actor_session_binding_snapshot_t> previous;
+    std::uint64_t successor = 0;
+    std::uint64_t previous_context_token = 0;
+    std::optional<std::weak_ptr<stream_state_t>> previous_context_stream;
+    bool previous_context_ready = false;
+    std::uint64_t context_successor = 0;
+};
+
 class session_actor_binding_context_t
 {
   public:
+    bool settle_binding_on_lane (actor_gateway_state_t &state,
+                                 const std::string &actor_id,
+                                 std::uint64_t token,
+                                 provisional_session_binding_t &binding,
+                                 bool committed);
+
     std::optional<stream_t> stream;
     std::shared_ptr<stream_state_t> stream_state;
     std::string session_id;
@@ -184,6 +243,12 @@ class session_actor_binding_context_t
       disconnect_snapshot;
     std::function<task_t<void> (runtime::stateful::stream_binding_t)> disconnect_cleanup;
     std::uint32_t next_actor_slot = 1;
+};
+
+enum class bound_session_stop_reason_t
+{
+    binding_lost,
+    shutdown
 };
 
 class session_actor_manager_access_t
@@ -210,15 +275,19 @@ class session_actor_manager_access_t
       const zlink::message_t &payload,
       const std::function<task_t<void> (const stream_header_t &, const zlink::message_t &)>
         &submit);
-    static void disconnect (session_actor_manager_t &manager) noexcept;
+    static void disconnect (
+      session_actor_manager_t &manager,
+      bound_session_stop_reason_t reason = bound_session_stop_reason_t::binding_lost) noexcept;
     static task_t<void> disconnect_async (
       session_actor_manager_t &manager,
+      bound_session_stop_reason_t reason,
       std::function<std::vector<runtime::stateful::stream_binding_t> ()> close = {});
     static void bind_disconnect (
       session_actor_manager_t &manager,
       std::function<std::optional<runtime::stateful::stream_binding_t> (const actor_ref_t &,
                                                                         std::uint64_t)> snapshot,
-      std::function<task_t<void> (runtime::stateful::stream_binding_t)> cleanup);
+      std::function<task_t<void> (runtime::stateful::stream_binding_t)> cleanup,
+      std::weak_ptr<runtime::stateful::stream_session_registry_t> registry = {});
 
   private:
     static std::optional<session_actor_t> find_slot_on_lane (session_actor_manager_t &manager,
@@ -265,8 +334,12 @@ class actor_gateway_state_t
     using disconnect_dispatcher_t = std::function<task_t<void> (
       const actor_ref_t &, const std::optional<runtime::stateful::stream_binding_t> &)>;
     using bound_session_registrar_t = std::function<result_t<void> (const actor_ref_t &)>;
-    using bound_session_sender_t = std::function<task_t<result_t<void>> (
-      const actor_ref_t &, std::uint64_t, const stream_header_t &, const zlink::message_t &)>;
+    using bound_session_sender_t =
+      std::function<task_t<result_t<void>> (const actor_ref_t &,
+                                            const actor_bound_session_route_t &,
+                                            const stream_header_t &,
+                                            const zlink::message_t &,
+                                            std::optional<std::uint8_t>)>;
     using membership_query_t = std::function<std::optional<spot_id_t> (const actor_ref_t &)>;
     using join_barrier_reserver_t =
       std::function<result_t<std::shared_ptr<deferred_barrier_t>> (const actor_ref_t &)>;
@@ -285,7 +358,9 @@ class actor_gateway_state_t
 
     struct pending_bound_session_send_t
     {
-        std::function<task_t<result_t<void>> ()> dispatch;
+        using dispatch_t =
+          std::function<task_t<result_t<void>> (std::shared_ptr<actor_gateway_state_t>)>;
+        dispatch_t dispatch;
         std::function<void (result_t<void>)> completion;
         bool barrier = true;
         std::shared_ptr<task_t<result_t<void>>> running;
@@ -309,18 +384,43 @@ class actor_gateway_state_t
         }
     };
 
+    struct bound_session_send_queue_t
+    {
+        std::deque<std::shared_ptr<pending_bound_session_send_t>> entries;
+        std::uint64_t suspended_by = 0;
+        const void *drainer = nullptr;
+    };
+
+    using bound_session_send_queues_t =
+      std::map<bound_session_send_queue_key_t, bound_session_send_queue_t>;
+
+    ~actor_gateway_state_t ();
+    void take_bound_session_sends_on_lane (const std::string &actor_id,
+                                           bound_session_send_queues_t &cancelled,
+                                           bool keep_suspended = false);
+    void suspend_bound_session_sends_on_lane (const std::string &actor_id,
+                                              std::uint64_t binding_token);
+    static void
+    settle_bound_session_replacement (const std::shared_ptr<actor_gateway_state_t> &state,
+                                      session_actor_binding_context_t &context,
+                                      const std::string &actor_id,
+                                      const std::string &session_id,
+                                      std::uint64_t binding_token,
+                                      bool committed);
+    static void finish_bound_session_sends (
+      const bound_session_send_queues_t &queues,
+      bound_session_stop_reason_t reason = bound_session_stop_reason_t::binding_lost);
+
     mutable runtime::state_lane_t lane;
     std::map<std::string, actor_record_t> actors_by_id;
     std::map<std::string, std::shared_ptr<bound_session_sink_t>> bound_session_sinks;
     std::map<std::string, std::vector<std::shared_ptr<bound_session_replacement_handler_t>>>
       bound_session_replacement_handlers;
     std::vector<relayed_frame_t> relayed_frames;
-    std::vector<relayed_frame_t> bound_session_pushes;
     std::map<std::string, std::deque<pending_session_relay_t>> pending_session_relays;
     std::set<std::string> active_session_relays;
-    std::map<bound_session_send_queue_key_t,
-             std::deque<std::shared_ptr<pending_bound_session_send_t>>>
-      pending_bound_session_sends;
+    bound_session_send_queues_t pending_bound_session_sends;
+    bool bound_session_sends_stopped = false;
     std::map<std::string, std::weak_ptr<bound_session_delivery_fence_t>>
       join_completion_delivery_fences;
     create_dispatcher_t create_dispatcher;
@@ -337,6 +437,7 @@ class actor_gateway_state_t
     serializer_registry_t *serializers = nullptr;
     dispatch_options_t dispatch;
     std::uint64_t next_binding_token = 1;
+    std::map<std::uint64_t, provisional_session_binding_t> provisional_session_bindings;
 };
 
 template <typename BuildResult>
@@ -385,7 +486,8 @@ class actor_gateway_runtime_t
                                     const std::string &session_id,
                                     std::uint64_t binding_token,
                                     const std::optional<actor_ref_t> &actor_ref,
-                                    std::uint16_t actor_slot);
+                                    std::uint16_t actor_slot,
+                                    actor_gateway_state_t::bound_session_send_queues_t &cancelled);
 
     actor_gateway_runtime_t ();
     explicit actor_gateway_runtime_t (std::shared_ptr<actor_gateway_state_t> state);
@@ -394,7 +496,6 @@ class actor_gateway_runtime_t
 
     session_actor_manager_t manager () const;
     std::vector<relayed_frame_t> relayed_frames () const;
-    std::vector<relayed_frame_t> bound_session_pushes () const;
     task_t<std::optional<actor_bound_session_route_t>>
     bound_session_route_async (actor_ref_t actor_ref) const;
     std::optional<actor_bound_session_route_t>
@@ -409,16 +510,17 @@ class actor_gateway_runtime_t
     result_t<void> update_actor_ref (const actor_ref_t &actor_ref);
     result_t<void> destroy_actor (const actor_ref_t &actor_ref);
     task_t<result_t<void>> destroy_actor_async (actor_ref_t actor_ref);
-    static actor_session_binding_snapshot_t
-    bind_session_stream_owned (const std::shared_ptr<actor_gateway_state_t> &state,
-                               const std::string &actor_id,
-                               stream_t stream,
-                               stream_codec_t codec,
-                               const std::string &session_id,
-                               std::uint64_t binding_token,
-                               const std::optional<actor_ref_t> &actor_ref,
-                               std::uint16_t actor_slot,
-                               const std::function<void ()> &publish);
+    static actor_session_binding_snapshot_t bind_session_stream_owned (
+      const std::shared_ptr<actor_gateway_state_t> &state,
+      const std::string &actor_id,
+      stream_t stream,
+      stream_codec_t codec,
+      const std::string &session_id,
+      std::uint64_t binding_token,
+      const std::optional<actor_ref_t> &actor_ref,
+      std::uint16_t actor_slot,
+      const std::function<void ()> &publish,
+      actor_gateway_state_t::bound_session_send_queues_t *cancelled = nullptr);
     actor_session_binding_snapshot_t
     bind_session_stream (std::string actor_id,
                          stream_t stream,
@@ -453,6 +555,12 @@ class actor_gateway_runtime_t
       actor_bound_session_route_t route,
       stream_codec_t codec = stream_codec_t::message_pack,
       std::function<bool (const actor_bound_session_route_t &)> before_publish = {});
+    result_t<actor_bound_session_transition_t> replace_session_route (
+      actor_ref_t actor_ref,
+      bound_session_native_sink_t sink,
+      actor_bound_session_route_t route,
+      stream_codec_t codec,
+      std::function<bool (const actor_bound_session_route_t &)> before_publish);
     result_t<void>
     record_bound_session_route (const actor_ref_t &actor_ref,
                                 zlink::routing_id_t node_rid,
@@ -498,9 +606,12 @@ class actor_gateway_runtime_t
     bool prepare_session_relocation_target_route (
       const runtime::protocol::session_relocation_route_t &route,
       std::uint64_t target_owner_lease_generation);
-    void unbind_session_stream (std::string actor_id,
-                                std::string session_id = {},
-                                std::uint64_t binding_token = 0);
+    void stop_bound_session_sends ();
+    void unbind_session_stream (
+      std::string actor_id,
+      std::string session_id = {},
+      std::uint64_t binding_token = 0,
+      bound_session_stop_reason_t reason = bound_session_stop_reason_t::binding_lost);
     void restore_session_stream (std::string actor_id,
                                  const std::string &session_id,
                                  std::uint64_t binding_token,
@@ -509,11 +620,13 @@ class actor_gateway_runtime_t
                                                 std::string packet_name,
                                                 stream_codec_t codec,
                                                 const zlink::message_t &payload) const;
-    using admitted_bound_session_delivery_t =
-      std::function<task_t<void> (std::string, stream_codec_t, const zlink::message_t &)>;
-    std::optional<admitted_bound_session_delivery_t>
-    admit_bound_session_delivery (const actor_ref_t &actor_ref,
-                                  std::uint64_t binding_generation) const;
+    task_t<void>
+    submit_session_owner_push (const runtime::stateful::stream_binding_t &binding,
+                               std::string packet_name,
+                               stream_codec_t codec,
+                               const zlink::message_t &payload,
+                               std::optional<std::uint8_t> channel,
+                               std::optional<message_flow_reason_t> *drop_reason = nullptr) const;
     std::shared_ptr<bound_session_replacement_handler_t>
     register_bound_session_replacement_handler (const zlink::routing_id_t &session_rid,
                                                 bound_session_replacement_handler_t handler);
@@ -554,7 +667,9 @@ class actor_gateway_runtime_t
     void set_dispatch (dispatch_options_t options);
 
   private:
-    result_t<void> destroy_actor_on_lane (const actor_ref_t &actor_ref);
+    result_t<void>
+    destroy_actor_on_lane (const actor_ref_t &actor_ref,
+                           actor_gateway_state_t::bound_session_send_queues_t &cancelled);
     std::shared_ptr<actor_gateway_state_t> _state;
 };
 

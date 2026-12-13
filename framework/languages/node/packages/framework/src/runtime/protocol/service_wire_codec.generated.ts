@@ -8757,20 +8757,25 @@ const frames: Uint8Array[] = [writer.result()];
 return frames; }
 export function validateRelocationCutoverCommandRuntimePredicates(value: any, context: ServiceWireDecoderContext): void { void value; void context;  }
 
-export type BoundSessionSendCommand = { readonly command: "boundSessionSend"; readonly flags: number; readonly actor: ActorRouteFence; readonly expectedBindingGeneration: NonzeroU64; readonly payload: ApplicationPayloadEnvelopeV1; };
-export function decodeBoundSessionSendCommand(frames: readonly Uint8Array[], context: ServiceWireDecoderContext): BoundSessionSendCommand { if (!frames.length) fail("boundSessionSend frames"); const reader = new Reader(frames[0]); if (reader.u8() !== 90 || reader.u8() !== 77 || reader.u8() !== 1 || reader.u8() !== 36) fail("boundSessionSend header"); const flags = reader.u8(); if ((flags & ~0) !== 0 || (flags & 0) !== 0) fail("boundSessionSend flags"); const value: any = { command: "boundSessionSend", flags };
+export type BoundSessionSendCommand = { readonly command: "boundSessionSend"; readonly flags: number; readonly actor: ActorRouteFence; readonly expectedBindingGeneration: NonzeroU64; readonly channel?: U8; readonly payload: ApplicationPayloadEnvelopeV1; };
+export function decodeBoundSessionSendCommand(frames: readonly Uint8Array[], context: ServiceWireDecoderContext): BoundSessionSendCommand { if (!frames.length) fail("boundSessionSend frames"); const reader = new Reader(frames[0]); if (reader.u8() !== 90 || reader.u8() !== 77 || reader.u8() !== 1 || reader.u8() !== 36) fail("boundSessionSend header"); const flags = reader.u8(); if ((flags & ~16) !== 0 || (flags & 0) !== 0) fail("boundSessionSend flags"); const value: any = { command: "boundSessionSend", flags };
   value["actor"] = readActorRouteFence(reader, context, value, flags);
 
 
   value["expectedBindingGeneration"] = readNonzeroU64(reader, context, value, flags);
 
 
+  if (((flags & 16) === 16)) {
+    value["channel"] = readU8(reader, context, value, flags);
+
+
+  }
 reader.done("boundSessionSend"); let frameIndex = 1;
   if (frameIndex >= frames.length) fail("boundSessionSend payload"); value.payload = decodeApplicationPayloadEnvelopeV1(frames[frameIndex++], context);
 if (frameIndex !== frames.length) fail("boundSessionSend frames");
 
 return value; }
-export function encodeBoundSessionSendCommand(value: BoundSessionSendCommand, context: ServiceWireDecoderContext): readonly Uint8Array[] { if ((value.flags & ~0) !== 0 || (value.flags & 0) !== 0) fail("boundSessionSend flags");  const writer = new Writer(); writer.put([90,77, 1, 36, value.flags]);
+export function encodeBoundSessionSendCommand(value: BoundSessionSendCommand, context: ServiceWireDecoderContext): readonly Uint8Array[] { if ((value.flags & ~16) !== 0 || (value.flags & 0) !== 0) fail("boundSessionSend flags");  const writer = new Writer(); writer.put([90,77, 1, 36, value.flags]);
   if (value["actor"] === undefined) fail("actor required");
 
 
@@ -8779,6 +8784,12 @@ export function encodeBoundSessionSendCommand(value: BoundSessionSendCommand, co
 
 
   writeNonzeroU64(numeric(value["expectedBindingGeneration"]), writer, context, value, value.flags);
+  if (((value.flags & 16) === 16)) {
+    if (value["channel"] === undefined) fail("channel required");
+
+
+    writeU8(value["channel"], writer, context, value, value.flags);
+  } else if (value["channel"] !== undefined) fail("channel forbidden");
 const frames: Uint8Array[] = [writer.result()];
   if (value.payload === undefined) fail("boundSessionSend payload"); frames.push(encodeApplicationPayloadEnvelopeV1(value.payload, context));
 return frames; }

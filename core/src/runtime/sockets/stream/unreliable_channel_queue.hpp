@@ -1,4 +1,18 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+
 #pragma once
+
+// Transport-neutral latest-per-channel unreliable queue (#6860).
+//
+// One slot per channel (0-255): a new frame replaces the queued one (counted in
+// ChannelMetrics::replaced) until the transport serializes it. SendFromPending
+// commits only the prefix the packet builder accepted, so the rest stays
+// replaceable. The receive side drops stale sequences (RFC 1982).
+//
+// UDP includes it directly. This header owns the unreliable size limits
+// (InlinePayloadBytes, MaxUnreliableBodyBytes) for every route, and must not
+// depend on any UDP-only include so non-UDP STREAM transports can use the
+// same queue and see the same limits.
 
 #include <algorithm>
 #include <cstddef>
@@ -9,10 +23,9 @@
 #include <utility>
 #include <vector>
 
-namespace zlink_udp {
+namespace zlink {
+namespace unreliable {
 static constexpr size_t MaxPayloadBytes = 65536;
-// Leave room for message, connection and reliable headers in a 1200-byte packet.
-static constexpr size_t InlinePayloadBytes = 900;
 
 inline uint64_t ChannelClockMilliseconds() {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -163,6 +176,16 @@ private:
 public:
     const ChannelMetrics &Metrics() const { return metrics_; }
 
+    // Queued frames, at most one per channel (so at most 256).
+    size_t PendingCount() const { return pending_.size(); }
+
+    // Sum of queued body bytes, without the wire prefix. Walks at most 256 slots.
+    size_t PendingBytes() const {
+        size_t bytes = 0;
+        for (const auto &entry : pending_) bytes += entry.second.body.size();
+        return bytes;
+    }
+
     // RFC 1982 serial arithmetic: only forward distances below half the
     // uint32 range are newer. Exactly half-range is ambiguous and rejected.
     static bool SequenceNewer(uint32_t candidate, uint32_t previous) {
@@ -204,4 +227,12 @@ private:
     ChannelMetrics metrics_;
     uint8_t next_send_channel_ = 0;
 };
+
+// One inline UDP payload: leaves room for message, connection and reliable
+// headers in a 1200-byte packet. UDP sends a larger reliable payload as a block.
+static constexpr size_t InlinePayloadBytes = 900;
+// Largest zlink_stream_send_unreliable body on every route: one inline payload
+// minus the unreliable prefix, so a body that fits one transport fits all.
+static constexpr size_t MaxUnreliableBodyBytes = InlinePayloadBytes - ChannelLayer::PrefixBytes;
+}
 }

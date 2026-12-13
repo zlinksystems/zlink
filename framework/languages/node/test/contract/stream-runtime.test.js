@@ -9553,8 +9553,13 @@ test('session send exposes no timeout modifier and forwards the optional channel
   });
   const context = runtime.createSessionContext({
     ...fakeStream('session-send', 'rid-send'),
-    async submitRaw(message, channel) {
+    async submitRaw(message) {
       assert.ok(message);
+      channels.push(undefined);
+      return { status: ZLinkSubmitStatus.Submitted };
+    },
+    async submitUnreliableFrame(frame, channel) {
+      assert.equal(frame.header.name, 'Notice');
       channels.push(channel);
       return { status: ZLinkSubmitStatus.Submitted };
     }
@@ -9565,6 +9570,33 @@ test('session send exposes no timeout modifier and forwards the optional channel
   await call.submit();
   await context.client.send({ value: 'notice' }).packetName('Notice').unreliable(0).submit();
   assert.deepEqual(channels, [undefined, 0]);
+});
+
+test('session send rejects unreliable compression before either submission path', async () => {
+  for (const route of ['byte-stream', 'datagram']) {
+    let reliableSubmissions = 0;
+    let unreliableSubmissions = 0;
+    const runtime = new framework.ZLinkStreamBindingRuntime({
+      messageFactory: binaryMessageFactory()
+    });
+    const context = runtime.createSessionContext({
+      ...fakeStream(`session-invalid-${route}`, `rid-invalid-${route}`),
+      async submitRaw() {
+        reliableSubmissions += 1;
+        return { status: ZLinkSubmitStatus.Submitted };
+      },
+      async submitUnreliableFrame() {
+        unreliableSubmissions += 1;
+        return { status: ZLinkSubmitStatus.Submitted };
+      }
+    });
+    await assert.rejects(
+      () => context.client.send({ value: 1 }).packetName('Notice').unreliable(3).compress().submit(),
+      { name: 'TypeError' }
+    );
+    assert.equal(reliableSubmissions, 0, route);
+    assert.equal(unreliableSubmissions, 0, route);
+  }
 });
 
 test('session client reply uses configured stream payload codec', async () => {
@@ -9816,12 +9848,15 @@ test('stream node runtime does not reuse a disconnected session for the same rou
   });
   runtime.start();
 
+  runtime.markConnected('rid-reused', 'tcp://local', 'tcp://old');
   socket.emitFrame('rid-reused', streamHeader('FirstPacket'), bindingMessage('{}'));
   await waitForCondition(() => dispatched.length === 1, 'first stream dispatch');
   assert.equal(contexts.length, 1);
 
   runtime.markDisconnected('rid-reused', new Error('old session disconnected'));
   socket.emitFrame('rid-reused', streamHeader('SecondPacket'), bindingMessage('{}'));
+  await waitForCondition(() => contexts.length === 2, 'second ingress created a new session');
+  runtime.markConnected('rid-reused', 'tcp://local', 'tcp://new');
   await waitForCondition(() => dispatched.length === 2, 'second stream dispatch');
 
   assert.equal(contexts.length, 2);
@@ -9863,6 +9898,7 @@ test('stream session runtime does not invent correlation ids from request sequen
   });
   runtime.start();
 
+  runtime.markConnected('rid-correlation', 'tcp://local', 'tcp://remote');
   socket.emitFrame('rid-correlation', streamRequestHeader('OkRequest', 41n), bindingMessage('{}'));
   await waitForCondition(() => flowEvents.length === 3, 'successful request flow events');
 

@@ -282,9 +282,8 @@ stream_host_service_t::listener_t::listener_t (
           meter.CreateDoubleUpDownCounter ("zlink.stream.connections.active", "", "{connection}");
         _closed_metric =
           meter.CreateDoubleCounter ("zlink.stream.connections.closed", "", "{connection}");
-        if (stream_uses_udp (_endpoint))
-            _unreliable_drop_metric =
-              meter.CreateDoubleCounter ("zlink.stream.unreliable.dropped", "", "{packet}");
+        _unreliable_drop_metric =
+          meter.CreateDoubleCounter ("zlink.stream.unreliable.dropped", "", "{packet}");
         if (_active_metric)
             _active_metric->Add (0, {{"transport", _metric_transport}});
     }
@@ -393,6 +392,17 @@ std::string stream_host_service_test_access_t::fallback_endpoint (stream_host_se
 std::size_t stream_host_service_test_access_t::active_session_count (stream_host_service_t &service)
 {
     return service.listener_snapshot ().at (0)->active_session_count ();
+}
+
+std::shared_ptr<const zlink::routing_id_t>
+stream_host_service_test_access_t::backpressure_next_actor_push (stream_host_service_t &service,
+                                                                 zlink::routing_id_t rid)
+{
+    auto listener = service.listener_snapshot ().at (0);
+    auto target = std::make_shared<const zlink::routing_id_t> (std::move (rid));
+    const std::lock_guard lock (listener->_core_socket_mutex);
+    listener->_test_actor_push_backpressure = target;
+    return target;
 }
 
 std::function<void ()>

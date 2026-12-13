@@ -173,15 +173,15 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         _actorBoundSessionCoordinator = new ZLinkActorBoundSessionCoordinator(
             _actorSessionManager.GetOrCreateState,
             () => GetActorSpotNode() ?? GetRouterSpotNodeOrNull(),
-            meshName => GetMeshNodeRuntime(meshName).Node,
+            meshName => IsStarted ? GetMeshNodeRuntime(meshName).Node : null,
             registration,
             () => ShutdownToken,
             loggerFactory: loggerFactory,
             telemetrySubmission: TelemetrySubmission
         )
         {
-            RemotePushRelay = RelayRemoteSessionPush,
-            RemotePushRelayAsync = RelayRemoteSessionPushAsync,
+            RemoteBoundSessionPush = RelayRemoteBoundSessionPush,
+            RemoteBoundSessionPushAsync = RelayRemoteBoundSessionPushAsync,
             RemoteFrameRelayAsync = RelayRemoteActorFrameAsync,
         };
         _standaloneActorRelocationRuntime = new ZLinkStandaloneActorRelocationRuntime(
@@ -1001,7 +1001,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     internal void TraceUnfinishedDrain(string message)
     {
-        if (!Flow.CaptureEnabled)
+        if (!Flow.DispatchErrorsEnabled)
             return;
         Flow.TraceDispatchError(
             new ZLinkDispatchFailure(
@@ -1009,7 +1009,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 ZLinkDispatchMessageKind.Control,
                 ZLinkDispatchErrorReason.Shutdown,
                 ZLinkDispatchErrorAction.Drop,
-                "runtime-drain",
+                null,
                 Exception: new InvalidOperationException(message)
             )
         );
@@ -1389,6 +1389,13 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             limits
         );
 
+    internal bool IsBoundSessionShutdownRequested =>
+        Volatile.Read(ref _lifecyclePhase) == (int)ZLinkRuntimeLifecyclePhase.Stopping
+        || _state?.BoundSessionStopTokenSource.IsCancellationRequested == true;
+
+    internal CancellationToken BoundSessionShutdownToken =>
+        _state?.BoundSessionStopTokenSource.Token ?? new CancellationToken(canceled: true);
+
     internal CancellationToken ShutdownToken =>
         _state?.StopTokenSource.Token ?? new CancellationToken(canceled: true);
 
@@ -1494,6 +1501,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             {
                 Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopping);
                 using var lease = deferTelemetryRetirement ? null : TelemetrySubmission.Current;
+                await CloseBoundSessionEgressAsync(_state).ConfigureAwait(false);
                 var operationsDrained = await StopAcceptingOperationsAsync().ConfigureAwait(false);
                 await operationsDrained.ConfigureAwait(false);
                 var failures = await CleanupRuntimeGenerationAsync(
@@ -1551,6 +1559,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             try
             {
                 SealApplicationAdmissionsForDrain(cancellationToken);
+                await CloseBoundSessionEgressAsync(stateToDispose).ConfigureAwait(false);
                 var operationsDrained = await StopAcceptingOperationsAsync().ConfigureAwait(false);
                 stateToDispose?.CancelActiveSpotOperations();
                 await operationsDrained.ConfigureAwait(false);
@@ -1603,6 +1612,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             try
             {
                 SealApplicationAdmissionsForDrain(cancellationToken);
+                await CloseBoundSessionEgressAsync(stateToDispose).ConfigureAwait(false);
                 stateToDispose?.FenceOperations();
                 stateToDispose?.CancelActiveSpotOperations();
                 if (stateToDispose is not null)
@@ -1643,6 +1653,27 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         {
             _gate.Release();
         }
+    }
+
+    private ValueTask CloseBoundSessionEgressAsync(ZLinkFrameworkComponentState? state)
+    {
+        // Bound Session operations must leave their transport waits before the
+        // operation join. The generation transports stay open for discard cleanup.
+        if (state is not null)
+        {
+            try
+            {
+                state.BoundSessionStopTokenSource.Cancel();
+            }
+            catch (AggregateException failure)
+            {
+                state.ErrorSink.ReportRuntimeTaskException(
+                    nameof(CloseBoundSessionEgressAsync),
+                    failure
+                );
+            }
+        }
+        return _actorBoundSessionCoordinator.FailPendingSessionEgressAsync();
     }
 
     private void ThrowIfStopRequestedFromOwnedWork()
@@ -1869,11 +1900,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     {
         var phase = (ZLinkRuntimeLifecyclePhase)Volatile.Read(ref _lifecyclePhase);
         // Spec 06 §7 and §13: a runtime that never started rejects with InvalidOperation; a
-        // runtime whose shutdown sealed admission (kept until the next start) rejects with
-        // ShuttingDown.
+        // runtime that is stopping or has sealed admission rejects with ShuttingDown.
         if (phase != ZLinkRuntimeLifecyclePhase.Running || _state is not { } state)
             throw new ZLinkFrameworkException(
-                _drainAdmission.IsSealed
+                IsBoundSessionShutdownRequested || _drainAdmission.IsSealed
                     ? ZLinkFrameworkErrorKind.ShuttingDown
                     : ZLinkFrameworkErrorKind.InvalidOperation,
                 $"ZLink framework runtime is not accepting operations (lifecycle phase is {phase})."
