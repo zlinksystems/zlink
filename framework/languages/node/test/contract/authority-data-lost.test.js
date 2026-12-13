@@ -27,6 +27,30 @@ const {
   messageFlowDelivery
 } = require('../../packages/framework/dist/runtime/diagnostics/message-flow-delivery');
 
+async function assertHealthyAuthorityPages(repository) {
+  const first = await repository.listAuthorities('zla1:a:', undefined, 2);
+  assert.equal(first.kind, 'page');
+  assert.deepEqual(
+    first.items.map(({ key }) => key.value),
+    ['zla1:a:9:b-healthy']
+  );
+  assert.ok(first.nextCursor);
+  const second = await repository.listAuthorities('zla1:a:', first.nextCursor, 2);
+  assert.equal(second.kind, 'page');
+  assert.deepEqual(
+    second.items.map(({ key }) => key.value),
+    ['zla1:a:9:c-healthy']
+  );
+  assert.equal(second.nextCursor, undefined);
+}
+
+async function assertStoreRowPreserved(provider, key, before) {
+  const after = await provider.read(key);
+  assert.equal(after.kind, 'found');
+  assert.deepEqual(after.value.version, before.value.version);
+  assert.deepEqual(after.value.bytes, before.value.bytes);
+}
+
 test('a corrupt Spot authority payload surfaces DataLost and leaves the Store row intact', async () => {
   const spotId = RoutingId.from('damaged-room');
   const nodeRid = RoutingId.from('node');
@@ -169,22 +193,12 @@ test('authority scan skips a damaged aggregate participant and returns healthy I
   assert.equal(result.kind, 'applied');
 
   const before = await provider.read(participantKey);
-  const first = await repository.listAuthorities('zla1:a:', undefined, 2);
-  assert.equal(first.kind, 'page');
-  assert.deepEqual(first.items.map(({ key }) => key.value), ['zla1:a:9:b-healthy']);
-  assert.ok(first.nextCursor);
-  const second = await repository.listAuthorities('zla1:a:', first.nextCursor, 2);
-  assert.equal(second.kind, 'page');
-  assert.deepEqual(second.items.map(({ key }) => key.value), ['zla1:a:9:c-healthy']);
-  assert.equal(second.nextCursor, undefined);
+  await assertHealthyAuthorityPages(repository);
   await assert.rejects(repository.readAuthority(encodeAuthorityKey('actor', damagedId)), {
     kind: ZLinkFrameworkErrorKind.DataLost,
     message: /a-damaged.*unreadable/
   });
-  const after = await provider.read(participantKey);
-  assert.equal(after.kind, 'found');
-  assert.deepEqual(after.value.version, before.value.version);
-  assert.deepEqual(after.value.bytes, before.value.bytes);
+  await assertStoreRowPreserved(provider, participantKey, before);
 });
 
 for (const operation of ['list', 'owner cleanup']) {
@@ -211,14 +225,7 @@ for (const operation of ['list', 'owner cleanup']) {
     const diagnostics = t.mock.method(messageFlowDelivery(), 'submit', () => {});
 
     if (operation === 'list') {
-      const first = await repository.listAuthorities('zla1:a:', undefined, 2);
-      assert.equal(first.kind, 'page');
-      assert.deepEqual(first.items.map(({ key }) => key.value), ['zla1:a:9:b-healthy']);
-      assert.ok(first.nextCursor);
-      const second = await repository.listAuthorities('zla1:a:', first.nextCursor, 2);
-      assert.equal(second.kind, 'page');
-      assert.deepEqual(second.items.map(({ key }) => key.value), ['zla1:a:9:c-healthy']);
-      assert.equal(second.nextCursor, undefined);
+      await assertHealthyAuthorityPages(repository);
     } else {
       assert.equal(await repository.removeAllByOwner(allocation.owner), 2n);
       for (const id of ids) {
@@ -236,9 +243,6 @@ for (const operation of ['list', 'owner cleanup']) {
       objectId: '',
       storeKey: malformed.value
     });
-    const after = await provider.read(malformed);
-    assert.equal(after.kind, 'found');
-    assert.deepEqual(after.value.version, before.value.version);
-    assert.deepEqual(after.value.bytes, before.value.bytes);
+    await assertStoreRowPreserved(provider, malformed, before);
   });
 }

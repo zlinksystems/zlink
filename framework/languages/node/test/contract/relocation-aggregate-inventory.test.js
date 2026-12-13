@@ -29,6 +29,8 @@ const {
   encodeServiceUserSpotAuthorityPayload
 } = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
 const { ZLinkLocationStoreRepository } = require('../../packages/framework/dist/internal');
+const INVENTORY_CLEANUP_BATCH_SIZE = 128; // Matches aggregate-inventory-store.ts batch slicing.
+const UNLISTED_PARTICIPANT_INDEX = 3; // The next index after the fixture's three participants.
 const { ZLinkFrameworkErrorKind, ZLinkSpotKind } = require('../../packages/framework/dist');
 const {
   encodeServiceRelocationEnvelope
@@ -487,31 +489,119 @@ async function spotWideMatrix(provider, staleMember, write) {
   }
 }
 
-for (const [scenario, expectedError, state = 'aborted'] of [
-  ['missing page', undefined],
-  ['missing participant', undefined],
-  ['interrupted child batch', undefined],
-  ['root checksum', /root checksum/],
-  ['page checksum', /page checksum/],
-  ['authority payload checksum', /participant checksum/],
-  ['membership mutation checksum', /participant checksum/],
-  ['participant count', /root count/],
-  ['unlisted record', /outside the sealed inventory/],
-  ['valid inventory', undefined],
-  ['no aborted root', undefined],
-  ['no committed root', undefined, 'committed'],
-  ['rootless aborted inventory with children', undefined],
-  ['rootless committed inventory with children', undefined, 'committed'],
-  ['rootless interrupted seal', undefined],
-  ['missing aggregate with missing page', undefined],
-  ['missing aggregate with damaged participant', undefined],
-  ['rootless prepared inventory', /value is missing.*root/, 'prepared'],
-  ['preparing inventory with missing page', /value is missing.*page:0:0/, 'preparing']
+for (const [scenario, expectedError, state, arrange, vectorName = 'small-3'] of [
+  ['missing page', undefined, 'aborted', ({ records, page }) => records.delete(page)],
+  [
+    'missing participant',
+    undefined,
+    'aborted',
+    ({ records, participant }) => records.delete(participant)
+  ],
+  ['interrupted child batch', undefined, 'aborted', () => {}, 'two-level-1025'],
+  [
+    'root checksum',
+    /root checksum/,
+    'aborted',
+    ({ aggregateRecord }) => {
+      aggregateRecord.inventoryDigestSha256 = '00'.repeat(32);
+    }
+  ],
+  ['page checksum', /page checksum/, 'aborted', ({ corrupt, page }) => corrupt(page)],
+  [
+    'authority payload checksum',
+    /participant checksum/,
+    'aborted',
+    ({ corrupt, participant }) => corrupt(participant)
+  ],
+  [
+    'membership mutation checksum',
+    /participant checksum/,
+    'aborted',
+    ({ corrupt, membership }) => corrupt(membership)
+  ],
+  [
+    'participant count',
+    /root count/,
+    'aborted',
+    ({ aggregateRecord }) => {
+      aggregateRecord.participantCount += 1;
+    }
+  ],
+  [
+    'unlisted record',
+    /outside the sealed inventory/,
+    'aborted',
+    ({ records, participant }) => {
+      records.set(
+        participant.replace(
+          /:0:authorityPayload$/,
+          `:${UNLISTED_PARTICIPANT_INDEX}:authorityPayload`
+        ),
+        records.get(participant)
+      );
+    }
+  ],
+  ['valid inventory', undefined, 'aborted', () => {}],
+  ['no aborted root', undefined, 'aborted', ({ records }) => records.clear()],
+  ['no committed root', undefined, 'committed', ({ records }) => records.clear()],
+  [
+    'rootless aborted inventory with children',
+    undefined,
+    'aborted',
+    ({ records, root }) => records.delete(root)
+  ],
+  [
+    'rootless committed inventory with children',
+    undefined,
+    'committed',
+    ({ records, root }) => records.delete(root)
+  ],
+  [
+    'rootless interrupted seal',
+    undefined,
+    'aborted',
+    ({ records, root, aggregate }) => {
+      records.delete(root);
+      records.delete(aggregate);
+      return false;
+    }
+  ],
+  [
+    'missing aggregate with missing page',
+    undefined,
+    'aborted',
+    ({ records, page, aggregate }) => {
+      records.delete(page);
+      records.delete(aggregate);
+      return false;
+    }
+  ],
+  [
+    'missing aggregate with damaged participant',
+    undefined,
+    'aborted',
+    ({ corrupt, participant, records, aggregate }) => {
+      corrupt(participant);
+      records.delete(aggregate);
+      return false;
+    }
+  ],
+  [
+    'rootless prepared inventory',
+    /value is missing.*root/,
+    'prepared',
+    ({ records, root }) => records.delete(root)
+  ],
+  [
+    'preparing inventory with missing page',
+    /value is missing.*page:0:0/,
+    'preparing',
+    ({ records, page }) => records.delete(page)
+  ]
 ]) {
   test(`X01 inventory cleanup handles ${scenario}`, async (t) => {
     const provider = new ZLinkInMemoryProviderLocationStore();
     const repository = new ZLinkLocationStoreRepository(provider);
-    const vectorName = scenario === 'interrupted child batch' ? 'two-level-1025' : 'small-3';
     const vector = golden.cases.find(({ name }) => name === vectorName);
     const { fence, records } = fixtureInventory(vector);
     const root = providerKey(vector.root.key);
@@ -525,26 +615,17 @@ for (const [scenario, expectedError, state = 'aborted'] of [
       bytes[bytes.length - 1] ^= 1;
       records.set(key, bytes);
     };
-
-    if (
-      scenario === 'missing page' ||
-      scenario === 'preparing inventory with missing page' ||
-      scenario === 'missing aggregate with missing page'
-    )
-      records.delete(page);
-    if (scenario === 'missing participant') records.delete(participant);
-    if (scenario === 'root checksum') aggregateRecord.inventoryDigestSha256 = '00'.repeat(32);
-    if (scenario === 'page checksum') corrupt(page);
-    if (scenario === 'authority payload checksum') corrupt(participant);
-    if (scenario === 'missing aggregate with damaged participant') corrupt(participant);
-    if (scenario === 'membership mutation checksum') corrupt(membership);
-    if (scenario === 'participant count') aggregateRecord.participantCount += 1;
-    if (scenario === 'unlisted record') {
-      records.set(participant.replace(/:0:authorityPayload$/, ':3:authorityPayload'), records.get(participant));
-    }
-    if (scenario === 'no aborted root' || scenario === 'no committed root') records.clear();
-    if (scenario.startsWith('rootless ')) records.delete(root);
-    if (scenario !== 'rootless interrupted seal' && !scenario.startsWith('missing aggregate ')) {
+    const includeAggregate = arrange({
+      records,
+      root,
+      page,
+      aggregate,
+      participant,
+      membership,
+      aggregateRecord,
+      corrupt
+    });
+    if (includeAggregate !== false) {
       records.set(aggregate, Buffer.from(JSON.stringify(aggregateRecord)));
     }
     await loadRecords(provider, records);
@@ -568,7 +649,7 @@ for (const [scenario, expectedError, state = 'aborted'] of [
       });
       assert.equal(writes.mock.callCount(), 2);
       const firstBatch = writes.mock.calls[0].arguments[0];
-      assert.equal(firstBatch.mutations.length, 128);
+      assert.equal(firstBatch.mutations.length, INVENTORY_CLEANUP_BATCH_SIZE);
       const pageKeys = new Set(vector.pages.map(({ key }) => providerKey(key)));
       assert(firstBatch.mutations.some(({ key }) => pageKeys.has(key.value)));
       for (const { key } of firstBatch.mutations) {
@@ -606,6 +687,33 @@ for (const [scenario, expectedError, state = 'aborted'] of [
       assert.equal(remaining.kind, 'page');
       assert.deepEqual(remaining.value.items, []);
       assert.equal((await provider.read(storeKey(aggregate))).kind, 'missing');
+    }
+  });
+}
+
+for (const state of ['preparing', 'prepared']) {
+  test(`X01 inventory cleanup preserves a claimed ${state} inventory`, async (t) => {
+    const provider = new ZLinkInMemoryProviderLocationStore();
+    const { fence, records } = fixtureInventory(
+      golden.cases.find(({ name }) => name === 'small-3')
+    );
+    await loadRecords(provider, records);
+    const before = new Map();
+    for (const key of records.keys()) {
+      const row = await provider.read(storeKey(key));
+      assert.equal(row.kind, 'found', key);
+      before.set(key, { bytes: row.value.bytes, version: row.value.version });
+    }
+    const inventory = new ZLinkAggregateInventoryStore(provider, () => state);
+    const writes = t.mock.method(provider, 'write');
+
+    await inventory.deleteIfAggregateMissing(fence);
+
+    assert.equal(writes.mock.callCount(), 0);
+    for (const [key, expected] of before) {
+      const row = await provider.read(storeKey(key));
+      assert.equal(row.kind, 'found', key);
+      assert.deepEqual({ bytes: row.value.bytes, version: row.value.version }, expected, key);
     }
   });
 }
