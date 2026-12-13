@@ -656,14 +656,96 @@ final class ZLinkBoundSessionSendCallContractTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void teardownReportsAuthorityEndWhileBindingCloseIsPending(boolean destroy) throws Exception {
+        var sends = new AtomicInteger();
+        var routePresent = new AtomicBoolean(true);
+        var closeStarted = new CompletableFuture<Void>();
+        var closeTerminal = new CompletableFuture<Void>();
+        var node =
+                spotNode(
+                        sends,
+                        sends,
+                        CompletableFuture.completedFuture(null),
+                        routePresent,
+                        new AtomicInteger(),
+                        closeStarted,
+                        closeTerminal);
+        var actors =
+                new ZLinkActorRuntime(
+                        node,
+                        Map.of("probe", ProbeFactory.class),
+                        Map.of(),
+                        Duration.ofSeconds(1),
+                        Duration.ofSeconds(1),
+                        new ZLinkJsonMessageSerializer(),
+                        ZLinkHandlerActivator.reflection(),
+                        ZLinkStreamCodec.RAW,
+                        unusedAdmission());
+        try {
+            String actorId = "pending-binding-close";
+            var actor =
+                    actors.getOrCreateLocalActor(actorId, ZLinkActor.class)
+                            .toCompletableFuture()
+                            .join()
+                            .orElseThrow();
+            var ref = actors.currentRef(actor);
+            var route = node.boundSessionRoute(ref).orElseThrow();
+            actors.bindNativeSession(
+                            actor, node, ref, route.sessionOwnerNodeRid(), route.sessionRid())
+                    .toCompletableFuture()
+                    .join();
+            var session = actor.context().boundSession();
+            var teardown =
+                    destroy
+                            ? actors.destroyFromEntrySpot(ref.nodeRid(), actor)
+                            : actors.deactivateActorOnOwnershipLoss(actorId);
+            try {
+                closeStarted.get(5, TimeUnit.SECONDS);
+                assertFalse(teardown.toCompletableFuture().isDone());
+                routePresent.set(false);
+                var expected =
+                        destroy
+                                ? ZLinkFrameworkErrorKind.NOT_FOUND
+                                : ZLinkFrameworkErrorKind.UNAVAILABLE;
+                assertAll(
+                        () -> assertPushFailure(expected, session, -1),
+                        () -> assertPushFailure(expected, session, 7),
+                        () -> assertDisconnectFailure(expected, session));
+            } finally {
+                closeTerminal.complete(null);
+                teardown.toCompletableFuture().get(5, TimeUnit.SECONDS);
+            }
+            assertTrue(actors.localActor(actorId).isEmpty());
+            assertEquals(0, sends.get());
+        } finally {
+            actors.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void boundPushAfterShutdownReportsShuttingDown() throws Exception {
+        verifyRetiredPushes(
+                "shutdown",
+                ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                (actors, capture) ->
+                        actors.getOrCreateLocalActor("shutdown", ZLinkActor.class)
+                                .thenCompose(result -> capture.apply(result.orElseThrow()))
+                                .thenCompose(ignored -> actors.closeAsync()));
+    }
+
     private static void assertDisconnectNotFound(ZLinkBoundSession session) {
+        assertDisconnectFailure(ZLinkFrameworkErrorKind.NOT_FOUND, session);
+    }
+
+    private static void assertDisconnectFailure(
+            ZLinkFrameworkErrorKind expected, ZLinkBoundSession session) {
         var failure =
                 assertThrows(
                         CompletionException.class,
                         session.disconnect().toCompletableFuture()::join);
-        assertEquals(
-                ZLinkFrameworkErrorKind.NOT_FOUND,
-                ((ZLinkFrameworkException) failure.getCause()).kind());
+        assertEquals(expected, ((ZLinkFrameworkException) failure.getCause()).kind());
     }
 
     @Test
@@ -819,8 +901,6 @@ final class ZLinkBoundSessionSendCallContractTest {
                     .get(5, TimeUnit.SECONDS);
             assertTrue(actors.localActor(actorId).isEmpty());
             assertEquals(3, sessions.size());
-            // Native first identifies the baseline NOT_CONFIGURED terminal.
-            assertPushFailure(expected, sessions.getLast(), 7);
             assertAll(
                     sessions.stream()
                             .flatMap(
