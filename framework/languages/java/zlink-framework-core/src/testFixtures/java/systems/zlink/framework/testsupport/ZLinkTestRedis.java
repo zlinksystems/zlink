@@ -58,11 +58,16 @@ public final class ZLinkTestRedis {
             redis.process =
                     new ProcessBuilder(
                                     executable.toString(),
-                                    "--bind", "127.0.0.1",
-                                    "--port", Integer.toString(port),
-                                    "--save", "",
-                                    "--appendonly", "no",
-                                    "--dir", redis.directory.toString())
+                                    "--bind",
+                                    "127.0.0.1",
+                                    "--port",
+                                    Integer.toString(port),
+                                    "--save",
+                                    "",
+                                    "--appendonly",
+                                    "no",
+                                    "--dir",
+                                    redis.directory.toString())
                             .redirectErrorStream(true)
                             .redirectOutput(redis.log.toFile())
                             .start();
@@ -85,7 +90,8 @@ public final class ZLinkTestRedis {
             for (String directory : path.split(Pattern.quote(File.pathSeparator))) {
                 if (directory.isEmpty()) continue;
                 Path candidate = Path.of(directory, name).toAbsolutePath();
-                if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) return candidate;
+                if (Files.isRegularFile(candidate) && Files.isExecutable(candidate))
+                    return candidate;
             }
         }
         Path local = Path.of(System.getProperty("user.home"), ".local", "bin", name);
@@ -117,11 +123,16 @@ public final class ZLinkTestRedis {
                 if (Files.readString(log).contains("Ready to accept connections")) return;
                 process.waitFor(20, TimeUnit.MILLISECONDS);
             }
-            String reason = process.isAlive()
-                    ? "redis-server startup timed out"
-                    : "redis-server exited with code " + process.exitValue();
+            String reason =
+                    process.isAlive()
+                            ? "redis-server startup timed out"
+                            : "redis-server exited with code " + process.exitValue();
             throw new IOException(
-                    "Cannot start isolated Redis at " + endpoint + ": " + reason + "\n"
+                    "Cannot start isolated Redis at "
+                            + endpoint
+                            + ": "
+                            + reason
+                            + "\n"
                             + Files.readString(log));
         }
 
