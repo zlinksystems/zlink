@@ -75,7 +75,13 @@ build_openssl() (
   mkdir -p "$source_dir"
   tar -xzf "$scratch/openssl-$version.tar.gz" -C "$source_dir" --strip-components=1
   cd "$source_dir"
-  ./Configure "$target" no-shared no-dso no-module no-tests "$deployment" \
+  local asm=()
+  # OpenSSL's x86_64 assembly declares OPENSSL_ia32cap_P as a common symbol.
+  # Apple's ld -r keeps common symbols external and has no option to define
+  # them, so the exported symbols list cannot hide it. The x86_64 slice only
+  # runs in the Intel simulator, so it uses the C implementation instead.
+  if [[ "$target" == iossimulator-x86_64-xcrun ]]; then asm=(no-asm); fi
+  ./Configure "$target" no-shared no-dso no-module no-tests ${asm[@]+"${asm[@]}"} "$deployment" \
     --prefix="$prefix" --openssldir="$openssldir" --libdir=lib
   make -j "$jobs" install_dev
 )
