@@ -1264,7 +1264,8 @@ internal sealed class ZLinkActorRuntimeState(
         return result.Item1;
     }
 
-    // A remote binding or source retirement can outlive the local native ref.
+    // A retired native ref remains here until native cleanup completes or a replacement is installed.
+    // A current or staged session binding can still identify the logical Actor across relocation.
     internal bool IsBoundSessionActorKnown() =>
         RunState(() =>
             NativeActorRef is not null
@@ -1486,6 +1487,12 @@ internal sealed class ZLinkActorRuntimeState(
 
         await ExecuteLockedAsync(PrepareForTransferredActivationCore, cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    internal void CompleteRetiredNativeActorDestroy(ZLinkBackendActorRef actor)
+    {
+        if (RetiredLocalActorRef == actor)
+            RetiredLocalActorRef = null;
     }
 
     private void PrepareForTransferredActivationCore()

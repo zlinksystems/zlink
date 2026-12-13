@@ -847,12 +847,22 @@ public sealed partial class EntrySpotActorDispatchTests
             handler.ReleaseDisposal.SetResult();
             await retirement;
             if (cancelPreparation)
-                await sessions.PrepareForTransferredActivationAsync(state, CancellationToken.None);
+            {
+                var restored = await sessions.EnsureProvisionalActorAsync(
+                    source.ActorId,
+                    "probe",
+                    source.Generation,
+                    3,
+                    CancellationToken.None
+                );
+                Assert.NotSame(created.Actor, restored.Actor);
+            }
             else
                 await preparation;
             if (disposalFails)
                 Assert.Equal("source disposal failed", (await diagnosed.Task).Message);
 
+            Assert.Equal(source, Assert.Single(node.DestroyedActors));
             Assert.Equal(1, handler.DisposeCount);
             var replacement = state.HandlerInstances.Resolve<SourceRetirementBlockingHandler>();
             Assert.NotSame(handler, replacement);
@@ -969,6 +979,76 @@ public sealed partial class EntrySpotActorDispatchTests
 
             Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
             Assert.Equal(source, state.NativeActorRef);
+            Assert.Null(state.RetiredLocalActorRef);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task BoundSessionPush_AfterRetiredNativeActorDestroy_IsNotFound()
+    {
+        var node = new CapturingSpotNode();
+        var (runtime, source) = await CreateStartedRuntimeAsync(node, preseedActorOwnership: false);
+        try
+        {
+            var state = runtime.GetOrCreateActorState(source.ActorId);
+            var sessionRid = RoutingId.From("retired-session");
+            var bindingToken = ZLinkActorBoundSessionBindingToken.Native(sessionRid);
+            state.BindNativeActorRef(source);
+            state.BindSession(
+                source.NodeRid,
+                sessionRid,
+                bindingToken,
+                objectGeneration: source.Generation,
+                authorityOwnerGeneration: 1,
+                meshName: ZLinkMeshName.FromBoundary("entry", "meshName"),
+                ownerLeaseGeneration: 1
+            );
+            var target = source with { NodeRid = RoutingId.From("first-target") };
+            state.Handoff.BeginCapture();
+            _ = state.Handoff.CutoverCaptureToMessageFollow(
+                0,
+                source,
+                target,
+                "entry",
+                1,
+                1,
+                1,
+                2,
+                1,
+                2,
+                TimeSpan.FromSeconds(1)
+            );
+            state.RetireMigratedActorInstance(source);
+            Assert.Equal(source, state.RetiredLocalActorRef);
+            state.UnbindSession(bindingToken);
+
+            await runtime._actorSessionManager.PrepareForTransferredActivationAsync(
+                state,
+                CancellationToken.None
+            );
+            Assert.Equal(source, Assert.Single(node.DestroyedActors));
+            Assert.Null(state.Actor);
+            Assert.Null(state.NativeActorRef);
+            Assert.False(state.TryGetBoundSessionForOutbound(out _));
+
+            using var frame = Message.From("push");
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                ZLinkOneWaySubmitOutcome.EnsureAccepted(
+                    await runtime.SendActorBoundSessionIfCurrentAsync(
+                        source.ActorId,
+                        bindingToken,
+                        [frame],
+                        CancellationToken.None
+                    ),
+                    "Bound session send"
+                )
+            );
+
+            Assert.Equal(ZLinkFrameworkErrorKind.NotFound, failure.Kind);
             Assert.Null(state.RetiredLocalActorRef);
         }
         finally

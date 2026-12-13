@@ -100,6 +100,23 @@ internal sealed partial class ZLinkActorSessionManager
             .ConfigureAwait(false);
     }
 
+    private async ValueTask PrepareRetiredSourceForActivationAsync(
+        ZLinkActorRuntimeState state,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            await state
+                .ExecuteLockedAsync(
+                    () => state.Actor is null && state.Handoff.IsSourceRetired,
+                    cancellationToken
+                )
+                .ConfigureAwait(false)
+        )
+            await PrepareForTransferredActivationAsync(state, cancellationToken)
+                .ConfigureAwait(false);
+    }
+
     public async ValueTask PrepareForTransferredActivationAsync(
         ZLinkActorRuntimeState state,
         CancellationToken cancellationToken
@@ -110,8 +127,16 @@ internal sealed partial class ZLinkActorSessionManager
             .ExecuteLockedAsync(() => state.RetiredLocalActorRef, cancellationToken)
             .ConfigureAwait(false);
         if (retired is { } retiredActor && getActorSpotNode() is { } node)
+        {
             await DestroyNativeActorAttemptAsync(node, retiredActor, cancellationToken)
                 .ConfigureAwait(false);
+            await state
+                .ExecuteLockedAsync(
+                    () => state.CompleteRetiredNativeActorDestroy(retiredActor),
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+        }
 
         await state.PrepareForTransferredActivationAsync(cancellationToken).ConfigureAwait(false);
     }
