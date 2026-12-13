@@ -313,7 +313,19 @@ static inline quic_platform_result quic_platform_wait(
          .events = (udp->want_read ? POLLRDNORM : 0) | (udp->want_write ? POLLWRNORM : 0)}
     };
     const ULONG count = udp->socket == INVALID_SOCKET ? 1 : 2;
-    const int ready = WSAPoll(fds, count, timeout_ms);
+    /* WSAPoll can report a timeout before timeout_ms has passed on the
+     * monotonic clock (timer resolution). The wait contract is "at least
+     * timeout_ms", so wait again for the remainder until the deadline. */
+    const uint64_t deadline = timeout_ms < 0
+        ? 0 : quic_platform_monotonic_ns() + (uint64_t)timeout_ms * UINT64_C(1000000);
+    int ready = WSAPoll(fds, count, timeout_ms);
+    while (ready == 0 && timeout_ms > 0) {
+        const uint64_t now = quic_platform_monotonic_ns();
+        if (now >= deadline)
+            break;
+        const uint64_t remaining_ms = (deadline - now + UINT64_C(999999)) / UINT64_C(1000000);
+        ready = WSAPoll(fds, count, (int)remaining_ms);
+    }
     *wake_ready = false;
     udp->read_ready = false;
     if (ready == SOCKET_ERROR)

@@ -101,6 +101,7 @@ typedef struct quic_platform_udp_wait {
 } quic_platform_udp_wait;
 
 /* Wait once, with -1 for an indefinite wait and INVALID_SOCKET for wake only.
+ * TIMEOUT means at least timeout_ms has passed on the monotonic clock.
  * A permanent wake or UDP handle error (ERR, HUP, NVAL) returns FATAL.
  * Interruption (EINTR or its platform equivalent) returns INTERRUPTED.
  * On success a readable wake stays pending until cleared, and requested UDP
