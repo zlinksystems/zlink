@@ -24,13 +24,16 @@ final class ZLinkUnboundSession implements ZLinkBoundSession {
 
     @Override
     public CompletionStage<Void> disconnect() {
-        return CompletableFuture.failedFuture(failure(state.actorId()));
+        return CompletableFuture.failedFuture(terminalFailure(state));
     }
 
-    private static ZLinkFrameworkException failure(String actorId) {
-        return new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.INVALID_OPERATION,
-                "actor has no bound session: " + actorId);
+    private static ZLinkFrameworkException terminalFailure(ZLinkActorContextState state) {
+        var destroyed = state.boundPushDestroyFailure();
+        return destroyed == null
+                ? new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.INVALID_OPERATION,
+                        "actor has no bound session: " + state.actorId())
+                : destroyed;
     }
 
     private record UnboundSendCall(ZLinkActorContextState state)
@@ -48,9 +51,7 @@ final class ZLinkUnboundSession implements ZLinkBoundSession {
 
         @Override
         public CompletionStage<Void> submit() {
-            var destroyed = state.boundPushDestroyFailure();
-            return CompletableFuture.failedFuture(
-                    destroyed == null ? failure(state.actorId()) : destroyed);
+            return CompletableFuture.failedFuture(terminalFailure(state));
         }
     }
 }

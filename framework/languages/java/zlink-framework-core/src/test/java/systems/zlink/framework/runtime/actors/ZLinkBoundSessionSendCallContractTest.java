@@ -559,13 +559,15 @@ final class ZLinkBoundSessionSendCallContractTest {
                     .toCompletableFuture()
                     .join();
             var bound = actor.context().boundSession();
-            var stream = (ZLinkBackendStreamSocket) Proxy.newProxyInstance(
-                    getClass().getClassLoader(),
-                    new Class<?>[] {ZLinkBackendStreamSocket.class},
-                    (proxy, method, arguments) -> {
-                        sends.incrementAndGet();
-                        return CompletableFuture.completedFuture(null);
-                    });
+            var stream =
+                    (ZLinkBackendStreamSocket)
+                            Proxy.newProxyInstance(
+                                    getClass().getClassLoader(),
+                                    new Class<?>[] {ZLinkBackendStreamSocket.class},
+                                    (proxy, method, arguments) -> {
+                                        sends.incrementAndGet();
+                                        return CompletableFuture.completedFuture(null);
+                                    });
             var local =
                     new ZLinkBoundSessionRuntime(
                             stream,
@@ -588,14 +590,80 @@ final class ZLinkBoundSessionSendCallContractTest {
                     () -> assertPushFailure(ZLinkFrameworkErrorKind.NOT_FOUND, bound, channel),
                     () -> assertPushFailure(ZLinkFrameworkErrorKind.NOT_FOUND, local, channel),
                     () -> assertPushFailure(ZLinkFrameworkErrorKind.NOT_FOUND, unbound, channel),
-                    () -> assertPushFailure(
-                            ZLinkFrameworkErrorKind.NOT_FOUND,
-                            actor.context().boundSession(),
-                            channel),
+                    () ->
+                            assertPushFailure(
+                                    ZLinkFrameworkErrorKind.NOT_FOUND,
+                                    actor.context().boundSession(),
+                                    channel),
                     () -> assertEquals(0, sends.get()));
         } finally {
             actors.close();
         }
+    }
+
+    @Test
+    void boundDisconnectAfterDestroyReportsMissingAuthority() throws Exception {
+        var sends = new AtomicInteger();
+        var node = spotNode(sends, true);
+        var actors =
+                new ZLinkActorRuntime(
+                        node,
+                        Map.of("probe", ProbeFactory.class),
+                        Map.of(),
+                        Duration.ofSeconds(1),
+                        Duration.ofSeconds(1),
+                        new ZLinkJsonMessageSerializer(),
+                        ZLinkHandlerActivator.reflection(),
+                        ZLinkStreamCodec.RAW,
+                        unusedAdmission());
+        try {
+            var actor =
+                    actors.getOrCreateLocalActor("destroy-disconnect", ZLinkActor.class)
+                            .toCompletableFuture()
+                            .join()
+                            .orElseThrow();
+            var ref = actors.currentRef(actor);
+            var unbound = actor.context().boundSession();
+            var route = node.boundSessionRoute(ref).orElseThrow();
+            actors.bindNativeSession(
+                            actor, node, ref, route.sessionOwnerNodeRid(), route.sessionRid())
+                    .toCompletableFuture()
+                    .join();
+            var nativeSession = actor.context().boundSession();
+            var localSession =
+                    new ZLinkBoundSessionRuntime(
+                            null,
+                            node,
+                            route.sessionRid(),
+                            ref.actorId(),
+                            new ZLinkJsonMessageSerializer(),
+                            actors,
+                            actor,
+                            new ZLinkSessionActorsRuntime.ActorSlot(0, 0),
+                            ZLinkStreamCodec.RAW,
+                            ZLinkRelayMetadataPolicy.EMPTY);
+
+            actors.destroyFromEntrySpot(ref.nodeRid(), actor)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            assertAll(
+                    () -> assertDisconnectNotFound(nativeSession),
+                    () -> assertDisconnectNotFound(localSession),
+                    () -> assertDisconnectNotFound(unbound),
+                    () -> assertDisconnectNotFound(actor.context().boundSession()));
+        } finally {
+            actors.close();
+        }
+    }
+
+    private static void assertDisconnectNotFound(ZLinkBoundSession session) {
+        var failure =
+                assertThrows(
+                        CompletionException.class,
+                        session.disconnect().toCompletableFuture()::join);
+        assertEquals(
+                ZLinkFrameworkErrorKind.NOT_FOUND,
+                ((ZLinkFrameworkException) failure.getCause()).kind());
     }
 
     private static void assertPushFailure(
