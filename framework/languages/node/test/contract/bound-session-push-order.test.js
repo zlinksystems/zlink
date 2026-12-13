@@ -362,3 +362,21 @@ test('a bound push still waiting in the Session FIFO fails after binding replace
     mesh.close();
   }
 });
+
+test('relayed push rejects a binding replaced after selection and before submission', async (t) => {
+  const { registry, context, factory } = await fixture();
+  const send = t.mock.fn(async () => ({ status: ZLinkSubmitStatus.Submitted }));
+  const service = new ZLinkBoundSessionService(registry, factory, { transport: { send } });
+  const requireRoute = registry.requireRoute.bind(registry);
+  t.mock.method(registry, 'requireRoute', async (actorId) => {
+    const route = await requireRoute(actorId);
+    await registry.unbind(actorId, context, 'token');
+    await registry.bind(
+      context, { actorId, ref: { actorId, bindingGeneration: 2n } }, 'replacement'
+    );
+    return route;
+  });
+  const call = new DefaultZLinkBoundSessionSendCall(service, 'actor', {}).packetName('push');
+  await assert.rejects(call.submit(), { kind: ZLinkFrameworkErrorKind.Unavailable });
+  assert.equal(send.mock.callCount(), 0);
+});
