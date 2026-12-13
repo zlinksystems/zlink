@@ -876,6 +876,7 @@ class socket_base_t : public own_t,
     virtual void xattach_pipe (zlink::pipe_t *pipe_,
                                bool subscribe_to_all_ = false,
                                bool locally_initiated_ = false) = 0;
+    virtual bool xreports_pipe_ready () const;
 
     //  A paired Router may learn the peer routing ID before the Completion
     //    lane makes the transport pair ready. Concrete routing sockets can

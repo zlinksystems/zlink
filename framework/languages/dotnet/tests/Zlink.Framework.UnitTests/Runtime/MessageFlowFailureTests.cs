@@ -167,15 +167,11 @@ public sealed partial class MessageFlowFailureTests
 
     private sealed class StderrObservation : IDisposable
     {
-        private readonly TextWriter _original = Console.Error;
-        private readonly StringWriter _output = new();
+        private readonly RecordingLoggerProvider _provider = new();
 
         public StderrObservation()
         {
-            Console.SetError(_output);
-            Factory = LoggerFactory.Create(logging =>
-                logging.AddConsole(options => options.LogToStandardErrorThreshold = LogLevel.Trace)
-            );
+            Factory = LoggerFactory.Create(logging => logging.AddProvider(_provider));
         }
 
         public ILoggerFactory Factory { get; }
@@ -184,19 +180,47 @@ public sealed partial class MessageFlowFailureTests
         {
             Factory.Dispose();
             var failure = Assert.Single(
-                _output.ToString().Split('\n'),
-                line => line.Contains("zlink.dispatch_error") && line.Contains($"reason={reason}")
+                _provider.Entries,
+                entry => entry.Message.Contains("zlink.dispatch_error", StringComparison.Ordinal)
+                    && entry.Message.Contains($"reason={reason}", StringComparison.Ordinal)
             );
-            Assert.Contains("outcome=failed", failure);
-            Assert.Contains($"action={action}", failure);
-            Assert.Contains(cause, failure);
+            Assert.Contains("outcome=failed", failure.Message, StringComparison.Ordinal);
+            Assert.Contains($"action={action}", failure.Message, StringComparison.Ordinal);
+            Assert.Contains(cause, failure.Message, StringComparison.Ordinal);
         }
 
         public void Dispose()
         {
             Factory.Dispose();
-            Console.SetError(_original);
-            _output.Dispose();
+        }
+
+        private sealed class RecordingLoggerProvider : ILoggerProvider
+        {
+            public ConcurrentQueue<(string Category, string Message)> Entries { get; } = new();
+
+            public ILogger CreateLogger(string categoryName) =>
+                new RecordingLogger(categoryName, Entries);
+
+            public void Dispose() { }
+        }
+
+        private sealed class RecordingLogger(
+            string category,
+            ConcurrentQueue<(string Category, string Message)> entries
+        ) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state)
+                where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(
+                LogLevel logLevel,
+                EventId eventId,
+                TState state,
+                Exception? exception,
+                Func<TState, Exception?, string> formatter
+            ) => entries.Enqueue((category, formatter(state, exception)));
         }
     }
 

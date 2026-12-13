@@ -1889,13 +1889,14 @@ internal sealed class ZLinkSpotNodeCatalog(
         );
     }
 
-    private async ValueTask ReleaseSpotLocationAsync(ZLinkSpotId spotId)
+    private async ValueTask ReleaseSpotLocationAsync(ZLinkSpotId spotId, bool hostShutdown = false)
     {
         if (lifecycle is not null)
             await lifecycle
                 .SpotLocations.ReleaseAsync(
                     ZLinkMeshName.FromBoundary(_spotChannelName.Value, nameof(_spotChannelName)),
-                    spotId
+                    spotId,
+                    hostShutdown: hostShutdown
                 )
                 .ConfigureAwait(false);
     }
@@ -1948,7 +1949,10 @@ internal sealed class ZLinkSpotNodeCatalog(
             await activation.DisposeAsync().ConfigureAwait(false);
             await RemoveActivationAsync(activation).ConfigureAwait(false);
             if (releaseLocation)
-                await ReleaseSpotLocationAsync(ZLinkSpotId.FromBoundary(spotId, nameof(spotId)))
+                await ReleaseSpotLocationAsync(
+                        ZLinkSpotId.FromBoundary(spotId, nameof(spotId)),
+                        hostShutdown: reason == ZLinkSpotCloseReason.HostShutdown
+                    )
                     .ConfigureAwait(false);
         }
         catch (Exception exception)
@@ -2669,7 +2673,9 @@ internal sealed class ZLinkSpotNodeCatalog(
         await failures.CaptureAsync(activation.DisposeAsync).ConfigureAwait(false);
         await RemoveActivationAsync(activation).ConfigureAwait(false);
         await failures
-            .CaptureAsync(() => ReleaseSpotLocationAsync(activation.RuntimeSpotId))
+            .CaptureAsync(() =>
+                ReleaseSpotLocationAsync(activation.RuntimeSpotId, hostShutdown: true)
+            )
             .ConfigureAwait(false);
         ZLinkRuntimeMetrics.RecordSpotClosed(registration.SpotNodeName, activation.KindName);
         failures.ThrowIfAny();

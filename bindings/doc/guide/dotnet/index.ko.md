@@ -131,10 +131,11 @@ Request는 reply까지 blocking하는 `Submit()`과 socket completion queue에�
 `Task<IReadOnlyList<Message>>`를 반환하는 `Async()`를 제공합니다. Reply는 terminal의
 결과이며 별도 DATA receive로 받지 않습니다.
 
-Core가 pre-admission operation을 접수한 뒤 retry를 소유하므로 caller retry queue를 만들거나
-payload를 재전송하지 않습니다. 공용 native `ZLINK_OPT_PENDING_MAX_MSGS/BYTES` 제한은 pending
-SEND와 REQUEST에 함께 적용되고 send 전용 pending 이름은 없습니다. Completion은 local
-admission이며 peer delivery나 application acknowledgement가 아닙니다.
+Core는 admission 전에 payload를 보관하지 않습니다. Submit이 대기 토큰과 함께 `BACKPRESSURED`로
+돌아오면 binding이 payload를 보관했다가 WRITABLE 뒤 같은 operation을 다시 제출하므로, caller
+retry queue를 만들거나 같은 payload를 다시 submit하지 않습니다. `ZLINK_OPT_PENDING_MAX_MSGS/BYTES`는
+ABI 호환을 위해 set한 값을 저장할 뿐 어떤 pending도 제한하지 않습니다. Completion은 local
+admission을 뜻할 뿐 peer delivery나 application acknowledgement가 아닙니다.
 
 `CancellationToken`은 pre-submit 호출을 막거나 managed waiter의 대기를 중단할 수 있습니다.
 Core가 payload를 접수한 뒤에는 cancellation이 Core admission이나 request를 취소하지 않으며,

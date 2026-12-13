@@ -149,18 +149,27 @@ HWM 대기 가능 send의 terminal은 `Submit(ctx)`입니다. Goroutine을 Core 
 Go send에는 별도 callback이나 synchronous terminal이 없습니다.
 
 ```go
-err := dealer.Send().Message(msg).Submit(ctx)
+sub, err := dealer.Send().Message(msg).Submit(ctx)
+if err != nil {
+    return err // 대기 토큰 없는 submit 실패
+}
+if err := sub.Admitted(ctx); err != nil { // local admission까지 기다림
+    return err
+}
 ```
 
 Request도 하나의 언어 관용 terminal을 사용합니다.
-`request.Message(...).Timeout(...).Submit(ctx)`는 socket completion이 drain된 뒤 reply
-parts와 error를 직접 반환합니다. Reply는 별도 DATA receive가 아니며 send/request에는
+`request.Message(...).Timeout(...).Submit(ctx)`는 제출 시점 결과를 담은 `RequestSubmission`을
+반환하고, `Admitted(ctx)`는 local admission을, `Reply(ctx)`는 socket completion이 drain된 뒤
+reply parts와 error를 돌려줍니다. 기다림은 이 두 호출에서만 일어나므로, 다음 제출을 늦추려면
+앞 제출의 `Admitted(ctx)`를 기다립니다. Reply는 별도 DATA receive가 아니며 send/request에는
 callback terminal이 없습니다.
 
-Core가 pre-admission operation을 접수한 뒤 retry를 소유하므로 caller retry queue를 만들거나
-payload를 재전송하지 않습니다. Native `ZLINK_OPT_PENDING_MAX_MSGS/BYTES` cap은 pending
-SEND와 REQUEST에 공유되고 send 전용 pending 이름은 없습니다. Completion은 local admission일
-뿐 peer delivery나 application acknowledgement가 아닙니다.
+Core는 admission 전에 payload를 보관하지 않습니다. Submit이 대기 토큰과 함께 `BACKPRESSURED`로
+돌아오면 binding이 payload를 보관했다가 WRITABLE 뒤 같은 operation을 다시 제출하므로, caller
+retry queue를 만들거나 같은 payload를 다시 submit하지 않습니다. `ZLINK_OPT_PENDING_MAX_MSGS/BYTES`는
+ABI 호환을 위해 set한 값을 저장할 뿐 어떤 pending도 제한하지 않습니다. Completion은 local
+admission을 뜻할 뿐 peer delivery나 application acknowledgement가 아닙니다.
 
 `context.Context` 취소는 pre-submit 호출 또는 Go waiter의 대기를 중단할 수 있습니다. Core가
 이미 payload를 접수했다면 admission이나 request 처리는 계속될 수 있고 socket owner가 늦은
@@ -168,10 +177,10 @@ completion도 drain합니다. STREAM은 bind/connect 전에
 `SetReceiveMode(StreamReceiveRaw)` 또는 `SetReceiveMode(StreamReceivePacket)`을 호출한 뒤
 각각 `Recv` 또는 `RecvPacket`을 사용합니다.
 
-public poller가 socket의 `PollCompletion` owner이면 `Submit(ctx)`가 남아 있는 동안 다른
-goroutine이 `Wait()` loop를 계속 실행해야 합니다. `Wait()`가 native completion을 drain해
-Go state를 settle/cleanup하므로 같은 goroutine에서 wait 사이에 blocking submit을 호출하면
-completion이 멈출 수 있습니다.
+public poller가 socket의 `PollCompletion` owner이면 `Admitted(ctx)`나 `Reply(ctx)` 대기가 남아 있는
+동안 다른 goroutine이 `Wait()` loop를 계속 실행해야 합니다. `Wait()`가 native completion을
+drain해 Go state를 settle/cleanup하므로 같은 goroutine에서 wait 사이에 `Admitted(ctx)`나
+`Reply(ctx)`를 기다리면 completion이 멈출 수 있습니다.
 
 ### 3. Received — 수신 봉투
 

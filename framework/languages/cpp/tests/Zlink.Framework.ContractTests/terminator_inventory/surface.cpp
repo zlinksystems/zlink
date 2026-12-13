@@ -1,5 +1,8 @@
 #include <clang/AST/DeclCXX.h>
+#include <clang/AST/DeclFriend.h>
 #include <clang/AST/DeclTemplate.h>
+#include <clang/AST/ExprConcepts.h>
+#include <clang/AST/Stmt.h>
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Sema/Lookup.h>
 #include <clang/Tooling/Tooling.h>
@@ -15,6 +18,8 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -40,12 +45,14 @@ class surface_t final : public ASTConsumer
 {
   public:
     surface_t (CompilerInstance &compiler,
-               fs::path include_root,
+               const std::vector<fs::path> &include_roots,
                json::Object &surface,
+               json::Array &unresolved,
                bool &failed) :
         compiler_ (compiler),
-        include_root_ (std::move (include_root)),
+        include_roots_ (include_roots),
         surface_ (surface),
+        unresolved_ (unresolved),
         failed_ (failed)
     {
     }
@@ -54,17 +61,7 @@ class surface_t final : public ASTConsumer
     {
         if (compiler_.getDiagnostics ().hasErrorOccurred ())
             return;
-        auto &identifiers = context.Idents;
-        const auto lookup_namespace = [&] (const DeclContext *scope, const char *name) {
-            return scope->lookup (&identifiers.get (name)).find_first<NamespaceDecl> ();
-        };
-        const auto *zlink = lookup_namespace (context.getTranslationUnitDecl (), "zlink");
-        const auto *framework = zlink ? lookup_namespace (zlink, "framework") : nullptr;
-        if (!framework) {
-            fail ("zlink::framework", "namespace missing");
-            return;
-        }
-        scan_namespace (framework, "zlink::framework");
+        scan_scope (context.getTranslationUnitDecl (), "", false);
         for (std::size_t index = 0; index < returns_.size (); ++index) {
             const auto [type, from] = returns_[index];
             scan_return (type, from);
@@ -88,8 +85,11 @@ class surface_t final : public ASTConsumer
 
     bool installed (const Decl *decl) const
     {
-        const auto relative = source_path (decl).lexically_relative (include_root_);
-        return !relative.empty () && *relative.begin () != "..";
+        const auto path = source_path (decl);
+        return llvm::any_of (include_roots_, [&] (const fs::path &root) {
+            const auto relative = path.lexically_relative (root);
+            return !relative.empty () && *relative.begin () != "..";
+        });
     }
 
     std::string source (const Decl *decl) const
@@ -99,59 +99,76 @@ class surface_t final : public ASTConsumer
                + std::to_string (sources.getExpansionLineNumber (decl->getLocation ()));
     }
 
-    void scan_namespace (const NamespaceDecl *scope, const std::string &prefix)
+    void
+    scan_namespace (const NamespaceDecl *scope, const std::string &prefix, bool reexported = false)
     {
         scope = scope->getCanonicalDecl ();
-        if (namespace_stack_.contains (scope) || !namespaces_.emplace (scope, prefix).second)
+        if (namespace_stack_.contains (scope)
+            || !namespaces_.emplace (scope, prefix, reexported).second)
             return;
         namespace_stack_.insert (scope);
-        for (const auto *part : scope->redecls ()) {
-            for (const auto *decl : part->decls ()) {
-                if (const auto *directive = dyn_cast<UsingDirectiveDecl> (decl)) {
-                    if (installed (directive))
-                        scan_namespace (directive->getNominatedNamespace (), prefix);
-                    continue;
-                }
-                const auto *named = dyn_cast<NamedDecl> (decl);
-                if (!named || !named->getIdentifier () || !installed (named))
-                    continue;
-                const auto name = named->getName ();
-                const auto visible = prefix + "::" + name.str ();
-                const auto *target = unwrap (named);
-                if (name != "defer" && llvm::is_contained (checked_names, name)
-                    && isa<ValueDecl> (target)) {
-                    const std::string kind = isa<FunctionDecl> (target) ? "function" : "value";
-                    fail (visible, "public namespace " + kind + " exposes a terminator at "
-                                     + source (named));
-                }
-                if (const auto *child = dyn_cast<NamespaceDecl> (target)) {
-                    if (name != "detail")
-                        scan_namespace (child, visible);
-                } else if (const auto *alias = dyn_cast<NamespaceAliasDecl> (target)) {
-                    if (name != "detail")
-                        scan_namespace (alias->getNamespace (), visible);
-                } else if (const auto *function = dyn_cast<FunctionDecl> (target)) {
-                    if (function->getType ()->isFunctionType ())
-                        collect_return (function, visible);
-                } else if (const auto *specialization =
-                             dyn_cast<ClassTemplateSpecializationDecl> (target)) {
-                    if (specialization->getSpecializationKind () == TSK_ExplicitSpecialization
-                        || isa<ClassTemplatePartialSpecializationDecl> (specialization))
-                        if (const auto *definition = specialization->getDefinition ())
-                            scan_record (definition,
-                                         visible + " ["
-                                           + sema ()
-                                               .getASTContext ()
-                                               .getRecordType (specialization)
-                                               .getAsString ()
-                                           + "]",
-                                         definition, true, visible);
-                } else {
-                    scan_named_type (named, target, visible);
-                }
+        for (const auto *part : scope->redecls ())
+            scan_scope (part, prefix, reexported);
+        namespace_stack_.erase (scope);
+    }
+
+    static std::string qualify (const std::string &prefix, const std::string &name)
+    {
+        return prefix.empty () ? name : prefix + "::" + name;
+    }
+
+    void scan_scope (const DeclContext *scope, const std::string &prefix, bool reexported)
+    {
+        for (const auto *decl : scope->decls ()) {
+            if (const auto *directive = dyn_cast<UsingDirectiveDecl> (decl)) {
+                if (reexported || installed (directive))
+                    scan_namespace (directive->getNominatedNamespace (), prefix, true);
+                continue;
+            }
+            const auto *named = dyn_cast<NamedDecl> (decl);
+            if (!named)
+                continue;
+            const auto *target = unwrap (named);
+            if (const auto *child = dyn_cast<NamespaceDecl> (target)) {
+                if (!child->isAnonymousNamespace () && child->getName () != "detail"
+                    && (!prefix.empty () || reexported
+                        || llvm::any_of (child->redecls (), [&] (const NamespaceDecl *part) {
+                               return installed (part);
+                           })))
+                    scan_namespace (child, qualify (prefix, child->getNameAsString ()), reexported);
+                continue;
+            }
+            if (!reexported && !installed (named))
+                continue;
+            const auto name = named->getNameAsString ();
+            const auto visible = qualify (prefix, name);
+            if (name != "defer" && llvm::is_contained (checked_names, name)
+                && isa<ValueDecl> (target)) {
+                const std::string kind = isa<FunctionDecl> (target) ? "function" : "value";
+                fail (visible,
+                      "public namespace " + kind + " exposes a terminator at " + source (named));
+            }
+            if (const auto *alias = dyn_cast<NamespaceAliasDecl> (target)) {
+                if (name != "detail")
+                    scan_namespace (alias->getNamespace (), visible, true);
+            } else if (const auto *function = dyn_cast<FunctionDecl> (target)) {
+                if (function->getType ()->isFunctionType ())
+                    collect_return (function, visible);
+            } else if (const auto *specialization =
+                         dyn_cast<ClassTemplateSpecializationDecl> (target)) {
+                if (specialization->getSpecializationKind () == TSK_ExplicitSpecialization
+                    || isa<ClassTemplatePartialSpecializationDecl> (specialization))
+                    if (const auto *definition = specialization->getDefinition ())
+                        scan_record (
+                          definition,
+                          visible + " ["
+                            + sema ().getASTContext ().getRecordType (specialization).getAsString ()
+                            + "]",
+                          definition, true, visible);
+            } else if (named->getIdentifier ()) {
+                scan_named_type (named, target, visible);
             }
         }
-        namespace_stack_.erase (scope);
     }
 
     void scan_named_type (const NamedDecl *named,
@@ -166,7 +183,7 @@ class surface_t final : public ASTConsumer
             else if (llvm::StringRef (visible).ends_with ("_call_t"))
                 fail (visible, "incomplete public call type at " + source (named));
         } else if (const auto *alias = dyn_cast<TypedefNameDecl> (target)) {
-            const auto type = alias->getUnderlyingType ();
+            const auto type = resolve_alias_type (alias->getUnderlyingType (), named);
             const auto *record = resolve_record (type, named);
             if (record)
                 scan_record (record, visible, named, exposed_by_name);
@@ -186,6 +203,32 @@ class surface_t final : public ASTConsumer
         return templ && !installed (templ);
     }
 
+    const NamedDecl *dependent_member (const DependentNameType *type, const Decl *from)
+    {
+        const auto *qualifier = type->getQualifier ()->getAsType ();
+        const auto *parent = qualifier ? resolve_record (QualType (qualifier, 0), from) : nullptr;
+        if (!parent)
+            return nullptr;
+        LookupResult lookup (sema (), type->getIdentifier (), from->getLocation (),
+                             Sema::LookupOrdinaryName);
+        lookup.suppressDiagnostics ();
+        sema ().LookupQualifiedName (lookup, const_cast<CXXRecordDecl *> (parent));
+        return lookup.isSingleResult () ? unwrap (lookup.getFoundDecl ()) : nullptr;
+    }
+
+    QualType resolve_alias_type (QualType type, const Decl *from)
+    {
+        std::set<const TypedefNameDecl *> visited;
+        while (const auto *dependent = type->getAs<DependentNameType> ()) {
+            const auto *alias =
+              dyn_cast_or_null<TypedefNameDecl> (dependent_member (dependent, from));
+            if (!alias || !visited.insert (alias).second)
+                break;
+            type = alias->getUnderlyingType ();
+        }
+        return type;
+    }
+
     const CXXRecordDecl *resolve_record (QualType type, const Decl *from)
     {
         if (const auto *record = type->getAsCXXRecordDecl ()) {
@@ -194,19 +237,9 @@ class surface_t final : public ASTConsumer
             return record->getDefinition ();
         }
         if (const auto *dependent = type->getAs<DependentNameType> ()) {
-            const auto *qualifier = dependent->getQualifier ()->getAsType ();
-            const auto *parent =
-              qualifier ? resolve_record (QualType (qualifier, 0), from) : nullptr;
-            if (parent) {
-                LookupResult lookup (sema (), dependent->getIdentifier (), from->getLocation (),
-                                     Sema::LookupOrdinaryName);
-                lookup.suppressDiagnostics ();
-                sema ().LookupQualifiedName (lookup, const_cast<CXXRecordDecl *> (parent));
-                if (lookup.isSingleResult ())
-                    if (const auto *nested =
-                          dyn_cast<CXXRecordDecl> (unwrap (lookup.getFoundDecl ())))
-                        return nested->getDefinition ();
-            }
+            if (const auto *nested =
+                  dyn_cast_or_null<CXXRecordDecl> (dependent_member (dependent, from)))
+                return nested->getDefinition ();
         }
         if (const auto *specialization = type->getAs<TemplateSpecializationType> ()) {
             if (const auto *templ = dyn_cast_or_null<ClassTemplateDecl> (
@@ -279,6 +312,69 @@ class surface_t final : public ASTConsumer
                 inspect (*it, dependent);
     }
 
+    bool invocable_constraint (const Expr *expr, QualType parameter)
+    {
+        if (const auto *concept_use = dyn_cast<ConceptSpecializationExpr> (expr->IgnoreParenImpCasts ())) {
+            const auto name = concept_use->getNamedConcept ()->getQualifiedNameAsString ();
+            const auto arguments = concept_use->getTemplateArguments ();
+            return (name == "std::invocable" || name == "std::regular_invocable")
+                   && !arguments.empty () && arguments.front ().getKind () == TemplateArgument::Type
+                   && sema ().getASTContext ().hasSameType (
+                     arguments.front ().getAsType ().getNonReferenceType ().getUnqualifiedType (), parameter);
+        }
+        if (const auto *binary = dyn_cast<BinaryOperator> (expr->IgnoreParenImpCasts ()))
+            return binary->getOpcode () == BO_LAnd
+                   && (invocable_constraint (binary->getLHS (), parameter)
+                       || invocable_constraint (binary->getRHS (), parameter));
+        return false;
+    }
+
+    bool callable_parameter (const ParmVarDecl *parameter, const CXXMethodDecl *method)
+    {
+        const auto type = parameter->getType ().getNonReferenceType ().getUnqualifiedType ();
+        if (type->isFunctionPointerType () || type->isFunctionType ())
+            return true;
+        if (const auto *specialization = type->getAs<TemplateSpecializationType> ()) {
+            if (const auto *decl = specialization->getTemplateName ().getAsTemplateDecl ()) {
+                if (decl->getQualifiedNameAsString () == "std::function")
+                    return true;
+            }
+        }
+        if (const auto *record = type->getAsCXXRecordDecl ()) {
+            const auto *definition = record->getDefinition ();
+            if (!definition)
+                return false;
+            const auto name = sema ().getASTContext ().DeclarationNames.getCXXOperatorName (OO_Call);
+            LookupResult lookup (sema (), name, parameter->getLocation (), Sema::LookupOrdinaryName);
+            lookup.suppressDiagnostics ();
+            sema ().LookupQualifiedName (lookup, const_cast<CXXRecordDecl *> (definition));
+            return !lookup.isAmbiguous () && std::any_of (lookup.begin (), lookup.end (), [] (auto it) {
+                const auto *call = dyn_cast<CXXMethodDecl> (unwrap (it));
+                return call && call->getAccess () == AS_public && !call->isDeleted ();
+            });
+        }
+        const auto *templ = method->getDescribedFunctionTemplate ();
+        if (!templ)
+            return false;
+        // The two HTTP builders accept an unconstrained forwarding callback in their published API.
+        const auto owner = method->getParent ()->getQualifiedNameAsString ();
+        if ((owner == "zlink::http_client::request_builder_t"
+             || owner == "zlink::http_client::server_request_builder_t")
+            && method->getName () == "async" && method->getNumParams () == 1
+            && templ->getTemplateParameters ()->size () == 2
+            && parameter->getType ()->isRValueReferenceType ()) {
+            const auto *callback = dyn_cast<TemplateTypeParmDecl> (templ->getTemplateParameters ()->getParam (1));
+            if (callback && callback->getName () == "TCallback"
+                && sema ().getASTContext ().hasSameType (type, QualType (callback->getTypeForDecl (), 0)))
+                return true;
+        }
+        llvm::SmallVector<const Expr *, 4> constraints;
+        templ->getAssociatedConstraints (constraints);
+        return llvm::any_of (constraints, [&] (const Expr *constraint) {
+            return invocable_constraint (constraint, type);
+        });
+    }
+
     void scan_record (const CXXRecordDecl *record,
                       const std::string &visible,
                       const Decl *declaration,
@@ -294,9 +390,21 @@ class surface_t final : public ASTConsumer
         }
         const bool expand_nested = record_stack_.insert (record).second;
         json::Array methods;
+        json::Array completion;
+        json::Array callbacks;
         std::set<DeclarationName> names;
         std::set<const CXXRecordDecl *> bases;
         member_names (record, names, bases, visible);
+        for (const auto *decl : record->decls ()) {
+            if (const auto *friend_decl = dyn_cast<FriendDecl> (decl)) {
+                const auto *friend_name = friend_decl->getFriendDecl ();
+                if (friend_name && friend_name->getIdentifier ()
+                    && friend_name->getName () != "defer"
+                    && llvm::is_contained (checked_names, friend_name->getName ()))
+                    fail (visible, "ADL friend exposes " + friend_name->getNameAsString () + " at "
+                                     + source (friend_name));
+            }
+        }
         for (const char *name : checked_names)
             names.insert (&sema ().getASTContext ().Idents.get (name));
 
@@ -307,6 +415,8 @@ class surface_t final : public ASTConsumer
               name.isIdentifier ()
               && llvm::is_contained (checked_names, name.getAsIdentifierInfo ()->getName ());
             bool exposed = false;
+            unsigned completes = 0;
+            unsigned callbacks_count = 0;
             lookup_public_members (
               record, name, declaration, visible, checked,
               [&] (const NamedDecl *member, bool dependent) {
@@ -321,8 +431,34 @@ class surface_t final : public ASTConsumer
                           fail (visible, "dependent base needs substitution for "
                                            + name.getAsString () + " at " + source (member));
                       exposed = true;
-                      if (function)
+                      if (function) {
                           collect_return (function, visible + "::" + name.getAsString ());
+                          if (!name.isIdentifier ())
+                              return;
+                          const auto return_type = function->getReturnType ();
+                          const auto *returned =
+                            return_type.getNonReferenceType ()->getAsCXXRecordDecl ();
+                          const bool fluent =
+                            returned
+                            && (returned->getCanonicalDecl () == record->getCanonicalDecl ()
+                                || returned->getCanonicalDecl ()
+                                     == function->getParent ()->getCanonicalDecl ());
+                          if (checked && (fluent || function->isStatic ())
+                              && name.getAsString () != "defer")
+                              fail (visible, "static or fluent terminator " + name.getAsString ()
+                                               + " at " + source (member));
+                          if (!fluent && !function->isStatic ()) {
+                              if (checked && name.getAsString () != "defer"
+                                  && llvm::any_of (function->parameters (), [&] (const auto *parameter) {
+                                      return callable_parameter (parameter, function);
+                                  }))
+                                  ++callbacks_count;
+                              else
+                                  ++completes;
+                          }
+                      } else {
+                          ++completes;
+                      }
                   } else if ((checked && isa<UnresolvedUsingValueDecl> (target))
                              || isa<UnresolvedUsingTypenameDecl> (target)) {
                       fail (visible, "cannot resolve public using " + name.getAsString () + " at "
@@ -333,6 +469,10 @@ class surface_t final : public ASTConsumer
               });
             if (exposed && checked)
                 methods.emplace_back (name.getAsString ());
+            for (unsigned index = 0; index < completes; ++index)
+                completion.emplace_back (name.getAsString ());
+            for (unsigned index = 0; index < callbacks_count; ++index)
+                callbacks.emplace_back (name.getAsString ());
         }
         if (expand_nested)
             record_stack_.erase (record);
@@ -340,7 +480,9 @@ class surface_t final : public ASTConsumer
           json::Object{{"named", named},
                        {"name", filter_name.empty () ? visible : std::move (filter_name)},
                        {"source", source (declaration)},
-                       {"methods", std::move (methods)}};
+                       {"methods", std::move (methods)},
+                       {"completion", std::move (completion)},
+                       {"callbacks", std::move (callbacks)}};
     }
 
     void collect_return (const FunctionDecl *function, const std::string &visible)
@@ -350,21 +492,24 @@ class surface_t final : public ASTConsumer
         if (placeholder && placeholder->getDeducedType ().isNull ()) {
             if (!undeduced_returns_.insert (function->getCanonicalDecl ()).second)
                 return;
-            const auto name = function->getQualifiedNameAsString ();
-            // Coroutine promise hooks are called by the compiler's co_await/co_return
-            // lowering, not by applications, so they are not part of the call surface.
-            const auto *method = dyn_cast<CXXMethodDecl> (function);
-            static const std::set<std::string> promise_hooks{
-              "await_transform", "initial_suspend", "final_suspend",     "yield_value",
-              "return_value",    "return_void",     "get_return_object", "unhandled_exception"};
-            if (method && method->getParent ()->getName () == "promise_type"
-                && promise_hooks.contains (function->getNameAsString ())) {
-                llvm::errs () << "NOTE " << name << ": coroutine hook with undeduced "
-                              << type.getAsString () << " at " << source (function) << '\n';
-                return;
+            // Clang does not deduce template placeholders in the primary pattern.
+            // A single return expression with a known record pattern still exposes that record.
+            if (const auto *body = dyn_cast_or_null<CompoundStmt> (function->getBody ())) {
+                if (body->size () == 1) {
+                    if (const auto *statement = dyn_cast<ReturnStmt> (body->body_front ())) {
+                        if (const auto *value = statement->getRetValue ()) {
+                            if (resolve_record (value->getType (), function)) {
+                                returns_.emplace_back (value->getType (), visible);
+                                return;
+                            }
+                        }
+                    }
+                }
             }
-            fail (visible, "cannot resolve returned type " + type.getAsString () + " at "
-                             + source (function));
+            unresolved_.emplace_back (
+              json::Object{{"name", function->getQualifiedNameAsString ()},
+                           {"signature", function->getType ().getAsString ()},
+                           {"source", source (function)}});
             return;
         }
         returns_.emplace_back (type, visible);
@@ -421,11 +566,12 @@ class surface_t final : public ASTConsumer
     }
 
     CompilerInstance &compiler_;
-    fs::path include_root_;
+    const std::vector<fs::path> &include_roots_;
     json::Object &surface_;
+    json::Array &unresolved_;
     bool &failed_;
     std::set<const NamespaceDecl *> namespace_stack_;
-    std::set<std::pair<const NamespaceDecl *, std::string>> namespaces_;
+    std::set<std::tuple<const NamespaceDecl *, std::string, bool>> namespaces_;
     std::map<std::string, const CXXRecordDecl *> records_;
     std::set<const CXXRecordDecl *> named_records_;
     std::set<const CXXRecordDecl *> record_stack_;
@@ -437,54 +583,76 @@ class surface_t final : public ASTConsumer
 class surface_action_t final : public ASTFrontendAction
 {
   public:
-    surface_action_t (fs::path include_root, json::Object &surface, bool &failed) :
-        include_root_ (std::move (include_root)), surface_ (surface), failed_ (failed)
+    surface_action_t (const std::vector<fs::path> &include_roots,
+                      json::Object &surface,
+                      json::Array &unresolved,
+                      bool &failed) :
+        include_roots_ (include_roots),
+        surface_ (surface),
+        unresolved_ (unresolved),
+        failed_ (failed)
     {
     }
 
     std::unique_ptr<ASTConsumer> CreateASTConsumer (CompilerInstance &compiler,
                                                     llvm::StringRef) override
     {
-        return std::make_unique<surface_t> (compiler, include_root_, surface_, failed_);
+        return std::make_unique<surface_t> (compiler, include_roots_, surface_, unresolved_,
+                                            failed_);
     }
 
   private:
-    fs::path include_root_;
+    const std::vector<fs::path> &include_roots_;
     json::Object &surface_;
+    json::Array &unresolved_;
     bool &failed_;
 };
 } // namespace
 
 int main (int argc, char **argv)
 {
-    if (argc < 3)
+    if (argc < 4)
         return 1;
-    const auto include_root = fs::absolute (argv[1]).lexically_normal ();
-    std::vector<fs::path> headers;
-    for (const auto &entry : fs::recursive_directory_iterator (include_root))
-        if (entry.is_regular_file () && entry.path ().extension () == ".hpp")
-            headers.push_back (entry.path ().lexically_relative (include_root));
-    std::sort (headers.begin (), headers.end ());
-    if (headers.empty ()) {
-        llvm::errs () << "FAIL no installed Framework headers in " << include_root.string ()
-                      << '\n';
-        return 1;
+    std::vector<fs::path> include_roots;
+    std::vector<std::string> args = {"-std=c++20"};
+    std::set<fs::path> headers;
+    int i = 2;
+    for (; i < argc && std::string_view (argv[i]) != "--"; ++i) {
+        const auto root = fs::absolute (argv[i]).lexically_normal ();
+        include_roots.push_back (root);
+        args.emplace_back ("-I" + root.string ());
+        std::size_t count = 0;
+        for (const auto &entry : fs::recursive_directory_iterator (root)) {
+            if (entry.is_regular_file () && entry.path ().extension () == ".hpp") {
+                const auto header = entry.path ().lexically_relative (root);
+                if (!headers.insert (header).second) {
+                    llvm::errs () << "FAIL duplicate installed header " << header.string () << '\n';
+                    return 1;
+                }
+                ++count;
+            }
+        }
+        if (!count) {
+            llvm::errs () << "FAIL no installed headers in " << root.string () << '\n';
+            return 1;
+        }
     }
+    for (++i; i < argc; ++i)
+        args.emplace_back ("-I" + std::string (argv[i]));
+
     std::string tu;
     for (const auto &header : headers)
         tu += "#include <" + header.generic_string () + ">\n";
-
-    std::vector<std::string> args = {"-std=c++20", "-I" + include_root.string ()};
-    for (int i = 3; i < argc; ++i)
-        args.emplace_back ("-I" + std::string (argv[i]));
     json::Object surface;
+    json::Array unresolved;
     bool failed = false;
     const auto parsed = tooling::runToolOnCodeWithArgs (
-      std::make_unique<surface_action_t> (include_root, surface, failed), tu, args,
-      "terminator_inventory.cpp", argv[2]);
+      std::make_unique<surface_action_t> (include_roots, surface, unresolved, failed), tu, args,
+      "terminator_inventory.cpp", argv[1]);
     if (!parsed || failed)
         return 1;
     llvm::outs () << json::Value (json::Object{{"headers", static_cast<int64_t> (headers.size ())},
-                                               {"surface", std::move (surface)}})
+                                               {"surface", std::move (surface)},
+                                               {"unresolvedReturns", std::move (unresolved)}})
                   << '\n';
 }

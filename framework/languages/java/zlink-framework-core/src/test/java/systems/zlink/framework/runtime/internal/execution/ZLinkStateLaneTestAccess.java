@@ -7,6 +7,11 @@ public final class ZLinkStateLaneTestAccess {
         return lane.queuedTurnCountForTest();
     }
 
+    public static long activeTurnStartedNanos(ZLinkStateLane lane) {
+        var turn = lane.activeTurnForTest();
+        return turn == null ? -1 : turn.startedNanos();
+    }
+
     public static String describeActiveTurn(ZLinkStateLane lane) {
         var turn = lane.activeTurnForTest();
         if (turn == null) return "ownerWorkKind=none ownerWorkStartedNanos=none";

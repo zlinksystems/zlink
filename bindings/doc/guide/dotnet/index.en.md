@@ -137,11 +137,12 @@ Request provides `Submit()` to block until the reply and `Async()` to return a
 `Task<IReadOnlyList<Message>>` settled from the socket completion queue. The
 reply is the terminal result, not DATA received separately.
 
-Core owns retry after accepting a pre-admission operation; do not add a caller
-retry queue or resubmit its payload. The shared native
-`ZLINK_OPT_PENDING_MAX_MSGS/BYTES` limits cover pending SEND and REQUEST, and no
-send-only pending names exist. Completion confirms local admission, not peer
-delivery or an application acknowledgement.
+Core keeps no payload before admission. When a submit returns `BACKPRESSURED` with a
+wait token, the binding keeps the payload and resubmits the same operation after
+WRITABLE, so do not add a caller retry queue or resubmit the same payload.
+`ZLINK_OPT_PENDING_MAX_MSGS/BYTES` only store the value set for ABI compatibility
+and limit no pending work. Completion means local admission, not peer delivery or
+an application acknowledgement.
 
 A `CancellationToken` can prevent a pre-submit call or stop the managed waiter.
 After Core accepts the payload, cancellation does not cancel Core admission or

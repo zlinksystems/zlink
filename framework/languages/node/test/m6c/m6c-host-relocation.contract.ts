@@ -3489,6 +3489,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     routedTransport: {
       async sendToSpot(route: { targetNodeRid: string }) {
         followed.push(route.targetNodeRid);
+        return { status: 'submitted' };
       }
     } as never,
     requestSource: () => ({

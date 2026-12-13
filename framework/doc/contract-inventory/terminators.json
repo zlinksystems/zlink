@@ -1,10 +1,27 @@
 {
   "schemaVersion": 1,
-  "description": "§16 표의 기계 판본",
+  "description": "§16 표의 기계 판본. overloadCounts에는 regular 또는 callback 한 종류가 2개 이상일 때만 그 이름을 기록한다; 생략된 종류는 1개 이하이다.",
   "source": "framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md:638-656",
   "scope": "framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md:19-36",
   "languages": {
     ".NET": {
+      "publishedPackages": [
+        "Zlink.Framework",
+        "Zlink.Framework.AspNetCore",
+        "Zlink.Framework.Codecs.MessagePack",
+        "Zlink.Framework.Codecs.Protobuf",
+        "Zlink.Framework.Contracts",
+        "Zlink.Framework.Locations.Etcd",
+        "Zlink.Framework.Locations.Postgresql",
+        "Zlink.Framework.Locations.Redis",
+        "Zlink.Framework.Provider.Abstractions",
+        "Zlink.HttpClient",
+        "Zlink.Stream.Connector",
+        "zlink-location-postgresql-admin"
+      ],
+      "excludedPackages": [
+        {"name": "zlink-location-postgresql-admin", "reason": "Packaged command-line tool with no library surface."}
+      ],
       "terminators": {
         "async": "Async",
         "blocking": "Submit",
@@ -129,6 +146,33 @@
       ]
     },
     "Java": {
+      "publishedPackages": [
+        "zlink-framework-binding-internal",
+        "zlink-framework-codec-msgpack",
+        "zlink-framework-codec-protobuf",
+        "zlink-framework-core",
+        "zlink-framework-json-internal",
+        "zlink-framework-kotlin",
+        "zlink-framework-locations-etcd",
+        "zlink-framework-locations-redis",
+        "zlink-framework-provider-abstractions",
+        "zlink-framework-spring-boot-starter",
+        "zlink-framework-testkit",
+        "zlink-http-client",
+        "zlink-http-client-kotlin",
+        "zlink-stream-connector"
+      ],
+      "excludedPackages": [
+        {"name": "zlink-framework-binding-internal", "reason": "JPMS exports only to named ZLink modules."},
+        {"name": "zlink-framework-json-internal", "reason": "JPMS exports only to named ZLink modules."}
+      ],
+      "excludedBuildBindings": [
+        {"name": "systems.zlink:zlink", "reason": "The included build supplies the local binding dependency and is not a Framework Maven publication."}
+      ],
+      "separatelyScannedPackages": [
+        {"name": "zlink-framework-kotlin", "reason": "The Kotlin gate scans the Framework Kotlin output with its Kotlin surface inventory."},
+        {"name": "zlink-http-client-kotlin", "reason": "The Kotlin gate scans the HTTP Kotlin output with its Kotlin surface inventory."}
+      ],
       "terminators": {
         "async": "submit",
         "blocking": "submit_sync",
@@ -246,18 +290,8 @@
         "nameSuffix": "Call",
         "description": "zlink-framework-kotlin main 출력 전체에서 서버 계약의 공개 interface 이름에 적용한다."
       },
-      "excludedTypes": [
-        {"type": "systems.zlink.framework.kotlin.ZLinkKotlinLifecycleCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
-        {"type": "systems.zlink.framework.kotlin.ZLinkKotlinRawRequestCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
-        {"type": "systems.zlink.framework.kotlin.ZLinkKotlinSendCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
-        {"type": "systems.zlink.framework.kotlin.ZLinkStreamTypedExpectNoneCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
-        {"type": "systems.zlink.framework.kotlin.ZLinkStreamTypedSequenceCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
-        {"type": "systems.zlink.framework.kotlin.ZLinkStreamTypedWaitCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
-        {"type": "systems.zlink.framework.kotlin.stream.ZLinkKotlinRequestCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."}
-      ],
       "facadeTerminatorFunctions": [
-        {"facade": "systems.zlink.framework.kotlin.ZLinkCoroutineTurnAwaitKt", "name": "await", "receiver": "CompletionStage", "reason": "일반 CompletionStage helper로 ZLink call type API 밖이다."},
-        {"facade": "systems.zlink.framework.kotlin.ZLinkConnectorExtensionsKt", "name": "await", "receiver": "ZLinkStreamRequestCall", "reason": "Stream Connector convenience extension으로 서버 §16 gate 범위 밖이다."}
+        {"facade": "systems.zlink.framework.kotlin.ZLinkCoroutineTurnAwaitKt", "name": "await", "receiver": "CompletionStage", "reason": "일반 CompletionStage helper로 ZLink call type API 밖이다."}
       ],
       "callTypes": [
         {
@@ -317,6 +351,17 @@
       ]
     },
     "Node.js": {
+      "publishedPackages": [
+        "framework",
+        "framework-codec-msgpack",
+        "framework-codec-protobuf",
+        "framework-locations-etcd",
+        "framework-locations-redis",
+        "http-client",
+        "nestjs",
+        "stream-connector",
+        "stream-wire"
+      ],
       "terminators": {
         "async": "submit",
         "blocking": null,
@@ -364,6 +409,7 @@
         },
         {
           "type": "ZLinkActorRequestCall",
+          "overloadCounts": {"submit": {"regular": 2, "callback": 0}, "yield": {"regular": 2, "callback": 0}},
           "source": "framework/languages/node/packages/framework/src/contracts/Actors/ZLinkActorClient.ts:14",
           "terminators": ["submit", "yield"]
         },
@@ -379,6 +425,7 @@
         },
         {
           "type": "ZLinkChannelRequestCall",
+          "overloadCounts": {"submit": {"regular": 2, "callback": 0}, "yield": {"regular": 2, "callback": 0}},
           "source": "framework/languages/node/packages/framework/src/contracts/Channels/Calls.ts:18",
           "terminators": ["submit", "yield"]
         },
@@ -394,6 +441,7 @@
         },
         {
           "type": "ZLinkRequestCall",
+          "overloadCounts": {"submit": {"regular": 2, "callback": 0}},
           "source": "framework/languages/node/packages/framework/src/contracts/Channels/Calls.ts:10",
           "terminators": ["submit"]
         },
@@ -430,6 +478,7 @@
         },
         {
           "type": "ZLinkSpotRequestCall",
+          "overloadCounts": {"submit": {"regular": 2, "callback": 0}, "yield": {"regular": 2, "callback": 0}},
           "source": "framework/languages/node/packages/framework/src/contracts/Spots/Contracts.ts:111",
           "terminators": ["submit", "yield"]
         },
@@ -446,6 +495,10 @@
       ]
     },
     "C++": {
+      "includeRoots": ["common/include", "framework/include"],
+      "excludedPackages": [
+        {"name": "connector/engines/unreal/Source/ZLinkStreamConnector/Public", "reason": "The Unreal public headers require the Unreal Engine SDK."}
+      ],
       "callTypeFilter": {
         "namespacePrefix": "zlink::framework",
         "nameSuffix": "_call_t",
@@ -456,6 +509,22 @@
         "blocking": "submit",
         "yield": "yield"
       },
+      "unresolvedReturnExceptions": [
+        {
+          "name": "zlink::framework::request_task_t::promise_type::await_transform",
+          "signature": "auto (detail::request_admission_source_t)",
+          "header": "framework/languages/cpp/framework/include/zlink/framework/contracts/dispatch/request_task.hpp"
+        },
+        {
+          "name": "zlink::framework::request_task_t::promise_type::await_transform",
+          "signature": "decltype(auto) (T &&)",
+          "header": "framework/languages/cpp/framework/include/zlink/framework/contracts/dispatch/request_task.hpp"
+        }
+      ],
+      "callbackExceptions": [
+        {"name": "zlink::http_client::request_builder_t::async", "signature": "template <typename T, typename TCallback> void async(TCallback &&callback) const", "header": "framework/languages/cpp/http-client/include/zlink/http_client/contracts/client.hpp", "reason": "The public HTTP builder accepts an unconstrained forwarding callback and the callback type is not inferable from its declaration constraints."},
+        {"name": "zlink::http_client::server_request_builder_t::async", "signature": "template <typename T, typename TCallback> void async(TCallback &&callback) const", "header": "framework/languages/cpp/http-client/include/zlink/http_client/contracts/client.hpp", "reason": "The public HTTP builder accepts an unconstrained forwarding callback and the callback type is not inferable from its declaration constraints."}
+      ],
       "callTypes": [
         {
           "type": "zlink::framework::actor_create_call_t",
@@ -558,10 +627,33 @@
     }
   },
   "packages": {
+    "shared": {
+      "languages": {
+        ".NET": {
+          "callTypeFilter": {
+            "assemblies": ["Zlink.Framework.Contracts", "Zlink.Framework.Provider.Abstractions"],
+            "namePatterns": [["IZLink", "Call"], ["ZLink", "RequestBuilder"]]
+          },
+          "callTypes": []
+        },
+        "Java": {
+          "callTypeFilter": {
+            "namePrefix": "ZLink",
+            "nameSuffix": "Call",
+            "outputs": ["zlink-framework-provider-abstractions", "zlink-framework-testkit"]
+          },
+          "callTypes": []
+        }
+      }
+    },
     "streamConnector": {
       "source": "framework/doc/framework/common/spec/stream-connector/32-stream-connector.ko.md:699-704",
       "languages": {
         ".NET": {
+          "callTypeFilter": {
+            "assemblies": ["Systems.Zlink.Stream.Connector"],
+            "namePatterns": [["IZlinkStream", "Call"], ["ZlinkStreamTyped", "Builder"]]
+          },
           "callTypes": [
             {
               "type": "Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamExpectNoneCall",
@@ -578,6 +670,7 @@
             },
             {
               "type": "Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamRequestCall",
+              "overloadCounts": {"Submit": {"regular": 0, "callback": 2}},
               "source": "framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Contracts/Calls/ZlinkStreamCalls.cs:24",
               "terminators": ["Async"],
               "callbackTerminators": ["Submit"]
@@ -606,6 +699,7 @@
             },
             {
               "type": "Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTypedRequestBuilder",
+              "overloadCounts": {"Submit": {"regular": 0, "callback": 2}},
               "source": "framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Contracts/ZlinkStreamTypedConnectorExtensions.cs:462",
               "terminators": ["Async"],
               "callbackTerminators": ["Submit"]
@@ -629,6 +723,11 @@
           ]
         },
         "Java": {
+          "callTypeFilter": {
+            "namePrefix": "ZLink",
+            "nameSuffix": "Call",
+            "outputs": ["zlink-stream-connector"]
+          },
           "callTypes": [
             {
               "type": "systems.zlink.stream.connector.ZLinkStreamExpectNoneCall",
@@ -645,6 +744,7 @@
             },
             {
               "type": "systems.zlink.stream.connector.ZLinkStreamRequestCall",
+              "overloadCounts": {"submit": {"regular": 2, "callback": 0}},
               "source": "framework/languages/java/zlink-stream-connector/src/main/java/systems/zlink/stream/connector/ZLinkStreamRequestCall.java:7",
               "terminators": ["submit"]
             },
@@ -655,12 +755,14 @@
             },
             {
               "type": "systems.zlink.stream.connector.ZLinkStreamSequenceCall",
+              "overloadCounts": {"submit": {"regular": 2, "callback": 0}},
               "source": "framework/languages/java/zlink-stream-connector/src/main/java/systems/zlink/stream/connector/ZLinkStreamSequenceCall.java:8",
               "scope": "observation",
               "terminators": ["submit"]
             },
             {
               "type": "systems.zlink.stream.connector.ZLinkStreamWaitCall",
+              "overloadCounts": {"submit": {"regular": 2, "callback": 0}},
               "source": "framework/languages/java/zlink-stream-connector/src/main/java/systems/zlink/stream/connector/ZLinkStreamWaitCall.java:7",
               "terminators": ["submit"]
             },
@@ -677,6 +779,15 @@
           ]
         },
         "Kotlin": {
+          "callTypeFilter": {
+            "memberNamePrefixes": ["ZLinkKotlin", "ZLinkStreamTyped"],
+            "memberNameSuffix": "Call",
+            "memberKind": "class",
+            "facades": ["systems.zlink.framework.kotlin.ZLinkConnectorExtensionsKt"],
+            "receiverPackage": "systems.zlink.stream.connector",
+            "receiverNamePrefix": "ZLinkStream",
+            "receiverNameSuffix": "Call"
+          },
           "callTypes": [
             {
               "type": "systems.zlink.framework.kotlin.ZLinkKotlinLifecycleCall",
@@ -743,6 +854,7 @@
             },
             {
               "type": "ZlinkStreamRequestCall",
+              "overloadCounts": {"submit": {"regular": 2, "callback": 0}, "submitCallback": {"regular": 0, "callback": 2}},
               "source": "framework/languages/node/packages/stream-connector/src/Contracts/Calls/ZlinkStreamCalls.ts:16",
               "terminators": ["submit"],
               "otherMethods": ["submitEncoded"],
@@ -765,9 +877,20 @@
               "source": "framework/languages/node/packages/stream-connector/src/Contracts/Calls/ZlinkStreamCalls.ts:39",
               "terminators": ["submit"]
             }
-          ]
+          ],
+          "callTypeFilter": {
+            "packages": ["stream-connector"],
+            "namePrefix": "ZlinkStream",
+            "nameSuffix": "Call"
+          }
         },
         "C++": {
+          "callTypeFilter": {
+            "includeRoots": ["connector/core/include", "connector/e2e-client/include", "connector/throwing-adapter/include"],
+            "namespacePrefixes": ["zlink::stream_connector", "zlink::stream_connector_throwing", "zlink::stream_e2e_client"],
+            "nameSuffix": "_call_t",
+            "excludedNamespaceSegments": ["detail"]
+          },
           "callTypes": [
             {
               "type": "zlink::stream_connector::expect_none_call_t",
@@ -790,6 +913,7 @@
             {
               "type": "zlink::stream_connector::wait_call_t",
               "source": "framework/languages/cpp/connector/core/include/zlink/stream_connector/contracts/calls/zlink_stream_calls.hpp:402",
+              "otherMethods": ["to_future"],
               "terminators": ["submit"],
               "callbackTerminators": ["submit"]
             },
@@ -805,7 +929,7 @@
               "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:289",
               "scope": "lifecycle",
               "terminators": [],
-              "otherMethods": ["async", "submit"]
+              "otherMethods": ["async", "submit", "error_code"]
             },
             {
               "type": "zlink::stream_e2e_client::coroutine_expect_none_call_t",
@@ -828,6 +952,7 @@
             {
               "type": "zlink::stream_e2e_client::coroutine_wait_call_t",
               "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:134",
+              "otherMethods": ["to_future"],
               "terminators": ["async", "submit"],
               "callbackTerminators": ["submit"]
             },
@@ -836,6 +961,38 @@
               "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:241",
               "scope": "observation",
               "terminators": ["async", "submit"],
+              "callbackTerminators": ["submit"]
+            },
+            {
+              "type": "zlink::stream_e2e_client::expect_none_call_t",
+              "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:22",
+              "scope": "observation",
+              "terminators": ["submit"],
+              "callbackTerminators": ["submit"]
+            },
+            {
+              "type": "zlink::stream_e2e_client::request_call_t",
+              "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:26",
+              "terminators": ["submit"],
+              "callbackTerminators": ["submit"]
+            },
+            {
+              "type": "zlink::stream_e2e_client::send_call_t",
+              "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:28",
+              "terminators": ["submit"]
+            },
+            {
+              "type": "zlink::stream_e2e_client::wait_call_t",
+              "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:29",
+              "terminators": ["submit"],
+              "callbackTerminators": ["submit"],
+              "otherMethods": ["to_future"]
+            },
+            {
+              "type": "zlink::stream_e2e_client::wait_for_sequence_call_t",
+              "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:30",
+              "scope": "observation",
+              "terminators": ["submit"],
               "callbackTerminators": ["submit"]
             }
           ]
@@ -846,47 +1003,82 @@
       "source": "framework/doc/framework/common/spec/http-client/language-interfaces.ko.md:67-79",
       "languages": {
         ".NET": {
+          "callTypeFilter": {
+            "assemblies": ["Zlink.HttpClient"],
+            "namePatterns": [["ZLinkHttp", "RequestBuilder"]]
+          },
           "callTypes": [
             {
               "type": "Zlink.HttpClient.ZLinkHttpRequestBuilder",
               "source": "framework/languages/dotnet/src/Zlink.HttpClient/ZLinkHttpRequestBuilder.cs:15",
               "terminators": ["Async"],
+              "callbackTerminators": ["Async"],
               "otherMethods": ["AsyncRaw", "Fetch", "DownloadAsync"]
             },
             {
               "type": "Zlink.HttpClient.ZLinkHttpServerRequestBuilder",
               "source": "framework/languages/dotnet/src/Zlink.HttpClient/ZLinkHttpRequestBuilder.cs:509",
               "terminators": ["Async", "Yield"],
+              "callbackTerminators": ["Async"],
               "otherMethods": ["AsyncRaw", "Fetch", "DownloadAsync"]
             }
           ]
         },
         "Java": {
+          "callTypeFilter": {
+            "namePrefix": "ZLink",
+            "nameSuffixes": ["RequestBuilder", "HttpExecutionTurn"],
+            "outputs": ["zlink-http-client"]
+          },
           "callTypes": [
+            {
+              "type": "systems.zlink.httpclient.ZLinkFrameworkHttpExecutionTurn",
+              "source": "framework/languages/java/zlink-http-client/src/main/java/systems/zlink/httpclient/ZLinkFrameworkHttpExecutionTurn.java:12",
+              "scope": "execution-adapter",
+              "terminators": [],
+              "otherMethods": ["async", "callbackScheduler", "yield"]
+            },
+            {
+              "type": "systems.zlink.httpclient.ZLinkHttpExecutionTurn",
+              "source": "framework/languages/java/zlink-http-client/src/main/java/systems/zlink/httpclient/ZLinkHttpExecutionTurn.java:8",
+              "scope": "execution-adapter",
+              "terminators": [],
+              "otherMethods": ["async", "callbackScheduler", "yield"]
+            },
             {
               "type": "systems.zlink.httpclient.ZLinkHttpRequestBuilder",
               "source": "framework/languages/java/zlink-http-client/src/main/java/systems/zlink/httpclient/ZLinkHttpRequestBuilder.java:28",
               "terminators": ["submit"],
+              "callbackTerminators": ["submit"],
               "otherMethods": ["submitRaw", "fetch", "download"]
             },
             {
               "type": "systems.zlink.httpclient.ZLinkHttpServerRequestBuilder",
               "source": "framework/languages/java/zlink-http-client/src/main/java/systems/zlink/httpclient/ZLinkHttpServerRequestBuilder.java:8",
               "terminators": ["submit", "yield"],
+              "callbackTerminators": ["submit"],
               "otherMethods": ["submitRaw"]
             }
           ]
         },
         "Kotlin": {
+          "callTypeFilter": {
+            "facadePackage": "systems.zlink.httpclient.kotlin",
+            "receiverPackage": "systems.zlink.httpclient",
+            "receiverNamePrefix": "ZLinkHttp",
+            "receiverNameSuffix": "RequestBuilder"
+          },
           "callTypes": [
             {
               "type": "systems.zlink.httpclient.ZLinkHttpRequestBuilder",
+              "overloadCounts": {"await": {"regular": 2, "callback": 0}},
               "source": "framework/languages/java/zlink-http-client-kotlin/src/main/kotlin/systems/zlink/httpclient/kotlin/HttpClientCoroutines.kt:35-54",
               "terminators": ["await"],
               "otherMethods": ["awaitRaw", "fetch", "awaitDownload"]
             },
             {
               "type": "systems.zlink.httpclient.ZLinkHttpServerRequestBuilder",
+              "overloadCounts": {"await": {"regular": 2, "callback": 0}},
               "source": "framework/languages/java/zlink-http-client-kotlin/src/main/kotlin/systems/zlink/httpclient/kotlin/HttpClientCoroutines.kt:57-66",
               "terminators": ["await", "yield"]
             }
@@ -898,25 +1090,101 @@
               "type": "ZLinkHttpRequestBuilder",
               "source": "framework/languages/node/packages/http-client/src/request-builder.ts:36",
               "terminators": ["submit"],
+              "callbackTerminators": ["submit"],
               "otherMethods": ["submitRaw", "fetch", "download"]
             }
-          ]
+          ],
+          "callTypeFilter": {
+            "packages": ["http-client"],
+            "namePrefix": "ZLink",
+            "nameSuffix": "RequestBuilder"
+          }
         },
         "C++": {
+          "callTypeFilter": {
+            "includeRoots": ["http-client/include"],
+            "namespacePrefixes": ["zlink::http_client"],
+            "nameSuffix": "request_builder_t",
+            "excludedNamespaceSegments": ["detail"]
+          },
           "callTypes": [
             {
               "type": "zlink::http_client::request_builder_t",
               "source": "framework/languages/cpp/http-client/include/zlink/http_client/contracts/client.hpp:146",
+              "callbackTerminators": ["async"],
               "terminators": ["async", "submit"],
               "otherMethods": ["async_raw", "submit_raw", "fetch", "download"]
             },
             {
               "type": "zlink::http_client::server_request_builder_t",
               "source": "framework/languages/cpp/http-client/include/zlink/http_client/contracts/client.hpp:297",
+              "callbackTerminators": ["async"],
               "terminators": ["async", "submit", "yield"],
               "otherMethods": ["async_raw", "submit_raw", "yield_raw", "fetch", "download"]
             }
           ]
+        }
+      }
+    },
+    "nestjs": {
+      "languages": {
+        "Node.js": {
+          "callTypeFilter": {
+            "packages": ["nestjs"],
+            "namePrefix": "ZLink",
+            "nameSuffix": "RequestBuilder"
+          },
+          "callTypes": [
+            {
+              "type": "ZLinkServerHttpRequestBuilder",
+              "source": "framework/languages/node/packages/nestjs/src/http-client-module.ts:32",
+              "terminators": ["submit", "yield"],
+              "callbackTerminators": ["submit"],
+              "otherMethods": ["submitRaw", "fetch", "download"]
+            }
+          ]
+        }
+      }
+    },
+    "extensions": {
+      "languages": {
+        ".NET": {
+          "callTypeFilter": {
+            "assemblies": ["Zlink.Framework.AspNetCore", "Zlink.Framework.Codecs.MessagePack", "Zlink.Framework.Codecs.Protobuf", "Zlink.Framework.Locations.Etcd", "Zlink.Framework.Locations.Postgresql", "Zlink.Framework.Locations.Redis"],
+            "namePatterns": [["IZLink", "Call"], ["ZLink", "RequestBuilder"]]
+          },
+          "callTypes": []
+        },
+        "Java": {
+          "callTypeFilter": {
+            "namePrefix": "ZLink",
+            "nameSuffix": "Call",
+            "outputs": ["zlink-framework-codec-msgpack", "zlink-framework-codec-protobuf", "zlink-framework-locations-etcd", "zlink-framework-locations-redis", "zlink-framework-spring-boot-starter"]
+          },
+          "callTypes": []
+        },
+        "C++": {
+          "callTypeFilter": {
+            "includeRoots": ["extensions/framework-codec-messagepack/include", "extensions/framework-codec-protobuf/include", "extensions/framework-locations-etcd/include", "extensions/framework-locations-redis/include"],
+            "namespacePrefixes": ["zlink::framework::etcd", "zlink::framework::redis", "zlink::framework_codecs", "zlink::stream_connector::codecs"],
+            "nameSuffix": "_call_t",
+            "excludedNamespaceSegments": ["detail"]
+          },
+          "callTypes": []
+        },
+        "Node.js": {
+          "callTypeFilter": {
+            "packages": [
+              "framework-codec-msgpack",
+              "framework-codec-protobuf",
+              "framework-locations-etcd",
+              "framework-locations-redis",
+              "stream-wire"
+            ],
+            "namePrefix": "ZLink",
+            "nameSuffix": "Call"
+          },
+          "callTypes": []
         }
       }
     }

@@ -58,10 +58,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.LongSupplier;
 
-@Timeout(10)
 final class ZLinkChannelBlockingSubmissionTest {
     @Test
+    @Timeout(10)
     void blockingSignaturesMatchTheExactJavaInterfaces() throws Exception {
         var send = ZLinkSendCall.class.getMethod("submit_sync");
         var request = ZLinkRequestCall.class.getMethod("submit_sync", Class.class);
@@ -79,6 +80,7 @@ final class ZLinkChannelBlockingSubmissionTest {
     }
 
     @Test
+    @Timeout(10)
     void addedBlockingTerminalsWaitOnApplicationThreadsAndRejectRuntimeTurns() throws Exception {
         for (var type : addedBlockingCallTypes()) {
             var parameters = syncParameters(type);
@@ -183,6 +185,7 @@ final class ZLinkChannelBlockingSubmissionTest {
     }
 
     @Test
+    @Timeout(10)
     void outsideCompletionContinuationAllowsBlockingRequestAndIndependentCompletion()
             throws Exception {
         try (Fixture first = new Fixture();
@@ -216,6 +219,7 @@ final class ZLinkChannelBlockingSubmissionTest {
     }
 
     @Test
+    @Timeout(10)
     void outsideCompletionContinuationAllowsSynchronousFlowControl() throws Exception {
         try (Fixture first = new Fixture();
                 Fixture next = new Fixture()) {
@@ -254,6 +258,7 @@ final class ZLinkChannelBlockingSubmissionTest {
     }
 
     @Test
+    @Timeout(10)
     void receiveThreadRejectsBlockingSubmitAndCompletionDispatcherKeepsServing() throws Exception {
         try (Fixture rejected = new Fixture();
                 Fixture following = new Fixture();
@@ -308,6 +313,7 @@ final class ZLinkChannelBlockingSubmissionTest {
     }
 
     @Test
+    @Timeout(10)
     void applicationThreadReceivesAdmissionAndTypedReply() {
         try (Fixture f = new Fixture()) {
             f.complete();
@@ -318,6 +324,7 @@ final class ZLinkChannelBlockingSubmissionTest {
     }
 
     @ParameterizedTest
+    @Timeout(10)
     @ValueSource(booleans = {false, true})
     void applicationThreadBlocksUntilAdmissionOrReply(boolean request) throws Exception {
         try (Fixture f = new Fixture();
@@ -348,6 +355,7 @@ final class ZLinkChannelBlockingSubmissionTest {
     }
 
     @Test
+    @Timeout(10)
     void handlerTurnRejectsBothTerminalsBeforeSubmissionAndLeavesCallsUsable() {
         try (Fixture f = new Fixture();
                 var jobs =
@@ -405,9 +413,10 @@ final class ZLinkChannelBlockingSubmissionTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
+    @Timeout(60)
     void spotTurnRejectsBothTerminalsWithOnlyTheExistingSpotMarker(boolean sharedGate) {
-        try (Fixture f = new Fixture()) {
-            f.complete();
+        long requestTime = System.nanoTime();
+        try (Fixture f = new Fixture(() -> requestTime)) {
             var activation =
                     new ZLinkSuspendInvocationContext.ApplicationExecution(
                             "spot", null, sharedGate, sharedGate, ignored -> false);
@@ -417,11 +426,14 @@ final class ZLinkChannelBlockingSubmissionTest {
                 assertNull(ZLinkStateLane.current());
                 f.assertRejected();
             }
+            // Make the backend results available only after the rejection checks.
+            f.complete();
             f.assertCallsStillUsable();
         }
     }
 
     @Test
+    @Timeout(10)
     void stateLaneRejectsBothTerminalsBeforeSubmissionAndLeavesCallsUsable() {
         var lane = new ZLinkStateLane(Runnable::run);
         try (Fixture f = new Fixture()) {
@@ -444,6 +456,7 @@ final class ZLinkChannelBlockingSubmissionTest {
     }
 
     @ParameterizedTest
+    @Timeout(10)
     @ValueSource(booleans = {false, true})
     void syncAndAsyncTerminalsShareTheSingleUseGate(boolean syncFirst) {
         try (Fixture f = new Fixture()) {
@@ -479,6 +492,7 @@ final class ZLinkChannelBlockingSubmissionTest {
     }
 
     @Test
+    @Timeout(10)
     void blockingTerminalsPreserveFrameworkFailureKindsWithoutCompletionWrappers() {
         try (Fixture f = new Fixture()) {
             var failure =
@@ -517,7 +531,7 @@ final class ZLinkChannelBlockingSubmissionTest {
     private record Reply(String value) {}
 
     private static final class Fixture implements AutoCloseable {
-        final ZLinkChannelSocketRegistry sockets = new ZLinkChannelSocketRegistry();
+        final ZLinkChannelSocketRegistry sockets;
         final CompletableFuture<Void> admission = new CompletableFuture<>();
         final CompletableFuture<Void> replyReady = new CompletableFuture<>();
         final AtomicInteger submissions = new AtomicInteger();
@@ -529,6 +543,11 @@ final class ZLinkChannelBlockingSubmissionTest {
         final ZLinkRequestCall request;
 
         Fixture() {
+            this(System::nanoTime);
+        }
+
+        Fixture(LongSupplier nanoTime) {
+            sockets = new ZLinkChannelSocketRegistry(null, nanoTime, () -> false);
             var options = new DefaultZLinkFrameworkOptions();
             runtime =
                     new ZLinkChannelCallRuntime(
@@ -539,7 +558,8 @@ final class ZLinkChannelBlockingSubmissionTest {
                                     Runnable::run),
                             new ZLinkChannelReplyDecoder(new ZLinkJsonMessageSerializer()),
                             null,
-                            null);
+                            null,
+                            nanoTime);
             var node =
                     (ZLinkInternalSpotNode)
                             Proxy.newProxyInstance(

@@ -8,8 +8,8 @@ const repoRoot = path.resolve(__dirname, '../../../../..');
 const manifestPath = 'framework/doc/contract-inventory/terminators.json';
 const specPath =
   'framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md';
-const frameworkPackage = path.resolve(__dirname, '../../packages/framework');
-const frameworkTsconfigPath = path.resolve(frameworkPackage, '../../tsconfig.base.json');
+const workspace = path.resolve(__dirname, '../..');
+const tsconfigPath = path.join(workspace, 'tsconfig.base.json');
 const callTypeFilter = {
   namePrefix: 'ZLink',
   nameSuffix: 'Call',
@@ -25,7 +25,30 @@ const emptyTerminatorTypes = new Set([
   'ZLinkSpotRelocationReadyCall'
 ]);
 
-const nodeInventory = readJson(path.join(repoRoot, manifestPath)).languages['Node.js'];
+const manifest = readJson(path.join(repoRoot, manifestPath));
+const nodeInventory = manifest.languages['Node.js'];
+const packageFilters = {
+  httpClient: { packages: ['http-client'], namePrefix: 'ZLink', nameSuffix: 'RequestBuilder' },
+  streamConnector: { packages: ['stream-connector'], namePrefix: 'ZlinkStream', nameSuffix: 'Call' },
+  nestjs: { packages: ['nestjs'], namePrefix: 'ZLink', nameSuffix: 'RequestBuilder' },
+  extensions: {
+    packages: [
+      'framework-codec-msgpack',
+      'framework-codec-protobuf',
+      'framework-locations-etcd',
+      'framework-locations-redis',
+      'stream-wire'
+    ],
+    namePrefix: 'ZLink',
+    nameSuffix: 'Call'
+  }
+};
+const publishedDists = Object.values(packageFilters)
+  .flatMap((filter) => filter.packages)
+  .concat('framework')
+  .map((name) => path.resolve(workspace, 'packages', name, 'dist') + path.sep);
+const connectorEmptyTypes = new Set(['ZlinkStreamExpectNoneCall', 'ZlinkStreamSequenceCall']);
+const alternateCallbackNames = { ZlinkStreamRequestCall: ['submitCallback'] };
 const kinds = ['async', 'blocking', 'yield'];
 
 test('Node.js manifest terminator names and intentional absences match §16', () => {
@@ -100,18 +123,55 @@ test('Node.js manifest terminator names and intentional absences match §16', ()
   }
 });
 
+test('Node.js published packages match the scanned inventory', () => {
+  const packages = path.join(workspace, 'packages');
+  const published = fs.readdirSync(packages)
+    .filter((directory) => fs.existsSync(path.join(packages, directory, 'package.json')))
+    .filter((directory) => readJson(path.join(packages, directory, 'package.json')).private !== true)
+    .sort();
+  const scanned = ['framework', ...Object.values(packageFilters).flatMap((filter) => filter.packages)].sort();
+  assert.deepEqual(nodeInventory.publishedPackages, scanned, 'Node.js manifest package list differs from scan');
+  assert.deepEqual(scanned, published, 'Node.js published package list differs from scan');
+});
+
 test('Node.js public call types and terminators match the manifest', () => {
-  assert.deepEqual(nodeInventory.callTypeFilter, callTypeFilter, 'Node.js call type filter');
-  assert.ok(Array.isArray(nodeInventory.callTypes), 'Node.js callTypes must be an array');
+  assertSurface('framework', nodeInventory, callTypeFilter, emptyTerminatorTypes, {});
+});
+
+for (const [key, filter] of Object.entries(packageFilters)) {
+  for (const directory of filter.packages) {
+    test(`Node.js ${directory} public call types and terminators match the manifest`, () => {
+      const inventory = manifest.packages[key].languages['Node.js'];
+      assertSurface(
+        directory, inventory, filter,
+        key === 'streamConnector' ? connectorEmptyTypes : new Set(),
+        key === 'streamConnector' ? alternateCallbackNames : {},
+        key === 'extensions'
+      );
+    });
+  }
+}
+
+function assertSurface(directory, inventory, filter, emptyTypes, alternateCallbacks, allowEmpty = false) {
+  assert.deepEqual(inventory.callTypeFilter, filter, `${directory} call type filter`);
+  assert.ok(Array.isArray(inventory.callTypes), `${directory} callTypes must be an array`);
+  const callbacks = {};
   const expected = new Map();
   const emptyRows = new Set();
   const sectionNames = new Set(
     Object.values(nodeInventory.terminators).filter((name) => name !== null)
   );
-  for (const row of nodeInventory.callTypes) {
+  for (const row of inventory.callTypes) {
     assert.ok(!expected.has(row.type), `Duplicate manifest call type: ${row.type}`);
     const terminators = methodNames(row.terminators, row.type, 'terminators');
     const otherMethods = methodNames(row.otherMethods ?? [], row.type, 'otherMethods');
+    const callbackMethods = methodNames(row.callbackTerminators ?? [], row.type, 'callbackTerminators');
+    const alternate = [...callbackMethods].filter((name) => !sectionNames.has(name)).sort();
+    if (alternate.length) callbacks[row.type] = alternate;
+    assert.ok(
+      [...otherMethods].every((name) => !callbackMethods.has(name)),
+      `${row.type}: otherMethods overlap callbackTerminators`
+    );
     for (const name of terminators) {
       assert.ok(
         sectionNames.has(name),
@@ -125,53 +185,70 @@ test('Node.js public call types and terminators match the manifest', () => {
       );
     }
     if (terminators.size === 0) emptyRows.add(row.type);
-    expected.set(row.type, new Set([...terminators, ...otherMethods]));
+    expected.set(row.type, { methods: new Set([...terminators, ...otherMethods]), callbacks: callbackMethods,
+      overloadCounts: row.overloadCounts ?? {} });
   }
-  assert.deepEqual(emptyRows, emptyTerminatorTypes, 'Node.js call types with empty terminators');
+  assert.deepEqual(emptyRows, emptyTypes, `${directory} call types with empty terminators`);
+  assert.deepEqual(callbacks, alternateCallbacks, `${directory} callback names outside §16`);
 
   const callTypes = new Map();
-  const outsideFilter = new Set();
   const differences = [];
-  for (const [name, { instance, statics }] of publicTypes()) {
-    if (!name.startsWith(callTypeFilter.namePrefix) || !name.endsWith(callTypeFilter.nameSuffix)) {
+  for (const [name, { instance, statics }] of publicTypes(directory, sectionNames)) {
+    for (const method of statics.keys()) {
+      if (sectionNames.has(method)) differences.push(`${name}.${method}: unexpected static §16 method`);
+    }
+    if (!name.startsWith(filter.namePrefix) || !name.endsWith(filter.nameSuffix)) {
       for (const method of instance.keys()) {
-        if (sectionNames.has(method)) outsideFilter.add(`${name}.${method}`);
-      }
-      for (const method of statics.keys()) {
-        if (sectionNames.has(method)) outsideFilter.add(`${name}.${method} (static)`);
+        if (sectionNames.has(method)) differences.push(`${name}.${method}: §16 method is outside the call type filter`);
       }
       continue;
     }
     const methods = new Set();
+    const actualCallbacks = new Set();
+    const overloadCounts = {};
     for (const [method, signatures] of instance) {
-      for (const returnsBuilder of signatures) {
-        if (!returnsBuilder) methods.add(method);
+      for (const signature of signatures.keys()) {
+        if (signature === 'callback') actualCallbacks.add(method);
+        else if (signature !== 'fluent') methods.add(method);
         else if (sectionNames.has(method)) {
           differences.push(`${name}.${method}: §16 terminator returns a call builder`);
         }
       }
+      if (sectionNames.has(method) || actualCallbacks.has(method)) {
+        const regular = signatures.get('terminal') ?? 0;
+        const callback = signatures.get('callback') ?? 0;
+        if (regular > 1 || callback > 1) overloadCounts[method] = { regular, callback };
+      }
     }
-    callTypes.set(name, methods);
+    callTypes.set(name, { methods, callbacks: actualCallbacks, overloadCounts });
   }
 
-  assert.ok(callTypes.size > 0 || expected.size > 0, 'Node.js public call inventory is empty');
-  for (const name of outsideFilter)
-    differences.push(`${name}: §16 method is outside the call type filter`);
-  for (const [name, actualMethods] of callTypes) {
-    const expectedMethods = expected.get(name);
-    if (!expectedMethods) {
+  if (!allowEmpty) {
+    assert.ok(callTypes.size > 0 || expected.size > 0, `${directory} public call inventory is empty`);
+  }
+  for (const [name, actual] of callTypes) {
+    const recorded = expected.get(name);
+    if (!recorded) {
       differences.push(`${name}: public call type is missing from ${manifestPath}`);
       continue;
     }
-    for (const method of expectedMethods) {
-      if (!actualMethods.has(method))
-        differences.push(`${name}.${method}: manifest method is missing from the public call type`);
+    for (const method of new Set([...Object.keys(recorded.overloadCounts), ...Object.keys(actual.overloadCounts)])) {
+      const expectedCount = recorded.overloadCounts[method];
+      const actualCount = actual.overloadCounts[method];
+      if (expectedCount?.regular !== actualCount?.regular ||
+          expectedCount?.callback !== actualCount?.callback) {
+        differences.push(`${name}.${method}: overload counts public ${JSON.stringify(actualCount)}, manifest ${JSON.stringify(expectedCount)}`);
+      }
     }
-    for (const method of actualMethods) {
-      if (!expectedMethods.has(method))
-        differences.push(
-          `${name}.${method}: unexpected public call method is absent from the manifest`
-        );
+    for (const field of ['methods', 'callbacks']) {
+      for (const method of recorded[field]) {
+        if (!actual[field].has(method))
+          differences.push(`${name}.${method}: manifest ${field} entry is missing from the public call type`);
+      }
+      for (const method of actual[field]) {
+        if (!recorded[field].has(method))
+          differences.push(`${name}.${method}: public ${field} entry is missing from the manifest`);
+      }
     }
   }
   for (const name of expected.keys()) {
@@ -179,7 +256,7 @@ test('Node.js public call types and terminators match the manifest', () => {
       differences.push(`${name}: manifest call type is missing from the public API`);
   }
   assert.ok(differences.length === 0, differences.sort().join('\n'));
-});
+}
 
 function readJson(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -196,19 +273,34 @@ function methodNames(values, type, field) {
   return names;
 }
 
-function publicTypes() {
-  const { exports } = readJson(path.join(frameworkPackage, 'package.json'));
-  assert.ok(exports['.'], 'Missing @zlink-systems/framework root export');
+function publicTypes(directory, sectionNames) {
+  const packageRoot = path.join(workspace, 'packages', directory);
+  const { name, exports } = readJson(path.join(packageRoot, 'package.json'));
+  assert.ok(exports['.'], `Missing ${name} root export`);
   const entries = Object.values(exports).map(({ types }) => {
-    assert.ok(types?.endsWith('.d.ts'), 'Expected a .d.ts types condition on the framework export');
-    return path.resolve(frameworkPackage, types);
+    assert.ok(types?.endsWith('.d.ts'), `Expected a .d.ts types condition on the ${name} export`);
+    return path.resolve(packageRoot, types);
   });
-  const config = ts.readConfigFile(frameworkTsconfigPath, ts.sys.readFile);
-  assert.equal(config.error, undefined, `Cannot read ${frameworkTsconfigPath}`);
-  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, path.dirname(frameworkTsconfigPath));
-  assert.deepEqual(parsed.errors, [], `Invalid ${frameworkTsconfigPath}`);
+  const config = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
+  assert.equal(config.error, undefined, `Cannot read ${tsconfigPath}`);
+  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, path.dirname(tsconfigPath));
+  assert.deepEqual(parsed.errors, [], `Invalid ${tsconfigPath}`);
+  // Resolve workspace imports against their built exports, including the separately packed HTTP client.
+  const paths = { ...parsed.options.paths };
+  for (const sibling of fs.readdirSync(path.join(workspace, 'packages'))) {
+    const root = path.join(workspace, 'packages', sibling);
+    const packageFile = path.join(root, 'package.json');
+    if (!fs.existsSync(packageFile)) continue;
+    const siblingPackage = readJson(packageFile);
+    for (const [subpath, { types }] of Object.entries(siblingPackage.exports)) {
+      const specifier = siblingPackage.name + subpath.slice(1);
+      assert.ok(types?.endsWith('.d.ts'), `Expected a .d.ts types condition for ${specifier}`);
+      paths[specifier] = [path.resolve(root, types)];
+    }
+  }
   const program = ts.createProgram(entries, {
     ...parsed.options,
+    paths,
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.Node16,
     moduleResolution: ts.ModuleResolutionKind.Node16,
@@ -218,20 +310,20 @@ function publicTypes() {
   const checker = program.getTypeChecker();
   const surface = new Map();
   const typeFlags = ts.SymbolFlags.Interface | ts.SymbolFlags.Class | ts.SymbolFlags.TypeAlias;
-  const frameworkDist = path.resolve(frameworkPackage, 'dist') + path.sep;
+  const packageDist = path.join(packageRoot, 'dist') + path.sep;
   const pending = [];
   const visited = new Set();
   const enqueue = (type) => { if (type) pending.push(type); };
   for (const entry of entries)
     assert.ok(program.getSourceFile(entry), `Missing ${entry}; run npm run build first`);
   for (const source of program.getSourceFiles().filter((file) =>
-    path.resolve(file.fileName).startsWith(frameworkDist)
+    path.resolve(file.fileName).startsWith(packageDist)
   )) {
     for (const diagnostic of program.getSemanticDiagnostics(source)) {
       const location = diagnostic.file && diagnostic.start !== undefined
         ? `${diagnostic.file.fileName}:${diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start).line + 1}`
         : source.fileName;
-      assert.fail(`Framework dist declaration diagnostic at ${location}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')}`);
+      assert.fail(`${name} dist declaration diagnostic at ${location}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')}`);
     }
   }
   for (const entry of entries) {
@@ -241,12 +333,14 @@ function publicTypes() {
     for (const exported of checker.getExportsOfModule(module)) {
       const symbol =
         exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
-      enqueue({
-        type: symbol.flags & typeFlags
-          ? checker.getDeclaredTypeOfSymbol(symbol)
-          : checker.getTypeOfSymbol(symbol),
-        exportName: exported.name
-      });
+      const type = symbol.flags & typeFlags
+        ? checker.getDeclaredTypeOfSymbol(symbol)
+        : checker.getTypeOfSymbol(symbol);
+      assert.ok(
+        !sectionNames.has(exported.name) || type.getCallSignatures().length === 0,
+        `${name}: exported function ${exported.name} exposes a §16 name outside the call type filter`
+      );
+      enqueue({ type, exportName: exported.name });
     }
   }
   while (pending.length) {
@@ -258,9 +352,16 @@ function publicTypes() {
     for (const argument of type.typeArguments ?? type.aliasTypeArguments ?? []) enqueue({ type: argument });
     const symbol = type.aliasSymbol ?? type.getSymbol?.();
     const declaration = symbol?.getDeclarations()?.find((node) =>
-      path.resolve(node.getSourceFile().fileName).startsWith(frameworkDist)
+      path.resolve(node.getSourceFile().fileName).startsWith(packageDist)
     );
-    if (!declaration && !item.exportName) continue;
+    if (!declaration && !item.exportName) {
+      const publishedDeclaration = symbol?.getDeclarations()?.some((node) =>
+        publishedDists.some((dist) => path.resolve(node.getSourceFile().fileName).startsWith(dist))
+      );
+      assert.ok(!symbol?.name.startsWith('ZLink') || publishedDeclaration,
+        `${name}: return type ${symbol?.name} is outside scanned package dists`);
+      continue;
+    }
     const key = `${declaration?.getSourceFile().fileName ?? item.exportName}:${declaration?.pos ?? ''}:${checker.typeToString(type)}:${item.exportName ?? ''}`;
     if (visited.has(key)) continue;
     visited.add(key);
@@ -317,7 +418,8 @@ function collectMethods(checker, memberType, callType, methods) {
     }
     const signatures = checker.getTypeOfSymbol(member).getCallSignatures();
     if (signatures.length === 0) continue;
-    const returnsBuilder = methods.get(member.name) ?? new Set();
+    const outcomes = methods.get(member.name) ?? new Map();
+    const counts = new Map();
     for (const signature of signatures) {
       const returnType = checker.getReturnTypeOfSignature(signature);
       const declaringNode = signature.getDeclaration()?.parent;
@@ -327,13 +429,23 @@ function collectMethods(checker, memberType, callType, methods) {
       const joinSelf =
         declaringType?.symbol?.name === 'ZLinkActorJoinCall' &&
         returnType === declaringType.typeParameters?.[0];
-      returnsBuilder.add(
+      const returnsBuilder =
         returnOwner === (callType.target ?? callType) ||
           returnOwner === declaringType ||
           checker.typeToString(returnType) === 'this' ||
-          joinSelf
-      );
+          joinSelf;
+      const callback =
+        (returnType.flags & ts.TypeFlags.Void) !== 0 &&
+        signature.getParameters().some((parameter) =>
+          checker.getTypeOfSymbol(parameter).getCallSignatures().length > 0
+        );
+      const kind = returnsBuilder ? 'fluent' : callback ? 'callback' : 'terminal';
+      counts.set(kind, (counts.get(kind) ?? 0) + 1);
     }
-    methods.set(member.name, returnsBuilder);
+    // A generic type may be reached again with different type arguments.
+    for (const [kind, count] of counts) {
+      outcomes.set(kind, Math.max(count, outcomes.get(kind) ?? 0));
+    }
+    methods.set(member.name, outcomes);
   }
 }
