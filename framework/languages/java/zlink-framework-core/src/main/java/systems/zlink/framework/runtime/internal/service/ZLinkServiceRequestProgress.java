@@ -89,6 +89,7 @@ public class ZLinkServiceRequestProgress {
     }
 
     static final class Recording extends ZLinkServiceRequestProgress {
+        private volatile ZLinkTelemetryOwner.Host telemetryHost;
         private String meshName;
         private RoutingId target;
         private long correlation;
@@ -101,6 +102,12 @@ public class ZLinkServiceRequestProgress {
         private volatile long bindingAdmitted;
         private volatile long localDispatch;
         private volatile long replyReceived;
+
+        Recording() {}
+
+        void bindTelemetryHost(ZLinkTelemetryOwner.Host telemetryHost) {
+            this.telemetryHost = telemetryHost;
+        }
 
         @Override
         public void routeSelected(
@@ -231,6 +238,7 @@ public class ZLinkServiceRequestProgress {
             else stage = "peer_admission";
 
             ZLinkTelemetryOwner.logStderr(
+                    telemetryHost,
                     """
                     [zlink.runtime.relocation] node_request_deadline {
                       meshName: %s,

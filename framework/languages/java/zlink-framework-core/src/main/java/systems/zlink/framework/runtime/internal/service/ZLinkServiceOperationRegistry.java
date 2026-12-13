@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.internal.service;
 
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
@@ -41,6 +42,7 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
     private final ZLinkServiceCompletionDispatcher completions =
             ZLinkServiceCompletionDispatcher.INSTANCE;
     private final ZLinkStateLane owner;
+    private final ZLinkTelemetryOwner.Host telemetryHost;
     private final ConcurrentHashMap<UUID, Entry<?>> pending;
     private final Throwable closeFailure;
     // SPOT requests submitted with a caller registry still settle in that registry.
@@ -203,8 +205,36 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
             Supplier<? extends Throwable> timeoutFailure,
             LongSupplier nanoTime,
             ConcurrentHashMap<UUID, Entry<?>> pending) {
+        this(owner, maintenanceFactory, closeFailure, timeoutFailure, nanoTime, pending, null);
+    }
+
+    public ZLinkServiceOperationRegistry(
+            ZLinkStateLane owner,
+            Throwable closeFailure,
+            Supplier<? extends Throwable> timeoutFailure,
+            LongSupplier nanoTime,
+            ZLinkTelemetryOwner.Host telemetryHost) {
+        this(
+                owner,
+                Thread.ofVirtual().name("zlink-jvm-operation-maintenance").factory(),
+                closeFailure,
+                timeoutFailure,
+                nanoTime,
+                new ConcurrentHashMap<>(),
+                telemetryHost);
+    }
+
+    private ZLinkServiceOperationRegistry(
+            ZLinkStateLane owner,
+            ThreadFactory maintenanceFactory,
+            Throwable closeFailure,
+            Supplier<? extends Throwable> timeoutFailure,
+            LongSupplier nanoTime,
+            ConcurrentHashMap<UUID, Entry<?>> pending,
+            ZLinkTelemetryOwner.Host telemetryHost) {
         this.pending = Objects.requireNonNull(pending, "pending");
         this.owner = Objects.requireNonNull(owner, "owner");
+        this.telemetryHost = telemetryHost;
         this.maintenanceFactory = Objects.requireNonNull(maintenanceFactory, "maintenanceFactory");
         this.closeFailure = Objects.requireNonNull(closeFailure, "closeFailure");
         this.timeoutFailure = Objects.requireNonNull(timeoutFailure, "timeoutFailure");
@@ -389,6 +419,8 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         Objects.requireNonNull(completion, "completion");
         if (!completion.id().equals(id))
             throw new IllegalArgumentException("receiver and operation identities differ");
+        if (completion instanceof ObservedOperation<?> observed)
+            observed.progress.bindTelemetryHost(telemetryHost);
         var registration =
                 submitOwnerTurn(
                         () -> {
@@ -1128,11 +1160,12 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
     }
 
     private static final class ObservedOperation<T> extends Operation<T> {
-        private final ZLinkServiceRequestProgress.Recording progress =
-                new ZLinkServiceRequestProgress.Recording();
+        private final ZLinkServiceRequestProgress.Recording progress;
 
-        private ObservedOperation(UUID id, BiConsumer<CompletableFuture<T>, Throwable> observer) {
+        private ObservedOperation(
+                UUID id, BiConsumer<CompletableFuture<T>, Throwable> observer) {
             super(true, id, observer);
+            progress = new ZLinkServiceRequestProgress.Recording();
         }
 
         @Override
