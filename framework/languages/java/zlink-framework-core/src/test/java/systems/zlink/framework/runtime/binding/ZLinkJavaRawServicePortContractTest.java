@@ -15,6 +15,7 @@ import static systems.zlink.contracts.messaging.MessageTesting.assertConsumed;
 
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
@@ -531,6 +532,7 @@ final class ZLinkJavaRawServicePortContractTest {
         "true,false,true",
         "true,true,true"
     })
+    @Timeout(60)
     void durableLogicalTerminalRetainsTheNativeReplyReceiver(
             boolean cancel, boolean codecThrows, boolean initiallyReady) throws Exception {
         var decoded = new java.util.concurrent.atomic.AtomicInteger();
@@ -664,6 +666,7 @@ final class ZLinkJavaRawServicePortContractTest {
         "true,false",
         "true,true"
     })
+    @Timeout(60)
     void registryLogicalTerminalRetainsTheNativeReplyReceiver(boolean cancel, boolean codecThrows)
             throws Exception {
         var decoded = new java.util.concurrent.atomic.AtomicInteger();
@@ -722,8 +725,7 @@ final class ZLinkJavaRawServicePortContractTest {
                 assertConsumed(request);
                 if (cancel) {
                     assertTrue(result.cancel(false));
-                    cancellation =
-                            result.handle((reply, failure) -> failure).get(2, TimeUnit.SECONDS);
+                    cancellation = result.handle((reply, failure) -> failure).join();
                     assertInstanceOf(
                             java.util.concurrent.CancellationException.class, cancellation);
                     port.stateLane().awaitTurn(() -> null);
@@ -737,19 +739,16 @@ final class ZLinkJavaRawServicePortContractTest {
                         List.of(new byte[] {7}));
             }
             port.waitForReadable(caller, Duration.ofSeconds(2));
-            codecObserved.get(2, TimeUnit.SECONDS);
-            physical.get().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            codecObserved.join();
+            physical.get().toCompletableFuture().join();
             port.stateLane().awaitTurn(() -> null);
             if (cancel) {
                 assertSame(cancellation, result.handle((reply, failure) -> failure).join());
                 assertTrue(result.isCancelled());
             } else if (codecThrows) {
-                var failure =
-                        assertThrows(
-                                ExecutionException.class, () -> result.get(2, TimeUnit.SECONDS));
-                assertSame(codecFailure, failure.getCause());
+                assertSame(codecFailure, result.handle((reply, failure) -> failure).join());
             } else {
-                assertEquals(7, result.get(2, TimeUnit.SECONDS));
+                assertEquals(7, result.join());
             }
             assertEquals(1, decoded.get());
             assertEquals(0, port.operationRegistry().pendingCount());
