@@ -497,11 +497,22 @@ TEST_F (LocationAggregateInventory, CleanupFailsAfterInventoryVersionRestartLimi
     provider.bump_inventory_key = prefix + "root";
     provider.bump_inventory_version = true;
     provider.bump_inventory_version_repeated = true;
+    const auto before = std::get<store_scan_page_t> (
+                          provider.inner.scan ({prefix, {}, 64}).result ().value ())
+                          .items;
 
     const auto cleaned = repository.delete_relocation_inventory (fence).result ();
     ASSERT_FALSE (cleaned);
     EXPECT_EQ (cleaned.error_kind (), framework_error_kind_t::unavailable);
     EXPECT_EQ (provider.scan_calls, 9u);
+    const auto after = std::get<store_scan_page_t> (
+                         provider.inner.scan ({prefix, {}, 64}).result ().value ())
+                         .items;
+    ASSERT_EQ (after.size (), before.size ());
+    for (std::size_t index = 0; index < before.size (); ++index) {
+        EXPECT_EQ (after[index].key.value, before[index].key.value);
+        EXPECT_EQ (after[index].value.bytes, before[index].value.bytes);
+    }
 }
 
 TEST_F (LocationAggregateInventory, CleanupRestartsWhenInventoryScanExpires)
