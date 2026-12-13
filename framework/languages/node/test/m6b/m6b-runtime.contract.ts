@@ -7108,12 +7108,15 @@ test('raw backend dispatches Spot requests and Actor sends through M6B owners', 
       'resumed-session-message'
     ]);
 
-    // Each typed close terminal requests the existing monitor-driven lifecycle.
-    for (const terminal of [
-      SubmitResult.NotConnected,
-      SubmitResult.NotFound,
-      SubmitResult.Terminated
-    ]) {
+    // Each typed terminal is returned as is. A lost peer route (NotConnected,
+    // or Core NotFound for a removed RID) requests the existing monitor-driven
+    // close. A local Terminated socket is shutting down and needs no peer
+    // disconnect (01-submit-and-completion §7 :296-297, #30, #265).
+    for (const [terminal, reported] of [
+      [SubmitResult.NotConnected, SubmitResult.NotConnected],
+      [SubmitResult.NotFound, SubmitResult.NotFound],
+      [SubmitResult.Terminated, SubmitResult.Terminated]
+    ] as const) {
       streamState.nextSubmitError = new SubmitError(terminal);
       assert.equal(
         await backend.sendActorBoundSession(
@@ -7121,10 +7124,10 @@ test('raw backend dispatches Spot requests and Actor sends through M6B owners', 
           binding.bindingGeneration,
           boundSessionFrame(`close-terminal-${terminal}`)
         ),
-        terminal
+        reported
       );
     }
-    assert.equal(streamState.disconnectCount, 3);
+    assert.equal(streamState.disconnectCount, 2);
 
     // Non-terminal/programming errors are not converted into session close.
     const unknownDeliveryError = new Error('unknown STREAM delivery failure');
