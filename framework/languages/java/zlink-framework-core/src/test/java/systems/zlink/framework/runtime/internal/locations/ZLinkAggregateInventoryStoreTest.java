@@ -24,6 +24,12 @@ import systems.zlink.framework.locationprovider.ZLinkStorePut;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
+import systems.zlink.framework.locationprovider.ZLinkLocationStore;
+import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
+import systems.zlink.framework.locationprovider.ZLinkStoreReadResult;
+import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
@@ -36,6 +42,7 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletionStage;
 import java.util.stream.Stream;
 
 final class ZLinkAggregateInventoryStoreTest {
@@ -516,6 +523,42 @@ final class ZLinkAggregateInventoryStoreTest {
                                 .toCompletableFuture()
                                 .join();
         assertTrue(remaining.value().items().isEmpty());
+    }
+
+    @Test
+    void cleanupUsesSmallScanPagesAndDeletesEveryInventoryValue() {
+        var backing = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ScanLimitProvider(backing);
+        var participants = new ArrayList<ZLinkAggregateParticipant>();
+        for (int index = 0; index < 100; index++) {
+            participants.add(new ZLinkAggregateParticipant(
+                    "zla1:a:9:page-%03d".formatted(index), index + 1L, index + 2L,
+                    "v" + index, ZLinkAuthorityGenerationTransition.NEW_OWNER,
+                    new byte[] {(byte) index}, new byte[] {(byte) (index + 1)}));
+        }
+        var request = new ZLinkAggregatePrepareRequest(UUID.randomUUID(), 3, participants,
+                new ZLinkMeshNodeDescriptorKey("game", RoutingId.from("node-b")), 1,
+                ZLinkPlacementCapacityBundle.actor(100), new ZLinkLocationOwnerToken("owner-b", 1));
+        var fence = new ZLinkAggregateFence(request.aggregateId(), 3);
+        var store = new ZLinkAggregateInventoryStore(provider);
+        store.store(request, () -> false).toCompletableFuture().join();
+        store.delete(fence, () -> false).toCompletableFuture().join();
+        assertTrue(provider.maxLimit <= 64);
+        assertTrue(backing.scan(new ZLinkStoreScanRequest("zlink:v11:aggregate-inventory:" +
+                fence.aggregateId() + ":3:", null, 1_000), () -> false).toCompletableFuture().join()
+                instanceof ZLinkStoreScanPageResult page && page.value().items().isEmpty());
+    }
+
+    private static final class ScanLimitProvider implements ZLinkLocationStore {
+        private final ZLinkLocationStore delegate;
+        private int maxLimit;
+        private ScanLimitProvider(ZLinkLocationStore delegate) { this.delegate = delegate; }
+        public CompletionStage<ZLinkStoreReadResult> read(ZLinkStoreKey key, ZLinkStoreCancellation c) { return delegate.read(key, c); }
+        public CompletionStage<ZLinkStoreWriteResult> write(ZLinkStoreWriteRequest request, ZLinkStoreCancellation c) { return delegate.write(request, c); }
+        public CompletionStage<ZLinkStoreScanResult> scan(ZLinkStoreScanRequest request, ZLinkStoreCancellation c) {
+            maxLimit = Math.max(maxLimit, request.limit());
+            return delegate.scan(request, c);
+        }
     }
 
     private static Stream<JsonNode> nodes(JsonNode array) {
