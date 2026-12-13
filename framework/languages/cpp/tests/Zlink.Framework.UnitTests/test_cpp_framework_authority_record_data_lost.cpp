@@ -328,7 +328,7 @@ int main ()
         const auto bytes = std::as_bytes (std::span (text));
         const std::string prefix = std::string ("authority") + '\0' + "spot" + '\0';
         const store_key_t malformed{prefix};
-        const auto normal = spot_authority_key ("spot");
+        const store_key_t normal{prefix + "spot"};
         store_write_request_t seed;
         for (const auto &key : {malformed, normal})
             seed.mutations.push_back (store_put_t{key, {bytes.begin (), bytes.end ()}, std::nullopt});

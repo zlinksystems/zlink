@@ -72,8 +72,12 @@ class observed_inventory_store_t final : public location_store_t
         if (request.prefix.starts_with (inventory_prefix_base)) {
             max_scan_limit = std::max (max_scan_limit, request.limit);
             ++scan_calls;
+            if (expire_next_inventory_scan) {
+                expire_next_inventory_scan = false;
+                co_return store_scan_expired_t{};
+            }
         }
-        return inner.scan (std::move (request));
+        co_return co_await inner.scan (std::move (request));
     }
 
     task_t<store_write_result_t> write (store_write_request_t request) override
@@ -118,6 +122,7 @@ class observed_inventory_store_t final : public location_store_t
     std::string bump_inventory_key;
     bool bump_inventory_version = false;
     bool bump_inventory_version_repeated = false;
+    bool expire_next_inventory_scan = false;
     bool interrupt_before_delete = false;
     std::optional<std::string> interrupt_after_put;
     std::optional<std::string> interrupted_read;
@@ -494,9 +499,27 @@ TEST_F (LocationAggregateInventory, CleanupFailsAfterInventoryVersionRestartLimi
     provider.bump_inventory_version_repeated = true;
 
     const auto cleaned = repository.delete_relocation_inventory (fence).result ();
-    ASSERT_TRUE (cleaned);
-    EXPECT_FALSE (cleaned.value ());
+    ASSERT_FALSE (cleaned);
+    EXPECT_EQ (cleaned.error_kind (), framework_error_kind_t::unavailable);
     EXPECT_EQ (provider.scan_calls, 9u);
+}
+
+TEST_F (LocationAggregateInventory, CleanupRestartsWhenInventoryScanExpires)
+{
+    observed_inventory_store_t provider;
+    provider_location_repository_t repository (provider);
+    aggregate_fence_t fence;
+    std::string prefix;
+    store_key_t aggregate;
+    ASSERT_TRUE (prepare_inventory (repository, fence, prefix, aggregate, true));
+    provider.expire_next_inventory_scan = true;
+
+    const auto cleaned = repository.delete_relocation_inventory (fence).result ();
+    ASSERT_TRUE (cleaned);
+    EXPECT_TRUE (cleaned.value ());
+    EXPECT_EQ (provider.scan_calls, 2u);
+    const auto remaining = provider.scan ({prefix, {}, 64}).result ().value ();
+    EXPECT_TRUE (std::get<store_scan_page_t> (remaining).items.empty ());
 }
 
 TEST_F (LocationAggregateInventory, ProviderRejectsUnprojectableRelocationPayload)
