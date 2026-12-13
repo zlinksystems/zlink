@@ -44,6 +44,8 @@ final class ZLinkAggregateInventoryStore {
     static final int MAX_PAGE_ENTRIES = 1_024;
     static final int MAX_PAGE_BYTES = 1 << 20;
     private static final int MAX_TREE_LEVELS = 32;
+    // How many times one cleanup restarts after an expired scan or a conflicting delete.
+    private static final int MAX_CLEANUP_RESTARTS = 8;
     private static final String PREFIX = "zlink:v11:aggregate-inventory:";
     private static final HexFormat HEX = HexFormat.of();
     private static final ObjectMapper JSON =
@@ -556,7 +558,7 @@ final class ZLinkAggregateInventoryStore {
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkStoreScanExpired) {
-                                if (restartCount >= 8) {
+                                if (restartCount >= MAX_CLEANUP_RESTARTS) {
                                     return failed(
                                             new IllegalStateException(
                                                     "aggregate inventory cleanup scan repeatedly"
@@ -588,7 +590,7 @@ final class ZLinkAggregateInventoryStore {
                                                                         ZLinkStoreWriteApplied) {
                                                                     return completed(null);
                                                                 }
-                                                                if (restartCount >= 8) {
+                                                                if (restartCount >= MAX_CLEANUP_RESTARTS) {
                                                                     return failed(
                                                                             new IllegalStateException(
                                                                                     "aggregate"
@@ -636,7 +638,7 @@ final class ZLinkAggregateInventoryStore {
                                                 if (write instanceof ZLinkStoreWriteApplied) {
                                                     return completed(null);
                                                 }
-                                                if (restartCount >= 8) {
+                                                if (restartCount >= MAX_CLEANUP_RESTARTS) {
                                                     return failed(
                                                             new IllegalStateException(
                                                                     "aggregate inventory cleanup"
