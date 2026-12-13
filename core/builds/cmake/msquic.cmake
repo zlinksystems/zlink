@@ -77,6 +77,9 @@ function(zlink_add_msquic)
     # C28020 (SAL range of the QuicVarIntSize argument) in crypto_tls.c, which
     # msquic v2.6.5 does not address; keep every other analysis warning fatal.
     target_compile_options(core PRIVATE /wd28020)
+    # msquic_winuser.h's inline QuicAddr* helpers call ntdll's RtlIpv4/6
+    # string functions, so every target that includes msquic.h needs ntdll.
+    target_link_libraries(msquic INTERFACE ntdll)
     set_property(TARGET OpenSSLQuic APPEND PROPERTY INTERFACE_LINK_LIBRARIES
       ws2_32 crypt32 advapi32 user32)
     return()
