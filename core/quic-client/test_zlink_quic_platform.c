@@ -237,7 +237,8 @@ static void test_udp_and_wake(quic_platform_wake wake)
     } else {
         CHECK(result == QUIC_PLATFORM_FATAL && !udp.read_ready);
     }
-    puts("PASS ICMP Port Unreachable: fatal connected UDP error");
+    printf("PASS ICMP Port Unreachable: fatal connected UDP error at %s\n",
+           result == QUIC_PLATFORM_OK ? "receive" : "wait");
 #else
     CHECK(result == QUIC_PLATFORM_FATAL && !udp.read_ready);
     puts("PASS ICMP Port Unreachable: wait FATAL, no readiness");
