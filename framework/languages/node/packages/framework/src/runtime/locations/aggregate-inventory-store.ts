@@ -283,7 +283,11 @@ export class ZLinkAggregateInventoryStore {
           ),
           signal
         );
-        if (result.kind === 'conflict') return;
+        if (result.kind === 'conflict') {
+          throw new AggregateInventoryCleanupRestartError(
+            'Aggregate inventory delete conflicted with a newer store version.'
+          );
+        }
         if (result.kind !== 'applied') throw new Error('Aggregate inventory cleanup failed.');
       }
     }
@@ -296,6 +300,11 @@ export class ZLinkAggregateInventoryStore {
           ),
           signal
         );
+        if (result.kind === 'conflict') {
+          throw new AggregateInventoryCleanupRestartError(
+            'Aggregate inventory record delete conflicted with a newer store version.'
+          );
+        }
         if (result.kind !== 'applied') return;
       } else {
         this.deleteLocalAggregate?.(fence);

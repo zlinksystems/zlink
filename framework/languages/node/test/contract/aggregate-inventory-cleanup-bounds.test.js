@@ -78,6 +78,80 @@ function trackedProvider(provider, { mutateReadKey, alwaysChange = false } = {})
   };
 }
 
+function mutateBeforeFirstDelete(provider, changedKey, changedBytes) {
+  let mutated = false;
+  let readCount = 0;
+  const readVersions = [];
+  let versionAfterMutation;
+  const read = provider.read.bind(provider);
+  const write = provider.write.bind(provider);
+  return {
+    provider: {
+      ...provider,
+      async read(key, signal) {
+        const result = await read(key, signal);
+        if (key.value === changedKey && result.kind === 'found') {
+          readCount++;
+          readVersions.push(result.value.version.value);
+        }
+        return result;
+      },
+      async write(request, signal) {
+        if (!mutated && request.mutations.some(({ kind }) => kind === 'delete')) {
+          mutated = true;
+          await write({ conditions: [], mutations: [{ kind: 'put', key: storeKey(changedKey), bytes: changedBytes }] }, signal);
+          const current = await read(storeKey(changedKey), signal);
+          versionAfterMutation = current.kind === 'found' ? current.value.version.value : undefined;
+        }
+        return write(request, signal);
+      },
+      scan: provider.scan.bind(provider)
+    },
+    counts: () => ({ mutated, readCount, readVersions, versionAfterMutation })
+  };
+}
+
+for (const differentBytes of [false, true]) {
+  test(`X01 cleanup restarts after delete conflict (${differentBytes ? 'changed' : 'same'} bytes)`, async () => {
+    const provider = new ZLinkInMemoryProviderLocationStore();
+    const { fence, records } = cleanupFixture();
+    await populate(provider, records);
+    const changedKey = [...records.keys()].find((key) => key.endsWith(':0:authorityPayload'));
+    const originalBytes = records.get(changedKey);
+    const replacementBytes = differentBytes ? Buffer.from(originalBytes).map((value, index) => index === 0 ? value ^ 1 : value) : originalBytes;
+    const tracked = mutateBeforeFirstDelete(provider, changedKey, replacementBytes);
+    const inventory = new ZLinkAggregateInventoryStore(tracked.provider, () => 'committed');
+    const initialValues = new Map();
+    for (const key of records.keys()) initialValues.set(key, await provider.read(storeKey(key)));
+
+    if (differentBytes) {
+      await assert.rejects(
+        inventory.deleteIfAggregateMissing(fence),
+        (error) => error.kind === ZLinkFrameworkErrorKind.DataLost
+      );
+      for (const key of records.keys()) {
+        const after = await provider.read(storeKey(key));
+        assert(after.kind === 'found', `record preserved: ${key}`);
+        if (key === changedKey) {
+          assert.deepEqual(Buffer.from(after.value.bytes), Buffer.from(replacementBytes));
+          assert.equal(after.value.version.value, tracked.counts().versionAfterMutation);
+        } else {
+          const before = initialValues.get(key);
+          assert(before.kind === 'found');
+          assert.deepEqual(Buffer.from(after.value.bytes), Buffer.from(before.value.bytes));
+          assert.equal(after.value.version.value, before.value.version.value);
+        }
+      }
+    } else {
+      await inventory.deleteIfAggregateMissing(fence);
+      assert(tracked.counts().readCount >= 2, 'changed key is reread during restarted validation');
+      assert.equal(tracked.counts().readVersions[1], tracked.counts().versionAfterMutation);
+      for (const key of records.keys()) assert.equal((await provider.read(storeKey(key))).kind, 'missing');
+    }
+    assert(tracked.counts().mutated);
+  });
+}
+
 test('X01 cleanup bounds simultaneous inventory reads for two-level-1025', async () => {
   const provider = new ZLinkInMemoryProviderLocationStore();
   const { fence, records } = cleanupFixture();
