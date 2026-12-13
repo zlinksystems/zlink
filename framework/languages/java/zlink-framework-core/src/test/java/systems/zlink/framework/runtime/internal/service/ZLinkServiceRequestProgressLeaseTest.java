@@ -38,7 +38,8 @@ class ZLinkServiceRequestProgressLeaseTest {
     }
 
     private static long countReports(ByteArrayOutputStream output) {
-        return output.toString(StandardCharsets.UTF_8).lines()
+        return output.toString(StandardCharsets.UTF_8)
+                .lines()
                 .filter(line -> line.equals(MARKER + " {"))
                 .count();
     }
