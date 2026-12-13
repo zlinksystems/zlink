@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using Zlink.Framework.Runtime.Spots;
 
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+
 namespace Zlink.Framework.Runtime.Host;
 
 internal sealed partial class ZLinkFrameworkRuntime
@@ -302,7 +304,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         IReadOnlyList<Message> parts,
         bool request,
         TimeSpan timeout,
-        ReadOnlyMemory<byte> metadata,
+        Pb.MetadataFrame? metadata,
         CancellationToken cancellationToken,
         ulong? activationDeadlineUnixMs = null,
         ZLinkRequestAdmission? requestAdmission = null
@@ -409,7 +411,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                         parts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()).ToArray(),
                         request,
                         deadlineUnixMs,
-                        metadata.IsEmpty ? null : metadata,
+                        metadata,
                         cancellationToken,
                         requestAdmission: requestAdmission
                     )

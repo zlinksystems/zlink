@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Identifiers;
@@ -766,7 +765,7 @@ internal sealed partial class ZLinkFrameworkRuntime
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (stage.Envelope.CanonicalLogicalStream.IsEmpty)
+        if (!stage.Envelope.IsCanonicalStream)
         {
             if (capturedReply is not null)
                 throw new ZLinkRelocationDataLostException(

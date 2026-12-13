@@ -217,7 +217,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             var terminal = await terminalGate.Writing.Task.WaitAsync(timeout);
             Assert.Equal(requester.LocalNodeRid, RoutingId.FromHex(terminal.Entry.Source.NodeRid));
             var pending = Assert.Single(
-                await repository.ReadRelocationRepliesAsync(terminal.RelocationId, default)
+                await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(locations, terminal.RelocationId, default)
             );
             Assert.Equal(terminal.Key, pending.Key);
             Assert.Equal(ZLinkRelocationCompletionDelivery.Pending, pending.Entry.Delivery);
@@ -248,7 +248,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.Equal(
                 terminal,
                 Assert.Single(
-                    await repository.ReadRelocationRepliesAsync(terminal.RelocationId, default)
+                    await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(locations, terminal.RelocationId, default)
                 )
             );
         }

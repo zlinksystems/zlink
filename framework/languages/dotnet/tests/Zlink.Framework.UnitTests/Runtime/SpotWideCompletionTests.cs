@@ -14,6 +14,7 @@ public sealed partial class HostRelocationSealStageTests
         var trace = new RelocationBehaviorTrace { SourceActorCaptureGate = capture.Task };
         CommitResponseGateStore? publication = null;
         ZLinkProviderLocationRepository? repository = null;
+        IZLinkLocationStore? replyProvider = null;
         Guid relocationId = Guid.Empty;
         var timeout = TimeSpan.FromSeconds(10);
 
@@ -38,7 +39,7 @@ public sealed partial class HostRelocationSealStageTests
                     _ = await publication!.Committed.Task.WaitAsync(timeout);
                     Assert.False(reply.IsCompleted);
                     var row = Assert.Single(
-                        await repository!.ReadRelocationRepliesAsync(relocationId, default)
+                        await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(replyProvider!, relocationId, default)
                     );
                     Assert.Equal(ZLinkRelocationCompletionDelivery.Pending, row.Entry.Delivery);
 
@@ -66,6 +67,7 @@ public sealed partial class HostRelocationSealStageTests
             },
             (inner, actorId, _) =>
             {
+                replyProvider = inner;
                 repository = new ZLinkProviderLocationRepository(inner);
                 return publication = new CommitResponseGateStore(
                     inner,

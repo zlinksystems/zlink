@@ -154,6 +154,7 @@ internal sealed class ZLinkInstanceSpotSendCall<TMessage>(
                     target.MeshName,
                     ZLinkMessageNameResolver.ResolveFromMessage(message)
                 );
+                var metadata = ZLinkCallMetadata.Encode(_metadata);
                 var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
                     header,
                     message,
@@ -165,7 +166,7 @@ internal sealed class ZLinkInstanceSpotSendCall<TMessage>(
                         parts,
                         request: false,
                         activationTimeout,
-                        ZLinkCallMetadata.Encode(_metadata),
+                        metadata,
                         cancellationToken,
                         activationDeadlineUnixMs: activationDeadlineUnixMs
                     )
@@ -342,6 +343,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
                     ZLinkMessageNameResolver.ResolveFromMessage(request),
                     activationTimeout
                 );
+                var metadata = ZLinkCallMetadata.Encode(_metadata);
                 var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
                     header,
                     request,
@@ -353,7 +355,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
                         parts,
                         request: true,
                         activationTimeout,
-                        ZLinkCallMetadata.Encode(_metadata),
+                        metadata,
                         cancellationToken,
                         requestAdmission: requestAdmission
                     )

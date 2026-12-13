@@ -1,10 +1,10 @@
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -129,7 +129,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             if (request is not null)
             {
                 var publication = Assert.IsType<ZLinkAuthorityRelocation>(atCallback);
-                Assert.Equal(ServiceWireCodec.RelocationPhase.Activated, publication.Phase);
+                Assert.Equal(Pb.RelocationPhase.Activated, publication.Phase);
                 await handlerEntered.Task.WaitAsync(timeout);
                 await store.TargetCleaningStarted.Task.WaitAsync(timeout);
                 Assert.Equal(atCallback, await ReadRelocationAsync());
@@ -138,7 +138,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 await WaitForSteadyActorAuthorityAsync(store, actorId).WaitAsync(timeout);
                 Assert.Null(await ReadRelocationAsync());
                 var row = Assert.Single(
-                    await authority.ReadRelocationRepliesAsync(publication.RelocationId, default)
+                    await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(store, publication.RelocationId, default)
                 );
                 Assert.Equal(ZLinkRelocationCompletionDelivery.Accepted, row.Entry.Delivery);
                 Assert.False(request.IsCompleted);
@@ -148,7 +148,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             else
             {
                 var publication = Assert.IsType<ZLinkAuthorityRelocation>(atCallback);
-                Assert.Equal(ServiceWireCodec.RelocationPhase.Activated, publication.Phase);
+                Assert.Equal(Pb.RelocationPhase.Activated, publication.Phase);
                 Assert.False(handlerEntered.Task.IsCompleted);
             }
 

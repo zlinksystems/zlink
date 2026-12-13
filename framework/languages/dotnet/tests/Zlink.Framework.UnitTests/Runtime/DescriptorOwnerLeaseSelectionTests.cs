@@ -1,6 +1,6 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
@@ -743,10 +743,9 @@ public sealed partial class EntrySpotActorDispatchTests
                 var envelope = ZLinkActorCreationTerminalCodec.Encode(
                     new ActorCreateOperationTerminal(
                         RequestResult.Ok,
-                        ServiceWireConstants.FrameworkErrorCode.None,
+                        Pb.FrameworkErrorCode.Unspecified,
                         new ActorCreateCompletion(ActorCreateResult.Created, actor)
-                    ),
-                    runtime.Registration.Codecs
+                    )
                 );
                 var reservation = new ZLinkObjectReservation(
                     ZLinkActorAuthorityPayloadCodec.AuthorityKey(submittedActorId),

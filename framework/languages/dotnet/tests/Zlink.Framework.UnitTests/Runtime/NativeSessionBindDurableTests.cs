@@ -1,6 +1,8 @@
+using Google.Protobuf;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
@@ -666,8 +668,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 0,
                 0,
                 0,
-                new Dictionary<byte, byte[]>(),
-                Array.Empty<byte>()
+                null
             ),
         };
         peers.Add(sourceRid, peer);
@@ -675,7 +676,7 @@ public sealed partial class StatefulServiceRuntimeTests
             node.TryClaimIngressSource(
                 sourceRid,
                 routeGeneration,
-                ServiceWireConstants.Command.BoundSessionBind,
+                WireCommand.BoundSessionBind,
                 out var sourceGeneration
             )
         );
@@ -713,7 +714,7 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         var reply = await terminal.Completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(
-            (ServiceWireCodec.RequestTerminalResult.Ok, ServiceWireCodec.FrameworkErrorCode.None),
+            (Pb.RequestTerminalResult.Ok, Pb.FrameworkErrorCode.Unspecified),
             (reply.TerminalResult, reply.FailureCode)
         );
     }
@@ -757,7 +758,7 @@ public sealed partial class StatefulServiceRuntimeTests
         var sourceRid = RoutingId.From("bind-failure-source");
         InvokeBindControl(node, sourceRid, 17, replyToken, terminal);
         var reply = await terminal.Completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(ServiceWireCodec.RequestTerminalResult.InternalError, reply.TerminalResult);
+        Assert.Equal(Pb.RequestTerminalResult.InternalError, reply.TerminalResult);
         var failures = events.Where(item =>
             Equals(item.GetTagItem("event_id"), "zlink.message_flow")
             && Equals(item.GetTagItem("packet_name"), "BoundSessionBind")
@@ -842,24 +843,23 @@ public sealed partial class StatefulServiceRuntimeTests
     )
     {
         var request = CanonicalBindRequest(node.RoutingId, 7);
-        var encoded = ServiceWireCodec.EncodeBoundSessionBind38(
-            request,
-            ServiceWireCodec.DecodeContext.Empty
-        );
-        using var head = Message.From(encoded[0]);
+        var encoded = ZLinkServiceWireCodec.EncodeBoundSessionBind(request);
+        using var head = Message.From(encoded);
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(encoded, 1, out var wire, out _));
+        Assert.True(ZLinkManagedMeshNode.MatchesIngressTransfer(
+            wire.CommandCase, default, ReceivedMessageType.Request, hasReplyToken: replyToken != default
+        ));
         var handled = node.ProcessInfrastructureControl(
             source,
             23UL,
             sourceGeneration,
-            replyToken,
             new[] { head },
-            encoded[0],
             () =>
             {
                 beforeBind?.Invoke();
                 return reply;
             },
-            null!
+            null!, wire
         );
         Assert.True(handled);
     }
@@ -888,7 +888,7 @@ public sealed partial class StatefulServiceRuntimeTests
     private sealed class CapturedBindReply : ReplyOperation, ReplySubmitOperation
     {
         private readonly List<Message> _parts = [];
-        internal TaskCompletionSource<ServiceWireCodec.Reply20> Completed { get; } =
+        internal TaskCompletionSource<Pb.Reply> Completed { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public ReplySubmitOperation Message(Message message)
@@ -897,16 +897,14 @@ public sealed partial class StatefulServiceRuntimeTests
             return this;
         }
 
-        public void Submit() =>
-            Completed.TrySetResult(
-                ServiceWireCodec.DecodeReply20(
-                    _parts.Select(part => part.ToArray()).ToArray(),
-                    ServiceWireCodec.DecodeContext.Empty with
-                    {
-                        OriginalOperationKind = ServiceWireCodec.MeshOperationKind.StreamBind,
-                    }
-                )
-            );
+        public void Submit()
+        {
+            Assert.True(ZLinkServiceWireCodec.TryDecodeBoundSessionTerminal(
+                Assert.Single(_parts).AsReadOnlySpan(), Pb.MeshOperationKind.StreamBind, out var reply
+            ));
+            Completed.TrySetResult(reply);
+        }
+
     }
 
     [Fact]
@@ -1017,7 +1015,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 attempts++;
                 Assert.Equal(source.RoutingId, sourceRid);
                 Assert.NotEqual(0UL, generation);
-                Assert.Equal("bind-actor", binding.Actor.Actor.ActorId.Value);
+                Assert.Equal("bind-actor", binding.Actor.ActorId);
                 if (rejected)
                     return ValueTask.FromException(
                         new ZLinkFrameworkException(
@@ -1047,8 +1045,8 @@ public sealed partial class StatefulServiceRuntimeTests
         {
             var accepted = await request;
             Assert.NotNull(accepted);
-            Assert.Equal(1UL, accepted.BindingGeneration.Value);
-            Assert.Equal(3UL, accepted.AuthorityOwnerGeneration.Value);
+            Assert.Equal(1UL, accepted.BindingGeneration);
+            Assert.Equal(3UL, accepted.AuthorityOwnerGeneration);
         }
         Assert.Equal(1, attempts);
         using var ready = new MeshReadyBatch();
@@ -1056,24 +1054,23 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(0, ready.Count);
     }
 
-    private static ServiceWireCodec.BoundSessionBind38 CanonicalBindRequest(
+    private static Pb.BoundSessionBind CanonicalBindRequest(
         RoutingId target,
         ulong generation
     ) =>
-        new(
-            0,
-            new(1),
-            new(
-                new(new("bind-actor"), new(1)),
-                new(target.ToBytes().ToArray()),
-                new(generation),
-                new(3),
-                new(5)
-            ),
-            new(RoutingId.From("bind-session").ToBytes().ToArray()),
-            new ServiceWireCodec.BoundSessionBindingTransitionCase0(
-                ServiceWireCodec.BoundSessionBindingState.Active,
-                new(1)
-            )
-        );
+        new()
+        {
+            Correlation = 1,
+            Actor = new()
+            {
+                ActorId = "bind-actor",
+                ActorObjectGeneration = 1,
+                TargetNodeRid = ByteString.CopyFrom(target.ToBytes()),
+                TargetNodeGeneration = generation,
+                ExpectedAuthorityOwnerGeneration = 3,
+                ExpectedOwnerLeaseGeneration = 5,
+            },
+            SessionRid = ByteString.CopyFrom(RoutingId.From("bind-session").ToBytes()),
+            Binding = new() { Case1 = new() { BindingGeneration = 1 } },
+        };
 }

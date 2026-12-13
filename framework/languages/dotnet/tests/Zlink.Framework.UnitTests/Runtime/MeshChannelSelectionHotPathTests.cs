@@ -1,7 +1,7 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Dispatch;
@@ -33,7 +33,7 @@ public sealed class MeshChannelSelectionHotPathTests
             1,
             1,
             new Dictionary<string, uint> { ["worker"] = 1 },
-            1,
+            ZLinkFrameworkRuntimeState.Serving,
             1,
             (byte)ZLinkMeshNodeObjectRole.Server,
             100,
@@ -41,31 +41,30 @@ public sealed class MeshChannelSelectionHotPathTests
             0,
             0,
             0,
-            new Dictionary<byte, byte[]>(),
-            []
+            null
         );
         Action<
             RoutingId,
             ulong,
-            ServiceWireConstants.Command,
+            WireCommand,
             ZLinkServiceWireCodec.AdmissionRecord,
             SendOperation?
         > process = node.ProcessAdmissionCore;
-        process(rid, 1UL, ServiceWireConstants.Command.Hello, admission, null);
+        process(rid, 1UL, WireCommand.Hello, admission, null);
         // Transport liveness §5: local registration does not establish send readiness.
         Assert.Equal(
             ZLinkRouteMeshTargetClassification.Unknown,
             node.ClassifyLiveRouterTarget(rid)
         );
         AssertDirectPeerPublished(node, rid);
-        process(rid, 1UL, ServiceWireConstants.Command.Admit, admission, null);
+        process(rid, 1UL, WireCommand.Admit, admission, null);
         Assert.Equal(
             ZLinkRouteMeshTargetClassification.ReadyEligible,
             node.ClassifyLiveRouterTarget(rid)
         );
         AssertDirectPeerPublished(node, rid);
-        var draining = admission with { DescriptorRevision = 2, RuntimeState = 2 };
-        process(rid, 1UL, ServiceWireConstants.Command.Update, draining, null);
+        var draining = admission with { DescriptorRevision = 2, RuntimeState = ZLinkFrameworkRuntimeState.Draining };
+        process(rid, 1UL, WireCommand.Update, draining, null);
         Assert.Equal(
             ZLinkRouteMeshTargetClassification.ReadyEligible,
             node.ClassifyLiveRouterTarget(rid)
@@ -84,13 +83,13 @@ public sealed class MeshChannelSelectionHotPathTests
             LifecycleGeneration = 2,
             ObjectRole = (byte)ZLinkMeshNodeObjectRole.Client,
         };
-        process(rid, 2UL, ServiceWireConstants.Command.Hello, client, null);
+        process(rid, 2UL, WireCommand.Hello, client, null);
         Assert.Equal(
             ZLinkRouteMeshTargetClassification.ObjectClientTarget,
             node.ClassifyLiveRouterTarget(rid)
         );
         AssertDirectPeerPublished(node, rid);
-        process(rid, 2UL, ServiceWireConstants.Command.Admit, client, null);
+        process(rid, 2UL, WireCommand.Admit, client, null);
         Assert.Equal(
             ZLinkRouteMeshTargetClassification.ObjectClientTarget,
             node.ClassifyLiveRouterTarget(rid)
@@ -101,14 +100,14 @@ public sealed class MeshChannelSelectionHotPathTests
             DescriptorRevision = client.DescriptorRevision + 1,
             ObjectRole = (byte)ZLinkMeshNodeObjectRole.Server,
         };
-        process(rid, 2UL, ServiceWireConstants.Command.Update, invalidRoleUpdate, null);
+        process(rid, 2UL, WireCommand.Update, invalidRoleUpdate, null);
         Assert.Equal(
             ZLinkRouteMeshTargetClassification.Unknown,
             node.ClassifyLiveRouterTarget(rid)
         );
         AssertDirectPeerPublished(node, rid);
         var replacement = admission with { LifecycleGeneration = 3 };
-        process(rid, 3UL, ServiceWireConstants.Command.Admit, replacement, null);
+        process(rid, 3UL, WireCommand.Admit, replacement, null);
         Assert.Equal(
             ZLinkRouteMeshTargetClassification.ReadyEligible,
             node.ClassifyLiveRouterTarget(rid)
@@ -324,7 +323,7 @@ public sealed class MeshChannelSelectionHotPathTests
                 "orders",
                 [payload],
                 SendFlags.None,
-                ReadOnlyMemory<byte>.Empty
+                null
             );
             Assert.Empty(activities);
 
@@ -334,7 +333,7 @@ public sealed class MeshChannelSelectionHotPathTests
                 "warmup",
                 [payload],
                 SendFlags.None,
-                ReadOnlyMemory<byte>.Empty
+                null
             );
             var offBytes = PerCallAllocation.MinWindow(
                 () =>
@@ -344,7 +343,7 @@ public sealed class MeshChannelSelectionHotPathTests
                         "off",
                         [payload],
                         SendFlags.None,
-                        ReadOnlyMemory<byte>.Empty
+                        null
                     ),
                 64
             );
@@ -358,7 +357,7 @@ public sealed class MeshChannelSelectionHotPathTests
                         "normal",
                         [payload],
                         SendFlags.None,
-                        ReadOnlyMemory<byte>.Empty
+                        null
                     ),
                 64
             );
@@ -373,7 +372,7 @@ public sealed class MeshChannelSelectionHotPathTests
                 "orders",
                 [payload],
                 SendFlags.None,
-                ReadOnlyMemory<byte>.Empty
+                null
             );
             Assert.True(
                 SpinWait.SpinUntil(
@@ -532,7 +531,7 @@ public sealed class MeshChannelSelectionHotPathTests
             1,
             new("source-owner", 1, sourceRid, 1, "v-source"),
             new(targetRid, 1, "target-owner", 1),
-            1,
+            ZLinkRelocationRole.Source,
             new(1, "actor", "actor", 1, 1),
             sourceRid,
             1,

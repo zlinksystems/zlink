@@ -1,6 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
@@ -117,10 +116,11 @@ public sealed class NodeRequestReceiverTests
             new Reply("reply"),
             null
         );
+        var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(application);
         Message[] parts =
         [
-            Message.From(ZLinkServiceWireCodec.EncodeReply(1, (int)RequestResult.Ok, 0)),
-            ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(application),
+            Message.From(ZLinkServiceWireCodec.EncodeInstanceSpotReply(1, RequestResult.Ok, 0, packed.Size)),
+            packed,
         ];
         ZLinkMessageParts.DisposeAll(application);
         physical.SetResult(parts);

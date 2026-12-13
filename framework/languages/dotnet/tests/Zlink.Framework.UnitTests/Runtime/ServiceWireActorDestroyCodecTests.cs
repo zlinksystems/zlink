@@ -1,14 +1,16 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
+using Google.Protobuf;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
-// service-wire-v1.schema.json command 27 actorDestroy: correlation followed by
-// actor-route-fence (actor-ref, targetNodeRid, targetNodeGeneration,
-// expectedAuthorityOwnerGeneration, expectedOwnerLeaseGeneration).
 public sealed class ServiceWireActorDestroyCodecTests
 {
+    // protoc --encode=zlink.framework.service.v1.ServiceRecord, pinned schema.
+    private const string ActorDestroyGolden =
+        "da0122082a121e0a086163746f722d323710111a030102032113000000000000002817301d";
+
     [Fact]
-    public void Generated_actorDestroy27_vector_is_byte_identical_and_round_trips()
+    public void ActorDestroy27_matches_independent_protobuf_bytes_and_round_trips()
     {
         var targetNodeRid = RoutingId.From(new byte[] { 1, 2, 3 });
         var operation = new ActorDestroyOperation(
@@ -19,73 +21,47 @@ public sealed class ServiceWireActorDestroyCodecTests
             23,
             29
         );
-        var generated = ServiceWirePilotCodec.EncodeActorDestroy27(
-            new ServiceWirePilotCodec.ActorDestroy27(
-                operation.Correlation,
-                new ServiceWirePilotCodec.Fence(
-                    operation.Actor.ActorId,
-                    operation.Actor.ObjectGeneration,
-                    operation.TargetNodeRid.ToBytes().ToArray(),
-                    operation.TargetNodeGeneration,
-                    operation.AuthorityOwnerGeneration,
-                    operation.OwnerLeaseGeneration
-                )
-            )
-        );
+        var generated = Convert.FromHexString(ActorDestroyGolden);
 
         var encoded = ZLinkServiceWireCodec.EncodeActorDestroy(operation);
 
         Assert.Equal(generated, encoded);
-        Assert.True(
-            ZLinkServiceWireCodec.TryDecodeActorDestroy(
-                generated,
-                "mesh",
-                out var decoded,
-                out var error
-            )
-        );
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(generated, 1, out var wire, out var error));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
+        var decoded = ZLinkServiceWireCodec.ProjectActorDestroy(Assert.IsType<Pb.ActorDestroy>(wire.ActorDestroy), "mesh");
         Assert.Equal(operation, decoded.Operation);
         Assert.Equal(29UL, decoded.Operation.OwnerLeaseGeneration);
     }
 
     [Theory]
     [InlineData("valid", "None")]
-    [InlineData("truncated-prefix", "TruncatedField")]
-    [InlineData("magic", "InvalidMagic")]
-    [InlineData("version", "UnsupportedVersion")]
+    [InlineData("truncated-tag", "TruncatedField")]
+    [InlineData("bad-tag", "TruncatedField")]
+    [InlineData("old-prefix", "TruncatedField")]
     [InlineData("command", "UnknownCommand")]
-    [InlineData("flags", "ForbiddenFlag")]
+    [InlineData("missing-fence", "InvalidField")]
     [InlineData("truncated-body", "TruncatedField")]
-    [InlineData("trailing-body", "TrailingByte")]
-    public void DecodedPrefix_PreservesActorDestroySchemaValidation(
-        string vector,
-        string expectedError
-    )
+    [InlineData("trailing-body", "TruncatedField")]
+    public void ServiceRecord_preserves_actor_destroy_validation(string vector, string expectedError)
     {
-        // Canonical command 27: correlation 42, actor-27 generation 17,
-        // RID 01:02:03, node/authority/lease generations 19/23/29.
-        var bytes = Convert.FromHexString(
-            "5A4D011B00000000000000002A086163746F722D3237"
-                + "0000000000000011030102030000000000000013"
-                + "0000000000000017000000000000001D"
-        );
+        var bytes = Convert.FromHexString(ActorDestroyGolden);
         switch (vector)
         {
-            case "truncated-prefix":
-                bytes = bytes[..4];
+            case "truncated-tag":
+                bytes = bytes[..1];
                 break;
-            case "magic":
+            case "bad-tag":
                 bytes[0] = 0;
                 break;
-            case "version":
-                bytes[2] = 2;
+            case "old-prefix":
+                bytes = [90, 77, 1, 27, 0, .. bytes];
                 break;
             case "command":
-                bytes[3] = 255;
+                bytes = new Pb.ServiceRecord { LivenessProbe = new() { ProbeId = 1 } }.ToByteArray();
                 break;
-            case "flags":
-                bytes[4] = 1;
+            case "missing-fence":
+                // Command 27 whose body carries only correlation 42.
+                bytes = Convert.FromHexString("da0102082a");
                 break;
             case "truncated-body":
                 bytes = bytes[..^1];
@@ -95,27 +71,23 @@ public sealed class ServiceWireActorDestroyCodecTests
                 break;
         }
 
-        var decoded = default(ZLinkServiceWireCodec.ActorDestroyOperationRecord);
-        var accepted =
-            ZLinkServiceWireCodec.TryDecodePrefix(
-                bytes,
-                out var command,
-                out var flags,
-                out var error
-            )
-            && ZLinkServiceWireCodec.TryDecodeActorDestroy(
-                bytes,
-                command,
-                flags,
-                "mesh",
-                out decoded,
-                out error
-            );
+        var parsed = ZLinkServiceWireCodec.TryDecodeServiceRecord(bytes, 1, out var wire, out var error);
+        Assert.Equal(vector is "valid" or "command", parsed);
+        if (!parsed)
+        {
+            Assert.Equal(expectedError, error.ToString());
+            return;
+        }
+
+        if (vector == "command")
+        {
+            Assert.Equal(Pb.ServiceRecord.CommandOneofCase.LivenessProbe, wire.CommandCase);
+            Assert.Null(wire.ActorDestroy);
+            return;
+        }
 
         Assert.Equal(expectedError, error.ToString());
-        Assert.Equal(vector == "valid", accepted);
-        if (!accepted)
-            return;
+        var decoded = ZLinkServiceWireCodec.ProjectActorDestroy(Assert.IsType<Pb.ActorDestroy>(wire.ActorDestroy), "mesh");
         Assert.Equal(42UL, decoded.Operation.Correlation);
         Assert.Equal("actor-27", decoded.Operation.Actor.ActorId);
         Assert.Equal(17UL, decoded.Operation.Actor.ObjectGeneration);

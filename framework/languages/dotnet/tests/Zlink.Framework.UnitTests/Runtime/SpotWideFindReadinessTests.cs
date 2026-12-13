@@ -1,12 +1,12 @@
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -185,8 +185,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.Equal(target.LocalNodeRid, committed.Allocation.Descriptor.Rid);
             Assert.Equal(original.ObjectGeneration, committed.ObjectGeneration);
             Assert.Empty(
-                await authorityStore.ReadRelocationRepliesAsync(
-                    committed.Relocation!.RelocationId,
+                await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(store, committed.Relocation!.RelocationId,
                     default
                 )
             );
@@ -213,7 +212,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.Equal(
                 committed.Relocation! with
                 {
-                    Phase = ServiceWireCodec.RelocationPhase.Completed,
+                    Phase = Pb.RelocationPhase.Completed,
                 },
                 published.Relocation
             );
@@ -286,7 +285,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 );
                 Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, stale.Kind);
                 Assert.Equal(
-                    (int)ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale,
+                    (int)Pb.FrameworkErrorCode.SpotGenerationStale,
                     stale.FrameworkFailureCode
                 );
                 sourceObservation.ReleaseLocalFence.TrySetResult();
@@ -327,7 +326,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, moving.Kind);
         Assert.Equal(ZLinkRetryAdvice.RetryAfterBackoff, moving.RetryAdvice);
         Assert.Equal(
-            (int)ServiceWireConstants.FrameworkErrorCode.SpotMoving,
+            (int)Pb.FrameworkErrorCode.SpotMoving,
             moving.FrameworkFailureCode
         );
     }
@@ -487,7 +486,7 @@ public class SpotWideNormalizationGate : DispatchProxy
                             fence.AttemptGeneration
                         )
                         && Interlocked.Exchange(ref _sourceReadClaimed, 1) == 0
-                    : snapshot.Relocation?.Phase == ServiceWireCodec.RelocationPhase.Committed
+                    : snapshot.Relocation?.Phase == Pb.RelocationPhase.Committed
             )
         )
         {

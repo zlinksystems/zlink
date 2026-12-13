@@ -1,5 +1,5 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Microsoft.Extensions.Logging;
-using Systems.Zlink.Framework.Runtime.Protocol;
 
 namespace Zlink.Framework.Runtime.Diagnostics;
 
@@ -20,34 +20,34 @@ internal sealed class ZLinkDispatchErrorReporter(
 
     private static readonly object BoundaryKey = new();
 
-    public static T WithBoundary<T>(T error, ServiceWireConstants.FrameworkErrorCode failureCode)
+    public static T WithBoundary<T>(T error, Pb.FrameworkErrorCode failureCode)
         where T : Exception
     {
-        if (failureCode != ServiceWireConstants.FrameworkErrorCode.None)
+        if (failureCode != Pb.FrameworkErrorCode.Unspecified)
             error.Data[BoundaryKey] = failureCode;
         return error;
     }
 
     public static ZLinkDispatchErrorReason ReasonFrom(
         Exception error,
-        ServiceWireConstants.FrameworkErrorCode? failureCode = null
+        Pb.FrameworkErrorCode? failureCode = null
     )
     {
-        failureCode ??= error.Data[BoundaryKey] as ServiceWireConstants.FrameworkErrorCode?;
+        failureCode ??= error.Data[BoundaryKey] as Pb.FrameworkErrorCode?;
         if (
             failureCode is null
             && error is ZLinkFrameworkException { FrameworkFailureCode: not 0 } frameworkFailure
         )
-            failureCode = (ServiceWireConstants.FrameworkErrorCode)
+            failureCode = (Pb.FrameworkErrorCode)
                 frameworkFailure.FrameworkFailureCode;
-        if (failureCode == ServiceWireConstants.FrameworkErrorCode.PayloadDecodeFailed)
+        if (failureCode == Pb.FrameworkErrorCode.PayloadDecodeFailed)
             return ZLinkDispatchErrorReason.PayloadDecodeFailed;
         if (
             failureCode
-            is ServiceWireConstants.FrameworkErrorCode.RouteNotConnected
-                or ServiceWireConstants.FrameworkErrorCode.ActorLocationStale
-                or ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale
-                or ServiceWireConstants.FrameworkErrorCode.SpotMoving
+            is Pb.FrameworkErrorCode.RouteNotConnected
+                or Pb.FrameworkErrorCode.ActorLocationStale
+                or Pb.FrameworkErrorCode.SpotGenerationStale
+                or Pb.FrameworkErrorCode.SpotMoving
         )
             return ZLinkDispatchErrorReason.StaleTarget;
         if (

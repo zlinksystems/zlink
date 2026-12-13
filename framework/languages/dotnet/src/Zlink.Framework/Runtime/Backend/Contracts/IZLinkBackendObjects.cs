@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Service;
 
@@ -137,7 +138,7 @@ internal readonly record struct ZLinkBackendActorJoinResult(
     string JoinedSpotId,
     ulong JoinEpoch,
     uint Flags,
-    //  Fine failure code (ServiceWireConstants.FrameworkErrorCode) from the join
+    //  Fine failure code (Pb.FrameworkErrorCode) from the join
     //  reply header, 0 (None) on success or when the reply carried no fine code.
     //  Defaulted so existing/test constructors need not thread it.
     int FailureErrno = 0,
@@ -191,9 +192,12 @@ internal readonly record struct ZLinkBackendActorRouteContext(
     uint ReplyFlags = 0,
     string? ReplyCapability = null,
     ulong DeadlineUnixMs = 0,
-    bool IsBoundSessionRoute = false
+    bool IsBoundSessionRoute = false,
+    Protocol.ServiceWireV1.BoundSessionTail? BoundSession = null
 )
 {
+    internal Protocol.ServiceWireV1.MetadataFrame? WireMetadata { get; init; }
+
     internal bool IsDirectRoute => OperationId != default && !IsBoundSessionRoute;
 }
 
@@ -330,13 +334,13 @@ internal interface IZLinkBackendBoundSessionClose
 {
     void SetBoundSessionCloseHandler(
         Func<
-            Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionClose54,
+            Pb.BoundSessionClose,
             CancellationToken,
             ValueTask
         > handler
     );
     ValueTask CloseBoundSessionAsync(
-        Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionClose54 request,
+        Pb.BoundSessionClose request,
         TimeSpan timeout,
         CancellationToken cancellationToken
     );
@@ -348,14 +352,14 @@ internal interface IZLinkBackendBoundSessionBind
         Func<
             RoutingId,
             ulong,
-            Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionBind38,
+            Pb.BoundSessionBind,
             Action<RequestResult, uint, string?>,
             CancellationToken,
             ValueTask
         > handler
     );
-    ValueTask<Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RequestSpecificTailCase2?> BindBoundSessionAsync(
-        Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionBind38 request,
+    ValueTask<Pb.RequestSpecificTail.Types.Case3?> BindBoundSessionAsync(
+        Pb.BoundSessionBind request,
         TimeSpan timeout,
         CancellationToken cancellationToken
     );

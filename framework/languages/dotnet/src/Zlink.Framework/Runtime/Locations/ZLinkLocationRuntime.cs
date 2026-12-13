@@ -1491,18 +1491,23 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     private void EnsureOwnerAdmissionOpenOnLane()
     {
         if (!IsOwnerAdmissionOpenOnLane())
-            throw OwnerAdmissionClosed(OwnerAdmissionRemaining());
+            throw OwnerAdmissionClosed();
     }
 
-    private InvalidOperationException OwnerAdmissionClosed(TimeSpan? remaining)
+    internal ZLinkFrameworkException OwnerAdmissionClosed(TimeSpan? remaining = null)
     {
-        if (Volatile.Read(ref _disposeState) != 0)
-            return new InvalidOperationException("The location runtime is stopping or stopped.");
-        if (remaining <= TimeSpan.Zero)
-            return new InvalidOperationException("The owner lease admission deadline has expired.");
-        if (_lastSuccessfulLease is null)
-            return new InvalidOperationException("The owner lease admission is not open yet.");
-        return new InvalidOperationException("The owner lease admission is closed.");
+        remaining ??= OwnerAdmissionRemaining();
+        var message = Volatile.Read(ref _disposeState) != 0
+            ? "The location runtime is stopping or stopped."
+            : remaining <= TimeSpan.Zero
+                ? "The owner lease admission deadline has expired."
+                : _lastSuccessfulLease is null
+                    ? "The owner lease admission is not open yet."
+                    : "The owner lease admission is closed.";
+        return new ZLinkFrameworkException(ZLinkFrameworkErrorKind.ShuttingDown, message)
+        {
+            Origin = ZLinkErrorOrigin.Framework,
+        };
     }
 
     private readonly record struct StopState(

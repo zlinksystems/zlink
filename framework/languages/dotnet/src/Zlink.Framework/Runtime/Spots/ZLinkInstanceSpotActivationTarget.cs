@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using Systems.Zlink.Framework.Runtime.Protocol;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Spots;
 
@@ -487,7 +488,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
 
     public ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
         InstanceSpotActivationOperation operation,
-        ReadOnlyMemory<byte>? metadata,
+        Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
         CancellationToken cancellationToken
     )
@@ -573,11 +574,11 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         monitoring.Snapshot(stableType);
 
     private static ulong PendingBytes(
-        ReadOnlyMemory<byte>? metadata,
+        Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> payload
     )
     {
-        var bytes = checked((ulong)(metadata?.Length ?? 0));
+        var bytes = checked((ulong)(metadata?.CalculateSize() ?? 0));
         foreach (var part in payload)
             bytes = checked(bytes + (ulong)part.Length);
         return bytes;
@@ -585,7 +586,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
 
     private async Task<Task<InstanceSpotActivationTerminal>> ActivateCoreAsync(
         InstanceSpotActivationOperation operation,
-        ReadOnlyMemory<byte>? metadata,
+        Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
         CancellationToken cancellationToken
     )
@@ -671,45 +672,30 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                         ZLinkFrameworkErrorKind.DataLost,
                         "Stored Instance activation is missing."
                     );
-                var context = new ServiceWireCodec.DecodeContext(
-                    null,
-                    null,
-                    null,
-                    savedRoot.Payload.Length,
-                    savedRoot.Payload.Length
-                );
-                ServiceWireCodec.InstanceActivationRecoveryV1 prior;
+                Pb.InstanceActivationRecoveryV2 prior;
                 try
                 {
-                    prior = ServiceWireCodec.DecodeDurableInstanceActivationRecoveryV1(
-                        savedRoot.Payload.ToArray(),
-                        context
-                    );
+                    prior = ZLinkInstanceActivationRecoveryCodec.Decode(savedRoot.Payload.Span);
                 }
-                catch (Exception error) when (error is IOException or ArgumentException)
+                catch (Exception error) when (error is IOException or InvalidDataException or ArgumentException)
                 {
                     throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.ProtocolError,
+                        ZLinkFrameworkErrorKind.DataLost,
                         "Stored Instance activation is invalid.",
                         innerException: error
                     );
                 }
-                var hasMetadata = metadata is { Length: > 0 };
                 if (
-                    prior.Operation.High.Value == operation.OperationId.High
-                    && prior.Operation.Low.Value == operation.OperationId.Low
+                    prior.Operation.High == operation.OperationId.High
+                    && prior.Operation.Low == operation.OperationId.Low
                     && (
-                        prior.TargetMeshName.Value != operation.Target.MeshName
-                        || prior.StableType.Value != operation.Target.StableType
-                        || prior.TargetDescriptorVersion.Value != operation.Target.DescriptorVersion
-                        || prior.DeadlineUnixMs.Value != operation.DeadlineUnixMs
-                        || (prior.HasMetadata == ServiceWireCodec.Bool8.True) != hasMetadata
-                        || (
-                            hasMetadata
-                            && !ServiceWireCodec
-                                .EncodeMetadataFrame(prior.Metadata!.Value, context)
-                                .AsSpan()
-                                .SequenceEqual(metadata!.Value.Span)
+                        prior.TargetMeshName != operation.Target.MeshName
+                        || prior.StableType != operation.Target.StableType
+                        || prior.TargetDescriptorVersion != operation.Target.DescriptorVersion
+                        || prior.DeadlineUnixMs != operation.DeadlineUnixMs
+                        || !Equals(
+                            prior.Metadata is { Items.Count: > 0 } ? prior.Metadata : null,
+                            metadata
                         )
                     )
                 )
@@ -720,7 +706,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             }
         }
 
-        var envelope = ZLinkServiceWireCodec.EncodeInstanceSpotActivationRecovery(
+        var envelope = ZLinkInstanceActivationRecoveryCodec.Encode(
             operation,
             metadata,
             payload
@@ -896,7 +882,16 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
 
             var page = ((ZLinkAuthorityScanResult.Page)scan).Value;
             foreach (var entry in page.Items)
-                await RecoverEntryAsync(entry, cancellationToken).ConfigureAwait(false);
+            {
+                try
+                {
+                    await RecoverEntryAsync(entry, cancellationToken).ConfigureAwait(false);
+                }
+                catch (ZLinkFrameworkException error) when (error.Kind == ZLinkFrameworkErrorKind.DataLost)
+                {
+                    ZLinkLocationStoreFailure.ObserveDataLost(entry.Key, error);
+                }
+            }
             cursor = page.NextCursor;
         } while (cursor is not null);
     }
@@ -908,14 +903,12 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
     {
         var snapshot = entry.Snapshot;
         var status = node.MeshStatus();
-        if (
-            snapshot.Allocation.ObjectKind != ZLinkPlacementObjectKind.InstanceSpot
-            || !ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
-                snapshot.Payload.Span,
-                out var authority
-            )
-        )
+        if (snapshot.Allocation.ObjectKind != ZLinkPlacementObjectKind.InstanceSpot)
             return;
+        if (!ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var authority))
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DataLost, "The Instance Spot authority payload is invalid."
+            );
 
         if (
             authority.NodeRid != node.RoutingId
@@ -944,7 +937,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         {
             if (snapshot.ReservedCreation is not { } pending)
                 throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.ProtocolError,
+                    ZLinkFrameworkErrorKind.DataLost,
                     $"Instance Spot '{authority.SpotId}' reservation is incomplete."
                 );
             recovery = new ZLinkInstanceSpotActivationRecoveryPointer(
@@ -982,71 +975,49 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                 ZLinkFrameworkErrorKind.DataLost,
                 $"Instance Spot '{authority.SpotId}' activation recovery payload is unavailable."
             );
-        var context = new ServiceWireCodec.DecodeContext(
-            null,
-            null,
-            null,
-            found.Payload.Length,
-            found.Payload.Length
-        );
-        ServiceWireCodec.InstanceActivationRecoveryV1 record;
+        Pb.InstanceActivationRecoveryV2 record;
         try
         {
-            record = ServiceWireCodec.DecodeDurableInstanceActivationRecoveryV1(
-                found.Payload.ToArray(),
-                context
-            );
+            record = ZLinkInstanceActivationRecoveryCodec.Decode(found.Payload.Span);
         }
-        catch (Exception error) when (error is IOException or ArgumentException)
+        catch (Exception error) when (error is IOException or InvalidDataException or ArgumentException)
         {
             throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.ProtocolError,
+                ZLinkFrameworkErrorKind.DataLost,
                 $"Instance Spot '{authority.SpotId}' activation recovery payload is invalid.",
                 innerException: error
             );
         }
         if (
-            record.TargetSpotId.Value != authority.SpotId
-            || record.StableType.Value != authority.StableType
-            || record.TargetMeshName.Value != authority.MeshName
-            || RoutingId.From(record.TargetNodeRid.Value) != authority.NodeRid
-            || record.TargetNodeGeneration.Value != authority.NodeGeneration
+            record.TargetSpotId != authority.SpotId
+            || record.StableType != authority.StableType
+            || record.TargetMeshName != authority.MeshName
+            || RoutingId.From(record.TargetNodeRid.Span) != authority.NodeRid
+            || record.TargetNodeGeneration != authority.NodeGeneration
         )
             throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.ProtocolError,
+                ZLinkFrameworkErrorKind.DataLost,
                 "The activation recovery root does not match its authority."
             );
-        var sourceNodeRid = RoutingId.From(record.SourceNodeRid.Value);
+        var sourceNodeRid = RoutingId.From(record.SourceNodeRid.Span);
         var requestSource = await ZLinkRequestSourceFenceResolver
             .AcceptOrUnavailableAsync(
                 node,
                 sourceNodeRid,
-                record.SourceNodeGeneration.Value,
+                record.SourceNodeGeneration,
                 cancellationToken
             )
             .ConfigureAwait(false);
-        var application = ServiceWireCodec.EncodeApplicationPayloadEnvelopeV1(
-            record.ApplicationPayload,
-            context
-        );
         if (
-            !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(
-                application,
-                out var parts
-            )
+            record.PayloadDescriptor is not { } descriptor
+            || !ZLinkServiceWireCodec.IsFrameworkMultipartDescriptor(descriptor)
+            || !ZLinkApplicationPayloadEnvelopeCodec.TrySliceMultipartPayload(record.Payload.Memory, out var payload)
         )
             throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.ProtocolError,
+                ZLinkFrameworkErrorKind.DataLost,
                 "The activation recovery application payload is invalid."
             );
-        var payload = parts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()).ToArray();
-        ZLinkMessageParts.DisposeAll(parts);
-        ReadOnlyMemory<byte>? metadata = record.Metadata is null
-            ? null
-            : ServiceWireCodec.EncodeMetadataFrame(
-                record.Metadata.Value,
-                ServiceWireCodec.DecodeContext.Empty
-            );
+        var metadata = record.Metadata;
 
         var activation = await catalog
             .TryGetInstanceActivationAsync(
@@ -1140,22 +1111,20 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
 
         var operation = new InstanceSpotActivationOperation(
             new InstanceSpotActivationTarget(
-                record.TargetMeshName.Value,
-                RoutingId.From(record.TargetNodeRid.Value),
-                record.TargetNodeGeneration.Value,
-                record.TargetSpotId.Value,
-                record.StableType.Value,
-                record.TargetDescriptorVersion.Value
+                record.TargetMeshName,
+                RoutingId.From(record.TargetNodeRid.Span),
+                record.TargetNodeGeneration,
+                record.TargetSpotId,
+                record.StableType,
+                record.TargetDescriptorVersion
             ),
             sourceNodeRid,
-            record.SourceNodeGeneration.Value,
-            record.SourceSpotId?.Value ?? string.Empty,
-            new MeshOperationId(record.Operation.High.Value, record.Operation.Low.Value),
-            record.OperationKind == ServiceWireCodec.InstanceOperationKind.Request,
-            record.ReplyRoute is ServiceWireCodec.InstanceReplyRouteCase1 route
-                ? route.ReplyRouteId.Value
-                : 0,
-            record.DeadlineUnixMs.Value
+            record.SourceNodeGeneration,
+            record.SourceSpotId,
+            new MeshOperationId(record.Operation.High, record.Operation.Low),
+            record.OperationKind == Pb.InstanceOperationKind.Request,
+            record.ReplyRoute?.ReplyRouteId ?? 0,
+            record.DeadlineUnixMs
         );
         _ = await DispatchFirstMessageAsync(
                 activation,
@@ -1181,7 +1150,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         InstanceSpotActivationOperation operation,
         ZLinkServiceWireCodec.RequestSourceFence requestSource,
         ZLinkAuthoritySnapshot authority,
-        ReadOnlyMemory<byte>? metadata,
+        Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
         CancellationToken cancellationToken,
         Func<CancellationToken, ValueTask>? recordTerminal = null
@@ -1206,7 +1175,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         InstanceSpotActivationOperation operation,
         ZLinkServiceWireCodec.RequestSourceFence requestSource,
         ZLinkAuthoritySnapshot authority,
-        ReadOnlyMemory<byte>? metadata,
+        Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
         CancellationToken cancellationToken,
         Func<CancellationToken, ValueTask>? recordTerminal = null

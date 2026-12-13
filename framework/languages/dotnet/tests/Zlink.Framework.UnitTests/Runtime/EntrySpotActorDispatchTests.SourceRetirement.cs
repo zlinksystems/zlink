@@ -1,8 +1,8 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Systems.Zlink;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Runtime;
 using Zlink.Framework.Runtime.Actors;
@@ -20,8 +20,8 @@ public sealed partial class EntrySpotActorDispatchTests
 {
     private static ZLinkActorSessionRegistry.SourceMembershipNotice SourceNotice() =>
         new(
-            new(new("source-retirement"), new(1)),
-            new(new(new("source-spot"), new(1))),
+            ("source-retirement", 1UL),
+            ("source-spot", 1UL),
             1,
             RoutingId.From("target-node"),
             2,
@@ -30,10 +30,17 @@ public sealed partial class EntrySpotActorDispatchTests
             null
         );
 
-    private static ServiceWireCodec.ActorLeft29 SourceCommand(
+    private static Pb.ActorLeft SourceCommand(
         ZLinkActorSessionRegistry.SourceMembershipNotice notice,
         ulong currentGeneration = 2
-    ) => new(0, notice.ActorRef, notice.PreviousMembership, new(currentGeneration));
+    ) => new()
+    {
+        ActorId = notice.ActorRef.ActorId,
+        ActorObjectGeneration = notice.ActorRef.ObjectGeneration,
+        PreviousMembershipSpotId = notice.PreviousMembership.SpotId,
+        PreviousMembershipSpotObjectGeneration = notice.PreviousMembership.ObjectGeneration,
+        CurrentAuthorityOwnerGeneration = currentGeneration,
+    };
 
     private static ZLinkFrameworkRuntime CreateSourceNoticeRuntime(
         IServiceProvider services,
@@ -83,34 +90,23 @@ public sealed partial class EntrySpotActorDispatchTests
             (await log.Messages.Reader.ReadAsync(timeout.Token)).Message
         );
 
-        var command = SourceCommand(notice);
+        var wrongActor = SourceCommand(notice);
+        wrongActor.ActorId = "other-actor";
+        var wrongObjectGeneration = SourceCommand(notice);
+        wrongObjectGeneration.ActorObjectGeneration = 2;
+        var wrongSpot = SourceCommand(notice);
+        wrongSpot.PreviousMembershipSpotId = "other-spot";
+        var wrongSpotGeneration = SourceCommand(notice);
+        wrongSpotGeneration.PreviousMembershipSpotObjectGeneration = 2;
         foreach (
-            var mismatch in new ServiceWireCodec.ActorLeft29[]
+            var mismatch in new[]
             {
-                command with
-                {
-                    Actor = new(new("other-actor"), new(1)),
-                },
-                command with
-                {
-                    Actor = new(command.Actor.ActorId, new(2)),
-                },
-                command with
-                {
-                    PreviousMembership = new(new(new("other-spot"), new(1))),
-                },
-                command with
-                {
-                    PreviousMembership = new(new(command.PreviousMembership.Spot.SpotId, new(2))),
-                },
-                command with
-                {
-                    CurrentAuthorityOwnerGeneration = new(1),
-                },
-                command with
-                {
-                    CurrentAuthorityOwnerGeneration = new(0),
-                },
+                wrongActor,
+                wrongObjectGeneration,
+                wrongSpot,
+                wrongSpotGeneration,
+                SourceCommand(notice, 1),
+                SourceCommand(notice, 0),
             }
         )
         {
@@ -128,10 +124,7 @@ public sealed partial class EntrySpotActorDispatchTests
         _ = sessions.SubmitSourceMembershipLeaveAsync(
             notice.TargetNodeRid,
             notice.TargetNodeGeneration,
-            command with
-            {
-                CurrentAuthorityOwnerGeneration = new(currentGeneration),
-            }
+            SourceCommand(notice, currentGeneration)
         );
         var missingSpot = (await log.Messages.Reader.ReadAsync(timeout.Token)).Message;
         Assert.StartsWith("source_leave_spot_missing ", missingSpot);

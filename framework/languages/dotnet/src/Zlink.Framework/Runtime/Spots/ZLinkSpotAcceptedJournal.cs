@@ -1,5 +1,7 @@
 using System.Text;
-using Zlink.Framework.Contracts.Streams;
+using Google.Protobuf;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Zlink.Framework.Runtime.Service;
 
 namespace Zlink.Framework.Runtime.Spots;
@@ -16,7 +18,7 @@ internal sealed record ZLinkSpotAcceptedJournalRecord(
     ulong AuthorityOwnerGeneration,
     ulong OwnerLeaseGeneration,
     byte MessageFollowHopCount,
-    ZLinkMessageMetadata Metadata,
+    Pb.MetadataFrame? Metadata,
     IReadOnlyList<ReadOnlyMemory<byte>> Parts,
     bool InstanceIntent = false,
     (string OwnerId, string StoreVersion)? ReadyInstanceAuthority = null
@@ -25,7 +27,7 @@ internal sealed record ZLinkSpotAcceptedJournalRecord(
 internal static class ZLinkSpotAcceptedJournal
 {
     private const uint Magic = 0x5a4a5231; // ZJR1
-    private const ushort Version = 8;
+    private const ushort Version = 9;
     private const int MaxRecordBytes = 64 * 1024 * 1024;
     private const int MaxParts = 65_536;
 
@@ -119,10 +121,10 @@ internal static class ZLinkSpotAcceptedJournal
             length = checked(
                 length
                 + 2 * sizeof(int)
-                + Encoding.UTF8.GetByteCount(route.Authority.OwnerId.Value)
-                + Encoding.UTF8.GetByteCount(route.Authority.StoreVersion.Value)
+                + Encoding.UTF8.GetByteCount(route.Authority.OwnerId)
+                + Encoding.UTF8.GetByteCount(route.Authority.StoreVersion)
             );
-        var metadataLength = ZLinkMeshMetadataCodec.MeasureEncodedLength(received.Metadata);
+        var metadataLength = received.WireMetadata?.CalculateSize() ?? 0;
         length = checked(length + 4 + metadataLength + 4);
         foreach (var part in received.Parts)
             length = checked(length + 4 + part.Size);
@@ -164,10 +166,10 @@ internal static class ZLinkSpotAcceptedJournal
         writer.Write(received.ReadyInstanceRoute is not null);
         if (received.ReadyInstanceRoute is { } route)
         {
-            WriteText(writer, route.Authority.OwnerId.Value);
-            WriteText(writer, route.Authority.StoreVersion.Value);
+            WriteText(writer, route.Authority.OwnerId);
+            WriteText(writer, route.Authority.StoreVersion);
         }
-        WriteBytes(writer, ZLinkMeshMetadataCodec.Encode(received.Metadata).Span);
+        WriteBytes(writer, received.WireMetadata?.ToByteArray() ?? []);
         writer.Write(received.Parts.Count);
         foreach (var part in received.Parts)
             WriteBytes(writer, part.AsReadOnlySpan());
@@ -184,31 +186,27 @@ internal static class ZLinkSpotAcceptedJournal
         if (reader.ReadUInt32() != Magic)
             throw new InvalidDataException("The accepted Spot journal record header is invalid.");
         var version = reader.ReadUInt16();
-        if (version is not (4 or 5 or 6 or 7 or Version))
+        if (version != Version)
             throw new InvalidDataException("The accepted Spot journal record header is invalid.");
         var sourceNodeRid = ReadRoutingId(reader);
-        var sourceNodeGeneration = version >= 5 ? reader.ReadUInt64() : 0;
-        ZLinkServiceWireCodec.RequestSourceFence? requestSource = null;
-        if (version >= 6)
-        {
-            var sourceOwnerId = ReadText(reader);
-            var sourceOwnerLeaseGeneration = reader.ReadUInt64();
-            if (
-                sourceNodeRid is not { } exactSourceNodeRid
-                || sourceNodeGeneration == 0
-                || string.IsNullOrWhiteSpace(sourceOwnerId)
-                || sourceOwnerLeaseGeneration == 0
-            )
-                throw new InvalidDataException(
-                    "The accepted Spot journal request-source fence is invalid."
-                );
-            requestSource = new ZLinkServiceWireCodec.RequestSourceFence(
-                sourceOwnerId,
-                sourceOwnerLeaseGeneration,
-                exactSourceNodeRid,
-                sourceNodeGeneration
+        var sourceNodeGeneration = reader.ReadUInt64();
+        var sourceOwnerId = ReadText(reader);
+        var sourceOwnerLeaseGeneration = reader.ReadUInt64();
+        if (
+            sourceNodeRid is not { } exactSourceNodeRid
+            || sourceNodeGeneration == 0
+            || string.IsNullOrWhiteSpace(sourceOwnerId)
+            || sourceOwnerLeaseGeneration == 0
+        )
+            throw new InvalidDataException(
+                "The accepted Spot journal request-source fence is invalid."
             );
-        }
+        var requestSource = new ZLinkServiceWireCodec.RequestSourceFence(
+            sourceOwnerId,
+            sourceOwnerLeaseGeneration,
+            exactSourceNodeRid,
+            sourceNodeGeneration
+        );
         var spotId = ReadSpotId(reader);
         var requestSequence = reader.ReadBoolean() ? reader.ReadUInt64() : (ulong?)null;
         var replyRouteId = reader.ReadUInt64();
@@ -217,9 +215,9 @@ internal static class ZLinkSpotAcceptedJournal
         var authorityOwnerGeneration = reader.ReadUInt64();
         var ownerLeaseGeneration = reader.ReadUInt64();
         var messageFollowHopCount = reader.ReadByte();
-        var instanceIntent = version >= 7 && reader.ReadBoolean();
+        var instanceIntent = reader.ReadBoolean();
         (string OwnerId, string StoreVersion)? readyInstanceAuthority =
-            version >= 8 && reader.ReadBoolean() ? (ReadText(reader), ReadText(reader)) : null;
+            reader.ReadBoolean() ? (ReadText(reader), ReadText(reader)) : null;
         if (
             replyRouteId != 0 && operationId == default
             || targetNodeGeneration == 0
@@ -230,8 +228,11 @@ internal static class ZLinkSpotAcceptedJournal
         )
             throw new InvalidDataException("The accepted Spot journal authority fence is invalid.");
         var metadataFrame = ReadBytes(reader);
-        if (!ZLinkMeshMetadataCodec.TryDecode(metadataFrame, out var metadata))
-            throw new InvalidDataException("The accepted Spot journal metadata is invalid.");
+        var metadata = metadataFrame.Length == 0 ? null : Pb.MetadataFrame.Parser.ParseFrom(metadataFrame);
+        if (metadata is not null && ServiceWireValidator.Validate(metadata) is { } error)
+            throw new InvalidDataException(
+                $"The accepted Spot journal metadata is invalid at {error.Field} ({error.Rule})."
+            );
         var partCount = reader.ReadInt32();
         if (partCount < 0 || partCount > MaxParts)
             throw new InvalidDataException("The accepted Spot journal part count is invalid.");

@@ -2,7 +2,6 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
@@ -12,6 +11,7 @@ using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Spots;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Host;
 
@@ -560,13 +560,17 @@ internal sealed partial class ZLinkFrameworkRuntime
                 cancellationToken
             )
             .ConfigureAwait(false);
+        var sessionRoute = ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(request);
         // A duplicate commit may arrive after the completed handoff has
         // released its durable relocation tree. Its recorded terminal is the
         // authoritative response; do not require the retired tree to remain
         // readable just to answer the same request again.
         if (
             await _actorHandoffAdmissions
-                .TryGetJoinOutcomeAsync(request, spotId)
+                .TryGetJoinOutcomeAsync(
+                    request, spotId,
+                    recorded => ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(recorded) == sessionRoute
+                )
                 .ConfigureAwait(false) is
             { } terminalReply
         )
@@ -592,6 +596,15 @@ internal sealed partial class ZLinkFrameworkRuntime
             );
         }
         var durable = ZLinkActorRelocationRoot.Load(request, durableEnvelope);
+        if (
+            ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(durable.Recovery.Request)
+                != sessionRoute
+        )
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DataLost,
+                $"Actor '{request.ActorId}' relocation wire changed its durable session fences.",
+                retryAdvice: ZLinkRetryAdvice.DoNotRetry
+            );
         var currentAuthority = await resolvedAuthorityStore
             .ReadAuthorityAsync(
                 ZLinkActorAuthorityPayloadCodec.AuthorityKey(request.ActorId),
@@ -763,32 +776,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             authorityCommitted = true;
             admission?.Release();
             var reply = ZLinkRemoteActorJoinPackets.CreateJoinReply(true, actorRef);
-            var recovery = durable.Recovery;
-            var completionRequest = new ZLinkRemoteActorHandoffCompletionRequest(
-                request.ActorId,
-                request.HandoffId,
-                request.SourceSpotId,
-                request.SourceNodeRid,
-                spotId,
-                [],
-                recovery.OperationIdHigh,
-                recovery.OperationIdLow,
-                recovery.ReplyContentType,
-                recovery.Reply,
-                request.BoundSessionNodeRid,
-                request.BoundSessionRid,
-                request.BoundSessionBindingToken,
-                request.BoundSessionBindingGeneration,
-                request.BoundSessionObjectGeneration,
-                request.BoundSessionAuthorityOwnerGeneration,
-                request.BoundSessionMeshName,
-                request.BoundSessionTargetNodeGeneration,
-                request.BoundSessionOwnerLeaseGeneration,
-                request.BoundSessionOwnerNodeGeneration,
-                request.BoundSessionAcceptedHighWater,
-                request.BoundSessionSessionOwnerId,
-                request.BoundSessionSessionOwnerLeaseGeneration
-            );
+            var completionRequest = CreateCanonicalRoutedActorCompletion(request, spotId, durable.Recovery);
             try
             {
                 await CompleteTransferredActorTargetLifecycleAsync(
@@ -942,7 +930,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkActorRuntimeState actorState,
         ZLinkRemoteActorJoinRequest request,
         ZLinkActorRelocationRecoveryRecord recovery,
-        ServiceWireCodec.SpotMembership? previousMembership,
+        (string SpotId, ulong ObjectGeneration)? previousMembership,
         ulong committedAuthorityOwnerGeneration,
         CancellationToken cancellationToken
     )
@@ -998,7 +986,7 @@ internal sealed partial class ZLinkFrameworkRuntime
     internal async ValueTask SubmitCanonicalSourceMembershipLeaveAsync(
         RoutingId targetNodeRid,
         ZLinkRemoteActorJoinRequest request,
-        ServiceWireCodec.SpotMembership? previousMembership,
+        (string SpotId, ulong ObjectGeneration)? previousMembership,
         ulong committedAuthorityOwnerGeneration,
         CancellationToken cancellationToken
     )
@@ -1016,12 +1004,14 @@ internal sealed partial class ZLinkFrameworkRuntime
             await transport
                 .SendCanonicalActorLeftAsync(
                     RoutingId.From(request.SourceNodeRid),
-                    new ServiceWireCodec.ActorLeft29(
-                        0,
-                        new(new(request.ActorId), new(request.ActorGeneration)),
-                        membership,
-                        new(committedAuthorityOwnerGeneration)
-                    ),
+                    new Pb.ActorLeft
+                    {
+                        ActorId = request.ActorId,
+                        ActorObjectGeneration = request.ActorGeneration,
+                        PreviousMembershipSpotId = membership.SpotId,
+                        PreviousMembershipSpotObjectGeneration = membership.ObjectGeneration,
+                        CurrentAuthorityOwnerGeneration = committedAuthorityOwnerGeneration,
+                    },
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -1093,7 +1083,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                     },
                     async () =>
                     {
-                        if (recovery.OperationIdHigh != 0 || recovery.OperationIdLow != 0)
+                        if (recovery.CompletionRequested)
                         {
                             var actor =
                                 actorState.Actor
@@ -1301,8 +1291,26 @@ internal sealed partial class ZLinkFrameworkRuntime
             request.BoundSessionOwnerNodeGeneration,
             request.BoundSessionAcceptedHighWater,
             request.BoundSessionSessionOwnerId,
-            request.BoundSessionSessionOwnerLeaseGeneration
+            request.BoundSessionSessionOwnerLeaseGeneration,
+            CompletionRequested: recovery.CompletionRequested
         );
+
+    internal static ValueTask<bool> TryBeginRouterActorHandoffCompletionAsync(
+        ZLinkActorHandoffAdmissions admissions,
+        ZLinkRemoteActorHandoffCompletionRequest request,
+        string spotId
+    )
+    {
+        var route = ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(request);
+        return admissions.TryBeginCompletionAsync(request, spotId, recorded =>
+        {
+            var expected = ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(recorded);
+            // An unbound router handoff has no Session fence to compare.
+            return (!expected.HasRouteCoordinates && string.IsNullOrEmpty(expected.BindingToken)
+                    && !route.HasRouteCoordinates && string.IsNullOrEmpty(route.BindingToken))
+                || expected == route;
+        });
+    }
 
     internal async ValueTask CompleteRoutedActorHandoffAsync(
         string spotId,
@@ -1320,8 +1328,9 @@ internal sealed partial class ZLinkFrameworkRuntime
             ?? throw new ZLinkConfigurationException(
                 "Actor relocation completion requires a Relocation Store."
             );
-        var ownsRecordedCompletion = await _actorHandoffAdmissions
-            .TryBeginCompletionAsync(request, spotId)
+        var ownsRecordedCompletion = await TryBeginRouterActorHandoffCompletionAsync(
+                _actorHandoffAdmissions, request, spotId
+            )
             .ConfigureAwait(false);
         // Completion state is process-local. A restarted target does not
         // reconstruct the Actor callback or replay frames from a durable
@@ -1545,7 +1554,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                     },
                     async () =>
                     {
-                        if (request.OperationIdHigh != 0 || request.OperationIdLow != 0)
+                        if (request.CompletionRequested)
                         {
                             var actor =
                                 actorState.Actor
@@ -1691,9 +1700,9 @@ internal sealed partial class ZLinkFrameworkRuntime
         string expectedReference
     ) =>
         ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(snapshot, out var publication)
-        && publication.Phase
-            is >= (byte)ZLinkStandaloneActorCanonicalPhase.Activated
-                and <= (byte)ZLinkStandaloneActorCanonicalPhase.Completed
+        && publication.RuntimePhase
+            is >= Pb.RelocationPhase.Activated
+                and <= Pb.RelocationPhase.Completed
         && string.Equals(
             publication.RelocationReference,
             expectedReference,
@@ -2835,7 +2844,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                     Exception: failure
                 )
             );
-        if (request.OperationIdHigh == 0 && request.OperationIdLow == 0)
+        if (!request.CompletionRequested)
             return;
 
         var actor =
@@ -3066,7 +3075,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         RoutingId targetNodeRid,
         RoutingId sourceNodeRid,
         ulong sourceNodeGeneration,
-        ServiceWireCodec.BoundSessionBind38 request,
+        Pb.BoundSessionBind request,
         Action<RequestResult, uint, string?> reply,
         CancellationToken cancellationToken
     )
@@ -3082,21 +3091,17 @@ internal sealed partial class ZLinkFrameworkRuntime
                 cancellationToken
             )
             .ConfigureAwait(false);
-        var actorId = request.Actor.Actor.ActorId.Value;
+        var actorId = request.Actor.ActorId;
         var actorRef = new ZLinkBackendActorRef(
             targetNodeRid,
             actorId,
-            request.Actor.Actor.ObjectGeneration.Value
+            request.Actor.ActorObjectGeneration
         );
-        var sessionRid = RoutingId.From(request.SessionRid.Value);
+        var sessionRid = RoutingId.From(request.SessionRid.Span);
         var bindingGeneration = request.Binding switch
         {
-            ServiceWireCodec.BoundSessionBindingTransitionCase0 active => active
-                .BindingGeneration
-                .Value,
-            ServiceWireCodec.BoundSessionBindingTransitionCase1 retired => retired
-                .RetiredBindingGeneration
-                .Value,
+            { Case1: { } active } => active.BindingGeneration,
+            { Case2: { } retired } => retired.RetiredBindingGeneration,
             _ => throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.ProtocolError,
                 "Invalid binding transition."
@@ -3116,7 +3121,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                 ZLinkFrameworkErrorKind.Unavailable,
                 $"Actor '{actorId}' is unavailable for session binding."
             );
-        if (request.Binding is ServiceWireCodec.BoundSessionBindingTransitionCase1)
+        if (request.Binding.Case2 is not null)
         {
             var expected = new ZLinkActorBoundSession(
                 sourceNodeRid,
@@ -3124,10 +3129,10 @@ internal sealed partial class ZLinkFrameworkRuntime
                 token,
                 bindingGeneration,
                 actorRef.Generation,
-                request.Actor.ExpectedAuthorityOwnerGeneration.Value,
+                request.Actor.ExpectedAuthorityOwnerGeneration,
                 ZLinkMeshName.FromBoundary(meshName, nameof(meshName)),
-                request.Actor.TargetNodeGeneration.Value,
-                request.Actor.ExpectedOwnerLeaseGeneration.Value,
+                request.Actor.TargetNodeGeneration,
+                request.Actor.ExpectedOwnerLeaseGeneration,
                 sourceNodeGeneration,
                 0,
                 sessionOwner.OwnerId,
@@ -3157,9 +3162,9 @@ internal sealed partial class ZLinkFrameworkRuntime
                 token,
                 bindingGeneration,
                 actorRef.Generation,
-                request.Actor.ExpectedAuthorityOwnerGeneration.Value,
+                request.Actor.ExpectedAuthorityOwnerGeneration,
                 meshName,
-                request.Actor.TargetNodeGeneration.Value,
+                request.Actor.TargetNodeGeneration,
                 ownerLease,
                 sourceNodeGeneration,
                 0,
@@ -3336,8 +3341,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                         actorId,
                         actorRef.Generation,
                         targetNodeRid,
-                        request.Actor.TargetNodeGeneration.Value,
-                        request.Actor.ExpectedAuthorityOwnerGeneration.Value,
+                        request.Actor.TargetNodeGeneration,
+                        request.Actor.ExpectedAuthorityOwnerGeneration,
                         ownerLease
                     ),
                     new(
@@ -3360,14 +3365,14 @@ internal sealed partial class ZLinkFrameworkRuntime
         void ValidateAuthority(ZLinkActorRuntimeState current)
         {
             if (
-                RoutingId.From(request.Actor.TargetNodeRid.Value) != targetNodeRid
-                || node.LifecycleGeneration != request.Actor.TargetNodeGeneration.Value
+                RoutingId.From(request.Actor.TargetNodeRid.Span) != targetNodeRid
+                || node.LifecycleGeneration != request.Actor.TargetNodeGeneration
                 || current.IsDispatchBlocked
                 || current.Actor is null
                 || current.NativeActorRef != actorRef
                 || node is not IZLinkBackendLocalActorAuthorityReader reader
                 || !reader.TryGetLocalActorAuthority(actorRef, out var authority, out _)
-                || authority != request.Actor.ExpectedAuthorityOwnerGeneration.Value
+                || authority != request.Actor.ExpectedAuthorityOwnerGeneration
             )
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.Unavailable,
@@ -3423,12 +3428,6 @@ internal sealed partial class ZLinkFrameworkRuntime
             $"Session owner '{sessionNodeRid}' has no live MeshNode descriptor for its lifecycle.",
             ZLinkRetryAdvice.RetryAfterBackoff
         );
-
-    private static bool HasExactAdmittedNodeLifecycle(
-        IZLinkBackendSpotNode node,
-        RoutingId nodeRid,
-        ulong nodeGeneration
-    ) => MatchesAdmittedNodeLifecycle(node.MeshStatus(), node.MeshPeers(), nodeRid, nodeGeneration);
 
     internal static bool MatchesAdmittedNodeLifecycle(
         MeshNodeStatus local,
@@ -4108,373 +4107,6 @@ internal sealed partial class ZLinkFrameworkRuntime
         _actorBoundSessionCoordinator.UnbindSessionActor(actorId, context, bindingToken);
     }
 
-    /// <summary>Actor-node entry for a relayed session frame whose bound actor
-    /// migrated here: dispatches it through the standard actor inbound
-    /// pipeline. The frame carries the session identity, so the dispatch
-    /// binds the remote session route and replies travel back over the
-    /// bound-session push relay.</summary>
-    internal async ValueTask DispatchRemoteActorFrameAsync(
-        string actorId,
-        ulong actorGeneration,
-        RoutingId targetNodeRid,
-        ulong targetNodeGeneration,
-        ulong authorityOwnerGeneration,
-        ulong ownerLeaseGeneration,
-        RoutingId authenticatedRelayNodeRid,
-        RoutingId relayNodeRid,
-        ulong relayNodeGeneration,
-        RoutingId sourceNodeRid,
-        ulong sourceNodeGeneration,
-        RoutingId sourceSessionRid,
-        ZLinkServiceWireCodec.RequestSourceFence? requestSource,
-        byte[] applicationMetadata,
-        MeshOperationId operationId,
-        byte messageFollowHopCount,
-        ulong replyRequestId,
-        uint replyFlags,
-        string? replyCapability,
-        ulong deadlineUnixMs,
-        byte[] header,
-        byte[] body,
-        CancellationToken cancellationToken
-    )
-    {
-        // Core represents an unbounded operation as ulong.MaxValue. The
-        // Framework relay contract represents the same state as zero.
-        deadlineUnixMs = ZLinkMeshRecordAdapters.NormalizeDeadline(deadlineUnixMs);
-        // The relay target is this node. Preserve the generation carried by
-        // the incoming stale route instead of reading NativeActorRef: during
-        // a chained transfer that state already points at the next owner, and
-        // replacing the incoming identity would bypass this node's Message
-        // Use the Message Follow route before attempting blocked local dispatch.
-        var targetNodeRuntime = GetSpotNodeRuntime(targetNodeRid);
-        var targetNode = targetNodeRuntime.Node;
-        //  These throws run inside a one-way route send handler, so the
-        //  exception never reaches the original requester: the frame just
-        //  disappears and the caller waits out its deadline.
-        Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
-            $"remote_frame_dispatch actor={actorId} node_gen={targetNode.LifecycleGeneration}/{targetNodeGeneration} authority_gen={authorityOwnerGeneration} lease_gen={ownerLeaseGeneration}"
-        );
-        var hasBoundSessionFence = ZLinkActorBoundSessionHandoffMetadata.TryDecode(
-            applicationMetadata,
-            out var boundSessionFence
-        );
-        if (
-            targetNode.LifecycleGeneration != targetNodeGeneration
-            || authorityOwnerGeneration == 0
-            || (!hasBoundSessionFence && ownerLeaseGeneration == 0)
-        )
-        {
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.Unavailable,
-                $"Actor '{actorId}' session relay target lifecycle is stale."
-            );
-        }
-        if (
-            authenticatedRelayNodeRid.IsEmpty
-            || relayNodeRid.IsEmpty
-            || authenticatedRelayNodeRid != relayNodeRid
-            || !HasExactAdmittedNodeLifecycle(
-                targetNode,
-                authenticatedRelayNodeRid,
-                relayNodeGeneration
-            )
-        )
-        {
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.Unavailable,
-                $"Actor '{actorId}' relay peer identity is stale."
-            );
-        }
-        var state = GetOrCreateActorState(actorId);
-        var incomingActorRef = new ZLinkBackendActorRef(targetNodeRid, actorId, actorGeneration);
-        var actorRef = hasBoundSessionFence
-            ? incomingActorRef
-            : state.NativeActorRef ?? incomingActorRef;
-        var routeContext = new ZLinkBackendActorRouteContext(
-            operationId,
-            messageFollowHopCount,
-            targetNodeGeneration,
-            authorityOwnerGeneration,
-            ownerLeaseGeneration,
-            replyRequestId,
-            replyFlags,
-            replyCapability,
-            deadlineUnixMs,
-            IsBoundSessionRoute: hasBoundSessionFence
-        );
-        var relayedHeader = routeContext.IsDirectRoute
-            ? null
-            : ZLinkStreamProtocolDefaults.DecodeHeader(header);
-        // Disconnect uses Request so the Session owner can receive its terminal reply. Its exact
-        // identity body and relay fence distinguish it from an application Request with this name.
-        var isSessionDisconnected =
-            hasBoundSessionFence
-            && relayedHeader is not null
-            && ZLinkActorBoundSessionRelay.IsSessionDisconnectedRelay(
-                relayedHeader,
-                body,
-                sourceNodeRid,
-                sourceNodeGeneration,
-                boundSessionFence.BindingGeneration
-            );
-        ValidateRemoteActorFrameSource(
-            actorId,
-            routeContext,
-            sourceNodeRid,
-            sourceNodeGeneration,
-            requestSource
-        );
-        if (routeContext.IsDirectRoute)
-        {
-            if (messageFollowHopCount is 0 or > 8)
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    $"Actor '{actorId}' direct relay hop count is invalid."
-                );
-        }
-        else if (
-            !hasBoundSessionFence
-            || boundSessionFence.ActorId != actorId
-            || boundSessionFence.SessionRid != sourceSessionRid
-            || messageFollowHopCount != 0
-            || (
-                (replyRequestId != 0 || replyFlags != 0)
-                && !ZLinkActorBoundSessionRelay.IsNoBindRequest(replyRequestId, replyFlags)
-            )
-            || boundSessionFence.ActorGeneration != actorGeneration
-            || (
-                !state.TryGetBoundSessionForInbound(out var session)
-                || session.SessionOwnerNodeGeneration != sourceNodeGeneration
-                || session.BindingGeneration != boundSessionFence.BindingGeneration
-                || !ZLinkActorBoundSessionRelay.MatchesRelaySource(
-                    session,
-                    sourceNodeRid,
-                    sourceSessionRid
-                )
-            ) && !isSessionDisconnected
-        )
-        {
-            //  A replaced incarnation never comes back, so this is NotFound
-            //  (DoNotRetry) rather than Unavailable (RetryAfterBackoff).
-            var staleIdentity = new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.NotFound,
-                $"Actor '{actorId}' session relay authority identity is stale."
-            );
-            //  This runs inside a one-way route send handler, so throwing here
-            //  only reaches the dispatch error sink and the requester waits out
-            //  its deadline. Spec 20 requires the relay to end with a typed
-            //  stale error, so answer the request before giving up on it.
-            await ZLinkActorBoundSessionRelay
-                .ReplyStaleActorAsync(
-                    this,
-                    actorRef,
-                    sourceNodeRid,
-                    sourceSessionRid,
-                    replyRequestId,
-                    replyFlags,
-                    replyCapability,
-                    relayedHeader!,
-                    staleIdentity,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            // The relay has either sent the typed stale response or dropped a
-            // one-way frame. Do not surface the expected stale identity as a
-            // second dispatch failure; the old owner must not be retried.
-            return;
-        }
-        if (!routeContext.IsDirectRoute)
-        {
-            var inboundHeader = relayedHeader!;
-            // Application frames carry the Session owner's sequence and
-            // advance the route watermark before handoff capture. The
-            // disconnect control record carries the last accepted sequence
-            // as its binding fence and has no application sequence of its own.
-            if (
-                !isSessionDisconnected
-                && !state.RecordRelocatedSessionAccepted(
-                    sourceSessionRid,
-                    boundSessionFence.SessionSequence
-                )
-            )
-            {
-                var staleSequence = new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.InvalidOperation,
-                    $"Actor '{actorId}' session relay sequence is stale."
-                );
-                if (
-                    inboundHeader.Kind == ZlinkStreamMessageKind.Request
-                    && inboundHeader.RequestSeq is not null
-                )
-                {
-                    if (Flow.DispatchErrorsEnabled)
-                        Flow.TraceDispatchError(
-                            new ZLinkDispatchFailure(
-                                ZLinkDispatchErrorSurface.StreamSession,
-                                ZLinkDispatchMessageKind.Request,
-                                ZLinkDispatchErrorReason.StaleTarget,
-                                ZLinkDispatchErrorAction.ReplyError,
-                                inboundHeader.Name,
-                                ActorId: actorId,
-                                SourceRid: sourceNodeRid.ToHex(),
-                                CorrelationId: inboundHeader.CorrelationId,
-                                Exception: staleSequence,
-                                StreamSessionId: sourceSessionRid.ToHex()
-                            )
-                        );
-                    await ZLinkActorBoundSessionRelay
-                        .ReplyStaleActorAsync(
-                            this,
-                            actorRef,
-                            sourceNodeRid,
-                            sourceSessionRid,
-                            replyRequestId,
-                            replyFlags,
-                            replyCapability,
-                            inboundHeader,
-                            staleSequence,
-                            cancellationToken
-                        )
-                        .ConfigureAwait(false);
-                }
-                else if (inboundHeader.Kind == ZlinkStreamMessageKind.Send)
-                {
-                    if (Flow.Enabled(ZLinkMessageFlowOutcome.Dropped))
-                        Flow.Trace(
-                            new ZLinkMessageFlowEvent(
-                                ZLinkMessageFlowOutcome.Dropped,
-                                ZLinkDispatchErrorSurface.StreamSession,
-                                ZLinkDispatchMessageKind.Send,
-                                inboundHeader.Name,
-                                CorrelationId: inboundHeader.CorrelationId,
-                                SourceRid: sourceNodeRid.ToHex(),
-                                ActorId: actorId,
-                                Result: ZLinkMessageFlowResult.Dropped,
-                                Reason: ZLinkMessageFlowReason.StaleTarget
-                            )
-                            {
-                                StreamSessionId = sourceSessionRid.ToHex(),
-                            }
-                        );
-                }
-                return;
-            }
-            if (!isSessionDisconnected)
-                Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
-                    $"session_route_watermark actor={actorId} session={sourceSessionRid} accepted={boundSessionFence.SessionSequence}"
-                );
-        }
-        var parts = new[]
-        {
-            new ZLinkBackendActorPart(
-                actorRef,
-                sourceNodeRid,
-                sourceSessionRid,
-                replyRequestId,
-                replyFlags,
-                Message.From(header),
-                More: true,
-                RouteContext: routeContext,
-                SourceNodeGeneration: sourceNodeGeneration,
-                RequestSource: requestSource,
-                ApplicationMetadata: applicationMetadata
-            ),
-            new ZLinkBackendActorPart(
-                actorRef,
-                sourceNodeRid,
-                sourceSessionRid,
-                replyRequestId,
-                replyFlags,
-                Message.From(body),
-                More: false,
-                RouteContext: routeContext,
-                SourceNodeGeneration: sourceNodeGeneration,
-                RequestSource: requestSource,
-                ApplicationMetadata: applicationMetadata
-            ),
-        };
-        var batch = ZLinkActorHandoffIngress.CaptureMovingFrames(
-            Zlink.Framework.Runtime.Dispatch.ZLinkApplicationJobOrigin.Remote,
-            this,
-            parts
-        );
-        if (batch.Count == 0)
-        {
-            // Handoff owns ingress before ordinary dispatch. In particular,
-            // the committed source can follow a frame before the target has
-            // received its Store commit response and refreshed local authority.
-            return;
-        }
-        if (
-            routeContext.IsDirectRoute
-            && (
-                targetNode is not IZLinkBackendLocalActorAuthorityReader authorityReader
-                || !authorityReader.TryGetLocalActorAuthority(
-                    actorRef,
-                    out var currentAuthorityOwnerGeneration,
-                    out var currentOwnerLeaseGeneration
-                )
-                || currentAuthorityOwnerGeneration != authorityOwnerGeneration
-                || currentOwnerLeaseGeneration != ownerLeaseGeneration
-            )
-        )
-        {
-            batch.Dispose();
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.Unavailable,
-                $"Actor '{actorId}' direct relay authority identity is stale."
-            );
-        }
-        await DispatchRemoteFrameAsync(
-                batch,
-                ResolveSpotNodeMeshName(targetNodeRuntime),
-                deadlineUnixMs,
-                cancellationToken,
-                CurrentOperation
-            )
-            .ConfigureAwait(false);
-    }
-
-    private async Task DispatchRemoteFrameAsync(
-        ZLinkSpotActorFrameBatch batch,
-        string receiverMeshName,
-        ulong deadlineUnixMs,
-        CancellationToken cancellationToken,
-        ZLinkRuntimeOperationLease? operationAdmission
-    )
-    {
-        using var operationScope = EnterAcceptedOperation(operationAdmission);
-        if (deadlineUnixMs == 0)
-        {
-            await new ZLinkActorInboundPipeline(
-                this,
-                new ZLinkEntrySpotActorInboundEndpoint(this),
-                receiverMeshName
-            )
-                .DispatchAsync(batch, cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
-
-        var remaining =
-            checked((long)deadlineUnixMs) - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        if (remaining <= 0)
-        {
-            batch.Dispose();
-            return;
-        }
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(TimeSpan.FromMilliseconds(remaining));
-        await new ZLinkActorInboundPipeline(
-            this,
-            new ZLinkEntrySpotActorInboundEndpoint(this),
-            receiverMeshName
-        )
-            .DispatchAsync(batch, deadline.Token)
-            .ConfigureAwait(false);
-    }
-
     internal async ValueTask RelayRemoteActorFrameAsync(
         string? meshName,
         ZLinkBackendActorRef actor,
@@ -4492,120 +4124,100 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken
     )
     {
-        var relay =
-            PrepareRemoteActorFrame(
-                meshName,
-                actor,
-                targetNodeGeneration,
-                authorityOwnerGeneration,
-                ownerLeaseGeneration,
-                sourceNodeRid,
-                sourceSessionRid,
-                routeContext,
-                sourceNodeGeneration,
-                requestSource,
-                applicationMetadata,
-                header,
-                body
-            )
-            ?? throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.Unavailable,
-                $"Actor '{actor.ActorId}' relay route is not ready.",
-                ZLinkRetryAdvice.RetryAfterBackoff
-            );
-        await relay
-            .NodeRuntime.SendToNodeAsync(relay.TargetNodeRid, relay.Parts, cancellationToken)
-            .EnsureAcceptedAsync("Remote actor session relay")
-            .ConfigureAwait(false);
-    }
-
-    private RemoteActorFrameSubmission? PrepareRemoteActorFrame(
-        string? meshName,
-        ZLinkBackendActorRef actor,
-        ulong targetNodeGeneration,
-        ulong authorityOwnerGeneration,
-        ulong ownerLeaseGeneration,
-        RoutingId sourceNodeRid,
-        RoutingId sourceSessionRid,
-        ZLinkBackendActorRouteContext routeContext,
-        ulong sourceNodeGeneration,
-        ZLinkServiceWireCodec.RequestSourceFence? requestSource,
-        ReadOnlyMemory<byte> applicationMetadata,
-        byte[] header,
-        byte[] body
-    )
-    {
-        var nodeRuntime = meshName is null
+        var node = (meshName is null
             ? GetActorClientSpotNodeRuntime()
-            : GetMeshNodeRuntime(meshName);
-        meshName =
-            nodeRuntime.Registration.SpotMeshChannelName ?? nodeRuntime.Registration.SpotNodeName;
-        // A locally relayed frame carries no source node rid (the session is
-        // on this node); the receiver needs the concrete session node for the
-        // reply route, so substitute the local node rid.
-        var sessionNodeRid = sourceNodeRid.IsEmpty ? nodeRuntime.Node.RoutingId : sourceNodeRid;
-        // A caller-routed frame forwarded to a moved actor carries no session
-        // identity; only the reply-route node rid is mandatory. The target's
-        // dispatch binds nothing for an identity-less frame.
-        if (sessionNodeRid.IsEmpty)
-            return null;
+            : GetMeshNodeRuntime(meshName)).Node;
         ValidateRemoteActorFrameSource(
-            actor.ActorId,
-            routeContext,
-            sessionNodeRid,
-            sourceNodeGeneration,
-            requestSource
+            actor.ActorId, routeContext, sourceNodeRid, sourceNodeGeneration, requestSource
         );
-        var relayStatus = nodeRuntime.Node.MeshStatus();
-        if (relayStatus.RoutingId.IsEmpty || relayStatus.LifecycleGeneration == 0)
-            return null;
-        var relayMessage = new ZLinkRemoteActorFrameRelay(
-            actor.ActorId,
-            actor.Generation,
-            actor.NodeRid.ToHex(),
+
+        var tail = routeContext.BoundSession;
+        if (routeContext.IsBoundSessionRoute)
+        {
+            if (tail is null)
+            {
+                // Replayed journal entries already own the accepted binding fence.
+                if (!ZLinkActorBoundSessionHandoffMetadata.TryDecode(applicationMetadata.Span, out var binding))
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.ProtocolError,
+                        $"Actor '{actor.ActorId}' has no accepted session sequence."
+                    );
+                tail = ZLinkServiceWireCodec.CreateActorBoundSessionTail(
+                    sourceSessionRid, binding.BindingGeneration, binding.SessionSequence
+                );
+            }
+        }
+
+        using var headerPart = Message.From(header);
+        using var bodyPart = Message.From(body);
+        var parts = new[] { headerPart, bodyPart };
+        var replyRequestId = routeContext.ReplyRequestId;
+        // The initial Session relay has its own mesh correlation. A follow
+        // preserves the incoming mesh correlation and its terminal route.
+        var correlation = replyRequestId != 0
+            && routeContext.IsBoundSessionRoute
+            && routeContext.MessageFollowHopCount == 0
+            ? routeContext.OperationId.Low
+            : replyRequestId;
+        var wire = ZLinkServiceWireCodec.CreateActorRecord(
+            correlation != 0,
+            correlation,
+            routeContext.OperationId,
+            new ActorRef(actor.ActorId, actor.Generation, meshName ?? string.Empty, actor.NodeRid),
             targetNodeGeneration,
             authorityOwnerGeneration,
             ownerLeaseGeneration,
-            relayStatus.RoutingId.ToHex(),
-            relayStatus.LifecycleGeneration,
-            sessionNodeRid.ToHex(),
-            sourceNodeGeneration,
-            sourceSessionRid.ToHex(),
-            requestSource?.OwnerId,
-            requestSource?.LeaseGeneration ?? 0,
-            requestSource is { } source ? source.NodeRid.ToHex() : null,
-            requestSource?.NodeGeneration ?? 0,
-            routeContext.OperationId.High,
-            routeContext.OperationId.Low,
+            ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(parts),
             routeContext.MessageFollowHopCount,
-            routeContext.ReplyRequestId,
-            routeContext.ReplyFlags,
-            routeContext.ReplyCapability,
-            routeContext.DeadlineUnixMs,
-            applicationMetadata.ToArray(),
-            header,
-            body
+            tail,
+            routeContext.WireMetadata
         );
-        var envelope = ZLinkClientCallCodec.CreateEnvelope(
-            Registration.TimeProvider,
-            ZLinkMessageKind.Command,
-            meshName,
-            ZLinkRemoteActorFrameProtocol.PacketName
+        var timeout = RemainingReplyTime(
+            routeContext.DeadlineUnixMs, Registration.DefaultRequestTimeout
         );
-        var parts = ZLinkEnvelopeCodec.EncodeParts(
-            envelope,
-            relayMessage,
-            typeof(ZLinkRemoteActorFrameRelay),
-            Registration.Codecs
-        );
-        return new RemoteActorFrameSubmission(nodeRuntime, actor.NodeRid, parts);
-    }
+        if (correlation != 0 && timeout <= TimeSpan.Zero)
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DeadlineExceeded, "Actor relay deadline elapsed."
+            );
 
-    private readonly record struct RemoteActorFrameSubmission(
-        ZLinkSpotNodeRuntime NodeRuntime,
-        RoutingId TargetNodeRid,
-        IReadOnlyList<Message> Parts
-    );
+        try
+        {
+            await node.SubmitActorPacketAsync(
+                actor.NodeRid,
+                targetNodeGeneration,
+                wire,
+                parts,
+                correlation,
+                timeout,
+                correlation == 0 ? null : CompleteAsync,
+                cancellationToken
+            ).ConfigureAwait(false);
+        }
+        catch (ZlinkSubmitException error)
+        {
+            throw ZLinkSubmitFailureMapper.CreateException(error, "Remote Actor packet");
+        }
+
+        async ValueTask CompleteAsync(byte[]? frame, Exception? error)
+        {
+            if (routeContext.ReplyCapability is not { } capability)
+                return;
+            if (error is not null)
+            {
+                var requestHeader = ZLinkStreamProtocolDefaults.DecodeHeader(header);
+                var failure = ZLinkRequestFailureMapper.CreateSubmitException(error, "Remote Actor packet");
+                frame = ZLinkActorReply.FromError(
+                    failure as ZLinkFrameworkException
+                    ?? new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, failure.Message)
+                ).ToFrame(requestHeader);
+            }
+
+            await DeliverRemoteActorReplyAsync(
+                actor.ActorId, replyRequestId, routeContext.ReplyFlags, capability,
+                actor.NodeRid, actor.NodeRid, frame!, ShutdownToken
+            ).ConfigureAwait(false);
+        }
+    }
 
     internal static void ValidateRemoteActorFrameSource(
         string actorId,
@@ -4615,207 +4227,141 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkServiceWireCodec.RequestSourceFence? requestSource
     )
     {
-        if (!routeContext.IsDirectRoute)
-        {
-            if (
-                sourceNodeRid.IsEmpty
-                || sourceNodeGeneration == 0
-                || requestSource is not { } boundSource
-                || boundSource.NodeRid != sourceNodeRid
-                || boundSource.NodeGeneration != sourceNodeGeneration
-                || string.IsNullOrWhiteSpace(boundSource.OwnerId)
-                || boundSource.LeaseGeneration == 0
-            )
-            {
-                //  This runs inside a one-way route send handler, so the throw
-                //  reaches no caller and the frame simply disappears.
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    $"Actor '{actorId}' bound-session relay source identity is stale."
-                );
-            }
-            return;
-        }
-
         if (
             sourceNodeRid.IsEmpty
             || sourceNodeGeneration == 0
             || requestSource is not { } source
-            || string.IsNullOrWhiteSpace(source.OwnerId)
-            || source.LeaseGeneration == 0
             || source.NodeRid != sourceNodeRid
             || source.NodeGeneration != sourceNodeGeneration
+            || string.IsNullOrWhiteSpace(source.OwnerId)
+            || source.LeaseGeneration == 0
         )
+        {
+            var route = routeContext.IsDirectRoute ? "direct" : "bound-session";
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
-                $"Actor '{actorId}' direct relay request-source identity is stale."
+                $"Actor '{actorId}' {route} relay source identity is stale."
             );
+        }
     }
 
-    internal async ValueTask DeliverRemoteSessionPushAsync(
-        ZLinkRemoteSessionPushRelay identity,
-        byte[] frame,
-        RoutingId sourceNodeRid,
-        CancellationToken cancellationToken
-    )
+    internal async ValueTask ReceiveRemoteSessionPushAsync(Pb.BoundSessionSend send, byte[] frame)
     {
-        var delivery = await _actorBoundSessionCoordinator
-            .AdmitRemoteSessionFrameAsync(identity, frame, cancellationToken)
-            .ConfigureAwait(false);
-        TraceRejectedSessionPush(identity, delivery);
-        ZLinkFrameworkDebugLog.SpotDiscovery(
-            $"session_push_delivery_result actor={identity.ActorId} result={delivery} source_node={sourceNodeRid}"
-        );
+        try
+        {
+            await AdmitRemoteSessionPushAsync(send, frame).ConfigureAwait(false);
+        }
+        catch (ZLinkFrameworkException)
+        {
+            // The failed one-way delivery was recorded by Session admission.
+        }
+        catch (Exception error)
+        {
+            ErrorSink.ReportRuntimeTaskException(nameof(ReceiveRemoteSessionPushAsync), error);
+        }
     }
 
-    internal async ValueTask AdmitRemoteSessionPushOneWayAsync(
-        ZLinkRemoteSessionPushRelay identity,
-        RoutingId sourceNodeRid,
-        CancellationToken cancellationToken
-    )
+    internal async ValueTask AdmitRemoteSessionPushAsync(Pb.BoundSessionSend send, byte[] frame)
     {
-        var delivery = await _actorBoundSessionCoordinator
-            .AdmitRemoteSessionFrameAsync(identity, identity.Frame, cancellationToken)
-            .ConfigureAwait(false);
-        TraceRejectedSessionPush(identity, delivery);
-        ZLinkFrameworkDebugLog.SpotDiscovery(
-            $"session_push_one_way_admission actor={identity.ActorId} result={delivery} source_node={sourceNodeRid}"
-        );
-    }
+        var actorId = send.Actor.ActorId;
+        var packetName = Pb.BoundSessionSend.Descriptor.Name;
+        ZLinkActorBoundSessionCoordinator.RemotePushDelivery delivery;
+        try
+        {
+            delivery = await _actorBoundSessionCoordinator.AdmitRemoteSessionFrameAsync(send, frame)
+                .ConfigureAwait(false);
+        }
+        catch (ZLinkFrameworkException error)
+        {
+            if (Flow.DispatchErrorsEnabled)
+                Flow.TraceDispatchError(new ZLinkDispatchFailure(
+                    ZLinkDispatchErrorSurface.StreamSession,
+                    ZLinkDispatchMessageKind.Send,
+                    ZLinkDispatchErrorReporter.ReasonFrom(error),
+                    ZLinkDispatchErrorAction.Drop,
+                    packetName,
+                    ActorId: actorId,
+                    Exception: error
+                ));
+            throw;
+        }
 
-    // 04-session/02-session-actor-binding §3 item 4: a push the Session owner
-    // does not admit is recorded with the closed flow vocabulary.
-    private void TraceRejectedSessionPush(
-        ZLinkRemoteSessionPushRelay identity,
-        ZLinkActorBoundSessionCoordinator.RemotePushDelivery delivery
-    )
-    {
-        if (
-            delivery
-                is not (
-                    ZLinkActorBoundSessionCoordinator.RemotePushDelivery.NoBinding
-                    or ZLinkActorBoundSessionCoordinator.RemotePushDelivery.WrongSession
-                )
-            || !Flow.CaptureEnabled
-        )
-            return;
-        Flow.TraceDispatchError(
-            new ZLinkDispatchFailure(
+        if (Flow.DispatchErrorsEnabled && delivery is
+            ZLinkActorBoundSessionCoordinator.RemotePushDelivery.NoBinding
+            or ZLinkActorBoundSessionCoordinator.RemotePushDelivery.WrongSession)
+            Flow.TraceDispatchError(new ZLinkDispatchFailure(
                 ZLinkDispatchErrorSurface.StreamSession,
                 ZLinkDispatchMessageKind.Send,
                 ZLinkDispatchErrorReason.StaleTarget,
                 ZLinkDispatchErrorAction.Drop,
-                null,
-                ActorId: identity.ActorId,
-                StreamSessionId: identity.SessionRid
-            )
-        );
+                packetName,
+                ActorId: actorId
+            ));
     }
 
-    /// <summary>Actor-node relay for a push whose bound session lives on
-    /// another node: wraps the frame in the internal node-addressed route
-    /// packet. One-way push semantics — the submit runs on a detached runtime
-    /// task so the actor's turn never blocks on route admission; failures are
-    /// reported through the runtime task error sink.</summary>
-    private bool RelayRemoteSessionPush(
-        string actorId,
-        ZLinkActorBoundSession session,
-        byte[] frame
-    )
+    private bool RelayRemoteSessionPush(string actorId, ZLinkActorBoundSession session, byte[] frame)
     {
-        var relay = PrepareRemoteSessionPush(actorId, session, frame);
-        try
-        {
-            var submit = relay.NodeRuntime.Node.SendToNode(
-                relay.SessionNodeRid,
-                relay.Parts,
-                SendFlags.DontWait
-            );
-            ZLinkFrameworkDebugLog.SpotDiscovery(
-                $"session_push_relay_submit actor={actorId} source_node={relay.ActorNodeRid} target_node={relay.SessionNodeRid} submit={submit} bytes={frame.Length}"
-            );
-            return submit == SubmitResult.Ok;
-        }
-        finally
-        {
-            ZLinkMessageParts.DisposeAll(relay.Parts);
-        }
+        var node = GetMeshNodeRuntime(session.MeshName.Value).Node;
+        return node.SendBoundSessionToNode(
+            session.SessionNodeRid!.Value,
+            session.SessionOwnerNodeGeneration,
+            EncodeRemoteSessionPush(node.RoutingId, actorId, session, frame, null)
+        ) == SubmitResult.Ok;
     }
 
     private async ValueTask<ZLinkOneWaySubmitResult> RelayRemoteSessionPushAsync(
         string actorId,
         ZLinkActorBoundSession session,
         byte[] frame,
+        byte? unreliableChannel,
         CancellationToken cancellationToken
     )
     {
-        var relay = PrepareRemoteSessionPush(actorId, session, frame);
+        var node = GetMeshNodeRuntime(session.MeshName.Value).Node;
         try
         {
-            var submit = await relay
-                .NodeRuntime.SendToNodeAsync(relay.SessionNodeRid, relay.Parts, cancellationToken)
-                .ConfigureAwait(false);
-            ZLinkFrameworkDebugLog.SpotDiscovery(
-                $"session_push_relay_async actor={actorId} source_node={relay.ActorNodeRid} target_node={relay.SessionNodeRid} submit={submit.Status} bytes={frame.Length}"
-            );
-            return submit;
+            await node.SendBoundSessionToNodeAsync(
+                session.SessionNodeRid!.Value,
+                session.SessionOwnerNodeGeneration,
+                EncodeRemoteSessionPush(node.RoutingId, actorId, session, frame, unreliableChannel),
+                cancellationToken
+            ).ConfigureAwait(false);
+            return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted);
         }
-        finally
+        catch (ZlinkSubmitException failure)
         {
-            ZLinkMessageParts.DisposeAll(relay.Parts);
+            return ZLinkSubmitFailureMapper.ToOneWayResult(failure, "Remote bound Session send");
+        }
+        catch (ObjectDisposedException)
+        {
+            return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown);
         }
     }
 
-    private RemoteSessionPushSubmission PrepareRemoteSessionPush(
+    private static IReadOnlyList<ReadOnlyMemory<byte>> EncodeRemoteSessionPush(
+        RoutingId actorNodeRid,
         string actorId,
         ZLinkActorBoundSession session,
-        byte[] frame
+        byte[] frame,
+        byte? unreliableChannel
     )
     {
-        // 04-session/02-session-actor-binding §3 item 3: the registered binding
-        // is the only send condition; the Session owner judges currency.
-        var nodeRuntime = GetMeshNodeRuntime(session.MeshName.Value);
-        var actorNodeRid = nodeRuntime.Node.RoutingId;
-        var sessionNodeRid =
-            session.SessionNodeRid
-            ?? throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.InvalidOperation,
-                $"Actor '{actorId}' session route has no owner node."
-            );
-        var relayMessage = new ZLinkRemoteSessionPushRelay(
-            actorId,
-            session.ObjectGeneration,
-            session.MeshName.Value,
-            actorNodeRid.ToHex(),
-            session.TargetNodeGeneration,
-            session.AuthorityOwnerGeneration,
-            session.OwnerLeaseGeneration,
-            session.BindingGeneration,
-            session.SessionOwnerNodeGeneration,
-            session.SessionRid.ToHex(),
-            frame
+        var payload = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
+            new ReadOnlyMemory<byte>[] { frame }
         );
-        var header = ZLinkClientCallCodec.CreateEnvelope(
-            Registration.TimeProvider,
-            ZLinkMessageKind.Command,
-            session.MeshName.Value,
-            ZLinkRemoteSessionPushProtocol.PacketName
-        );
-        var parts = ZLinkEnvelopeCodec.EncodeParts(
-            header,
-            relayMessage,
-            typeof(ZLinkRemoteSessionPushRelay),
-            Registration.Codecs
-        );
-        return new RemoteSessionPushSubmission(nodeRuntime, actorNodeRid, sessionNodeRid, parts);
+        var send = new Pb.BoundSessionSend
+        {
+            Actor = ZLinkServiceWireCodec.ToWireActorRouteFence(
+                actorId, session.ObjectGeneration, actorNodeRid, session.TargetNodeGeneration,
+                session.AuthorityOwnerGeneration, session.OwnerLeaseGeneration
+            ),
+            ExpectedBindingGeneration = session.BindingGeneration,
+            PayloadDescriptor = ZLinkServiceWireCodec.FrameworkMultipartDescriptor(),
+        };
+        if (unreliableChannel is { } channel)
+            send.Channel = channel;
+        return ZLinkServiceWireCodec.EncodeApplicationFrames(new() { BoundSessionSend = send }, payload);
     }
-
-    private readonly record struct RemoteSessionPushSubmission(
-        ZLinkSpotNodeRuntime NodeRuntime,
-        RoutingId ActorNodeRid,
-        RoutingId SessionNodeRid,
-        IReadOnlyList<Message> Parts
-    );
 
     internal ValueTask<ZLinkSessionContext?> GetSessionActorContextAsync(
         string actorId,
@@ -5341,7 +4887,7 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     internal ValueTask CloseSessionBindingAsync(
         ZLinkServiceWireCodec.RequestSourceFence? sessionOwner,
-        ServiceWireCodec.BoundSessionClose54 request,
+        Pb.BoundSessionClose request,
         CancellationToken cancellationToken
     ) =>
         _actorBoundSessionCoordinator.CloseSessionBindingAsync(

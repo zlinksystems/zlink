@@ -2,11 +2,12 @@ using System.Buffers.Binary;
 using System.Reflection;
 using System.Security.Cryptography;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
+
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -28,6 +29,8 @@ public sealed class InstanceSpotActivationJournalTests
     [InlineData("metadata", true)]
     [InlineData("metadataBytes", true)]
     [InlineData("match", false)]
+    [InlineData("corruptRecord", false)]
+    [InlineData("corruptRecord", true)]
     public async Task StoredActivationMismatchDoesNotChangeReservation(string field, bool ready)
     {
         var (store, reservation, _) = await ReserveCreatingAsync("spot");
@@ -52,7 +55,7 @@ public sealed class InstanceSpotActivationJournalTests
             "deadline" => operation with { DeadlineUnixMs = operation.DeadlineUnixMs + 1 },
             "mesh" => operation with { Target = operation.Target with { MeshName = "other" } },
             "type" => operation with { Target = operation.Target with { StableType = "other" } },
-            "metadata" or "metadataBytes" or "match" => operation,
+            "metadata" or "metadataBytes" or "match" or "corruptRecord" => operation,
             "operation" => operation with
             {
                 OperationId = new MeshOperationId(101, 104),
@@ -61,11 +64,13 @@ public sealed class InstanceSpotActivationJournalTests
             _ => throw new ArgumentOutOfRangeException(nameof(field)),
         };
         var relocations = new InMemoryRelocationStore();
-        var root = ZLinkServiceWireCodec.EncodeInstanceSpotActivationRecovery(
+        var root = ZLinkInstanceActivationRecoveryCodec.Encode(
             stored,
-            field is "metadata" or "metadataBytes" ? new byte[] { 1, 0 } : null,
+            field is "metadata" or "metadataBytes" ? new Pb.MetadataFrame { Items = { new Pb.MetadataEntry { Key = "k", Value = "a" } } } : null,
             [new byte[] { 1 }]
         );
+        if (field == "corruptRecord")
+            root = [(byte)'{'];
         relocations.Payloads["activation-root"] = root;
         var registration = new Zlink.Framework.Runtime.Configuration.ZLinkSpotNodeRegistration
         {
@@ -131,16 +136,19 @@ public sealed class InstanceSpotActivationJournalTests
         var task = target.ActivateAsync(
             operation,
             field == "metadataBytes"
-                ? (ReadOnlyMemory<byte>?)new byte[] { 1, 1, 1, 107, 0, 1, 118 }
+                ? new Pb.MetadataFrame { Items = { new Pb.MetadataEntry { Key = "k", Value = "v" } } }
                 : null,
             new ReadOnlyMemory<byte>[] { new byte[] { 1 } },
             CancellationToken.None
         );
         var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () => await task);
         Assert.Equal(
-            field is "match" or "operation"
-                ? ZLinkFrameworkErrorKind.Unavailable
-                : ZLinkFrameworkErrorKind.ProtocolError,
+            field switch
+            {
+                "match" or "operation" => ZLinkFrameworkErrorKind.Unavailable,
+                "corruptRecord" => ZLinkFrameworkErrorKind.DataLost,
+                _ => ZLinkFrameworkErrorKind.ProtocolError,
+            },
             failure.Kind
         );
         var after = Assert
@@ -202,31 +210,20 @@ public sealed class InstanceSpotActivationJournalTests
     public void ColdActivationRootUsesCanonicalCodecAndIndependentReplyRoute()
     {
         var operation = Operation(new MeshOperationId(101, 103));
-        var bytes = ZLinkServiceWireCodec.EncodeInstanceSpotActivationRecovery(
+        var bytes = ZLinkInstanceActivationRecoveryCodec.Encode(
             operation,
             null,
             [new byte[] { 1, 2, 3 }]
         );
-        var context = new ServiceWireCodec.DecodeContext(
-            null,
-            null,
-            null,
-            bytes.Length,
-            bytes.Length
-        );
-        var root = ServiceWireCodec.DecodeDurableInstanceActivationRecoveryV1(bytes, context);
-        Assert.Equal(operation.Target.TargetSpotId, root.TargetSpotId.Value);
-        Assert.Equal(operation.OperationId.Low, root.Operation.Low.Value);
-        Assert.Equal(
-            operation.ReplyRouteId,
-            Assert
-                .IsType<ServiceWireCodec.InstanceReplyRouteCase1>(root.ReplyRoute)
-                .ReplyRouteId.Value
-        );
-        Assert.Equal(
-            bytes,
-            ServiceWireCodec.EncodeDurableInstanceActivationRecoveryV1(root, context)
-        );
+        var root = ZLinkInstanceActivationRecoveryCodec.Decode(bytes);
+        Assert.Equal(operation.Target.TargetSpotId, root.TargetSpotId);
+        Assert.Equal(operation.OperationId.Low, root.Operation.Low);
+        Assert.Equal(operation.ReplyRouteId, root.ReplyRoute.ReplyRouteId);
+        Assert.Equal(bytes, ZLinkInstanceActivationRecoveryCodec.Encode(root));
+        Assert.Null(root.Metadata);
+        Assert.Throws<InvalidDataException>(() => ZLinkInstanceActivationRecoveryCodec.Encode(
+            operation, new Pb.MetadataFrame(), [new byte[] { 1, 2, 3 }]
+        ));
     }
 
     [Fact]
@@ -542,7 +539,7 @@ public sealed class InstanceSpotActivationJournalTests
             await release.Task;
             return new InstanceSpotActivationTerminal(
                 RequestResult.Ok,
-                ServiceWireConstants.FrameworkErrorCode.None,
+                Pb.FrameworkErrorCode.Unspecified,
                 [new byte[] { 9 }]
             );
         }
@@ -632,7 +629,7 @@ public sealed class InstanceSpotActivationJournalTests
             (await store.UpdateMeshNodeAsync(descriptor, ZLinkLocationWriteIntent.NewClaim)).Status
         );
         var operation = Operation(new MeshOperationId(101, 103));
-        var envelope = ZLinkServiceWireCodec.EncodeInstanceSpotActivationRecovery(
+        var envelope = ZLinkInstanceActivationRecoveryCodec.Encode(
             operation,
             null,
             [new byte[] { 1 }]

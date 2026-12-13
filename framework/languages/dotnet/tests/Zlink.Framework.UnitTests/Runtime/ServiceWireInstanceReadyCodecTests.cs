@@ -1,4 +1,5 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using Google.Protobuf;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
@@ -25,7 +26,7 @@ public sealed class ServiceWireInstanceReadyCodecTests
             "owner",
             "version"
         );
-        var route = Assert.IsType<ServiceWireCodec.InstanceRouteV1Case0>(
+        var route = Assert.IsType<Pb.InstanceRouteV1.Types.Case1>(
             ZLinkServiceWireCodec.CreateInstanceReadyRoute(snapshot, instanceIntent)
         );
         var head = ZLinkServiceWireCodec.EncodeInstanceSpotReady(
@@ -35,14 +36,16 @@ public sealed class ServiceWireInstanceReadyCodecTests
             string.Empty,
             new MeshOperationId(12, 13),
             request: true,
-            hasMetadata: false
+            metadata: default,
+            payloadBytes: 8
         );
 
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeInstanceSpotReady(
-                head,
-                out var decoded,
-                out var decodedSource
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(head, 2, out var wire, out _, payloadBytes: 8)
+        );
+        Assert.True(
+            ZLinkServiceWireCodec.TryProjectInstanceSpotReady(
+                wire.InstanceSpot, out var decoded, out var decodedSource
             )
         );
         Assert.Equal(instanceIntent, decoded.InstanceIntent);
@@ -51,9 +54,11 @@ public sealed class ServiceWireInstanceReadyCodecTests
         Assert.Equal(snapshot.AuthorityOwnerGeneration, decoded.AuthorityOwnerGeneration);
         Assert.Equal(snapshot.OwnerLeaseGeneration, decoded.OwnerLeaseGeneration);
 
-        var routeLength = (head[6] << 8) | head[7];
-        head[8 + routeLength - 1] = 2;
-        Assert.False(ZLinkServiceWireCodec.TryDecodeInstanceSpotReady(head, out _, out _));
+        Assert.Equal(instanceIntent, wire.InstanceSpot.Route.Case1.InstanceIntent);
+        wire.InstanceSpot.Route.Case1.ClearInstanceIntent();
+        Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+            wire.ToByteArray(), 2, out _, out _, payloadBytes: 8
+        ));
     }
 
     [Fact]
@@ -72,7 +77,7 @@ public sealed class ServiceWireInstanceReadyCodecTests
             "owner",
             "version"
         );
-        var route = Assert.IsType<ServiceWireCodec.InstanceRouteV1Case0>(
+        var route = Assert.IsType<Pb.InstanceRouteV1.Types.Case1>(
             ZLinkServiceWireCodec.CreateInstanceReadyRoute(snapshot, true)
         );
         var head = ZLinkServiceWireCodec.EncodeInstanceSpotReady(
@@ -82,12 +87,17 @@ public sealed class ServiceWireInstanceReadyCodecTests
             string.Empty,
             default,
             request: false,
-            hasMetadata: false
+            metadata: default,
+            payloadBytes: 8
         );
 
-        Assert.True(ZLinkServiceWireCodec.TryDecodeInstanceSpotReady(head, out var decoded, out _));
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(head, 2, out var wire, out _, payloadBytes: 8));
+        Assert.True(ZLinkServiceWireCodec.TryProjectInstanceSpotReady(wire.InstanceSpot, out var decoded, out _));
         Assert.True(decoded.InstanceIntent);
         Assert.Equal(default, decoded.OperationId);
         Assert.Equal((ulong)0, decoded.Correlation);
+        Assert.Null(wire.InstanceSpot.Metadata);
+        Assert.Null(wire.InstanceSpot.Operation);
+        Assert.Null(wire.InstanceSpot.ReplyRoute);
     }
 }

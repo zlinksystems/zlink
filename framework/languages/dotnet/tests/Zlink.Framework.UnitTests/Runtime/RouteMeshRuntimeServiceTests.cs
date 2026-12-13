@@ -1,3 +1,4 @@
+using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -170,37 +171,21 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
                 ZLinkFrameworkErrorKind.NotFound,
                 Assert.IsType<ZLinkFrameworkException>(localError).Kind
             );
-            var error = await Record.ExceptionAsync(async () =>
-                await runtime.DispatchRemoteActorFrameAsync(
-                    actorId,
-                    1,
-                    node.RoutingId,
-                    generation ^ 1UL << 63,
-                    1,
-                    1,
-                    default,
-                    default,
-                    0,
-                    default,
-                    0,
-                    default,
-                    null,
-                    [],
-                    default,
-                    0,
-                    0,
-                    0,
-                    null,
-                    0,
-                    [],
-                    [],
-                    CancellationToken.None
-                )
+            using var wireHeader = Message.From(
+                ZLinkStreamProtocolDefaults.EncodeHeader(header).ToArray()
             );
-            Assert.Equal(
-                ZLinkFrameworkErrorKind.Unavailable,
-                Assert.IsType<ZLinkFrameworkException>(error).Kind
+            var parts = new[] { wireHeader, payload };
+            var stale = ZLinkServiceWireCodec.CreateActorRecord(
+                true, 1, new MeshOperationId(1, 2),
+                new ActorRef(actorId, 1, RuntimeFixture.MeshName, node.RoutingId),
+                generation ^ 1UL << 63, 1, 1,
+                ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(parts)
             );
+            var error = await Assert.ThrowsAsync<ZlinkSubmitException>(() =>
+                node.SubmitActorPacketAsync(node.RoutingId, generation ^ 1UL << 63, stale,
+                    parts, 1, TimeSpan.FromSeconds(1), null, CancellationToken.None).AsTask()
+            );
+            Assert.Equal(ZlinkSubmitException.ErrorCode.NotConnected, error.Result);
         }
         finally
         {

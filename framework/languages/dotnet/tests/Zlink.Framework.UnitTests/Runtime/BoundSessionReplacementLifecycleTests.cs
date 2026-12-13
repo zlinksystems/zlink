@@ -1,9 +1,10 @@
+using Google.Protobuf;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
@@ -101,66 +102,42 @@ public sealed partial class BoundSessionReplacementLifecycleTests
             );
         }
         target.BindRetiredSessionActor("actor-a");
-        var request = new ServiceWireCodec.BoundSessionClose54(
-            0,
-            new(1),
-            new(new("actor-a"), new(1)),
-            new(
-                new(target.SessionOwnerNodeRid.ToBytes().ToArray()),
-                new(target.SessionOwnerNodeGeneration),
-                new(target.SessionOwnerId),
-                new(target.SessionOwnerLeaseGeneration),
-                new(target.SessionRid.ToBytes().ToArray()),
-                new(target.BindingGeneration)
-            )
-        );
+        var request = new Pb.BoundSessionClose
+        {
+            Correlation = 1,
+            ActorId = "actor-a",
+            ActorObjectGeneration = 1,
+            Session = new()
+            {
+                SessionOwnerNodeRid = ByteString.CopyFrom(target.SessionOwnerNodeRid.ToBytes()),
+                SessionOwnerNodeGeneration = target.SessionOwnerNodeGeneration,
+                SessionOwnerId = target.SessionOwnerId,
+                SessionOwnerLeaseGeneration = target.SessionOwnerLeaseGeneration,
+                SessionRid = ByteString.CopyFrom(target.SessionRid.ToBytes()),
+                RetiredBindingGeneration = target.BindingGeneration,
+            },
+        };
         var sender = Assert.IsAssignableFrom<IZLinkBackendBoundSessionClose>(
             (remote ? source : target).Node
         );
-        var stale = new[]
+        var wrongActor = request.Clone();
+        wrongActor.ActorId = "other-actor";
+        var wrongObject = request.Clone();
+        wrongObject.ActorObjectGeneration = 2;
+        var wrongNode = request.Clone();
+        wrongNode.Session.SessionOwnerNodeGeneration++;
+        var wrongOwner = request.Clone();
+        wrongOwner.Session.SessionOwnerId = "other-owner";
+        var wrongLease = request.Clone();
+        wrongLease.Session.SessionOwnerLeaseGeneration++;
+        var wrongSession = request.Clone();
+        wrongSession.Session.SessionRid = ByteString.CopyFromUtf8("other-session");
+        var wrongBinding = request.Clone();
+        wrongBinding.Session.RetiredBindingGeneration++;
+        foreach (var rejected in new[]
         {
-            request with
-            {
-                Actor = request.Actor with { ActorId = new("other-actor") },
-            },
-            request with
-            {
-                Actor = request.Actor with { ObjectGeneration = new(2) },
-            },
-            request with
-            {
-                Session = request.Session with
-                {
-                    SessionOwnerNodeGeneration = new(target.SessionOwnerNodeGeneration + 1),
-                },
-            },
-            request with
-            {
-                Session = request.Session with { SessionOwnerId = new("other-owner") },
-            },
-            request with
-            {
-                Session = request.Session with
-                {
-                    SessionOwnerLeaseGeneration = new(target.SessionOwnerLeaseGeneration + 1),
-                },
-            },
-            request with
-            {
-                Session = request.Session with
-                {
-                    SessionRid = new(RoutingId.From("other-session").ToBytes().ToArray()),
-                },
-            },
-            request with
-            {
-                Session = request.Session with
-                {
-                    RetiredBindingGeneration = new(target.BindingGeneration + 1),
-                },
-            },
-        };
-        foreach (var rejected in stale)
+            wrongActor, wrongObject, wrongNode, wrongOwner, wrongLease, wrongSession, wrongBinding,
+        })
         {
             var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await sender.CloseBoundSessionAsync(
@@ -573,19 +550,21 @@ public sealed partial class BoundSessionReplacementLifecycleTests
                 retired.BindingGeneration
             );
         Assert.NotNull(ExactRetiredBinding());
-        var staleClose = new ServiceWireCodec.BoundSessionClose54(
-            0,
-            new(1),
-            new(new("actor-a"), new(1)),
-            new(
-                new(retired.SessionOwnerNodeRid.ToBytes().ToArray()),
-                new(retired.SessionOwnerNodeGeneration),
-                new(retired.SessionOwnerId),
-                new(retired.SessionOwnerLeaseGeneration),
-                new(retired.SessionRid.ToBytes().ToArray()),
-                new(retired.BindingGeneration)
-            )
-        );
+        var staleClose = new Pb.BoundSessionClose
+        {
+            Correlation = 1,
+            ActorId = "actor-a",
+            ActorObjectGeneration = 1,
+            Session = new()
+            {
+                SessionOwnerNodeRid = ByteString.CopyFrom(retired.SessionOwnerNodeRid.ToBytes()),
+                SessionOwnerNodeGeneration = retired.SessionOwnerNodeGeneration,
+                SessionOwnerId = retired.SessionOwnerId,
+                SessionOwnerLeaseGeneration = retired.SessionOwnerLeaseGeneration,
+                SessionRid = ByteString.CopyFrom(retired.SessionRid.ToBytes()),
+                RetiredBindingGeneration = retired.BindingGeneration,
+            },
+        };
         var rejected = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
             await ((IZLinkBackendBoundSessionClose)retired.Node).CloseBoundSessionAsync(
                 staleClose,

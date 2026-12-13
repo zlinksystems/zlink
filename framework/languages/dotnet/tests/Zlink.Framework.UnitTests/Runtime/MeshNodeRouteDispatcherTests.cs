@@ -607,12 +607,12 @@ public sealed partial class EntrySpotActorDispatchTests
         );
         using var headerPart = ZLinkEnvelopeCodec.EncodeHeader(header);
         using var bodyPart = Message.From(new byte[] { 1, 2, 3, 4 });
-        var owner = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage([
+        var owner = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage([
             headerPart,
             bodyPart,
         ]);
         Assert.True(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                 owner,
                 out var view
             )

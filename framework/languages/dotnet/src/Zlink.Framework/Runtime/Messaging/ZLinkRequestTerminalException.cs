@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 namespace Zlink.Framework.Runtime.Messaging;
 
 //  A remote request reply carried an application terminal (a non-OK
@@ -29,7 +30,7 @@ internal sealed class ZLinkRequestTerminalException : Exception
     //  The coarse wire terminal (RequestResult), always populated.
     internal RequestResult Result { get; }
 
-    //  The Framework fine failure code (ServiceWireConstants.FrameworkErrorCode),
+    //  The Framework fine failure code (Pb.FrameworkErrorCode),
     //  or 0 (None) when the reply carried no fine code.
     internal int FailureErrno { get; }
 }

@@ -34,6 +34,7 @@ internal sealed class ZLinkCurrentSpotPublishCall<TEvent>(
             activation.Flow.CaptureEnabled
         );
         cancellationToken.ThrowIfCancellationRequested();
+        var metadata = ZLinkCallMetadata.Encode(_metadata);
         var parts = ZLinkSpotPublishEnvelope.EncodeParts(
             channelName,
             _messageName,
@@ -47,7 +48,7 @@ internal sealed class ZLinkCurrentSpotPublishCall<TEvent>(
                 topic,
                 parts,
                 cancellationToken,
-                ZLinkCallMetadata.Encode(_metadata),
+                metadata,
                 () => ZLinkMessageParts.DisposeAll(parts),
                 activation.ErrorSink
             )

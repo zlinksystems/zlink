@@ -1,5 +1,5 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Globalization;
-using Systems.Zlink.Framework.Runtime.Protocol;
 
 namespace Zlink.Framework.Runtime.Spots;
 
@@ -199,7 +199,7 @@ internal sealed class ZLinkUserSpotOperationTarget(
             .ConfigureAwait(false);
         return new UserSpotOperationTerminal(
             RequestResult.Ok,
-            ServiceWireConstants.FrameworkErrorCode.None,
+            Pb.FrameworkErrorCode.Unspecified,
             new UserSpotCloseCompletion(closed)
         );
     }
@@ -212,7 +212,7 @@ internal sealed class ZLinkUserSpotOperationTarget(
     {
         return new UserSpotOperationTerminal(
             RequestResult.Ok,
-            ServiceWireConstants.FrameworkErrorCode.None,
+            Pb.FrameworkErrorCode.Unspecified,
             new UserSpotCreateCompletion(
                 result,
                 operation.SpotId,

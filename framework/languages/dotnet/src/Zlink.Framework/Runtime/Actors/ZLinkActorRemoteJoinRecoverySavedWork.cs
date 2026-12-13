@@ -5,15 +5,14 @@ namespace Zlink.Framework.Runtime.Actors;
 /// <summary>Canonical saved-work representation for a pending routed Actor join.</summary>
 internal static class ZLinkActorRemoteJoinRecoverySavedWork
 {
-    internal const string PacketName = "__zlink.actor.routed_join.recovery";
-
     internal static ZLinkRelocationQueuedJob Create(
         ulong order,
         ZLinkActorRelocationSourceFence source,
         ReadOnlyMemory<byte> encoded
     )
     {
-        _ = ZLinkActorRemoteJoinRecoveryCodec.Decode(encoded.Span, out var generatedSource);
+        var (record, attachment) = ZLinkActorRemoteJoinRecoveryCodec.ReadSavedWork(encoded.Span);
+        _ = ZLinkActorRemoteJoinRecoveryCodec.Project(record.Head, attachment, out var generatedSource);
         if (
             !StringComparer.Ordinal.Equals(source.OwnerId, generatedSource.OwnerId)
             || source.OwnerLeaseGeneration != generatedSource.OwnerLeaseGeneration
@@ -23,31 +22,27 @@ internal static class ZLinkActorRemoteJoinRecoverySavedWork
             throw new InvalidDataException(
                 "Actor Join recovery source fence does not match its frozen record."
             );
-        return new ZLinkRelocationQueuedJob(order, encoded);
+        return new ZLinkRelocationQueuedJob(order, record) { JoinRecovery = attachment };
     }
 
-    internal static bool TryDecode(
-        ReadOnlySpan<byte> encoded,
+    internal static bool TryReadUnique(
+        ZLinkRelocationParticipantEnvelope participant,
         out ZLinkActorRelocationSourceFence source,
         out ZLinkActorRelocationRecoveryRecord recovery
     )
     {
         source = default!;
         recovery = default!;
-        try
+        var found = false;
+        foreach (var job in participant.AcceptedJobs)
         {
-            recovery = ZLinkActorRemoteJoinRecoveryCodec.Decode(encoded, out source);
-            return true;
+            if (!job.IsJoinRecovery)
+                continue;
+            if (found || job.JoinRecovery is not { } attachment)
+                return false;
+            recovery = ZLinkActorRemoteJoinRecoveryCodec.Project(job.RequireFrozenRecord().Head, attachment, out source);
+            found = true;
         }
-        catch (Exception error)
-            when (error
-                    is InvalidDataException
-                        or EndOfStreamException
-                        or ArgumentException
-                        or OverflowException
-            )
-        {
-            return false;
-        }
+        return found;
     }
 }

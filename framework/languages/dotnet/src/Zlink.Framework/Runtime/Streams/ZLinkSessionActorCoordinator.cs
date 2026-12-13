@@ -1,9 +1,10 @@
+using Google.Protobuf;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Streams;
 
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
@@ -12,6 +13,7 @@ using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Service;
 
 internal sealed class ZLinkSessionActorCoordinator(
     ZLinkFrameworkRuntime runtime,
@@ -333,22 +335,16 @@ internal sealed class ZLinkSessionActorCoordinator(
             );
         var route = await rows.ReadActorSessionBindingRowAsync(actor, cancellationToken)
             .ConfigureAwait(false);
-        var request = new ServiceWireCodec.BoundSessionBind38(
-            0,
-            new(bindingGeneration),
-            new(
-                new(new(actor.ActorId), new(actor.ObjectGeneration)),
-                new(actor.NodeRid.ToBytes().ToArray()),
-                new(route.OwnerNodeGeneration),
-                new(route.AuthorityOwnerGeneration),
-                new(checked((ulong)route.LeaseGeneration))
+        var request = new Pb.BoundSessionBind
+        {
+            Correlation = bindingGeneration,
+            Actor = ZLinkServiceWireCodec.ToWireActorRouteFence(
+                actor.ActorId, actor.ObjectGeneration, actor.NodeRid, route.OwnerNodeGeneration,
+                route.AuthorityOwnerGeneration, checked((ulong)route.LeaseGeneration)
             ),
-            new(sessionRid.ToBytes().ToArray()),
-            new ServiceWireCodec.BoundSessionBindingTransitionCase0(
-                ServiceWireCodec.BoundSessionBindingState.Active,
-                new(bindingGeneration)
-            )
-        );
+            SessionRid = ByteString.CopyFrom(sessionRid.ToBytes()),
+            Binding = new() { Case1 = new() { BindingGeneration = bindingGeneration } },
+        };
         var accepted =
             await sender
                 .BindBoundSessionAsync(
@@ -367,7 +363,7 @@ internal sealed class ZLinkSessionActorCoordinator(
                 ZLinkFrameworkErrorKind.ProtocolError,
                 "Bound-session bind reply is missing its accepted identity."
             );
-        bindingGeneration = accepted.BindingGeneration.Value;
+        bindingGeneration = accepted.BindingGeneration;
         var bindingToken = ZLinkActorBoundSessionBindingToken.Canonical(
             sessionNodeRid,
             sessionOwnerNodeGeneration,
@@ -382,7 +378,7 @@ internal sealed class ZLinkSessionActorCoordinator(
             ZLinkMeshName.FromBoundary(actor.MeshName, nameof(actor.MeshName)),
             route.OwnerNodeGeneration,
             checked((ulong)route.LeaseGeneration),
-            accepted.AuthorityOwnerGeneration.Value,
+            accepted.AuthorityOwnerGeneration,
             sessionOwnerNodeGeneration,
             sessionNodeRid,
             sessionOwnerId,
@@ -701,19 +697,12 @@ internal sealed class ZLinkSessionActorCoordinator(
                 ? ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind
                 : 0,
             ReplyCapability: replyCapability,
-            IsBoundSessionRoute: true
-        );
-        var source = sessionNode.LocalRequestSource;
-        var handoffMetadata = ZLinkActorBoundSessionHandoffMetadata.Encode(
-            new ZLinkActorBoundSessionHandoffFence(
-                actorRef.ActorId,
-                route.Ref.ObjectGeneration,
-                sessionRid,
-                actorRef.BindingToken,
-                sessionBinding.BindingGeneration,
-                acceptedHighWater
+            IsBoundSessionRoute: true,
+            BoundSession: ZLinkServiceWireCodec.CreateActorBoundSessionTail(
+                sessionRid, sessionBinding.BindingGeneration, acceptedHighWater
             )
         );
+        var source = sessionNode.LocalRequestSource;
         using var terminal = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
             runtime.ShutdownToken
@@ -732,7 +721,7 @@ internal sealed class ZLinkSessionActorCoordinator(
                     replyRoute,
                     source.NodeGeneration,
                     source,
-                    handoffMetadata,
+                    default,
                     headerBytes.ToArray(),
                     bodyBytes,
                     terminal.Token

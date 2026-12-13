@@ -1,5 +1,5 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Microsoft.Extensions.Logging;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Service;
 
@@ -242,7 +242,7 @@ internal readonly record struct ZLinkSessionOutboundTenure(
     ulong ObjectGeneration,
     ulong BindingGeneration,
     ulong SessionOwnerNodeGeneration,
-    RoutingId SessionRid
+    RoutingId? SessionRid
 );
 
 internal enum ZLinkSessionOutboundAdmissionKind
@@ -332,7 +332,7 @@ internal sealed class ZLinkSessionActorBindingTable
 
     private sealed record CanonicalSealResult(
         ZLinkServiceWireCodec.SessionRelocationSealRecord Request,
-        ServiceWirePilotCodec.SessionSealResult Result,
+        Pb.SessionSealResult Result,
         TimeSpan? ExpiresAt = null,
         bool Closed = false
     )
@@ -634,7 +634,7 @@ internal sealed class ZLinkSessionActorBindingTable
                     );
                     return;
                 }
-                if (!MatchesPhysicalSession(entry, tenure))
+                if (!MatchesOutboundTenure(entry, tenure))
                 {
                     result = new ZLinkSessionOutboundAdmission(
                         ZLinkSessionOutboundAdmissionKind.WrongSession
@@ -736,15 +736,15 @@ internal sealed class ZLinkSessionActorBindingTable
     private static Task QueueBindingEgress(ZLinkSessionBindingEntry entry, Func<ValueTask> work) =>
         entry.EgressLane.RunAsync(work).AsTask();
 
-    private static bool MatchesPhysicalSession(
+    private static bool MatchesOutboundTenure(
         ZLinkSessionBindingEntry entry,
         ZLinkSessionOutboundTenure tenure
     ) =>
         entry.ObjectGeneration == tenure.ObjectGeneration
         && entry.BindingGeneration == tenure.BindingGeneration
-        && entry.SessionOwnerNodeGeneration == tenure.SessionOwnerNodeGeneration
-        && entry.Context.RoutingId is { } sessionRid
-        && sessionRid == tenure.SessionRid;
+        && (tenure.SessionRid is not { } sessionRid
+            || (entry.SessionOwnerNodeGeneration == tenure.SessionOwnerNodeGeneration
+                && entry.Context.RoutingId == sessionRid));
 
     public ValueTask<ZLinkSessionBindingEntry[]> BindAsync(
         ZLinkActorId actorId,
@@ -1173,7 +1173,7 @@ internal sealed class ZLinkSessionActorBindingTable
         var prepared = await _lane
             .RunAsync(() => PrepareCanonicalRouteSeal(request))
             .ConfigureAwait(false);
-        if (prepared.Reply is { SealResult: ServiceWirePilotCodec.SessionSealResult.Sealed })
+        if (prepared.Reply is { SealResult: Pb.SessionSealResult.Sealed })
             onSealInstalled?.Invoke();
         if (prepared.Complete)
             return prepared.Reply;
@@ -1229,7 +1229,7 @@ internal sealed class ZLinkSessionActorBindingTable
                 );
                 return (true, null, null);
             }
-            if (recorded.Result == ServiceWirePilotCodec.SessionSealResult.BindingAbsent)
+            if (recorded.Result == Pb.SessionSealResult.BindingAbsent)
                 return (true, recorded.Reply, null);
             if (
                 TryGetCurrentEntry(
@@ -1251,7 +1251,7 @@ internal sealed class ZLinkSessionActorBindingTable
         {
             reply = reply with
             {
-                SealResult = ServiceWirePilotCodec.SessionSealResult.BindingAbsent,
+                SealResult = Pb.SessionSealResult.BindingAbsent,
             };
             _canonicalSealResults.Add(
                 resultKey,
@@ -1306,7 +1306,7 @@ internal sealed class ZLinkSessionActorBindingTable
                         new(request.RelocationId, request.Actor.ActorId),
                         out var result
                     )
-                    && result.Result == ServiceWirePilotCodec.SessionSealResult.BindingAbsent
+                    && result.Result == Pb.SessionSealResult.BindingAbsent
                 )
                 {
                     LogLateSessionControl(
@@ -1921,14 +1921,14 @@ internal sealed class ZLinkSessionActorBindingTable
         {
             var actorId = ZLinkActorId.FromBoundary(tenure.ActorId, nameof(tenure.ActorId));
             return
-                TryGetCurrentEntry(actorId, out var entry) && MatchesPhysicalSession(entry, tenure)
+                TryGetCurrentEntry(actorId, out var entry) && MatchesOutboundTenure(entry, tenure)
                 ? entry.Context
                 : null;
         });
 
     internal async ValueTask CloseCurrentAsync(
         ZLinkServiceWireCodec.RequestSourceFence? sessionOwner,
-        ServiceWireCodec.BoundSessionClose54 request,
+        Pb.BoundSessionClose request,
         CancellationToken cancellationToken
     )
     {
@@ -1941,24 +1941,24 @@ internal sealed class ZLinkSessionActorBindingTable
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var session = request.Session;
-                var sessionOwnerNodeRid = RoutingId.From(session.SessionOwnerNodeRid.Value);
+                var sessionOwnerNodeRid = RoutingId.From(session.SessionOwnerNodeRid.Span);
                 if (
                     sessionOwner is not { } owner
                     || !owner.IdentifiesSessionOwner(
                         sessionOwnerNodeRid,
-                        session.SessionOwnerNodeGeneration.Value,
-                        session.SessionOwnerId.Value,
-                        session.SessionOwnerLeaseGeneration.Value
+                        session.SessionOwnerNodeGeneration,
+                        session.SessionOwnerId,
+                        session.SessionOwnerLeaseGeneration
                     )
                     || !TryGetCurrentEntry(
-                        ZLinkActorId.FromBoundary(request.Actor.ActorId.Value, nameof(request)),
+                        ZLinkActorId.FromBoundary(request.ActorId, nameof(request)),
                         out var entry
                     )
-                    || entry.ObjectGeneration != request.Actor.ObjectGeneration.Value
-                    || entry.BindingGeneration != session.RetiredBindingGeneration.Value
+                    || entry.ObjectGeneration != request.ActorObjectGeneration
+                    || entry.BindingGeneration != session.RetiredBindingGeneration
                     || entry.SessionOwnerNodeRid != sessionOwnerNodeRid
-                    || entry.SessionOwnerNodeGeneration != session.SessionOwnerNodeGeneration.Value
-                    || entry.ActorRef.SessionRid != RoutingId.From(session.SessionRid.Value)
+                    || entry.SessionOwnerNodeGeneration != session.SessionOwnerNodeGeneration
+                    || entry.ActorRef.SessionRid != RoutingId.From(session.SessionRid.Span)
                 )
                     throw new ZLinkFrameworkException(
                         ZLinkFrameworkErrorKind.Unavailable,

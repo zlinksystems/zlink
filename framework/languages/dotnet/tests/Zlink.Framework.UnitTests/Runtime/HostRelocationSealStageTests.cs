@@ -213,7 +213,8 @@ public sealed partial class HostRelocationSealStageTests
             "owner",
             4
         );
-        var binding = ZLinkSessionRelocationWire.CaptureBinding(source)! with { ParticipantId = 3 };
+        var binding = ZLinkSessionRelocationWire.CaptureBinding(source)!;
+        binding.ParticipantId = 3;
         var participant = new ZLinkRelocationParticipantEnvelope(
             ZLinkActorAuthorityPayloadCodec.AuthorityKey("actor"),
             ZLinkPlacementObjectKind.Actor,
@@ -242,7 +243,16 @@ public sealed partial class HostRelocationSealStageTests
                 6
             )
         );
-        Assert.Throws<InvalidDataException>(() =>
+        var maximumGenerationToken = ZLinkActorBoundSessionBindingToken.Canonical(
+            owner,
+            ulong.MaxValue,
+            "owner",
+            4,
+            session,
+            5
+        );
+        Assert.Equal(
+            maximumGenerationToken,
             ZLinkActorBoundSessionBindingToken.Canonical(
                 owner,
                 ulong.MaxValue,
@@ -252,6 +262,26 @@ public sealed partial class HostRelocationSealStageTests
                 5
             )
         );
+    }
+
+    [Fact]
+    public void V2_session_binding_validator_rejects_zero_owner_node_generation()
+    {
+        var binding = new Zlink.Framework.Runtime.Protocol.ServiceWireV1.RelocationSessionBinding
+        {
+            ParticipantId = 1,
+            SessionOwnerNodeRid = Google.Protobuf.ByteString.CopyFrom([1]),
+            SessionOwnerNodeGeneration = 0,
+            SessionOwnerId = "owner",
+            SessionOwnerLeaseGeneration = 1,
+            SessionRid = Google.Protobuf.ByteString.CopyFrom([2]),
+            BindingGeneration = 1,
+        };
+
+        var error = Zlink.Framework.Runtime.Protocol.ServiceWire.ServiceWireValidator.Validate(binding);
+
+        Assert.Equal("nonzero-u64", error?.Rule);
+        Assert.Equal("sessionOwnerNodeGeneration", error?.Field);
     }
 
     [Theory]

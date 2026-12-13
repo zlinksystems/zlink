@@ -1,8 +1,8 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Collections.Concurrent;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
@@ -45,15 +45,15 @@ public sealed partial class RelocationBehaviorConformanceTests
             new(1, 2),
             1,
             coordinator,
-            1,
+            ZLinkRelocationRole.Source,
             actor,
-            new(new byte[] { 1 })
+            new(new Zlink.Framework.Runtime.Protocol.ServiceWireV1.FrozenRecord(), null)
         );
         var cutover = new ZLinkServiceWireCodec.RelocationCutoverRecord(
             new(1, 2),
             1,
             coordinator,
-            1,
+            ZLinkRelocationRole.Source,
             actor,
             1,
             0
@@ -94,7 +94,7 @@ public sealed partial class RelocationBehaviorConformanceTests
 
         public ValueTask SendCanonicalActorLeftAsync(
             RoutingId target,
-            ServiceWireCodec.ActorLeft29 command,
+            Pb.ActorLeft command,
             CancellationToken cancellationToken
         ) => throw new NotSupportedException();
 
@@ -695,7 +695,7 @@ internal class PrepareRequestRecorder : DispatchProxy
         public RequestSubmitOperation Message(Message message)
         {
             if (
-                ZLinkServiceWireCodec.TryDecodeRelocationPrepare(
+                ServiceWireIngressTestDecoders.TryDecodeRelocationPrepare(
                     message.AsReadOnlyMemory().Span,
                     out var prepare,
                     out _

@@ -1,7 +1,8 @@
+using Google.Protobuf;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Diagnostics.Metrics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
@@ -106,19 +107,21 @@ public sealed partial class SessionActorCoordinatorTests
                 _ => table.DeliverReplyAsync(route.Ref.ActorId, entry, frame).AsTask(),
             };
             await socket.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var request = new ServiceWireCodec.BoundSessionClose54(
-                0,
-                new(1),
-                new(new(route.Ref.ActorId), new(route.Ref.ObjectGeneration)),
-                new(
-                    new(owner.ToBytes().ToArray()),
-                    new(7),
-                    new("owner"),
-                    new(11),
-                    new(stream.RoutingId.Value.ToBytes().ToArray()),
-                    new(5)
-                )
-            );
+            var request = new Pb.BoundSessionClose
+            {
+                Correlation = 1,
+                ActorId = route.Ref.ActorId,
+                ActorObjectGeneration = route.Ref.ObjectGeneration,
+                Session = new()
+                {
+                    SessionOwnerNodeRid = ByteString.CopyFrom(owner.ToBytes()),
+                    SessionOwnerNodeGeneration = 7,
+                    SessionOwnerId = "owner",
+                    SessionOwnerLeaseGeneration = 11,
+                    SessionRid = ByteString.CopyFrom(stream.RoutingId.Value.ToBytes()),
+                    RetiredBindingGeneration = 5,
+                },
+            };
             using var cancellation = new CancellationTokenSource();
             var close = table
                 .CloseCurrentAsync(
@@ -223,19 +226,21 @@ public sealed partial class SessionActorCoordinatorTests
             var closeB = table
                 .CloseCurrentAsync(
                     new ZLinkServiceWireCodec.RequestSourceFence("owner", 11, owner, 7),
-                    new ServiceWireCodec.BoundSessionClose54(
-                        0,
-                        new(1),
-                        new(new(routeB.Ref.ActorId), new(routeB.Ref.ObjectGeneration)),
-                        new(
-                            new(owner.ToBytes().ToArray()),
-                            new(7),
-                            new("owner"),
-                            new(11),
-                            new(contextB.RoutingId!.Value.ToBytes().ToArray()),
-                            new(5)
-                        )
-                    ),
+                    new Pb.BoundSessionClose
+                    {
+                        Correlation = 1,
+                        ActorId = routeB.Ref.ActorId,
+                        ActorObjectGeneration = routeB.Ref.ObjectGeneration,
+                        Session = new()
+                        {
+                            SessionOwnerNodeRid = ByteString.CopyFrom(owner.ToBytes()),
+                            SessionOwnerNodeGeneration = 7,
+                            SessionOwnerId = "owner",
+                            SessionOwnerLeaseGeneration = 11,
+                            SessionRid = ByteString.CopyFrom(contextB.RoutingId!.Value.ToBytes()),
+                            RetiredBindingGeneration = 5,
+                        },
+                    },
                     CancellationToken.None
                 )
                 .AsTask();
@@ -345,19 +350,21 @@ public sealed partial class SessionActorCoordinatorTests
             var expiredClose = table
                 .CloseCurrentAsync(
                     new ZLinkServiceWireCodec.RequestSourceFence("owner", 11, owner, 7),
-                    new ServiceWireCodec.BoundSessionClose54(
-                        0,
-                        new(2),
-                        new(new(routeA.Ref.ActorId), new(routeA.Ref.ObjectGeneration)),
-                        new(
-                            new(owner.ToBytes().ToArray()),
-                            new(7),
-                            new("owner"),
-                            new(11),
-                            new(stream.RoutingId.Value.ToBytes().ToArray()),
-                            new(5)
-                        )
-                    ),
+                    new Pb.BoundSessionClose
+                    {
+                        Correlation = 2,
+                        ActorId = routeA.Ref.ActorId,
+                        ActorObjectGeneration = routeA.Ref.ObjectGeneration,
+                        Session = new()
+                        {
+                            SessionOwnerNodeRid = ByteString.CopyFrom(owner.ToBytes()),
+                            SessionOwnerNodeGeneration = 7,
+                            SessionOwnerId = "owner",
+                            SessionOwnerLeaseGeneration = 11,
+                            SessionRid = ByteString.CopyFrom(stream.RoutingId.Value.ToBytes()),
+                            RetiredBindingGeneration = 5,
+                        },
+                    },
                     deadline.Token
                 )
                 .AsTask();
@@ -380,19 +387,21 @@ public sealed partial class SessionActorCoordinatorTests
             var closeB = table
                 .CloseCurrentAsync(
                     new ZLinkServiceWireCodec.RequestSourceFence("owner", 11, owner, 7),
-                    new ServiceWireCodec.BoundSessionClose54(
-                        0,
-                        new(3),
-                        new(new(routeB.Ref.ActorId), new(routeB.Ref.ObjectGeneration)),
-                        new(
-                            new(owner.ToBytes().ToArray()),
-                            new(7),
-                            new("owner"),
-                            new(11),
-                            new(contextB.RoutingId!.Value.ToBytes().ToArray()),
-                            new(5)
-                        )
-                    ),
+                    new Pb.BoundSessionClose
+                    {
+                        Correlation = 3,
+                        ActorId = routeB.Ref.ActorId,
+                        ActorObjectGeneration = routeB.Ref.ObjectGeneration,
+                        Session = new()
+                        {
+                            SessionOwnerNodeRid = ByteString.CopyFrom(owner.ToBytes()),
+                            SessionOwnerNodeGeneration = 7,
+                            SessionOwnerId = "owner",
+                            SessionOwnerLeaseGeneration = 11,
+                            SessionRid = ByteString.CopyFrom(contextB.RoutingId!.Value.ToBytes()),
+                            RetiredBindingGeneration = 5,
+                        },
+                    },
                     CancellationToken.None
                 )
                 .AsTask();

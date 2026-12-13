@@ -1,8 +1,13 @@
+using Google.Protobuf;
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
-using Systems.Zlink.Framework.Runtime.Protocol;
+using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Service;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Locations;
 
@@ -11,6 +16,16 @@ internal sealed record ZLinkRelocationQueuedJob(
     ReadOnlyMemory<byte> Payload
 )
 {
+    internal ZLinkRelocationQueuedJob(ulong sequence, ZLinkServiceWireCodec.FrozenRecord record)
+        : this(sequence, record.Payload.GetValueOrDefault()) => FrozenRecord = record;
+
+    internal ZLinkServiceWireCodec.FrozenRecord? FrozenRecord { get; init; }
+    internal Pb.JoinRelocationSavedWorkPayload? JoinRecovery { get; init; }
+    internal bool IsJoinRecovery => FrozenRecord?.Head.Body.JoinRelocationSavedWork is not null;
+
+    internal ZLinkServiceWireCodec.FrozenRecord RequireFrozenRecord() =>
+        FrozenRecord ?? throw new InvalidDataException("The queued relocation work has no frozen record.");
+
     internal ZLinkCanonicalRequestSourceFence? RequestSource { get; init; }
     internal ZLinkCanonicalAcceptedRequest? CanonicalRequest { get; init; }
 }
@@ -34,7 +49,7 @@ internal sealed record ZLinkCanonicalAcceptedRequest(
     ulong TargetNodeGeneration,
     ulong TargetAuthorityOwnerGeneration,
     ulong TargetOwnerLeaseGeneration,
-    ZLinkMessageMetadata Metadata,
+    Pb.MetadataFrame? Metadata,
     ZLinkCanonicalApplicationPayload ApplicationPayload,
     bool InstanceIntent = false
 );
@@ -104,7 +119,7 @@ internal sealed record ZLinkRelocationParticipantEnvelope(
 )
 {
     internal ulong CanonicalParticipantId { get; init; }
-    internal ServiceWirePilotCodec.RelocationSessionBinding? SessionBinding { get; init; }
+    internal Pb.RelocationSessionBinding? SessionBinding { get; init; }
 }
 
 internal sealed record ZLinkRelocationEnvelope(
@@ -117,7 +132,8 @@ internal sealed record ZLinkRelocationEnvelope(
     // A decoded protocol-schema logical stream is retained byte-for-byte.  The
     // current runtime projection does not expose every frozen-record field yet,
     // so re-encoding the projection would silently discard durable information.
-    internal ReadOnlyMemory<byte> CanonicalLogicalStream { get; init; }
+    internal ReadOnlySequence<byte> CanonicalLogicalStream { get; init; }
+    internal bool IsCanonicalStream => !CanonicalLogicalStream.IsEmpty;
     internal ulong CanonicalRelocationHigh { get; init; }
     internal ulong CanonicalRelocationLow { get; init; }
     internal long CanonicalApplicationVersion { get; init; }
@@ -141,53 +157,6 @@ internal static class ZLinkRelocationEnvelopeCodec
         return stream.ToArray();
     }
 
-    internal static bool TryValidateCanonicalFrozenRecord(ReadOnlySpan<byte> encoded) =>
-        TryValidateCanonicalFrozenRecord(encoded, out _);
-
-    internal static bool TryValidateCanonicalFrozenRecord(
-        ReadOnlySpan<byte> encoded,
-        out bool truncated
-    )
-    {
-        truncated = false;
-        try
-        {
-            var bytes = encoded.ToArray();
-            if (
-                encoded.Length != 0
-                && encoded[0] == (byte)ServiceWireCodec.MeshRecordKind.InstanceSpotActivation
-            )
-            {
-                var record = ServiceWireCodec.DecodeFrozenRecord(
-                    bytes,
-                    FrozenWireContext(bytes.Length)
-                );
-                ValidateInstanceOperation(
-                    record,
-                    (ServiceWireCodec.FrozenRecordBodyCase13)record.Body
-                );
-                return true;
-            }
-            var reader = new CanonicalReader(bytes);
-            var kind = reader.ReadByte();
-            if (IsActorFrozenRecord(kind))
-                ValidateActorFrozenRecord(ReadActorFrozenRecord(ref reader, kind));
-            else
-                ReadCanonicalFrozenRecord(ref reader, kind);
-            reader.RequireEnd("relocation frozen record");
-            return true;
-        }
-        catch (InvalidDataException)
-        {
-            return false;
-        }
-        catch (EndOfStreamException)
-        {
-            truncated = true;
-            return false;
-        }
-    }
-
     internal static long MeasureEncodedLength(ZLinkRelocationEnvelope envelope)
     {
         using var stream = new CountingStream();
@@ -203,73 +172,14 @@ internal static class ZLinkRelocationEnvelopeCodec
         return hash.GetHashAndReset();
     }
 
-    internal static ZLinkCanonicalTerminalCompletion CreateCanonicalTerminalCompletion(
-        ulong operationHigh,
-        ulong operationLow,
-        string sourceOwnerId,
-        ulong sourceOwnerLeaseGeneration,
-        string sourceNodeRid,
-        ulong sourceNodeGeneration,
-        ulong participantId,
-        ulong acceptedSequence,
-        uint terminalResult,
-        uint errorCode,
-        ZLinkCanonicalApplicationPayload? payload
-    )
-    {
-        if (
-            operationHigh == 0 && operationLow == 0
-            || sourceOwnerLeaseGeneration == 0
-            || sourceNodeGeneration == 0
-            || participantId == 0
-            || acceptedSequence == 0
-            || !IsCanonicalTerminalResult(terminalResult)
-            //  Schema terminal-failure-integrity: the completion's
-            //  terminal/failure pair must match the schema table, and a
-            //  failure terminal carries no application payload.
-            || !ServiceWireConstants.ValidTerminalFailure(terminalResult, errorCode)
-            || terminalResult != 0 && payload is not null
-            || !IsText8(sourceOwnerId)
-            || !IsText8(sourceNodeRid)
-            || payload is not null
-                && (
-                    !IsText8(payload.PacketName)
-                    || !IsText8(payload.ContentType)
-                    || payload.Payload.Length > MaxFieldBytes
-                )
-        )
-            throw new ArgumentOutOfRangeException(nameof(operationLow));
-        return new ZLinkCanonicalTerminalCompletion(
-            operationHigh,
-            operationLow,
-            sourceOwnerId,
-            sourceOwnerLeaseGeneration,
-            sourceNodeRid,
-            sourceNodeGeneration,
-            participantId,
-            acceptedSequence,
-            terminalResult,
-            errorCode
-        )
-        {
-            Payload = payload,
-        };
-
-        static bool IsText8(string value)
-        {
-            var encoded = StrictUtf8.GetBytes(value);
-            return encoded.Length is > 0 and <= byte.MaxValue
-                && !encoded.AsSpan().Contains((byte)0);
-        }
-    }
-
     internal static void EncodeTo(Stream stream, ZLinkRelocationEnvelope envelope)
     {
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(envelope);
         if (!envelope.CanonicalLogicalStream.IsEmpty)
         {
-            stream.Write(EncodeCanonical(envelope.CanonicalLogicalStream));
+            foreach (var segment in envelope.CanonicalLogicalStream)
+                stream.Write(segment.Span);
             return;
         }
         ValidateEnvelope(envelope);
@@ -310,26 +220,31 @@ internal static class ZLinkRelocationEnvelopeCodec
     internal static ZLinkRelocationEnvelope Decode(ReadOnlySpan<byte> encoded) =>
         DecodeOwned(encoded.ToArray());
 
+    internal static bool IsVersionedEnvelope(ReadOnlySpan<byte> encoded) =>
+        encoded.Length >= sizeof(uint) && BinaryPrimitives.ReadUInt32LittleEndian(encoded) == Magic;
+
     internal static ZLinkRelocationEnvelope DecodeOwned(
         ReadOnlyMemory<byte> encoded,
-        ReadOnlyMemory<byte> inventoryDigest = default
+        ReadOnlyMemory<byte> inventoryDigest = default,
+        (ulong Length, uint Checksum)? expectedStream = null
     )
     {
         if (encoded.Length < sizeof(uint))
             throw new InvalidDataException("The relocation logical stream is truncated.");
-        return BinaryPrimitives.ReadUInt32LittleEndian(encoded.Span) != Magic
-            ? DecodeCanonical(encoded, inventoryDigest)
+        return !IsVersionedEnvelope(encoded.Span)
+            ? DecodeCanonical(encoded, inventoryDigest, expectedStream)
             : DecodeVersioned(encoded);
     }
 
     internal static ZLinkRelocationEnvelope Decode(
         Stream stream,
-        ReadOnlyMemory<byte> inventoryDigest = default
+        ReadOnlyMemory<byte> inventoryDigest = default,
+        (ulong Length, uint Checksum)? expectedStream = null
     )
     {
         ArgumentNullException.ThrowIfNull(stream);
         if (!stream.CanSeek)
-            return DecodeOwned(ReadNonSeekableOwnedMemory(stream), inventoryDigest);
+            return DecodeOwned(ReadNonSeekableOwnedMemory(stream), inventoryDigest, expectedStream);
 
         var start = stream.Position;
         Span<byte> header = stackalloc byte[sizeof(uint)];
@@ -345,7 +260,7 @@ internal static class ZLinkRelocationEnvelopeCodec
         {
             stream.Position = start;
         }
-        if (BinaryPrimitives.ReadUInt32LittleEndian(header) != Magic)
+        if (!IsVersionedEnvelope(header))
         {
             var remaining = stream.Length - start;
             if (remaining > int.MaxValue)
@@ -354,7 +269,7 @@ internal static class ZLinkRelocationEnvelopeCodec
                 );
             var bytes = new byte[checked((int)remaining)];
             stream.ReadExactly(bytes);
-            return DecodeCanonical(bytes, inventoryDigest);
+            return DecodeCanonical(bytes, inventoryDigest, expectedStream);
         }
         return DecodeVersioned(stream);
     }
@@ -634,195 +549,159 @@ internal static class ZLinkRelocationEnvelopeCodec
 
     private static ZLinkRelocationEnvelope DecodeCanonical(
         ReadOnlyMemory<byte> encoded,
-        ReadOnlyMemory<byte> inventoryDigest
+        ReadOnlyMemory<byte> inventoryDigest,
+        (ulong Length, uint Checksum)? expectedStream
     )
     {
-        var canonical = encoded.ToArray();
-        var generated = DecodeCanonicalLogicalStream(canonical);
-        var identity = ZLinkServiceWireCodec.FromCanonicalObject(generated.Object);
-        var objectKind = (ZLinkPlacementObjectKind)identity.Kind;
-        var objectId = identity.ObjectId;
-        var objectGeneration = identity.ObjectGeneration;
-        // Instance roots carry their owner generation through the Store inventory.
-        var ownerGeneration =
-            objectKind == ZLinkPlacementObjectKind.InstanceSpot
-                ? 1UL
-                : identity.ExpectedAuthorityOwnerGeneration;
-        var authorityKey = objectKind switch
-        {
-            ZLinkPlacementObjectKind.Actor => ZLinkAuthorityKeyCodec.EncodeActor(objectId),
-            ZLinkPlacementObjectKind.UserSpot or ZLinkPlacementObjectKind.InstanceSpot =>
-                ZLinkAuthorityKeyCodec.EncodeSpot(objectId),
-            _ => throw new InvalidDataException("The relocation object kind is invalid."),
-        };
-        var participantIds = generated
-            .ApplicationStates.Items.Select(static state => state.ParticipantId.Value)
-            .ToArray();
-        var jobs = participantIds.ToDictionary(
-            static id => id,
-            static _ => new List<ZLinkRelocationQueuedJob>()
+        if (expectedStream is not { } manifest)
+            throw new InvalidDataException("Canonical relocation requires its logical stream manifest.");
+        var projection = new CanonicalStreamProjection();
+        using var validator = new ServiceWireValidator.RelocationStreamValidator(
+            manifest.Length, manifest.Checksum, onRecord: projection.Add
         );
-        var bindings = generated.SessionBindings.Items.ToDictionary(
-            static binding => binding.ParticipantId.Value,
-            static binding => new ServiceWirePilotCodec.RelocationSessionBinding(
-                binding.ParticipantId.Value,
-                binding.SessionOwnerNodeRid.Value.ToArray(),
-                binding.SessionOwnerNodeGeneration.Value,
-                binding.SessionOwnerId.Value,
-                binding.SessionOwnerLeaseGeneration.Value,
-                binding.SessionRid.Value.ToArray(),
-                binding.BindingGeneration.Value
-            )
-        );
-        if (bindings.Keys.Any(id => !jobs.ContainsKey(id)))
-            throw new InvalidDataException(
-                "The relocation Session binding participant is outside its inventory."
-            );
-        var acceptedOrders = new HashSet<(ulong ParticipantId, ulong Order)>();
-        var operations = new HashSet<CanonicalSavedWorkOperation>();
-        var context = FrozenWireContext(canonical.Length);
-        foreach (var work in generated.SavedWork.Items)
+        if ((validator.Push(encoded.Span) ?? validator.Finish()) is { } error)
+            throw new InvalidDataException($"Invalid relocation logical stream at {error.Field} ({error.Rule}).");
+        return projection.Complete(inventoryDigest) with { CanonicalLogicalStream = new(encoded) };
+    }
+
+    internal sealed class CanonicalStreamProjection
+    {
+        private Pb.RelocationStreamRoot? _root;
+        private ZLinkServiceWireCodec.RelocationObjectRecord? _identity;
+        private readonly SortedDictionary<ulong, Participant> _participants = [];
+        private readonly HashSet<CanonicalSavedWorkOperation> _operations = [];
+
+        private sealed class Participant(ReadOnlyMemory<byte> state)
         {
-            var participantId = work.ParticipantId.Value;
-            var order = work.Order.Value;
-            if (
-                !acceptedOrders.Add((participantId, order))
-                || !jobs.TryGetValue(participantId, out var participantJobs)
-            )
-                throw new InvalidDataException(
-                    "The relocation saved-work participant or order is invalid."
-                );
-            var frozen = ServiceWireCodec.EncodeFrozenRecord(work.Record, context);
-            var job = DecodeCanonicalSavedWork(
-                order,
-                frozen,
-                work.Record,
-                identity,
-                out var operation
-            );
-            if (operation is { } exactOperation && !operations.Add(exactOperation))
-                throw new InvalidDataException(
-                    "The relocation saved work contains a duplicate operation identity."
-                );
-            participantJobs.Add(job);
+            internal ReadOnlyMemory<byte> State { get; } = state;
+            internal List<ZLinkRelocationQueuedJob> Jobs { get; } = [];
+            internal Dictionary<string, CanonicalTimerProjection> Timers { get; } =
+                new(StringComparer.Ordinal);
+            internal Pb.RelocationSessionBinding? Binding { get; set; }
         }
 
-        var timers = participantIds.ToDictionary(
-            static id => id,
-            static _ => new List<CanonicalTimerProjection>()
-        );
-        foreach (var timer in generated.TimerRegistrations.Items)
-        {
-            if (
-                timer.PeriodMilliseconds.Value > long.MaxValue
-                || timer.NextScheduledAtUnixMilliseconds.Value > long.MaxValue
-            )
-                throw new InvalidDataException("The relocation timer registration is invalid.");
-            if (!timers.TryGetValue(timer.ParticipantId.Value, out var participantTimers))
-                throw new InvalidDataException(
-                    "The relocation timer participant is outside its inventory."
-                );
-            participantTimers.Add(
-                new CanonicalTimerProjection(
-                    timer.Name.Value,
-                    checked((long)timer.NextScheduledAtUnixMilliseconds.Value),
-                    checked((long)timer.PeriodMilliseconds.Value),
-                    timer.HandlerType.Value,
-                    (byte)timer.OverrunPolicy,
-                    timer.MaxCatchUpTicks.Value,
-                    timer.StopOnUnhandledException == ServiceWireCodec.Bool8.True,
-                    timer.LastCompletedDeliveryIndex.Value,
-                    timer.LastCompletedScheduledIndex.Value,
-                    checked((long)timer.NextScheduledAtUnixMilliseconds.Value)
-                )
-            );
-        }
-        foreach (var pending in generated.PendingTimerTicks.Items)
-        {
-            if (
-                !acceptedOrders.Add((pending.ParticipantId.Value, pending.Order.Value))
-                || pending.ScheduledAtUnixMilliseconds.Value > long.MaxValue
-            )
-                throw new InvalidDataException("The pending relocation timer tick is invalid.");
-            if (
-                !timers.TryGetValue(pending.ParticipantId.Value, out var participantTimers)
-                || participantTimers.SingleOrDefault(candidate =>
-                    string.Equals(
-                        candidate.TimerId,
-                        pending.TimerName.Value,
-                        StringComparison.Ordinal
-                    )
-                )
-                    is not { } timer
-            )
-                throw new InvalidDataException(
-                    "The pending relocation timer registration is missing."
-                );
-            timer.AppendPendingTick(
-                new ZLinkCanonicalPendingTimerTick(
-                    pending.Order.Value,
-                    pending.DeliveryIndex.Value,
-                    pending.ScheduledIndex.Value,
-                    checked((long)pending.ScheduledAtUnixMilliseconds.Value),
-                    pending.SkippedTicks.Value
-                )
-            );
-        }
+        private Participant GetParticipant(ulong id) =>
+            _participants.TryGetValue(id, out var participant)
+                ? participant
+                : throw new InvalidDataException("The relocation record participant is outside its inventory.");
 
-        var participants = generated
-            .ApplicationStates.Items.Select(
-                (state, index) =>
-                    new ZLinkRelocationParticipantEnvelope(
-                        index == 0
-                            ? authorityKey
-                            : new ZLinkAuthorityKey(
-                                $"{authorityKey.Value}#participant:{state.ParticipantId.Value}"
-                            ),
-                        objectKind,
-                        objectGeneration,
-                        ownerGeneration,
-                        state.ApplicationState
-                            is ServiceWireCodec.RelocationApplicationStateCase1 withState
-                            ? withState.Payload.Value
-                            : ReadOnlyMemory<byte>.Empty,
-                        jobs[state.ParticipantId.Value],
-                        timers[state.ParticipantId.Value]
-                            .Select(static timer => timer.ToRelocationTimer())
-                            .ToArray(),
-                        RecoveryPayload: ReadOnlyMemory<byte>.Empty,
-                        CompletionPayload: ReadOnlyMemory<byte>.Empty
-                    )
-                    {
-                        CanonicalParticipantId = state.ParticipantId.Value,
-                        SessionBinding = bindings.GetValueOrDefault(state.ParticipantId.Value),
-                    }
-            )
-            .ToArray();
-        var digest = inventoryDigest.IsEmpty
-            ? new byte[System.Security.Cryptography.SHA256.HashSizeInBytes]
-            : inventoryDigest.ToArray();
-        if (digest.Length != System.Security.Cryptography.SHA256.HashSizeInBytes)
-            throw new InvalidDataException(
-                $"The relocation inventory digest must contain {System.Security.Cryptography.SHA256.HashSizeInBytes} bytes."
-            );
-        var fence = ZLinkAggregateInventory.RelocationFence(
-            RelocationGuid(generated.Relocation.High.Value, generated.Relocation.Low.Value)
-        );
-        var result = new ZLinkRelocationEnvelope(
-            fence.AggregateId,
-            fence.AggregateGeneration,
-            digest,
-            participants
+        internal void Add(
+            Pb.RelocationRecordHeader header,
+            ReadOnlySpan<byte> payload,
+            ServiceWireValidator.RelocationAttachment attachment
+        ) => AddOwned(header, payload.ToArray(), attachment);
+
+        internal void AddOwned(
+            Pb.RelocationRecordHeader header,
+            ReadOnlyMemory<byte> payload,
+            ServiceWireValidator.RelocationAttachment attachment
         )
         {
-            CanonicalLogicalStream = canonical,
-            CanonicalRelocationHigh = generated.Relocation.High.Value,
-            CanonicalRelocationLow = generated.Relocation.Low.Value,
-            CanonicalApplicationVersion = generated.ApplicationVersion.Value,
-            CanonicalSourceAuthorityOwnerGeneration = ownerGeneration,
-        };
-        ValidateEnvelope(result);
-        return result;
+            switch (header.RecordCase)
+            {
+                case Pb.RelocationRecordHeader.RecordOneofCase.Root:
+                    _root = header.Root;
+                    _identity = ZLinkServiceWireCodec.ProjectRelocationObject(_root.Object);
+                    break;
+                case Pb.RelocationRecordHeader.RecordOneofCase.ApplicationState:
+                    _participants.Add(header.ApplicationState.ParticipantId, new Participant(payload));
+                    break;
+                case Pb.RelocationRecordHeader.RecordOneofCase.SavedWork:
+                    var work = header.SavedWork;
+                    var frozen = new ZLinkServiceWireCodec.FrozenRecord(
+                        work.Record,
+                        payload
+                    );
+                    var job = ProjectSavedWork(work.Order, frozen, _identity!, out var operation) with
+                    {
+                        JoinRecovery = attachment.JoinRelocationSavedWorkPayload,
+                    };
+                    if (operation is { } exactOperation && !_operations.Add(exactOperation))
+                        throw new InvalidDataException("The relocation saved work contains a duplicate operation identity.");
+                    GetParticipant(work.ParticipantId).Jobs.Add(job);
+                    break;
+                case Pb.RelocationRecordHeader.RecordOneofCase.TimerRegistration:
+                    var timer = header.TimerRegistration;
+                    GetParticipant(timer.ParticipantId).Timers.Add(timer.Name, new CanonicalTimerProjection(
+                        timer.Name,
+                        checked((long)timer.NextScheduledAtUnixMilliseconds),
+                        checked((long)timer.PeriodMilliseconds),
+                        timer.HandlerType,
+                        (byte)ZLinkServiceWireCodec.FromWireTimerOverrunPolicy(timer.OverrunPolicy),
+                        timer.MaxCatchUpTicks,
+                        timer.StopOnUnhandledException,
+                        timer.LastCompletedDeliveryIndex,
+                        timer.LastCompletedScheduledIndex,
+                        checked((long)timer.NextScheduledAtUnixMilliseconds)
+                    ));
+                    break;
+                case Pb.RelocationRecordHeader.RecordOneofCase.PendingTimerTick:
+                    var pending = header.PendingTimerTick;
+                    if (!GetParticipant(pending.ParticipantId).Timers.TryGetValue(pending.TimerName, out var registration))
+                        throw new InvalidDataException("The pending relocation timer registration is missing.");
+                    registration.AppendPendingTick(new(
+                        pending.Order,
+                        pending.DeliveryIndex,
+                        pending.ScheduledIndex,
+                        checked((long)pending.ScheduledAtUnixMilliseconds),
+                        pending.SkippedTicks
+                    ));
+                    break;
+                case Pb.RelocationRecordHeader.RecordOneofCase.SessionBinding:
+                    var binding = header.SessionBinding;
+                    GetParticipant(binding.ParticipantId).Binding = binding;
+                    break;
+            }
+        }
+
+        internal ZLinkRelocationEnvelope Complete(ReadOnlyMemory<byte> inventoryDigest)
+        {
+            if (_root is null || _identity is null || _participants.Count == 0)
+                throw new InvalidDataException("The relocation envelope identity or inventory is empty.");
+
+            var objectKind = (ZLinkPlacementObjectKind)_identity.Kind;
+            // Instance roots carry their owner generation through the Store inventory.
+            var ownerGeneration = objectKind == ZLinkPlacementObjectKind.InstanceSpot
+                ? 1UL
+                : _identity.ExpectedAuthorityOwnerGeneration;
+            var authorityKey = objectKind switch
+            {
+                ZLinkPlacementObjectKind.Actor => ZLinkAuthorityKeyCodec.EncodeActor(_identity.ObjectId),
+                ZLinkPlacementObjectKind.UserSpot or ZLinkPlacementObjectKind.InstanceSpot =>
+                    ZLinkAuthorityKeyCodec.EncodeSpot(_identity.ObjectId),
+                _ => throw new InvalidDataException("The relocation object kind is invalid."),
+            };
+            var participants = _participants.Select((entry, index) =>
+                new ZLinkRelocationParticipantEnvelope(
+                    index == 0 ? authorityKey : new($"{authorityKey.Value}#participant:{entry.Key}"),
+                    objectKind,
+                    _identity.ObjectGeneration,
+                    ownerGeneration,
+                    entry.Value.State,
+                    entry.Value.Jobs,
+                    entry.Value.Timers.Values.Select(static timer => timer.ToRelocationTimer()).ToArray(),
+                    RecoveryPayload: ReadOnlyMemory<byte>.Empty,
+                    CompletionPayload: ReadOnlyMemory<byte>.Empty
+                )
+                {
+                    CanonicalParticipantId = entry.Key,
+                    SessionBinding = entry.Value.Binding,
+                }).ToArray();
+            var digest = inventoryDigest.IsEmpty
+                ? new byte[System.Security.Cryptography.SHA256.HashSizeInBytes]
+                : inventoryDigest.ToArray();
+            var relocation = _root.Relocation;
+            var fence = ZLinkAggregateInventory.RelocationFence(RelocationGuid(relocation.High, relocation.Low));
+            var result = new ZLinkRelocationEnvelope(fence.AggregateId, fence.AggregateGeneration, digest, participants)
+            {
+                CanonicalRelocationHigh = relocation.High,
+                CanonicalRelocationLow = relocation.Low,
+                CanonicalApplicationVersion = _root.ApplicationVersion,
+                CanonicalSourceAuthorityOwnerGeneration = ownerGeneration,
+            };
+            ValidateEnvelope(result);
+            return result;
+        }
     }
 
     private static Guid RelocationGuid(ulong high, ulong low)
@@ -833,577 +712,144 @@ internal static class ZLinkRelocationEnvelopeCodec
         return new Guid(bytes, bigEndian: true);
     }
 
-    internal static ServiceWireCodec.DecodeContext FrozenWireContext(int bytes) =>
-        new(null, null, null, bytes, bytes);
-
-    internal static byte[] EncodeCanonical(ReadOnlyMemory<byte> encoded)
-    {
-        var canonical = encoded.ToArray();
-        _ = DecodeCanonicalLogicalStream(canonical);
-        return canonical;
-    }
-
-    private static ServiceWireCodec.RelocationEnvelopeV1 DecodeCanonicalLogicalStream(
-        byte[] encoded
+    internal static void WriteStreamRecord(
+        Stream stream,
+        Pb.RelocationRecordHeader header,
+        ReadOnlyMemory<byte> payload,
+        CanonicalStreamProjection? projection = null
     )
     {
-        ServiceWireCodec.RelocationEnvelopeV1 envelope;
-        try
+        header.PayloadLength = checked((ulong)payload.Length);
+        if (projection is not null)
         {
-            envelope = ServiceWireCodec.DecodeRelocationEnvelopeV1(
-                encoded,
-                FrozenWireContext(encoded.Length)
-            );
+            if (ServiceWireValidator.ValidateRelocationRecordPayload(header, payload.Span, out var attachment) is { } error)
+                throw new InvalidDataException($"Invalid relocation record at {error.Field} ({error.Rule}).");
+            projection.AddOwned(header, payload, attachment);
         }
-        catch (DecoderFallbackException error)
-        {
-            throw new InvalidDataException(
-                "The relocation envelope contains invalid UTF-8.",
-                error
-            );
-        }
-        if (
-            envelope.ApplicationStates.Items.Count == 0
-            || (envelope.Relocation.High.Value == 0 && envelope.Relocation.Low.Value == 0)
-        )
-            throw new InvalidDataException(
-                "The relocation envelope identity or inventory is empty."
-            );
-        return envelope;
+        header.WriteDelimitedTo(stream);
+        stream.Write(payload.Span);
     }
 
-    internal static ZLinkRelocationQueuedJob DecodeCanonicalSavedWork(
+    internal static void WriteStreamRoot(
+        Stream stream,
+        Guid aggregateId,
+        ZLinkServiceWireCodec.RelocationObjectRecord identity,
+        long applicationVersion,
+        CanonicalStreamProjection? projection = null
+    )
+    {
+        Span<byte> id = stackalloc byte[16];
+        aggregateId.TryWriteBytes(id, bigEndian: true, out _);
+        WriteStreamRecord(stream, new()
+        {
+            Root = new()
+            {
+                Relocation = new()
+                {
+                    High = BinaryPrimitives.ReadUInt64BigEndian(id[..8]),
+                    Low = BinaryPrimitives.ReadUInt64BigEndian(id[8..]),
+                },
+                Object = ZLinkServiceWireCodec.ToWireRelocationObject(identity),
+                ApplicationVersion = applicationVersion,
+            },
+        }, default, projection);
+    }
+
+    internal static void WriteStreamBinding(
+        Stream stream, ulong participantId, Pb.RelocationSessionBinding binding,
+        CanonicalStreamProjection? projection = null
+    ) =>
+        WriteStreamRecord(stream, new()
+        {
+            SessionBinding = new()
+            {
+                ParticipantId = participantId,
+                SessionOwnerNodeRid = binding.SessionOwnerNodeRid,
+                SessionOwnerNodeGeneration = binding.SessionOwnerNodeGeneration,
+                SessionOwnerId = binding.SessionOwnerId,
+                SessionOwnerLeaseGeneration = binding.SessionOwnerLeaseGeneration,
+                SessionRid = binding.SessionRid,
+                BindingGeneration = binding.BindingGeneration,
+            },
+        }, default, projection);
+
+    internal static void WriteStreamSavedWork(
+        Stream stream, ulong participantId, ZLinkRelocationQueuedJob job,
+        CanonicalStreamProjection? projection = null
+    )
+    {
+        var work = job.RequireFrozenRecord();
+        WriteStreamRecord(stream, new()
+        {
+            SavedWork = new() { ParticipantId = participantId, Order = job.AcceptedSequence, Record = work.Head },
+        }, work.Payload.GetValueOrDefault(), projection);
+    }
+
+    internal static ZLinkRelocationQueuedJob ProjectSavedWork(
         ulong order,
-        byte[] encoded,
+        ZLinkServiceWireCodec.FrozenRecord work,
         ZLinkServiceWireCodec.RelocationObjectRecord identity
     ) =>
-        DecodeCanonicalSavedWork(
-            order,
-            encoded,
-            encoded.Length != 0
-            && encoded[0] == (byte)ServiceWireCodec.MeshRecordKind.InstanceSpotActivation
-                ? ServiceWireCodec.DecodeFrozenRecord(encoded, FrozenWireContext(encoded.Length))
-                : null,
-            identity,
-            out _
-        );
+        ProjectSavedWork(order, work, identity, out _);
 
-    private static ZLinkRelocationQueuedJob DecodeCanonicalSavedWork(
+    private static ZLinkRelocationQueuedJob ProjectSavedWork(
         ulong order,
-        byte[] encoded,
-        ServiceWireCodec.FrozenRecord? wire,
+        ZLinkServiceWireCodec.FrozenRecord work,
         ZLinkServiceWireCodec.RelocationObjectRecord identity,
         out CanonicalSavedWorkOperation? operation
     )
     {
-        ZLinkCanonicalAcceptedRequest? projection;
-        if (wire is { Body: ServiceWireCodec.FrozenRecordBodyCase13 instance } instanceRecord)
+        var head = work.Head;
+        var (owner, lease, rid, generation, sourceSpot) = head.Source switch
         {
-            ValidateInstanceOperation(instanceRecord, instance);
-            if (instance.Route is not ServiceWireCodec.InstanceRouteV1Case0 route)
-                throw new InvalidDataException(
-                    "Accepted Instance Spot work requires a Ready route."
-                );
-            if (
-                identity.Kind != (byte)ServiceWireCodec.StatefulObjectKind.InstanceSpot
-                || route.TargetSpotId.Value != identity.ObjectId
-                || route.Authority.ObjectGeneration.Value != identity.ObjectGeneration
-            )
-                throw new InvalidDataException(
-                    "The accepted Instance Spot work addresses another incarnation."
-                );
-            var (ownerId, lease, nodeRid, generation, sourceSpotId) = instanceRecord.Source switch
-            {
-                ServiceWireCodec.FrozenSourceIdentityCase0 node => (
-                    node.SourceOwnerId.Value,
-                    node.SourceOwnerLeaseGeneration.Value,
-                    node.SourceNodeRid.RoutingId.ToHex(),
-                    node.SourceNodeGeneration.Value,
-                    (string?)null
-                ),
-                ServiceWireCodec.FrozenSourceIdentityCase1 spot => (
-                    spot.SourceOwnerId.Value,
-                    spot.SourceOwnerLeaseGeneration.Value,
-                    spot.SourceNodeRid.RoutingId.ToHex(),
-                    spot.SourceNodeGeneration.Value,
-                    spot.SourceSpotId.Value
-                ),
-                ServiceWireCodec.FrozenSourceIdentityCase2 actor => (
-                    actor.SourceOwnerId.Value,
-                    actor.SourceOwnerLeaseGeneration.Value,
-                    actor.SourceNodeRid.RoutingId.ToHex(),
-                    actor.SourceNodeGeneration.Value,
-                    (string?)null
-                ),
-                ServiceWireCodec.FrozenSourceIdentityCase3 session => (
-                    session.SourceOwnerId.Value,
-                    session.SourceOwnerLeaseGeneration.Value,
-                    session.SourceNodeRid.RoutingId.ToHex(),
-                    session.SourceNodeGeneration.Value,
-                    (string?)null
-                ),
-                _ => throw new InvalidDataException(
-                    "The relocation saved work source kind is invalid."
-                ),
-            };
-            var high = instanceRecord.OperationId.High.Value;
-            var low = instanceRecord.OperationId.Low.Value;
-            operation =
-                high == 0 && low == 0
-                    ? null
-                    : new CanonicalSavedWorkOperation(
-                        ownerId,
-                        lease,
-                        nodeRid,
-                        generation,
-                        high,
-                        low
-                    );
-            projection = new ZLinkCanonicalAcceptedRequest(
-                new(ownerId, lease, nodeRid, generation),
-                sourceSpotId,
-                high,
-                low,
-                instanceRecord.ReplyRoute is ServiceWireCodec.FrozenReplyRouteCase4 reply
-                    ? reply.ReplyRouteId.Value
-                    : 0,
-                route.TargetSpotId.Value,
-                route.Authority.ObjectGeneration.Value,
-                route.TargetNodeRid.RoutingId.ToHex(),
-                route.TargetNodeGeneration.Value,
-                route.Authority.AuthorityOwnerGeneration.Value,
-                route.Authority.LeaseGeneration.Value,
-                instanceRecord.Metadata is { } metadata
-                    ? new ZLinkMessageMetadata(
-                        metadata.Entries.ToDictionary(
-                            static entry => entry.Key.Value,
-                            static entry => entry.Value.Value,
-                            StringComparer.Ordinal
-                        )
-                    )
-                    : ZLinkMessageMetadata.Empty,
-                new(
-                    instance.Payload.PacketName.Value,
-                    instance.Payload.ContentType.Value,
-                    instance.Payload.Payload.Value
-                ),
-                route.InstanceIntent == ServiceWireCodec.Bool8.True
-            );
-        }
-        else
-        {
-            var reader = new CanonicalReader(encoded);
-            var kind = reader.ReadByte();
-            projection = IsActorFrozenRecord(kind)
-                ? ProjectActorFrozenRecord(ReadActorFrozenRecord(ref reader, kind), out operation)
-                : ReadCanonicalFrozenRecordProjection(ref reader, kind, out operation);
-            reader.RequireEnd("relocation frozen record");
-        }
-        return new ZLinkRelocationQueuedJob(order, encoded)
-        {
-            RequestSource = projection?.Source,
-            CanonicalRequest = projection,
+            { Case1: { } source } => (source.SourceOwnerId, source.SourceOwnerLeaseGeneration, source.SourceNodeRid, source.SourceNodeGeneration, (string?)null),
+            { Case2: { } source } => (source.SourceOwnerId, source.SourceOwnerLeaseGeneration, source.SourceNodeRid, source.SourceNodeGeneration, source.SourceSpotId),
+            { Case3: { } source } => (source.SourceOwnerId, source.SourceOwnerLeaseGeneration, source.SourceNodeRid, source.SourceNodeGeneration, (string?)null),
+            { Case4: { } source } => (source.SourceOwnerId, source.SourceOwnerLeaseGeneration, source.SourceNodeRid, source.SourceNodeGeneration, (string?)null),
+            _ => throw new InvalidDataException("The relocation saved work source kind is invalid."),
         };
-    }
+        var sourceNode = RoutingId.From(rid.Span).ToHex();
+        var high = head.OperationId?.High ?? 0;
+        var low = head.OperationId?.Low ?? 0;
+        operation = (high | low) == 0 ? null : new(owner, lease, sourceNode, generation, high, low);
+        var job = new ZLinkRelocationQueuedJob(order, work);
+        var actor = head.Body.Case9?.TargetActor ?? head.Body.Case10?.TargetActor;
+        var spot = head.Body.Case5?.TargetSpot ?? head.Body.Case6?.TargetSpot;
+        var instance = head.Body.Case14;
+        var ready = instance?.Route.Case1;
+        if (instance is not null &&
+            (ready is null || identity.Kind != (byte)ZLinkPlacementObjectKind.InstanceSpot
+                || ready.TargetSpotId != identity.ObjectId
+                || ready.Authority.ObjectGeneration != identity.ObjectGeneration))
+            throw new InvalidDataException("The accepted Instance Spot work addresses another incarnation.");
+        if (actor is null && spot is null && ready is null)
+            return job;
 
-    private static void ValidateInstanceOperation(
-        ServiceWireCodec.FrozenRecord wire,
-        ServiceWireCodec.FrozenRecordBodyCase13 instance
-    )
-    {
-        var hasId = wire.OperationId.High.Value != 0 || wire.OperationId.Low.Value != 0;
-        if (
-            instance.OperationKind == ServiceWireCodec.InstanceOperationKind.Send
-                ? wire.OperationKind != ServiceWireCodec.MeshOperationKind.None || hasId
-                : wire.OperationKind != ServiceWireCodec.MeshOperationKind.InstanceSpotRequest
-                    || !hasId
-        )
-            throw new InvalidDataException("The Instance activation record is invalid.");
-    }
-
-    private static bool IsActorFrozenRecord(byte kind) =>
-        kind
-            is (byte)ServiceWireCodec.MeshRecordKind.ActorSend
-                or (byte)ServiceWireCodec.MeshRecordKind.ActorRequest;
-
-    internal readonly record struct ActorFrozenBoundSession(
-        RoutingId SessionRid,
-        ulong BindingGeneration,
-        ulong SessionSequence
-    );
-
-    internal readonly record struct FrozenSourceActor(
-        string ActorId,
-        ulong ActorGeneration,
-        ActorFrozenBoundSession? Session
-    );
-
-    internal readonly record struct FrozenRecordSource(
-        ServiceWireCodec.FrozenSourceKind Kind,
-        ReadOnlyMemory<byte> NodeRid,
-        ulong NodeGeneration,
-        string OwnerId,
-        ulong LeaseGeneration,
-        string? SpotId,
-        FrozenSourceActor? Actor
-    );
-
-    internal readonly record struct ActorFrozenRecord(
-        byte Kind,
-        FrozenRecordSource Source,
-        ZLinkMessageMetadata Metadata,
-        MeshOperationId Operation,
-        uint OperationKind,
-        ulong? ReplyRoute,
-        string TargetActorId,
-        ulong TargetActorGeneration,
-        ReadOnlyMemory<byte> TargetNodeRid,
-        ulong TargetNodeGeneration,
-        ulong TargetAuthorityOwnerGeneration,
-        ulong TargetOwnerLeaseGeneration,
-        ZLinkCanonicalApplicationPayload Payload
-    );
-
-    internal static ActorFrozenRecord DecodeActorFrozenRecord(ReadOnlySpan<byte> encoded)
-    {
-        if (!encoded.IsEmpty && !IsActorFrozenRecord(encoded[0]))
+        var descriptor = head.Body.Case9?.PayloadDescriptor ?? head.Body.Case10?.PayloadDescriptor
+            ?? head.Body.Case5?.PayloadDescriptor ?? head.Body.Case6?.PayloadDescriptor
+            ?? instance!.PayloadDescriptor;
+        var targetId = actor?.ActorId ?? spot?.SpotId ?? ready!.TargetSpotId;
+        var targetGeneration = actor?.ActorObjectGeneration ?? spot?.SpotObjectGeneration ?? ready!.Authority.ObjectGeneration;
+        var targetRid = actor?.TargetNodeRid ?? spot?.TargetNodeRid ?? ready!.TargetNodeRid;
+        var targetNodeGeneration = actor?.TargetNodeGeneration ?? spot?.TargetNodeGeneration ?? ready!.TargetNodeGeneration;
+        var targetOwnerGeneration = actor?.ExpectedAuthorityOwnerGeneration ?? spot?.ExpectedAuthorityOwnerGeneration ?? ready!.Authority.AuthorityOwnerGeneration;
+        var targetLease = actor?.ExpectedOwnerLeaseGeneration ?? spot?.ExpectedOwnerLeaseGeneration ?? ready!.Authority.LeaseGeneration;
+        var reply = head.ReplyRoute?.Case3?.ReplyRouteId
+            ?? head.ReplyRoute?.Case4?.ReplyRouteId
+            ?? head.ReplyRoute?.Case5?.ReplyRouteId
+            ?? 0;
+        var requestSource = new ZLinkCanonicalRequestSourceFence(owner, lease, sourceNode, generation);
+        return job with
         {
-            if (!TryValidateCanonicalFrozenRecord(encoded))
-                throw new InvalidDataException("The accepted Actor frozen record is malformed.");
-            throw new InvalidDataException("The accepted Actor record kind is invalid.");
-        }
-
-        try
-        {
-            var reader = new CanonicalReader(encoded.ToArray());
-            var kind = reader.ReadByte();
-            var record = ReadActorFrozenRecord(ref reader, kind);
-            ValidateActorFrozenRecord(record);
-            reader.RequireEnd("relocation frozen record");
-            return record;
-        }
-        catch (Exception error) when (error is InvalidDataException or EndOfStreamException)
-        {
-            throw new InvalidDataException("The accepted Actor frozen record is malformed.");
-        }
-    }
-
-    private static ServiceWireCodec.FrozenSourceKind ReadFrozenSourceKind(
-        ref CanonicalReader reader
-    )
-    {
-        var kind = (ServiceWireCodec.FrozenSourceKind)reader.ReadByte();
-        if (
-            kind
-            is < ServiceWireCodec.FrozenSourceKind.Node
-                or > ServiceWireCodec.FrozenSourceKind.BoundSession
-        )
-            throw new InvalidDataException("The relocation saved work source kind is invalid.");
-        return kind;
-    }
-
-    private static FrozenRecordSource ReadFrozenSource(
-        ref CanonicalReader reader,
-        ServiceWireCodec.FrozenSourceKind sourceKind
-    )
-    {
-        var source = new CanonicalReader(reader.ReadBytes(reader.ReadUInt16()));
-        var sourceRid = source.ReadRid8();
-        var sourceGeneration = source.ReadNonzeroUInt64("source generation");
-        var ownerId = source.ReadText8();
-        var ownerLease = source.ReadNonzeroUInt64("source lease");
-        string? sourceSpotId = null;
-        FrozenSourceActor? sourceActor = null;
-        if (sourceKind == ServiceWireCodec.FrozenSourceKind.Spot)
-            sourceSpotId = source.ReadText8();
-        else if (
-            sourceKind
-            is ServiceWireCodec.FrozenSourceKind.Actor
-                or ServiceWireCodec.FrozenSourceKind.BoundSession
-        )
-        {
-            var actorId = source.ReadText8();
-            var actorGeneration = source.ReadNonzeroUInt64("Actor generation");
-            ActorFrozenBoundSession? boundSession = null;
-            if (sourceKind == ServiceWireCodec.FrozenSourceKind.BoundSession)
-            {
-                var sessionRid = RoutingId.From(source.ReadRid8().Span);
-                var bindingGeneration = source.ReadNonzeroUInt64("binding");
-                var sessionSequence = source.ReadNonzeroUInt64("binding");
-                boundSession = new ActorFrozenBoundSession(
-                    sessionRid,
-                    bindingGeneration,
-                    sessionSequence
-                );
-            }
-            sourceActor = new FrozenSourceActor(actorId, actorGeneration, boundSession);
-        }
-        source.RequireEnd("relocation saved work source");
-        return new FrozenRecordSource(
-            sourceKind,
-            sourceRid,
-            sourceGeneration,
-            ownerId,
-            ownerLease,
-            sourceSpotId,
-            sourceActor
-        );
-    }
-
-    private static ActorFrozenRecord ReadActorFrozenRecord(ref CanonicalReader reader, byte kind)
-    {
-        var sourceKind = ReadFrozenSourceKind(ref reader);
-        var source = ReadFrozenSource(ref reader, sourceKind);
-        var hasMetadata = reader.ReadByte();
-        if (hasMetadata > 1)
-            throw new InvalidDataException("The relocation saved work metadata flag is invalid.");
-        var metadata =
-            hasMetadata == 1
-                ? ReadCanonicalMetadataProjection(ref reader)
-                : ZLinkMessageMetadata.Empty;
-        var operation = new MeshOperationId(reader.ReadUInt64(), reader.ReadUInt64());
-        var operationKind = reader.ReadUInt32();
-        if (operationKind > (uint)ServiceWireCodec.MeshOperationKind.ActorCreate)
-            throw new InvalidDataException("The relocation saved work operation kind is invalid.");
-        var reply = new CanonicalReader(reader.ReadBytes(reader.ReadUInt16()));
-        ulong? replyRoute = HasFrozenReplyRoute(operationKind) ? reply.ReadUInt64() : null;
-        reply.RequireEnd("relocation reply route");
-
-        var targetId = reader.ReadText8();
-        var targetGeneration = reader.ReadUInt64();
-        var targetRid = reader.ReadRid8();
-        var targetNodeGeneration = reader.ReadUInt64();
-        var targetAuthorityOwnerGeneration = reader.ReadUInt64();
-        var targetOwnerLeaseGeneration = reader.ReadUInt64();
-        var payload = ReadCanonicalApplicationPayloadProjection(ref reader);
-        return new ActorFrozenRecord(
-            kind,
-            source,
-            metadata,
-            operation,
-            operationKind,
-            replyRoute,
-            targetId,
-            targetGeneration,
-            targetRid,
-            targetNodeGeneration,
-            targetAuthorityOwnerGeneration,
-            targetOwnerLeaseGeneration,
-            payload
-        );
-    }
-
-    // The saved-work projection retains operation and target fields even when wire validation rejects them.
-    private static void ValidateActorFrozenRecord(in ActorFrozenRecord record)
-    {
-        if (
-            !IsCanonicalFrozenOperation(
-                record.Kind,
-                record.OperationKind,
-                record.Operation != default
-            )
-        )
-            throw new InvalidDataException(
-                "The relocation saved work operation identity is invalid."
-            );
-        if (record.ReplyRoute == 0)
-            throw new InvalidDataException("The relocation reply route is invalid.");
-        if (record.TargetActorGeneration == 0)
-            throw new InvalidDataException("The Actor generation is invalid.");
-        if (
-            record.TargetNodeGeneration == 0
-            || record.TargetAuthorityOwnerGeneration == 0
-            || record.TargetOwnerLeaseGeneration == 0
-        )
-            throw new InvalidDataException("The Actor authority fence is invalid.");
-    }
-
-    private static ZLinkCanonicalAcceptedRequest ProjectActorFrozenRecord(
-        in ActorFrozenRecord record,
-        out CanonicalSavedWorkOperation? operation
-    )
-    {
-        var source = record.Source;
-        var sourceRid = Convert.ToHexString(source.NodeRid.Span).ToLowerInvariant();
-        operation =
-            record.Operation == default
-                ? null
-                : new CanonicalSavedWorkOperation(
-                    source.OwnerId,
-                    source.LeaseGeneration,
-                    sourceRid,
-                    source.NodeGeneration,
-                    record.Operation.High,
-                    record.Operation.Low
-                );
-        return new ZLinkCanonicalAcceptedRequest(
-            new(source.OwnerId, source.LeaseGeneration, sourceRid, source.NodeGeneration),
-            source.SpotId,
-            record.Operation.High,
-            record.Operation.Low,
-            record.ReplyRoute.GetValueOrDefault(),
-            record.TargetActorId,
-            record.TargetActorGeneration,
-            Convert.ToHexString(record.TargetNodeRid.Span).ToLowerInvariant(),
-            record.TargetNodeGeneration,
-            record.TargetAuthorityOwnerGeneration,
-            record.TargetOwnerLeaseGeneration,
-            record.Metadata,
-            record.Payload
-        );
-    }
-
-    private static bool HasFrozenReplyRoute(uint operationKind) =>
-        operationKind
-            is (uint)ServiceWireCodec.MeshOperationKind.NodeRequest
-                or (uint)ServiceWireCodec.MeshOperationKind.ChannelRequest
-                or (uint)ServiceWireCodec.MeshOperationKind.SpotRequest
-                or (uint)ServiceWireCodec.MeshOperationKind.ActorRequest
-                or (uint)ServiceWireCodec.MeshOperationKind.InstanceSpotRequest;
-
-    private static void ReadCanonicalFrozenRecord(ref CanonicalReader reader, byte recordKind)
-    {
-        if (
-            recordKind
-            is < (byte)ServiceWireCodec.MeshRecordKind.NodeSend
-                or > (byte)ServiceWireCodec.MeshRecordKind.InstanceSpotActivation
-        )
-            throw new InvalidDataException("The relocation saved work record kind is invalid.");
-        var sourceKind = ReadFrozenSourceKind(ref reader);
-        if (
-            recordKind
-                is (byte)ServiceWireCodec.MeshRecordKind.SpotControl
-                    or (byte)ServiceWireCodec.MeshRecordKind.Completion
-                    or (byte)ServiceWireCodec.MeshRecordKind.SendReady
-                    or (byte)ServiceWireCodec.MeshRecordKind.RelocationControl
-            && sourceKind != ServiceWireCodec.FrozenSourceKind.Node
-        )
-            throw new InvalidDataException(
-                "Infrastructure relocation records require a node source."
-            );
-        _ = ReadFrozenSource(ref reader, sourceKind);
-        var hasMetadata = reader.ReadByte();
-        if (hasMetadata > 1)
-            throw new InvalidDataException("The relocation saved work metadata flag is invalid.");
-        if (
-            hasMetadata == 1
-            && recordKind
-                is not (
-                    (byte)ServiceWireCodec.MeshRecordKind.NodeSend
-                    or (byte)ServiceWireCodec.MeshRecordKind.NodeRequest
-                    or (byte)ServiceWireCodec.MeshRecordKind.ChannelSend
-                    or (byte)ServiceWireCodec.MeshRecordKind.ChannelRequest
-                    or (byte)ServiceWireCodec.MeshRecordKind.SpotSend
-                    or (byte)ServiceWireCodec.MeshRecordKind.SpotRequest
-                    or (byte)ServiceWireCodec.MeshRecordKind.SpotMulticast
-                    or (byte)ServiceWireCodec.MeshRecordKind.InstanceSpotActivation
-                )
-        )
-            throw new InvalidDataException(
-                "The relocation saved work metadata is forbidden for this record kind."
-            );
-        if (hasMetadata == 1)
-            ReadCanonicalMetadata(ref reader);
-        var operationHigh = reader.ReadUInt64();
-        var operationLow = reader.ReadUInt64();
-        var operationKind = reader.ReadUInt32();
-        if (operationKind > (uint)ServiceWireCodec.MeshOperationKind.ActorCreate)
-            throw new InvalidDataException("The relocation saved work operation kind is invalid.");
-        var operationNonzero = operationHigh != 0 || operationLow != 0;
-        if (!IsCanonicalFrozenOperation(recordKind, operationKind, operationNonzero))
-            throw new InvalidDataException(
-                "The relocation saved work operation identity is invalid."
-            );
-        var replyRoute = new CanonicalReader(reader.ReadBytes(reader.ReadUInt16()));
-        if (HasFrozenReplyRoute(operationKind))
-        {
-            if (replyRoute.ReadUInt64() == 0)
-                throw new InvalidDataException("The relocation reply route is invalid.");
-        }
-        replyRoute.RequireEnd("relocation reply route");
-        ReadCanonicalFrozenRecordBody(ref reader, recordKind);
-    }
-
-    private static ZLinkCanonicalAcceptedRequest? ReadCanonicalFrozenRecordProjection(
-        ref CanonicalReader reader,
-        byte recordKind,
-        out CanonicalSavedWorkOperation? operation
-    )
-    {
-        if (
-            recordKind
-            is < (byte)ServiceWireCodec.MeshRecordKind.NodeSend
-                or > (byte)ServiceWireCodec.MeshRecordKind.InstanceSpotActivation
-        )
-            throw new InvalidDataException("The relocation saved work record kind is invalid.");
-        var sourceKind = ReadFrozenSourceKind(ref reader);
-        var source = ReadFrozenSource(ref reader, sourceKind);
-        // Ordinary Spot saved work still carries the journal's hex text representation.
-        var sourceNodeRid = CanonicalReader.DecodeText(source.NodeRid.Span);
-        var hasMetadata = reader.ReadByte();
-        if (hasMetadata > 1)
-            throw new InvalidDataException("The relocation saved work metadata flag is invalid.");
-        var metadata =
-            hasMetadata == 1
-                ? ReadCanonicalMetadataProjection(ref reader)
-                : ZLinkMessageMetadata.Empty;
-        var operationHigh = reader.ReadUInt64();
-        var operationLow = reader.ReadUInt64();
-        operation =
-            operationHigh == 0 && operationLow == 0
-                ? null
-                : new CanonicalSavedWorkOperation(
-                    source.OwnerId,
-                    source.LeaseGeneration,
-                    sourceNodeRid,
-                    source.NodeGeneration,
-                    operationHigh,
-                    operationLow
-                );
-        var operationKind = reader.ReadUInt32();
-        if (operationKind > (uint)ServiceWireCodec.MeshOperationKind.ActorCreate)
-            throw new InvalidDataException("The relocation saved work operation kind is invalid.");
-        var replyRoute = new CanonicalReader(reader.ReadBytes(reader.ReadUInt16()));
-        var replyRouteId = HasFrozenReplyRoute(operationKind) ? replyRoute.ReadUInt64() : 0;
-        replyRoute.RequireEnd("relocation reply route");
-        if (
-            recordKind
-            is not (
-                (byte)ServiceWireCodec.MeshRecordKind.SpotSend
-                or (byte)ServiceWireCodec.MeshRecordKind.SpotRequest
-            )
-        )
-        {
-            ReadCanonicalFrozenRecordBody(ref reader, recordKind);
-            return null;
-        }
-        var targetSpotId = reader.ReadText8();
-        var targetSpotGeneration = reader.ReadUInt64();
-        var targetNodeRid = reader.ReadText8();
-        var targetNodeGeneration = reader.ReadUInt64();
-        var targetAuthorityOwnerGeneration = reader.ReadUInt64();
-        var targetOwnerLeaseGeneration = reader.ReadUInt64();
-        var payload = ReadCanonicalApplicationPayloadProjection(ref reader);
-        return new ZLinkCanonicalAcceptedRequest(
-            new ZLinkCanonicalRequestSourceFence(
-                source.OwnerId,
-                source.LeaseGeneration,
-                sourceNodeRid,
-                source.NodeGeneration
+            RequestSource = requestSource,
+            CanonicalRequest = new(
+                requestSource, sourceSpot, high, low, reply, targetId, targetGeneration,
+                RoutingId.From(targetRid.Span).ToHex(), targetNodeGeneration, targetOwnerGeneration,
+                targetLease, head.Metadata,
+                new(descriptor.PacketName, descriptor.ContentType, work.Payload.GetValueOrDefault()),
+                ready?.InstanceIntent ?? false
             ),
-            source.SpotId,
-            operationHigh,
-            operationLow,
-            replyRouteId,
-            targetSpotId,
-            targetSpotGeneration,
-            targetNodeRid,
-            targetNodeGeneration,
-            targetAuthorityOwnerGeneration,
-            targetOwnerLeaseGeneration,
-            metadata,
-            payload
-        );
+        };
     }
 
     private readonly record struct CanonicalSavedWorkOperation(
@@ -1414,325 +860,6 @@ internal static class ZLinkRelocationEnvelopeCodec
         ulong OperationHigh,
         ulong OperationLow
     );
-
-    private static void ReadCanonicalFrozenRecordBody(ref CanonicalReader reader, byte recordKind)
-    {
-        switch (recordKind)
-        {
-            case (byte)ServiceWireCodec.MeshRecordKind.NodeSend
-            or (byte)ServiceWireCodec.MeshRecordKind.NodeRequest:
-                ReadCanonicalApplicationPayload(ref reader);
-                return;
-            case (byte)ServiceWireCodec.MeshRecordKind.ChannelSend
-            or (byte)ServiceWireCodec.MeshRecordKind.ChannelRequest:
-                _ = reader.ReadText8();
-                ReadCanonicalApplicationPayload(ref reader);
-                return;
-            case (byte)ServiceWireCodec.MeshRecordKind.SpotSend
-            or (byte)ServiceWireCodec.MeshRecordKind.SpotRequest:
-                ReadCanonicalSpotFence(ref reader);
-                ReadCanonicalApplicationPayload(ref reader);
-                return;
-            case (byte)ServiceWireCodec.MeshRecordKind.SpotMulticast:
-                _ = reader.ReadText8();
-                _ = reader.ReadText8();
-                ReadCanonicalApplicationPayload(ref reader);
-                return;
-            case (byte)ServiceWireCodec.MeshRecordKind.SpotControl:
-                ReadCanonicalActorControl(ref reader);
-                return;
-            case (byte)ServiceWireCodec.MeshRecordKind.Completion:
-                //  Schema terminal-failure-integrity: the frozen completion's
-                //  terminal/failure pair must match the schema table, and a
-                //  failure terminal carries no application payload.
-                var completionTerminal = reader.ReadUInt32();
-                var completionFailure = reader.ReadUInt32();
-                if (
-                    !IsCanonicalTerminalResult(completionTerminal)
-                    || !ServiceWireConstants.ValidTerminalFailure(
-                        completionTerminal,
-                        completionFailure
-                    )
-                )
-                    throw new InvalidDataException("The saved-work terminal result is invalid.");
-                var hasPayload = reader.ReadByte();
-                if (hasPayload > 1)
-                    throw new InvalidDataException("The saved-work payload flag is invalid.");
-                if (hasPayload == 1)
-                {
-                    if (completionTerminal != 0)
-                        throw new InvalidDataException(
-                            "A failed saved-work completion cannot carry a payload."
-                        );
-                    ReadCanonicalApplicationPayload(ref reader);
-                }
-                return;
-            case (byte)ServiceWireCodec.MeshRecordKind.SendReady:
-                ReadCanonicalSendReadyDestination(ref reader);
-                return;
-            case (byte)ServiceWireCodec.MeshRecordKind.RelocationControl:
-                ReadCanonicalRelocationControl(ref reader);
-                return;
-            default:
-                throw new InvalidDataException("The relocation saved work record kind is invalid.");
-        }
-    }
-
-    private static bool IsCanonicalFrozenOperation(
-        byte recordKind,
-        uint operationKind,
-        bool operationNonzero
-    ) =>
-        recordKind switch
-        {
-            (byte)ServiceWireCodec.MeshRecordKind.NodeSend
-            or (byte)ServiceWireCodec.MeshRecordKind.ChannelSend
-            or (byte)ServiceWireCodec.MeshRecordKind.SpotMulticast
-            or (byte)ServiceWireCodec.MeshRecordKind.SendReady
-            or (byte)ServiceWireCodec.MeshRecordKind.RelocationControl => operationKind
-                == (uint)ServiceWireCodec.MeshOperationKind.None
-                && !operationNonzero,
-            (byte)ServiceWireCodec.MeshRecordKind.NodeRequest => operationKind
-                == (uint)ServiceWireCodec.MeshOperationKind.NodeRequest
-                && operationNonzero,
-            (byte)ServiceWireCodec.MeshRecordKind.ChannelRequest => operationKind
-                == (uint)ServiceWireCodec.MeshOperationKind.ChannelRequest
-                && operationNonzero,
-            (byte)ServiceWireCodec.MeshRecordKind.SpotSend
-            or (byte)ServiceWireCodec.MeshRecordKind.ActorSend => operationKind
-                == (uint)ServiceWireCodec.MeshOperationKind.None
-                && operationNonzero,
-            (byte)ServiceWireCodec.MeshRecordKind.SpotRequest => operationKind
-                == (uint)ServiceWireCodec.MeshOperationKind.SpotRequest
-                && operationNonzero,
-            (byte)ServiceWireCodec.MeshRecordKind.SpotControl => operationKind
-            == (uint)ServiceWireCodec.MeshOperationKind.None
-                ? !operationNonzero
-                : operationKind
-                    is (uint)ServiceWireCodec.MeshOperationKind.ActorDestroy
-                        or (uint)ServiceWireCodec.MeshOperationKind.ActorJoin
-                        or (uint)ServiceWireCodec.MeshOperationKind.ActorLeave
-                    && operationNonzero,
-            (byte)ServiceWireCodec.MeshRecordKind.ActorRequest => operationKind
-                == (uint)ServiceWireCodec.MeshOperationKind.ActorRequest
-                && operationNonzero,
-            (byte)ServiceWireCodec.MeshRecordKind.Completion => operationKind
-                is >= (uint)ServiceWireCodec.MeshOperationKind.NodeRequest
-                    and <= (uint)ServiceWireCodec.MeshOperationKind.ActorCreate
-                && operationNonzero,
-            _ => false,
-        };
-
-    private static void ReadCanonicalActorControl(ref CanonicalReader reader)
-    {
-        var lifecycle = reader.ReadByte();
-        if (lifecycle is < 1 or > 5)
-            throw new InvalidDataException("The Actor lifecycle kind is invalid.");
-        var body = new CanonicalReader(reader.ReadBytes(reader.ReadUInt16()));
-        if (lifecycle == 2)
-        {
-            ReadCanonicalOptionalActorMembership(ref body);
-            ReadCanonicalActorMembership(ref body);
-        }
-        else if (lifecycle == 3)
-        {
-            ReadCanonicalActorMembership(ref body);
-            ReadCanonicalActorMembership(ref body);
-        }
-        else
-        {
-            ReadCanonicalActorMembership(ref body);
-        }
-        body.RequireEnd("Actor lifecycle control");
-    }
-
-    private static void ReadCanonicalOptionalActorMembership(ref CanonicalReader reader)
-    {
-        var present = reader.ReadByte();
-        if (present > 1)
-            throw new InvalidDataException("The Actor membership presence flag is invalid.");
-        var body = new CanonicalReader(reader.ReadBytes(reader.ReadUInt16()));
-        if (present == 1)
-            ReadCanonicalActorMembership(ref body);
-        body.RequireEnd("optional Actor membership");
-    }
-
-    private static void ReadCanonicalActorMembership(ref CanonicalReader reader)
-    {
-        ReadCanonicalActorRef(ref reader);
-        ReadCanonicalSpotRef(ref reader);
-    }
-
-    private static void ReadCanonicalActorRef(ref CanonicalReader reader)
-    {
-        _ = reader.ReadText8();
-        if (reader.ReadUInt64() == 0)
-            throw new InvalidDataException("The Actor generation is invalid.");
-    }
-
-    private static void ReadCanonicalSpotRef(ref CanonicalReader reader)
-    {
-        _ = reader.ReadText8();
-        if (reader.ReadUInt64() == 0)
-            throw new InvalidDataException("The Spot generation is invalid.");
-    }
-
-    private static void ReadCanonicalActorFence(ref CanonicalReader reader)
-    {
-        ReadCanonicalActorRef(ref reader);
-        _ = reader.ReadRid8();
-        if (reader.ReadUInt64() == 0 || reader.ReadUInt64() == 0 || reader.ReadUInt64() == 0)
-            throw new InvalidDataException("The Actor authority fence is invalid.");
-    }
-
-    private static void ReadCanonicalSendReadyDestination(ref CanonicalReader reader)
-    {
-        var kind = reader.ReadByte();
-        if (kind is < 1 or > 5)
-            throw new InvalidDataException("The send-ready destination kind is invalid.");
-        var body = new CanonicalReader(reader.ReadBytes(reader.ReadUInt16()));
-        switch (kind)
-        {
-            case 1 or 2:
-                _ = body.ReadText8();
-                break;
-            case 3:
-                ReadCanonicalSpotFence(ref body);
-                break;
-            case 4:
-                ReadCanonicalActorFence(ref body);
-                break;
-            case 5:
-                ReadCanonicalActorFence(ref body);
-                if (body.ReadUInt64() == 0)
-                    throw new InvalidDataException("The session binding generation is invalid.");
-                break;
-        }
-        body.RequireEnd("send-ready destination");
-    }
-
-    private static void ReadCanonicalRelocationControl(ref CanonicalReader reader)
-    {
-        if (
-            reader.ReadByte() > (byte)ServiceWireCodec.RelocationPhase.Aborted
-            || reader.ReadByte()
-                is < (byte)ServiceWireCodec.RelocationRole.Source
-                    or > (byte)ServiceWireCodec.RelocationRole.Coordinator
-        )
-            throw new InvalidDataException("The relocation control discriminator is invalid.");
-        var relocationId = reader.ReadBytes(16);
-        if (relocationId.Span.IndexOfAnyExcept((byte)0) < 0)
-            throw new InvalidDataException("The relocation control id is invalid.");
-        ReadCanonicalRelocationObject(ref reader);
-        //  Schema terminal-failure-integrity: the relocation-control-data
-        //  terminal/failure pair must match the schema table.
-        var controlTerminal = reader.ReadUInt32();
-        var controlFailure = reader.ReadUInt32();
-        if (
-            !IsCanonicalTerminalResult(controlTerminal)
-            || !ServiceWireConstants.ValidTerminalFailure(controlTerminal, controlFailure)
-        )
-            throw new InvalidDataException("The relocation control result is invalid.");
-    }
-
-    private static void ReadCanonicalRelocationObject(ref CanonicalReader reader)
-    {
-        var kind = reader.ReadByte();
-        if (kind is < 1 or > 3)
-            throw new InvalidDataException("The relocation object kind is invalid.");
-        var body = new CanonicalReader(reader.ReadBytes(reader.ReadUInt16()));
-        if (kind == 1)
-        {
-            ReadCanonicalActorRef(ref body);
-            if (body.ReadUInt64() == 0)
-                throw new InvalidDataException("The Actor owner generation is invalid.");
-        }
-        else if (kind == 2)
-        {
-            ReadCanonicalSpotRef(ref body);
-            if (body.ReadUInt64() == 0)
-                throw new InvalidDataException("The Spot owner generation is invalid.");
-        }
-        else
-        {
-            _ = body.ReadText8();
-            _ = body.ReadText8();
-            if (body.ReadUInt64() == 0)
-                throw new InvalidDataException("The Instance Spot generation is invalid.");
-        }
-        body.RequireEnd("relocation object identity");
-    }
-
-    private static void ReadCanonicalSpotFence(ref CanonicalReader reader)
-    {
-        _ = reader.ReadText8();
-        if (reader.ReadUInt64() == 0)
-            throw new InvalidDataException("The relocation Spot generation is invalid.");
-        _ = reader.ReadText8();
-        if (reader.ReadUInt64() == 0 || reader.ReadUInt64() == 0 || reader.ReadUInt64() == 0)
-            throw new InvalidDataException("The relocation Spot authority fence is invalid.");
-    }
-
-    private static void ReadCanonicalApplicationPayload(ref CanonicalReader reader)
-    {
-        if (reader.ReadByte() != 1)
-            throw new InvalidDataException(
-                "The relocation application payload version is invalid."
-            );
-        var body = new CanonicalReader(reader.ReadBytes(checked((int)reader.ReadUInt32())));
-        _ = body.ReadText8();
-        _ = body.ReadText8();
-        _ = body.ReadBytes(checked((int)body.ReadUInt32()));
-        body.RequireEnd("relocation application payload");
-    }
-
-    private static ZLinkCanonicalApplicationPayload ReadCanonicalApplicationPayloadProjection(
-        ref CanonicalReader reader
-    )
-    {
-        if (reader.ReadByte() != 1)
-            throw new InvalidDataException(
-                "The relocation application payload version is invalid."
-            );
-        var body = new CanonicalReader(reader.ReadBytes(checked((int)reader.ReadUInt32())));
-        var packetName = body.ReadText8();
-        var contentType = body.ReadText8();
-        var payload = body.ReadBytes(checked((int)body.ReadUInt32()));
-        body.RequireEnd("relocation application payload");
-        return new ZLinkCanonicalApplicationPayload(packetName, contentType, payload);
-    }
-
-    private static void ReadCanonicalMetadata(ref CanonicalReader reader)
-    {
-        if (reader.ReadByte() != 1)
-            throw new InvalidDataException("The relocation metadata version is invalid.");
-        var count = reader.ReadByte();
-        var keys = new HashSet<string>(StringComparer.Ordinal);
-        for (var index = 0; index < count; index++)
-        {
-            if (!keys.Add(reader.ReadText8()))
-                throw new InvalidDataException("The relocation metadata contains a duplicate key.");
-            _ = reader.ReadText16();
-        }
-    }
-
-    private static ZLinkMessageMetadata ReadCanonicalMetadataProjection(ref CanonicalReader reader)
-    {
-        if (reader.ReadByte() != 1)
-            throw new InvalidDataException("The relocation metadata version is invalid.");
-        var count = reader.ReadByte();
-        var values = new Dictionary<string, string>(count, StringComparer.Ordinal);
-        for (var index = 0; index < count; index++)
-            if (!values.TryAdd(reader.ReadText8(), reader.ReadText16()))
-                throw new InvalidDataException("The relocation metadata contains a duplicate key.");
-        return new ZLinkMessageMetadata(values);
-    }
-
-    private static bool IsCanonicalTerminalResult(uint value) =>
-        value == (uint)ServiceWireCodec.RequestTerminalResult.Ok
-        || value
-            is >= (uint)ServiceWireCodec.RequestTerminalResult.TimedOut
-                and <= (uint)ServiceWireCodec.RequestTerminalResult.Backpressured;
 
     private sealed class CanonicalTimerProjection(
         string timerId,
@@ -1839,85 +966,6 @@ internal static class ZLinkRelocationEnvelopeCodec
                     $"The relocation {name} count exceeds the remaining payload."
                 );
             return count;
-        }
-
-        internal ReadOnlyMemory<byte> ReadBytes(int length)
-        {
-            if (length < 0 || length > _source.Length - _offset)
-                throw new EndOfStreamException();
-            var value = _source.Slice(_offset, length);
-            _offset += length;
-            return value;
-        }
-
-        internal void RequireEnd(string field)
-        {
-            if (_offset != _source.Length)
-                throw new InvalidDataException($"The {field} contains trailing bytes.");
-        }
-    }
-
-    private ref struct CanonicalReader(ReadOnlyMemory<byte> source)
-    {
-        private readonly ReadOnlyMemory<byte> _source = source;
-        private int _offset;
-
-        internal byte ReadByte() => ReadBytes(1).Span[0];
-
-        internal ushort ReadUInt16() =>
-            BinaryPrimitives.ReadUInt16BigEndian(ReadBytes(sizeof(ushort)).Span);
-
-        internal uint ReadUInt32() =>
-            BinaryPrimitives.ReadUInt32BigEndian(ReadBytes(sizeof(uint)).Span);
-
-        internal ulong ReadUInt64() =>
-            BinaryPrimitives.ReadUInt64BigEndian(ReadBytes(sizeof(ulong)).Span);
-
-        internal ulong ReadNonzeroUInt64(string field)
-        {
-            var value = ReadUInt64();
-            if (value == 0)
-                throw new InvalidDataException($"The relocation saved work {field} is invalid.");
-            return value;
-        }
-
-        internal ReadOnlyMemory<byte> ReadRid8()
-        {
-            var length = ReadByte();
-            if (length == 0)
-                throw new InvalidDataException("A relocation RoutingId is empty.");
-            return ReadBytes(length);
-        }
-
-        internal string ReadText8()
-        {
-            var length = ReadByte();
-            if (length == 0)
-                throw new InvalidDataException("A relocation string is empty.");
-            return DecodeText(ReadBytes(length).Span);
-        }
-
-        internal string ReadText16()
-        {
-            var length = ReadUInt16();
-            if (length == 0)
-                throw new InvalidDataException("A relocation string is empty.");
-            return DecodeText(ReadBytes(length).Span);
-        }
-
-        internal static string DecodeText(ReadOnlySpan<byte> encoded)
-        {
-            try
-            {
-                return StrictUtf8.GetString(encoded);
-            }
-            catch (DecoderFallbackException error)
-            {
-                throw new InvalidDataException(
-                    "A relocation string contains invalid UTF-8.",
-                    error
-                );
-            }
         }
 
         internal ReadOnlyMemory<byte> ReadBytes(int length)

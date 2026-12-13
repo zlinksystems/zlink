@@ -1,7 +1,7 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Codecs.Protobuf;
 using Zlink.Framework.Runtime.Backend.Contracts;
@@ -82,7 +82,7 @@ public sealed class MonitoringTests : RegistrationValidationSupport
                     2,
                     "store-v17"
                 ),
-                1,
+                ZLinkRelocationRole.Source,
                 new ZLinkServiceWireCodec.SessionActorRouteFenceRecord(
                     new ZLinkServiceWireCodec.SessionActorIdentityRecord("snapshot-seal", 5),
                     RoutingId.From("source"),
@@ -107,7 +107,7 @@ public sealed class MonitoringTests : RegistrationValidationSupport
             );
             Assert.NotNull(absent);
             Assert.Equal(
-                ServiceWirePilotCodec.SessionSealResult.BindingAbsent,
+                Pb.SessionSealResult.BindingAbsent,
                 absent.Value.SealResult
             );
             var changed = seal with { Coordinator = seal.Coordinator with { OwnerId = "changed" } };
@@ -130,7 +130,7 @@ public sealed class MonitoringTests : RegistrationValidationSupport
             );
             Assert.NotNull(expired);
             Assert.Equal(
-                ServiceWirePilotCodec.SessionSealResult.BindingAbsent,
+                Pb.SessionSealResult.BindingAbsent,
                 expired.Value.SealResult
             );
             Assert.Equal(changed.Coordinator, expired.Value.Coordinator);

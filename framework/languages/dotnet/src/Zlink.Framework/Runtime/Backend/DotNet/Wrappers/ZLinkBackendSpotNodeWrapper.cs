@@ -1,8 +1,9 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Spots;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 
@@ -58,29 +59,29 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         Func<
             RoutingId,
             ulong,
-            ServiceWireCodec.BoundSessionBind38,
+            Pb.BoundSessionBind,
             Action<RequestResult, uint, string?>,
             CancellationToken,
             ValueTask
         > handler
     ) => _node.SetBoundSessionBindHandler(handler);
 
-    public ValueTask<ServiceWireCodec.RequestSpecificTailCase2?> BindBoundSessionAsync(
-        ServiceWireCodec.BoundSessionBind38 request,
+    public ValueTask<Pb.RequestSpecificTail.Types.Case3?> BindBoundSessionAsync(
+        Pb.BoundSessionBind request,
         TimeSpan timeout,
         CancellationToken cancellationToken
     ) => _node.BindBoundSessionAsync(request, timeout, cancellationToken);
 
     public void SetBoundSessionCloseHandler(
         Func<
-            Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionClose54,
+            Pb.BoundSessionClose,
             CancellationToken,
             ValueTask
         > handler
     ) => _node.SetBoundSessionCloseHandler(handler);
 
     public ValueTask CloseBoundSessionAsync(
-        Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionClose54 request,
+        Pb.BoundSessionClose request,
         TimeSpan timeout,
         CancellationToken cancellationToken
     ) => _node.CloseBoundSessionAsync(request, timeout, cancellationToken);
@@ -367,7 +368,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
 
     public ValueTask SendCanonicalActorLeftAsync(
         RoutingId targetNodeRid,
-        ServiceWireCodec.ActorLeft29 command,
+        Pb.ActorLeft command,
         CancellationToken cancellationToken
     ) => _node.SendCanonicalActorLeftAsync(targetNodeRid, command, cancellationToken);
 
@@ -452,7 +453,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         bool request,
         ulong deadlineUnixMs,
         TimeSpan timeout,
-        ReadOnlyMemory<byte> metadata,
+        Pb.MetadataFrame? metadata,
         CancellationToken cancellationToken,
         ZLinkRequestAdmission? requestAdmission = null
     )
@@ -498,8 +499,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                     terminal.TrySetException(
                         new ZLinkFrameworkException(
                             activationKind,
-                            "Remote Instance Spot activation failed.",
-                            RetryAdviceFor(activationKind)
+                            "Remote Instance Spot activation failed."
                         )
                         {
                             FrameworkFailureCode = record.FailureErrno,
@@ -570,8 +570,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                     terminal.TrySetException(
                         new ZLinkFrameworkException(
                             createKind,
-                            "Remote User Spot create failed.",
-                            RetryAdviceFor(createKind)
+                            "Remote User Spot create failed."
                         )
                         {
                             FrameworkFailureCode = record.FailureErrno,
@@ -640,15 +639,13 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                 else
                 {
                     ZLinkMessageParts.DisposeAll(parts);
-                    var failure = (ServiceWireConstants.FrameworkErrorCode)record.FailureErrno;
+                    var failure = (Pb.FrameworkErrorCode)record.FailureErrno;
                     var kind = MapLifecycleFailure(record.TerminalResult, record.FailureErrno);
-                    var retryAdvice = RetryAdviceFor(kind);
                     terminal.TrySetException(
                         new ZLinkFrameworkException(
                             kind,
                             $"Remote Actor create failed. result={record.TerminalResult}; "
-                                + $"failure={failure}.",
-                            retryAdvice
+                                + $"failure={failure}."
                         )
                         {
                             FrameworkFailureCode = record.FailureErrno,
@@ -738,8 +735,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                             closeKind,
                             "Remote User Spot close failed: "
                                 + $"result={record.TerminalResult}; "
-                                + $"failure={record.FailureErrno}.",
-                            RetryAdviceFor(closeKind)
+                                + $"failure={record.FailureErrno}."
                         )
                         {
                             FrameworkFailureCode = record.FailureErrno,
@@ -1241,8 +1237,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                 completion.TrySetException(
                     new ZLinkFrameworkException(
                         destroyKind,
-                        $"Actor destroy failed for '{actor.ActorId}'.",
-                        RetryAdviceFor(destroyKind)
+                        $"Actor destroy failed for '{actor.ActorId}'."
                     )
                     {
                         FrameworkFailureCode = record.FailureErrno,
@@ -1298,7 +1293,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         RoutingId targetNodeRid,
         IReadOnlyList<Message> parts,
         SendFlags flags,
-        ReadOnlyMemory<byte> metadata,
+        Pb.MetadataFrame? metadata,
         Action<Exception>? failureObserver = null
     )
     {
@@ -1310,7 +1305,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         IReadOnlyList<Message> parts,
         SendFlags flags,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     ) => _node.SendToNodeDirectAsync(targetNodeRid, parts, flags, metadata, cancellationToken);
 
     public bool RequestToNode(
@@ -1319,7 +1314,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         ZLinkBackendRequestCallback callback,
         SendFlags flags,
         TimeSpan timeout,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     )
     {
         var submit = _node.RequestToNode(targetNodeRid, parts, callback, timeout, flags, metadata);
@@ -1343,7 +1338,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         CancellationToken cancellationToken,
         Func<ZLinkBackendRouteReceived, TReply> decodeReply,
         Func<Exception?, Exception?> receive,
-        ReadOnlyMemory<byte> metadata = default,
+        Pb.MetadataFrame? metadata = default,
         ZLinkRequestAdmission? requestAdmission = null
     ) =>
         _node.RequestToNodeDirectAsync(
@@ -1366,6 +1361,20 @@ internal sealed class ZLinkBackendSpotNodeWrapper
     {
         return _node.SendToActor(ToNativeActor(actor), parts, flags);
     }
+
+    public ValueTask SubmitActorPacketAsync(
+        RoutingId targetNodeRid,
+        ulong targetNodeGeneration,
+        Pb.ServiceRecord wire,
+        IReadOnlyList<Message> parts,
+        ulong correlation,
+        TimeSpan timeout,
+        Func<byte[]?, Exception?, ValueTask>? complete,
+        CancellationToken cancellationToken
+    ) => _node.SubmitActorPacketAsync(
+        targetNodeRid, targetNodeGeneration, wire, parts, correlation, timeout, complete,
+        cancellationToken
+    );
 
     public ValueTask SendToActorAsync(
         ZLinkBackendActorRef actor,
@@ -1513,9 +1522,17 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         _pump.SetNodeRouteHandler(handler, taskRunner);
     }
 
-    public void OnOrderedNodeRelay(
-        Func<ZLinkBackendRouteReceived, ZLinkEnvelopeHeader, CancellationToken, ValueTask> handler
-    ) => _node.SetOrderedNodeRelayDispatch(handler);
+    public SubmitResult SendBoundSessionToNode(
+        RoutingId target, ulong generation, IReadOnlyList<ReadOnlyMemory<byte>> wire
+    ) => _node.SendBoundSessionToNode(target, generation, wire);
+
+    public ValueTask SendBoundSessionToNodeAsync(
+        RoutingId target, ulong generation, IReadOnlyList<ReadOnlyMemory<byte>> wire,
+        CancellationToken cancellationToken
+    ) => _node.SendBoundSessionToNodeAsync(target, generation, wire, cancellationToken);
+
+    public void OnBoundSessionSend(Func<Pb.BoundSessionSend, byte[], ValueTask> handler) =>
+        _node.SetBoundSessionSendHandler(handler);
 
     public ValueTask DisposeAsync() =>
         new(
@@ -1594,8 +1611,8 @@ internal sealed class ZLinkBackendSpotNodeWrapper
             if (handler is null)
                 return false;
             IReadOnlyList<Message> parts = ingress.Parts;
-            var decode = parts.Count == 0 && !ingress.EncodedPayload.IsEmpty;
-            if (decode || ingress.EarlyAdmission is not null)
+            var payload = parts.Count == 0 ? ingress.PayloadView : null;
+            if (payload.HasValue || ingress.EarlyAdmission is not null)
             {
                 var admission = Volatile.Read(ref _admission);
                 if (admission is not null && !admission(ingress))
@@ -1603,16 +1620,9 @@ internal sealed class ZLinkBackendSpotNodeWrapper
             }
 
             var ownsParts = false;
-            if (decode)
+            if (payload is { } view)
             {
-                if (
-                    !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(
-                        ingress.EncodedPayload,
-                        out var decodedParts
-                    )
-                )
-                    return false;
-                parts = decodedParts;
+                parts = view.RetainMessages();
                 ownsParts = true;
             }
             else if (ingress.EarlyAdmission is not null)
@@ -1622,9 +1632,6 @@ internal sealed class ZLinkBackendSpotNodeWrapper
             }
             if (parts.Count == 0)
                 return false;
-            var applicationMetadata = ingress.ApplicationMetadataSource is { } source
-                ? source.AsReadOnlyMemory().ToArray()
-                : ingress.ApplicationMetadata;
             var actor = ingress.TargetActor.ToBackend();
             var flags = ingress.Reply is null ? 0u : 1u;
             var requestSource = pump.ResolveRequestSourceFence(
@@ -1639,14 +1646,19 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                 ingress.OwnerLeaseGeneration,
                 ingress.ReplyRouteId,
                 flags,
-                DeadlineUnixMs: ingress.DeadlineUnixMs
-            );
+                DeadlineUnixMs: ingress.DeadlineUnixMs,
+                IsBoundSessionRoute: ingress.BoundSession is not null,
+                BoundSession: ingress.BoundSession
+            )
+            {
+                WireMetadata = ingress.WireMetadata,
+            };
             var backendParts = new ZLinkBackendActorPart[parts.Count];
             for (var index = 0; index < backendParts.Length; index++)
                 backendParts[index] = new ZLinkBackendActorPart(
                     actor,
                     ingress.SourceNodeRid,
-                    default,
+                    ingress.BoundSession is { } bound ? RoutingId.From(bound.SourceSessionRid.Span) : default,
                     ingress.ReplyRouteId,
                     flags,
                     parts[index],
@@ -1655,7 +1667,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                     SourceNodeGeneration: ingress.SourceNodeGeneration,
                     RequestSource: requestSource,
                     DirectReply: index == 0 ? ingress.Reply : null,
-                    ApplicationMetadata: applicationMetadata
+                    ApplicationMetadata: ingress.ApplicationMetadata
                 );
             try
             {
@@ -1726,13 +1738,5 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                 ZLinkFrameworkErrorKind.InvalidOperation,
             _ => ZLinkFrameworkErrorKind.InternalFailure,
         };
-    }
-
-    internal static ZLinkRetryAdvice RetryAdviceFor(ZLinkFrameworkErrorKind kind)
-    {
-        return
-            kind is ZLinkFrameworkErrorKind.Unavailable or ZLinkFrameworkErrorKind.DeadlineExceeded
-            ? ZLinkRetryAdvice.RetryAfterBackoff
-            : ZLinkRetryAdvice.DoNotRetry;
     }
 }
