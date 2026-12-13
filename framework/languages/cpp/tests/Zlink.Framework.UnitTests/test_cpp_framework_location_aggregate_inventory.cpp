@@ -40,6 +40,8 @@ class observed_inventory_store_t final : public location_store_t
         ++active_reads;
         max_active_reads = std::max (max_active_reads, active_reads);
         ++read_calls;
+        if (key.value == tracked_inventory_key)
+            ++tracked_inventory_reads;
         if (key.value.starts_with (inventory_prefix_base))
             ++inventory_read_calls;
         if (bump_inventory_version && bump_inventory_key == key.value) {
@@ -83,6 +85,26 @@ class observed_inventory_store_t final : public location_store_t
     task_t<store_write_result_t> write (store_write_request_t request) override
     {
         ++write_attempts;
+        if (inject_before_inventory_delete) {
+            const auto deleting_inventory =
+              std::ranges::any_of (request.mutations, [] (const auto &mutation) {
+                  const auto *removed = std::get_if<store_delete_t> (&mutation);
+                  return removed && removed->key.value.starts_with (inventory_prefix_base);
+              });
+            if (deleting_inventory) {
+                const auto key = store_key_t{injected_inventory_key};
+                const auto current = inner.read (key).result ().value ();
+                if (const auto *found = std::get_if<store_found_t> (&current)) {
+                    store_write_request_t bump;
+                    bump.mutations.push_back (
+                      store_put_t{key, injected_inventory_bytes.value_or (found->value.bytes), {}});
+                    (void) inner.write (std::move (bump)).result ();
+                    ++injected_inventory_puts;
+                }
+                if (!repeat_inventory_delete_injection)
+                    inject_before_inventory_delete = false;
+            }
+        }
         bool interrupt = false;
         for (const auto &mutation : request.mutations) {
             if (const auto *put = std::get_if<store_put_t> (&mutation);
@@ -119,8 +141,15 @@ class observed_inventory_store_t final : public location_store_t
     std::uint32_t max_scan_limit = 0;
     std::size_t scan_calls = 0;
     std::string bump_inventory_key;
+    std::string injected_inventory_key;
+    std::string tracked_inventory_key;
+    std::optional<std::vector<std::byte>> injected_inventory_bytes;
+    std::size_t injected_inventory_puts = 0;
+    std::size_t tracked_inventory_reads = 0;
     bool bump_inventory_version = false;
     bool bump_inventory_version_repeated = false;
+    bool inject_before_inventory_delete = false;
+    bool repeat_inventory_delete_injection = false;
     bool expire_next_inventory_scan = false;
     bool interrupt_before_delete = false;
     std::optional<std::string> interrupt_after_put;
@@ -484,6 +513,77 @@ TEST_F (LocationAggregateInventory, CleanupRestartsWhenInventoryVersionChangesAf
     ASSERT_TRUE (cleaned);
     EXPECT_TRUE (cleaned.value ());
     EXPECT_GE (provider.scan_calls, 2u);
+}
+
+TEST_F (LocationAggregateInventory, CleanupRevalidatesSameBytesAfterDeleteConflict)
+{
+    observed_inventory_store_t provider;
+    provider_location_repository_t repository (provider);
+    aggregate_fence_t fence;
+    std::string prefix;
+    store_key_t aggregate;
+    ASSERT_TRUE (prepare_inventory (repository, fence, prefix, aggregate, true));
+    const auto key = prefix + "page:0";
+    provider.injected_inventory_key = key;
+    provider.tracked_inventory_key = key;
+    provider.inject_before_inventory_delete = true;
+
+    const auto cleaned = repository.delete_relocation_inventory (fence).result ();
+    ASSERT_TRUE (cleaned);
+    EXPECT_TRUE (cleaned.value ());
+    EXPECT_EQ (provider.injected_inventory_puts, 1u);
+    EXPECT_GE (provider.tracked_inventory_reads, 2u);
+    EXPECT_GE (provider.scan_calls, 2u);
+    EXPECT_TRUE (
+      std::get<store_scan_page_t> (provider.inner.scan ({prefix, {}, 64}).result ().value ())
+        .items.empty ());
+}
+
+TEST_F (LocationAggregateInventory, CleanupReportsDataLostWhenConflictedRecordChanged)
+{
+    observed_inventory_store_t provider;
+    provider_location_repository_t repository (provider);
+    aggregate_fence_t fence;
+    std::string prefix;
+    store_key_t aggregate;
+    ASSERT_TRUE (prepare_inventory (repository, fence, prefix, aggregate, true));
+    const auto key = store_key_t{prefix + "page:0"};
+    const auto before = std::get<store_found_t> (provider.read (key).result ().value ());
+    provider.injected_inventory_key = key.value;
+    provider.injected_inventory_bytes = bytes ("damaged");
+    provider.inject_before_inventory_delete = true;
+    const auto writes = provider.write_attempts;
+
+    const auto cleaned = repository.delete_relocation_inventory (fence).result ();
+    ASSERT_FALSE (cleaned);
+    EXPECT_EQ (cleaned.error_kind (), framework_error_kind_t::data_lost);
+    EXPECT_EQ (provider.write_attempts, writes + 1);
+    const auto after = std::get<store_found_t> (provider.read (key).result ().value ());
+    EXPECT_EQ (after.value.bytes, bytes ("damaged"));
+    EXPECT_EQ (after.value.version.value, before.value.version.value + 1);
+}
+
+TEST_F (LocationAggregateInventory, CleanupReturnsUnavailableAfterRepeatedDeleteConflicts)
+{
+    observed_inventory_store_t provider;
+    provider_location_repository_t repository (provider);
+    aggregate_fence_t fence;
+    std::string prefix;
+    store_key_t aggregate;
+    ASSERT_TRUE (prepare_inventory (repository, fence, prefix, aggregate, true));
+    const auto key = store_key_t{prefix + "page:0"};
+    const auto before = std::get<store_found_t> (provider.read (key).result ().value ());
+    provider.injected_inventory_key = key.value;
+    provider.inject_before_inventory_delete = true;
+    provider.repeat_inventory_delete_injection = true;
+
+    const auto cleaned = repository.delete_relocation_inventory (fence).result ();
+    ASSERT_FALSE (cleaned);
+    EXPECT_EQ (cleaned.error_kind (), framework_error_kind_t::unavailable);
+    EXPECT_EQ (provider.scan_calls, 9u);
+    const auto after = std::get<store_found_t> (provider.read (key).result ().value ());
+    EXPECT_EQ (after.value.bytes, before.value.bytes);
+    EXPECT_EQ (after.value.version.value, before.value.version.value + 9);
 }
 
 TEST_F (LocationAggregateInventory, CleanupFailsAfterInventoryVersionRestartLimit)
