@@ -142,6 +142,7 @@ static unsigned event_count;
 static bool worker_started;
 static atomic_uint idle_waits;
 static enum { WAKE_HEALTHY, WAKE_FAIL_IDLE, WAKE_FAIL_CONNECTING } wake_fault;
+enum { IDLE_WORKER_START_TIMEOUT_MS = 3000, IDLE_OBSERVATION_MS = 150 };
 
 static quic_platform_wake fault_wait_handle(quic_platform_wake wake)
 {
@@ -184,44 +185,26 @@ quic_platform_wake zlink_quic_test_before_wait(quic_platform_wake wake, bool has
     return wake;
 }
 
-static uint64_t process_cpu_us(void)
-{
-#ifdef _WIN32
-    FILETIME created, exited, kernel, user;
-    CHECK(GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user));
-    const uint64_t kernel_ticks = (uint64_t)kernel.dwHighDateTime << 32 | kernel.dwLowDateTime;
-    const uint64_t user_ticks = (uint64_t)user.dwHighDateTime << 32 | user.dwLowDateTime;
-    return (kernel_ticks + user_ticks) / 10;
-#else
-    struct timespec cpu;
-    CHECK(clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &cpu) == 0);
-    return (uint64_t)cpu.tv_sec * 1000000 + cpu.tv_nsec / 1000;
-#endif
-}
-
 static void test_idle_wake_fault(void)
 {
     wake_fault = WAKE_FAIL_IDLE;
     zlink_quic_client *client = zlink_quic_client_create(&valid);
     CHECK(client);
-    const uint64_t deadline = test_deadline_ms(3000);
+    const uint64_t deadline = test_deadline_ms(IDLE_WORKER_START_TIMEOUT_MS);
     quic_platform_mutex_lock(&event_mutex);
     while (!worker_started)
         CHECK(test_wait_until(&event_changed, &event_mutex, deadline));
     quic_platform_mutex_unlock(&event_mutex);
 
     const uint64_t started = quic_platform_monotonic_ns();
-    const uint64_t cpu_started = process_cpu_us();
 #ifdef _WIN32
-    Sleep(150);
+    Sleep(IDLE_OBSERVATION_MS);
 #else
-    test_delay_us(150000);
+    test_delay_us(IDLE_OBSERVATION_MS * 1000);
 #endif
-    const uint64_t cpu = process_cpu_us() - cpu_started;
     const uint64_t elapsed = (quic_platform_monotonic_ns() - started) / 1000;
     const unsigned waits = atomic_load(&idle_waits);
-    printf("idle wait calls=%u wall_us=%llu process_cpu_us=%llu\n",
-           waits, (unsigned long long)elapsed, (unsigned long long)cpu);
+    printf("idle wait calls=%u wall_us=%llu\n", waits, (unsigned long long)elapsed);
     fflush(stdout);
     zlink_quic_event event;
     CHECK(zlink_quic_client_poll(client, &event, 1) == 0);

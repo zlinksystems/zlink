@@ -29,7 +29,7 @@ check_allowlist() {
 
   # The shared module statically links libssl. Its QUIC TLS implementation
   # defines local quic_* symbols, which must come from the pinned archive.
-  # The compiler can also emit private text symbols for our platform seam.
+  # Linux Debug emits local platform text in both libraries (r3-linux-abi-no-exception.log:98,129).
   openssl_names=
   if [[ "${artifact}" == *.so ]]; then
     openssl_names=$("${nm_tool}" --defined-only --just-symbols "${openssl_ssl}")

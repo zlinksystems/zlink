@@ -175,7 +175,6 @@ static void test_saturated_wake(quic_platform_wake wake)
         quic_platform_wake_clear(wake);
     }
     CHECK(result == QUIC_PLATFORM_TIMEOUT && !ready);
-
 }
 
 static void test_udp_and_wake(quic_platform_wake wake)
@@ -210,17 +209,19 @@ static void test_udp_and_wake(quic_platform_wake wake)
     CHECK(quic_platform_udp_receive(client, &data, 1, &size) == QUIC_PLATFORM_OK);
     CHECK(size == 1 && data == packet);
 
-    /* An ICMP error can be reported by wait or by receive after readiness. */
+    /* Sending to the closed loopback port triggers ICMP Port Unreachable. */
     CHECK(test_udp_peer_close(peer) == 0);
     CHECK(quic_platform_udp_send(client, &packet, 1) == QUIC_PLATFORM_OK);
     const quic_platform_result result = quic_platform_wait(wake, &udp, WAKE_WAIT_MS, &ready);
     CHECK(!ready);
-    if (result == QUIC_PLATFORM_OK) {
-        CHECK(udp.read_ready);
-        CHECK(quic_platform_udp_receive(client, &data, 1, &size) == QUIC_PLATFORM_FATAL);
-    } else {
-        CHECK(result == QUIC_PLATFORM_FATAL && !udp.read_ready);
-    }
+#ifdef _WIN32
+    CHECK(result == QUIC_PLATFORM_OK && udp.read_ready);
+    CHECK(quic_platform_udp_receive(client, &data, 1, &size) == QUIC_PLATFORM_FATAL);
+    puts("PASS ICMP Port Unreachable: wait OK, read_ready, receive FATAL");
+#else
+    CHECK(result == QUIC_PLATFORM_FATAL && !udp.read_ready);
+    puts("PASS ICMP Port Unreachable: wait FATAL, no readiness");
+#endif
     quic_platform_udp_close(client);
 }
 
@@ -240,8 +241,8 @@ int main(int argc, char **argv)
 #ifdef _WIN32
         const quic_platform_wake invalid = test_invalid_wake();
 #else
-        const quic_platform_wake invalid = create_wake();
-        CHECK(close(invalid) == 0);
+        const int invalid = dup(wake);
+        CHECK(invalid >= 0 && close(invalid) == 0);
 #endif
         const quic_platform_result result = quic_platform_wait(invalid, &udp, 0, &ready);
         printf("invalid wake wait result=%d (expected FATAL=%d)\n", result, QUIC_PLATFORM_FATAL);
@@ -255,7 +256,7 @@ int main(int argc, char **argv)
         test_failed_post(wake);
         puts("PASS invalid UDP wait and failed wake post with a pending waiter");
 #else
-        puts("PASS closed eventfd and invalid UDP wait");
+        puts("PASS closed eventfd duplicate and invalid UDP wait");
 #endif
         quic_platform_wake_destroy(wake);
         return 0;
