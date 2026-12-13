@@ -2258,10 +2258,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         for (var expired = 0; ; )
         {
             var scan = await _provider
-                .ScanAsync(
-                    new(AuthorityCanonicalPreimagePrefix, cursor, InventoryScanPageItems),
-                    cancellationToken
-                )
+                .ScanAsync(new(AuthorityCanonicalPreimagePrefix, cursor, 256), cancellationToken)
                 .ConfigureAwait(false);
             if (scan is ZLinkStoreScanResult.Expired)
             {
