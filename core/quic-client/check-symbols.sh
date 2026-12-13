@@ -32,7 +32,7 @@ check_allowlist() {
   # Linux Debug emits local platform text in both libraries (r3-linux-abi-no-exception.log:98,129).
   openssl_names=
   if [[ "${artifact}" == *.so ]]; then
-    openssl_names=$("${nm_tool}" --defined-only --just-symbols "${openssl_ssl}")
+    openssl_names=$("${nm_tool}" --defined-only -j "${openssl_ssl}")
   fi
   while IFS= read -r candidate; do
     if ! grep -Fxq -- "${candidate}" <<< "${openssl_names}"; then

@@ -66,10 +66,10 @@ static void test_input(void)
     config = valid;
     config.ca_file = "";
     expect_bad_config(&config);
-#ifdef _WIN32
-    config.ca_file = NULL;
-    expect_bad_config(&config);
-#endif
+    if (QUIC_PLATFORM_REQUIRES_CA) {
+        config.ca_file = NULL;
+        expect_bad_config(&config);
+    }
 
     struct {
         zlink_quic_client_config config;

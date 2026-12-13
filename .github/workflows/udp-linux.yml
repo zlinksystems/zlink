@@ -22,11 +22,6 @@ concurrency:
   group: udp-linux-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  QUIC_OPENSSL_VERSION: "3.5.10"
-  QUIC_OPENSSL_SHA256: "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
-  QUIC_OPENSSL_URL: "https://github.com/openssl/openssl/releases/download/"
-
 jobs:
   udp-ctest:
     name: Core CTest (QUIC ${{ matrix.quic }})
@@ -42,6 +37,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libssl-dev ninja-build
+      - name: Read pinned OpenSSL inputs
+        if: matrix.quic == 'ON'
+        shell: bash
+        run: bash core/quic-client/build-openssl-linux.sh --print-inputs >> "${GITHUB_ENV}"
       - name: Resolve the static OpenSSL prefix for msquic
         if: matrix.quic == 'ON'
         shell: bash
@@ -97,6 +96,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libssl-dev ninja-build
+      - name: Read pinned OpenSSL inputs
+        shell: bash
+        run: bash core/quic-client/build-openssl-linux.sh --print-inputs >> "${GITHUB_ENV}"
       - name: Resolve the static OpenSSL prefix
         shell: bash
         run: |
@@ -156,6 +158,9 @@ jobs:
           Write-Host ('Checkout: {0:F2} s' -f (($now - [long]$env:QUIC_V2_STEP_START) / 1000))
           "QUIC_V2_STEP_START=$now" >> $env:GITHUB_ENV
       - uses: ./.github/actions/msvc-env
+      - name: Read pinned OpenSSL inputs
+        shell: bash
+        run: bash core/quic-client/build-openssl-linux.sh --print-inputs >> "${GITHUB_ENV}"
       - name: Resolve Windows OpenSSL cache inputs
         id: openssl-inputs
         run: |

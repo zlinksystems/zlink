@@ -1,4 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
+# Enable 16 KiB LOAD alignment for the library and native tests on NDK r27.
+set(ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES ON)
 project(zlink_quic_client LANGUAGES C)
 
 set(ZLINK_CLIENT_OPENSSL_ROOT "" CACHE PATH "OpenSSL 3.5.10 static installation")
@@ -12,7 +14,8 @@ if(NOT "${ZLINK_CLIENT_OPENSSL_ROOT}" STREQUAL "${ZLINK_CLIENT_OPENSSL_SEARCHED_
 endif()
 set(ZLINK_CLIENT_OPENSSL_SEARCHED_ROOT "${ZLINK_CLIENT_OPENSSL_ROOT}" CACHE INTERNAL "")
 find_path(ZLINK_CLIENT_OPENSSL_INCLUDE openssl/opensslv.h
-  PATHS "${ZLINK_CLIENT_OPENSSL_ROOT}" PATH_SUFFIXES include NO_DEFAULT_PATH REQUIRED)
+  PATHS "${ZLINK_CLIENT_OPENSSL_ROOT}" PATH_SUFFIXES include NO_DEFAULT_PATH
+  NO_CMAKE_FIND_ROOT_PATH REQUIRED)
 if(WIN32)
   if(NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC" OR NOT CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
     message(FATAL_ERROR "Windows QUIC client packages require MSVC x64")
@@ -24,9 +27,11 @@ else()
   set(openssl_suffix .a)
 endif()
 find_file(ZLINK_CLIENT_OPENSSL_SSL libssl${openssl_suffix}
-  PATHS "${ZLINK_CLIENT_OPENSSL_ROOT}" PATH_SUFFIXES lib lib64 NO_DEFAULT_PATH REQUIRED)
+  PATHS "${ZLINK_CLIENT_OPENSSL_ROOT}" PATH_SUFFIXES lib lib64 NO_DEFAULT_PATH
+  NO_CMAKE_FIND_ROOT_PATH REQUIRED)
 find_file(ZLINK_CLIENT_OPENSSL_CRYPTO libcrypto${openssl_suffix}
-  PATHS "${ZLINK_CLIENT_OPENSSL_ROOT}" PATH_SUFFIXES lib lib64 NO_DEFAULT_PATH REQUIRED)
+  PATHS "${ZLINK_CLIENT_OPENSSL_ROOT}" PATH_SUFFIXES lib lib64 NO_DEFAULT_PATH
+  NO_CMAKE_FIND_ROOT_PATH REQUIRED)
 foreach(component SSL CRYPTO)
   add_library(ZlinkClientOpenSSL::${component} STATIC IMPORTED)
   set_target_properties(ZlinkClientOpenSSL::${component} PROPERTIES
@@ -40,6 +45,12 @@ if(WIN32)
   set(OPENSSL_MSVC_STATIC_RT OFF)
   find_package(OpenSSL 3.5.10 EXACT REQUIRED COMPONENTS SSL Crypto)
   target_link_libraries(ZlinkClientOpenSSL::CRYPTO INTERFACE ws2_32 crypt32 advapi32 user32)
+elseif(ANDROID)
+  # Use the selected staging prefix in FindOpenSSL and the vendored ngtcp2 probe.
+  set(OPENSSL_INCLUDE_DIR "${ZLINK_CLIENT_OPENSSL_INCLUDE}")
+  set(OPENSSL_SSL_LIBRARY "${ZLINK_CLIENT_OPENSSL_SSL}")
+  set(OPENSSL_CRYPTO_LIBRARY "${ZLINK_CLIENT_OPENSSL_CRYPTO}")
+  find_package(OpenSSL 3.5.10 EXACT REQUIRED COMPONENTS SSL Crypto)
 else()
   find_package(OpenSSL 3.5 REQUIRED COMPONENTS SSL Crypto)
 endif()
@@ -106,7 +117,9 @@ if(WIN32)
   add_test(NAME zlink_quic_client_abi COMMAND "${CMAKE_COMMAND}"
     "-Ddumpbin=${ZLINK_QUIC_DUMPBIN}" "-Dlibrary=$<TARGET_FILE:zlink_quic_client_native>"
     "-Dsymbols=${abi_symbols}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check-symbols-win.cmake")
+endif()
 
+if(WIN32 OR ANDROID)
   # The remote S1 fixture and its port are managed by the V2 runner.
   set(unity_dir "${CMAKE_CURRENT_SOURCE_DIR}/../external/unity")
   add_executable(test_zlink_quic_v2_client test_zlink_quic_v2_client.c "${unity_dir}/unity.c")
@@ -137,14 +150,28 @@ add_executable(zlink_quic_client_dns_test test_zlink_quic_client_dns.c zlink_qui
 target_compile_features(zlink_quic_client_dns_test PRIVATE c_std_11)
 target_link_libraries(zlink_quic_client_dns_test PRIVATE ${ZLINK_QUIC_CLIENT_LINK_DEPS})
 target_compile_definitions(zlink_quic_client_dns_test PRIVATE ZLINK_QUIC_CLIENT_DNS_TEST)
-if(WIN32)
+if(WIN32 OR ANDROID)
   set(test_ca "${CMAKE_CURRENT_SOURCE_DIR}/../tests/certs/gen/ca.crt")
+  set(test_ca_path "${test_ca}")
+  if(ANDROID)
+    set(test_ca_path ca.crt)
+  endif()
   foreach(target zlink_quic_client_test zlink_quic_client_dns_test)
-    target_compile_definitions(${target} PRIVATE "ZLINK_QUIC_TEST_CA_FILE=\"${test_ca}\"")
-    target_compile_options(${target} PRIVATE /experimental:c11atomics)
+    target_compile_definitions(${target} PRIVATE "ZLINK_QUIC_TEST_CA_FILE=\"${test_ca_path}\"")
+    if(WIN32)
+      target_compile_options(${target} PRIVATE /experimental:c11atomics)
+    endif()
   endforeach()
 endif()
 foreach(case destroy close timeout failure numeric reconnect race)
   add_test(NAME zlink_quic_client_dns_${case} COMMAND zlink_quic_client_dns_test ${case})
   set_tests_properties(zlink_quic_client_dns_${case} PROPERTIES TIMEOUT 15)
 endforeach()
+
+if(ANDROID)
+  install(TARGETS zlink_quic_client_native LIBRARY DESTINATION "lib/${ANDROID_ABI}")
+  install(FILES zlink_quic_client.h DESTINATION include)
+  install(TARGETS zlink_quic_client_test zlink_quic_platform_test zlink_quic_client_dns_test
+    test_zlink_quic_v2_client RUNTIME DESTINATION "tests/${ANDROID_ABI}")
+  install(FILES "${test_ca}" DESTINATION "tests/${ANDROID_ABI}")
+endif()
