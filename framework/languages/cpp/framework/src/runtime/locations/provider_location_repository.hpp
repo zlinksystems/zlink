@@ -49,8 +49,6 @@ inline constexpr char aborted[] = "aborted";
 }
 
 inline constexpr std::uint32_t inventory_scan_page_items = 64;
-// Concurrent limit × 1 MiB = maximum bytes retained during verification.
-inline constexpr std::size_t inventory_verify_read_concurrency = 1;
 inline constexpr std::size_t inventory_scan_restart_limit = 8;
 
 
