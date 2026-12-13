@@ -190,20 +190,23 @@ class quic_waiter_t final
     // The connect attempt and then the receive pump each request one event at a time.
     void async_wait (ready_handler_t ready)
     {
-        std::lock_guard lock (_mutex);
-        if (!handle ()) {
-            post_ready (std::move (ready), boost::asio::error::operation_aborted, false);
-            return;
+        {
+            std::lock_guard lock (_mutex);
+            if (handle ()) {
+                assert (!_ready);
+                _ready = std::move (ready);
+                _changed.notify_one ();
+                return;
+            }
         }
-        assert (!_ready);
-        _ready = std::move (ready);
-        _changed.notify_one ();
+        post_ready (ready, boost::asio::error::operation_aborted, false);
     }
 
     boost::system::error_code close ()
     {
-        std::call_once (_close, [this] {
-            ready_handler_t ready;
+        // Releasing a retained handler can reenter close through its captures.
+        ready_handler_t ready;
+        std::call_once (_close, [this, &ready] {
             zlink_quic_client *client;
             {
                 std::lock_guard lock (_mutex);
@@ -220,19 +223,21 @@ class quic_waiter_t final
             if (_worker.joinable ())
                 _worker.join ();
             if (ready)
-                post_ready (std::move (ready), boost::asio::error::operation_aborted, false);
+                post_ready (ready, boost::asio::error::operation_aborted, false);
         });
         return _close_error;
     }
 
   private:
-    void post_ready (ready_handler_t ready, boost::system::error_code error, bool event_ready)
+    bool post_ready (ready_handler_t &ready, boost::system::error_code error, bool event_ready)
     {
         // The runtime callbacks retain the connector state (and its context).
-        if (!_strand.get_inner_executor ().context ().stopped ())
-            boost::asio::post (_strand, [ready = std::move (ready), error, event_ready] {
-                ready (error, event_ready);
-            });
+        if (_strand.get_inner_executor ().context ().stopped ())
+            return false;
+        boost::asio::post (_strand, [ready = std::exchange (ready, {}), error, event_ready] {
+            ready (error, event_ready);
+        });
+        return true;
     }
 
     void wait_for_events ()
@@ -251,7 +256,9 @@ class quic_waiter_t final
             if (!handle ())
                 return;
             // An ACK can wake wait with zero and no packet to poll.
-            post_ready (std::exchange (_ready, {}), error, result == 1);
+            // If the context stopped, leave ownership in _ready for close.
+            if (!post_ready (_ready, error, result == 1))
+                return;
         }
     }
 

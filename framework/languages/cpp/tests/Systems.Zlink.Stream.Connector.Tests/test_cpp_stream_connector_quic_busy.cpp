@@ -8,6 +8,8 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 
@@ -15,6 +17,7 @@ struct zlink_quic_client
 {
     std::mutex mutex;
     std::condition_variable changed;
+    std::promise<void> worker_exited;
     bool connected_event = true;
     bool budget_ready = false;
     bool send_allowed = false;
@@ -33,9 +36,13 @@ struct zlink_quic_client
 namespace
 {
 zlink_quic_client native;
+zlink_quic_client *native_client = &native;
 }
 
-zlink_quic_client *zlink_quic_client_create (const zlink_quic_client_config *) { return &native; }
+zlink_quic_client *zlink_quic_client_create (const zlink_quic_client_config *)
+{
+    return native_client;
+}
 int zlink_quic_client_connect (zlink_quic_client *) { return 0; }
 int zlink_quic_client_close (zlink_quic_client *) { return 0; }
 void zlink_quic_event_release (zlink_quic_event *) {}
@@ -50,6 +57,13 @@ void zlink_quic_client_destroy (zlink_quic_client **client)
 
 int zlink_quic_client_wait (zlink_quic_client *client, std::uint32_t timeout)
 {
+    struct worker_exit_t
+    {
+        std::promise<void> &completion;
+        ~worker_exit_t () { completion.set_value (); }
+    };
+    thread_local worker_exit_t worker_exit{client->worker_exited};
+
     std::unique_lock lock (client->mutex);
     client->changed.wait_for (lock, std::chrono::milliseconds (timeout), [client] {
         return client->closed || client->connected_event || client->budget_ready;
@@ -153,12 +167,43 @@ void busy_write_waits_for_ack ()
     require (writes == 1 && cancelled_writes == 1 && reads == 1,
              "close must complete the remaining read and write exactly once");
 }
+
+void stopped_context_leaves_ready_handler_for_close ()
+{
+    zlink_quic_client stopped_client;
+    stopped_client.connected_event = false;
+    auto worker_exited = stopped_client.worker_exited.get_future ();
+    boost::asio::io_context io;
+    auto control = std::make_shared<detail::transport_connect_control_t> ();
+    unsigned completions = 0;
+    native_client = &stopped_client;
+    detail::connect_quic_async (
+      io, {"localhost", 1}, sc::connector_options_t{}, control, [&] (auto error, auto connected) {
+          require (error == boost::asio::error::operation_aborted && !connected,
+                   "cancel connect after the worker exits");
+          ++completions;
+      });
+    native_client = &native;
+
+    // The wait handler now holds the last strong reference to the waiter.
+    io.stop ();
+    stopped_client.acknowledge ();
+    if (worker_exited.wait_for (1s) != std::future_status::ready) {
+        std::cerr << "QUIC worker did not exit with a stopped io_context\n";
+        std::_Exit (1);
+    }
+    require (!stopped_client.closed && completions == 0, "worker must leave the waiter for close");
+    control->cancel ();
+    require (stopped_client.closed && completions == 1,
+             "close must retire the waiter and cancel connect");
+}
 } // namespace
 
 int main ()
 {
     try {
         busy_write_waits_for_ack ();
+        stopped_context_leaves_ready_handler_for_close ();
     }
     catch (const std::exception &error) {
         std::cerr << error.what () << '\n';
