@@ -22,11 +22,7 @@
 typedef struct event_node {
     zlink_quic_event event;
     zlink_quic_packet_info info;
-    union {
-        struct event_node *next;
-        zlink_quic_client *owner; /* Registry handle after poll transfers a message. */
-    };
-    uint8_t payload[];
+    struct event_node *next;
 } event_node;
 
 enum {
@@ -43,8 +39,9 @@ enum {
     /* Match ZLINK_HWM_BYTES_DFLT in core/include/zlink/socket/api.h. */
     RELIABLE_SEND_BUDGET = 4096000,
     RECEIVE_WINDOW = 8192000,
-    /* Keep the existing allowance for allocator headers and size-class
-     * padding with the combined node and PACKET allocation. */
+    /* Budget the node plus allocator overhead. On 64-bit glibc, the
+     * 48-byte node uses a 64-byte chunk; a 6-byte PACKET uses the minimum
+     * 32-byte chunk. Allow for both chunk headers and size-class padding. */
     RECEIVE_FRAME_OVERHEAD = sizeof(event_node) + 16 + (32 - PACKET_PREFIX_SIZE),
     /* Bound one read pass so a busy UDP socket cannot starve expiry or writes. */
     UDP_READ_BATCH = 64,
@@ -124,7 +121,7 @@ typedef struct client_state {
     event_node *disconnected_event;
     event_node *events_head;
     event_node *events_tail;
-    uint64_t receive_cost; /* Published reliable messages, including polled ones. */
+    uint64_t receive_cost;
     size_t receive_datagrams;
     uint64_t receive_credit;
 } client_state;
@@ -212,21 +209,14 @@ static client_state *lookup_handle(handle_node *node, uintptr_t id, unsigned lev
     return client;
 }
 
-/* The caller holds registry_mutex. */
-static client_state *acquire_locked(zlink_quic_client *handle)
+static client_state *acquire(zlink_quic_client *handle)
 {
+    quic_platform_mutex_lock(&registry_mutex);
     uintptr_t id = (uintptr_t)handle;
     unsigned level = handle_top_level(id);
     client_state *client = lookup_handle(&registry[level], id, level, false);
     if (client)
         ++client->references;
-    return client;
-}
-
-static client_state *acquire(zlink_quic_client *handle)
-{
-    quic_platform_mutex_lock(&registry_mutex);
-    client_state *client = acquire_locked(handle);
     quic_platform_mutex_unlock(&registry_mutex);
     if (!client)
         errno = EFAULT;
@@ -277,7 +267,7 @@ typedef struct connection {
     uint64_t send_offset;
     packet_reader reader;
     uint64_t receive_frame_offset;
-    uint64_t receive_buffered_cost;
+    uint64_t receive_queued_cost;
     uint64_t receive_limit;
     event_node *received_head;
     event_node *received_tail;
@@ -331,6 +321,7 @@ static void free_event_list(event_node *head)
 {
     while (head) {
         event_node *next = head->next;
+        zlink_quic_event_release(&head->event);
         free(head);
         head = next;
     }
@@ -384,19 +375,6 @@ static uint64_t receive_frame_cost(uint64_t wire_size)
     return wire_size + RECEIVE_FRAME_OVERHEAD;
 }
 
-static event_node *allocate_message(uint64_t wire_size)
-{
-    if (wire_size > SIZE_MAX - sizeof(event_node))
-        return NULL;
-    event_node *node = malloc(sizeof(*node) + (size_t)wire_size);
-    if (node) {
-        *node = (event_node){.event = {
-            .type = ZLINK_QUIC_MESSAGE, .data = node->payload, .len = (size_t)wire_size
-        }};
-    }
-    return node;
-}
-
 /* ngtcp2 delivers contiguous bytes for the only bidi stream. One parser owns
  * the PACKET boundary across callbacks, independently of UDP packet boundaries. */
 static int read_packets(connection *io, const uint8_t *data, size_t len, bool fin)
@@ -414,10 +392,20 @@ static int read_packets(connection *io, const uint8_t *data, size_t len, bool fi
             if (reader->used < PACKET_PREFIX_SIZE)
                 break;
 
-            reader->message = allocate_message(packet_size(reader->prefix));
+            uint64_t size = packet_size(reader->prefix);
+            if (size > SIZE_MAX)
+                return NGTCP2_ERR_NOMEM;
+
+            reader->message = calloc(1, sizeof(*reader->message));
             if (!reader->message)
                 return NGTCP2_ERR_NOMEM;
-            memcpy(reader->message->payload, reader->prefix, PACKET_PREFIX_SIZE);
+            zlink_quic_event *event = &reader->message->event;
+            event->type = ZLINK_QUIC_MESSAGE;
+            event->len = (size_t)size;
+            event->data = malloc(event->len);
+            if (!event->data)
+                return NGTCP2_ERR_NOMEM;
+            memcpy(event->data, reader->prefix, PACKET_PREFIX_SIZE);
         }
 
         event_node *node = reader->message;
@@ -433,7 +421,7 @@ static int read_packets(connection *io, const uint8_t *data, size_t len, bool fi
             stage_event(io, node);
             const uint64_t cost = receive_frame_cost(node->event.len);
             io->received_cost += cost;
-            io->receive_buffered_cost += cost;
+            io->receive_queued_cost += cost;
             io->receive_frame_offset += node->event.len;
             reader->message = NULL;
             reader->used = 0;
@@ -484,12 +472,20 @@ static int receive_datagram(ngtcp2_conn *quic, uint32_t flags, const uint8_t *wi
         return 0;
     }
 
-    event_node *node = allocate_message(PACKET_PREFIX_SIZE + body_size);
+    event_node *node = calloc(1, sizeof(*node));
     if (!node) {
         ++io->receive_drops.receive_queue_full;
         return 0;
     }
-    encode_packet(node->payload, header, wire + DATAGRAM_PREFIX_SIZE, body_size);
+    node->event.len = PACKET_PREFIX_SIZE + body_size;
+    node->event.data = malloc(node->event.len);
+    if (!node->event.data) {
+        free(node);
+        ++io->receive_drops.receive_queue_full;
+        return 0;
+    }
+    encode_packet(node->event.data, header, wire + DATAGRAM_PREFIX_SIZE, body_size);
+    node->event.type = ZLINK_QUIC_MESSAGE;
     node->event.channel = 1; /* The legacy event's unreliable transport channel. */
     node->info = (zlink_quic_packet_info){sequence, ntohs(binding), channel, 1};
     io->seen_sequence[channel] = true;
@@ -499,14 +495,14 @@ static int receive_datagram(ngtcp2_conn *quic, uint32_t flags, const uint8_t *wi
     return 0;
 }
 
-/* Translate the remaining receive budget to an absolute QUIC wire offset.
+/* Translate the remaining queue budget to an absolute QUIC wire offset.
  * Until a PACKET prefix gives its length, reserve for the highest possible
  * frame density (empty PACKETs). A known prefix allows us to grant the
  * frame's wire bytes and use the remaining budget for unknown frames. */
 static int extend_receive_credit(connection *io)
 {
-    uint64_t room = io->receive_buffered_cost < RECEIVE_WINDOW
-        ? RECEIVE_WINDOW - io->receive_buffered_cost : 0;
+    uint64_t room = io->receive_queued_cost < RECEIVE_WINDOW
+        ? RECEIVE_WINDOW - io->receive_queued_cost : 0;
     uint64_t limit = io->receive_frame_offset;
     if (io->reader.message) {
         const uint64_t wire_size = io->reader.message->event.len;
@@ -517,9 +513,9 @@ static int extend_receive_credit(connection *io)
         } else {
             uint64_t advance = room > RECEIVE_FRAME_OVERHEAD
                 ? room - RECEIVE_FRAME_OVERHEAD : 0;
-            /* Once earlier frames have been released, advance as the oversized
-             * frame arrives. Credit for the next frame waits for its release. */
-            if (io->receive_buffered_cost == 0) {
+            /* Once earlier frames have been polled, advance as the oversized
+             * frame arrives. Credit for the next frame waits for its poll. */
+            if (io->receive_queued_cost == 0) {
                 advance += io->reader.used;
                 if (advance > wire_size)
                     advance = wire_size;
@@ -756,11 +752,11 @@ static int open_quic(connection *io, ngtcp2_tstamp started, ngtcp2_duration time
     params.max_idle_timeout = IDLE_SECONDS * NGTCP2_SECONDS;
     params.max_datagram_frame_size = NGTCP2_MAX_UDP_PAYLOAD_SIZE;
     /* A zero transport window disables ngtcp2's quarter-window batching.
-     * Once the stream opens, advertise the receive window with offset updates.
+     * Once the stream opens, advertise the queue window with offset updates.
      * This lets the final update reach exactly an oversized frame's end. */
     client_state *client = io->client;
     quic_platform_mutex_lock(&client->mutex);
-    io->receive_buffered_cost = client->receive_cost;
+    io->receive_queued_cost = client->receive_cost;
     client->receive_credit = 0;
     quic_platform_mutex_unlock(&client->mutex);
     int result = ngtcp2_conn_client_new(&io->quic, &dcid, &scid, &io->path,
@@ -913,7 +909,7 @@ static io_commands take_io_commands(connection *io)
     };
     io->datagram_receive_room = UNRELIABLE_RECEIVE_SLOTS - client->receive_datagrams;
     if (io->stream >= 0) {
-        io->receive_buffered_cost -= client->receive_credit;
+        io->receive_queued_cost -= client->receive_credit;
         client->receive_credit = 0;
     }
     quic_platform_mutex_unlock(&client->mutex);
@@ -1681,6 +1677,7 @@ static size_t poll_events(zlink_quic_client *handle, zlink_quic_event *events,
 
     quic_platform_mutex_lock(&client->mutex);
     size_t count = 0;
+    uint64_t consumed = 0;
     while (count < max_events && client->events_head) {
         event_node *node = client->events_head;
         client->events_head = node->next;
@@ -1688,22 +1685,28 @@ static size_t poll_events(zlink_quic_client *handle, zlink_quic_event *events,
             --client->receive_datagrams;
             if (!packets) {
                 ++client->stats.receive_drops.discarded_by_legacy_poll;
+                zlink_quic_event_release(&node->event);
                 free(node);
                 continue;
             }
+        } else if (node->event.type == ZLINK_QUIC_MESSAGE) {
+            consumed += receive_frame_cost(node->event.len);
         }
         if (packets)
             packets[count] = (zlink_quic_packet_event){.event = node->event, .info = node->info};
         else
             events[count] = node->event;
         ++count;
-        if (node->event.data)
-            node->owner = node->info.unreliable ? NULL : handle;
-        else
-            free(node);
+        free(node);
     }
     if (!client->events_head)
         client->events_tail = NULL;
+    client->receive_cost -= consumed;
+    if (consumed && (client->phase == CLIENT_CONNECTED || client->phase == CLIENT_CONNECTING)) {
+        if (!client->receive_credit)
+            quic_platform_wake_post(client->wake);
+        client->receive_credit += consumed;
+    }
     quic_platform_mutex_unlock(&client->mutex);
     release(client);
     return count;
@@ -1722,33 +1725,9 @@ size_t zlink_quic_client_poll_packet(zlink_quic_client *handle,
 
 void zlink_quic_event_release(zlink_quic_event *event)
 {
-    if (!event)
-        return;
-
-    /* Detach the allocation once, even when two calls target the same event.
-     * A registry reference keeps the client and its wake alive through release. */
-    quic_platform_mutex_lock(&registry_mutex);
-    event_node *node = event->data
-        ? (event_node *)(event->data - offsetof(event_node, payload)) : NULL;
-    client_state *client = node && node->owner ? acquire_locked(node->owner) : NULL;
-    memset(event, 0, sizeof(*event));
-    quic_platform_mutex_unlock(&registry_mutex);
-
-    const uint64_t cost = client ? receive_frame_cost(node->event.len) : 0;
-    free(node);
-    if (client) {
-        quic_platform_mutex_lock(&client->mutex);
-        if (!client->retired) {
-            client->receive_cost -= cost;
-            if (client->phase == CLIENT_CONNECTED || client->phase == CLIENT_CONNECTING) {
-                const bool post_wake = client->receive_credit == 0;
-                client->receive_credit += cost;
-                if (post_wake)
-                    quic_platform_wake_post(client->wake);
-            }
-        }
-        quic_platform_mutex_unlock(&client->mutex);
-        release(client);
+    if (event) {
+        free(event->data);
+        memset(event, 0, sizeof(*event));
     }
 }
 
