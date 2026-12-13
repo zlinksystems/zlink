@@ -6,12 +6,24 @@ name: UDP iOS (simulator and static library)
 
 on:
   workflow_dispatch:
+    inputs:
+      quic_spawn_diagnostics:
+        description: Run the 100+100 QUIC simulator spawn comparison
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - '.github/workflows/udp-ios.yml'
+      - 'core/quic-client/**'
+      - 'core/builds/cmake/ngtcp2.cmake'
+      - 'core/third_party/ngtcp2/**'
+      - 'core/tests/certs/gen/ca.crt'
 
 permissions:
   contents: read
 
 concurrency:
-  group: udp-ios-${{ github.ref }}
+  group: udp-ios-${{ github.ref }}${{ inputs.quic_spawn_diagnostics && '-spawn-diagnostics' || '' }}
   cancel-in-progress: true
 
 env:
@@ -19,6 +31,7 @@ env:
 
 jobs:
   ios-static:
+    if: github.event_name == 'workflow_dispatch' && !inputs.quic_spawn_diagnostics
     name: iOS arm64 static library (iphoneos SDK, build only)
     # GitHub-hosted arm64 macOS runners have not picked up jobs since 2026-12-10 ("not acquired"); the Intel
     # label is assigned and builds the same arm64 iOS output with Xcode 16.4. Return to macos-15 once it is assigned again.
@@ -69,6 +82,7 @@ jobs:
           retention-days: 7
 
   ios-simulator:
+    if: github.event_name == 'workflow_dispatch' && !inputs.quic_spawn_diagnostics
     name: iOS Simulator (x86_64 on the Intel runner) connect + echo
     # GitHub-hosted arm64 macOS runners have not picked up jobs since 2026-12-10 ("not acquired"); the Intel
     # label is assigned and runs only an x86_64 simulator, so the simulator build uses IOS_ARCH=x86_64. Return to macos-15 once it is assigned again.
@@ -176,4 +190,127 @@ jobs:
           path: |
             probe.log
             server.log
+          retention-days: 7
+
+
+  quic-client-ios:
+    if: github.event_name != 'workflow_dispatch' || !inputs.quic_spawn_diagnostics
+    name: QUIC client XCFramework and iOS simulator
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Select LLVM tools
+        run: |
+          set -euo pipefail
+          rustup component add llvm-tools
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          llvm_bin="$(rustc --print sysroot)/lib/rustlib/$host/bin"
+          for tool in llvm-objcopy llvm-nm llvm-objdump; do
+            test -x "$llvm_bin/$tool"
+            "$llvm_bin/$tool" --version
+          done
+          echo "LLVM_BIN=$llvm_bin" >> "$GITHUB_ENV"
+      - name: Build XCFramework, audit slices and link coexistence probes
+        run: |
+          set -euo pipefail
+          mkdir -p build-quic-ios/logs
+          time bash core/quic-client/build-ios.sh build-quic-ios --simulator-tests 2>&1 \
+            | tee build-quic-ios/logs/build.log
+      - &boot-quic-simulator
+        name: Boot iOS simulator
+        id: quic-simulator
+        run: |
+          set -euo pipefail
+          {
+            xcrun simctl list runtimes
+            UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          for runtime, devices in sorted(json.load(sys.stdin)["devices"].items(), reverse=True):
+              if ".iOS-" in runtime:
+                  for device in devices:
+                      if device["name"].startswith("iPhone") and device["isAvailable"]:
+                          print(device["udid"])
+                          sys.exit(0)
+          sys.exit("No available iPhone simulator for the installed Xcode")')
+            echo "QUIC_IOS_UDID=$UDID" >> "$GITHUB_ENV"
+            time xcrun simctl boot "$UDID"
+            time xcrun simctl bootstatus "$UDID" -b
+            xcrun simctl list devices booted
+          } 2>&1 | tee build-quic-ios/logs/simulator-boot.log
+      - name: Run OpenSSL coexistence inside the simulator
+        run: |
+          set -euo pipefail
+          rc=0
+          time xcrun simctl spawn "$QUIC_IOS_UDID" "$PWD/build-quic-ios/quic-ios-coexist" \
+            "$PWD/core/tests/certs/gen/ca.crt" > build-quic-ios/logs/coexist-run.log 2>&1 || rc=$?
+          cat build-quic-ios/logs/coexist-run.log
+          echo "coexistence exit code: $rc"
+          exit "$rc"
+      - name: Run QUIC unit cases inside the simulator
+        if: ${{ !cancelled() && steps.quic-simulator.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          time ctest --test-dir build-quic-ios/iphonesimulator-x86_64/cmake --no-tests=error -V \
+            2>&1 | tee build-quic-ios/logs/ctest.log
+      - &shutdown-quic-simulator
+        name: Shut down QUIC simulator
+        if: ${{ always() && env.QUIC_IOS_UDID != '' }}
+        run: xcrun simctl shutdown "$QUIC_IOS_UDID"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quic-client-ios-logs
+          path: |
+            build-quic-ios/logs/
+            build-quic-ios/*/cmake/quic-simulator.log
+            build-quic-ios/*/cmake/CMakeFiles/CMakeConfigureLog.yaml
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quic-client-ios-xcframework
+          path: build-quic-ios/ZlinkQuicClient.xcframework/
+          if-no-files-found: error
+          retention-days: 7
+
+  quic-ios-spawn-diagnostics:
+    if: github.event_name == 'workflow_dispatch' && inputs.quic_spawn_diagnostics
+    name: QUIC iOS simulator spawn comparison
+    runs-on: macos-15-intel
+    # 200 attempts at the 35 s cutoff can take 117 minutes.
+    timeout-minutes: 140
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build empty and statically linked simulator apps
+        run: |
+          set -euo pipefail
+          mkdir -p build-quic-ios/logs
+          bash core/quic-client/build-ios.sh build-quic-ios --spawn-probes 2>&1 \
+            | tee build-quic-ios/logs/spawn-build.log
+          slice="build-quic-ios/iphonesimulator-$(uname -m)/cmake"
+          {
+            read -r empty
+            read -r static
+          } < "$slice/quic_spawn_probes.txt"
+          xcrun nm -gUj "$empty" > build-quic-ios/logs/spawn-empty-symbols.txt
+          xcrun nm -gUj "$static" > build-quic-ios/logs/spawn-static-symbols.txt
+          symbol=_zlink_quic_client_create
+          if grep -Fxq "$symbol" build-quic-ios/logs/spawn-empty-symbols.txt; then
+            echo "Empty spawn probe contains the QUIC client"
+            exit 1
+          fi
+          grep -Fx "$symbol" build-quic-ios/logs/spawn-static-symbols.txt
+      - *boot-quic-simulator
+      - name: Compare 100 spawns per app
+        run: |
+          set -euo pipefail
+          manifest="build-quic-ios/iphonesimulator-$(uname -m)/cmake/quic_spawn_probes.txt"
+          python3 core/quic-client/run-ios-spawn-diagnostics.py "$QUIC_IOS_UDID" "$manifest" \
+            | tee build-quic-ios/logs/spawn-comparison.log
+      - *shutdown-quic-simulator
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quic-ios-spawn-diagnostics
+          path: build-quic-ios/logs/
           retention-days: 7

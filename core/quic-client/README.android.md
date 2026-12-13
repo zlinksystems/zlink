@@ -1,20 +1,22 @@
 # Android native QUIC client
 
-Build on Linux or WSL with CMake, Ninja, Perl, make and NDK r27c
-(`27.2.12479018`). Download the [Linux x86_64 NDK archive](https://dl.google.com/android/repository/android-ndk-r27c-linux.zip)
-and keep the zip alongside the extracted NDK. The build verifies the
-archive using the pinned SHA-256 in [build-android.sh](build-android.sh).
+Build on Linux or WSL with CMake, Ninja, Perl, make, curl, unzip and the
+Android NDK pinned in [build-android.sh](build-android.sh). The script owns
+the NDK release, revision, URL and SHA-256; `--download-ndk` fetches and
+verifies that archive, extracts it, and prints the two variables the build
+reads.
 
 From the repository root in Linux or WSL:
 
 ```sh
-ANDROID_NDK_ARCHIVE=/path/to/android-ndk-r27c-linux.zip \
-ANDROID_NDK_ROOT=/path/to/android-ndk-r27c \
-  bash core/quic-client/build-android.sh /path/to/build /path/to/package
+eval "$(bash core/quic-client/build-android.sh --download-ndk /path/to/ndk)"
+export ANDROID_NDK_ARCHIVE ANDROID_NDK_ROOT
+bash core/quic-client/build-android.sh /path/to/build /path/to/package
 ```
 
 The script builds API 26 Release libraries for `arm64-v8a` and `x86_64`.
-It verifies and builds static OpenSSL 3.5.10 for each ABI. Set
+It verifies and builds the pinned static OpenSSL for each ABI. The OpenSSL builder reports the inputs with
+`bash core/quic-client/build-openssl-linux.sh --print-inputs`. Set
 `QUIC_OPENSSL_ARCHIVE` to the absolute path of a local archive to use it
 as the source. The same SHA-256 check applies. The package contains
 `include/zlink_quic_client.h` and `lib/<ABI>/libzlink_quic_client.so`, with

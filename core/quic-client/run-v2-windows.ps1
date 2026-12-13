@@ -181,13 +181,10 @@ try {
             $source = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "quic-openssl-$([guid]::NewGuid())")
             Push-Location $source
             try {
-                $archive = "openssl-$env:QUIC_OPENSSL_VERSION.tar.gz"
-                $url = "${env:QUIC_OPENSSL_URL}openssl-$env:QUIC_OPENSSL_VERSION/$archive"
-                curl.exe --fail --silent --show-error --location --output $archive $url
-                if ((Get-FileHash -Algorithm SHA256 $archive).Hash -ne $env:QUIC_OPENSSL_SHA256) {
-                    throw 'OpenSSL source SHA-256 mismatch'
-                }
-                Write-Host "Verified $archive SHA-256 $env:QUIC_OPENSSL_SHA256"
+                $bash = Join-Path (git --exec-path) '../../../bin/bash.exe'
+                $builder = "$($PSScriptRoot.Replace('\', '/'))/build-openssl-linux.sh"
+                $archive = 'openssl.tar.gz'
+                & $bash $builder --download $archive
                 tar.exe -xzf $archive --strip-components=1
                 $prefix = $WindowsOpenSSL.Replace('\', '/')
                 perl Configure @flags "--prefix=$prefix" "--openssldir=$prefix/ssl"
@@ -201,7 +198,8 @@ try {
             }
         }
         BuildClient {
-            cmake -S "$repo/core/quic-client" -B $ClientBuildDir -G Ninja -DCMAKE_BUILD_TYPE=Release "-DZLINK_CLIENT_OPENSSL_ROOT=$WindowsOpenSSL"
+            cmake -S "$repo/core/quic-client" -B $ClientBuildDir -G Ninja -DCMAKE_BUILD_TYPE=Release "-DZLINK_CLIENT_OPENSSL_ROOT=$WindowsOpenSSL" `
+                "-DZLINK_CLIENT_OPENSSL_VERSION=$env:QUIC_OPENSSL_VERSION"
             cmake --build $ClientBuildDir --parallel 4
         }
         CTest {

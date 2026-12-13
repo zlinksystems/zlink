@@ -17,7 +17,7 @@
     } \
 } while (0)
 
-enum { PROMPT_MS = 200, WAIT_MS = 3000 };
+enum { PROMPT_MS = 200, WAIT_MS = 3000, DEFAULT_TIMEOUT_MS = 30000 };
 static const char blocked_host[] = "blocked.invalid";
 static quic_platform_mutex lock = QUIC_PLATFORM_MUTEX_INITIALIZER;
 static quic_platform_cond changed = QUIC_PLATFORM_COND_INITIALIZER;
@@ -31,7 +31,7 @@ static lookup_gate lookups[2];
 static unsigned next_lookup;
 static unsigned lookup_threads_started, lookup_threads_finished;
 static bool destroyed;
-static unsigned timeout_ms = 30000;
+static unsigned timeout_ms = DEFAULT_TIMEOUT_MS;
 static atomic_uint address_lists, udp_opens;
 
 uint64_t zlink_quic_test_dns_timeout_ns(void)
@@ -382,6 +382,19 @@ static void close_completion_race(void)
 
 int main(int argc, char **argv)
 {
+    test_log_case_start();
+#ifdef ZLINK_QUIC_BUNDLED_TEST
+    quic_platform_mutex_lock(&lock);
+    CHECK(lookup_threads_started == lookup_threads_finished && atomic_load(&address_lists) == 0);
+    memset(lookups, 0, sizeof(lookups));
+    next_lookup = 0;
+    lookup_threads_started = 0;
+    lookup_threads_finished = 0;
+    destroyed = false;
+    timeout_ms = DEFAULT_TIMEOUT_MS;
+    atomic_store(&udp_opens, 0);
+    quic_platform_mutex_unlock(&lock);
+#endif
     CHECK(argc == 2);
     if (strcmp(argv[1], "destroy") == 0)
         destroy_during_lookup();

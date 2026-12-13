@@ -1,0 +1,32 @@
+name: UDP Android QUIC client
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/udp-android.yml'
+      - 'core/quic-client/**'
+      - 'core/builds/cmake/ngtcp2.cmake'
+      - 'core/third_party/ngtcp2/**'
+      - 'core/tests/certs/gen/ca.crt'
+      - 'core/external/unity/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: udp-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quic-client-android:
+    name: Android QUIC client (arm64-v8a and x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Download and verify the pinned Android NDK
+        shell: bash
+        run: bash core/quic-client/build-android.sh --download-ndk "$RUNNER_TEMP/android-ndk" >> "$GITHUB_ENV"
+      - name: Build both ABIs and check 16 KiB alignment and symbols
+        shell: bash
+        run: bash core/quic-client/build-android.sh "$RUNNER_TEMP/quic-android-build" "$RUNNER_TEMP/quic-android-package"
