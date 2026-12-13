@@ -2996,9 +2996,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             await transport.RemoteSessionPushSubmitted.Task.WaitAsync(TimeSpan.FromSeconds(1));
             await transport.SessionRouteStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
             await transport.SessionRouteCompleted.Task.WaitAsync(TimeSpan.FromSeconds(1));
-            var submitted = Assert.IsType<Pb.ServiceRecord>(transport.RemoteSessionPush);
-            Assert.Equal(WireCommand.BoundSessionSend, submitted.CommandCase);
-            var submittedPush = Assert.IsType<Pb.BoundSessionSend>(submitted.BoundSessionSend);
+            var submittedPush = Assert.IsType<Pb.BoundSessionSend>(transport.RemoteSessionPush);
             Assert.Equal(source.LocalNodeRid, transport.RemoteSessionPushTarget);
             var appliedRoute = Assert.IsType<ZLinkServiceWireCodec.SessionRelocationRouteRecord>(
                 transport.SessionRoute
@@ -5311,7 +5309,7 @@ internal sealed class CanonicalRelocationTransportProbe
     internal TaskCompletionSource SessionRouteCompleted { get; } = Signal();
     internal Action<RoutingId, Guid>? OnSessionRelocationCompleted { get; set; }
     internal long ReadyReplyTimestamp;
-    internal Pb.ServiceRecord? RemoteSessionPush;
+    internal Pb.BoundSessionSend? RemoteSessionPush;
     internal RoutingId RemoteSessionPushTarget;
     internal ZLinkServiceWireCodec.SessionRelocationRouteRecord? SessionRoute;
     internal int DataSendCount;
@@ -5649,25 +5647,24 @@ internal sealed class CanonicalRelocationTransportProbe
         SourceLeaveSubmitted.TrySetResult();
     }
 
-    internal void RecordRemoteSessionPush(RoutingId target, IReadOnlyList<ReadOnlyMemory<byte>> wire)
+    internal void RecordRemoteSessionPush(RoutingId target, Pb.BoundSessionSend record)
     {
-        Assert.Equal(2, wire.Count);
-        RemoteSessionPush = Pb.ServiceRecord.Parser.ParseFrom(wire[0].Span);
+        RemoteSessionPush = record;
         RemoteSessionPushTarget = target;
         RemoteSessionPushSubmitted.TrySetResult();
     }
 
     internal async ValueTask SendBoundSessionAsync(
-        IZLinkBackendSpotNode transport,
+        IZLinkBackendBoundSessionSend transport,
         RoutingId target,
-        ulong generation,
-        IReadOnlyList<ReadOnlyMemory<byte>> wire,
+        Pb.BoundSessionSend record,
+        byte[] frame,
         CancellationToken cancellationToken
     )
     {
-        await transport.SendBoundSessionToNodeAsync(target, generation, wire, cancellationToken)
+        await transport.SendBoundSessionAsync(target, record, frame, cancellationToken)
             .ConfigureAwait(false);
-        RecordRemoteSessionPush(target, wire);
+        RecordRemoteSessionPush(target, record);
     }
 
     internal async ValueTask RouteSessionAsync(
@@ -6018,12 +6015,12 @@ internal class ProbedBackendSpotNode : DispatchProxy
                 (ZLinkServiceWireCodec.RelocationCutoverRecord)args[1]!,
                 (CancellationToken)args[2]!
             );
-        if (targetMethod.Name == nameof(IZLinkBackendSpotNode.SendBoundSessionToNodeAsync))
+        if (targetMethod.Name == nameof(IZLinkBackendBoundSessionSend.SendBoundSessionAsync))
             return _probe.SendBoundSessionAsync(
-                (IZLinkBackendSpotNode)_target,
+                (IZLinkBackendBoundSessionSend)_target,
                 (RoutingId)args[0]!,
-                (ulong)args[1]!,
-                (IReadOnlyList<ReadOnlyMemory<byte>>)args[2]!,
+                (Pb.BoundSessionSend)args[1]!,
+                (byte[])args[2]!,
                 (CancellationToken)args[3]!
             );
         if (
@@ -6083,10 +6080,10 @@ internal class ProbedBackendSpotNode : DispatchProxy
             }
             if (result is ZLinkSpotNodeStatus status && _routeProxy is not null)
                 return status with { LocalEndpoint = _routeProxy.Endpoint };
-            if (targetMethod.Name == nameof(IZLinkBackendSpotNode.SendBoundSessionToNode)
+            if (targetMethod.Name == nameof(IZLinkBackendBoundSessionSend.SendBoundSession)
                 && result is SubmitResult.Ok)
                 _probe.RecordRemoteSessionPush(
-                    (RoutingId)args[0]!, (IReadOnlyList<ReadOnlyMemory<byte>>)args[2]!
+                    (RoutingId)args[0]!, (Pb.BoundSessionSend)args[1]!
                 );
             return result;
         }

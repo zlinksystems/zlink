@@ -1,3 +1,4 @@
+using Google.Protobuf;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Diagnostics.Metrics;
@@ -17,7 +18,7 @@ public sealed partial class BoundSessionSendIngressTests
 {
     public static TheoryData<string> CanonicalNames() => Names("canonical");
 
-    public static TheoryData<string> MalformedNames() => Names("malformed");
+    public static TheoryData<string> MalformedNames() => Names("reject");
 
     [Theory]
     [MemberData(nameof(CanonicalNames))]
@@ -125,11 +126,11 @@ public sealed partial class BoundSessionSendIngressTests
         Assert.Equal(1L, Volatile.Read(ref drops));
     }
 
-    private static System.Text.Json.JsonElement GoldenDecoded(string name)
+    private static JsonElement GoldenDecoded(string name)
     {
         using var document = JsonDocument.Parse(
             File.ReadAllText(
-                Common.FrameworkTestEnvironment.GetWirePath("golden/bound-session-send-v2.json")
+                Common.FrameworkTestEnvironment.GetWirePath("golden/bound-session-send-v1.json")
             )
         );
         foreach (var vector in document.RootElement.GetProperty("canonical").EnumerateArray())
@@ -138,7 +139,7 @@ public sealed partial class BoundSessionSendIngressTests
         throw new InvalidOperationException($"Golden vector '{name}' is missing.");
     }
 
-    internal static byte[] GoldenHead(string section, string name)
+    internal static byte[] GoldenHead(string section, string name, bool frameworkPayload = true)
     {
         using var document = JsonDocument.Parse(
             File.ReadAllText(
@@ -146,8 +147,17 @@ public sealed partial class BoundSessionSendIngressTests
             )
         );
         foreach (var vector in document.RootElement.GetProperty(section).EnumerateArray())
-            if (vector.GetProperty("name").GetString() == name)
-                return Convert.FromHexString(vector.GetProperty("framesHex")[0].GetString()!);
+        {
+            if (vector.GetProperty("name").GetString() != name)
+                continue;
+            var head = Convert.FromHexString(vector.GetProperty("framesHex")[0].GetString()!);
+            if (!frameworkPayload || section != "canonical")
+                return head;
+            var record = Pb.ServiceRecord.Parser.ParseFrom(head);
+            record.BoundSessionSend.PayloadDescriptor =
+                ZLinkServiceWireCodec.FrameworkMultipartDescriptor();
+            return record.ToByteArray();
+        }
         throw new InvalidOperationException($"Golden vector '{name}' is missing.");
     }
 
@@ -213,7 +223,7 @@ public sealed partial class BoundSessionSendIngressTests
             var raw = context.CreateDealerSocket();
             var completion = new TestCompletionPollerDriver(raw);
             var id = Guid.NewGuid().ToString("N");
-            var rawRid = RoutingId.From($"bound-send-raw-{id}");
+            var rawRid = RoutingId.From("dst");
             raw.SetRoutingId(rawRid);
             raw.Connect(endpoint);
             var advertised = $"inproc://bound-send-raw-{id}";
@@ -223,7 +233,7 @@ public sealed partial class BoundSessionSendIngressTests
                         WireCommand.Hello,
                         "bound-send",
                         advertised,
-                        lifecycleGeneration: 11,
+                        lifecycleGeneration: 2,
                         descriptorRevision: 1,
                         new Dictionary<string, uint>(StringComparer.Ordinal),
                         objectRole: (byte)ZLinkMeshNodeObjectRole.Server
@@ -235,7 +245,7 @@ public sealed partial class BoundSessionSendIngressTests
                 raw,
                 "bound-send",
                 advertised,
-                lifecycleGeneration: 11
+                lifecycleGeneration: 2
             );
             // The raw side finished its handshake; the node must have admitted it too
             // before the node can send to it.

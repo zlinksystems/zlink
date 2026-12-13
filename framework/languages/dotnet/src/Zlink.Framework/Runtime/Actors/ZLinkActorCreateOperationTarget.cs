@@ -138,8 +138,6 @@ internal sealed class ZLinkActorOperationTarget(
                         cancellationToken
                     )
                     .ConfigureAwait(false);
-                cancellationToken.ThrowIfCancellationRequested();
-                runtime.LocationLifecycle?.EnsureOwnerAdmissionOpen();
             }
             catch (Exception exception)
             {
@@ -202,6 +200,8 @@ internal sealed class ZLinkActorOperationTarget(
                     .ConfigureAwait(false);
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+            runtime.LocationLifecycle?.EnsureOwnerAdmissionOpen();
             var published = new ActorRef(
                 operation.ActorId,
                 snapshot.ObjectGeneration,

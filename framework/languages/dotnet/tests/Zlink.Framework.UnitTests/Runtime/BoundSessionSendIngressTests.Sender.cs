@@ -43,7 +43,7 @@ public sealed partial class BoundSessionSendIngressTests
         var received = await fixture.ReceiveFromNodeAsync();
 
         Assert.Equal(2, received.Length);
-        Assert.Equal(GoldenHead("canonical", name), received[0]);
+        Assert.Equal(GoldenHead("canonical", name, frameworkPayload: false), received[0]);
         Assert.True(
             ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipart(
                 received[1], out var parts
@@ -232,6 +232,18 @@ public sealed partial class BoundSessionSendIngressTests
                 .SendBoundSessionDirectAsync(_rawRid, record, frame, CancellationToken.None)
                 .AsTask();
 
+        private static bool IsBoundSessionHead(byte[] frame)
+        {
+            try
+            {
+                return Pb.ServiceRecord.Parser.ParseFrom(frame).BoundSessionSend is not null;
+            }
+            catch (InvalidProtocolBufferException)
+            {
+                return false;
+            }
+        }
+
         internal async Task<byte[][]> ReceiveFromNodeAsync()
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -246,17 +258,7 @@ public sealed partial class BoundSessionSendIngressTests
                     for (var index = 0; index < received.Parts.Count; index++)
                     {
                         var frame = received.Parts[index].ToArray();
-                        if (
-                            head < 0
-                            && frame
-                                is [
-                                    0x5A,
-                                    0x4D,
-                                    0x01,
-                                    (byte)ServiceWireConstants.Command.BoundSessionSend,
-                                    ..,
-                                ]
-                        )
+                        if (head < 0 && IsBoundSessionHead(frame))
                             head = frames.Count;
                         frames.Add(frame);
                     }

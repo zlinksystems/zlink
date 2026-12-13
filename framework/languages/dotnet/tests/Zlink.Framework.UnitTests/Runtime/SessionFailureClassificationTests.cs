@@ -135,6 +135,10 @@ public sealed partial class EntrySpotActorDispatchTests
             sessionOwner.SetBoundSessionSendHandler(handler);
             sessionOwner.Start();
             actorOwner.Start();
+            record.Actor.TargetNodeRid = Google.Protobuf.ByteString.CopyFrom(
+                actorOwner.RoutingId.ToBytes()
+            );
+            record.Actor.TargetNodeGeneration = actorOwner.Status().LifecycleGeneration;
             actorOwner.ConnectPeer(endpoint, sessionOwner.RoutingId);
             await PollAsync(() =>
                 sessionOwner.Status().AdmittedPeerCount == 1
