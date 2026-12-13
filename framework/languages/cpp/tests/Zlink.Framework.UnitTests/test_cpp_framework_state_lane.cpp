@@ -468,6 +468,8 @@ TEST (ZLinkStateLane, AbortedActorMaterializationCleansStateAfterRecoveryReplace
         EXPECT_EQ ("new-handoff", node->actor_join_relocation_recoveries.at (key).handoff_id);
         EXPECT_FALSE (node->actor_types_by_id.contains ("member"));
         EXPECT_FALSE (node->actor_instances.contains (key));
+        // An aborted materialization never installed authority: ingress stays retryable.
+        EXPECT_FALSE (node->actor_disposed (key));
     });
 }
 
