@@ -331,7 +331,10 @@ if(ZLINK_STREAM_CONNECTOR_WITH_QUIC AND
   zlink_framework_cpp_add_boost_headers(test_cpp_stream_connector_quic)
   add_test(NAME test_cpp_stream_connector_quic_reason_mapping
     COMMAND test_cpp_stream_connector_quic reasons)
-  set(_connector_quic_tests test_cpp_stream_connector_quic_reason_mapping)
+  add_test(NAME test_cpp_stream_connector_quic_unreliable_disconnected
+    COMMAND test_cpp_stream_connector_quic unreliable-disconnected)
+  set(_connector_quic_tests test_cpp_stream_connector_quic_reason_mapping
+    test_cpp_stream_connector_quic_unreliable_disconnected)
   if(WIN32 OR ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_test(NAME test_cpp_stream_connector_quic_missing_pem
       COMMAND test_cpp_stream_connector_quic missing-pem)

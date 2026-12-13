@@ -2026,6 +2026,54 @@ void submit_request_async (std::shared_ptr<void> state_handle,
 namespace
 {
 
+result_t<void> send_unreliable (connector_state_t &state,
+                                const packet_t &packet,
+                                std::uint8_t channel,
+                                const std::optional<actor_binding_ref_t> &binding)
+{
+    std::shared_ptr<stream_connection_t> connection;
+    std::uint16_t generation = 0;
+    {
+        std::lock_guard<std::mutex> lock (state.transport_mutex);
+        if (state.close_requested.load () || !is_transport_connected (state)) {
+            return result_t<void>::failure (error_code_t::disconnected,
+                                            "stream connector is not connected");
+        }
+        if (packet.compressed) {
+            return result_t<void>::failure (error_code_t::validation_failed,
+                                            "Unreliable packet must not be compressed.");
+        }
+        if (auto validation = validate_packet_limits (state, packet); !validation)
+            return validation;
+        connection = state.connection;
+        if (binding) {
+            std::lock_guard<std::mutex> lifecycle (state.lifecycle_mutex);
+            const auto actor = std::find_if (
+              state.actors_by_slot.begin (), state.actors_by_slot.end (),
+              [&] (const auto &entry) { return entry.slot == binding->slot; });
+            if (actor == state.actors_by_slot.end () || actor->binding_generation == 0) {
+                return result_t<void>::failure (error_code_t::validation_failed,
+                                                "Actor binding generation is not available.");
+            }
+            generation = actor->binding_generation;
+        }
+    }
+    auto header = encode_packet_header (message_kind_t::send, packet, std::nullopt, binding, {});
+    if (!header)
+        return result_t<void>::failure (header.error ()->code, header.error ()->message);
+    auto &body = header.value ();
+    const auto header_size = static_cast<std::uint16_t> (body.size ());
+    body.insert (body.end (), packet.payload.begin (), packet.payload.end ());
+    const auto error = connection->send_unreliable (channel, generation, header_size, body);
+    if (!error)
+        return result_t<void>::success ();
+    if (error == boost::system::errc::message_size || error == boost::system::errc::invalid_argument)
+        return result_t<void>::failure (error_code_t::validation_failed, error.message ());
+    if (error == boost::system::errc::not_connected)
+        return result_t<void>::failure (error_code_t::disconnected, error.message ());
+    return result_t<void>::failure (error_code_t::send_failed, error.message ());
+}
+
 /* The one Send path (stream-connector §5.2, §9): acceptance, validation,
  * encoding and the write each end the operation with one result, handed to
  * `complete` where it is decided. The two public forms differ only in what
@@ -2033,8 +2081,13 @@ namespace
 void submit_send_with (std::shared_ptr<connector_state_t> state,
                        packet_t packet,
                        std::function<void (result_t<void>)> complete,
-                       std::optional<actor_binding_ref_t> actor_binding)
+                       std::optional<actor_binding_ref_t> actor_binding,
+                       std::optional<std::uint8_t> unreliable_channel = std::nullopt)
 {
+    if (unreliable_channel) {
+        complete (send_unreliable (*state, packet, *unreliable_channel, actor_binding));
+        return;
+    }
     auto outbound = std::make_shared<packet_t> (std::move (packet));
     std::optional<result_t<void>> immediate_result;
     std::uint64_t write_id = 0;
@@ -2074,57 +2127,12 @@ void submit_send_with (std::shared_ptr<connector_state_t> state,
 
 } // namespace
 
-result_t<void> connector_runtime_t::send_unreliable (
-  const packet_t &packet, std::uint8_t channel, const std::optional<actor_binding_ref_t> &binding)
-{
-    std::shared_ptr<stream_connection_t> connection;
-    std::uint16_t generation = 0;
-    {
-        std::lock_guard<std::mutex> lock (_state->transport_mutex);
-        if (_state->close_requested.load () || !is_transport_connected (*_state)) {
-            return result_t<void>::failure (error_code_t::disconnected,
-                                            "stream connector is not connected");
-        }
-        if (packet.compressed) {
-            return result_t<void>::failure (error_code_t::validation_failed,
-                                            "Unreliable packet must not be compressed.");
-        }
-        if (auto validation = validate_packet_limits (*_state, packet); !validation)
-            return validation;
-        connection = _state->connection;
-        if (binding) {
-            std::lock_guard<std::mutex> lifecycle (_state->lifecycle_mutex);
-            const auto actor = std::find_if (
-              _state->actors_by_slot.begin (), _state->actors_by_slot.end (),
-              [&] (const auto &entry) { return entry.slot == binding->slot; });
-            if (actor == _state->actors_by_slot.end () || actor->binding_generation == 0) {
-                return result_t<void>::failure (error_code_t::validation_failed,
-                                                "Actor binding generation is not available.");
-            }
-            generation = actor->binding_generation;
-        }
-    }
-    auto header = encode_packet_header (message_kind_t::send, packet, std::nullopt, binding, {});
-    if (!header)
-        return result_t<void>::failure (header.error ()->code, header.error ()->message);
-    auto &body = header.value ();
-    const auto header_size = static_cast<std::uint16_t> (body.size ());
-    body.insert (body.end (), packet.payload.begin (), packet.payload.end ());
-    const auto error = connection->send_unreliable (channel, generation, header_size, body);
-    if (!error)
-        return result_t<void>::success ();
-    if (error == boost::system::errc::message_size || error == boost::system::errc::invalid_argument)
-        return result_t<void>::failure (error_code_t::validation_failed, error.message ());
-    if (error == boost::system::errc::not_connected)
-        return result_t<void>::failure (error_code_t::disconnected, error.message ());
-    return result_t<void>::failure (error_code_t::send_failed, error.message ());
-}
-
 /* cpp stream-connector: the Send without a callback reports its failures as
  * error events. */
 void submit_send (std::shared_ptr<connector_state_t> state,
                   packet_t packet,
-                  std::optional<actor_binding_ref_t> actor_binding)
+                  std::optional<actor_binding_ref_t> actor_binding,
+                  std::optional<std::uint8_t> unreliable_channel)
 {
     auto error_target = state;
     submit_send_with (
@@ -2134,7 +2142,7 @@ void submit_send (std::shared_ptr<connector_state_t> state,
               publish_error (*state, *result.error ());
           }
       },
-      std::move (actor_binding));
+      std::move (actor_binding), unreliable_channel);
 }
 
 /* The Send with a callback delivers its result like every other callback. */

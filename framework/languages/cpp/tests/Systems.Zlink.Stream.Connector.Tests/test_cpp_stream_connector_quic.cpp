@@ -9,6 +9,7 @@
 #include <zlink_quic_client.h>
 
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <future>
 #include <iostream>
@@ -72,6 +73,19 @@ void quic_reason_mapping ()
             throw std::runtime_error ("Unexpected QUIC mapping for reason "
                                       + std::to_string (row.native));
     }
+}
+
+void quic_unreliable_disconnected ()
+{
+    sc::connector_options_t options;
+    options.endpoint = "udp://127.0.0.1:1";
+    std::vector<code> errors;
+    auto client = sc::connector_factory_t::create (options);
+    auto observer = client.on_error ([&] (const sc::error_t &error) { errors.push_back (error.code); });
+    client.send (sc::packet_t{.name = "Move", .payload = {1}}).unreliable (0).submit ();
+    client.dispatch ();
+    require (errors == std::vector<code>{code::disconnected},
+             "unreliable send before connect reports Disconnected");
 }
 
 struct udp_probe_t
@@ -199,6 +213,8 @@ int quic_packet_round_trip (const char *cert, const char *key)
     options.server_name = "localhost";
     options.reconnect.enabled = false;
     options.heartbeat.interval = 20ms;
+    options.dispatch_mode = sc::dispatch_mode_t::immediate;
+    std::atomic<code> send_error{code::disconnected};
     auto client = sc::connector_factory_t::create (options);
     const auto connected = client.connect ();
     if (!connected)
@@ -245,14 +261,26 @@ int quic_packet_round_trip (const char *cert, const char *key)
     auto reply_value = reply_result.get ();
     require (reply_value && reply_value.value () == "ok", "round trip reliable payload");
 
-    auto runtime = detail::connector_runtime_t::from (client);
-    auto large = runtime.send_unreliable (sc::packet_t{.name = "Move", .payload =
-                                             std::vector<std::uint8_t> (890)}, 5);
-    require (large.error_code () == code::validation_failed && client.is_connected (),
+    auto observer = client.on_error ([&] (const sc::error_t &error) { send_error.store (error.code); });
+    const sc::packet_t update{.name = "Move", .payload = {1, 2, 3}};
+    const auto header_for_limit = detail::header_codec_t{}.encode (
+      detail::stream_header_t{.name = update.name});
+    require (header_for_limit && header_for_limit.value ().size () < 891, "encode DATAGRAM header");
+    auto large = update;
+    large.payload.resize (891 - header_for_limit.value ().size ());
+    client.send (std::move (large)).unreliable (5).submit ();
+    require (send_error.exchange (code::disconnected) == code::validation_failed
+               && client.is_connected (),
              "oversize DATAGRAM fails validation while preserving the connection");
 
-    const sc::packet_t update{.name = "Move", .payload = {1, 2, 3}};
-    require (static_cast<bool> (runtime.send_unreliable (update, 5)), "submit QUIC DATAGRAM");
+    client.send (update).unreliable (5).compress ().submit ();
+    require (send_error.exchange (code::disconnected) == code::validation_failed,
+             "compressed DATAGRAM fails validation");
+    client.send (update).compress ().unreliable (5).submit ();
+    require (send_error.exchange (code::disconnected) == code::validation_failed,
+             "compression is forbidden in either builder order");
+
+    client.send (update).unreliable (5).submit ();
     const auto datagram_deadline = std::chrono::steady_clock::now () + 2s;
     for (;;) {
         require (std::chrono::steady_clock::now () < datagram_deadline, "DATAGRAM did not arrive");
@@ -297,6 +325,8 @@ int main (int argc, char **argv)
     try {
         if (argc == 2 && std::string_view (argv[1]) == "reasons")
             quic_reason_mapping ();
+        else if (argc == 2 && std::string_view (argv[1]) == "unreliable-disconnected")
+            quic_unreliable_disconnected ();
         else if (argc == 2 && std::string_view (argv[1]) == "missing-pem")
             quic_missing_pem ();
         else if (argc == 3 && std::string_view (argv[1]) == "close-pending")

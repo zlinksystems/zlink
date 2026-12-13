@@ -391,9 +391,6 @@ class connector_runtime_t
 
     void receive_packet (packet_t packet);
     std::size_t pending_request_count () const noexcept;
-    result_t<void> send_unreliable (const packet_t &packet,
-                                    std::uint8_t channel,
-                                    const std::optional<actor_binding_ref_t> &binding = {});
 
   private:
     std::shared_ptr<connector_state_t> _state;
@@ -401,7 +398,8 @@ class connector_runtime_t
 
 void submit_send (std::shared_ptr<connector_state_t> state,
                   packet_t packet,
-                  std::optional<actor_binding_ref_t> actor_binding = std::nullopt);
+                  std::optional<actor_binding_ref_t> actor_binding = std::nullopt,
+                  std::optional<std::uint8_t> unreliable_channel = std::nullopt);
 void submit_send_async (std::shared_ptr<connector_state_t> state,
                         packet_t packet,
                         std::function<void (result_t<void>)> callback,

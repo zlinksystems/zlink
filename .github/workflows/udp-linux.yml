@@ -165,7 +165,7 @@ jobs:
           cmake --build build-quic-connector --parallel 4 --target test_cpp_stream_connector_quic
           tests="$(ctest --test-dir build-quic-connector -N -R '^test_cpp_stream_connector_quic_')"
           printf '%s\n' "${tests}"
-          grep -Fx 'Total Tests: 3' <<< "${tests}"
+          grep -Fx 'Total Tests: 4' <<< "${tests}"
           ctest --test-dir build-quic-connector --no-tests=error --output-on-failure \
             -R '^test_cpp_stream_connector_quic_'
 
