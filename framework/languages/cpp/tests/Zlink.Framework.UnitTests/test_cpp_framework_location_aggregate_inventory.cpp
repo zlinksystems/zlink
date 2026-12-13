@@ -65,20 +65,18 @@ class observed_inventory_store_t final : public location_store_t
         if (before_first_write)
             std::exchange (before_first_write, nullptr) ();
         if (!seeded && (seed_identical_on_first_write || seed_different_on_first_write)) {
-            const auto first = std::find_if (request.mutations.begin (), request.mutations.end (),
-                                             [] (const auto &mutation) {
-                                                 return std::holds_alternative<store_put_t> (
-                                                   mutation);
-                                             });
+            const auto first = std::find_if (
+              request.mutations.begin (), request.mutations.end (),
+              [] (const auto &mutation) { return std::holds_alternative<store_put_t> (mutation); });
             if (first != request.mutations.end ()) {
                 const auto &put = std::get<store_put_t> (*first);
                 auto value = put.bytes;
                 if (seed_different_on_first_write && !value.empty ())
                     value.front () = static_cast<std::byte> (
                       std::to_integer<unsigned int> (value.front ()) ^ 0x01u);
-                const auto seeded_write = inner.write (
-                  {{store_missing_condition_t{put.key}},
-                   {store_put_t{put.key, value, std::nullopt}}})
+                const auto seeded_write = inner
+                                            .write ({{store_missing_condition_t{put.key}},
+                                                     {store_put_t{put.key, value, std::nullopt}}})
                                             .result ()
                                             .value ();
                 if (!std::holds_alternative<store_write_applied_t> (seeded_write))
@@ -316,7 +314,7 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
 };
 
 std::vector<aggregate_participant_t> batch_test_participants (std::size_t count,
-                                                               std::size_t body_bytes)
+                                                              std::size_t body_bytes)
 {
     std::vector<aggregate_participant_t> participants;
     participants.reserve (count);
@@ -345,8 +343,8 @@ bool seal_batch_test_inventory (provider_location_repository_t &repository,
     fence.aggregate_generation = 1;
     const auto tree = aggregate_inventory::build_tree (participants);
     return repository
-      .seal_relocation_inventory (
-        fence, tree.root.at ("digestSha256").get<std::string> (), participants)
+      .seal_relocation_inventory (fence, tree.root.at ("digestSha256").get<std::string> (),
+                                  participants)
       .result ()
       .value ();
 }
@@ -361,8 +359,7 @@ std::size_t request_unique_keys (const store_write_request_t &request)
                                            store_sum_at_most_condition_t>) {
                   for (const auto &key : value.keys)
                       keys.insert (key.value);
-              }
-              else
+              } else
                   keys.insert (value.key.value);
           },
           condition);
@@ -529,7 +526,8 @@ TEST_F (LocationAggregateInventory, LateRetargetAfterFullCleanupAppliesNoInvento
     // Cleanup removed pages, participants, root and the aggregate row; the authority
     // then moves between the retarget's check and its first inventory write.
     provider.before_first_write = [&] {
-        const auto authority_key = provider_location_repository_test_access_t::key_authority (actor.key.value);
+        const auto authority_key =
+          provider_location_repository_test_access_t::key_authority (actor.key.value);
         const auto stored = provider.inner.read (authority_key).result ().value ();
         const auto *found = std::get_if<store_found_t> (&stored);
         ASSERT_NE (found, nullptr);
@@ -549,7 +547,8 @@ TEST_F (LocationAggregateInventory, LateRetargetAfterFullCleanupAppliesNoInvento
     const auto inventory =
       provider.inner.scan ({"zlink:v11:aggregate-inventory:", {}, 10}).result ().value ();
     EXPECT_EQ (std::get<store_scan_page_t> (inventory).items.size (), 0u);
-    const auto aggregates = provider.inner.scan ({"zlink:v11:aggregate:", {}, 10}).result ().value ();
+    const auto aggregates =
+      provider.inner.scan ({"zlink:v11:aggregate:", {}, 10}).result ().value ();
     EXPECT_EQ (std::get<store_scan_page_t> (aggregates).items.size (), 0u);
 }
 
@@ -627,12 +626,11 @@ TEST_F (LocationAggregateInventory, InventoryParticipantBatchesUse22WritesFor101
     ASSERT_EQ (provider.write_requests.size (), 22u);
     for (std::size_t index = 0; index < 10; ++index) {
         const auto &request = provider.write_requests[index];
-        EXPECT_TRUE (std::all_of (request.mutations.begin (), request.mutations.end (),
-                                  [] (const auto &mutation) {
-                                      const auto *put = std::get_if<store_put_t> (&mutation);
-                                      return put && put->key.value.find (":participant:")
-                                                       != std::string::npos;
-                                  }));
+        EXPECT_TRUE (std::all_of (
+          request.mutations.begin (), request.mutations.end (), [] (const auto &mutation) {
+              const auto *put = std::get_if<store_put_t> (&mutation);
+              return put && put->key.value.find (":participant:") != std::string::npos;
+          }));
         EXPECT_LE (request_unique_keys (request), location_store_limits::write_keys);
         EXPECT_LE (location_write_bytes (request), location_store_limits::write_bytes);
     }

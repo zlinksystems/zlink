@@ -360,10 +360,11 @@ class provider_location_repository_t final : public location_repository_t
         conflict
     };
     task_t<std::optional<bool>> matches_sealed_inventory (const store_put_t &root);
-    task_t<inventory_batch_result_t> write_inventory_batch (const std::string &scan_prefix,
-                                                            const store_put_t &root,
-                                                            std::vector<store_put_t> records,
-                                                            const std::vector<store_condition_t> &guards);
+    task_t<inventory_batch_result_t>
+    write_inventory_batch (const std::string &scan_prefix,
+                           const store_put_t &root,
+                           std::vector<store_put_t> records,
+                           const std::vector<store_condition_t> &guards);
 
     task_t<bool> write_inventory (const aggregate_fence_t &fence,
                                   const std::vector<aggregate_participant_t> &participants,

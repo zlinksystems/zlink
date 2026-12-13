@@ -1811,7 +1811,8 @@ task_t<bool> provider_location_repository_t::write_inventory (
             throw std::invalid_argument ("aggregate inventory participant exceeds batch limits");
         if (batch.size () + 3 + guards.size () > location_store_limits::write_keys
             || batch_bytes + pair_bytes > location_store_limits::write_bytes) {
-            const auto written = co_await write_inventory_batch (prefix, root, std::move (batch), guards);
+            const auto written =
+              co_await write_inventory_batch (prefix, root, std::move (batch), guards);
             if (written != inventory_batch_result_t::written)
                 co_return written == inventory_batch_result_t::sealed;
             batch.clear ();
@@ -1822,7 +1823,8 @@ task_t<bool> provider_location_repository_t::write_inventory (
         batch_bytes += pair_bytes;
     }
     if (!batch.empty ()) {
-        const auto written = co_await write_inventory_batch (prefix, root, std::move (batch), guards);
+        const auto written =
+          co_await write_inventory_batch (prefix, root, std::move (batch), guards);
         if (written != inventory_batch_result_t::written)
             co_return written == inventory_batch_result_t::sealed;
     }
@@ -1830,7 +1832,8 @@ task_t<bool> provider_location_repository_t::write_inventory (
         std::vector<store_put_t> records;
         records.push_back (
           {key_inventory_page (fence, page.body), to_bytes (page.body.dump ()), std::nullopt});
-        const auto written = co_await write_inventory_batch (prefix, root, std::move (records), guards);
+        const auto written =
+          co_await write_inventory_batch (prefix, root, std::move (records), guards);
         if (written != inventory_batch_result_t::written)
             co_return written == inventory_batch_result_t::sealed;
     }
@@ -3407,8 +3410,7 @@ provider_location_repository_t::publish_retarget (const authority_key_t &authori
         // the inventory is written only while the reservation row is still missing.
         const std::vector<store_condition_t> authority_guard{
           version_condition (authority_key, authority_version)};
-        if (!co_await write_inventory (fence, reservation.participants, inventory,
-                                       authority_guard))
+        if (!co_await write_inventory (fence, reservation.participants, inventory, authority_guard))
             co_return co_await authority_conflict (authority_key,
                                                    co_await _store.read (authority_key));
         store_write_request_t reserve{
