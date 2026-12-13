@@ -476,6 +476,9 @@ void test_connection_limit_reclaims_resources ()
             reset_client (client);
         }
         wait_until ([] { return active_msquic_connections () == 0; });
+        printf ("QUIC limit wave=%d connections closed, %s idle=%zu now=%zu\n", wave,
+                test_process_handle_metric (), idle_handles, test_process_handle_count ());
+        fflush (stdout);
         // MsQuic closes datapath sockets on its own thread after the
         // connection counters drop, so wait for the OS resources themselves.
         wait_until ([&] { return test_process_handle_count () == idle_handles; });
