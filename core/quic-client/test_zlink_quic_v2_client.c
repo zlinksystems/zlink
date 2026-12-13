@@ -21,11 +21,13 @@ static void test_cross_platform_v2 (void)
 {
     client = zlink_quic_client_create (&config);
     TEST_ASSERT_NOT_NULL (client);
-    uint8_t token[ZLINK_QUIC_CONNECT_TOKEN_BYTES];
-    v2_fill (token, sizeof token, trial);
-    TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_connect (client, token, sizeof token));
+    TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_connect (client));
     zlink_quic_packet_event packet = expect_client_event (ZLINK_QUIC_CONNECTED);
     zlink_quic_event_release (&packet.event);
+
+    uint8_t auth[v2_packet_prefix + v2_token_bytes] = {0, 0, 0, 0, v2_token_bytes >> 8, 0};
+    v2_fill (auth + v2_packet_prefix, v2_token_bytes, trial);
+    TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_send (client, auth, sizeof auth));
 
     for (unsigned exchange = 1; exchange <= v2_exchange_count; ++exchange) {
         uint8_t frame[v2_packet_prefix + v2_max_payload];

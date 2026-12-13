@@ -8,8 +8,6 @@
 extern "C" {
 #endif
 
-#define ZLINK_QUIC_CONNECT_TOKEN_BYTES 2048
-
 typedef struct zlink_quic_client zlink_quic_client;
 
 /* §5.1 (3): The pending reliable byte budget has no room for this send. */
@@ -104,13 +102,14 @@ typedef enum zlink_quic_disconnect_reason {
  * mandatory DATAGRAM support. */
 zlink_quic_client *zlink_quic_client_create(const zlink_quic_client_config *config);
 
-/* §5.1 (2): Copies exactly 2,048 bytes and starts the handshake. The module
- * sends the token as the first reliable message after the handshake. Poll
- * reports the connection outcome. Use a new token for every attempt.
- * Returns 0, or -1 with errno EINVAL (token NULL or not 2,048 bytes),
- * EALREADY (an attempt has not reported DISCONNECTED yet), ENOMEM, or
+/* §5.1 (2): "Starts the handshake. Once TLS verification, ALPN and DATAGRAM
+ * negotiation are complete, it emits CONNECTED once. CONNECTED means the
+ * transport is ready and does not perform authentication." The connector
+ * sends the authentication request as the first reliable message if QUIC
+ * wins the fallback race. Poll reports the connection outcome.
+ * Returns 0, or -1 with errno EALREADY while an attempt is active, ENOMEM, or
  * EFAULT (§5.1 (7): released or unknown handle). */
-int zlink_quic_client_connect(zlink_quic_client *client, const uint8_t *token, size_t token_len);
+int zlink_quic_client_connect(zlink_quic_client *client);
 
 /* §5.1 (3, 7, 9): Copies one complete reliable PACKET (big-endian u16 header
  * size, u32 body size, header, body) and queues it for the I/O thread. Returns
