@@ -5,6 +5,7 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkMessageSerializer;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkBoundSessionSendCall;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
@@ -22,7 +23,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
     private final ZLinkInternalSpotNode spotNode;
-    private ZLinkBackendActorRef actorRef;
     private final ZLinkMessageSerializer serializer;
     private final ZLinkActorRuntime actorRuntime;
     private final ZLinkActor actor;
@@ -34,7 +34,6 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
 
     ZLinkNativeBoundSessionRuntime(
             ZLinkInternalSpotNode spotNode,
-            ZLinkBackendActorRef actorRef,
             ZLinkMessageSerializer serializer,
             ZLinkActorRuntime actorRuntime,
             ZLinkActor actor,
@@ -44,7 +43,6 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
             ZLinkStreamCodec defaultCodec,
             ZLinkRelayMetadataPolicy metadataPolicy) {
         this.spotNode = spotNode;
-        this.actorRef = actorRef;
         this.serializer = serializer;
         this.actorRuntime = actorRuntime;
         this.actor = actor;
@@ -63,10 +61,6 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
     @Override
     public RoutingId sessionRid() {
         return sourceSessionRid;
-    }
-
-    void updateActorRef(ZLinkBackendActorRef actorRef) {
-        this.actorRef = actorRef;
     }
 
     @Override
@@ -180,7 +174,13 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
                 return duplicate;
             }
             try (var flowScope = actorRuntime.enterApplicationFlow()) {
-                ZLinkBackendActorRef currentActorRef = actorRuntime.actorRef(actor);
+                ZLinkBackendActorRef currentActorRef;
+                try {
+                    currentActorRef = actorRuntime.actorRefForBoundPush(actor);
+                } catch (ZLinkFrameworkException failure) {
+                    payload.close();
+                    return CompletableFuture.failedFuture(failure);
+                }
                 byte[] frameBytes;
                 Message message = payload.detachFirst();
                 try {

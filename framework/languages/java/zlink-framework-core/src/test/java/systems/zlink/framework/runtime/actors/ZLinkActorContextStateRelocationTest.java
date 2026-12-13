@@ -67,7 +67,6 @@ final class ZLinkActorContextStateRelocationTest {
         var bound =
                 new ZLinkNativeBoundSessionRuntime(
                         node,
-                        ref,
                         null,
                         null,
                         null,
@@ -209,7 +208,6 @@ final class ZLinkActorContextStateRelocationTest {
         return state.bindSession(
                 new ZLinkNativeBoundSessionRuntime(
                         node,
-                        state.actorRef(),
                         null,
                         null,
                         null,

@@ -141,6 +141,7 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                 stream,
                 sessionRid,
                 actorRuntime,
+                actor,
                 encoded.payload().getFirst(),
                 options,
                 actorSlot,
@@ -161,6 +162,7 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
             ZLinkBackendStreamSocket stream,
             RoutingId sessionRid,
             ZLinkActorRuntime actorRuntime,
+            ZLinkActor actor,
             Message payload,
             ZLinkBoundSessionSendOptions options,
             ZLinkSessionActorsRuntime.ActorSlot actorSlot,
@@ -171,6 +173,7 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                 ZLinkBackendStreamSocket stream,
                 RoutingId sessionRid,
                 ZLinkActorRuntime actorRuntime,
+                ZLinkActor actor,
                 Message payload,
                 ZLinkBoundSessionSendOptions options,
                 ZLinkSessionActorsRuntime.ActorSlot actorSlot,
@@ -179,6 +182,7 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                     stream,
                     sessionRid,
                     actorRuntime,
+                    actor,
                     payload,
                     options,
                     actorSlot,
@@ -191,6 +195,7 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                     stream,
                     sessionRid,
                     actorRuntime,
+                    actor,
                     payload,
                     options.withPacketName(packetName),
                     actorSlot,
@@ -204,6 +209,7 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                     stream,
                     sessionRid,
                     actorRuntime,
+                    actor,
                     payload,
                     options.withMetadata(key, value),
                     actorSlot,
@@ -217,6 +223,7 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                     stream,
                     sessionRid,
                     actorRuntime,
+                    actor,
                     payload,
                     options.withUnreliableChannel(channel),
                     actorSlot,
@@ -233,6 +240,11 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
             int channel = options.unreliableChannel();
             try (ZLinkFlowContext.Scope flowScope =
                     actorRuntime != null ? actorRuntime.enterApplicationFlow() : null) {
+                var destroyed = ZLinkActorRuntime.boundPushDestroyFailure(actor);
+                if (destroyed != null) {
+                    payload.close();
+                    return CompletableFuture.failedFuture(destroyed);
+                }
                 ZLinkStreamHeader header = metadataPolicy.actorToSession(options).header();
                 if (actorSlot.number() != 0) {
                     header = header.withActorSlot(actorSlot.number());

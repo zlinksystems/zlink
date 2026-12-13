@@ -27,6 +27,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdmissionKey;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendObject;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
@@ -524,6 +525,86 @@ final class ZLinkBoundSessionSendCallContractTest {
         assertEquals(2, relayed.size());
         assertEquals(java.util.List.of(-1, 255), channels);
         org.junit.jupiter.api.Assertions.assertArrayEquals(relayed.get(0), relayed.get(1));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 7})
+    void boundPushAfterDestroyReportsMissingAuthority(int channel) throws Exception {
+        var sends = new AtomicInteger();
+        var node = spotNode(sends, true);
+        var actors =
+                new ZLinkActorRuntime(
+                        node,
+                        Map.of("probe", ProbeFactory.class),
+                        Map.of(),
+                        Duration.ofSeconds(1),
+                        Duration.ofSeconds(1),
+                        new ZLinkJsonMessageSerializer(),
+                        ZLinkHandlerActivator.reflection(),
+                        ZLinkStreamCodec.RAW,
+                        unusedAdmission());
+        try {
+            var actor =
+                    actors.getOrCreateLocalActor("destroy-push", ZLinkActor.class)
+                            .toCompletableFuture()
+                            .join()
+                            .orElseThrow();
+            var ref = actors.currentRef(actor);
+            var unbound = actor.context().boundSession();
+            assertPushFailure(ZLinkFrameworkErrorKind.INVALID_OPERATION, unbound, channel);
+
+            var route = node.boundSessionRoute(ref).orElseThrow();
+            actors.bindNativeSession(
+                            actor, node, ref, route.sessionOwnerNodeRid(), route.sessionRid())
+                    .toCompletableFuture()
+                    .join();
+            var bound = actor.context().boundSession();
+            var stream = (ZLinkBackendStreamSocket) Proxy.newProxyInstance(
+                    getClass().getClassLoader(),
+                    new Class<?>[] {ZLinkBackendStreamSocket.class},
+                    (proxy, method, arguments) -> {
+                        sends.incrementAndGet();
+                        return CompletableFuture.completedFuture(null);
+                    });
+            var local =
+                    new ZLinkBoundSessionRuntime(
+                            stream,
+                            node,
+                            route.sessionRid(),
+                            ref.actorId(),
+                            new ZLinkJsonMessageSerializer(),
+                            actors,
+                            actor,
+                            new ZLinkSessionActorsRuntime.ActorSlot(0, 0),
+                            ZLinkStreamCodec.RAW,
+                            ZLinkRelayMetadataPolicy.EMPTY);
+
+            actors.destroyFromEntrySpot(ref.nodeRid(), actor)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            assertTrue(actors.localActor(ref.actorId()).isEmpty());
+
+            assertAll(
+                    () -> assertPushFailure(ZLinkFrameworkErrorKind.NOT_FOUND, bound, channel),
+                    () -> assertPushFailure(ZLinkFrameworkErrorKind.NOT_FOUND, local, channel),
+                    () -> assertPushFailure(ZLinkFrameworkErrorKind.NOT_FOUND, unbound, channel),
+                    () -> assertPushFailure(
+                            ZLinkFrameworkErrorKind.NOT_FOUND,
+                            actor.context().boundSession(),
+                            channel),
+                    () -> assertEquals(0, sends.get()));
+        } finally {
+            actors.close();
+        }
+    }
+
+    private static void assertPushFailure(
+            ZLinkFrameworkErrorKind expected, ZLinkBoundSession session, int channel) {
+        var call = session.send("payload");
+        var submission =
+                (channel < 0 ? call : call.unreliable(channel)).submit().toCompletableFuture();
+        var failure = assertThrows(CompletionException.class, submission::join);
+        assertEquals(expected, ((ZLinkFrameworkException) failure.getCause()).kind());
     }
 
     @ParameterizedTest

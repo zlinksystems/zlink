@@ -3320,12 +3320,27 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     }
 
     public ZLinkBackendActorRef actorRef(ZLinkActor actor) {
+        return refFor(actor);
+    }
+
+    ZLinkBackendActorRef actorRefForBoundPush(ZLinkActor actor) {
         DefaultActorContext context = actorRegistry.context(actor);
-        if (context == null) {
-            throw new ZLinkConfigurationException(
-                    "actor is not managed by this runtime: " + actor.context().actorId());
+        ZLinkBackendActorRef ref = context == null ? null : context.actorRef();
+        if (ref != null) {
+            return ref;
         }
-        return context.actorRef();
+        var destroyed = boundPushDestroyFailure(actor);
+        if (destroyed != null) {
+            throw destroyed;
+        }
+        throw new ZLinkConfigurationException(
+                "actor is not managed by this runtime: " + actor.context().actorId());
+    }
+
+    static ZLinkFrameworkException boundPushDestroyFailure(ZLinkActor actor) {
+        return actor != null && actor.context() instanceof DefaultActorContext context
+                ? context.state.boundPushDestroyFailure()
+                : null;
     }
 
     public boolean canRouteRemoteJoinedSpot(String spotId) {
@@ -4699,7 +4714,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         ZLinkNativeBoundSessionRuntime boundSession =
                 new ZLinkNativeBoundSessionRuntime(
                         spotNode,
-                        actorRef,
                         serializer,
                         this,
                         actor,
@@ -5452,10 +5466,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         CompletionStage<Void> rebindNativeActor(
                 ZLinkBackendActorRef targetActor, Duration timeout) {
             return state.rebindNativeActor(targetActor, timeout);
-        }
-
-        void updateNativeBoundSessionActorRef(ZLinkBackendActorRef targetActor) {
-            state.updateNativeBoundSessionActorRef(targetActor);
         }
 
         boolean hasBoundSession() {

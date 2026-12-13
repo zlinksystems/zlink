@@ -9,30 +9,22 @@ import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
-/**
- * The bound session an Actor gets while it has no binding.
- *
- * <p>Spec 04-actor-model §8.1: an operation needing a bound session with no valid binding ends with
- * {@code InvalidOperation}, and the failure surfaces at the call's terminal like every other call
- * failure — not thrown by the accessor that creates the call. Returning this instead of throwing
- * from {@code boundSession()} keeps the JVM surface the same as the other languages, where {@code
- * exceptionally} observes the failure and no {@code try} is needed around the accessor.
- */
+/** Reports bound push failures at the terminal while the Actor has no binding. */
 final class ZLinkUnboundSession implements ZLinkBoundSession {
-    private final String actorId;
+    private final ZLinkActorContextState state;
 
-    ZLinkUnboundSession(String actorId) {
-        this.actorId = actorId;
+    ZLinkUnboundSession(ZLinkActorContextState state) {
+        this.state = state;
     }
 
     @Override
     public ZLinkBoundSessionSendCall send(Object message) {
-        return new UnboundSendCall(actorId);
+        return new UnboundSendCall(state);
     }
 
     @Override
     public CompletionStage<Void> disconnect() {
-        return CompletableFuture.failedFuture(failure(actorId));
+        return CompletableFuture.failedFuture(failure(state.actorId()));
     }
 
     private static ZLinkFrameworkException failure(String actorId) {
@@ -41,13 +33,8 @@ final class ZLinkUnboundSession implements ZLinkBoundSession {
                 "actor has no bound session: " + actorId);
     }
 
-    private static final class UnboundSendCall implements ZLinkBoundSessionSendCall {
-        private final String actorId;
-
-        UnboundSendCall(String actorId) {
-            this.actorId = actorId;
-        }
-
+    private record UnboundSendCall(ZLinkActorContextState state)
+            implements ZLinkBoundSessionSendCall {
         @Override
         public ZLinkBoundSessionSendCall metadata(String key, String value) {
             return this;
@@ -61,7 +48,9 @@ final class ZLinkUnboundSession implements ZLinkBoundSession {
 
         @Override
         public CompletionStage<Void> submit() {
-            return CompletableFuture.failedFuture(failure(actorId));
+            var destroyed = state.boundPushDestroyFailure();
+            return CompletableFuture.failedFuture(
+                    destroyed == null ? failure(state.actorId()) : destroyed);
         }
     }
 }
