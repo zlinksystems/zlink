@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime.internal.locations;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -698,7 +697,6 @@ final class ZLinkAggregateInventoryStoreTest {
                         .store(fence, participants, () -> false)
                         .toCompletableFuture()
                         .join();
-        var inventoryBefore = inventoryItems(backing, fence);
         var provider = new ParticipantVersionRaceProvider(backing, false, true);
 
         var failure =
@@ -720,7 +718,8 @@ final class ZLinkAggregateInventoryStoreTest {
         assertTrue(
                 provider.targetReadAfterVersionBump,
                 "changed participant bytes must be read again before deletion");
-        assertInventoryUnchanged(inventoryBefore, inventoryItems(backing, fence));
+        assertInventoryUnchanged(
+                provider.inventoryAtLastVersionBump, inventoryItems(backing, fence));
     }
 
     @Test
@@ -742,7 +741,6 @@ final class ZLinkAggregateInventoryStoreTest {
                         .store(fence, participants, () -> false)
                         .toCompletableFuture()
                         .join();
-        var inventoryBefore = inventoryItems(backing, fence);
         var provider = new ParticipantVersionRaceProvider(backing, true, false);
 
         var failure =
@@ -762,7 +760,8 @@ final class ZLinkAggregateInventoryStoreTest {
                 systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
                 frameworkFailure.kind());
         assertTrue(provider.versionBumps > 1);
-        assertInventoryUnchanged(inventoryBefore, inventoryItems(backing, fence));
+        assertInventoryUnchanged(
+                provider.inventoryAtLastVersionBump, inventoryItems(backing, fence));
     }
 
     private static List<systems.zlink.framework.locationprovider.ZLinkStoreScanItem> inventoryItems(
@@ -807,6 +806,7 @@ final class ZLinkAggregateInventoryStoreTest {
         private int versionBumps;
         private int targetReadCount;
         private boolean targetReadAfterVersionBump;
+        private List<ZLinkStoreScanItem> inventoryAtLastVersionBump = List.of();
 
         private ParticipantVersionRaceProvider(
                 ZLinkLocationStore delegate, boolean changeEveryDelete, boolean changeBytes) {
@@ -861,6 +861,18 @@ final class ZLinkAggregateInventoryStoreTest {
                                 c)
                         .toCompletableFuture()
                         .join();
+                String key = target.key().value();
+                String prefix = key.substring(0, key.indexOf("participant:"));
+                inventoryAtLastVersionBump =
+                        ((ZLinkStoreScanPageResult)
+                                        delegate.scan(
+                                                        new ZLinkStoreScanRequest(
+                                                                prefix, null, 1_000),
+                                                        c)
+                                                .toCompletableFuture()
+                                                .join())
+                                .value()
+                                .items();
             }
             return delegate.write(request, c);
         }
