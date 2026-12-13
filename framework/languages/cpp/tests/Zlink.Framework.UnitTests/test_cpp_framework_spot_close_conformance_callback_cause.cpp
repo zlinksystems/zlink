@@ -198,7 +198,7 @@ TEST (LocalCallbackCause, PublicUserSpotOnCreatePreservesEmptyApplicationExcepti
     EXPECT_EQ (failed->reply.header.terminal_result, 105u);
     EXPECT_EQ (
       failed->reply.header.failure_code,
-      static_cast<std::uint32_t> (zf::runtime::protocol::framework_error_code::spotCreateFailed));
+      static_cast<std::uint32_t> (zf::runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED));
 }
 
 void verify_actor_callback_cause (bool factory_failure)

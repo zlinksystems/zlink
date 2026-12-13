@@ -995,7 +995,7 @@ struct envelope_part_t
         }
     }
 };
-template <std::size_t Count> struct envelope_parts_t
+struct envelope_parts_t
 {
     std::array<envelope_part_t, 2> messages;
     const auto *parts () const noexcept { return &messages; }
@@ -1070,32 +1070,6 @@ auto decode_application_payload_bytes (std::span<const std::uint8_t> bytes,
     return retain_body (packet_name, content_type, body, flow_id, flow_origin);
 }
 } // namespace
-
-zlink::message_t encode_application_frame (const zlink::message_t &frame)
-{
-    const envelope_parts_t<1> payload{
-      {envelope_part_t{frame.size (), nullptr, frame.bytes ()}}, std::nullopt, std::nullopt};
-    return encode_application_payload_into<native_wire_writer_t> (payload).take ();
-}
-
-std::optional<std::span<const std::uint8_t>>
-decode_application_frame (std::span<const std::uint8_t> bytes)
-{
-    return decode_application_payload_bytes (
-      bytes, false,
-      [] (auto packet, auto content, auto body, auto,
-          auto) -> std::optional<std::span<const std::uint8_t>> {
-          if (!framework_multipart_profile (packet, content))
-              throw service_wire_error_t ("framework application payload profile is unsupported");
-          std::span<const std::uint8_t> frame;
-          const bool accepted = read_application_parts_bytes (
-            body, [] (auto) {}, [&] (auto part) { frame = part; },
-            [] (auto count) { return count == 1; });
-          if (!accepted)
-              return std::nullopt;
-          return frame;
-      });
-}
 
 application_payload_t decode_application_payload (std::span<const std::uint8_t> bytes,
                                                   bool capture_flow)

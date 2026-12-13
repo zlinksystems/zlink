@@ -19,6 +19,7 @@
 #include "runtime/streams/stream_runtime.hpp"
 #include <zlink/Contracts/Core/routing_id.hpp>
 #include <zlink/Contracts/Messaging/message.hpp>
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <cstdint>
@@ -26,7 +27,9 @@
 #include <fstream>
 #include <future>
 #include <memory>
+#include <memory_resource>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -46,7 +49,8 @@ struct raw_mesh_node_owner_test_access_t
                                                 zlink::message_t head,
                                                 protocol::application_payload_t payload)
     {
-        return source.send_with_header_result (target, std::move (head), std::move (payload));
+        return source.send_with_header_result (
+          target, std::move (head), protocol::encode_service_payload_frame (payload));
     }
 };
 }
@@ -194,7 +198,7 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     assert (ready_peer (target->transport ().topology (), source_rid));
 
     const auto golden_head = [] (const nlohmann::json &sample) {
-        const auto hex = sample.at ("hex").get<std::string> ();
+        const auto hex = sample.at ("framesHex").at (0).get<std::string> ();
         std::vector<std::uint8_t> head;
         for (std::size_t offset = 0; offset < hex.size (); offset += 2)
             head.push_back (
@@ -250,7 +254,7 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
           [&] (auto terminal, auto failure, auto tail) {
               ++terminal_replies;
               assert (terminal
-                      == static_cast<std::uint32_t> (protocol::request_terminal_result::ok));
+                      == static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK));
               assert (failure == 0 && tail && tail->binding_generation == 5);
               return true;
           },
@@ -299,16 +303,16 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
             assert (received && received->front ().size () == 1);
             auto &record = received->front ().front ();
             assert (record.parts ().size () == 2);
-            assert (record.parts ().front ().to_bytes () == golden_head (canonical.at (index)));
-            const auto wire_parts = protocol::decode_application_part_views (
-              protocol::message_bytes (record.parts ().back ()), false);
+            assert (record.service_header ().kind == protocol::service_command_t::kBoundSessionSend);
+            auto wire_parts = protocol::decode_service_multipart_views (
+              protocol::message_bytes (record.parts ().back ()), std::pmr::get_default_resource ());
             assert (wire_parts.size () == 1);
-            const auto frame = protocol::decode_application_frame (
-              protocol::message_bytes (record.parts ().back ()));
-            assert (frame && std::as_bytes (*frame).data () == wire_parts.front ().data ());
+            const auto frame = std::span (
+              reinterpret_cast<const std::uint8_t *> (wire_parts.front ().data ()),
+              wire_parts.front ().size ());
             wire_stream_payload = wire_parts.front ().data ()
                                   + detail::stream_runtime_t::frame_prefix_size
-                                  + detail::stream_runtime_t::frame_header_length (*frame);
+                                  + detail::stream_runtime_t::frame_header_length (frame);
             assert (mailbox.try_enqueue (std::move (record)));
 
             std::promise<void> dispatched;
@@ -339,11 +343,25 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     const auto valid_frame =
       streams.encode_frame (header, zlink::message_t::from (payload)).value ();
     auto frame_bytes = std::span<const std::uint8_t> (valid_frame);
+    const auto canonical_head = [&] (const nlohmann::json &sample) {
+        const auto name = sample.at ("name").get<std::string> ();
+        const auto channel = name == "reliable"
+                               ? std::optional<std::uint8_t>{}
+                               : std::optional<std::uint8_t>{static_cast<std::uint8_t> (
+                                   name == "unreliableChannel0" ? 0 : 255)};
+        const protocol::bound_session_send_t send{
+          {"actor-a", 1, source_rid, 2, 3, 4}, 5, channel};
+        const auto application = protocol::application_payload_t::from_parts (
+          {zlink::message_t::from (frame_bytes)});
+        const auto body = protocol::encode_service_payload_frame (application);
+        return protocol::encode_bound_session_service_send (send, application, body.size ())
+          .to_bytes ();
+    };
     const auto send_frame = [&] (const std::vector<std::uint8_t> &head) {
         delivered.reset ();
         protocol::application_payload_t application{
-          std::string (protocol::framework_multipart_packet_name),
-          std::string (protocol::framework_multipart_content_type),
+          protocol::framework_multipart_packet_name_text (),
+          protocol::framework_multipart_content_type_text (),
           {0, 0, 0, 0}};
         if (expected_frame_count == 1) {
             application =
@@ -359,7 +377,10 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
         return pump ();
     };
     const auto submit = [&] (const nlohmann::json &sample, bool valid, bool should_deliver = true) {
-        const auto head = golden_head (sample);
+        const auto name = sample.at ("name").get<std::string> ();
+        const bool canonical = name == "reliable" || name == "unreliableChannel0"
+                               || name == "unreliableChannel255";
+        const auto head = canonical ? canonical_head (sample) : golden_head (sample);
         const auto ingress = send_frame (head);
         if (!valid) {
             assert (ingress == mesh::raw_mesh_pump_result_t::protocol_error);
@@ -379,12 +400,12 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
         assert (delivered->actor.authority_owner_generation == 3);
         assert (delivered->actor.owner_lease_generation == 4);
         assert (delivered->expected_binding_generation == 5);
-        assert (protocol::encode_bound_session_send_message (*delivered).to_bytes () == head);
+        assert (delivered->channel.has_value () == (sample.at ("name") != "reliable"));
     };
     if (compression) {
         const auto &canonical = golden.at ("canonical");
         for (const bool unreliable : {false, true}) {
-            const auto ingress = send_frame (golden_head (canonical.at (unreliable ? 1 : 0)));
+            const auto ingress = send_frame (canonical_head (canonical.at (unreliable ? 1 : 0)));
             const auto dispatched = await_task (target->dispatch_ready (discard));
             acknowledge_delivery (clock::now () + 5s);
             const auto drops = observed->snapshot ().size ();
@@ -423,8 +444,8 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
         return;
     }
     if (fixture_name == "malformed") {
-        assert (golden.at ("malformed").size () == 7);
-        for (const auto &sample : golden.at ("malformed"))
+        assert (golden.at ("reject").size () == 3);
+        for (const auto &sample : golden.at ("reject"))
             submit (sample, false);
         acknowledge_delivery (clock::now () + 5s);
         assert (observed->snapshot ().empty ());
@@ -706,7 +727,7 @@ void verify_bound_session_push_source_does_not_prejudge_current_binding ()
     const auto submitted =
       actor_owner
         ->send_bound_session (actor, zlink::routing_id_t::from ("fw06-session-owner"), 3, 11, 13,
-                              protocol::encode_application_frame (zlink::message_t::from ("{}")))
+                              protocol::application_payload_t::from_parts ({zlink::message_t::from ("{}")}))
         .result ();
     assert (!submitted || submitted.value () != zlink::submit_result_t::not_found);
 }

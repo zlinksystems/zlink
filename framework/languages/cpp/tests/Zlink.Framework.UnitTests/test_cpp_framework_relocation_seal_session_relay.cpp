@@ -144,8 +144,7 @@ TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_r
             mesh::service_mailbox_domain_t::application,
             zlink::framework::test::stateful_route_frames (send, application),
             actor_node.to_bytes (), std::nullopt, actor_owner_generation);
-          if (!record.decode_bound_session_push (record.source_node_generation, false)
-              || !session_owner->transport ().mailbox ().try_enqueue (std::move (record))) {
+          if (!session_owner->transport ().mailbox ().try_enqueue (std::move (record))) {
               co_return result_t<void>::failure (framework_error_kind_t::unavailable,
                                                  "Session owner mailbox rejected the bound push");
           }

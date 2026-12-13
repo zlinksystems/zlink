@@ -812,14 +812,33 @@ public_host_runtime_t::dispatch_bound_session_send (mesh::service_mailbox_record
     if (!operations.send)
         co_return false;
     const auto &descriptor = wire.payload_descriptor ();
-    const auto application = protocol::application_payload_t::from_service_frame (
-      descriptor.packet_name (), descriptor.content_type (), mailbox_record.parts ().back ().copy ());
-    auto parts = protocol::decode_application_parts (application);
-    if (parts.size () != 1)
+    auto application = protocol::application_payload_t::from_service_frame (
+      descriptor.packet_name (), descriptor.content_type (),
+      std::move (mailbox_record.body_parts ().front ()));
+    std::array<std::span<const std::byte>, 2> views{};
+    if (protocol::decode_application_part_views (application, views) != 1)
         co_return false;
-    auto frame = detail::stream_runtime_t::decode_frame (
-      protocol::message_bytes (parts.front ()),
-      detail::message_flow_tracer_t (_options.mesh.dispatch).flow_tracing ());
+    const auto frame_bytes = std::span (
+      reinterpret_cast<const std::uint8_t *> (views.front ().data ()), views.front ().size ());
+    auto [header, payload] = detail::stream_runtime_t::decode_frame_view (
+      frame_bytes, detail::message_flow_tracer_t (_options.mesh.dispatch).flow_tracing ());
+    if (record.channel
+        && (header.flags () & detail::stream_header_flags_t::payload_compressed)
+             != detail::stream_header_flags_t::none)
+        co_return false;
+    zlink::message_t retained;
+    if (!payload.empty ()) {
+        auto owner = std::make_unique<protocol::application_payload_t> (std::move (application));
+        retained = zlink::advanced::external_message_t::from (
+          std::span<std::uint8_t> (const_cast<std::uint8_t *> (payload.data ()),
+                                   payload.size ()),
+          [] (void *, void *hint) { delete static_cast<protocol::application_payload_t *> (hint); },
+          owner.get ());
+        if (!retained.valid ())
+            throw std::bad_alloc ();
+        owner.release ();
+    }
+    auto frame = std::pair{std::move (header), std::move (retained)};
     const auto submitted = co_await _sessions.submit_outbound (
       record.actor.actor_id, record.actor.object_generation, record.expected_binding_generation,
       _options.mesh.dispatch, [&] (const stateful::stream_binding_t &binding, auto *reason) {

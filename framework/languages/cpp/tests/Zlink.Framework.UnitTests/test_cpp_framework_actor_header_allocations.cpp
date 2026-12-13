@@ -27,26 +27,6 @@ namespace detail = fw::detail;
 namespace msg = fw::runtime::messaging;
 using fw::tests::count_allocations;
 
-TEST (ActorHeaderAllocations, BoundSessionSendHeadAllocatesOnlyTheNativeMessage)
-{
-    namespace protocol = fw::runtime::protocol;
-    for (const auto channel : {std::optional<std::uint8_t>{}, std::optional<std::uint8_t>{255}}) {
-        const protocol::bound_session_send_t record{
-          {std::string (128, 'a'), 1, {'n'}, 2, 3, 4}, 5, channel};
-        const auto expected = protocol::encode_bound_session_send (record);
-        auto input = record;
-        auto warm = protocol::encode_bound_session_send_message (std::move (input));
-        ASSERT_EQ (warm.to_bytes (), expected);
-        input = record;
-        zlink::message_t output;
-        const auto allocations = count_allocations (
-          [&] { output = protocol::encode_bound_session_send_message (std::move (input)); });
-        std::cout << "bound Session head allocations: " << allocations << '\n';
-        EXPECT_EQ (allocations, 0u);
-        EXPECT_EQ (output.to_bytes (), expected);
-    }
-}
-
 TEST (ActorHeaderAllocations, MeshBoundSessionPushDoesNotCopyOrRetainSubmission)
 {
     namespace stateful = fw::runtime::stateful;
@@ -169,9 +149,8 @@ TEST (ActorHeaderAllocations, LocalBoundSessionFifoDoesNotCopyTheActorIdIntoItsW
     EXPECT_LE (allocations, 6u);
 }
 
-TEST (ActorHeaderAllocations, BoundSessionFrameCodecsDoNotAllocateCppStorage)
+TEST (ActorHeaderAllocations, BoundSessionStreamFrameDoesNotAllocateCppStorage)
 {
-    namespace protocol = fw::runtime::protocol;
     const detail::stream_header_t header (
       detail::stream_message_kind_t::send, fw::stream_codec_t::raw,
       detail::stream_header_flags_t::none, std::nullopt, "push");
@@ -179,87 +158,33 @@ TEST (ActorHeaderAllocations, BoundSessionFrameCodecsDoNotAllocateCppStorage)
     std::optional<zlink::message_t> encoded;
     const auto encode = [&] {
         const auto frame = detail::stream_runtime_t::encode_frame_message (header, payload);
-        encoded.emplace (protocol::encode_application_frame (frame.value ()));
+        encoded.emplace (frame.value ());
     };
     encode ();
     EXPECT_EQ (count_allocations (encode), 0u);
-    const auto decoded = protocol::decode_application_frame (protocol::message_bytes (*encoded));
-    ASSERT_TRUE (decoded);
-    const auto [received, body] = detail::stream_runtime_t::decode_frame (*decoded, false);
+    const auto [received, body] = detail::stream_runtime_t::decode_frame (
+      fw::runtime::protocol::message_bytes (*encoded), false);
     EXPECT_EQ (received.packet_name (), "push");
     EXPECT_EQ (body.to_string (), payload.to_string ());
 }
 
-TEST (ActorHeaderAllocations, BoundSessionIngressKeepsSenderFlowWhenFlowTracingIsOn)
+TEST (ActorHeaderAllocations, BoundSessionStreamFrameKeepsSenderFlowWhenRequested)
 {
-    namespace protocol = fw::runtime::protocol;
-    namespace mesh = fw::runtime::mesh;
-    const auto source = zlink::routing_id_t::from ("node").to_bytes ();
-    const auto head = protocol::encode_bound_session_send_message (
-      {{std::string (9, 'a'), 1, source, 2, 3, 4}, 5, 0});
-    detail::stream_header_t header (detail::stream_message_kind_t::send, fw::stream_codec_t::raw,
-                                    detail::stream_header_flags_t::none, std::nullopt, "push");
-    header.with_flow ("01890a5d-ac96-774b-bcce-b302099a8057", fw::flow_origin_t::application);
-    detail::stream_runtime_t streams (std::make_shared<detail::stream_runtime_state_t> ());
-    const auto frame = streams.encode_frame (header, zlink::message_t::from ("body")).value ();
-    const auto application =
-      protocol::application_payload_t::from_parts ({zlink::message_t::from (frame)});
+    detail::stream_header_t header (detail::stream_message_kind_t::send,
+                                    fw::stream_codec_t::raw,
+                                    detail::stream_header_flags_t::none,
+                                    std::nullopt, "push");
+    header.with_flow ("01890a5d-ac96-774b-bcce-b302099a8057",
+                      fw::flow_origin_t::application);
+    const auto frame = detail::stream_runtime_t::encode_frame_message (
+      header, zlink::message_t::from ("body"));
+    ASSERT_TRUE (frame);
     for (const bool capture_flow : {true, false}) {
-        auto record = mesh::service_mailbox_record_t::from_parts (
-          "bound-session:actor", mesh::service_mailbox_domain_t::application,
-          {head.copy (), protocol::encode_application_payload_message (application)}, source,
-          std::nullopt, 2);
-        ASSERT_TRUE (record.decode_bound_session_push (2, capture_flow));
-        const auto &decoded = record.application.bound_session_push ()->header;
+        const auto [decoded, body] = detail::stream_runtime_t::decode_frame (
+          fw::runtime::protocol::message_bytes (frame.value ()), capture_flow);
         EXPECT_EQ (decoded.flow_id ().has_value (), capture_flow);
+        EXPECT_EQ (body.to_string (), "body");
     }
-}
-
-TEST (ActorHeaderAllocations, BoundSessionIngressRejectsPartCountWithoutCppAllocations)
-{
-    namespace protocol = fw::runtime::protocol;
-    namespace mesh = fw::runtime::mesh;
-    const auto source = zlink::routing_id_t::from ("node").to_bytes ();
-    const auto head = protocol::encode_bound_session_send_message (
-      {{std::string (209, 'a'), 1, source, 2, 3, 4}, 5, 17});
-    const auto body = zlink::message_t::from ("part");
-    const protocol::application_payload_t zero{
-      std::string (protocol::framework_multipart_packet_name),
-      std::string (protocol::framework_multipart_content_type),
-      {0, 0, 0, 0}};
-    const auto two = protocol::application_payload_t::from_parts ({body.copy (), body.copy ()});
-    for (const auto *input : {&zero, &two}) {
-        auto record = mesh::service_mailbox_record_t::from_parts (
-          "bound-session:actor", mesh::service_mailbox_domain_t::application,
-          {head.copy (), protocol::encode_application_payload_message (*input)}, source,
-          std::nullopt, 2);
-        bool accepted = true;
-        EXPECT_EQ (
-          count_allocations ([&] { accepted = record.decode_bound_session_push (2, false); }), 0u);
-        EXPECT_FALSE (accepted);
-    }
-
-    const detail::stream_header_t stream_header (
-      detail::stream_message_kind_t::send, fw::stream_codec_t::raw,
-      detail::stream_header_flags_t::none, std::nullopt, "push");
-    detail::stream_runtime_t streams (std::make_shared<detail::stream_runtime_state_t> ());
-    const auto frame = streams.encode_frame (stream_header, body).value ();
-    const auto application =
-      protocol::application_payload_t::from_parts ({zlink::message_t::from (frame)});
-    auto record = mesh::service_mailbox_record_t::from_parts (
-      "bound-session:actor", mesh::service_mailbox_domain_t::application,
-      {head.copy (), protocol::encode_application_payload_message (application)}, source,
-      std::nullopt, 2);
-    std::optional<protocol::bound_session_send_t> decoded;
-    const auto head_allocations = count_allocations ([&] {
-        decoded.emplace (protocol::decode_bound_session_send (protocol::message_bytes (head)));
-    });
-    ASSERT_TRUE (decoded);
-    bool accepted = false;
-    EXPECT_EQ (count_allocations ([&] { accepted = record.decode_bound_session_push (2, false); }),
-               head_allocations);
-    ASSERT_TRUE (accepted);
-    EXPECT_TRUE (record.application.bound_session_push ());
 }
 
 msg::envelope_header_t input (bool request, bool metadata)

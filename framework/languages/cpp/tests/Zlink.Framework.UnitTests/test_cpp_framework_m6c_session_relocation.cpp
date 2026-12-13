@@ -760,7 +760,7 @@ void test_application_relocation_remote_production_path (test_context_t &test,
                                   .value ();
         const auto push = await_task (target.native_node ().send_bound_session (
           actor, session_owner.status ().routing_id (), session_binding.binding_generation, 2, 9,
-          protocol::encode_application_frame (push_frame)));
+          protocol::application_payload_t::from_parts ({push_frame.copy ()})));
         test.require (push == zlink::submit_result_t::ok,
                       "first bound Actor push after relocation must succeed without a prior "
                       "target-to-Session peer (#1775)");
