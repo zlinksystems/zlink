@@ -104,6 +104,13 @@ internal static class PerCallAllocation
     ///     Two actions measured in alternating windows with a fixed JIT code version,
     ///     for tests that compare one against the other with Equal. Both
     ///     actions share a window, which is discarded if a GC overlaps either action.
+    ///     Returns the pair of the window whose difference (first - second) is smallest (the
+    ///     smaller window among equal differences), so
+    ///     Equal on the pair means min over windows of (first - second) == 0. Both actions run
+    ///     the same calls in every window, so a real per-call difference shows in every window
+    ///     and stays in that minimum. Picking each side's minimum separately could take the two
+    ///     values from a window that the current-thread counter under-read by different amounts
+    ///     (osx-arm64, #25: one window read 96-152 B low on both sides while seven matched).
     /// </summary>
     public static (long First, long Second) MinWindowPair(
         Action<int> first,
@@ -112,8 +119,8 @@ internal static class PerCallAllocation
         int windows = Windows
     )
     {
-        var minimumFirst = long.MaxValue;
-        var minimumSecond = long.MaxValue;
+        var hasPair = false;
+        (long First, long Second) selected = default;
         for (var window = 0; window < windows; window++)
         {
             var measurement = MeasureWindowAsync(() =>
@@ -132,12 +139,22 @@ internal static class PerCallAllocation
                 .GetResult();
             if (!measurement.IsValid)
                 continue;
-            minimumFirst = Math.Min(minimumFirst, measurement.Value.First);
-            minimumSecond = Math.Min(minimumSecond, measurement.Value.Second);
+            var pair = measurement.Value;
+            var difference = pair.First - pair.Second;
+            var selectedDifference = selected.First - selected.Second;
+            // Among equal differences keep the smaller window, so a one-time runtime allocation
+            // that landed on both sides of one window does not reach absolute checks.
+            if (
+                !hasPair
+                || difference < selectedDifference
+                || (difference == selectedDifference && pair.First < selected.First)
+            )
+                selected = pair;
+            hasPair = true;
         }
-        RequireMinimum(minimumFirst);
-        RequireMinimum(minimumSecond);
-        return (minimumFirst, minimumSecond);
+        if (!hasPair)
+            RequireMinimum(long.MaxValue);
+        return selected;
     }
 
     public static async Task<long> MinWindowAsync(
