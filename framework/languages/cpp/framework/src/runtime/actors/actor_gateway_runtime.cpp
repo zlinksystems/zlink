@@ -115,10 +115,11 @@ result_t<void> drain_bound_session_sends (
                     auto running = std::make_shared<task_t<result_t<void>>> ((*work) (state));
                     state->sync ([&] { pending->running = running; });
                     detail::observe_task_terminal (
-                      *running, [running, work, complete] (const result_t<result_t<void>> &terminal) {
+                      *running,
+                      [running, work, complete] (const result_t<result_t<void>> &terminal) {
                           complete (terminal ? terminal.value ()
                                              : detail::result_access_t::failure<void> (
-                                               terminal.exception ()));
+                                                 terminal.exception ()));
                       });
                 }
                 catch (...) {
@@ -128,8 +129,9 @@ result_t<void> drain_bound_session_sends (
             if (!pending->barrier) {
                 invoke ();
             } else if (!detail::submit_blocking_call (std::move (invoke))) {
-                auto terminal = result_t<void>::failure (framework_error_kind_t::shutting_down,
-                                                         "bound Session egress executor is stopping");
+                auto terminal =
+                  result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                           "bound Session egress executor is stopping");
                 if (first)
                     admission = terminal;
                 complete (std::move (terminal));
@@ -966,7 +968,7 @@ void detail::actor_gateway_state_t::settle_bound_session_replacement (
             transfer_to = next->first;
         } else if (context_live && binding.previous) {
             restored = restore_session_stream_on_lane (state, actor_id, session_id, binding_token,
-                                                        std::move (*binding.previous));
+                                                       std::move (*binding.previous));
         }
         if (previous != bindings.end () && previous->second.successor == binding_token)
             previous->second.successor = transfer_to;
@@ -988,7 +990,8 @@ void detail::actor_gateway_state_t::settle_bound_session_replacement (
                 } else {
                     cancelled.insert (pending.extract (queue));
                 }
-            } else if (std::find (superseded.begin (), superseded.end (), owner) != superseded.end ()) {
+            } else if (std::find (superseded.begin (), superseded.end (), owner)
+                       != superseded.end ()) {
                 cancelled.insert (pending.extract (queue));
             }
         }
@@ -1076,10 +1079,9 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
       [state = _state, queue_key = std::move (queue_key), actor_id = std::move (actor_id),
        sink = std::move (sink), session_registry = std::move (session_registry),
        remote_sender = std::move (remote_sender), remote_route = std::move (remote_route),
-       actor_ref = *_actor_ref,
-       expected_binding_generation = _expected_binding_generation, header = std::move (header),
-       payload, codec, stream_binding_token, local_submission, supports_unreliable,
-       completion_fence = std::move (completion_fence)] (
+       actor_ref = *_actor_ref, expected_binding_generation = _expected_binding_generation,
+       header = std::move (header), payload, codec, stream_binding_token, local_submission,
+       supports_unreliable, completion_fence = std::move (completion_fence)] (
         const std::string &name, const send_call_t::metadata_map_t &,
         std::optional<std::uint8_t> channel) mutable -> task_t<void> {
           if ((!sink && !remote_sender) || (channel && !supports_unreliable)) {
@@ -1090,11 +1092,12 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                 channel ? "actor bound Session has no unreliable push route"
                         : "actor bound session has no send sink"));
           }
-          if (!sink && (!remote_route || (expected_binding_generation != 0
-                                          && expected_binding_generation
-                                               != remote_route->binding_generation))) {
-              return task_t<void> (result_t<void>::failure (
-                framework_error_kind_t::unavailable, "actor bound Session route is stale"));
+          if (!sink
+              && (!remote_route
+                  || (expected_binding_generation != 0
+                      && expected_binding_generation != remote_route->binding_generation))) {
+              return task_t<void> (result_t<void>::failure (framework_error_kind_t::unavailable,
+                                                            "actor bound Session route is stale"));
           }
           if (completion_fence && !completion_fence->try_add ())
               completion_fence.reset ();
@@ -1160,8 +1163,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
               session_registry = std::move (session_registry), actor_id = std::move (actor_id),
               binding_generation = expected_binding_generation != 0 ? expected_binding_generation
                                                                     : queue_key.binding_generation,
-              remote_route, header = std::move (header),
-              payload = std::move (payload), codec, name,
+              remote_route, header = std::move (header), payload = std::move (payload), codec, name,
               channel] (auto gateway_state) mutable -> task_t<result_t<void>> {
                  if (before_dispatch)
                      before_dispatch (gateway_state);

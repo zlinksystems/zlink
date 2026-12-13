@@ -46,11 +46,11 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
+import systems.zlink.framework.runtime.binding.ZLinkStreamRouteMonitorFixture;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.configuration.ZLinkFrameworkRegistration;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
-import systems.zlink.framework.runtime.binding.ZLinkStreamRouteMonitorFixture;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorBindOperation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorUnbindOperation;
@@ -642,7 +642,9 @@ final class ZLinkStreamRuntimeIngressTest {
 
         try {
             stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
-            sessions.get("stream").get(PEER_A).serials()
+            sessions.get("stream")
+                    .get(PEER_A)
+                    .serials()
                     .executeControl(() -> CompletableFuture.completedFuture(null))
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
@@ -666,10 +668,7 @@ final class ZLinkStreamRuntimeIngressTest {
                         }
                     };
             var runtime =
-                    startDeterministic(
-                            stream,
-                            new AtomicLong(),
-                            b -> b.idleTimeout(Duration.ZERO));
+                    startDeterministic(stream, new AtomicLong(), b -> b.idleTimeout(Duration.ZERO));
 
             monitor.deliverDisconnect(rid, stream.errorHandler);
             assertEquals(0, runtime.sessionContextCount());
@@ -5305,7 +5304,8 @@ final class ZLinkStreamRuntimeIngressTest {
                     ? CompletableFuture.completedFuture(true)
                     : gate.thenApply(ignored -> true)
                             .applyToEither(
-                                    sessionClosing.thenApply(ignored -> false), reported -> reported);
+                                    sessionClosing.thenApply(ignored -> false),
+                                    reported -> reported);
         }
 
         volatile Runnable readabilityObserver = () -> {};

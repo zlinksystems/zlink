@@ -183,9 +183,8 @@ class reliable_session_t final : public session_t
             const auto connection = _registry->open (key);
             const object_ref_t ref{object_kind_t::actor, "reliable-actor", 1, 1, "mesh", "node"};
             const auto state = _gateway.weak_state ().lock ();
-            const auto token = state->sync ([&] {
-                return state->actors_by_id.at (ref.key).binding_token;
-            });
+            const auto token =
+              state->sync ([&] { return state->actors_by_id.at (ref.key).binding_token; });
             const auto [error, binding] = _registry->bind_remote (connection, ref, 1, 1, {}, token);
             require (error == stateful_error_t::none, "register bound STREAM for push");
             require (static_cast<bool> (_gateway.record_bound_session_route (
@@ -203,9 +202,12 @@ class reliable_session_t final : public session_t
             const auto armed_probe = arm_probe ();
             const auto other = actor_ref_access_t::make (node_rid_t::from_string ("node"), "player",
                                                          "other-actor", 1);
-            const auto other_result = co_await runtime::await_result (
-              _gateway.actor_context (other).bound_session ().send (std::string ("other"))
-                .unreliable (4).async ());
+            const auto other_result =
+              co_await runtime::await_result (_gateway.actor_context (other)
+                                                .bound_session ()
+                                                .send (std::string ("other"))
+                                                .unreliable (4)
+                                                .async ());
             if (!other_result) {
                 std::cerr << "Unrelated Session consumed the Core backpressure probe\n";
                 throw *other_result.error ();
@@ -503,10 +505,11 @@ void reliable_send (std::string_view scheme,
     if (backpressure) {
         require (static_cast<bool> (other.connect ()), "connect unrelated STREAM client");
         const auto ready = other
-          .request (connector::packet_t{
-            .name = "BackpressureOther", .codec = connector::codec_t::json, .payload = {'{', '}'}})
-          .timeout (2s)
-          .submit<std::string> ();
+                             .request (connector::packet_t{.name = "BackpressureOther",
+                                                           .codec = connector::codec_t::json,
+                                                           .payload = {'{', '}'}})
+                             .timeout (2s)
+                             .submit<std::string> ();
         require (ready && ready.value () == "ok", "bind unrelated STREAM actor");
     }
     auto client = connector::connector_factory_t::create (options);

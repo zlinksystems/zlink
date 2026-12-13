@@ -403,8 +403,10 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
             assertFalse(nextWait.isDone(), "the next canonical RID is still awaiting Ready");
             ready(stream, next, "tcp://127.0.0.1:1");
             assertTrue(nextWait.join());
-            assertTrue(stream.routeReady(disconnected, closing).toCompletableFuture()
-                    .isCompletedExceptionally());
+            assertTrue(
+                    stream.routeReady(disconnected, closing)
+                            .toCompletableFuture()
+                            .isCompletedExceptionally());
         }
     }
 

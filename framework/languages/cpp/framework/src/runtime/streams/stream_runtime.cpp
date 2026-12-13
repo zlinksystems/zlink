@@ -2424,10 +2424,9 @@ result_t<void> stream_runtime_t::dispatch_packet_async (packet_stream_session_t 
     }
     const auto flow_scope = receive_packet (header, stream.routing_id ());
     return dispatch_packet_async (
-      runtime::flow_context_t::current (), session, stream, header, payload,
-      std::move (completion), std::move (started), std::move (cancelled),
-      std::move (admission_lease), std::move (global_permit), std::move (ticket_used),
-      authentication);
+      runtime::flow_context_t::current (), session, stream, header, payload, std::move (completion),
+      std::move (started), std::move (cancelled), std::move (admission_lease),
+      std::move (global_permit), std::move (ticket_used), authentication);
 }
 
 result_t<void> stream_runtime_t::dispatch_packet_async (std::optional<runtime::flow_value_t> flow,

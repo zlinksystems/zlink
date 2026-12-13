@@ -2163,7 +2163,8 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliableTerminalFailureDoesNotTraceAD
     const auto observations = observe_bound_session_push (gateway);
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
                                                          "player", "failing-route-actor", 1);
-    gateway.on_bound_session_send ([] (const actor_ref_t &, const detail::actor_bound_session_route_t &,
+    gateway.on_bound_session_send ([] (const actor_ref_t &,
+                                       const detail::actor_bound_session_route_t &,
                                        const detail::stream_header_t &, const zlink::message_t &,
                                        std::optional<std::uint8_t>) -> task_t<result_t<void>> {
         co_return result_t<void>::failure (framework_error_kind_t::shutting_down,
@@ -2212,7 +2213,8 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtShutdownCompletes
       [&] { gate->complete (result_t<result_t<void>>::success (result_t<void>::success ())); });
     auto sender_calls = std::make_shared<std::atomic_size_t> (0);
     gateway.on_bound_session_send (
-      [entered, gate, sender_calls] (const actor_ref_t &, const detail::actor_bound_session_route_t &,
+      [entered, gate, sender_calls] (const actor_ref_t &,
+                                     const detail::actor_bound_session_route_t &,
                                      const detail::stream_header_t &, const zlink::message_t &,
                                      std::optional<std::uint8_t>) -> task_t<result_t<void>> {
           if (sender_calls->fetch_add (1) == 0) {

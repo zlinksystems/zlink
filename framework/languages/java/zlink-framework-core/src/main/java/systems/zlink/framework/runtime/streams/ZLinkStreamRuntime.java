@@ -2672,7 +2672,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                                 } else {
                                                     inStateLane(
                                                             () -> {
-                                                                establishRouteOnLane(state, reported);
+                                                                establishRouteOnLane(
+                                                                        state, reported);
                                                                 return null;
                                                             });
                                                 }

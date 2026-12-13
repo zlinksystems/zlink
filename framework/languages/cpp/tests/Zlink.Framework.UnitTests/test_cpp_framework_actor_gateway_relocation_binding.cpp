@@ -160,8 +160,8 @@ int relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_
     fresh_state->serializers = &serializers;
     actor_gateway_runtime_t fresh_gateway (fresh_state);
     fresh_gateway.on_bound_session_send (
-      [] (const actor_ref_t &, const actor_bound_session_route_t &, const stream_header_t &, const zlink::message_t &,
-          std::optional<std::uint8_t>) -> task_t<result_t<void>> {
+      [] (const actor_ref_t &, const actor_bound_session_route_t &, const stream_header_t &,
+          const zlink::message_t &, std::optional<std::uint8_t>) -> task_t<result_t<void>> {
           co_return result_t<void>::success ();
       });
     if (!fresh_gateway.prepare_session_relocation_target_route (route, 37))

@@ -51,10 +51,11 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
     /**
      * Completes when Core's ConnectionReady for this connection has set its route, so the Session
      * of a connection never runs user code before the route is known. Fails when the transport is
-     * unknown or the peer has disconnected. Returns false when Session closure releases the
-     * wait. A backend without route negotiation returns true immediately.
+     * unknown or the peer has disconnected. Returns false when Session closure releases the wait. A
+     * backend without route negotiation returns true immediately.
      */
-    default CompletionStage<Boolean> routeReady(RoutingId rid, CompletionStage<Void> sessionClosing) {
+    default CompletionStage<Boolean> routeReady(
+            RoutingId rid, CompletionStage<Void> sessionClosing) {
         return CompletableFuture.completedFuture(true);
     }
 

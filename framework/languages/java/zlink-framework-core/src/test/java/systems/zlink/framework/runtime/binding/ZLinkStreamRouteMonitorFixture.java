@@ -29,7 +29,8 @@ public final class ZLinkStreamRouteMonitorFixture implements AutoCloseable {
 
     @Override
     public void close() {
-        try (context; socket) {
+        try (context;
+                socket) {
             // Close the STREAM socket before its context.
         }
     }

@@ -554,7 +554,15 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                     new(
                         label,
                         "accept",
-                        () => AssertCanonical(kind, surface, fixtureRoot, vector, label, applicationPayload)
+                        () =>
+                            AssertCanonical(
+                                kind,
+                                surface,
+                                fixtureRoot,
+                                vector,
+                                label,
+                                applicationPayload
+                            )
                     )
                 );
             }
@@ -1420,12 +1428,13 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             ? framesHex
             : pointers.GetProperty("hex");
         var value = Pointer(fixture, pointer);
-        byte[][] frames = value.ValueKind == JsonValueKind.Array
-            ? value
-                .EnumerateArray()
-                .Select(item => Convert.FromHexString(item.GetString()!))
-                .ToArray()
-            : [Convert.FromHexString(value.GetString()!)];
+        byte[][] frames =
+            value.ValueKind == JsonValueKind.Array
+                ? value
+                    .EnumerateArray()
+                    .Select(item => Convert.FromHexString(item.GetString()!))
+                    .ToArray()
+                : [Convert.FromHexString(value.GetString()!)];
         // The command 36 golden supplies only the head.
         return commandId == 36 ? [.. frames, applicationPayload] : frames;
     }

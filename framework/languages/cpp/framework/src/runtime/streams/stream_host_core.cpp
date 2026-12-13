@@ -693,8 +693,7 @@ stream_host_service_t::listener_t::get_or_create_core_session (
       [created, dispatch_stream = created->stream] () mutable -> task_t<void> {
           // CP.51: the coroutine owns copies of its inputs; the capturing
           // lambda may be destroyed while the coroutine is suspended.
-          return [] (std::shared_ptr<core_session_t> session,
-                     stream_t stream) -> task_t<void> {
+          return [] (std::shared_ptr<core_session_t> session, stream_t stream) -> task_t<void> {
               co_await session->route_ready.task ();
               {
                   const std::lock_guard lock (session->gate);
@@ -854,7 +853,8 @@ void stream_host_service_t::listener_t::begin_core_session_close (
         };
         if (current->transport_connection)
             retire_actor_session_bindings_async (*current->transport_connection, session_rid,
-                                                 *current->actors, stop_reason, std::move (after_retirement));
+                                                 *current->actors, stop_reason,
+                                                 std::move (after_retirement));
         else
             after_retirement ();
         {
@@ -1139,8 +1139,8 @@ bool stream_host_service_t::listener_t::process_core_packet (
         auto submitted = _runtime.dispatch_infrastructure_async (
           current->stream,
           [self = shared_from_this (), current, rid, header = std::move (header),
-           payload = std::move (packet.body ()), queued = std::move (queued),
-           unreliable_kind, flow = flow_context_t::current ()] () mutable {
+           payload = std::move (packet.body ()), queued = std::move (queued), unreliable_kind,
+           flow = flow_context_t::current ()] () mutable {
               if (unreliable_kind) {
                   const auto *transport = self->find_core_transport (rid);
                   if (transport && transport->route == core_route_t::datagram) {

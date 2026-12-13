@@ -1211,9 +1211,7 @@ actor_gateway_state_t::~actor_gateway_state_t ()
 }
 
 void actor_gateway_state_t::take_bound_session_sends_on_lane (
-  const std::string &actor_id,
-  bound_session_send_queues_t &cancelled,
-  bool keep_suspended)
+  const std::string &actor_id, bound_session_send_queues_t &cancelled, bool keep_suspended)
 {
     auto it = pending_bound_session_sends.lower_bound ({actor_id, {}, {}});
     while (it != pending_bound_session_sends.end () && it->first.actor_id == actor_id) {
@@ -1224,7 +1222,7 @@ void actor_gateway_state_t::take_bound_session_sends_on_lane (
 }
 
 void actor_gateway_state_t::suspend_bound_session_sends_on_lane (const std::string &actor_id,
-                                                                std::uint64_t binding_token)
+                                                                 std::uint64_t binding_token)
 {
     auto it = pending_bound_session_sends.lower_bound ({actor_id, {}, {}});
     for (; it != pending_bound_session_sends.end () && it->first.actor_id == actor_id; ++it) {
@@ -1237,10 +1235,10 @@ void actor_gateway_state_t::finish_bound_session_sends (const bound_session_send
                                                         bound_session_stop_reason_t reason)
 {
     const bool shutdown = reason == bound_session_stop_reason_t::shutdown;
-    const auto kind = shutdown ? framework_error_kind_t::shutting_down
-                               : framework_error_kind_t::unavailable;
-    const char *message = shutdown ? "bound Session egress was stopped"
-                                   : "bound Session binding is no longer current";
+    const auto kind =
+      shutdown ? framework_error_kind_t::shutting_down : framework_error_kind_t::unavailable;
+    const char *message =
+      shutdown ? "bound Session egress was stopped" : "bound Session binding is no longer current";
     for (const auto &[key, queue] : queues) {
         for (const auto &entry : queue.entries) {
             // The dispatch claim moves work out under the lane. Once claimed,
@@ -1258,7 +1256,7 @@ void actor_gateway_runtime_t::stop_bound_session_sends ()
         return std::exchange (_state->pending_bound_session_sends, {});
     });
     actor_gateway_state_t::finish_bound_session_sends (cancelled,
-                                                      bound_session_stop_reason_t::shutdown);
+                                                       bound_session_stop_reason_t::shutdown);
 }
 
 void actor_gateway_runtime_t::unbind_session_stream (std::string actor_id,

@@ -2071,8 +2071,8 @@ result_t<request_reply_t> submit_request (std::shared_ptr<void> state_handle,
                                                        validation.error ()->message);
         }
         request_sending_context_t sending{
-          packet.name, actor_binding ? std::optional<std::string> (actor_binding->actor_id)
-                                     : std::nullopt,
+          packet.name,
+          actor_binding ? std::optional<std::string> (actor_binding->actor_id) : std::nullopt,
           packet.metadata};
         run_request_sending (state_handle, sending);
     }

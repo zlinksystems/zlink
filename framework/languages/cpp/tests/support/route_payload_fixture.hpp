@@ -14,8 +14,8 @@
 
 namespace zlink::framework::test
 {
-inline std::shared_ptr<detail::mesh_node_builder_state_t>
-make_wire_test_node (const char *rid, object_role_t role)
+inline std::shared_ptr<detail::mesh_node_builder_state_t> make_wire_test_node (const char *rid,
+                                                                               object_role_t role)
 {
     auto state = runtime_failure_fixture<detail::mesh_node_builder_state_t> ("mesh");
     state->core_context = std::make_shared<zlink::context_t> ();

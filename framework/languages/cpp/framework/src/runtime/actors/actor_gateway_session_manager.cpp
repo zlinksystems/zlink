@@ -392,8 +392,11 @@ request_call_t<session_actor_t> session_actor_manager_t::bind_or_get (actor_ref_
       });
 }
 bool detail::session_actor_binding_context_t::settle_binding_on_lane (
-  actor_gateway_state_t &state, const std::string &actor_id, std::uint64_t token,
-  provisional_session_binding_t &binding, bool committed)
+  actor_gateway_state_t &state,
+  const std::string &actor_id,
+  std::uint64_t token,
+  provisional_session_binding_t &binding,
+  bool committed)
 {
     auto &pending = state.provisional_session_bindings;
     const auto previous = pending.find (binding.previous_context_token);

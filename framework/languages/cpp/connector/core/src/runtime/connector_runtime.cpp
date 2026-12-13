@@ -478,8 +478,9 @@ result_t<void> callback_scope_t::validate_blocking_request ()
         if (scope->_kind == kind_t::request_sending
             || (scope->_kind == kind_t::receive
                 && scope->_state.options.dispatch_mode == dispatch_mode_t::immediate)) {
-            return result_t<void>::failure (error_code_t::validation_failed,
-                                            "cannot submit a synchronous stream request in this callback");
+            return result_t<void>::failure (
+              error_code_t::validation_failed,
+              "cannot submit a synchronous stream request in this callback");
         }
     }
     return result_t<void>::success ();

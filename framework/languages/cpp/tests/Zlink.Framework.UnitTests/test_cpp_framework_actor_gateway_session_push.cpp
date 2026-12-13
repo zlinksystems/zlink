@@ -139,8 +139,8 @@ int app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends (
     }
 
     const auto sender = state->bound_session_sender;
-    const actor_bound_session_route_t route{node_rid, zlink::routing_id_t::from ("bound-session-lifetime-session"),
-                                            7, 11, 13, 17, 19};
+    const actor_bound_session_route_t route{
+      node_rid, zlink::routing_id_t::from ("bound-session-lifetime-session"), 7, 11, 13, 17, 19};
     auto pending = invoke_app_bound_session_sender_with_temporary_arguments (
       sender, framework_node_rid, actor_id, route);
     const bool suspended_on_route_lookup = !pending.result_for (std::chrono::milliseconds (0));
