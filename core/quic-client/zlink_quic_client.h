@@ -154,6 +154,19 @@ size_t zlink_quic_client_poll(zlink_quic_client *client, zlink_quic_event *event
 size_t zlink_quic_client_poll_packet(zlink_quic_client *client,
                                      zlink_quic_packet_event *events, size_t max_events);
 
+/* §5.1 (5):
+ * "connector는 고정 간격으로 poll하지 않고 `int
+ * zlink_quic_client_wait(zlink_quic_client *client, uint32_t timeout_ms)`로
+ * 기다린다. 읽지 않은 이벤트가 있으면 바로 1, `timeout_ms`가 지나면 0, 실패면 -1과 errno를 돌려준다.
+ * `close`·`destroy`가 진행되면 기다리던 호출이 깨어난다. 한 client에서 wait는 한 번에 하나이며 겹치면
+ * `EBUSY`다. destroy와의 수명 규칙은 `poll`과 같다. 이벤트가 없으면 깨어나지 않는다.
+ * 단 `send`가 `ZLINK_QUIC_SEND_BUSY`를 돌려준 뒤 ACK로 송신 예산이 다시 생기면,
+ * 이벤트를 만들지 않고 기다리던 wait를 깨운다(0을 돌려준다). 그래서 connector는 BUSY 재시도도
+ * 고정 간격 없이 wait 뒤에 한다(#85 S3, PM 판정 2026-12-14 — 0.36 어댑터의 2 ms poll·재시도 간격을 없앤다)."
+ * §5.1 (7): Returns -1 with errno EFAULT for a released or unknown handle.
+ */
+int zlink_quic_client_wait(zlink_quic_client *client, uint32_t timeout_ms);
+
 /* §5.1 (8, 7): Returns a snapshot and preserves errno on success. The
  * caller sets stats->size to its structure size. On success, size reports
  * the bytes written. Returns -1 with EFAULT for an invalid handle or EINVAL

@@ -133,6 +133,14 @@ typedef struct test_barrier {
 static test_barrier call_acquired = TEST_BARRIER_INITIALIZER;
 static test_barrier release_call = TEST_BARRIER_INITIALIZER;
 static test_barrier destroy_waiting = TEST_BARRIER_INITIALIZER;
+static test_barrier event_waiting = TEST_BARRIER_INITIALIZER;
+static _Thread_local bool pause_event_wait;
+/* Wakes whose predicate held. Waits run on other threads, so not thread-local. */
+static atomic_uint event_wait_ready_wakes;
+/* Set on a waiter thread: run one overlapping wait in the first ready wake. */
+static _Thread_local zlink_quic_client *overlap_on_wake;
+static _Thread_local int overlap_result;
+static _Thread_local int overlap_errno;
 static _Thread_local int pause_call;
 static atomic_bool destroy_returned;
 static quic_platform_mutex event_mutex = QUIC_PLATFORM_MUTEX_INITIALIZER;
@@ -249,6 +257,53 @@ void zlink_quic_test_call_acquired(void)
 void zlink_quic_test_destroy_waiting(void)
 {
     wait_barrier(&destroy_waiting);
+}
+
+void zlink_quic_test_event_wait(bool woke, bool ready)
+{
+    if (woke) {
+        if (!ready)
+            return;
+        atomic_fetch_add(&event_wait_ready_wakes, 1);
+        if (overlap_on_wake) {
+            zlink_quic_client *client = overlap_on_wake;
+            overlap_on_wake = NULL;
+            errno = 0;
+            overlap_result = zlink_quic_client_wait(client, 0);
+            overlap_errno = errno;
+        }
+    } else if (pause_event_wait) {
+        pause_event_wait = false;
+        wait_barrier(&event_waiting);
+    }
+}
+
+typedef struct event_wait_result {
+    zlink_quic_client *client;
+    uint32_t timeout_ms;
+    bool overlap_on_wake;
+    int result;
+    int error;
+    int overlap_result;
+    int overlap_errno;
+    uint64_t started;
+    uint64_t elapsed;
+} event_wait_result;
+
+static void *wait_for_event(void *data)
+{
+    event_wait_result *wait = data;
+    pause_event_wait = true;
+    overlap_on_wake = wait->overlap_on_wake ? wait->client : NULL;
+    overlap_result = 0;
+    overlap_errno = 0;
+    wait->started = quic_platform_monotonic_ns();
+    wait->result = zlink_quic_client_wait(wait->client, wait->timeout_ms);
+    wait->error = errno;
+    wait->elapsed = quic_platform_monotonic_ns() - wait->started;
+    wait->overlap_result = overlap_result;
+    wait->overlap_errno = overlap_errno;
+    return NULL;
 }
 
 static void *inflight_poll(void *client)
@@ -431,7 +486,166 @@ static void test_split_receive(void)
     zlink_quic_client_destroy(&client);
 }
 
-static void test_disconnect_once(bool break_wake)
+static void test_event_wait(void)
+{
+    zlink_quic_client *client = zlink_quic_client_create(&valid);
+    CHECK(client);
+    CHECK(zlink_quic_client_wait(client, 0) == 0);
+
+    atomic_store(&event_wait_ready_wakes, 0);
+    const uint64_t deadline = test_deadline_ms(150);
+    CHECK(zlink_quic_client_wait(client, 150) == 0);
+    CHECK(quic_platform_monotonic_ns() >= deadline);
+    CHECK(atomic_load(&event_wait_ready_wakes) == 0);
+
+    zlink_quic_test_mark_connected(client);
+    event_wait_result wait = {.client = client, .timeout_ms = UINT32_MAX};
+    quic_platform_thread waiter;
+    CHECK(quic_platform_thread_create(&waiter, wait_for_event, &wait));
+    wait_barrier(&event_waiting);
+
+    errno = 0;
+    CHECK(zlink_quic_client_wait(client, 0) == -1 && errno == EBUSY);
+    CHECK(zlink_quic_test_split_receive(client, empty_packet, sizeof(empty_packet)) == 0);
+    quic_platform_thread_join(waiter);
+    CHECK(wait.result == 1);
+
+    /* Waiting leaves the event queued for another wait and for poll_packet. */
+    CHECK(zlink_quic_client_wait(client, 0) == 1);
+    CHECK(zlink_quic_client_wait(client, UINT32_MAX) == 1);
+    zlink_quic_packet_event packet;
+    CHECK(zlink_quic_client_poll_packet(client, &packet, 1) == 1);
+    CHECK(packet.event.type == ZLINK_QUIC_MESSAGE);
+    zlink_quic_event_release(&packet.event);
+    CHECK(zlink_quic_client_wait(client, 0) == 0);
+    zlink_quic_client_destroy(&client);
+}
+
+static void test_send_budget_wait(bool expect_wake)
+{
+    zlink_quic_client *client = zlink_quic_client_create(&valid);
+    CHECK(client);
+    zlink_quic_test_mark_connected(client);
+
+    /* Fill the budget exactly so the next PACKET would be BUSY. */
+    const size_t size = 4096000;
+    uint8_t *wire = calloc(1, size);
+    CHECK(wire);
+    const uint32_t body = htonl((uint32_t)(size - sizeof(empty_packet)));
+    memcpy(wire + 2, &body, sizeof(body));
+    CHECK(zlink_quic_client_send(client, wire, size) == 0);
+    free(wire);
+    if (expect_wake)
+        CHECK(zlink_quic_client_send(client, empty_packet, sizeof(empty_packet)) == ZLINK_QUIC_SEND_BUSY);
+
+    atomic_store(&event_wait_ready_wakes, 0);
+    event_wait_result wait = {.client = client, .timeout_ms = 1000};
+    const uint64_t timeout_ns = (uint64_t)wait.timeout_ms * UINT64_C(1000000);
+    quic_platform_thread waiter;
+    CHECK(quic_platform_thread_create(&waiter, wait_for_event, &wait));
+    wait_barrier(&event_waiting);
+    zlink_quic_test_ack(client, 0, size);
+    CHECK(quic_platform_monotonic_ns() - wait.started < timeout_ns);
+    quic_platform_thread_join(waiter);
+
+    CHECK(wait.result == 0);
+    if (expect_wake) {
+        CHECK(wait.elapsed < timeout_ns);
+        CHECK(atomic_load(&event_wait_ready_wakes) == 1);
+    } else {
+        CHECK(wait.elapsed >= timeout_ns);
+        CHECK(atomic_load(&event_wait_ready_wakes) == 0);
+    }
+    zlink_quic_event event;
+    CHECK(zlink_quic_client_poll(client, &event, 1) == 0);
+    CHECK(zlink_quic_client_send(client, empty_packet, sizeof(empty_packet)) == 0);
+    zlink_quic_client_destroy(&client);
+}
+
+/* An ACK that restores the budget between BUSY and wait is not lost: the
+ * next wait reports it at once, and only once. */
+static void test_send_budget_before_wait(void)
+{
+    zlink_quic_client *client = zlink_quic_client_create(&valid);
+    CHECK(client);
+    zlink_quic_test_mark_connected(client);
+    const size_t size = 4096000;
+    uint8_t *wire = calloc(1, size);
+    CHECK(wire);
+    const uint32_t body = htonl((uint32_t)(size - sizeof(empty_packet)));
+    memcpy(wire + 2, &body, sizeof(body));
+    CHECK(zlink_quic_client_send(client, wire, size) == 0);
+    free(wire);
+    CHECK(zlink_quic_client_send(client, empty_packet, sizeof(empty_packet)) == ZLINK_QUIC_SEND_BUSY);
+    zlink_quic_test_ack(client, 0, size);
+
+    const uint64_t timeout_ns = UINT64_C(1000) * UINT64_C(1000000);
+    const uint64_t started = quic_platform_monotonic_ns();
+    CHECK(zlink_quic_client_wait(client, 1000) == 0);
+    CHECK(quic_platform_monotonic_ns() - started < timeout_ns);
+    /* Consumed: a second wait without a new BUSY times out. */
+    const uint64_t again = quic_platform_monotonic_ns();
+    CHECK(zlink_quic_client_wait(client, 20) == 0);
+    CHECK(quic_platform_monotonic_ns() - again >= UINT64_C(20) * UINT64_C(1000000));
+    zlink_quic_client_destroy(&client);
+}
+
+/* An overlapping wait that fails with EBUSY between the ACK's wake and the
+ * waiter's predicate check must not consume the restored budget; otherwise
+ * the waiter sleeps to its deadline (PM review #278). */
+static void test_overlapped_wait_keeps_send_budget(void)
+{
+    zlink_quic_client *client = zlink_quic_client_create(&valid);
+    CHECK(client);
+    zlink_quic_test_mark_connected(client);
+    const size_t size = 4096000;
+    uint8_t *wire = calloc(1, size);
+    CHECK(wire);
+    const uint32_t body = htonl((uint32_t)(size - sizeof(empty_packet)));
+    memcpy(wire + 2, &body, sizeof(body));
+    CHECK(zlink_quic_client_send(client, wire, size) == 0);
+    free(wire);
+    CHECK(zlink_quic_client_send(client, empty_packet, sizeof(empty_packet)) == ZLINK_QUIC_SEND_BUSY);
+
+    event_wait_result wait = {.client = client, .timeout_ms = 1000, .overlap_on_wake = true};
+    const uint64_t timeout_ns = (uint64_t)wait.timeout_ms * UINT64_C(1000000);
+    quic_platform_thread waiter;
+    CHECK(quic_platform_thread_create(&waiter, wait_for_event, &wait));
+    wait_barrier(&event_waiting);
+    zlink_quic_test_ack(client, 0, size);
+    quic_platform_thread_join(waiter);
+
+    CHECK(wait.overlap_result == -1 && wait.overlap_errno == EBUSY);
+    CHECK(wait.result == 0);
+    CHECK(wait.elapsed < timeout_ns);
+    CHECK(zlink_quic_client_send(client, empty_packet, sizeof(empty_packet)) == 0);
+    zlink_quic_client_destroy(&client);
+}
+
+static void test_destroy_wakes_event_wait(void)
+{
+    zlink_quic_client *client = zlink_quic_client_create(&valid);
+    CHECK(client);
+    event_wait_result wait = {.client = client, .timeout_ms = UINT32_MAX};
+    quic_platform_thread waiter, destroyer;
+    atomic_store(&destroy_returned, 0);
+    CHECK(quic_platform_thread_create(&waiter, wait_for_event, &wait));
+    wait_barrier(&event_waiting);
+    CHECK(quic_platform_thread_create(&destroyer, destroy_client, &client));
+    wait_barrier(&destroy_waiting);
+
+    quic_platform_thread_join(waiter);
+    quic_platform_thread_join(destroyer);
+    CHECK(wait.result == -1 && wait.error == EFAULT);
+    CHECK(atomic_load(&destroy_returned));
+    CHECK(!client);
+    errno = 0;
+    CHECK(zlink_quic_client_wait(wait.client, 0) == -1 && errno == EFAULT);
+    errno = 0;
+    CHECK(zlink_quic_client_wait(NULL, 0) == -1 && errno == EFAULT);
+}
+
+static void test_disconnect_once(bool break_wake, bool wait_for_close)
 {
     CHECK(quic_platform_network_acquire());
     quic_platform_socket fd = test_udp_peer(AF_INET);
@@ -451,6 +665,12 @@ static void test_disconnect_once(bool break_wake)
     CHECK(zlink_quic_client_connect(client) == 0);
     /* Hold a silent endpoint open until the worker has sent a QUIC Initial. */
     CHECK(test_udp_peer_ready(fd, 3000));
+    event_wait_result wait = {.client = client, .timeout_ms = UINT32_MAX};
+    quic_platform_thread waiter;
+    if (wait_for_close) {
+        CHECK(quic_platform_thread_create(&waiter, wait_for_event, &wait));
+        wait_barrier(&event_waiting);
+    }
     if (!break_wake) {
         errno = 0;
         CHECK(zlink_quic_client_connect(client) == -1 && errno == EALREADY);
@@ -460,6 +680,10 @@ static void test_disconnect_once(bool break_wake)
         CHECK(zlink_quic_client_close(client) == 0);
     }
 
+    if (wait_for_close) {
+        quic_platform_thread_join(waiter);
+        CHECK(wait.result == 1);
+    }
     const uint64_t deadline = test_deadline_ms(5000);
     quic_platform_mutex_lock(&event_mutex);
     while (previous == event_count)
@@ -656,6 +880,18 @@ int main(int argc, char **argv)
     event_count = 0;
     atomic_store(&idle_waits, 0);
 #endif
+    if (argc == 2 && strcmp(argv[1], "--event-wait") == 0) {
+        test_event_wait();
+        test_disconnect_once(false, true);
+        test_destroy_wakes_event_wait();
+        puts("PASS event wait readiness, timeout, close, destroy and contention");
+        test_send_budget_wait(true);
+        test_send_budget_wait(false);
+        test_send_budget_before_wait();
+        test_overlapped_wait_keeps_send_budget();
+        puts("PASS send budget recovery wakes wait after BUSY");
+        return 0;
+    }
     if (argc == 2 && strcmp(argv[1], "--race") == 0) {
         for (unsigned trial = 0; trial < TEST_RACE_TRIALS; ++trial)
             test_inflight_destroy(inflight_close);
@@ -668,7 +904,7 @@ int main(int argc, char **argv)
     }
     if (argc == 2 && strcmp(argv[1], "--connecting-wake-fault") == 0) {
         wake_fault = WAKE_FAIL_CONNECTING;
-        test_disconnect_once(true);
+        test_disconnect_once(true, false);
         puts("PASS connecting wake failure: one DISCONNECTED(NETWORK_ERROR)");
         return 0;
     }
@@ -693,7 +929,7 @@ int main(int argc, char **argv)
     test_unreliable_receive();
     test_unreliable_receive_queue_full();
     puts("PASS DATAGRAM receive format, serial arithmetic, drop stats and legacy poll");
-    test_disconnect_once(false);
+    test_disconnect_once(false, false);
     puts("PASS single DISCONNECTED");
     return 0;
 }

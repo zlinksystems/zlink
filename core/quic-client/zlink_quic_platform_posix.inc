@@ -56,7 +56,17 @@ static inline void quic_platform_mutex_unlock(quic_platform_mutex *mutex)
 
 static inline bool quic_platform_cond_init(quic_platform_cond *cond)
 {
+#ifdef __APPLE__
     return pthread_cond_init(cond, NULL) == 0;
+#else
+    pthread_condattr_t attr;
+    if (pthread_condattr_init(&attr) != 0)
+        return false;
+    const bool initialized = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) == 0 &&
+                             pthread_cond_init(cond, &attr) == 0;
+    pthread_condattr_destroy(&attr);
+    return initialized;
+#endif
 }
 
 static inline void quic_platform_cond_destroy(quic_platform_cond *cond)
@@ -67,6 +77,32 @@ static inline void quic_platform_cond_destroy(quic_platform_cond *cond)
 static inline void quic_platform_cond_wait(quic_platform_cond *cond, quic_platform_mutex *mutex)
 {
     pthread_cond_wait(cond, mutex);
+}
+
+static inline int quic_platform_cond_wait_until(quic_platform_cond *cond,
+                                                quic_platform_mutex *mutex,
+                                                uint64_t deadline_ns)
+{
+#ifdef __APPLE__
+    /* Darwin conditions wait on CLOCK_REALTIME. Convert the remaining
+     * monotonic time instead of using pthread_cond_timedwait_relative_np,
+     * which strict POSIX translation units (_POSIX_C_SOURCE) do not declare.
+     * Callers recheck the monotonic deadline after every return. */
+    const uint64_t now = quic_platform_monotonic_ns();
+    if (now >= deadline_ns)
+        return ETIMEDOUT;
+    struct timespec real;
+    clock_gettime(CLOCK_REALTIME, &real);
+    const uint64_t ns = (uint64_t)real.tv_sec * UINT64_C(1000000000) + (uint64_t)real.tv_nsec +
+                        (deadline_ns - now);
+#else
+    const uint64_t ns = deadline_ns;
+#endif
+    const struct timespec time = {
+        .tv_sec = (time_t)(ns / UINT64_C(1000000000)),
+        .tv_nsec = (long)(ns % UINT64_C(1000000000))
+    };
+    return pthread_cond_timedwait(cond, mutex, &time);
 }
 
 static inline void quic_platform_cond_broadcast(quic_platform_cond *cond)
