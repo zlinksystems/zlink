@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const golden = require(goldenPath('aggregate-storage-v1.json'));
 const schema = require(schemaPath('service-wire-v1.schema.json'));
-const { fixtureInventory } = require('./helpers/aggregate-inventory-golden');
+const { fixtureInventory, providerKey } = require('./helpers/aggregate-inventory-golden');
 const {
   ZLinkAggregateInventoryStore
 } = require('../../packages/framework/dist/runtime/locations/aggregate-inventory-store');
@@ -28,7 +28,8 @@ const {
 const {
   encodeServiceUserSpotAuthorityPayload
 } = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
-const { ZLinkSpotKind } = require('../../packages/framework/dist');
+const { ZLinkLocationStoreRepository } = require('../../packages/framework/dist/internal');
+const { ZLinkFrameworkErrorKind, ZLinkSpotKind } = require('../../packages/framework/dist');
 const {
   encodeServiceRelocationEnvelope
 } = require('../../packages/framework/dist/runtime/foundation/service-relocation-runtime');
@@ -484,4 +485,75 @@ async function spotWideMatrix(provider, staleMember, write) {
       [actorKey.value, spotKey.value]
     );
   }
+}
+
+for (const [scenario, expectedError] of [
+  ['missing page', /value is missing.*page:0:0/],
+  ['missing participant', /value is missing.*participant:0:authorityPayload/],
+  ['root checksum', /root checksum/],
+  ['page checksum', /page checksum/],
+  ['authority payload checksum', /participant checksum/],
+  ['membership mutation checksum', /participant checksum/],
+  ['valid inventory', undefined],
+  ['no aborted root', undefined],
+  ['no committed root', undefined]
+]) {
+  test(`X01 terminal inventory cleanup handles ${scenario}`, async (t) => {
+    const provider = new ZLinkInMemoryProviderLocationStore();
+    const repository = new ZLinkLocationStoreRepository(provider);
+    const vector = golden.cases.find(({ name }) => name === 'small-3');
+    const { fence, records } = fixtureInventory(vector);
+    const root = providerKey(vector.root.key);
+    const page = providerKey(vector.pages[0].key);
+    const aggregate = providerKey(vector.aggregate.key);
+    const participant = [...records.keys()].find((key) => key.endsWith(':0:authorityPayload'));
+    const membership = [...records.keys()].find((key) => key.endsWith(':0:membershipMutation'));
+    const state = scenario === 'no committed root' ? 'committed' : 'aborted';
+    const terminal = { ...vector.aggregate.decoded, state };
+    const corrupt = (key) => {
+      const bytes = Buffer.from(records.get(key));
+      bytes[bytes.length - 1] ^= 1;
+      records.set(key, bytes);
+    };
+
+    if (scenario === 'missing page') records.delete(page);
+    if (scenario === 'missing participant') records.delete(participant);
+    if (scenario === 'root checksum') terminal.inventoryDigestSha256 = '00'.repeat(32);
+    if (scenario === 'page checksum') corrupt(page);
+    if (scenario === 'authority payload checksum') corrupt(participant);
+    if (scenario === 'membership mutation checksum') corrupt(membership);
+    if (scenario === 'no aborted root' || scenario === 'no committed root') records.clear();
+    records.set(aggregate, Buffer.from(JSON.stringify(terminal)));
+    await loadRecords(provider, records);
+
+    const before = new Map();
+    for (const key of records.keys()) {
+      const row = await provider.read(storeKey(key));
+      assert.equal(row.kind, 'found', key);
+      before.set(key, { bytes: row.value.bytes, version: row.value.version });
+    }
+    const writes = t.mock.method(provider, 'write');
+    const cleanup = repository.deleteAggregateInventoryIfUnclaimed(fence);
+
+    if (expectedError !== undefined) {
+      await assert.rejects(cleanup, { kind: ZLinkFrameworkErrorKind.DataLost, message: expectedError });
+      assert.equal(writes.mock.callCount(), 0);
+      for (const [key, expected] of before) {
+        const row = await provider.read(storeKey(key));
+        assert.equal(row.kind, 'found', key);
+        assert.deepEqual({ bytes: row.value.bytes, version: row.value.version }, expected, key);
+      }
+    } else {
+      await cleanup;
+      const deleted = writes.mock.calls.flatMap(({ arguments: [batch] }) =>
+        batch.mutations.filter(({ kind }) => kind === 'delete').map(({ key }) => key.value)
+      );
+      assert.deepEqual([...deleted].sort(), [...records.keys()].sort());
+      assert.equal(deleted.at(-1), aggregate);
+      if (records.has(root)) assert.equal(deleted.at(-2), root);
+      for (const key of records.keys()) {
+        assert.equal((await provider.read(storeKey(key))).kind, 'missing', key);
+      }
+    }
+  });
 }

@@ -19,6 +19,10 @@ const {
   ZLinkAuthoritySpotRouteResolver
 } = require('../../packages/framework/dist/runtime/locations/resolvers');
 
+const {
+  messageFlowDelivery
+} = require('../../packages/framework/dist/runtime/diagnostics/message-flow-delivery');
+
 test('a corrupt Spot authority payload surfaces DataLost and leaves the Store row intact', async () => {
   const spotId = RoutingId.from('damaged-room');
   const nodeRid = RoutingId.from('node');
@@ -94,13 +98,8 @@ test('a corrupt Spot authority payload surfaces DataLost and leaves the Store ro
 });
 
 
-test('authority scan skips a damaged aggregate participant and returns healthy IDs across pages', async () => {
-  const provider = new ZLinkInMemoryProviderLocationStore();
-  const repository = new ZLinkLocationStoreRepository(provider);
-  const aggregateId = '11020304-0506-0708-090a-0b0c0d0e0f10';
-  const damagedId = 'a-damaged';
-  const participantKey = { value: 'authority\0actor\0' + damagedId };
-  const makeRow = (id) => ({
+function readyActorRow(id) {
+  return {
     recordVersion: 1,
     payload: actorAuthorityPayload(id, {
       owner: { ownerId: 'source', leaseGeneration: 1n },
@@ -121,9 +120,17 @@ test('authority scan skips a damaged aggregate participant and returns healthy I
       capacity: { actors: 1, spots: 0, spotType: null }
     },
     pendingCreation: null
-  });
+  };
+}
+
+test('authority scan skips a damaged aggregate participant and returns healthy IDs across pages', async () => {
+  const provider = new ZLinkInMemoryProviderLocationStore();
+  const repository = new ZLinkLocationStoreRepository(provider);
+  const aggregateId = '11020304-0506-0708-090a-0b0c0d0e0f10';
+  const damagedId = 'a-damaged';
+  const participantKey = { value: 'authority\0actor\0' + damagedId };
   const participant = {
-    ...makeRow(damagedId),
+    ...readyActorRow(damagedId),
     aggregate: {
       aggregateId,
       aggregateGeneration: '1',
@@ -139,8 +146,8 @@ test('authority scan skips a damaged aggregate participant and returns healthy I
     conditions: [],
     mutations: [
       [participantKey.value, participant],
-      ['authority\0actor\0b-healthy', makeRow('b-healthy')],
-      ['authority\0actor\0c-healthy', makeRow('c-healthy')],
+      ['authority\0actor\0b-healthy', readyActorRow('b-healthy')],
+      ['authority\0actor\0c-healthy', readyActorRow('c-healthy')],
       [`zlink:v11:aggregate:${aggregateId}:1`, {
         aggregateGeneration: '1',
         aggregateId,
@@ -178,3 +185,60 @@ test('authority scan skips a damaged aggregate participant and returns healthy I
   assert.deepEqual(after.value.version, before.value.version);
   assert.deepEqual(after.value.bytes, before.value.bytes);
 });
+
+for (const operation of ['list', 'owner cleanup']) {
+  test(`Q01 authority ${operation} isolates an empty identity in the Store key`, async (t) => {
+    const provider = new ZLinkInMemoryProviderLocationStore();
+    const repository = new ZLinkLocationStoreRepository(provider);
+    const lease = await repository.claimOwnerLease('source', 60_000);
+    assert.equal(lease.kind, 'claimed');
+    const malformed = { value: 'authority\0actor\0' };
+    const rows = [
+      [malformed.value, 'b-healthy'],
+      ['authority\0actor\0b-healthy', 'b-healthy'],
+      ['authority\0actor\0c-healthy', 'c-healthy']
+    ];
+    assert.equal((await provider.write({
+      conditions: [],
+      mutations: rows.map(([value, id]) => ({
+        kind: 'put',
+        key: { value },
+        bytes: Buffer.from(JSON.stringify(readyActorRow(id)))
+      }))
+    })).kind, 'applied');
+    const before = await provider.read(malformed);
+    assert.equal(before.kind, 'found');
+    const diagnostics = t.mock.method(messageFlowDelivery(), 'submit', () => {});
+
+    if (operation === 'list') {
+      const first = await repository.listAuthorities('zla1:a:', undefined, 2);
+      assert.equal(first.kind, 'page');
+      assert.deepEqual(first.items.map(({ key }) => key.value), ['zla1:a:9:b-healthy']);
+      assert.ok(first.nextCursor);
+      const second = await repository.listAuthorities('zla1:a:', first.nextCursor, 2);
+      assert.equal(second.kind, 'page');
+      assert.deepEqual(second.items.map(({ key }) => key.value), ['zla1:a:9:c-healthy']);
+      assert.equal(second.nextCursor, undefined);
+    } else {
+      assert.equal(await repository.removeAllByOwner(lease.token), 2n);
+      for (const [value] of rows.slice(1)) {
+        assert.equal((await provider.read({ value })).kind, 'missing');
+      }
+    }
+
+    const dataLost = diagnostics.mock.calls
+      .map(({ arguments: [, record] }) => record)
+      .filter(({ marker }) => marker === 'authority_data_lost');
+    assert.equal(dataLost.length, 1);
+    assert.equal(dataLost[0].level, 'error');
+    assert.deepEqual(dataLost[0].detail, {
+      objectKind: 'actor',
+      objectId: '',
+      storeKey: malformed.value
+    });
+    const after = await provider.read(malformed);
+    assert.equal(after.kind, 'found');
+    assert.deepEqual(after.value.version, before.value.version);
+    assert.deepEqual(after.value.bytes, before.value.bytes);
+  });
+}
