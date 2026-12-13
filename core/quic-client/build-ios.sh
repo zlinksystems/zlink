@@ -3,19 +3,20 @@
 set -euo pipefail
 export LC_ALL=C
 
-if [[ $# -lt 1 || $# -gt 2 || ( $# == 2 && $2 != --simulator-tests ) ]]; then
-  echo "usage: LLVM_BIN=<llvm-bin-dir> $0 <output-dir> [--simulator-tests]" >&2
+if [[ $# -lt 1 || $# -gt 2 || ( $# == 2 && $2 != --simulator-tests && $2 != --spawn-probes ) ]]; then
+  echo "usage: LLVM_BIN=<llvm-bin-dir> $0 <output-dir> [--simulator-tests | --spawn-probes]" >&2
   exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
-simulator_tests=false
-if [[ $# == 2 ]]; then simulator_tests=true; fi
-: "${LLVM_BIN:?Set LLVM_BIN to the directory containing the LLVM tools}"
-for tool in llvm-nm llvm-objcopy llvm-objdump; do
-  [[ -x "$LLVM_BIN/$tool" ]] || { echo "missing $LLVM_BIN/$tool" >&2; exit 1; }
-done
+mode=${2:-}
+if [[ "$mode" != --spawn-probes ]]; then
+  : "${LLVM_BIN:?Set LLVM_BIN to the directory containing the LLVM tools}"
+  for tool in llvm-nm llvm-objcopy llvm-objdump; do
+    [[ -x "$LLVM_BIN/$tool" ]] || { echo "missing $LLVM_BIN/$tool" >&2; exit 1; }
+  done
+fi
 framework="$out/ZlinkQuicClient.xcframework"
 if [[ -e "$framework" ]]; then
   echo "$framework already exists; choose a new output directory" >&2
@@ -41,39 +42,10 @@ stage() (
   "$@"
 )
 
-read_openssl_inputs() {
-  local inputs key value
-  inputs=$(env -u QUIC_OPENSSL_VERSION -u QUIC_OPENSSL_SHA256 \
-    bash "$here/build-openssl-linux.sh" --print-inputs)
-  while IFS='=' read -r key value; do
-    case $key in
-      QUIC_OPENSSL_VERSION) version=$value ;;
-      QUIC_OPENSSL_SHA256) sha=$value ;;
-      QUIC_OPENSSL_URL) url=$value ;;
-    esac
-  done <<< "$inputs"
-  if [[ -z ${version:-} || -z ${sha:-} || -z ${url:-} ]]; then
-    echo "OpenSSL builder did not provide version, SHA-256 and URL" >&2
-    return 1
-  fi
-}
-
-download_openssl() {
-  local archive="openssl-$version.tar.gz"
-  if [[ -n ${QUIC_OPENSSL_ARCHIVE:-} ]]; then
-    cp "$QUIC_OPENSSL_ARCHIVE" "$scratch/$archive"
-  else
-    curl --fail --silent --show-error --location \
-      "${url}openssl-$version/$archive" -o "$scratch/$archive"
-  fi
-  # macOS provides shasum; build-openssl-linux.sh uses Linux-only sha256sum.
-  (cd "$scratch" && printf '%s  %s\n' "$sha" "$archive" | shasum -a 256 --check)
-}
-
 build_openssl() (
   local source_dir=$1 prefix=$2 target=$3 deployment=$4 openssldir=$5
   mkdir -p "$source_dir"
-  tar -xzf "$scratch/openssl-$version.tar.gz" -C "$source_dir" --strip-components=1
+  tar -xzf "$scratch/openssl.tar.gz" -C "$source_dir" --strip-components=1
   cd "$source_dir"
   local asm=()
   # OpenSSL's x86_64 assembly declares OPENSSL_ia32cap_P as a common symbol.
@@ -89,14 +61,21 @@ build_openssl() (
 build_client() {
   local sdk=$1 arch=$2 slice=$3 minimum=$4
   local targets=(zlink_quic_client) emulator=()
-  if [[ "$sdk" == iphonesimulator && "$arch" == "$host_arch" ]] && "$simulator_tests"; then
-    targets+=(zlink_quic_client_test zlink_quic_platform_test zlink_quic_client_dns_test)
-    emulator+=('-DCMAKE_CROSSCOMPILING_EMULATOR=xcrun;simctl;spawn;booted')
+  if [[ "$sdk" == iphonesimulator && "$arch" == "$host_arch" ]]; then
+    case $mode in
+      --simulator-tests)
+        targets+=(zlink_quic_simulator_test)
+        emulator+=(-DZLINK_QUIC_SIMULATOR_TESTS=ON '-DCMAKE_CROSSCOMPILING_EMULATOR=xcrun;simctl;spawn;booted')
+        ;;
+      --spawn-probes)
+        targets=(zlink_quic_spawn_empty zlink_quic_spawn_static)
+        ;;
+    esac
   fi
   cmake -S "$here" -B "$slice/cmake" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$sdk" -DCMAKE_OSX_ARCHITECTURES="$arch" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$minimum" \
-    -DZLINK_IOS_OPENSSL_VERSION="$version" -DZLINK_CLIENT_OPENSSL_ROOT="$slice/openssl" \
+    -DZLINK_CLIENT_OPENSSL_VERSION="$QUIC_OPENSSL_VERSION" -DZLINK_CLIENT_OPENSSL_ROOT="$slice/openssl" \
     ${emulator[@]+"${emulator[@]}"}
   cmake --build "$slice/cmake" --parallel "$jobs" --target "${targets[@]}"
 }
@@ -201,18 +180,29 @@ build_coexistence_test() {
 
 xcodebuild -version
 cmake --version
-"$LLVM_BIN/llvm-objcopy" --version
-for sdk in iphoneos iphonesimulator; do
-  echo "$sdk SDK $(xcrun --sdk "$sdk" --show-sdk-version)"
-done
+if [[ "$mode" != --spawn-probes ]]; then
+  "$LLVM_BIN/llvm-objcopy" --version
+  echo "iphoneos SDK $(xcrun --sdk iphoneos --show-sdk-version)"
+fi
+echo "iphonesimulator SDK $(xcrun --sdk iphonesimulator --show-sdk-version)"
 mkdir -p "$out/logs"
-read_openssl_inputs
-stage "OpenSSL $version download and SHA-256" download_openssl
+openssl_builder="$here/build-openssl-linux.sh"
+openssl_inputs=$(env -u QUIC_OPENSSL_VERSION -u QUIC_OPENSSL_SHA256 bash "$openssl_builder" --print-inputs)
+while IFS= read -r input; do export "$input"; done <<< "$openssl_inputs"
+stage "OpenSSL $QUIC_OPENSSL_VERSION download and SHA-256" bash "$openssl_builder" \
+  --download "$scratch/openssl.tar.gz"
+if [[ "$mode" == --spawn-probes ]]; then
+  slice="$out/iphonesimulator-$host_arch"
+  stage "simulator OpenSSL" build_openssl "$scratch/simulator" "$slice/openssl" \
+    "iossimulator-$host_arch-xcrun" "-mios-simulator-version-min=$host_simulator_minimum" /zlink-quic-private
+  stage "simulator spawn probe apps" build_client iphonesimulator "$host_arch" "$slice" "$host_simulator_minimum"
+  exit
+fi
 build_slice iphoneos arm64 ios64-xcrun ios -miphoneos-version-min "$ios_minimum"
 build_slice iphonesimulator x86_64 iossimulator-x86_64-xcrun ios-simulator -mios-simulator-version-min "$ios_minimum"
 build_slice iphonesimulator arm64 iossimulator-arm64-xcrun ios-simulator -mios-simulator-version-min "$arm_simulator_minimum"
 stage XCFramework package_framework
-if "$simulator_tests"; then
+if [[ "$mode" == --simulator-tests ]]; then
   stage "independent simulator OpenSSL" build_openssl "$scratch/peer" "$out/peer-openssl" \
     "iossimulator-$host_arch-xcrun" "-mios-simulator-version-min=$host_simulator_minimum" /zlink-quic-coexist
   stage "simulator coexistence links" build_coexistence_test
