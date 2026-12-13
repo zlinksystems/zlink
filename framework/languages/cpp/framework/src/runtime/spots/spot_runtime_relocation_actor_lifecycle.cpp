@@ -116,13 +116,16 @@ std::optional<spot_id_t> spot_node_runtime_t::actor_spot (const actor_ref_t &act
 
 bool spot_node_runtime_t::actor_destroyed (const actor_ref_t &actor_ref) const
 {
-    return _state->lane.run_sync ([&] {
+    const auto destroyed = [&] {
         if (actor_ref.node_rid ().value () != detail::effective_spot_node_rid (_state->snapshot))
             return false;
         const auto key = actor_key (actor_ref);
         return _state->destroyed_actor_keys.contains (key)
                && !_state->destroying_actors.contains (key);
-    });
+    };
+    // A bound push can run from work already on this lane; run_sync rejects
+    // re-entry (state_lane.cpp:57-64), so read the lane state in place there.
+    return _state->lane.is_on_lane () ? destroyed () : _state->lane.run_sync (destroyed);
 }
 
 result_t<bool>
