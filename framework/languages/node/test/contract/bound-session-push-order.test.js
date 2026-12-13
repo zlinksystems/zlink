@@ -1,5 +1,13 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+// Node 20 is a required runtime (scripts/verify_node_abi_matrix.js:16) and it has no
+// Promise.withResolvers; that arrived in Node 22.
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
 const { FakeLivenessClock } = require('./helpers/stream-liveness-clock');
 const {
   ZLinkStreamBindingRuntime,
@@ -318,7 +326,7 @@ test('bound push distinguishes local graceful close from peer disconnect', async
       transport: 'udp',
       kind: ZLinkFrameworkErrorKind.Unavailable,
       async end(runtime) {
-        const packetReleased = Promise.withResolvers();
+        const packetReleased = deferred();
         runtime.enqueuePacket(
           ZLinkBufferMessage.from(Buffer.from('{}')),
           { kind: ZLinkStreamMessageKind.Unreliable, name: 'push' },
@@ -336,7 +344,7 @@ test('bound push distinguishes local graceful close from peer disconnect', async
   for (const { name, kind, end, transport = 'tcp' } of cases) {
     await t.test(name, { timeout: 5000 }, async (row) => {
       const clock = new FakeLivenessClock();
-      const connected = Promise.withResolvers();
+      const connected = deferred();
       let runtime;
       const { registry, context, factory, frames } = await fixture(undefined, (socket) => {
         runtime = new ZLinkStreamSessionRuntime({
@@ -379,8 +387,8 @@ test('a bound push still waiting in the Session FIFO fails after binding replace
   const mesh = withTestSessionOwners(new ServiceStatefulRuntime(
     { ...sessionBindingControlPorts(), setServiceIngress() {} }, 'local-owner', 1n
   ));
-  const entered = Promise.withResolvers();
-  const release = Promise.withResolvers();
+  const entered = deferred();
+  const release = deferred();
   const calls = [];
   try {
     const actor = mesh.createActor('actor').ref;
