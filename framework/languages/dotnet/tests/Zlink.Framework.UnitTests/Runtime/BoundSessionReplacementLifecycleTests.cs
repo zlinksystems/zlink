@@ -148,6 +148,97 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         Assert.Equal(expected, failure.Kind);
     }
 
+    [Theory]
+    [InlineData("send", ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData("unreliable", ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData("disconnect", ZLinkFrameworkErrorKind.Unavailable)]
+    public async Task Retained_BoundSession_After_Relocation_Source_Dispose(
+        string operation,
+        ZLinkFrameworkErrorKind expected
+    )
+    {
+        const string actorId = "relocated-actor";
+        await using var owner = await HostedReplacementFixture.CreateAsync(
+            RoutingId.From("cleanup-session-owner"),
+            "tcp://127.0.0.1:0",
+            ReplacementCallbackBehavior.Success
+        );
+        await using var source = await HostedReplacementFixture.CreateAsync(
+            RoutingId.From("cleanup-source"),
+            "tcp://127.0.0.1:0",
+            ReplacementCallbackBehavior.Success
+        );
+        source.Node.ConnectPeer(owner.Node.RoutingId, owner.Endpoint);
+        await WaitUntilAsync(() =>
+            source.Node.MeshStatus().AdmittedPeerCount == 1
+            && owner.Node.MeshStatus().AdmittedPeerCount == 1
+        );
+        owner.BindRetiredSessionActor(actorId);
+
+        var runtime = source.Runtime;
+        var state = runtime.GetOrCreateActorState(actorId);
+        var sourceActor = new ZLinkBackendActorRef(source.Node.RoutingId, actorId, 1);
+        var targetActor = new ZLinkBackendActorRef(RoutingId.From("cleanup-target"), actorId, 1);
+        state.BindNativeActorRef(sourceActor);
+        runtime.BindActorSession(
+            actorId,
+            owner.Node.RoutingId,
+            owner.SessionRid,
+            ZLinkActorBoundSessionBindingToken.Canonical(
+                owner.SessionOwnerNodeRid,
+                owner.SessionOwnerNodeGeneration,
+                owner.SessionOwnerId,
+                owner.SessionOwnerLeaseGeneration,
+                owner.SessionRid,
+                owner.BindingGeneration
+            ),
+            bindingGeneration: owner.BindingGeneration,
+            objectGeneration: sourceActor.Generation,
+            authorityOwnerGeneration: 1,
+            meshName: "actors",
+            targetNodeGeneration: source.Node.MeshStatus().LifecycleGeneration,
+            ownerLeaseGeneration: 1,
+            sessionOwnerNodeGeneration: owner.SessionOwnerNodeGeneration,
+            sessionOwnerId: owner.SessionOwnerId,
+            sessionOwnerLeaseGeneration: owner.SessionOwnerLeaseGeneration
+        );
+        var retained = new ZLinkBoundSessionService(runtime).Create(actorId);
+        state.Handoff.BeginCapture();
+        _ = state.Handoff.CutoverCaptureToMessageFollow(
+            0,
+            sourceActor,
+            targetActor,
+            "actors",
+            1,
+            1,
+            1,
+            2,
+            1,
+            2,
+            TimeSpan.FromSeconds(5)
+        );
+        await runtime.FinalizeMigratedActorSourceAsync(state, sourceActor);
+        Assert.True(state.Handoff.IsSourceRetired);
+        Assert.True(state.TryGetBoundSessionForInbound(out _));
+        Assert.False(state.TryGetBoundSessionForOutbound(out _));
+
+        var failure = await Record.ExceptionAsync(() =>
+            operation switch
+            {
+                "send" => retained.Send("push").Async().AsTask(),
+                "unreliable" => retained.Send("push").Unreliable(7).Async().AsTask(),
+                "disconnect" => retained.DisconnectAsync().AsTask(),
+                _ => throw new ArgumentOutOfRangeException(nameof(operation)),
+            }
+        );
+        Assert.True(
+            failure is ZLinkFrameworkException error && error.Kind == expected,
+            $"Expected {expected}; actual {((failure as ZLinkFrameworkException)?.Kind.ToString() ?? failure?.ToString() ?? "Success")}."
+        );
+        Assert.Equal(0, owner.Socket.SendCount);
+        Assert.Equal(0, owner.Socket.DisconnectCount);
+    }
+
     [Fact]
     public async Task Pending_remote_bound_push_is_unavailable_when_mesh_peer_intent_retires()
     {

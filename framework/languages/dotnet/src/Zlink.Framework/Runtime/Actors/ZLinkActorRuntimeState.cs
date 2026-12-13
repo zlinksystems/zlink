@@ -1239,7 +1239,7 @@ internal sealed class ZLinkActorRuntimeState(
 
     internal bool TryGetBoundSessionForOutbound(out ZLinkActorBoundSession session)
     {
-        var route = RunState(GetBoundSessionForOutboundOnLane);
+        var (route, _) = ResolveBoundSessionPush(close: false);
         session = route.GetValueOrDefault();
         return route.HasValue;
     }
@@ -1262,14 +1262,19 @@ internal sealed class ZLinkActorRuntimeState(
         RunState(() =>
         {
             var route = close ? _boundSession : GetBoundSessionForOutboundOnLane();
-            return (route, route.HasValue ? default : BoundSessionPushFailureOnLane());
+            var failure = BoundSessionPushFailureOnLane(route.HasValue);
+            return (failure.HasValue ? null : route, failure.GetValueOrDefault());
         });
 
-    internal ZLinkFrameworkErrorKind BoundSessionPushFailure() =>
-        RunState(BoundSessionPushFailureOnLane);
+    internal ZLinkFrameworkErrorKind? BoundSessionPushFailure() =>
+        RunState(() => BoundSessionPushFailureOnLane(hasRoute: false));
 
-    private ZLinkFrameworkErrorKind BoundSessionPushFailureOnLane()
+    private ZLinkFrameworkErrorKind? BoundSessionPushFailureOnLane(bool hasRoute)
     {
+        if (Handoff.IsSourceRetired)
+            return ZLinkFrameworkErrorKind.Unavailable;
+        if (hasRoute)
+            return null;
         if (
             (ZLinkObjectExecutionStatus)Volatile.Read(ref _contextInvalidated)
             == ZLinkObjectExecutionStatus.OwnershipLost
