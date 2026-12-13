@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
+#include "quic_client_test_events.h"
 #include "quic_v2_vector.h"
-#include "unity.h"
-
-#include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -12,20 +10,10 @@ static zlink_quic_client *client;
 
 static zlink_quic_packet_event expect_client_event (zlink_quic_event_type expected_)
 {
-    const ULONGLONG deadline = GetTickCount64 () + v2_wait_ms;
-    zlink_quic_packet_event packet = {0};
-    do {
-        const size_t count = zlink_quic_client_poll_packet (client, &packet, 1);
-        if (count == 1) {
-            char reason[48];
-            snprintf (reason, sizeof reason, "Client event reason %d", packet.event.reason);
-            TEST_ASSERT_EQUAL_INT_MESSAGE (expected_, packet.event.type, reason);
-            return packet;
-        }
-        TEST_ASSERT_EQUAL_UINT (0, count);
-        Sleep (1);
-    } while (GetTickCount64 () < deadline);
-    TEST_FAIL_MESSAGE ("Timed out waiting for native client event");
+    zlink_quic_packet_event packet = wait_for_client_event (client, v2_wait_ms, true);
+    char reason[48];
+    snprintf (reason, sizeof reason, "Client event reason %d", packet.event.reason);
+    TEST_ASSERT_EQUAL_INT_MESSAGE (expected_, packet.event.type, reason);
     return packet;
 }
 
@@ -67,6 +55,8 @@ static void test_cross_platform_v2 (void)
     packet = expect_client_event (ZLINK_QUIC_DISCONNECTED);
     TEST_ASSERT_EQUAL_INT (ZLINK_QUIC_CLOSED_BY_APP, packet.event.reason);
     zlink_quic_event_release (&packet.event);
+    TEST_ASSERT_EQUAL_UINT (0, zlink_quic_client_poll_packet (client, &packet, 1));
+    client_event_sleep_ms (v2_disconnect_settle_ms);
     TEST_ASSERT_EQUAL_UINT (0, zlink_quic_client_poll_packet (client, &packet, 1));
     zlink_quic_client_destroy (&client);
     TEST_ASSERT_NULL (client);

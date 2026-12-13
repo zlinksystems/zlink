@@ -2,7 +2,6 @@
 #include "quic_v2_vector.h"
 #include "stream_quic_listener_fixture.hpp"
 
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -17,24 +16,6 @@ unsigned trial;
 const char *ready_path;
 std::string pending_path;
 tls_test_files_t certificates;
-
-zlink_monitor_event_t expect_server_event (uint64_t expected_)
-{
-    using clock = std::chrono::steady_clock;
-    const auto deadline = clock::now () + std::chrono::milliseconds (v2_wait_ms);
-    zlink_monitor_event_t event = {};
-    do {
-        const auto result = zlink_socket_monitor_recv (monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT);
-        if (result == ZLINK_RECV_OK) {
-            TEST_ASSERT_EQUAL_UINT64 (expected_, event.event);
-            return event;
-        }
-        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA, result);
-        msleep (1);
-    } while (clock::now () < deadline);
-    TEST_FAIL_MESSAGE ("Timed out waiting for S1 STREAM monitor event");
-    return event;
-}
 
 void test_cross_platform_v2 ()
 {
@@ -52,8 +33,9 @@ void test_cross_platform_v2 ()
     TEST_ASSERT_SUCCESS_ERRNO (std::rename (pending_path.c_str (), ready_path));
     std::printf ("S1 listening on %s (trial %u)\n", endpoint, trial);
 
-    expect_server_event (ZLINK_EVENT_ACCEPTED);
-    const auto rid = expect_server_event (ZLINK_EVENT_CONNECTION_READY).routing_id;
+    wait_for_server_event (monitor, ZLINK_EVENT_ACCEPTED, v2_wait_ms);
+    const auto rid =
+      wait_for_server_event (monitor, ZLINK_EVENT_CONNECTION_READY, v2_wait_ms).routing_id;
     for (unsigned exchange = 0; exchange <= v2_exchange_count; ++exchange) {
         const zlink_routing_id_t *source = nullptr;
         zlink_msg_t header, body;
@@ -109,7 +91,17 @@ void test_cross_platform_v2 ()
         TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&header));
         TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&body));
     }
-    expect_server_event (ZLINK_EVENT_DISCONNECTED);
+    wait_for_server_event (monitor, ZLINK_EVENT_DISCONNECTED, v2_wait_ms);
+    const auto ready_count =
+      wait_for_server_event (monitor, ZLINK_EVENT_CONNECTION_READY, v2_wait_ms);
+    TEST_ASSERT_EQUAL_UINT64 (0, ready_count.value);
+    TEST_ASSERT_FALSE (ready_count.flags & ZLINK_MONITOR_EVENT_FLAG_CONNECTION_READY_EDGE);
+    zlink_monitor_event_t event = {};
+    TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA,
+                           zlink_socket_monitor_recv (monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT));
+    msleep (v2_disconnect_settle_ms);
+    TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA,
+                           zlink_socket_monitor_recv (monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT));
 }
 }
 

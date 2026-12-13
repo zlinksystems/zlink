@@ -9,7 +9,6 @@ on:
       - "core/builds/cmake/msquic.cmake"
       - "core/third_party/msquic/**"
       - "core/quic-client/**"
-      - "core/tests/CMakeLists.txt"
       - "core/tests/integration/stream_quic_listener_fixture.hpp"
       - "core/tests/certs/gen/**"
       - ".github/actions/msvc-env/**"

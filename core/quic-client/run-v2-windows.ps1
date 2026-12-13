@@ -20,6 +20,15 @@ function ConvertTo-WslPath([string] $Path) {
     (& wsl.exe @wsl wslpath -a ($Path.Replace('\', '/'))).Trim()
 }
 
+function Invoke-Cleanup([string] $Action, [ref] $Failure, [scriptblock] $Command) {
+    try {
+        & $Command
+    } catch {
+        Write-Host "${Action}: $($_.Exception.Message)"
+        if (!$Failure.Value) { $Failure.Value = $_ }
+    }
+}
+
 function Invoke-Trial([int] $Trial, [string] $Address, [string] $RunDir, [string] $WslRunDir,
                       [string] $WslCerts, [string] $Ca) {
     $ready = Join-Path $RunDir "trial-$Trial.port"
@@ -32,7 +41,7 @@ function Invoke-Trial([int] $Trial, [string] $Address, [string] $RunDir, [string
         if ($LASTEXITCODE -ne 0) { throw "S1 fixture exit code $LASTEXITCODE" }
     } -ArgumentList $serverArgs
     $client = $null
-    $clientFailure = $null
+    $failure = $null
     try {
         $deadline = [Diagnostics.Stopwatch]::StartNew()
         while (!(Test-Path -LiteralPath $ready) -and $server.State -in @('NotStarted', 'Running') -and
@@ -60,26 +69,34 @@ function Invoke-Trial([int] $Trial, [string] $Address, [string] $RunDir, [string
         if ($stderr) { Write-Host $stderr }
         if ($client.ExitCode -ne 0) { throw "Trial $Trial native client exit code $($client.ExitCode)" }
     } catch {
-        $clientFailure = $_
+        $failure = $_
+        Write-Host "Trial $Trial failed: $($_.Exception.Message)"
     } finally {
         if ($client) {
-            if (!$client.HasExited) {
-                $client.Kill($true)
-                $client.WaitForExit()
+            Invoke-Cleanup "Trial $Trial native client stop" ([ref] $failure) {
+                if (!$client.HasExited) {
+                    $client.Kill($true)
+                    $client.WaitForExit()
+                }
             }
-            $client.Dispose()
+            Invoke-Cleanup "Trial $Trial native client disposal" ([ref] $failure) {
+                $client.Dispose()
+            }
         }
-        try {
+        Invoke-Cleanup "Trial $Trial S1 fixture result" ([ref] $failure) {
             # The guest timeout owns the listener and bounds cleanup after client failure.
             if (!(Wait-Job $server -Timeout 80)) { throw "Trial $Trial S1 fixture did not exit" }
-            Receive-Job $server -ErrorAction Continue
-            $serverPassed = $server.State -eq 'Completed'
-        } finally {
+            Receive-Job $server -ErrorAction Continue -ErrorVariable fixtureErrors
+            if ($server.State -ne 'Completed') {
+                if ($fixtureErrors) { throw $fixtureErrors[0] }
+                throw "Trial $Trial S1 fixture failed"
+            }
+        }
+        Invoke-Cleanup "Trial $Trial S1 job cleanup" ([ref] $failure) {
             Remove-Job $server -Force
         }
     }
-    if ($clientFailure) { throw $clientFailure }
-    if (!$serverPassed) { throw "Trial $Trial S1 fixture failed" }
+    if ($failure) { throw $failure }
 }
 
 $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -143,6 +160,7 @@ try {
             $wslCerts = ConvertTo-WslPath $certs
             $runDir = (New-Item -ItemType Directory -Path (
                 Join-Path $env:RUNNER_TEMP "quic-v2-$([guid]::NewGuid())")).FullName
+            $failure = $null
             try {
                 $wslRunDir = ConvertTo-WslPath $runDir
                 Write-Host "WSL guest IPv4 $address; TLS server name localhost"
@@ -151,11 +169,17 @@ try {
                     Invoke-Trial $trial $address $runDir $wslRunDir $wslCerts "$certs/ca.crt"
                     Write-Host ('PASS V2 trial {0}/10 ({1:F2} s)' -f $trial, $trialTimer.Elapsed.TotalSeconds)
                 }
-                Write-Host 'PASS Windows V2 10/10'
+            } catch {
+                $failure = $_
+                Write-Host "Windows V2 failed: $($_.Exception.Message)"
             } finally {
-                Get-ChildItem -LiteralPath $runDir | Remove-Item
-                Remove-Item -LiteralPath $runDir
+                Invoke-Cleanup 'Windows V2 run directory cleanup' ([ref] $failure) {
+                    Get-ChildItem -LiteralPath $runDir | Remove-Item
+                    Remove-Item -LiteralPath $runDir
+                }
             }
+            if ($failure) { throw $failure }
+            Write-Host 'PASS Windows V2 10/10'
         }
     }
 } finally {
