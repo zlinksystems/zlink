@@ -11,8 +11,8 @@ const fixture = path.join(__dirname, 'fixtures', 'actor-direct-route-process.js'
 const {
   ZLinkFrameworkInternalErrorKind
 } = require('../../packages/framework/dist/runtime/framework-errors-internal');
-const { connectTestRedis } = require('./helpers/test-redis');
-const { startChild, stopChild, deletePrefix } = require('./helpers/native-process-harness')(
+const { startIsolatedRedis } = require('./helpers/test-redis');
+const { startChild, stopChild } = require('./helpers/native-process-harness')(
   fixture
 );
 
@@ -34,23 +34,20 @@ for (const scenario of [
       const spotId = `user-spot-${runId}`;
       const targetRoutingId = `owner-${runId}`;
       const nextRoutingId = `next-${runId}`;
-      const flowDirectory =
-        process.env.ZLINK_NODE_BOOTSTRAP_FLOW_DIR ??
-        fs.mkdtempSync(path.join(os.tmpdir(), 'actor-direct-'));
+      const redis = await startIsolatedRedis();
       const children = [];
-      const redis = await connectTestRedis(t);
-      if (redis === undefined) {
-        if (!process.env.ZLINK_NODE_BOOTSTRAP_FLOW_DIR)
-          fs.rmSync(flowDirectory, { recursive: true, force: true });
-        return;
-      }
+      const externalFlowDirectory = process.env.ZLINK_NODE_BOOTSTRAP_FLOW_DIR;
+      let flowDirectory = externalFlowDirectory;
       t.after(async () => {
-        await Promise.all(children.map(stopChild));
-        await deletePrefix(redis, keyPrefix);
-        if (redis.isOpen) await redis.quit();
-        if (!process.env.ZLINK_NODE_BOOTSTRAP_FLOW_DIR)
-          fs.rmSync(flowDirectory, { recursive: true, force: true });
+        try {
+          await Promise.all(children.map(stopChild));
+        } finally {
+          await redis.stop();
+          if (externalFlowDirectory === undefined && flowDirectory !== undefined)
+            fs.rmSync(flowDirectory, { recursive: true, force: true });
+        }
       });
+      flowDirectory ??= fs.mkdtempSync(path.join(os.tmpdir(), 'actor-direct-'));
       const base = {
         signal: t.signal,
         meshName,
@@ -59,6 +56,7 @@ for (const scenario of [
         nextRoutingId,
         spotId,
         flowDirectory,
+        redisEndpoint: redis.endpoint,
         endpoint: 'tcp://127.0.0.1:*'
       };
       const target = startChild(children, { ...base, role: 'target', routingId: targetRoutingId });

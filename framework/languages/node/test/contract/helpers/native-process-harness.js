@@ -22,6 +22,9 @@ module.exports = function nativeProcessHarness(fixture) {
         ZLINK_TEST_ROUTING_ID: options.routingId,
         ZLINK_TEST_TARGET_ROUTING_ID: options.targetRoutingId,
         ZLINK_TEST_REDIS_PREFIX: options.keyPrefix,
+        ...(options.redisEndpoint === undefined
+          ? {}
+          : { ZLINK_REDIS_TEST_ENDPOINT: options.redisEndpoint }),
         ...(options.targetEndpoint === undefined
           ? {}
           : { ZLINK_TEST_TARGET_ENDPOINT: options.targetEndpoint }),
