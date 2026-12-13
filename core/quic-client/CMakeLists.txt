@@ -129,8 +129,9 @@ set_tests_properties(zlink_quic_platform_wait_fault zlink_quic_client_idle_wake_
 set_tests_properties(zlink_quic_platform_wake PROPERTIES TIMEOUT 15)
 add_test(NAME zlink_quic_client_close_destroy_race COMMAND zlink_quic_client_test --race)
 add_test(NAME zlink_quic_platform_wake_race COMMAND zlink_quic_platform_test --race)
+add_test(NAME zlink_quic_platform_wait_timeout COMMAND zlink_quic_platform_test --timeout)
 set_tests_properties(zlink_quic_client_close_destroy_race zlink_quic_platform_wake_race
-  PROPERTIES TIMEOUT 30)
+  zlink_quic_platform_wait_timeout PROPERTIES TIMEOUT 30)
 
 add_executable(zlink_quic_client_dns_test test_zlink_quic_client_dns.c zlink_quic_client.c)
 target_compile_features(zlink_quic_client_dns_test PRIVATE c_std_11)
