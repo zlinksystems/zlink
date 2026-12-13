@@ -13,7 +13,10 @@ set(SOURCES crypt.c hashtable.c pcp.c platform_worker.c toeplitz.c)
 
 if("${CX_PLATFORM}" STREQUAL "windows")
     set(SOURCES ${SOURCES} platform_winuser.c storage_winuser.c datapath_win.c datapath_winuser.c datapath_xplat.c)
-    if(QUIC_UWP_BUILD OR
+    # The vendored source omits the XDP submodule. Keep the Winsock datapath.
+    set(XDP_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/submodules/xdp-for-windows/published/external")
+    if(NOT EXISTS "${XDP_INCLUDE_DIR}/xdp/wincommon.h" OR
+       QUIC_UWP_BUILD OR
        QUIC_GAMECORE_BUILD OR
        ${SYSTEM_PROCESSOR} STREQUAL "arm" OR
        ${SYSTEM_PROCESSOR} STREQUAL "arm64" OR
@@ -21,6 +24,7 @@ if("${CX_PLATFORM}" STREQUAL "windows")
         set(SOURCES ${SOURCES} datapath_raw_dummy.c)
     else()
         set(SOURCES ${SOURCES} datapath_raw.c datapath_raw_win.c datapath_raw_socket.c datapath_raw_socket_win.c datapath_raw_xdp_win.c)
+        set(EXTRA_PLATFORM_INCLUDE_DIRECTORIES ${EXTRA_PLATFORM_INCLUDE_DIRECTORIES} "${XDP_INCLUDE_DIR}")
     endif()
 else()
     set(SOURCES ${SOURCES} platform_posix.c storage_posix.c cgroup.c datapath_unix.c)
@@ -82,15 +86,7 @@ target_link_libraries(msquic_platform PRIVATE warnings main_binary_link_args)
 
 set_property(TARGET msquic_platform PROPERTY FOLDER "${QUIC_FOLDER_PREFIX}libraries")
 
-if ("${CX_PLATFORM}" STREQUAL "windows")
-    target_include_directories(
-        msquic_platform
-        PRIVATE
-        ${EXTRA_PLATFORM_INCLUDE_DIRECTORIES}
-        ${PROJECT_SOURCE_DIR}/submodules/xdp-for-windows/published/external)
-else()
-    target_include_directories(msquic_platform PRIVATE ${EXTRA_PLATFORM_INCLUDE_DIRECTORIES})
-endif()
+target_include_directories(msquic_platform PRIVATE ${EXTRA_PLATFORM_INCLUDE_DIRECTORIES})
 
 if (MSVC AND (QUIC_TLS_LIB STREQUAL "quictls" OR QUIC_TLS_LIB STREQUAL "schannel") AND NOT QUIC_SANITIZER_ACTIVE)
     target_compile_options(msquic_platform PRIVATE /analyze)

@@ -192,3 +192,113 @@ jobs:
         run: ./core/quic-client/run-v2-windows.ps1 -Step BuildS1
       - name: Run ten native V2 trials against S1 Core
         run: ./core/quic-client/run-v2-windows.ps1 -Step Interop
+
+  quic-server-windows:
+    name: Windows x64 Core QUIC server and installed consumers
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      QUIC_OPENSSL_WINDOWS_FLAGS: "VC-WIN64A no-shared no-tests no-asm -MD --libdir=lib"
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/msvc-env
+      - name: Read pinned OpenSSL inputs
+        shell: bash
+        run: bash core/quic-client/build-openssl-linux.sh --print-inputs >> "${GITHUB_ENV}"
+      - name: Resolve Windows OpenSSL cache inputs
+        id: openssl-inputs
+        run: |
+          "QUIC_OPENSSL_PREFIX=$env:RUNNER_TOOL_CACHE/quic-v2-openssl-$env:QUIC_OPENSSL_VERSION" >> $env:GITHUB_ENV
+          "image=$env:ImageOS-$env:ImageVersion" >> $env:GITHUB_OUTPUT
+      - name: Cache Windows static OpenSSL
+        id: quic-openssl
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.QUIC_OPENSSL_PREFIX }}
+          key: quic-client-windows-${{ runner.arch }}-${{ steps.openssl-inputs.outputs.image }}-${{ env.QUIC_OPENSSL_VERSION }}-${{ env.QUIC_OPENSSL_SHA256 }}-${{ env.QUIC_OPENSSL_WINDOWS_FLAGS }}
+      - name: Build Windows static OpenSSL
+        if: steps.quic-openssl.outputs.cache-hit != 'true'
+        run: ./core/quic-client/run-v2-windows.ps1 -Step OpenSSL
+      - name: Build and install shared and static Core
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $build = "$env:RUNNER_TEMP/quic-core"
+          $prefix = "$env:RUNNER_TEMP/quic-core-prefix"
+          cmake -S core -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            -DBUILD_SHARED=ON -DBUILD_STATIC=ON -DENABLE_LTO=OFF -DBUILD_TESTS=OFF -DZLINK_BUILD_TESTS=OFF `
+            -DWITH_DOCS=OFF -DWITH_UDP=OFF -DZLINK_WITH_QUIC_SERVER=ON `
+            "-DZLINK_QUIC_OPENSSL_ROOT=$env:QUIC_OPENSSL_PREFIX" `
+            "-DOPENSSL_ROOT_DIR=$env:QUIC_OPENSSL_PREFIX" -DOPENSSL_USE_STATIC_LIBS=TRUE
+          cmake --build $build --parallel 4 --target libzlink libzlink-static
+          if (!(Test-Path "$build/bin/msquic.dll")) { throw 'Missing build-tree msquic.dll' }
+          cmake --install $build --prefix $prefix
+      - name: Verify installed PE dependencies and run bind smoke
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $prefix = "$env:RUNNER_TEMP/quic-core-prefix"
+          $consumerBuild = "$env:RUNNER_TEMP/quic-core-consumers"
+          $source = 'core/quic-client/windows-server-smoke'
+          $configure = @('-S', $source, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
+            "-Dzlink_DIR=$prefix/CMake", "-DOPENSSL_ROOT_DIR=$env:QUIC_OPENSSL_PREFIX",
+            '-DOPENSSL_USE_STATIC_LIBS=TRUE')
+          cmake @configure -B $consumerBuild
+          cmake --build $consumerBuild --parallel 4
+
+          $coreImports = dumpbin /imports "$prefix/bin/zlink.dll" | Out-String
+          if ($coreImports -notmatch '(?im)^\s*msquic\.dll\s*$' -or
+              $coreImports -notmatch '\bMsQuicOpenVersion\b' -or $coreImports -notmatch '\bMsQuicClose\b') {
+            throw 'Core DLL must import the MsQuic API from msquic.dll'
+          }
+          $msquicExports = dumpbin /exports "$prefix/bin/msquic.dll" | Out-String
+          if ($msquicExports -notmatch '\bMsQuicOpenVersion\b' -or $msquicExports -notmatch '\bMsQuicClose\b') {
+            throw 'Missing MsQuic exports'
+          }
+          $msquicDeps = dumpbin /dependents "$prefix/bin/msquic.dll" | Out-String
+          if ($msquicDeps -match '\b(?:libssl|libcrypto)[^\s]*\.dll\b') {
+            throw 'msquic.dll must link OpenSSL statically'
+          }
+          $shared = "$consumerBuild/quic-server-shared.exe"
+          $static = "$consumerBuild/quic-server-static.exe"
+          $sharedDeps = dumpbin /dependents $shared | Out-String
+          $staticDeps = dumpbin /dependents $static | Out-String
+          if ($sharedDeps -notmatch '(?im)^\s*zlink\.dll\s*$' -or
+              $staticDeps -match '(?im)^\s*zlink\.dll\s*$' -or
+              $staticDeps -notmatch '(?im)^\s*msquic\.dll\s*$') {
+            throw 'Installed consumers must link the selected Core library'
+          }
+          Write-Host 'PASS Core and MsQuic PE dependencies and exports'
+
+          $invalid = "$consumerBuild/invalid.crt"
+          Set-Content -LiteralPath $invalid -Value 'invalid PEM'
+          $certs = (Resolve-Path core/tests/certs/gen).Path
+          $pem = @("$certs/server.crt", "$certs/server.key", $invalid)
+          $env:Path = "$prefix/bin;$env:Path"
+          & $shared @pem
+          & $static @pem
+
+          # Removing the DLL must fail at load, and removing its import library must fail package configuration.
+          $PSNativeCommandUseErrorActionPreference = $false
+          $dll = "$prefix/bin/msquic.dll"
+          $implib = "$prefix/lib/msquic.lib"
+          Move-Item -LiteralPath $dll -Destination "$dll.hidden"
+          try {
+            & $static @pem
+            if ($LASTEXITCODE -ne -1073741515) { throw 'Expected STATUS_DLL_NOT_FOUND without msquic.dll' }
+          } finally {
+            Move-Item -LiteralPath "$dll.hidden" -Destination $dll
+          }
+          Move-Item -LiteralPath $implib -Destination "$implib.hidden"
+          try {
+            $missingLib = cmake @configure -B "$consumerBuild-missing-lib" 2>&1 | Out-String
+            if ($LASTEXITCODE -eq 0 -or $missingLib -notmatch 'msquic\.lib') {
+              throw "Expected package configuration to fail without msquic.lib: $missingLib"
+            }
+          } finally {
+            Move-Item -LiteralPath "$implib.hidden" -Destination $implib
+          }
+          Write-Host 'PASS missing msquic.dll and msquic.lib controls'
+          exit 0
