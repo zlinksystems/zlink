@@ -281,11 +281,9 @@ int zlink::make_fdpair (fd_t *r_, fd_t *w_)
     }
 
     //  Bind the socket to the file path.
-    rc = bind (listener, const_cast<sockaddr *> (address.addr ()), address.addrlen ());
-    if (rc != 0) {
-        errno = wsa_error_to_errno (WSAGetLastError ());
+    rc = bind_socket (listener, address.addr (), address.addrlen ());
+    if (rc != 0)
         goto error_closelistener;
-    }
     // if we got here, ipc should be working,
     // so raise any remaining errors
     ipc_fallback_on_tcpip = false;
@@ -317,8 +315,8 @@ int zlink::make_fdpair (fd_t *r_, fd_t *w_)
     errno_assert (*r_ != -1);
 
     //  Close the listener socket, we don't need it anymore.
-    rc = closesocket (listener);
-    wsa_assert (rc == 0);
+    rc = close_socket (listener);
+    errno_assert (rc == 0);
 
     //  Cleanup temporary socket file descriptor
     if (!filename.empty ()) {
@@ -334,14 +332,14 @@ int zlink::make_fdpair (fd_t *r_, fd_t *w_)
 
 error_closeclient:
     saved_errno = errno;
-    rc = closesocket (*w_);
-    wsa_assert (rc == 0);
+    rc = close_socket (*w_);
+    errno_assert (rc == 0);
     errno = saved_errno;
 
 error_closelistener:
     saved_errno = errno;
-    rc = closesocket (listener);
-    wsa_assert (rc == 0);
+    rc = close_socket (listener);
+    errno_assert (rc == 0);
 
     //  Cleanup temporary socket file descriptor
     if (!filename.empty ()) {

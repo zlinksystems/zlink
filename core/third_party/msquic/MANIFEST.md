@@ -24,3 +24,6 @@ extracted source root with `patch -p1`.
 2. [0002-embed-in-zlink.patch](patches/0002-embed-in-zlink.patch)
    provides object targets for static embedding and uses Core's OpenSSL targets.
    SHA-256 `5f312dee257e7c6134fb36b6767155800eed23e0a2a2ebdba11e78f53e5cf763`.
+3. [0003-use-winsock-without-xdp.patch](patches/0003-use-winsock-without-xdp.patch)
+   uses the Windows Winsock datapath with raw stubs.
+   SHA-256 `d25a78256e7416015174281bf7d1056d8c7d18415077be09f3f1aaf7d0ce73f0`.

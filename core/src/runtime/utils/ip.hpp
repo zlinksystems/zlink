@@ -11,6 +11,9 @@ namespace zlink
 //  Same as socket(2), but allows for transparent tweaking the options.
 fd_t open_socket (int domain_, int type_, int protocol_);
 
+// Close a native socket, reporting errors through errno.
+int close_socket (fd_t s_);
+
 //  Sets the socket into non-blocking mode.
 void unblock_socket (fd_t s_);
 

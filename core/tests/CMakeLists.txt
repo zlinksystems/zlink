@@ -1428,6 +1428,11 @@ if(ZLINK_WITH_QUIC_SERVER)
     add_test(NAME ${quic_test} COMMAND ${quic_test})
     set_tests_properties(${quic_test} PROPERTIES TIMEOUT 45)
   endforeach()
+
+  add_executable(test_stream_quic_bind integration/test_stream_quic_bind.cpp)
+  target_link_libraries(test_stream_quic_bind PRIVATE testutil-common libzlink)
+  add_test(NAME test_stream_quic_bind COMMAND test_stream_quic_bind)
+  set_tests_properties(test_stream_quic_bind PROPERTIES TIMEOUT 45)
 endif()
 
 set(ZLINK_QUIC_TEST_CLIENT_LIBRARY "" CACHE FILEPATH

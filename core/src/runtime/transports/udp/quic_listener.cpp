@@ -10,6 +10,8 @@
 #include "core/session_base.hpp"
 #include "sockets/common/socket_base.hpp"
 #include "sockets/stream/stream_unreliable_outbox.hpp"
+#include "utils/err.hpp"
+#include "utils/ip.hpp"
 
 #include <algorithm>
 #include <array>
@@ -81,29 +83,67 @@ void release_server_api ()
 
 std::string udp_uri (const QUIC_ADDR &address_)
 {
-    const socklen_t length = QuicAddrGetFamily (&address_) == AF_INET
-                               ? sizeof address_.Ipv4
-                               : sizeof address_.Ipv6;
+    const bool ipv4 = QuicAddrGetFamily (&address_) == AF_INET;
+    const auto *sa = ipv4 ? reinterpret_cast<const sockaddr *> (&address_.Ipv4)
+                          : reinterpret_cast<const sockaddr *> (&address_.Ipv6);
+    const zlink::zlink_socklen_t length = ipv4 ? sizeof address_.Ipv4 : sizeof address_.Ipv6;
     std::string uri;
-    const zlink::tcp_address_t address (&address_.Ip, length);
+    const zlink::tcp_address_t address (sa, length);
     if (address.to_string (uri) == 0)
         uri.replace (0, 3, "udp");
     return uri;
 }
 
+int validate_local_address (QUIC_ADDR address_, zlink::zlink_socklen_t length_)
+{
+    if (QuicAddrIsWildCard (&address_))
+        return 0;
+
+    // MsQuic binds a wildcard socket and filters this address in software.
+    // Check that the address can be bound without claiming the requested port.
+    const auto family = QuicAddrGetFamily (&address_);
+    const auto socket = zlink::open_socket (family, SOCK_DGRAM, IPPROTO_UDP);
+    if (socket == zlink::retired_fd)
+        return -1;
+    if (family == AF_INET6)
+        zlink::enable_ipv4_mapping (socket);
+    QuicAddrSetPort (&address_, 0);
+    const int rc =
+      zlink::bind_socket (socket, reinterpret_cast<const sockaddr *> (&address_), length_);
+    if (rc == 0)
+        return zlink::close_socket (socket);
+
+    const int error = errno;
+    zlink::close_socket (socket);
+    errno = error;
+    return rc;
+}
+
 int bind_error (QUIC_STATUS status_)
 {
     switch (status_) {
+#if !defined ZLINK_HAVE_WINDOWS
         case QUIC_STATUS_ADDRESS_IN_USE:
+#endif
         case QUIC_STATUS_ALPN_IN_USE:
             return EADDRINUSE;
         case QUIC_STATUS_OUT_OF_MEMORY:
             return ENOMEM;
+#if !defined ZLINK_HAVE_WINDOWS
         case QUIC_STATUS_ADDRESS_NOT_AVAILABLE:
             return EADDRNOTAVAIL;
+#endif
         default:
-            return EINVAL;
+            break;
     }
+#if defined ZLINK_HAVE_WINDOWS
+    if (HRESULT_FACILITY (status_) == FACILITY_WIN32) {
+        const int error = HRESULT_CODE (status_);
+        if (error == WSAEADDRINUSE || error == WSAEADDRNOTAVAIL)
+            return zlink::wsa_error_to_errno (error);
+    }
+#endif
+    return EINVAL;
 }
 }
 
@@ -519,7 +559,12 @@ int quic_listener_t::set_local_address (const char *address_)
     if (address.resolve (address_, true, options.ipv6) != 0)
         return -1;
     QUIC_ADDR local = {};
-    memcpy (&local.Ip, address.addr (), address.addrlen ());
+    if (address.family () == AF_INET)
+        memcpy (&local.Ipv4, address.addr (), sizeof local.Ipv4);
+    else
+        memcpy (&local.Ipv6, address.addr (), sizeof local.Ipv6);
+    if (validate_local_address (local, address.addrlen ()) != 0)
+        return -1;
 
     const QUIC_REGISTRATION_CONFIG registration = {
       "zlink", QUIC_EXECUTION_PROFILE_LOW_LATENCY};
@@ -610,7 +655,8 @@ void quic_listener_t::post (callback_event event_, void *subject_, QUIC_STATUS s
     command_t command;
     command.destination = this;
     command.type = command_t::quic_callback;
-    command.args.quic_callback = {subject_, data_, status_, max_datagram_wire_size_,
+    command.args.quic_callback = {subject_, data_, static_cast<uint32_t> (status_),
+                                  max_datagram_wire_size_,
                                   static_cast<unsigned char> (event_)};
     // ListenerClose.md and ConnectionClose.md make Close the final call on
     // the handle. Once Close returns its callbacks can no longer post here.
@@ -837,9 +883,10 @@ void quic_listener_t::finish (connection_t &connection_)
 }
 
 void quic_listener_t::process_quic_callback (unsigned char event_, void *subject_,
-                                            void *data_, uint32_t status_,
+                                            void *data_, uint32_t status_bits_,
                                             uint16_t max_datagram_wire_size_)
 {
+    const auto status = static_cast<QUIC_STATUS> (status_bits_);
     const auto event = static_cast<callback_event> (event_);
     switch (event) {
         case callback_event::listener_stopped:
@@ -862,9 +909,9 @@ void quic_listener_t::process_quic_callback (unsigned char event_, void *subject
                 break;
             }
             connection.start_handshake_timer (options.handshake_ivl);
-            const auto status = _api->ConnectionSetConfiguration (connection.handle, _configuration);
-            if (QUIC_FAILED (status)) {
-                handshake_failed (connection.endpoint, status);
+            const auto result = _api->ConnectionSetConfiguration (connection.handle, _configuration);
+            if (QUIC_FAILED (result)) {
+                handshake_failed (connection.endpoint, result);
                 connection.shutdown (QUIC_CONNECTION_SHUTDOWN_FLAG_NONE);
             }
             break;
@@ -872,8 +919,8 @@ void quic_listener_t::process_quic_callback (unsigned char event_, void *subject
         case callback_event::connected:
             if (connection.closing)
                 break;
-            if (QUIC_FAILED (status_)) {
-                handshake_failed (connection.endpoint, status_);
+            if (QUIC_FAILED (status)) {
+                handshake_failed (connection.endpoint, status);
                 connection.shutdown (QUIC_CONNECTION_SHUTDOWN_FLAG_NONE);
             } else {
                 admit (connection);
@@ -890,7 +937,7 @@ void quic_listener_t::process_quic_callback (unsigned char event_, void *subject
         }
         case callback_event::datagram_released:
             connection.complete_datagram (static_cast<connection_t::datagram_send_t *> (data_),
-                                          static_cast<QUIC_DATAGRAM_SEND_STATE> (status_));
+                                          static_cast<QUIC_DATAGRAM_SEND_STATE> (status_bits_));
             break;
         case callback_event::stream_opened:
             zlink_assert (!connection.stream);
@@ -909,10 +956,10 @@ void quic_listener_t::process_quic_callback (unsigned char event_, void *subject
         }
         case callback_event::stream_sent:
             connection.complete_send (*static_cast<connection_t::send_t *> (data_),
-                                      QUIC_FAILED (status_));
+                                      QUIC_FAILED (status));
             break;
         case callback_event::stream_peer_closed:
-            if (QUIC_FAILED (status_))
+            if (QUIC_FAILED (status))
                 connection.fail_stream ();
             else
                 connection.shutdown (QUIC_CONNECTION_SHUTDOWN_FLAG_NONE);
@@ -922,7 +969,7 @@ void quic_listener_t::process_quic_callback (unsigned char event_, void *subject
             break;
         case callback_event::transport_shutdown:
             if (!connection.closing && !connection.route)
-                handshake_failed (connection.endpoint, status_);
+                handshake_failed (connection.endpoint, status);
             connection.disconnect_reason = ZLINK_DISCONNECT_TRANSPORT_ERROR;
             connection.mark_closing ();
             break;

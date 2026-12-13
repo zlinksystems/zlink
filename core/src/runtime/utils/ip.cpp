@@ -95,6 +95,28 @@ zlink::fd_t zlink::open_socket (int domain_, int type_, int protocol_)
     return s;
 }
 
+int zlink::bind_socket (fd_t fd_, const sockaddr *addr_, zlink_socklen_t addrlen_)
+{
+    const int rc = ::bind (fd_, addr_, addrlen_);
+#ifdef ZLINK_HAVE_WINDOWS
+    if (rc == SOCKET_ERROR)
+        errno = wsa_error_to_errno (WSAGetLastError ());
+#endif
+    return rc;
+}
+
+int zlink::close_socket (fd_t s_)
+{
+#ifdef ZLINK_HAVE_WINDOWS
+    const int rc = ::closesocket (s_);
+    if (rc == SOCKET_ERROR)
+        errno = wsa_error_to_errno (WSAGetLastError ());
+    return rc;
+#else
+    return ::close (s_);
+#endif
+}
+
 void zlink::unblock_socket (fd_t s_)
 {
 #if defined ZLINK_HAVE_WINDOWS
