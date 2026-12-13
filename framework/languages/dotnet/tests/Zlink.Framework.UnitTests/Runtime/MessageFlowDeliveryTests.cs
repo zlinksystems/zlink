@@ -52,6 +52,48 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
     }
 
     [Fact]
+    public async Task Mesh_cutover_trace_does_not_wait_for_blocked_trace_listener()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(MessageFlowDeliveryTests),
+                nameof(Mesh_cutover_trace_does_not_wait_for_blocked_trace_listener)
+            )
+        )
+            return;
+
+        var listener = new BlockingTraceListener();
+        Trace.Listeners.Add(listener);
+        var failure = new InvalidOperationException("blocked mesh cutover");
+        try
+        {
+            var report = Task.Run(() =>
+                ZLinkMessageFlowDelivery.SubmitTraceError(
+                    "ZLink relocation cutover failed for object 'object-118' (kind actor, "
+                        + "relocation relocation-118, source node node-118): "
+                        + failure
+                )
+            );
+            await listener.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await report.WaitAsync(TimeSpan.FromSeconds(5));
+            listener.Release.Set();
+            WaitForDelivery();
+            Assert.Contains(
+                listener.Messages,
+                message =>
+                    message.Contains("object-118", StringComparison.Ordinal)
+                    && message.Contains("blocked mesh cutover", StringComparison.Ordinal)
+            );
+        }
+        finally
+        {
+            listener.Release.Set();
+            Trace.Listeners.Remove(listener);
+            listener.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task StderrWriteFailureDoesNotConsumeLoggerFailureRole()
     {
         if (
@@ -1079,9 +1121,8 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
 
     private sealed class BlockingTraceListener : TraceListener
     {
-        internal TaskCompletionSource Entered { get; } = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        internal TaskCompletionSource Entered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal ManualResetEventSlim Release { get; } = new();
         internal ConcurrentQueue<string> Messages { get; } = new();
 

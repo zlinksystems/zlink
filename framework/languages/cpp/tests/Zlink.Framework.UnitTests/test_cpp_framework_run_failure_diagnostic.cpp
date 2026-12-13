@@ -58,20 +58,21 @@ TEST (DiagnosticStderr, RunFailureWritesSynchronouslyWithBlockedAndSaturatedWork
         SCOPED_TRACE (phase);
         const auto critical_calls = std::make_shared<std::atomic<int>> (0);
         auto app = fw::app_t::create ();
-        app.logging ().use_callback_sink (
-          [critical_calls, caller = std::this_thread::get_id (), message] (const fw::log_record_t &record) {
-              if (record.category == "zlink.framework.host"
-                  && record.level == fw::log_level_t::critical && record.message == message
-                  && std::this_thread::get_id () == caller)
-                  ++*critical_calls;
-          });
+        app.logging ().use_callback_sink ([critical_calls, caller = std::this_thread::get_id (),
+                                           message] (const fw::log_record_t &record) {
+            if (record.category == "zlink.framework.host"
+                && record.level == fw::log_level_t::critical && record.message == message
+                && std::this_thread::get_id () == caller)
+                ++*critical_calls;
+        });
         app.add_hosted_service (std::make_unique<failing_start_service_t> ());
         testing::internal::CaptureStderr ();
         const auto result = app.run (0, nullptr);
         const auto output = testing::internal::GetCapturedStderr ();
         EXPECT_EQ (result, 1);
         EXPECT_NE (output.find (std::string (message) + '\n'), std::string::npos);
-        EXPECT_EQ (critical_calls->load (), 1) << "critical sink must run on the caller before return";
+        EXPECT_EQ (critical_calls->load (), 1)
+          << "critical sink must run on the caller before return";
     };
     check_run_failure ("worker blocked");
 

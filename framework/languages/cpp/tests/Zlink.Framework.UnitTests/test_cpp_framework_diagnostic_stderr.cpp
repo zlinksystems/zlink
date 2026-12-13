@@ -196,11 +196,11 @@ TEST (DiagnosticStderr, HostLeaseAdmitsOnlyRecordsSubmittedBeforeRetirement)
     fw::stream_snapshot_t stream;
     stream.name = "lease-test";
     stream.bind_endpoint = "inproc://lease-test";
-    fw::runtime::stream_host_detail::trace_stream_host_enabled (
-      "lease-before", stream, std::nullopt, {}, &options);
+    fw::runtime::stream_host_detail::trace_stream_host_enabled ("lease-before", stream,
+                                                                std::nullopt, {}, &options);
     fw::detail::dispatch_options_access_t::retire_telemetry (options);
-    fw::runtime::stream_host_detail::trace_stream_host_enabled (
-      "lease-after", stream, std::nullopt, {}, &options);
+    fw::runtime::stream_host_detail::trace_stream_host_enabled ("lease-after", stream, std::nullopt,
+                                                                {}, &options);
 
     std::string received;
     const auto deadline = std::chrono::steady_clock::now () + 2s;
@@ -213,9 +213,8 @@ TEST (DiagnosticStderr, HostLeaseAdmitsOnlyRecordsSubmittedBeforeRetirement)
         else
             std::this_thread::yield ();
     }
-    EXPECT_EQ (received,
-               "zlink-cpp-stream-trace side=server stage=lease-before stream=lease-test"
-               " endpoint=inproc://lease-test\n");
+    EXPECT_EQ (received, "zlink-cpp-stream-trace side=server stage=lease-before stream=lease-test"
+                         " endpoint=inproc://lease-test\n");
     pollfd late_record{pipe.ends[0], POLLIN, 0};
     EXPECT_EQ (::poll (&late_record, 1, 50), 0);
 }

@@ -113,20 +113,19 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
     const auto abort = [&] (auto failure) {
         return [] (location_repository_t &store, const object_creation_key_t &key,
                    const object_reservation_fence_t &fence, const auto &finish,
-                   std::uint64_t correlation,
-                   messaging::request_wire_failure_t wire_failure) -> task_t<void> {
+                   std::uint64_t correlation, messaging::request_wire_failure_t wire_failure)
+                 -> task_t<void> {
             (void) co_await await_result (store.abort ({key, fence}));
             finish (actor_create_failure (correlation, wire_failure));
         }(*store, key, fence, finish, request.correlation,
-          failure_mapper.target_failure_reply (failure).value ());
+                 failure_mapper.target_failure_reply (failure).value ());
     };
     const auto fail_creation = [&] {
         return [] (location_repository_t &store, const object_creation_key_t &key,
                    const object_reservation_fence_t &fence,
                    const creation_operation_identity_t &operation,
-                   std::chrono::system_clock::time_point deadline,
-                   std::uint64_t correlation, const auto &abort,
-                   const auto &finish) -> task_t<void> {
+                   std::chrono::system_clock::time_point deadline, std::uint64_t correlation,
+                   const auto &abort, const auto &finish) -> task_t<void> {
             const auto interrupted = creation_interruption (deadline);
             if (interrupted) {
                 co_await abort (*interrupted);
@@ -141,8 +140,8 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
                 co_await abort (*interrupted);
                 co_return;
             }
-            finish (actor_create_failure (correlation, terminal::internalError,
-                                          code::actorCreateFailed));
+            finish (
+              actor_create_failure (correlation, terminal::internalError, code::actorCreateFailed));
         }(*store, key, fence, operation, deadline, request.correlation, abort, finish);
     };
 

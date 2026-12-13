@@ -192,7 +192,8 @@ class PlayerActor(val actorId: String, override val context: ZLinkActorContext) 
 
     suspend fun deliverWorldAnnouncement(message: Messages.DeliverWorldAnnounceMsg) {
         if (isBot || zoneId != message.zoneId) return
-        context.boundSession()
+        context
+            .boundSession()
             .kotlin()
             .send(Messages.WorldAnnounceNotify(message.announcementId, message.text))
             .await()
@@ -679,12 +680,15 @@ class ZoneSpot(
     suspend fun announce(message: Messages.DeliverAnnounceMsg) {
         val zoneId = context.spotId()
         println("zone spot: announcement delivered zone=$zoneId id=${message.announcementId}")
-        val delivery = Messages.DeliverWorldAnnounceMsg(message.announcementId, message.text, zoneId)
+        val delivery =
+            Messages.DeliverWorldAnnounceMsg(message.announcementId, message.text, zoneId)
         for (actorId in residents.keys.toList()) {
             try {
                 kotlinActors.sendToActor(actorId, delivery).await()
             } catch (error: ZLinkFrameworkException) {
-                println("zone announcement delivery error zone=$zoneId actor=$actorId detail=$error")
+                println(
+                    "zone announcement delivery error zone=$zoneId actor=$actorId detail=$error"
+                )
             }
         }
         testD1LeavingPlayer?.let(::removeLeavingActor)
