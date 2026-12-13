@@ -159,7 +159,8 @@ export interface ZLinkSpotActivationLifecycleOptions {
   readonly releaseLocation: (
     activation: ZLinkSpotActivation,
     meshName: string,
-    spotId: RoutingId
+    spotId: RoutingId,
+    reason: ZLinkSpotCloseReason
   ) => Promise<void>;
   readonly metrics?: import('../diagnostics').ZLinkRuntimeMetrics;
 }
@@ -1117,7 +1118,12 @@ export class ZLinkSpotActivationLifecycle {
           state.actorDispatchDisposed &&
           state.nativeDisposed
         ) {
-          await this.options.releaseLocation(activation, locationMeshName, activation.spotId);
+          await this.options.releaseLocation(
+            activation,
+            locationMeshName,
+            activation.spotId,
+            reason
+          );
           state.locationReleased = true;
         }
       } finally {

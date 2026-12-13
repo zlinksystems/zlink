@@ -43,6 +43,7 @@ import { ZLinkLocationStoreRepository } from '../../packages/framework/src/runti
 import { ZLinkOwnerLeaseReleaseDelay } from '../../packages/framework/src/runtime/locations/owner-lease-release-delay';
 import { opaqueRecordPreimage } from '../../packages/framework/src/runtime/locations/opaque-record-key';
 import { encodeAuthorityKey } from '../../packages/framework/src/runtime/locations/authority-key-codec';
+import { ZLinkSpotLocationClaims } from '../../packages/framework/src/runtime/locations/spot-location-claims';
 import { ZLinkUserSpotCreationCoordinator } from '../../packages/framework/src/runtime/host/user-spot-creation-coordinator';
 import { ZLinkActorPlacementCoordinator } from '../../packages/framework/src/runtime/host/actor-placement-coordinator';
 import { randomOperationId } from '../../packages/framework/src/runtime/locations/creation-operation-id';
@@ -3812,6 +3813,52 @@ test('Spot closing callback receives exact reason, absolute deadline, and cleanu
     100
   );
   assert.equal(observed, true);
+});
+
+test('Instance Spot host shutdown keeps a fenced Delete conflict and completes cleanup', async () => {
+  const snapshot = {
+    objectGeneration: 3n,
+    authorityOwnerGeneration: 2n,
+    ownerId: 'owner-a',
+    ownerLeaseGeneration: 1n,
+    allocation: {
+      state: 'active',
+      objectKind: 'instance_spot',
+      stableType: 'room',
+      descriptor: { meshName: 'mesh', rid: 'node-a' },
+      descriptorLifecycleGeneration: 4n
+    }
+  };
+  let deleteAttempts = 0;
+  const store = {
+    compareExchangeAuthority: async () => {
+      deleteAttempts += 1;
+      return {
+        kind: 'conflict',
+        current: { kind: 'snapshot', ...snapshot, storeVersion: { value: 'v1' } }
+      };
+    }
+  };
+  const makeClaims = () => {
+    const claims = new ZLinkSpotLocationClaims({} as never, store as never);
+    claims.trackInstanceAuthority({
+      meshName: 'mesh',
+      spotId: 'spot-a',
+      stableType: 'room',
+      nodeRid: 'node-a',
+      nodeGeneration: 4n,
+      objectGeneration: 3n,
+      authorityOwnerGeneration: 2n,
+      ownerId: 'owner-a',
+      ownerLeaseGeneration: 1n,
+      storeVersion: 'v0'
+    });
+    return claims;
+  };
+
+  await assert.doesNotReject(makeClaims().release('mesh', 'spot-a', undefined, true));
+  assert.equal(deleteAttempts, 2);
+  await assert.rejects(makeClaims().release('mesh', 'spot-a'));
 });
 
 test('Spot closing deadline aborts cleanup and stops waiting for a stuck callback', async () => {
