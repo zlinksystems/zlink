@@ -105,7 +105,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y liblz4-dev libssl-dev ninja-build
+          sudo apt-get install -y liblz4-dev libssl-dev ninja-build nlohmann-json3-dev
       - name: Read pinned OpenSSL inputs
         shell: bash
         run: bash core/quic-client/build-openssl-linux.sh --print-inputs >> "${GITHUB_ENV}"
