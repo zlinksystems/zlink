@@ -41,7 +41,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
     private readonly Dictionary<NetworkSyncObjectId, float> _visibility = [];
     private readonly HashSet<NetworkSyncObjectId> _previousIds = [];
     private readonly List<NetworkSyncObjectId> _deleted = [];
-    private readonly Dictionary<NetworkSyncObjectId, List<DeletionSend>> _deletions = [];
+    private readonly Dictionary<NetworkSyncObjectId, List<RemovalSend>> _deletions = [];
     private NetworkSyncObjectWriter<TObject> _writer;
     private Func<NetworkSyncObjectId, bool> _containsObject = null!;
     private NetworkSyncPlayerInput<TInput, TAction>[] _playerBuffer = [];
@@ -252,7 +252,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
     {
         foreach (var (id, sends) in _deletions)
         {
-            sends.RemoveAll(static send => send.IsComplete);
+            sends.RemoveAll(static send => !send.BlocksReuse);
             if (sends.Count == 0)
                 _deletions.Remove(id);
         }
@@ -260,20 +260,11 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
         try
         {
             CaptureObjects(_writer);
-            foreach (var id in _objects.Keys)
-            {
-                if (!_deletions.TryGetValue(id, out var sends))
-                    continue;
-                sends.RemoveAll(static send => send.CanRetry);
-                if (sends.Count == 0)
-                    _deletions.Remove(id);
-            }
             foreach (var id in _previousIds)
             {
                 if (_objects.ContainsKey(id))
                     continue;
                 _deleted.Add(id);
-                _deletions.Add(id, []);
             }
             _previousIds.Clear();
             _previousIds.UnionWith(_objects.Keys);

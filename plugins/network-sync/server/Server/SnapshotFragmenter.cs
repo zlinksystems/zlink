@@ -201,18 +201,25 @@ internal sealed class SnapshotFragmenter(
     }
 
     public async Task<Result> SendRemovalsAsync(Opportunity opportunity, Task<Result>? previous, bool sameOpportunity,
-        ArraySegment<uint> removed, DeletionSend deletion)
+        ArraySegment<uint> removed, RemovalSend attempt)
     {
-        var preceding = previous is null ? default : await previous.ConfigureAwait(false);
-        var index = sameOpportunity ? preceding.NextIndex : (ushort)0;
-        if (opportunity.Stop.IsCancellationRequested)
-            return new(index, false);
+        var accepted = false;
+        try
+        {
+            var preceding = previous is null ? default : await previous.ConfigureAwait(false);
+            var index = sameOpportunity ? preceding.NextIndex : (ushort)0;
+            if (opportunity.Stop.IsCancellationRequested)
+                return new(index, false);
 
-        var sample = index == 0 ? Feedback : null;
-        var accepted = await SubmitAsync(opportunity, index, Array.Empty<SnapshotRecord>(), removed,
-            null, index == 0 ? MakeFeedback(opportunity, sample) : null, sample, deletion).ConfigureAwait(false);
-        deletion.RecordResult(accepted);
-        return new((ushort)(index + 1), sameOpportunity && preceding.FirstAccepted || index == 0 && accepted);
+            var sample = index == 0 ? Feedback : null;
+            accepted = await SubmitAsync(opportunity, index, Array.Empty<SnapshotRecord>(), removed,
+                null, index == 0 ? MakeFeedback(opportunity, sample) : null, sample, attempt).ConfigureAwait(false);
+            return new((ushort)(index + 1), sameOpportunity && preceding.FirstAccepted || index == 0 && accepted);
+        }
+        finally
+        {
+            attempt.RecordResult(accepted);
+        }
     }
 
     // The unsent part of a split remains at the front of the heap's output.
@@ -267,7 +274,7 @@ internal sealed class SnapshotFragmenter(
 
     private async ValueTask<bool> SubmitAsync(Opportunity opportunity, ushort index,
         ArraySegment<SnapshotRecord> records, ArraySegment<uint> removed, byte? channel,
-        ObjectFeedback? firstFeedback, InputSample? sample, DeletionSend? deletion = null)
+        ObjectFeedback? firstFeedback, InputSample? sample, RemovalSend? attempt = null)
     {
         var anchor = opportunity.Anchor;
         var message = new NetworkSyncObjectsV2(new ObjectPacket
@@ -293,12 +300,12 @@ internal sealed class SnapshotFragmenter(
                 call = call.Unreliable(value);
             var sentAt = index == 0 ? opportunity.Clock.GetTimestamp() : 0;
             var operation = call.Async();
-            if (deletion is null)
+            if (attempt is null)
                 await operation.ConfigureAwait(false);
             else
             {
                 var submission = operation.AsTask();
-                deletion.RecordSubmission(submission);
+                attempt.RecordSubmission(submission);
                 await submission.ConfigureAwait(false);
             }
 
