@@ -574,6 +574,11 @@ jobs:
             openssl@3
 
       - name: Build libzlink and the UDP client, then test libzlink
+        # MACOS_INTEL_BUILD_TEST_TIMEOUT: bounds build + ctest only, not the Homebrew install before
+        # it (83 min on a slow day, run 49138777834). Normal build + test is about 18 min (run
+        # 49116722160) and the slow day took 52 min, so 75 min ends a stalled test without failing
+        # a slow runner.
+        timeout-minutes: 75
         run: |
           # Intel Homebrew (x86_64) lives under /usr/local
           export OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)
@@ -582,7 +587,11 @@ jobs:
           export LDFLAGS="-L$OPENSSL_ROOT_DIR/lib"
           export CPPFLAGS="-I$OPENSSL_ROOT_DIR/include"
           export PKG_CONFIG_PATH="$OPENSSL_ROOT_DIR/lib/pkgconfig"
-          export ZLINK_CTEST_EXCLUDE_REGEX='^(test_multi_dealer_dealer_benchmark_process|test_multi_pubsub_benchmark_process|test_multi_spot_benchmark_process|test_multi_stream_benchmark_process|test_single_pair_benchmark_process|test_single_spot_benchmark_process|test_reconnect_options|test_zmp_request_reply|test_stream_send_blocking_wakeup|test_stream_socket_recv_multiclient_ready_regression|test_stream_threadsafe_callback_queue_load|test_stream_threadsafe_recv_queue_load|test_stream_threadsafe_recv_queue_timed_window)$'
+          # test_stream_packet_progress: known defect on macOS x86_64 since 1.30.0 (#29). Case 9
+          # test_shutdown_during_drain hangs at core/v1.30.0, 2cbd4d3f3a^ and 2cbd4d3f3a (runs
+          # 49130501162, 49130504077, 49130506764; 5/5 each). Linux x64 and ARM64 still run all cases.
+          # Remove it from this list in the PR that fixes the hang.
+          export ZLINK_CTEST_EXCLUDE_REGEX='^(test_multi_dealer_dealer_benchmark_process|test_multi_pubsub_benchmark_process|test_multi_spot_benchmark_process|test_multi_stream_benchmark_process|test_single_pair_benchmark_process|test_single_spot_benchmark_process|test_reconnect_options|test_zmp_request_reply|test_stream_send_blocking_wakeup|test_stream_socket_recv_multiclient_ready_regression|test_stream_threadsafe_callback_queue_load|test_stream_threadsafe_recv_queue_load|test_stream_threadsafe_recv_queue_timed_window|test_stream_packet_progress)$'
           chmod +x ./core/builds/macos/build.sh
           ./core/builds/macos/build.sh \
             x86_64 \

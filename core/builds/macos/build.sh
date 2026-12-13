@@ -294,7 +294,11 @@ if [ "$RUN_TESTS" = "ON" ]; then
     # (they share ports and timing budgets); the rest run in parallel. Any
     # failure fails the build, like the Linux and Windows CI jobs.
     CTEST_JOBS="$(sysctl -n hw.ncpu)"
-    CTEST_COMMON=(--output-on-failure)
+    # Default per-test limit for tests without their own TIMEOUT property: about twice the
+    # slowest passing test on the macOS Intel runner (26 s, test_router_reciprocal_handover_lanes,
+    # runs 49116722160 and 49138777834). A stalled test fails alone instead of holding the job.
+    CTEST_DEFAULT_TIMEOUT_SECONDS=60
+    CTEST_COMMON=(--output-on-failure --timeout "${CTEST_DEFAULT_TIMEOUT_SECONDS}")
     if [ -n "${ZLINK_CTEST_EXCLUDE_REGEX:-}" ]; then
         echo "Excluding tests matching regex: ${ZLINK_CTEST_EXCLUDE_REGEX}"
         CTEST_COMMON+=(--exclude-regex "${ZLINK_CTEST_EXCLUDE_REGEX}")
