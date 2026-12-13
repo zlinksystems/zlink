@@ -1,18 +1,13 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "zlink_quic_client.h"
+#include "test_zlink_quic_support.h"
 
-#include <arpa/inet.h>
 #include <errno.h>
-#include <poll.h>
-#include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <time.h>
-#include <unistd.h>
 
 #define CHECK(expr) do { if (!(expr)) { \
     fprintf(stderr, "%s:%d: %s (errno=%d)\n", __FILE__, __LINE__, #expr, errno); \
@@ -20,7 +15,8 @@
 } } while (0)
 
 static const zlink_quic_client_config valid = {
-    .size = sizeof(valid), .host = "127.0.0.1", .port = 1
+    .size = sizeof(valid), .host = "127.0.0.1", .port = 1,
+    .ca_file = ZLINK_QUIC_TEST_CA_FILE
 };
 static const uint8_t token[ZLINK_QUIC_CONNECT_TOKEN_BYTES + 1];
 /* A valid PACKET with an empty header and body, so a state check is not
@@ -70,6 +66,10 @@ static void test_input(void)
     config = valid;
     config.ca_file = "";
     expect_bad_config(&config);
+#ifdef _WIN32
+    config.ca_file = NULL;
+    expect_bad_config(&config);
+#endif
 
     struct {
         zlink_quic_client_config config;
@@ -122,27 +122,46 @@ static void test_aba(void)
     zlink_quic_client_destroy(&next);
 }
 
-static pthread_barrier_t call_acquired;
-static pthread_barrier_t release_call;
-static pthread_barrier_t destroy_waiting;
+typedef struct test_barrier {
+    quic_platform_mutex mutex;
+    quic_platform_cond changed;
+    bool arrived;
+    bool generation;
+} test_barrier;
+
+#define TEST_BARRIER_INITIALIZER {QUIC_PLATFORM_MUTEX_INITIALIZER, QUIC_PLATFORM_COND_INITIALIZER}
+
+static test_barrier call_acquired = TEST_BARRIER_INITIALIZER;
+static test_barrier release_call = TEST_BARRIER_INITIALIZER;
+static test_barrier destroy_waiting = TEST_BARRIER_INITIALIZER;
 static _Thread_local int pause_call;
 static atomic_bool destroy_returned;
-static pthread_mutex_t event_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t event_changed = PTHREAD_COND_INITIALIZER;
+static quic_platform_mutex event_mutex = QUIC_PLATFORM_MUTEX_INITIALIZER;
+static quic_platform_cond event_changed = QUIC_PLATFORM_COND_INITIALIZER;
 static unsigned event_count;
 
 void zlink_quic_test_event_published(void)
 {
-    pthread_mutex_lock(&event_mutex);
+    quic_platform_mutex_lock(&event_mutex);
     ++event_count;
-    pthread_cond_signal(&event_changed);
-    pthread_mutex_unlock(&event_mutex);
+    quic_platform_cond_broadcast(&event_changed);
+    quic_platform_mutex_unlock(&event_mutex);
 }
 
-static void wait_barrier(pthread_barrier_t *barrier)
+static void wait_barrier(test_barrier *barrier)
 {
-    int result = pthread_barrier_wait(barrier);
-    CHECK(result == 0 || result == PTHREAD_BARRIER_SERIAL_THREAD);
+    quic_platform_mutex_lock(&barrier->mutex);
+    const bool generation = barrier->generation;
+    if (barrier->arrived) {
+        barrier->arrived = false;
+        barrier->generation = !generation;
+        quic_platform_cond_broadcast(&barrier->changed);
+    } else {
+        barrier->arrived = true;
+        while (barrier->generation == generation)
+            quic_platform_cond_wait(&barrier->changed, &barrier->mutex);
+    }
+    quic_platform_mutex_unlock(&barrier->mutex);
 }
 
 void zlink_quic_test_call_acquired(void)
@@ -183,6 +202,14 @@ static void *inflight_send_unreliable(void *client)
     return NULL;
 }
 
+static void *inflight_close(void *client)
+{
+    zlink_quic_test_mark_connected(client);
+    pause_call = 1;
+    CHECK(zlink_quic_client_close(client) == 0);
+    return NULL;
+}
+
 static void *destroy_client(void *handle)
 {
     zlink_quic_client_destroy(handle);
@@ -195,26 +222,20 @@ static void test_inflight_destroy(void *(*call)(void *))
     zlink_quic_client *client = zlink_quic_client_create(&valid);
     CHECK(client);
     zlink_quic_client *copy = client;
-    pthread_t caller, destroyer;
+    quic_platform_thread caller, destroyer;
     atomic_store(&destroy_returned, 0);
-    CHECK(pthread_barrier_init(&call_acquired, NULL, 2) == 0);
-    CHECK(pthread_barrier_init(&release_call, NULL, 2) == 0);
-    CHECK(pthread_barrier_init(&destroy_waiting, NULL, 2) == 0);
 
-    CHECK(pthread_create(&caller, NULL, call, client) == 0);
+    CHECK(quic_platform_thread_create(&caller, call, client));
     wait_barrier(&call_acquired);
-    CHECK(pthread_create(&destroyer, NULL, destroy_client, &client) == 0);
+    CHECK(quic_platform_thread_create(&destroyer, destroy_client, &client));
     wait_barrier(&destroy_waiting);
     check_invalid_handle(copy);
     CHECK(!atomic_load(&destroy_returned));
     wait_barrier(&release_call);
 
-    CHECK(pthread_join(caller, NULL) == 0);
-    CHECK(pthread_join(destroyer, NULL) == 0);
+    quic_platform_thread_join(caller);
+    quic_platform_thread_join(destroyer);
     CHECK(!client);
-    CHECK(pthread_barrier_destroy(&destroy_waiting) == 0);
-    CHECK(pthread_barrier_destroy(&release_call) == 0);
-    CHECK(pthread_barrier_destroy(&call_acquired) == 0);
 }
 
 static void *advance_ack(void *client)
@@ -252,16 +273,12 @@ static void test_send_budget(void)
     zlink_quic_test_ack(client, 0, size - 1);
     CHECK(zlink_quic_client_send(client, wire, size) == ZLINK_QUIC_SEND_BUSY);
 
-    pthread_t acknowledger;
-    CHECK(pthread_barrier_init(&call_acquired, NULL, 2) == 0);
-    CHECK(pthread_barrier_init(&release_call, NULL, 2) == 0);
-    CHECK(pthread_create(&acknowledger, NULL, advance_ack, client) == 0);
+    quic_platform_thread acknowledger;
+    CHECK(quic_platform_thread_create(&acknowledger, advance_ack, client));
     wait_barrier(&call_acquired);
     wait_barrier(&release_call);
     CHECK(zlink_quic_client_send(client, wire, size) == 0);
-    CHECK(pthread_join(acknowledger, NULL) == 0);
-    CHECK(pthread_barrier_destroy(&release_call) == 0);
-    CHECK(pthread_barrier_destroy(&call_acquired) == 0);
+    quic_platform_thread_join(acknowledger);
     zlink_quic_test_ack(client, size, 3 * size);
     zlink_quic_client_destroy(&client);
     free(wire);
@@ -342,11 +359,12 @@ static void test_split_receive(void)
 
 static void test_close_once(void)
 {
-    int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    CHECK(fd >= 0);
+    CHECK(quic_platform_network_acquire());
+    quic_platform_socket fd = test_udp_peer(AF_INET);
+    CHECK(fd != QUIC_PLATFORM_INVALID_SOCKET);
     struct sockaddr_in address = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
     CHECK(bind(fd, (struct sockaddr *)&address, sizeof(address)) == 0);
-    socklen_t length = sizeof(address);
+    quic_platform_socklen length = sizeof(address);
     CHECK(getsockname(fd, (struct sockaddr *)&address, &length) == 0);
 
     zlink_quic_client_config config = valid;
@@ -355,23 +373,20 @@ static void test_close_once(void)
     CHECK(client);
     CHECK(zlink_quic_client_connect(client, token, sizeof(token) - 1) == 0);
     /* Hold a silent endpoint open until the worker has sent a QUIC Initial. */
-    struct pollfd endpoint = {.fd = fd, .events = POLLIN};
-    CHECK(poll(&endpoint, 1, 3000) == 1 && (endpoint.revents & POLLIN));
-    pthread_mutex_lock(&event_mutex);
+    CHECK(test_udp_peer_ready(fd, 3000));
+    quic_platform_mutex_lock(&event_mutex);
     unsigned previous = event_count;
-    pthread_mutex_unlock(&event_mutex);
+    quic_platform_mutex_unlock(&event_mutex);
     errno = 0;
     CHECK(zlink_quic_client_send(client, empty_packet, sizeof(empty_packet)) == -1 && errno == ENOTCONN);
     CHECK(zlink_quic_client_close(client) == 0);
     CHECK(zlink_quic_client_close(client) == 0);
 
-    struct timespec deadline;
-    CHECK(clock_gettime(CLOCK_REALTIME, &deadline) == 0);
-    deadline.tv_sec += 5;
-    pthread_mutex_lock(&event_mutex);
+    const uint64_t deadline = test_deadline_ms(5000);
+    quic_platform_mutex_lock(&event_mutex);
     while (previous == event_count)
-        CHECK(pthread_cond_timedwait(&event_changed, &event_mutex, &deadline) == 0);
-    pthread_mutex_unlock(&event_mutex);
+        CHECK(test_wait_until(&event_changed, &event_mutex, deadline));
+    quic_platform_mutex_unlock(&event_mutex);
     zlink_quic_event event;
     CHECK(zlink_quic_client_poll(client, &event, 1) == 1);
     CHECK(event.type == ZLINK_QUIC_DISCONNECTED && event.reason == ZLINK_QUIC_CLOSED_BY_APP);
@@ -381,7 +396,8 @@ static void test_close_once(void)
     CHECK(zlink_quic_client_close(client) == 0);
     CHECK(zlink_quic_client_poll(client, &event, 1) == 0);
     zlink_quic_client_destroy(&client);
-    close(fd);
+    CHECK(test_udp_peer_close(fd) == 0);
+    quic_platform_network_release();
 }
 
 static zlink_quic_client_stats get_stats(zlink_quic_client *client)
@@ -551,8 +567,15 @@ static void test_unreliable_receive_queue_full(void)
     zlink_quic_client_destroy(&client);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc == 2 && strcmp(argv[1], "--race") == 0) {
+        for (unsigned trial = 0; trial < 1000; ++trial)
+            test_inflight_destroy(inflight_close);
+        puts("PASS in-flight close/destroy with wake (1000 trials)");
+        return 0;
+    }
+    CHECK(argc == 1);
     test_input();
     puts("PASS config and token validation");
     test_aba();

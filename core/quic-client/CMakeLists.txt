@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(zlink_quic_client LANGUAGES C)
 
-set(ZLINK_CLIENT_OPENSSL_ROOT "" CACHE PATH "OpenSSL 3.5.10 static PIC installation")
+set(ZLINK_CLIENT_OPENSSL_ROOT "" CACHE PATH "OpenSSL 3.5.10 static installation")
 if(NOT ZLINK_CLIENT_OPENSSL_ROOT)
   message(FATAL_ERROR "Set ZLINK_CLIENT_OPENSSL_ROOT to the pinned OpenSSL 3.5.10 prefix")
 endif()
@@ -13,9 +13,19 @@ endif()
 set(ZLINK_CLIENT_OPENSSL_SEARCHED_ROOT "${ZLINK_CLIENT_OPENSSL_ROOT}" CACHE INTERNAL "")
 find_path(ZLINK_CLIENT_OPENSSL_INCLUDE openssl/opensslv.h
   PATHS "${ZLINK_CLIENT_OPENSSL_ROOT}" PATH_SUFFIXES include NO_DEFAULT_PATH REQUIRED)
-find_file(ZLINK_CLIENT_OPENSSL_SSL libssl.a
+if(WIN32)
+  if(NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC" OR NOT CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+    message(FATAL_ERROR "Windows QUIC client packages require MSVC x64")
+  endif()
+  set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
+  set(openssl_suffix .lib)
+  set(platform_libraries ws2_32)
+else()
+  set(openssl_suffix .a)
+endif()
+find_file(ZLINK_CLIENT_OPENSSL_SSL libssl${openssl_suffix}
   PATHS "${ZLINK_CLIENT_OPENSSL_ROOT}" PATH_SUFFIXES lib lib64 NO_DEFAULT_PATH REQUIRED)
-find_file(ZLINK_CLIENT_OPENSSL_CRYPTO libcrypto.a
+find_file(ZLINK_CLIENT_OPENSSL_CRYPTO libcrypto${openssl_suffix}
   PATHS "${ZLINK_CLIENT_OPENSSL_ROOT}" PATH_SUFFIXES lib lib64 NO_DEFAULT_PATH REQUIRED)
 foreach(component SSL CRYPTO)
   add_library(ZlinkClientOpenSSL::${component} STATIC IMPORTED)
@@ -26,7 +36,13 @@ endforeach()
 set(OPENSSL_ROOT_DIR "${ZLINK_CLIENT_OPENSSL_ROOT}")
 set(OPENSSL_USE_STATIC_LIBS TRUE)
 find_package(Threads REQUIRED)
-find_package(OpenSSL 3.5 REQUIRED COMPONENTS SSL Crypto)
+if(WIN32)
+  set(OPENSSL_MSVC_STATIC_RT OFF)
+  find_package(OpenSSL 3.5.10 EXACT REQUIRED COMPONENTS SSL Crypto)
+  target_link_libraries(ZlinkClientOpenSSL::CRYPTO INTERFACE ws2_32 crypt32 advapi32 user32)
+else()
+  find_package(OpenSSL 3.5 REQUIRED COMPONENTS SSL Crypto)
+endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/../builds/cmake/ngtcp2.cmake")
 zlink_add_ngtcp2_client()
 
@@ -36,48 +52,85 @@ target_compile_features(zlink_quic_client PRIVATE c_std_11)
 set_target_properties(zlink_quic_client PROPERTIES POSITION_INDEPENDENT_CODE ON)
 set(ZLINK_QUIC_CLIENT_LINK_DEPS
   ngtcp2_crypto_ossl_static ngtcp2_static
-  ZlinkClientOpenSSL::SSL ZlinkClientOpenSSL::CRYPTO Threads::Threads ${CMAKE_DL_LIBS})
+  ZlinkClientOpenSSL::SSL ZlinkClientOpenSSL::CRYPTO Threads::Threads ${CMAKE_DL_LIBS}
+  ${platform_libraries})
 target_link_libraries(zlink_quic_client PRIVATE ${ZLINK_QUIC_CLIENT_LINK_DEPS})
 
-# Linux standalone builds exercise the same shared-library form used by the
-# UDP native client while retaining the static Core target above.
 add_library(zlink_quic_client_native SHARED zlink_quic_client.c)
 target_include_directories(zlink_quic_client_native PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(zlink_quic_client_native PRIVATE c_std_11)
 set_target_properties(zlink_quic_client_native PROPERTIES
   OUTPUT_NAME zlink_quic_client POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(zlink_quic_client_native PRIVATE ${ZLINK_QUIC_CLIENT_LINK_DEPS})
-# Keep the static ngtcp2 and OpenSSL symbols private to the shared module.
-target_link_options(zlink_quic_client_native PRIVATE LINKER:--exclude-libs,ALL)
+if(WIN32)
+  # The static client and the DLL import library need distinct filenames.
+  set_target_properties(zlink_quic_client PROPERTIES OUTPUT_NAME zlink_quic_client_static)
+  set(client_header "${CMAKE_CURRENT_SOURCE_DIR}/zlink_quic_client.h")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${client_header}")
+  file(READ "${client_header}" declarations)
+  string(REGEX REPLACE "/\\*([^*]|\\*+[^*/])*\\*+/" "" declarations "${declarations}")
+  string(REGEX REPLACE "//[^\n]*" "" declarations "${declarations}")
+  string(REGEX MATCHALL "zlink_quic_[A-Za-z0-9_]+[ \t\r\n]*\\(" declarations "${declarations}")
+  if(NOT declarations)
+    message(FATAL_ERROR "No QUIC client ABI declarations found in ${client_header}")
+  endif()
+  string(REGEX REPLACE "[ \t\r\n]*\\(" "" symbols "${declarations}")
+  list(SORT symbols)
+  string(JOIN "\n" entries ${symbols})
+  set(exports "${CMAKE_CURRENT_BINARY_DIR}/zlink_quic_client.def")
+  set(abi_symbols "${CMAKE_CURRENT_BINARY_DIR}/zlink_quic_client.symbols")
+  file(GENERATE OUTPUT "${exports}" CONTENT "EXPORTS\n${entries}\n")
+  file(GENERATE OUTPUT "${abi_symbols}" CONTENT "${entries}\n")
+  target_sources(zlink_quic_client_native PRIVATE "${exports}")
+  set_property(TARGET zlink_quic_client_native APPEND PROPERTY LINK_DEPENDS "${exports}")
+else()
+  # Keep the static ngtcp2 and OpenSSL symbols private to the shared module.
+  target_link_options(zlink_quic_client_native PRIVATE LINKER:--exclude-libs,ALL)
 
-# Optional fixture library for deterministic replacement and blocked DATAGRAM writes.
-add_library(zlink_quic_client_interop_seams SHARED EXCLUDE_FROM_ALL zlink_quic_client.c)
-target_compile_features(zlink_quic_client_interop_seams PRIVATE c_std_11)
-target_compile_definitions(zlink_quic_client_interop_seams PRIVATE ZLINK_QUIC_CLIENT_INTEROP_TEST)
-target_link_libraries(zlink_quic_client_interop_seams PRIVATE ${ZLINK_QUIC_CLIENT_LINK_DEPS})
-target_link_options(zlink_quic_client_interop_seams PRIVATE LINKER:--exclude-libs,ALL)
+  # Optional fixture library for deterministic replacement and blocked DATAGRAM writes.
+  add_library(zlink_quic_client_interop_seams SHARED EXCLUDE_FROM_ALL zlink_quic_client.c)
+  target_compile_features(zlink_quic_client_interop_seams PRIVATE c_std_11)
+  target_compile_definitions(zlink_quic_client_interop_seams PRIVATE ZLINK_QUIC_CLIENT_INTEROP_TEST)
+  target_link_libraries(zlink_quic_client_interop_seams PRIVATE ${ZLINK_QUIC_CLIENT_LINK_DEPS})
+  target_link_options(zlink_quic_client_interop_seams PRIVATE LINKER:--exclude-libs,ALL)
+endif()
 
 add_executable(zlink_quic_client_test test_zlink_quic_client.c zlink_quic_client.c)
 target_compile_features(zlink_quic_client_test PRIVATE c_std_11)
 target_compile_definitions(zlink_quic_client_test PRIVATE ZLINK_QUIC_CLIENT_TEST)
 target_link_libraries(zlink_quic_client_test PRIVATE ${ZLINK_QUIC_CLIENT_LINK_DEPS})
 enable_testing()
+if(WIN32)
+  get_filename_component(msvc_bin "${CMAKE_C_COMPILER}" DIRECTORY)
+  find_program(ZLINK_QUIC_DUMPBIN NAMES dumpbin HINTS "${msvc_bin}" REQUIRED)
+  add_test(NAME zlink_quic_client_abi COMMAND "${CMAKE_COMMAND}"
+    "-Ddumpbin=${ZLINK_QUIC_DUMPBIN}" "-Dlibrary=$<TARGET_FILE:zlink_quic_client_native>"
+    "-Dsymbols=${abi_symbols}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check-symbols-win.cmake")
+endif()
 add_test(NAME zlink_quic_client_lifecycle COMMAND zlink_quic_client_test)
 set_tests_properties(zlink_quic_client_lifecycle PROPERTIES TIMEOUT 15)
 
 add_executable(zlink_quic_platform_test test_zlink_quic_platform.c)
 target_compile_features(zlink_quic_platform_test PRIVATE c_std_11)
-target_link_libraries(zlink_quic_platform_test PRIVATE Threads::Threads)
+target_link_libraries(zlink_quic_platform_test PRIVATE Threads::Threads ${platform_libraries})
 add_test(NAME zlink_quic_platform_wake COMMAND zlink_quic_platform_test)
 set_tests_properties(zlink_quic_platform_wake PROPERTIES TIMEOUT 15)
+add_test(NAME zlink_quic_client_close_destroy_race COMMAND zlink_quic_client_test --race)
+add_test(NAME zlink_quic_platform_wake_race COMMAND zlink_quic_platform_test --race)
+set_tests_properties(zlink_quic_client_close_destroy_race zlink_quic_platform_wake_race
+  PROPERTIES TIMEOUT 30)
 
 add_executable(zlink_quic_client_dns_test test_zlink_quic_client_dns.c zlink_quic_client.c)
 target_compile_features(zlink_quic_client_dns_test PRIVATE c_std_11)
 target_link_libraries(zlink_quic_client_dns_test PRIVATE ${ZLINK_QUIC_CLIENT_LINK_DEPS})
 target_compile_definitions(zlink_quic_client_dns_test PRIVATE ZLINK_QUIC_CLIENT_DNS_TEST)
-target_link_options(zlink_quic_client_dns_test PRIVATE
-  LINKER:--wrap=getaddrinfo LINKER:--wrap=freeaddrinfo LINKER:--wrap=pthread_create
-  LINKER:--wrap=socket)
+if(WIN32)
+  set(test_ca "${CMAKE_CURRENT_SOURCE_DIR}/../tests/certs/gen/ca.crt")
+  foreach(target zlink_quic_client_test zlink_quic_client_dns_test)
+    target_compile_definitions(${target} PRIVATE "ZLINK_QUIC_TEST_CA_FILE=\"${test_ca}\"")
+    target_compile_options(${target} PRIVATE /experimental:c11atomics)
+  endforeach()
+endif()
 foreach(case destroy close timeout failure numeric reconnect race)
   add_test(NAME zlink_quic_client_dns_${case} COMMAND zlink_quic_client_dns_test ${case})
   set_tests_properties(zlink_quic_client_dns_${case} PROPERTIES TIMEOUT 15)

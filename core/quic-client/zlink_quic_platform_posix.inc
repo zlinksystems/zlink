@@ -6,6 +6,30 @@
 #include <time.h>
 #include <unistd.h>
 
+static inline const char *quic_platform_default_ca_bundle(void)
+{
+    /* Static OpenSSL may have been configured with a private OPENSSLDIR. */
+    static const char *const system_bundles[] = {
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/cert.pem"
+    };
+    for (size_t i = 0; i < sizeof(system_bundles) / sizeof(*system_bundles); ++i) {
+        if (access(system_bundles[i], R_OK) == 0)
+            return system_bundles[i];
+    }
+    return NULL;
+}
+
+static inline bool quic_platform_network_acquire(void)
+{
+    return true;
+}
+
+static inline void quic_platform_network_release(void)
+{
+}
+
 static inline bool quic_platform_mutex_init(quic_platform_mutex *mutex)
 {
     return pthread_mutex_init(mutex, NULL) == 0;

@@ -6,15 +6,41 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+
+typedef SRWLOCK quic_platform_mutex;
+typedef CONDITION_VARIABLE quic_platform_cond;
+typedef HANDLE quic_platform_thread;
+typedef struct quic_win_wake *quic_platform_wake;
+typedef SOCKET quic_platform_socket;
+typedef int quic_platform_socklen;
+
+#define QUIC_PLATFORM_MUTEX_INITIALIZER SRWLOCK_INIT
+#define QUIC_PLATFORM_COND_INITIALIZER CONDITION_VARIABLE_INIT
+#define QUIC_PLATFORM_INVALID_WAKE NULL
+#define QUIC_PLATFORM_INVALID_SOCKET INVALID_SOCKET
+#define QUIC_PLATFORM_REQUIRES_CA true
+#else
+#include <netdb.h>
 #include <pthread.h>
 #include <sys/socket.h>
 
 typedef pthread_mutex_t quic_platform_mutex;
 typedef pthread_cond_t quic_platform_cond;
 typedef pthread_t quic_platform_thread;
+typedef int quic_platform_wake;
+typedef int quic_platform_socket;
+typedef socklen_t quic_platform_socklen;
 
 #define QUIC_PLATFORM_MUTEX_INITIALIZER PTHREAD_MUTEX_INITIALIZER
 #define QUIC_PLATFORM_COND_INITIALIZER PTHREAD_COND_INITIALIZER
+#define QUIC_PLATFORM_INVALID_WAKE (-1)
+#define QUIC_PLATFORM_INVALID_SOCKET (-1)
+#define QUIC_PLATFORM_REQUIRES_CA false
+#endif
 
 static inline bool quic_platform_mutex_init(quic_platform_mutex *mutex);
 static inline void quic_platform_mutex_destroy(quic_platform_mutex *mutex);
@@ -32,9 +58,6 @@ static inline void quic_platform_thread_join(quic_platform_thread thread);
  * concurrently and their posts may coalesce. The I/O thread alone clears the
  * wake, then rechecks its command predicates. Keep the handle alive through
  * the last producer and join the I/O thread before destroying the wake. */
-typedef int quic_platform_wake;
-#define QUIC_PLATFORM_INVALID_WAKE (-1)
-
 static inline quic_platform_wake quic_platform_wake_create(void);
 static inline void quic_platform_wake_post(quic_platform_wake wake);
 static inline void quic_platform_wake_clear(quic_platform_wake wake);
@@ -42,8 +65,9 @@ static inline void quic_platform_wake_destroy(quic_platform_wake wake);
 
 static inline uint64_t quic_platform_monotonic_ns(void);
 
-typedef int quic_platform_socket;
-#define QUIC_PLATFORM_INVALID_SOCKET (-1)
+/* Async lookups own a network reference independently of their client wake. */
+static inline bool quic_platform_network_acquire(void);
+static inline void quic_platform_network_release(void);
 
 typedef enum quic_platform_result {
     QUIC_PLATFORM_OK,
@@ -54,8 +78,8 @@ typedef enum quic_platform_result {
 } quic_platform_result;
 
 static inline quic_platform_socket quic_platform_udp_open(
-    int family, const struct sockaddr *remote, socklen_t remote_len,
-    struct sockaddr_storage *local, socklen_t *local_len);
+    int family, const struct sockaddr *remote, quic_platform_socklen remote_len,
+    struct sockaddr_storage *local, quic_platform_socklen *local_len);
 static inline void quic_platform_udp_close(quic_platform_socket socket);
 /* Send retries interruption and requires a whole datagram. Receive reports
  * interruption to the caller and sets size only on success. */
@@ -80,6 +104,21 @@ static inline quic_platform_result quic_platform_wait(
     quic_platform_wake wake, quic_platform_udp_wait *udp, int timeout_ms, bool *wake_ready);
 
 /* Internal linkage preserves the export set of the static and shared client. */
+#ifdef _WIN32
+#include "zlink_quic_platform_win.inc"
+#else
 #include "zlink_quic_platform_posix.inc"
+#endif
+
+static inline int quic_platform_resolve(const char *host, const char *service,
+                                       const struct addrinfo *hints, struct addrinfo **addresses)
+{
+    return getaddrinfo(host, service, hints, addresses);
+}
+
+static inline void quic_platform_free_addresses(struct addrinfo *addresses)
+{
+    freeaddrinfo(addresses);
+}
 
 #endif
