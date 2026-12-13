@@ -171,8 +171,10 @@ retry queue를 만들거나 같은 payload를 다시 submit하지 않습니다. 
 ABI 호환을 위해 set한 값을 저장할 뿐 어떤 pending도 제한하지 않습니다. Completion은 local
 admission을 뜻할 뿐 peer delivery나 application acknowledgement가 아닙니다.
 
-Binding은 끝나지 않은 비동기 제출의 수나 크기에 상한을 두지 않습니다. 제출 결과(`Submit`이 돌려준 결과 객체)를 꺼내지 않거나 후속 처리가 제출보다 느리면, 끝나지
-않은 제출과 그 payload가 쌓인 만큼 메모리를 씁니다. 결과를 꺼내는 속도로 제출 속도를 맞춥니다.
+Binding은 비동기 제출이 보관하는 상태의 총량에 따로 상한을 두지 않습니다. 동시에 진행 중인 제출 수는 Core가 socket당 정한 completion
+reservation까지이며, 차면 새 제출은 기다리지 않고 바로 실패합니다. Core에서 끝났지만 아직 꺼내지 않은 결과(`Submit` 결과 객체)와 느린 후속 처리를 기다리는
+완료는 그 한도에 들지 않고 소비하거나 버릴 때까지 메모리에 남습니다. 메모리 상한이 필요하면 이전 제출의 admission(`Admitted(ctx)`)을 기다려 제출 속도를
+맞춥니다. 계약: [Submit 결과 투영](../../spec/README.ko.md#submit-결과-투영).
 
 `context.Context` 취소는 pre-submit 호출 또는 Go waiter의 대기를 중단할 수 있습니다. Core가
 이미 payload를 접수했다면 admission이나 request 처리는 계속될 수 있고 socket owner가 늦은
