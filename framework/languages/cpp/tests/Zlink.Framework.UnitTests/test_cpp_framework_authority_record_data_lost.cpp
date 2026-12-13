@@ -6,9 +6,11 @@
 #include "runtime/locations/base64.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
+#include "../support/scope_exit.hpp"
 #include <chrono>
 #include <algorithm>
 #include <iostream>
+#include <sstream>
 #include <nlohmann/json.hpp>
 
 namespace zlink::framework::runtime
@@ -254,6 +256,44 @@ int main ()
         if (!safe)
             std::cerr << "FAIL: Actor delete must preserve an unreadable active authority row\n";
         rejected &= safe;
+    }
+    {
+        in_memory_location_store_t store;
+        provider_location_repository_t repository (store);
+        const std::string prefix = std::string ("authority") + '\0' + "spot" + '\0';
+        const store_key_t malformed{prefix};
+        const store_key_t normal{prefix + "spot"};
+        const auto text = valid.dump ();
+        const auto bytes = std::as_bytes (std::span (text));
+        store_write_request_t seed;
+        for (const auto &key : {malformed, normal})
+            seed.mutations.push_back (store_put_t{key, {bytes.begin (), bytes.end ()}, std::nullopt});
+        (void) store.write (std::move (seed)).result ().value ();
+
+        std::ostringstream log;
+        auto *previous = std::clog.rdbuf (log.rdbuf ());
+        zlink::framework::test::scope_exit_t restore_log ([&] { std::clog.rdbuf (previous); });
+        const auto first = repository.list_authorities ("zla1:s:", std::nullopt, 1).result ();
+        const auto *first_page = first ? std::get_if<authority_page_t> (&first.value ()) : nullptr;
+        const auto contains_normal = [&] (const auto &result) {
+            const auto *page = result ? std::get_if<authority_page_t> (&result.value ()) : nullptr;
+            return page && !page->next_cursor && page->items.size () == 1
+                   && page->items.front ().key.value == spot_authority_key ("spot").value
+                   && page->items.front ().snapshot.payload == payload;
+        };
+        const bool continued =
+          first_page && first_page->items.empty () && first_page->next_cursor
+          && contains_normal (
+            repository.list_authorities ("zla1:s:", first_page->next_cursor, 1).result ());
+        const bool same_page =
+          contains_normal (repository.list_authorities ("zla1:s:", std::nullopt, 2).result ());
+        restore_log.run ();
+        const bool observed = log.str ().find (
+          "DataLost kind=spot id= store_key_hex=617574686f726974790073706f7400")
+                              != std::string::npos;
+        if (!continued || !same_page || !observed)
+            std::cerr << "FAIL: expected DataLost for an empty Spot ID and a continued scan\n";
+        rejected &= continued && same_page && observed;
     }
     return rejected ? 0 : 1;
 }

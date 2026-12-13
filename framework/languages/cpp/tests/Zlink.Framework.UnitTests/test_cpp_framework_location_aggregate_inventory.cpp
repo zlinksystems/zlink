@@ -46,6 +46,7 @@ class observed_inventory_store_t final : public location_store_t
 
     task_t<store_write_result_t> write (store_write_request_t request) override
     {
+        ++write_attempts;
         bool interrupt = false;
         for (const auto &mutation : request.mutations) {
             if (const auto *put = std::get_if<store_put_t> (&mutation);
@@ -55,7 +56,12 @@ class observed_inventory_store_t final : public location_store_t
                 removed
                 && (removed->key.value.starts_with ("zlink:v11:aggregate-inventory:")
                     || removed->key.value.starts_with ("zlink:v11:aggregate:")))
+            {
+                if (interrupt_before_delete)
+                    co_return result_t<store_write_result_t>::failure (
+                      framework_error_kind_t::internal_failure, "interrupted inventory cleanup");
                 deletion_order.push_back (removed->key.value);
+            }
         }
         auto written = co_await inner.write (std::move (request));
         if (interrupt && std::holds_alternative<store_write_applied_t> (written)) {
@@ -70,6 +76,8 @@ class observed_inventory_store_t final : public location_store_t
 
     in_memory_location_store_t inner;
     std::vector<std::string> deletion_order;
+    std::size_t write_attempts = 0;
+    bool interrupt_before_delete = false;
     std::optional<std::string> interrupt_after_put;
     std::optional<std::string> interrupted_read;
     std::optional<store_key_t> pause_after_read;
@@ -146,6 +154,114 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
                 {"nodeGeneration", std::to_string (placement.node_lifecycle_generation)},
                 {"ownerId", placement.owner.owner_id},
                 {"ownerLeaseGeneration", std::to_string (placement.owner.lease_generation)}};
+    }
+
+    void resume_inventory_cleanup (std::string_view missing, bool damage_payload = false)
+    {
+        observed_inventory_store_t provider;
+        provider_location_repository_t repository (provider);
+        const auto prepared = repository.prepare_aggregate (make_request (repository))
+                                .result ().value ();
+        ASSERT_TRUE (std::holds_alternative<aggregate_prepared_t> (prepared));
+        const auto fence = std::get<aggregate_prepared_t> (prepared).fence;
+        ASSERT_EQ (repository.abort_aggregate (fence).result ().value (),
+                   aggregate_abort_result_t::aborted);
+
+        const auto suffix = aggregate_inventory::key_suffix (fence);
+        const std::string prefix = "zlink:v11:aggregate-inventory:" + suffix + ":";
+        const store_key_t aggregate{"zlink:v11:aggregate:" + suffix};
+        const store_key_t missing_key{prefix + std::string (missing)};
+        const store_key_t root{prefix + "root"};
+        provider.interrupt_before_delete = true;
+        const auto interrupted = repository.delete_relocation_inventory (fence).result ();
+        ASSERT_FALSE (interrupted);
+        ASSERT_EQ (interrupted.error_kind (), framework_error_kind_t::internal_failure);
+        provider.interrupt_before_delete = false;
+
+        ASSERT_TRUE (std::holds_alternative<store_found_t> (
+          provider.read (missing_key).result ().value ()));
+        store_write_request_t damage;
+        damage.mutations.push_back (store_delete_t{missing_key});
+        if (damage_payload)
+            damage.mutations.push_back (
+              store_put_t{{prefix + "participant:0:authorityPayload"}, bytes ("damaged"), {}});
+        ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+          provider.inner.write (std::move (damage)).result ().value ()));
+
+        provider_location_repository_t restarted (provider);
+        const auto cleaned = restarted.delete_relocation_inventory (fence).result ();
+        ASSERT_TRUE (cleaned);
+        ASSERT_TRUE (cleaned.value ());
+        const auto rows = provider.scan ({prefix, {}, 10}).result ().value ();
+        EXPECT_TRUE (std::get<store_scan_page_t> (rows).items.empty ());
+        EXPECT_TRUE (std::holds_alternative<store_missing_t> (
+          provider.read (aggregate).result ().value ()));
+
+        ASSERT_EQ (provider.deletion_order.size (), 8u);
+        EXPECT_EQ (provider.deletion_order.back (), aggregate.value);
+        const auto children = root.value == missing_key.value ? 7u : 6u;
+        if (root.value != missing_key.value)
+            EXPECT_EQ (provider.deletion_order[children], root.value);
+        for (std::size_t index = 0; index < children; ++index) {
+            EXPECT_TRUE (provider.deletion_order[index].starts_with (prefix));
+            EXPECT_NE (provider.deletion_order[index], root.value);
+            EXPECT_NE (provider.deletion_order[index], missing_key.value);
+        }
+    }
+
+    void preserve_damaged_inventory (std::string_view field, bool terminal, bool remove = false)
+    {
+        observed_inventory_store_t provider;
+        provider_location_repository_t repository (provider);
+        const auto prepared = repository.prepare_aggregate (make_request (repository))
+                                .result ().value ();
+        ASSERT_TRUE (std::holds_alternative<aggregate_prepared_t> (prepared));
+        const auto fence = std::get<aggregate_prepared_t> (prepared).fence;
+        if (terminal)
+            ASSERT_EQ (repository.abort_aggregate (fence).result ().value (),
+                       aggregate_abort_result_t::aborted);
+
+        const auto suffix = aggregate_inventory::key_suffix (fence);
+        const std::string prefix = "zlink:v11:aggregate-inventory:" + suffix + ":";
+        const store_key_t aggregate{"zlink:v11:aggregate:" + suffix};
+        const store_key_t affected{prefix + std::string (field)};
+        store_write_request_t damage;
+        if (remove) {
+            ASSERT_TRUE (std::holds_alternative<store_found_t> (
+              provider.read (affected).result ().value ()));
+            damage.mutations.push_back (store_delete_t{affected});
+        } else {
+            damage.mutations.push_back (store_put_t{affected, bytes ("damaged"), {}});
+        }
+        ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+          provider.inner.write (std::move (damage)).result ().value ()));
+        const auto stored_aggregate = std::get<store_found_t> (
+          provider.read (aggregate).result ().value ());
+        const auto before = std::get<store_scan_page_t> (
+          provider.scan ({prefix, {}, 20}).result ().value ());
+        ASSERT_FALSE (before.next_cursor);
+        const auto writes = provider.write_attempts;
+
+        const auto cleaned = repository.delete_relocation_inventory (fence).result ();
+        EXPECT_FALSE (cleaned);
+        if (!cleaned)
+            EXPECT_EQ (cleaned.error_kind (), framework_error_kind_t::data_lost);
+        EXPECT_EQ (provider.write_attempts, writes);
+
+        const auto after = std::get<store_scan_page_t> (
+          provider.scan ({prefix, {}, 20}).result ().value ());
+        ASSERT_FALSE (after.next_cursor);
+        ASSERT_EQ (after.items.size (), before.items.size ());
+        for (std::size_t index = 0; index < before.items.size (); ++index) {
+            EXPECT_EQ (after.items[index].key.value, before.items[index].key.value);
+            EXPECT_EQ (after.items[index].value.version.value, before.items[index].value.version.value);
+            EXPECT_EQ (after.items[index].value.bytes, before.items[index].value.bytes);
+        }
+        const auto read = provider.read (aggregate).result ().value ();
+        const auto *retained = std::get_if<store_found_t> (&read);
+        ASSERT_NE (retained, nullptr);
+        EXPECT_EQ (retained->value.version.value, stored_aggregate.value.version.value);
+        EXPECT_EQ (retained->value.bytes, stored_aggregate.value.bytes);
     }
 
     void verify_terminal_cleanup (bool commit, bool use_provider)
@@ -379,5 +495,42 @@ TEST_F (LocationAggregateInventory, DifferentInventoryConflictsBeforeClaim)
     EXPECT_TRUE (std::holds_alternative<aggregate_prepare_conflict_t> (loser));
     const auto repeated = repository.prepare_aggregate (first).result ().value ();
     EXPECT_TRUE (std::holds_alternative<aggregate_already_prepared_t> (repeated));
+}
+
+TEST_F (LocationAggregateInventory, ResumesTerminalCleanupWithMissingPage)
+{
+    resume_inventory_cleanup ("page:0:0");
+}
+
+TEST_F (LocationAggregateInventory, ResumesTerminalCleanupWithMissingParticipant)
+{
+    resume_inventory_cleanup ("participant:1:membershipMutation");
+    resume_inventory_cleanup ("participant:1:membershipMutation", true);
+}
+
+TEST_F (LocationAggregateInventory, PreservesTerminalInventoryWithDamagedParticipantBytes)
+{
+    for (const auto *field : {"participant:0:authorityPayload", "participant:0:membershipMutation"}) {
+        SCOPED_TRACE (field);
+        preserve_damaged_inventory (field, true);
+    }
+}
+
+TEST_F (LocationAggregateInventory, ResumesTerminalCleanupWithMissingRoot)
+{
+    resume_inventory_cleanup ("root");
+}
+
+TEST_F (LocationAggregateInventory, PreservesPreparedInventoryWithMissingRootOrPage)
+{
+    for (const auto *field : {"root", "page:0:0"}) {
+        SCOPED_TRACE (field);
+        preserve_damaged_inventory (field, false, true);
+    }
+}
+
+TEST_F (LocationAggregateInventory, PreservesCompleteTerminalInventoryWithUnlistedRecord)
+{
+    preserve_damaged_inventory ("participant:3:authorityPayload", true);
 }
 } // namespace
