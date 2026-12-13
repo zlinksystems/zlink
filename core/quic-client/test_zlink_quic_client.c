@@ -539,6 +539,34 @@ static void test_send_budget_wait(bool expect_wake)
     zlink_quic_client_destroy(&client);
 }
 
+/* An ACK that restores the budget between BUSY and wait is not lost: the
+ * next wait reports it at once, and only once. */
+static void test_send_budget_before_wait(void)
+{
+    zlink_quic_client *client = zlink_quic_client_create(&valid);
+    CHECK(client);
+    zlink_quic_test_mark_connected(client);
+    const size_t size = 4096000;
+    uint8_t *wire = calloc(1, size);
+    CHECK(wire);
+    const uint32_t body = htonl((uint32_t)(size - sizeof(empty_packet)));
+    memcpy(wire + 2, &body, sizeof(body));
+    CHECK(zlink_quic_client_send(client, wire, size) == 0);
+    free(wire);
+    CHECK(zlink_quic_client_send(client, empty_packet, sizeof(empty_packet)) == ZLINK_QUIC_SEND_BUSY);
+    zlink_quic_test_ack(client, 0, size);
+
+    const uint64_t timeout_ns = UINT64_C(1000) * UINT64_C(1000000);
+    const uint64_t started = quic_platform_monotonic_ns();
+    CHECK(zlink_quic_client_wait(client, 1000) == 0);
+    CHECK(quic_platform_monotonic_ns() - started < timeout_ns);
+    /* Consumed: a second wait without a new BUSY times out. */
+    const uint64_t again = quic_platform_monotonic_ns();
+    CHECK(zlink_quic_client_wait(client, 20) == 0);
+    CHECK(quic_platform_monotonic_ns() - again >= UINT64_C(20) * UINT64_C(1000000));
+    zlink_quic_client_destroy(&client);
+}
+
 static void test_destroy_wakes_event_wait(void)
 {
     zlink_quic_client *client = zlink_quic_client_create(&valid);
@@ -804,6 +832,7 @@ int main(int argc, char **argv)
         puts("PASS event wait readiness, timeout, close, destroy and contention");
         test_send_budget_wait(true);
         test_send_budget_wait(false);
+        test_send_budget_before_wait();
         puts("PASS send budget recovery wakes wait after BUSY");
         return 0;
     }

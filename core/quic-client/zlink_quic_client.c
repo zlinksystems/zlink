@@ -101,8 +101,11 @@ typedef struct client_state {
     send_frame *send_tail;
     send_frame *send_next;
     size_t send_bytes;
+    /* send returned BUSY; the next ACK that frees budget sets send_budget_ready. */
     bool send_was_busy;
-    uint64_t send_budget_signal;
+    /* Budget came back after BUSY and no wait has reported it yet. Kept until a
+     * wait consumes it so an ACK between BUSY and wait is not lost. */
+    bool send_budget_ready;
     uint64_t send_end;
     datagram *datagrams[CHANNEL_COUNT];
     uint8_t pending_channels[CHANNEL_COUNT];
@@ -349,7 +352,7 @@ static int acked_stream_data(ngtcp2_conn *quic, int64_t stream, uint64_t offset,
     if (client->send_was_busy && client->send_bytes < previous_bytes &&
         client->send_bytes < RELIABLE_SEND_BUDGET) {
         client->send_was_busy = false;
-        ++client->send_budget_signal;
+        client->send_budget_ready = true;
         quic_platform_cond_broadcast(&client->events_changed);
     }
     quic_platform_mutex_unlock(&client->mutex);
@@ -1235,6 +1238,7 @@ static void run_attempt(client_state *client, ngtcp2_tstamp started)
     retire_frames(client, UINT64_MAX);
     client->send_next = NULL;
     client->send_was_busy = false;
+    client->send_budget_ready = false;
     event_node *node = client->disconnected_event;
     client->disconnected_event = NULL;
     free(client->connected_event);
@@ -1610,9 +1614,8 @@ int zlink_quic_client_wait(zlink_quic_client *client, uint32_t timeout_ms)
     } else if (!state->retired && !state->events_head && timeout_ms) {
         const uint64_t deadline =
             quic_platform_monotonic_ns() + (uint64_t)timeout_ms * UINT64_C(1000000);
-        const uint64_t budget_signal = state->send_budget_signal;
         state->event_waiting = true;
-        while (!state->retired && !state->events_head && state->send_budget_signal == budget_signal &&
+        while (!state->retired && !state->events_head && !state->send_budget_ready &&
                quic_platform_monotonic_ns() < deadline) {
 #ifdef ZLINK_QUIC_CLIENT_TEST
             zlink_quic_test_event_wait(false);
@@ -1632,6 +1635,8 @@ int zlink_quic_client_wait(zlink_quic_client *client, uint32_t timeout_ms)
     }
     if (state->retired)
         error = EFAULT;
+    /* Returning reports a restored budget once; the caller retries its send. */
+    state->send_budget_ready = false;
     const int ready = state->events_head != NULL;
     quic_platform_mutex_unlock(&state->mutex);
     release(state);
