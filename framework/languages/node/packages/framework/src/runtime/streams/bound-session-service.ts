@@ -4,10 +4,7 @@ import {
 } from '../framework-errors-internal';
 import { ZLinkBufferMessage as ZLinkBindingMessage } from '../backend/runtime-message';
 import type { ActorRef } from '../../contracts';
-import {
-  ZLinkSubmitStatus,
-  type ZLinkSubmitResult
-} from '../messaging/submission-result';
+import { ZLinkSubmitStatus, type ZLinkSubmitResult } from '../messaging/submission-result';
 import type { Message } from '../../contracts/Common/Message';
 import {
   ZLinkDispatchErrorSurface,
@@ -125,14 +122,15 @@ export class ZLinkBoundSessionService {
       this.actorSlot(route)
     );
     try {
-      const result = await this.requireTransport().send(actorId, frame, {
-        bindingToken: route.bindingToken,
-        packetName,
-        metadata,
-        signal
-      });
-      await this.routes.requireCurrentToken(actorId, route.bindingToken);
-      return result;
+      const result = await this.routes.submitCurrent(actorId, route.bindingToken, (current) =>
+        this.requireTransport().send(actorId, frame, {
+          bindingToken: current.bindingToken,
+          packetName,
+          metadata,
+          signal
+        })
+      );
+      return result ?? { status: ZLinkSubmitStatus.RouteNotConnected };
     } finally {
       frame.close();
     }

@@ -29,7 +29,12 @@ import {
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
 import { admitServiceRequest, requestDurableService } from './durable-service-request';
 import { shouldCompactBackingArray } from '../admission';
-import { RequestResult, SubmitResult, isZLinkBackendResultError } from '../backend/runtime-values';
+import {
+  RequestResult,
+  SubmitResult,
+  ZLinkBackendResultError,
+  isZLinkBackendResultError
+} from '../backend/runtime-values';
 import type { ZLinkDispatchErrorReporter } from '../channels/dispatch-error-reporter';
 import { flowIfEnabled, traceSessionBindingControlDrop } from '../diagnostics/message-flow';
 import { captureZLinkExecutionTurn } from '../execution';
@@ -2348,12 +2353,29 @@ export class ServiceStatefulRuntime {
     return delivery.egress.run(() => startOutsideStateLane(submit));
   }
 
+  private enqueueBoundSessionSubmission<T>(
+    delivery: ServiceSessionDelivery,
+    submit: () => Promise<T>
+  ): Promise<T> {
+    return this.enqueueSessionDelivery(delivery, () => {
+      if (this.closed) throw new ZLinkBackendResultError('submit', SubmitResult.Terminated);
+      const current = this.sessionDeliveries.get(actorKey(delivery.binding.actor));
+      if (
+        current !== delivery &&
+        (current === undefined || !sameSessionBinding(current.binding, delivery.binding))
+      ) {
+        throw new ZLinkBackendResultError('submit', SubmitResult.NotConnected);
+      }
+      return submit();
+    });
+  }
+
   captureSessionSubmission(
     binding: ServiceSessionBinding
   ): (<T>(submit: () => Promise<T>) => Promise<T>) | undefined {
     const delivery = this.sessionDeliveries.get(actorKey(binding.actor));
     if (delivery === undefined || !sameSessionBinding(delivery.binding, binding)) return undefined;
-    return <T>(submit: () => Promise<T>) => this.enqueueSessionDelivery(delivery, submit);
+    return (submit) => this.enqueueBoundSessionSubmission(delivery, submit);
   }
 
   closeBoundSession(
@@ -2518,7 +2540,7 @@ export class ServiceStatefulRuntime {
         return SubmitResult.NotConnected;
       }
       try {
-        const delivered = await this.enqueueSessionDelivery(delivery, () =>
+        const delivered = await this.enqueueBoundSessionSubmission(delivery, () =>
           delivery.deliver(delivery.binding.sessionRid, encodeApplicationPayload(payload))
         );
         return delivered ? SubmitResult.Ok : SubmitResult.NotConnected;
@@ -4679,7 +4701,7 @@ export class ServiceStatefulRuntime {
     }
     const sessionRid = delivery.binding.sessionRid;
     try {
-      const delivered = await this.enqueueSessionDelivery(delivery, () =>
+      const delivered = await this.enqueueBoundSessionSubmission(delivery, () =>
         delivery.deliver(sessionRid, payloadFrame)
       );
       if (!delivered) return 'protocolError';

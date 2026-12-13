@@ -188,11 +188,13 @@ public sealed class StateLaneTests(Xunit.Abstractions.ITestOutputHelper output)
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var predecessor = lane.RunAsync(
-            (Func<ValueTask>)(async () =>
-            {
-                entered.TrySetResult();
-                await finish.Task;
-            })
+            (Func<ValueTask>)(
+                async () =>
+                {
+                    entered.TrySetResult();
+                    await finish.Task;
+                }
+            )
         );
         await entered.Task;
         Assert.False(lane.TryRunSynchronously(static _ => 1, 0, out _));

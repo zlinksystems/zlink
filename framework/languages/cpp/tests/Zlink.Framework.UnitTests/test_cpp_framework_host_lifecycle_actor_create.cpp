@@ -267,7 +267,8 @@ bool verify_remote_actor_create_target_owns_completion ()
         std::cerr << "late Actor creation Accept must leave no Actor or creation records: "
                   << "entered=" << entered << " pending-request=" << pending_request
                   << " actor-was-live=" << actor_was_live << " abort-before-release=" << aborted
-                  << " actor-discarded=" << discarded << " authority-missing=" << authority_missing ()
+                  << " actor-discarded=" << discarded
+                  << " authority-missing=" << authority_missing ()
                   << " new-terminal-count=" << terminal_count () << " before=" << terminals_before
                   << " failure-kind="
                   << (late_failure.error () ? static_cast<int> (late_failure.error_kind ()) : -1)

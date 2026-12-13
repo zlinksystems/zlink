@@ -330,24 +330,23 @@ int actor_native_terminal_cause (std::string_view cause,
         accepted = runtime->native_node ()
                      .transport ()
                      .mailbox ()
-                     .notify_stateful_ready ("terminal:actor:2799",
-                                             [&, supplied = false] (const auto &dispatch) mutable {
-                                                 if (std::exchange (supplied, true))
-                                                     return false;
-                                                 ++takes;
-                                                 dispatch (owner, record,
-                                                           std::move (encoded).take_items (), {});
-                                                 // Close after intake builds the cancellation
-                                                 // callback and before the FIFO admits the item.
-                                                 if (queue_stop)
-                                                     actor_queue->cancel_pending ();
+                     .notify_stateful_ready (
+                       "terminal:actor:2799",
+                       [&, supplied = false] (const auto &dispatch) mutable {
+                           if (std::exchange (supplied, true))
+                               return false;
+                           ++takes;
+                           dispatch (owner, record, std::move (encoded).take_items (), {});
+                           // Close after intake builds the cancellation
+                           // callback and before the FIFO admits the item.
+                           if (queue_stop)
+                               actor_queue->cancel_pending ();
 #ifdef ZLINK_TEST_WRAP_APPLICATION_PAYLOAD_FROM_PARTS
-                                                 if (fail_reply_conversion)
-                                                     reply_conversion_failures =
-                                                       &conversion_failures;
+                           if (fail_reply_conversion)
+                               reply_conversion_failures = &conversion_failures;
 #endif
-                                                 return true;
-                                             })
+                           return true;
+                       })
                      .result ()
                      .value ();
     }

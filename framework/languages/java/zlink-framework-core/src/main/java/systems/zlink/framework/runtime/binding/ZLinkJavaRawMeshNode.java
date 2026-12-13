@@ -491,7 +491,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 nanoTime,
                 livenessProbeInterval,
                 livenessPeerTimeout,
-                createPort(context, nanoTime, receivePollerFactory),
+                createPort(context, nanoTime, receivePollerFactory, telemetryHost),
                 ZLinkProcessExecutionLanes.applicationLane(telemetryHost),
                 null,
                 null,
@@ -505,7 +505,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     private static ZLinkJavaRawServicePort createPort(
             Context context,
             LongSupplier nanoTime,
-            BiFunction<RouterSocket, Boolean, ZLinkJavaSocketReceivePoller> receivePollerFactory) {
+            BiFunction<RouterSocket, Boolean, ZLinkJavaSocketReceivePoller> receivePollerFactory,
+            ZLinkTelemetryOwner.Host telemetryHost) {
         var lane = new ZLinkStateLane();
         var operations =
                 new ZLinkServiceOperationRegistry(
@@ -515,7 +516,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 requestFailure(
                                         new java.util.concurrent.TimeoutException(
                                                 "service operation timed out")),
-                        nanoTime);
+                        nanoTime,
+                        telemetryHost);
         return new ZLinkJavaRawServicePort(context, lane, operations, receivePollerFactory);
     }
 
@@ -5627,7 +5629,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     .thenAccept(
                             accepted -> {
                                 if (!accepted) {
-                                    // Session-Actor binding §12: a stale binding fence ends Unavailable.
+                                    // Session-Actor binding §12: a stale binding fence ends
+                                    // Unavailable.
                                     throw new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
                                 }
                             });

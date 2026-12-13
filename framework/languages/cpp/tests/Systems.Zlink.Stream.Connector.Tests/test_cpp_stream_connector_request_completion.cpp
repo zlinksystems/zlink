@@ -1222,9 +1222,9 @@ int verify_blocking_request_context (zlink::stream_connector::dispatch_mode_t mo
           }
       });
     connector->send (packet_t{.name = "blocking.start"}).submit ();
-    const auto push_finished =
-      mode == dispatch_mode_t::immediate ? observed->push_done.wait_for (5s)
-                                         : dispatch_until (*connector, observed->push_done, 5s);
+    const auto push_finished = mode == dispatch_mode_t::immediate
+                                 ? observed->push_done.wait_for (5s)
+                                 : dispatch_until (*connector, observed->push_done, 5s);
     const auto outer_reply = connector->request (login_request_t{})
                                .packet_name ("blocking.outer")
                                .timeout (1s)

@@ -935,7 +935,8 @@ TEST (CppFrameworkOpaqueLocationStore, ReservationKeepsRequestBytesInSeparateRec
     EXPECT_EQ (snapshot->pending_creation->request_content_reference, "record-v1");
     EXPECT_EQ (snapshot->pending_creation->request_sha256, sha256 (request.creation_request));
     EXPECT_EQ (snapshot->pending_creation->request_encoded_size, 7u);
-    const store_key_t request_key{std::string ("creation-request") + '\0' + reservation->fence.reservation_id};
+    const store_key_t request_key{std::string ("creation-request") + '\0'
+                                  + reservation->fence.reservation_id};
     const auto stored_request = provider.read (request_key).result ().value ();
     const auto *stored_bytes = std::get_if<store_found_t> (&stored_request);
     ASSERT_NE (stored_bytes, nullptr);
@@ -1035,12 +1036,12 @@ TEST (CppFrameworkOpaqueLocationStore, OversizedAuthorityRecordIsRejectedAsCalle
     const auto authority =
       repository.read_authority (actor_authority_key (request.key.global_id)).result ().value ();
     EXPECT_EQ (std::get_if<authority_snapshot_t> (&authority), nullptr);
-    const auto requests = provider
-                            .scan ({.prefix = std::string ("creation-request") + '\0',
-                                    .cursor = std::nullopt,
-                                    .limit = 10})
-                            .result ()
-                            .value ();
+    const auto requests =
+      provider
+        .scan (
+          {.prefix = std::string ("creation-request") + '\0', .cursor = std::nullopt, .limit = 10})
+        .result ()
+        .value ();
     const auto *request_page = std::get_if<store_scan_page_t> (&requests);
     ASSERT_NE (request_page, nullptr);
     EXPECT_TRUE (request_page->items.empty ());

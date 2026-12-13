@@ -97,17 +97,17 @@ std::string normalize_content_type (std::string_view input)
 serializer_registry_t::serializer_registry_t () :
     _state (std::make_shared<detail::serializer_registry_state_t> ())
 {
-    add_erased (std::type_index (typeid (detail::protobuf_registration_key_t)),
-                [] (const void *) -> encoded_payload_t {
-                    throw framework_exception_t (framework_error_kind_t::invalid_operation,
-                                                 "Protobuf registration marker cannot serialize payloads");
-                },
-                [] (const encoded_payload_t &, void *) {
-                    throw framework_exception_t (framework_error_kind_t::invalid_operation,
-                                                 "Protobuf registration marker cannot deserialize payloads");
-                },
-                "application/x-protobuf",
-                begin_registration ());
+    add_erased (
+      std::type_index (typeid (detail::protobuf_registration_key_t)),
+      [] (const void *) -> encoded_payload_t {
+          throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                       "Protobuf registration marker cannot serialize payloads");
+      },
+      [] (const encoded_payload_t &, void *) {
+          throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                       "Protobuf registration marker cannot deserialize payloads");
+      },
+      "application/x-protobuf", begin_registration ());
 }
 
 serializer_registry_t::~serializer_registry_t () = default;
@@ -215,8 +215,8 @@ void serializer_registry_t::clear_cached_serializers () noexcept
             std::atomic_load_explicit (&_state->resolved_serializers, std::memory_order_acquire);
           if (current->empty ())
               return;
-          auto empty =
-            std::make_shared<const detail::serializer_registry_state_t::resolved_serializer_cache_t> ();
+          auto empty = std::make_shared<
+            const detail::serializer_registry_state_t::resolved_serializer_cache_t> ();
           std::atomic_store_explicit (&_state->resolved_serializers, std::move (empty),
                                       std::memory_order_release);
       })

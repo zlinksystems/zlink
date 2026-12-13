@@ -1,5 +1,10 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { FakeLivenessClock } = require('./helpers/stream-liveness-clock');
+const {
+  ZLinkStreamBindingRuntime,
+  ZLinkStreamSessionRuntime
+} = require('../../packages/framework/dist/internal');
 const {
   ZLinkActorSessionBindingRegistry
 } = require('../../packages/framework/dist/runtime/streams/actor-session-binding-registry');
@@ -53,19 +58,20 @@ const operations = {
     service.sendLocalBoundSessionError('actor', 'push', 1n, new Error('failure'), new Map())
 };
 
-async function fixture(onSubmit = () => Promise.resolve()) {
+async function fixture(
+  onSubmit = () => Promise.resolve(),
+  createStream = (socket) => new ZLinkManagedStream(socket, 'session')
+) {
   const frames = [];
   const registry = new ZLinkActorSessionBindingRegistry();
-  const stream = new ZLinkManagedStream(
-    {
-      submit(_routingId, frame) {
-        const header = decodeStreamHeader(decodeStreamFrame(frame.data()).header);
-        frames.push(header);
-        return onSubmit(header);
-      }
-    },
-    'session'
-  );
+  const stream = createStream({
+    disconnectPeer() {},
+    submit(_routingId, frame) {
+      const header = decodeStreamHeader(decodeStreamFrame(frame.data()).header);
+      frames.push(header);
+      return onSubmit(header);
+    }
+  });
   const context = {
     routingId: 'session',
     stream,
@@ -286,3 +292,149 @@ for (const [name, send] of Object.entries(operations)) {
     assert.equal(closed, true);
   });
 }
+
+test('bound push distinguishes local graceful close from peer disconnect', async (t) => {
+  const cases = [
+    {
+      name: 'local graceful close',
+      kind: ZLinkFrameworkErrorKind.ShuttingDown,
+      end: (runtime) => runtime.stream.closeForDrain()
+    },
+    {
+      name: 'peer disconnect',
+      kind: ZLinkFrameworkErrorKind.Unavailable,
+      end: (runtime) => runtime.stream.markTransportClosed()
+    },
+    {
+      name: 'liveness timeout',
+      kind: ZLinkFrameworkErrorKind.Unavailable,
+      async end(runtime, clock) {
+        await clock.advance(20);
+        await runtime.checkLivenessAfterReceive(clock.now());
+      }
+    },
+    {
+      name: 'peer protocol violation',
+      transport: 'udp',
+      kind: ZLinkFrameworkErrorKind.Unavailable,
+      async end(runtime) {
+        const packetReleased = Promise.withResolvers();
+        runtime.enqueuePacket(
+          ZLinkBufferMessage.from(Buffer.from('{}')),
+          { kind: ZLinkStreamMessageKind.Unreliable, name: 'push' },
+          { close: packetReleased.resolve },
+          undefined,
+          undefined,
+          undefined,
+          { fromUnreliableKind: true, channel: 0, sequence: 1, bindingGeneration: 0 }
+        );
+        await packetReleased.promise;
+      }
+    }
+  ];
+
+  for (const { name, kind, end, transport = 'tcp' } of cases) {
+    await t.test(name, { timeout: 5000 }, async (row) => {
+      const clock = new FakeLivenessClock();
+      const connected = Promise.withResolvers();
+      let runtime;
+      const { registry, context, factory, frames } = await fixture(undefined, (socket) => {
+        runtime = new ZLinkStreamSessionRuntime({
+          socket,
+          bindingRuntime: new ZLinkStreamBindingRuntime(),
+          livenessClock: clock,
+          heartbeatIntervalMs: 10,
+          heartbeatTimeoutMs: 20,
+          sessionFactory: (context) => ({ context, onConnected: connected.resolve })
+        }, 'session');
+        row.after(() => runtime.dispose());
+        runtime.enqueueConnected(`${transport}://local`, `${transport}://peer`);
+        return runtime.stream;
+      });
+      await connected.promise;
+      const stream = context.stream;
+      await end(runtime, clock);
+      assert.equal(stream.isShutdownForced(), false);
+      assert.equal(stream.shutdownTransportClosed, true);
+      frames.length = 0;
+
+      const service = new ZLinkBoundSessionService(registry, factory, {
+        transport: { send: (_actorId, frame) => stream.captureBoundSessionSubmission('actor')(frame) }
+      });
+      for (const unreliable of [false, true]) {
+        const send = new DefaultZLinkBoundSessionSendCall(service, 'actor', {}).packetName('push');
+        if (unreliable) send.unreliable(0);
+        await assert.rejects(send.submit(), { kind });
+      }
+      assert.deepEqual(frames, []);
+    });
+  }
+});
+
+test('a bound push still waiting in the Session FIFO fails after binding replacement', async () => {
+  const { withTestSessionOwners } = require('./fixtures/session-owner-descriptors');
+  const { RequestResult, SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
+  const { encodeMultipartApplicationPayload, decodeApplicationPayloadView } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+  const { sessionBindingControlPorts } = require('./fixtures/session-binding-control');
+  const mesh = withTestSessionOwners(new ServiceStatefulRuntime(
+    { ...sessionBindingControlPorts(), setServiceIngress() {} }, 'local-owner', 1n
+  ));
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const calls = [];
+  try {
+    const actor = mesh.createActor('actor').ref;
+    const bind = async (rid) => {
+      const result = await mesh.bindSession(rid, actor, 1000, async (sessionRid, frame) => {
+        const packetName = decodeApplicationPayloadView(frame).packetName;
+        calls.push([sessionRid, packetName]);
+        if (packetName === 'first') {
+          entered.resolve();
+          await release.promise;
+        }
+        return true;
+      }).promise;
+      assert.equal(result.terminalResult, RequestResult.Ok);
+      return result.streamBinding.bindingGeneration;
+    };
+    const firstBinding = await bind('first-session');
+    const push = (generation, name) => mesh.sendBoundSession(
+      actor, generation, decodeApplicationPayloadView(
+        encodeMultipartApplicationPayload([Buffer.from(name)], name, 'application/octet-stream')
+      )
+    );
+    const first = push(firstBinding, 'first');
+    await entered.promise;
+    const waiting = push(firstBinding, 'waiting');
+    try {
+      const replacement = await bind('replacement-session');
+      assert.equal(await push(replacement, 'replacement'), SubmitResult.Ok);
+    } finally {
+      release.resolve();
+    }
+    assert.equal(await first, SubmitResult.Ok);
+    assert.equal(await waiting, SubmitResult.NotConnected);
+    assert.deepEqual(calls, [['first-session', 'first'], ['replacement-session', 'replacement']]);
+  } finally {
+    release.resolve();
+    mesh.close();
+  }
+});
+
+test('relayed push rejects a binding replaced after selection and before submission', async (t) => {
+  const { registry, context, factory } = await fixture();
+  const send = t.mock.fn(async () => ({ status: ZLinkSubmitStatus.Submitted }));
+  const service = new ZLinkBoundSessionService(registry, factory, { transport: { send } });
+  const requireRoute = registry.requireRoute.bind(registry);
+  t.mock.method(registry, 'requireRoute', async (actorId) => {
+    const route = await requireRoute(actorId);
+    await registry.unbind(actorId, context, 'token');
+    await registry.bind(
+      context, { actorId, ref: { actorId, bindingGeneration: 2n } }, 'replacement'
+    );
+    return route;
+  });
+  const call = new DefaultZLinkBoundSessionSendCall(service, 'actor', {}).packetName('push');
+  await assert.rejects(call.submit(), { kind: ZLinkFrameworkErrorKind.Unavailable });
+  assert.equal(send.mock.callCount(), 0);
+});

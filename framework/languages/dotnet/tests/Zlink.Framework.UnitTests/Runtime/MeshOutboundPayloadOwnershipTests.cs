@@ -421,7 +421,7 @@ public sealed class MeshOutboundPayloadOwnershipTests
         private static IZLinkMessageSerializer Serializer()
         {
             var codecs = new ZLinkCodecRegistryBuilder();
-                Assert.True(codecs.TryGetSerializer("application/x-protobuf", out var serializer));
+            Assert.True(codecs.TryGetSerializer("application/x-protobuf", out var serializer));
             return serializer;
         }
     }

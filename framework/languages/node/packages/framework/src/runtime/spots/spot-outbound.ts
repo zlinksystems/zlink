@@ -341,17 +341,13 @@ function createAddressedSpotRequestCall(
     onAdmitted?: () => void
   ) => {
     return startRequestOnSerial<TReply>(serial, () => ({
-      pending: transport.requestToSpotAddress(
-        spotId,
-        request,
-        {
-          ...freezeAddressCallOptions(options, sourceSpotProvider?.()),
-          timeoutMs: options.timeoutMs,
-          signal,
-          onAdmitted,
-          replyType
-        }
-      )
+      pending: transport.requestToSpotAddress(spotId, request, {
+        ...freezeAddressCallOptions(options, sourceSpotProvider?.()),
+        timeoutMs: options.timeoutMs,
+        signal,
+        onAdmitted,
+        replyType
+      })
     }));
   };
   return {
@@ -650,20 +646,15 @@ function wrapRoutedSpotRequestCall(
     // the same Spot claim. Reject it before resolving a route or submitting
     // transport work; one-way self-send remains a valid FIFO admission.
     return startRequestOnSerial<TReply>(serial, () => ({
-      pending: requestToSpotHandle(
-        transport,
-        spot,
-        request,
-        {
-          replyType,
-          timeoutMs: selectedTimeoutMs,
-          signal,
-          onAdmitted,
-          metadata,
-          spotRouterChannelIdForMesh,
-          sourceSpot: sourceSpotProvider?.()
-        }
-      )
+      pending: requestToSpotHandle(transport, spot, request, {
+        replyType,
+        timeoutMs: selectedTimeoutMs,
+        signal,
+        onAdmitted,
+        metadata,
+        spotRouterChannelIdForMesh,
+        sourceSpot: sourceSpotProvider?.()
+      })
     }));
   };
   return {
