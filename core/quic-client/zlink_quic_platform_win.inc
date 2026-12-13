@@ -111,13 +111,21 @@ static inline void quic_platform_network_release(void)
 
 static inline uint64_t quic_platform_monotonic_ns(void)
 {
-    LARGE_INTEGER frequency, counter;
-    QueryPerformanceFrequency(&frequency);
+    /* The frequency is fixed at boot; read it once. A racing first call
+     * stores the same value. */
+    static volatile LONGLONG frequency;
+    LONGLONG hz = frequency;
+    if (!hz) {
+        LARGE_INTEGER value;
+        QueryPerformanceFrequency(&value);
+        frequency = hz = value.QuadPart;
+    }
+    LARGE_INTEGER counter;
     QueryPerformanceCounter(&counter);
     uint64_t high, remainder;
     const uint64_t low = _umul128((uint64_t)counter.QuadPart, UINT64_C(1000000000), &high);
-    return high < (uint64_t)frequency.QuadPart
-        ? _udiv128(high, low, (uint64_t)frequency.QuadPart, &remainder)
+    return high < (uint64_t)hz
+        ? _udiv128(high, low, (uint64_t)hz, &remainder)
         : UINT64_MAX;
 }
 
@@ -245,10 +253,9 @@ static inline quic_platform_result quic_win_udp_error(int error)
         return QUIC_PLATFORM_WOULD_BLOCK;
     case WSAEINTR:
         return QUIC_PLATFORM_INTERRUPTED;
-    case WSAECONNRESET: /* ICMP port unreachable for connected UDP. */
-    case WSAENETRESET:  /* ICMP TTL expired. */
-        return QUIC_PLATFORM_FATAL;
     default:
+        /* Includes connected-UDP ICMP reports: WSAECONNRESET (port
+         * unreachable) and WSAENETRESET (TTL expired). */
         return QUIC_PLATFORM_FATAL;
     }
 }
