@@ -383,7 +383,7 @@ jobs:
             "-DZLINK_QUIC_OPENSSL_ROOT=$env:QUIC_OPENSSL_PREFIX" `
             "-DOPENSSL_ROOT_DIR=$env:QUIC_OPENSSL_PREFIX" -DOPENSSL_USE_STATIC_LIBS=TRUE
           cmake --build $build --parallel 4 --target stream_quic_bench
-          "$build/bin/stream_quic_bench.exe" --build-info
+          & "$build/bin/stream_quic_bench.exe" --build-info
       - name: Run handshake and pause-both preflight
         run: |
           $ErrorActionPreference = 'Stop'
