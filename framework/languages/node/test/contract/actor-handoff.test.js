@@ -517,7 +517,7 @@ function contextRef(parts, options = {}) {
   );
 }
 
-function harness(messageFollowDurationMs = 30, requestReply, onMessageFollowRelayed) {
+function harness(messageFollowDurationMs = 30, requestReply, onMessageFollowRelayed, sendResult) {
   const followed = [];
   const messageFollowPayloads = [];
   const markers = [];
@@ -544,6 +544,7 @@ function harness(messageFollowDurationMs = 30, requestReply, onMessageFollowRela
     async sendToSpot(_target, payload) {
       messageFollowPayloads.push(payload);
       followed.push(Buffer.from(payload.payload, 'base64').toString());
+      return sendResult ?? { status: 'submitted' };
     },
     requestToSpot(target, payload, options, destination) {
       return forwardFixtureReply(
@@ -616,6 +617,37 @@ function harness(messageFollowDurationMs = 30, requestReply, onMessageFollowRela
     }
   };
 }
+
+test('Message Follow one-way rejects a failed outbound submit without marking it relayed', async () => {
+  const h = harness(30_000, undefined, undefined, { status: 'routeNotConnected' });
+  h.coordinator.begin('actor-1', 1n);
+  h.coordinator.snapshot('actor-1');
+  h.coordinator.complete(
+    'actor-1',
+    target(),
+    targetActorRef(),
+    [],
+    ownerFence('target', 2n)
+  );
+  const parts = frame('failed-follow-submit');
+  const ref = { ...actorRef(), nodeRid: 'source-node' };
+  try {
+    await assert.rejects(
+      h.coordinator.capture(
+        'remote',
+        'actor-1',
+        parts,
+        false,
+        undefined,
+        contextRef(parts, { actorRef: ref })
+      ),
+      /route is not connected/u
+    );
+    assert.equal(h.markers.some((entry) => entry.marker === 'message_follow_relay'), false);
+  } finally {
+    parts.forEach((part) => part.close());
+  }
+});
 
 test('Actor ingress lookup does not inspect unrelated actors or departed tenures', async () => {
   const h = harness(30_000);
@@ -865,7 +897,9 @@ test('handoff admission requires committed source and target owner fences', () =
   let sourceLookupCount = 0;
   const invalidGeneration = new framework.ZLinkActorHandoffCoordinator({
     routedTransport: {
-      async sendToSpot() {},
+      async sendToSpot() {
+        return { status: 'submitted' };
+      },
       requestToSpot(_target, _payload, options, destination) {
         return forwardFixtureReply((async () => {})(), options, destination);
       }
@@ -890,7 +924,9 @@ test('handoff admission requires committed source and target owner fences', () =
 
   const replacedSource = new framework.ZLinkActorHandoffCoordinator({
     routedTransport: {
-      async sendToSpot() {},
+      async sendToSpot() {
+        return { status: 'submitted' };
+      },
       requestToSpot(_target, _payload, options, destination) {
         return forwardFixtureReply((async () => {})(), options, destination);
       }
@@ -914,7 +950,9 @@ test('handoff admission requires committed source and target owner fences', () =
 
   const missingSource = new framework.ZLinkActorHandoffCoordinator({
     routedTransport: {
-      async sendToSpot() {},
+      async sendToSpot() {
+        return { status: 'submitted' };
+      },
       requestToSpot(_target, _payload, options, destination) {
         return forwardFixtureReply((async () => {})(), options, destination);
       }
@@ -1737,7 +1775,9 @@ for (const configured of [false, true]) {
     let completeRelay;
     const coordinator = new framework.ZLinkActorHandoffCoordinator({
       routedTransport: {
-        async sendToSpot() {},
+        async sendToSpot() {
+          return { status: 'submitted' };
+        },
         requestToSpot(_target, payload, options, destination) {
           const pending = (async () => {
             requests.push({
@@ -1843,7 +1883,9 @@ test('Message Follow admits a request whose client deadline has already expired'
   let requests = 0;
   const coordinator = new framework.ZLinkActorHandoffCoordinator({
     routedTransport: {
-      async sendToSpot() {},
+      async sendToSpot() {
+        return { status: 'submitted' };
+      },
       requestToSpot(_target, _payload, options, destination) {
         return forwardFixtureReply(
           (async () => {
@@ -2198,7 +2240,9 @@ test('Message Follow notification suppression retries rejection and marks only a
   let acceptNotification = false;
   const coordinator = new framework.ZLinkActorHandoffCoordinator({
     routedTransport: {
-      async sendToSpot() {},
+      async sendToSpot() {
+        return { status: 'submitted' };
+      },
       requestToSpot(_target, _payload, options, destination) {
         return forwardFixtureReply(
           (async () => {
@@ -2567,7 +2611,9 @@ test('positive Message Follow request returns one correlated reply and preserves
   };
   const coordinator = new framework.ZLinkActorHandoffCoordinator({
     routedTransport: {
-      async sendToSpot() {},
+      async sendToSpot() {
+        return { status: 'submitted' };
+      },
       requestToSpot(_target, payload, options, destination) {
         return forwardFixtureReply(
           (async () => {
@@ -3032,6 +3078,7 @@ test('Message Follow keeps opaque node identities that share the same display te
     routedTransport: {
       async sendToSpot(targetRoute, payload) {
         relays.push({ targetNodeRid: String(targetRoute.targetNodeRid), payload });
+        return { status: 'submitted' };
       },
       requestToSpot(_target, _payload, options, destination) {
         return forwardFixtureReply(
