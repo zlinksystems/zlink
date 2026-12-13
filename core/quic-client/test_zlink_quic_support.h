@@ -5,6 +5,7 @@
 #include "zlink_quic_platform.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <time.h>
 
@@ -13,6 +14,29 @@
 
 #ifndef ZLINK_QUIC_TEST_CA_FILE
 #define ZLINK_QUIC_TEST_CA_FILE NULL
+#endif
+
+/* An invalid socket value distinct from the no-UDP sentinel. */
+#ifdef _WIN32
+#define TEST_BROKEN_SOCKET ((SOCKET)(UINTPTR_MAX - 1))
+#else
+#define TEST_BROKEN_SOCKET INT_MAX
+#endif
+
+#ifdef _WIN32
+static inline quic_platform_wake test_invalid_wake(void)
+{
+    static struct quic_win_wake invalid = { .reader = TEST_BROKEN_SOCKET };
+    return &invalid;
+}
+
+/* Make posting fail while keeping the reader valid and waitable. */
+static inline void test_fail_wake_post(quic_platform_wake wake)
+{
+    if (shutdown(wake->writer, SD_SEND) != 0)
+        abort();
+    quic_platform_wake_post(wake);
+}
 #endif
 
 static inline uint64_t test_deadline_ms(unsigned ms)

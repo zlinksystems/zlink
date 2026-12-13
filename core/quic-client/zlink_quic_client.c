@@ -90,6 +90,7 @@ typedef struct client_state {
 
     /* Client mutex. The worker owns the frame after taking the connect command. */
     quic_platform_mutex mutex;
+    quic_platform_cond commands_changed;
     ngtcp2_tstamp connect_started;
     bool connect_pending;
     bool stopping;
@@ -132,6 +133,8 @@ static uintptr_t next_handle = 1;
 #ifdef ZLINK_QUIC_CLIENT_TEST
 void zlink_quic_test_call_acquired(void);
 void zlink_quic_test_destroy_waiting(void);
+void zlink_quic_test_worker_started(quic_platform_wake wake);
+quic_platform_wake zlink_quic_test_before_wait(quic_platform_wake wake, bool has_udp);
 void zlink_quic_test_event_published(void);
 #endif
 
@@ -820,9 +823,13 @@ static int wait_io(client_state *client, quic_platform_udp_wait *udp, ngtcp2_tst
     }
 
     bool wake_ready;
-    quic_platform_result result = quic_platform_wait(client->wake, udp, timeout, &wake_ready);
+    quic_platform_wake wake = client->wake;
+#ifdef ZLINK_QUIC_CLIENT_TEST
+    wake = zlink_quic_test_before_wait(wake, udp->socket != QUIC_PLATFORM_INVALID_SOCKET);
+#endif
+    quic_platform_result result = quic_platform_wait(wake, udp, timeout, &wake_ready);
     if (wake_ready)
-        quic_platform_wake_clear(client->wake);
+        quic_platform_wake_clear(wake);
     return result == QUIC_PLATFORM_FATAL ? COMPLETE_UDP_ERROR : 0;
 }
 
@@ -837,7 +844,9 @@ static int resolution_outcome(client_state *client, ngtcp2_tstamp deadline,
         result = COMPLETE_APP_CLOSE;
     else if (quic_platform_monotonic_ns() >= deadline)
         result = NGTCP2_ERR_HANDSHAKE_TIMEOUT;
-    else if (wait_error || ready)
+    else if (wait_error)
+        result = wait_error;
+    else if (ready)
         result = addresses ? 0 : COMPLETE_UDP_ERROR;
     quic_platform_mutex_unlock(&client->mutex);
     return result;
@@ -1233,22 +1242,34 @@ static void run_attempt(client_state *client, ngtcp2_tstamp started)
 static void *worker(void *data)
 {
     client_state *client = data;
-    quic_platform_udp_wait idle = {.socket = QUIC_PLATFORM_INVALID_SOCKET};
+#ifdef ZLINK_QUIC_CLIENT_TEST
+    zlink_quic_test_worker_started(client->wake);
+#endif
     for (;;) {
         quic_platform_mutex_lock(&client->mutex);
-        bool connect_pending = client->connect_pending;
+        /* Idle only has command predicates. The transport wake is for an
+         * active attempt and can be permanently broken after an I/O failure. */
+        while (!client->connect_pending && !client->stopping)
+            quic_platform_cond_wait(&client->commands_changed, &client->mutex);
+        const bool connect_pending = client->connect_pending;
         const ngtcp2_tstamp started = client->connect_started;
-        bool stopping = client->stopping;
         client->connect_pending = false;
         quic_platform_mutex_unlock(&client->mutex);
 
-        if (connect_pending)
-            run_attempt(client, started);
-        if (stopping)
-            return NULL;
         if (!connect_pending)
-            wait_io(client, &idle, UINT64_MAX);
+            return NULL;
+        run_attempt(client, started);
     }
+}
+
+static void stop_worker(client_state *client)
+{
+    quic_platform_mutex_lock(&client->mutex);
+    client->stopping = true;
+    quic_platform_cond_broadcast(&client->commands_changed);
+    quic_platform_mutex_unlock(&client->mutex);
+    quic_platform_wake_post(client->wake);
+    quic_platform_thread_join(client->thread);
 }
 
 static char *copy_string(const char *value)
@@ -1292,9 +1313,12 @@ zlink_quic_client *zlink_quic_client_create(const zlink_quic_client_config *conf
         if (!quic_platform_mutex_init(&client->mutex))
             goto fail_client;
 
+        if (!quic_platform_cond_init(&client->commands_changed))
+            goto fail_mutex;
+
         client->wake = quic_platform_wake_create();
         if (client->wake == QUIC_PLATFORM_INVALID_WAKE)
-            goto fail_mutex;
+            goto fail_cond;
         if (!quic_platform_thread_create(&client->thread, worker, client))
             goto fail_wake;
 
@@ -1308,13 +1332,11 @@ zlink_quic_client *zlink_quic_client_create(const zlink_quic_client_config *conf
         if (inserted)
             return (zlink_quic_client *)id;
 
-        quic_platform_mutex_lock(&client->mutex);
-        client->stopping = true;
-        quic_platform_mutex_unlock(&client->mutex);
-        quic_platform_wake_post(client->wake);
-        quic_platform_thread_join(client->thread);
+        stop_worker(client);
 fail_wake:
         quic_platform_wake_destroy(client->wake);
+fail_cond:
+        quic_platform_cond_destroy(&client->commands_changed);
 fail_mutex:
         quic_platform_mutex_destroy(&client->mutex);
 fail_client:
@@ -1352,7 +1374,7 @@ int zlink_quic_client_connect(zlink_quic_client *handle, const uint8_t *token, s
             client->phase = CLIENT_CONNECTING;
             client->connect_started = started;
             client->connect_pending = true;
-            quic_platform_wake_post(client->wake);
+            quic_platform_cond_broadcast(&client->commands_changed);
         }
     }
     quic_platform_mutex_unlock(&client->mutex);
@@ -1553,12 +1575,9 @@ void zlink_quic_client_destroy(zlink_quic_client **handle)
         return;
     }
 
-    quic_platform_mutex_lock(&client->mutex);
-    client->stopping = true;
-    quic_platform_mutex_unlock(&client->mutex);
-    quic_platform_wake_post(client->wake);
-    quic_platform_thread_join(client->thread);
+    stop_worker(client);
     quic_platform_wake_destroy(client->wake);
+    quic_platform_cond_destroy(&client->commands_changed);
     quic_platform_mutex_destroy(&client->mutex);
     free_client(client);
     *handle = NULL;

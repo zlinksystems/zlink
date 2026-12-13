@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include <arpa/inet.h>
 #include <errno.h>
-#include <poll.h>
+#include <stdlib.h>
 #include <sys/eventfd.h>
 #include <time.h>
 #include <unistd.h>
@@ -50,6 +50,16 @@ static inline void quic_platform_mutex_unlock(quic_platform_mutex *mutex)
     pthread_mutex_unlock(mutex);
 }
 
+static inline bool quic_platform_cond_init(quic_platform_cond *cond)
+{
+    return pthread_cond_init(cond, NULL) == 0;
+}
+
+static inline void quic_platform_cond_destroy(quic_platform_cond *cond)
+{
+    pthread_cond_destroy(cond);
+}
+
 static inline void quic_platform_cond_wait(quic_platform_cond *cond, quic_platform_mutex *mutex)
 {
     pthread_cond_wait(cond, mutex);
@@ -90,12 +100,16 @@ static inline quic_platform_wake quic_platform_wake_create(void)
 
 static inline void quic_platform_wake_post(quic_platform_wake wake)
 {
-    uint64_t signal = 1;
+    const uint64_t signal = 1;
     ssize_t written;
     do {
         written = write(wake, &signal, sizeof(signal));
     } while (written < 0 && errno == EINTR);
-    /* EAGAIN means the eventfd already has a pending wake. */
+    if (written < 0 && errno == EAGAIN)
+        return;
+    /* Any other failure violates the owned eventfd's lifetime or write contract. */
+    if (written != (ssize_t)sizeof(signal))
+        abort();
 }
 
 static inline void quic_platform_wake_clear(quic_platform_wake wake)
@@ -185,12 +199,13 @@ static inline quic_platform_result quic_platform_wait(
          .events = (udp->want_read ? POLLIN : 0) | (udp->want_write ? POLLOUT : 0)}
     };
     int ready = poll(fds, sizeof(fds) / sizeof(*fds), timeout_ms);
-    if (ready == -1) {
-        *wake_ready = false;
-        udp->read_ready = false;
+    *wake_ready = false;
+    udp->read_ready = false;
+    if (ready < 0)
         return errno == EINTR ? QUIC_PLATFORM_INTERRUPTED : QUIC_PLATFORM_FATAL;
-    }
+    if (quic_platform_wait_has_error(fds[0].revents | fds[1].revents))
+        return QUIC_PLATFORM_FATAL;
     *wake_ready = (fds[0].revents & POLLIN) != 0;
-    udp->read_ready = (fds[1].revents & (POLLIN | POLLERR | POLLHUP)) != 0;
+    udp->read_ready = (fds[1].revents & POLLIN) != 0;
     return ready == 0 ? QUIC_PLATFORM_TIMEOUT : QUIC_PLATFORM_OK;
 }

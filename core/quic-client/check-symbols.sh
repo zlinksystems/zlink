@@ -13,13 +13,14 @@ openssl_ssl=$4
 allowed='zlink_quic_client_close zlink_quic_client_connect zlink_quic_client_create zlink_quic_client_destroy zlink_quic_client_get_stats zlink_quic_client_poll zlink_quic_client_poll_packet zlink_quic_client_send zlink_quic_client_send_unreliable zlink_quic_event_release'
 check_allowlist() {
   local artifact=$1
-  local names full_names openssl_names candidate
+  local names all_symbols full_names openssl_names candidate
   if [[ "${artifact}" == *.so ]]; then
     names=$("${nm_tool}" -D -g --defined-only "${artifact}" | awk '$1 ~ /^[[:xdigit:]]+$/ && NF >= 3 { print $NF }' | sort -u)
   else
     names=$("${nm_tool}" -g --defined-only "${artifact}" | awk '$1 ~ /^[[:xdigit:]]+$/ && NF >= 3 { print $NF }' | sort -u)
   fi
-  full_names=$("${nm_tool}" -A "${artifact}" | awk 'NF { print $NF }')
+  all_symbols=$("${nm_tool}" -A "${artifact}")
+  full_names=$(awk 'NF { print $NF }' <<< "${all_symbols}")
   if grep -iq 'MsQuic' <<< "${full_names}" ||
     grep -Eq '^(Quic|CxPlat)[A-Z]' <<< "${full_names}"; then
     echo "forbidden MsQuic symbol found in ${artifact}" >&2
@@ -28,6 +29,7 @@ check_allowlist() {
 
   # The shared module statically links libssl. Its QUIC TLS implementation
   # defines local quic_* symbols, which must come from the pinned archive.
+  # Linux Debug emits local platform text in both libraries (r3-linux-abi-no-exception.log:98,129).
   openssl_names=
   if [[ "${artifact}" == *.so ]]; then
     openssl_names=$("${nm_tool}" --defined-only --just-symbols "${openssl_ssl}")
@@ -37,7 +39,9 @@ check_allowlist() {
       echo "unexpected QUIC symbol in ${artifact}: ${candidate}" >&2
       return 1
     fi
-  done < <(grep -Ei '^quic_' <<< "${full_names}" | sort -u)
+  done < <(awk 'tolower($NF) ~ /^quic_/ && !($(NF-1) == "t" && $NF ~ /^quic_platform_/) {
+    print $NF
+  }' <<< "${all_symbols}" | sort -u)
 
   for required in $allowed; do
     grep -qx "${required}" <<< "${names}" || {

@@ -25,6 +25,7 @@ typedef int quic_platform_socklen;
 #define QUIC_PLATFORM_REQUIRES_CA true
 #else
 #include <netdb.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sys/socket.h>
 
@@ -46,6 +47,8 @@ static inline bool quic_platform_mutex_init(quic_platform_mutex *mutex);
 static inline void quic_platform_mutex_destroy(quic_platform_mutex *mutex);
 static inline void quic_platform_mutex_lock(quic_platform_mutex *mutex);
 static inline void quic_platform_mutex_unlock(quic_platform_mutex *mutex);
+static inline bool quic_platform_cond_init(quic_platform_cond *cond);
+static inline void quic_platform_cond_destroy(quic_platform_cond *cond);
 static inline void quic_platform_cond_wait(quic_platform_cond *cond, quic_platform_mutex *mutex);
 static inline void quic_platform_cond_broadcast(quic_platform_cond *cond);
 static inline bool quic_platform_thread_create(quic_platform_thread *thread,
@@ -53,11 +56,12 @@ static inline bool quic_platform_thread_create(quic_platform_thread *thread,
 static inline bool quic_platform_thread_create_detached(void *(*entry)(void *), void *arg);
 static inline void quic_platform_thread_join(quic_platform_thread thread);
 
-/* The wake value is the handle passed to wait. A post leaves it readable even
- * if the I/O thread has yet to enter wait. Multiple producers may post
- * concurrently and their posts may coalesce. The I/O thread alone clears the
- * wake, then rechecks its command predicates. Keep the handle alive through
- * the last producer and join the I/O thread before destroying the wake. */
+/* A post leaves the wake readable even before the I/O thread enters wait.
+ * Concurrent posts can coalesce. On Windows a permanent post failure makes wait return FATAL.
+ * A POSIX eventfd post fails only on an internal error and stops the process.
+ * The I/O thread alone clears the wake, then rechecks the command
+ * predicates. Keep the wake alive through the last producer and join the I/O
+ * thread before destroying it. */
 static inline quic_platform_wake quic_platform_wake_create(void);
 static inline void quic_platform_wake_post(quic_platform_wake wake);
 static inline void quic_platform_wake_clear(quic_platform_wake wake);
@@ -97,11 +101,18 @@ typedef struct quic_platform_udp_wait {
 } quic_platform_udp_wait;
 
 /* Wait once, with -1 for an indefinite wait and INVALID_SOCKET for wake only.
- * Wake readiness leaves the wake pending for the caller to clear. UDP read
- * readiness includes socket error/hangup so receive can observe the error.
- * A writable UDP socket can end the wait when write interest is requested. */
+ * A permanent wake or UDP handle error (ERR, HUP, NVAL) returns FATAL.
+ * Interruption (EINTR or its platform equivalent) returns INTERRUPTED.
+ * On success a readable wake stays pending until cleared, and requested UDP
+ * write readiness may end the wait. Error returns leave both readiness outputs
+ * false. */
 static inline quic_platform_result quic_platform_wait(
     quic_platform_wake wake, quic_platform_udp_wait *udp, int timeout_ms, bool *wake_ready);
+
+static inline bool quic_platform_wait_has_error(short events)
+{
+    return (events & (POLLERR | POLLHUP | POLLNVAL)) != 0;
+}
 
 /* Internal linkage preserves the export set of the static and shared client. */
 #ifdef _WIN32
