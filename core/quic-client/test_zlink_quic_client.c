@@ -648,6 +648,13 @@ static void test_unreliable_receive_queue_full(void)
 int main(int argc, char **argv)
 {
     test_log_case_start();
+#ifdef ZLINK_QUIC_BUNDLED_TEST
+    /* The preceding case has destroyed its clients and joined their workers. */
+    wake_fault = WAKE_HEALTHY;
+    worker_started = false;
+    event_count = 0;
+    atomic_store(&idle_waits, 0);
+#endif
     if (argc == 2 && strcmp(argv[1], "--race") == 0) {
         for (unsigned trial = 0; trial < TEST_RACE_TRIALS; ++trial)
             test_inflight_destroy(inflight_close);
