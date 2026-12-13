@@ -488,8 +488,9 @@ async function spotWideMatrix(provider, staleMember, write) {
 }
 
 for (const [scenario, expectedError] of [
-  ['missing page', /value is missing.*page:0:0/],
-  ['missing participant', /value is missing.*participant:0:authorityPayload/],
+  ['missing page', undefined],
+  ['missing participant', undefined],
+  ['interrupted child batch', undefined],
   ['root checksum', /root checksum/],
   ['page checksum', /page checksum/],
   ['authority payload checksum', /participant checksum/],
@@ -501,7 +502,8 @@ for (const [scenario, expectedError] of [
   test(`X01 terminal inventory cleanup handles ${scenario}`, async (t) => {
     const provider = new ZLinkInMemoryProviderLocationStore();
     const repository = new ZLinkLocationStoreRepository(provider);
-    const vector = golden.cases.find(({ name }) => name === 'small-3');
+    const vectorName = scenario === 'interrupted child batch' ? 'two-level-1025' : 'small-3';
+    const vector = golden.cases.find(({ name }) => name === vectorName);
     const { fence, records } = fixtureInventory(vector);
     const root = providerKey(vector.root.key);
     const page = providerKey(vector.pages[0].key);
@@ -533,6 +535,29 @@ for (const [scenario, expectedError] of [
       before.set(key, { bytes: row.value.bytes, version: row.value.version });
     }
     const writes = t.mock.method(provider, 'write');
+    if (scenario === 'interrupted child batch') {
+      const interruption = new Error('interrupted inventory cleanup');
+      writes.mock.mockImplementationOnce(async () => {
+        throw interruption;
+      }, 1);
+      await assert.rejects(repository.deleteAggregateInventoryIfUnclaimed(fence), (error) => {
+        assert.equal(error.kind, ZLinkFrameworkErrorKind.Unavailable);
+        assert.equal(error.cause, interruption);
+        return true;
+      });
+      assert.equal(writes.mock.callCount(), 2);
+      const firstBatch = writes.mock.calls[0].arguments[0];
+      assert.equal(firstBatch.mutations.length, 128);
+      for (const { key } of firstBatch.mutations) {
+        assert.equal((await provider.read(key)).kind, 'missing', key.value);
+        records.delete(key.value);
+      }
+      assert.equal((await provider.read(storeKey(root))).kind, 'found');
+      assert.equal((await provider.read(storeKey(aggregate))).kind, 'found');
+      const interruptedKey = writes.mock.calls[1].arguments[0].mutations[0].key;
+      assert.equal((await provider.read(interruptedKey)).kind, 'found');
+      writes.mock.resetCalls();
+    }
     const cleanup = repository.deleteAggregateInventoryIfUnclaimed(fence);
 
     if (expectedError !== undefined) {
@@ -554,6 +579,9 @@ for (const [scenario, expectedError] of [
       for (const key of records.keys()) {
         assert.equal((await provider.read(storeKey(key))).kind, 'missing', key);
       }
+      const remaining = await provider.scan({ prefix: root.slice(0, -'root'.length), limit: 1 });
+      assert.equal(remaining.kind, 'page');
+      assert.deepEqual(remaining.value.items, []);
     }
   });
 }
