@@ -1949,8 +1949,7 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
                         remember (reason_t::invalid_record, record_key);
                 }
                 if (records) {
-                    if (validated_entries)
-                        validated_entries->push_back (entry);
+                    validated_entries->push_back (entry);
                 }
                 if (participants.size () > 1
                     && participants[participants.size () - 2].key.value >= participant.key.value)
@@ -1965,6 +1964,9 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
             co_return reject (invalid.reason, invalid.key);
         if (records) {
             if (records->size () != 1 + page_count + 2 * participants.size ())
+                co_return reject (reason_t::invalid_record, root_key);
+            const auto expected = aggregate_inventory::build_tree (*validated_entries);
+            if (to_bytes (expected.root.dump ()) != *root_bytes || expected.pages.size () != page_count)
                 co_return reject (reason_t::invalid_record, root_key);
         } else {
             const auto expected = aggregate_inventory::build_tree (participants);

@@ -437,11 +437,14 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (aggreg
         const auto prefix = inventory_prefix (aggregate_inventory::key_suffix (fence)) + ":";
         std::vector<store_scan_item_t> records;
         std::optional<store_scan_cursor_t> cursor;
+        bool scan_expired = false;
         do {
             auto result = co_await _store.scan ({prefix, cursor, inventory_scan_page_items});
             auto *page = std::get_if<store_scan_page_t> (&result);
-            if (!page)
-                co_return false;
+            if (!page) {
+                scan_expired = true;
+                break;
+            }
             for (auto &item : page->items) {
                 item.value.bytes.clear ();
                     item.value.expires_at.reset ();
@@ -450,6 +453,8 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (aggreg
             }
             cursor = std::move (page->next_cursor);
         } while (cursor);
+        if (scan_expired)
+            continue;
 
         if (stored_aggregate) {
             try {
@@ -543,7 +548,8 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (aggreg
         }
         co_return true;
     }
-    co_return false;
+    throw framework_exception_t (framework_error_kind_t::unavailable,
+                                 "Aggregate inventory scan restart limit exceeded");
 }
 
 } // namespace zlink::framework::runtime
