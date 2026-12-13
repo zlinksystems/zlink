@@ -131,6 +131,7 @@ void quic_missing_pem ()
 
 void quic_close_pending (const char *cert)
 {
+    require (detail::configure_shared_runtime_worker_count (1), "use one operation worker");
     udp_probe_t probe;
     sc::connector_options_t options;
     options.endpoint = probe.endpoint ();
@@ -316,6 +317,16 @@ int quic_packet_round_trip (const char *cert, const char *key)
     auto echoed = client.wait_for ("Move", 2s);
     require (echoed && echoed.value ().payload == update.payload, "round trip DATAGRAM payload");
     require (static_cast<bool> (client.close ()), "close connected QUIC client");
+
+    // Exercise disposal through the last external owner with a silent peer.
+    // The CTest timeout also covers a waiter that fails to exit during disposal.
+    {
+        auto idle_client = sc::connector_factory_t::create (options);
+        require (static_cast<bool> (idle_client.connect ()), "connect idle QUIC client");
+        require (idle_client.wait_for ("NoMessage", 150ms).error_code () == code::request_timeout
+                   && idle_client.is_connected (),
+                 "idle client did not remain connected without inbound messages");
+    }
     return 0;
 }
 } // namespace

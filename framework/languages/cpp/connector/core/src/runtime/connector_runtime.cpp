@@ -1355,11 +1355,6 @@ connect_transport (const std::shared_ptr<detail::connector_state_t> &state,
 #endif
 #ifdef ZLINK_STREAM_CONNECTOR_WITH_QUIC
         } else if (state->effective_transport == transport_t::udp) {
-            // Give close the existing bounded completion immediately. The
-            // poll operation observes cancellation and retires its own handle.
-            control->set_cancel_handler ([operation, state] {
-                operation->complete (state, boost::asio::error::operation_aborted, nullptr);
-            });
             detail::connect_quic_async (state->io_context, *parsed.quic, state->options, control,
                                         std::move (completion));
 #endif

@@ -57,6 +57,15 @@ class transport_connect_control_t final
 
     bool cancelled () const noexcept { return _cancelled.load (std::memory_order_acquire); }
 
+    bool release_cancel_handler ()
+    {
+        std::lock_guard<std::mutex> lock (_mutex);
+        if (_cancelled.load (std::memory_order_acquire))
+            return false;
+        _cancel_handler = {};
+        return true;
+    }
+
   private:
     mutable std::mutex _mutex;
     std::atomic_bool _cancelled{false};
