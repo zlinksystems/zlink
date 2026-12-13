@@ -13,6 +13,11 @@ on:
       - "core/tests/certs/gen/**"
       - ".github/actions/msvc-env/**"
       - "core/tests/integration/test_stream_quic_lifetime.cpp"
+      - "core/tests/integration/test_stream_quic_bind.cpp"
+      - "core/CMakeLists.txt"
+      - "core/src/runtime/utils/**"
+      - "core/src/runtime/core/address.hpp"
+      - "core/tests/unittest/unittest_windows_fdpair.cpp.in"
   workflow_dispatch:
 
 permissions:
@@ -195,7 +200,6 @@ jobs:
 
   quic-server-windows:
     name: Windows x64 Core QUIC server and installed consumers
-    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-2025
     timeout-minutes: 60
     env:
@@ -287,6 +291,7 @@ jobs:
           Move-Item -LiteralPath $dll -Destination "$dll.hidden"
           try {
             & $static @pem
+            # -1073741515 = 0xC0000135 STATUS_DLL_NOT_FOUND.
             if ($LASTEXITCODE -ne -1073741515) { throw 'Expected STATUS_DLL_NOT_FOUND without zlinkquic.dll' }
           } finally {
             Move-Item -LiteralPath "$dll.hidden" -Destination $dll

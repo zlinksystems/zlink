@@ -130,17 +130,26 @@ function(zlink_link_msquic)
     if(ARGC EQUAL 0)
       return()
     endif()
+    # The vendor sets per-configuration output directories; place the DLL next
+    # to Core in every configuration so build-tree executables load it.
     set_target_properties(msquic PROPERTIES EXPORT_NAME zlink-msquic
-      RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+    foreach(config IN ITEMS DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+      set_target_properties(msquic PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY_${config} "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+    endforeach()
     install(TARGETS msquic EXPORT ${PROJECT_NAME}-targets
       RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
       ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
-    if(TARGET libzlink)
-      target_link_libraries(libzlink $<BUILD_INTERFACE:msquic>)
-    endif()
-    if(TARGET libzlink-static)
-      target_link_libraries(libzlink-static msquic)
-    endif()
+    foreach(target IN LISTS ARGV)
+      # A shared Core keeps MsQuic private; a static Core passes it to consumers.
+      get_target_property(type ${target} TYPE)
+      if(type STREQUAL "SHARED_LIBRARY")
+        target_link_libraries(${target} $<BUILD_INTERFACE:msquic>)
+      else()
+        target_link_libraries(${target} msquic)
+      endif()
+    endforeach()
   else()
     foreach(target IN LISTS ARGV)
       add_dependencies(${target} zlink-msquic-embedded)
