@@ -3859,33 +3859,36 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           continue;
         }
         const marker = record.aggregate;
-        const markerId = aggregate.layout === 'dotnet'
-          ? marker?.aggregateId.replaceAll('-', '')
-          : marker?.aggregateId;
+        const markerId =
+          aggregate.layout === 'dotnet'
+            ? marker?.aggregateId.replaceAll('-', '')
+            : marker?.aggregateId;
         if (
           marker === undefined ||
           markerId !== aggregate.id ||
           marker.aggregateGeneration !== aggregate.generation
-        ) continue;
+        )
+          continue;
         try {
           let snapshot = record.snapshot;
           if (aggregate.phase === 'committed') {
-            const payload = aggregate.canonicalInventory === true
-              ? await this.aggregateInventory.readAuthorityPayload(
-                  fence,
-                  marker.index,
-                  marker.authorityPayloadSha256,
-                  signal
-                )
-              : await requireProviderBytes(
-                  this.provider,
-                  aggregate.layout === 'java'
-                    ? legacyJavaParticipantPayloadKey(aggregate, marker.index)
-                    : aggregate.layout === 'dotnet'
-                      ? legacyDotnetParticipantKey(root.key, marker.index)
-                      : aggregateParticipantPayloadKey(fence, marker.index),
-                  signal
-                );
+            const payload =
+              aggregate.canonicalInventory === true
+                ? await this.aggregateInventory.readAuthorityPayload(
+                    fence,
+                    marker.index,
+                    marker.authorityPayloadSha256,
+                    signal
+                  )
+                : await requireProviderBytes(
+                    this.provider,
+                    aggregate.layout === 'java'
+                      ? legacyJavaParticipantPayloadKey(aggregate, marker.index)
+                      : aggregate.layout === 'dotnet'
+                        ? legacyDotnetParticipantKey(root.key, marker.index)
+                        : aggregateParticipantPayloadKey(fence, marker.index),
+                    signal
+                  );
             if (
               aggregate.canonicalInventory !== true &&
               sha256Hex(payload) !== marker.authorityPayloadSha256
@@ -4878,7 +4881,9 @@ function decodeScannedAuthorityRecord(
 }
 
 function isAuthorityDataLost(error: unknown): error is ZLinkFrameworkException {
-  return error instanceof ZLinkFrameworkException && error.kind === ZLinkFrameworkErrorKind.DataLost;
+  return (
+    error instanceof ZLinkFrameworkException && error.kind === ZLinkFrameworkErrorKind.DataLost
+  );
 }
 
 function unreadableAuthorityRecord(key: ZLinkStoreKey, cause: unknown): ZLinkFrameworkException {
@@ -4942,9 +4947,10 @@ function parseAuthorityRecord(bytes: Uint8Array): AuthorityRecord {
     throw new TypeError('Location Store authority payload is not canonical base64.');
   }
   const application = serviceRelocationAuthorityApplicationPayload(payload);
-  const validPayload = objectKind === 'actor'
-    ? decodeActorAuthorityPayload(application) !== undefined
-    : decodeSpotAuthority(application)?.kind === objectKind;
+  const validPayload =
+    objectKind === 'actor'
+      ? decodeActorAuthorityPayload(application) !== undefined
+      : decodeSpotAuthority(application)?.kind === objectKind;
   if (!validPayload) {
     throw new TypeError('Location Store authority payload is invalid.');
   }
@@ -4975,7 +4981,10 @@ function parseAuthorityRecord(bytes: Uint8Array): AuthorityRecord {
           rid: decodeRoutingId(routingIdHex, routingIdHex)
         },
         descriptorLifecycleGeneration: generation(
-          authorityRecordText(allocation.descriptorLifecycleGeneration, 'descriptorLifecycleGeneration')
+          authorityRecordText(
+            allocation.descriptorLifecycleGeneration,
+            'descriptorLifecycleGeneration'
+          )
         ),
         capacity: {
           actors: authorityRecordCount(capacity.actors, 'actors'),

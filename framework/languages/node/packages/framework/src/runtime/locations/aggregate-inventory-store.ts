@@ -457,48 +457,52 @@ export class ZLinkAggregateInventoryStore {
       throw dataLost(fence, 'root checksum or canonical page partition is invalid');
     }
     const participants: StoredAggregateInventoryEntry[] = [];
-    await parallelForEach(entries, async (entry) => {
-      if (!retainParticipantBytes) {
-        await this.readParticipantBytes(
-          fence,
-          entry.index,
-          'authorityPayload',
-          entry.authorityPayloadSha256,
-          readBytes
-        );
-        const membershipMutation = await this.readParticipantBytes(
-          fence,
-          entry.index,
-          'membershipMutation',
-          entry.membershipMutationSha256,
-          readBytes
-        );
+    await parallelForEach(
+      entries,
+      async (entry) => {
+        if (!retainParticipantBytes) {
+          await this.readParticipantBytes(
+            fence,
+            entry.index,
+            'authorityPayload',
+            entry.authorityPayloadSha256,
+            readBytes
+          );
+          const membershipMutation = await this.readParticipantBytes(
+            fence,
+            entry.index,
+            'membershipMutation',
+            entry.membershipMutationSha256,
+            readBytes
+          );
+          if (!validMembershipMutationLength(membershipMutation)) {
+            throw dataLost(fence, 'participant membership mutation length is invalid');
+          }
+          return;
+        }
+        const [authorityPayload, membershipMutation] = await Promise.all([
+          this.readParticipantBytes(
+            fence,
+            entry.index,
+            'authorityPayload',
+            entry.authorityPayloadSha256,
+            readBytes
+          ),
+          this.readParticipantBytes(
+            fence,
+            entry.index,
+            'membershipMutation',
+            entry.membershipMutationSha256,
+            readBytes
+          )
+        ]);
         if (!validMembershipMutationLength(membershipMutation)) {
           throw dataLost(fence, 'participant membership mutation length is invalid');
         }
-        return;
-      }
-      const [authorityPayload, membershipMutation] = await Promise.all([
-        this.readParticipantBytes(
-          fence,
-          entry.index,
-          'authorityPayload',
-          entry.authorityPayloadSha256,
-          readBytes
-        ),
-        this.readParticipantBytes(
-          fence,
-          entry.index,
-          'membershipMutation',
-          entry.membershipMutationSha256,
-          readBytes
-        )
-      ]);
-      if (!validMembershipMutationLength(membershipMutation)) {
-        throw dataLost(fence, 'participant membership mutation length is invalid');
-      }
-      participants[entry.index] = { ...entry, authorityPayload, membershipMutation };
-    }, participantReadConcurrency);
+        participants[entry.index] = { ...entry, authorityPayload, membershipMutation };
+      },
+      participantReadConcurrency
+    );
     return retainParticipantBytes ? participants : entries;
   }
 
