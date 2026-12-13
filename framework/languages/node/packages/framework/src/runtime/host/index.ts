@@ -2531,11 +2531,12 @@ export class ZLinkFrameworkRuntimeHost
         spotNodeRuntime: () => this.spotNodeRuntime,
         actorManager: () => this.actorManager,
         locationLifecycle: () => this.locationOwner.currentLifecycle,
-        releaseInstanceAuthority: async (meshName, spotId, objectGeneration) => {
+        releaseInstanceAuthority: async (meshName, spotId, objectGeneration, hostShutdown) => {
           await this.locationOwner.currentLifecycle?.releaseSpot(
             meshName,
             spotId,
-            objectGeneration
+            objectGeneration,
+            hostShutdown
           );
           this.spotNodeRuntime
             ?.meshNode(meshName)
@@ -3136,6 +3137,7 @@ export class ZLinkFrameworkRuntimeHost
         ),
       createLocationSpotRouteResolver: () => this.createLocationSpotRouteResolver(),
       createActorLocationResolver: () => this.createActorLocationResolver(),
+      hasDestroyedActorRef: (actorId) => this.destroyedActorRefs.has(actorId),
       forgetDestroyedActorRef: (actorId) => this.destroyedActorRefs.delete(actorId),
       rememberDestroyedActorRef: (actorId, actorRef) =>
         this.destroyedActorRefs.set(actorId, actorRef),

@@ -120,9 +120,6 @@ internal sealed class ZLinkMessageFlowDelivery
     internal static void SubmitStderr(string message) =>
         Shared.Submit(new ZLinkStderrRecord(Console.Error, message));
 
-    internal static void SubmitTraceError(Exception exception) =>
-        SubmitTraceError("ZLink detached generation cleanup failed: " + exception);
-
     internal static void SubmitTraceError(string message) =>
         Shared.Submit(new ZLinkTraceErrorRecord(message));
 

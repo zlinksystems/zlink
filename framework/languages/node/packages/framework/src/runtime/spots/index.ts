@@ -252,7 +252,8 @@ export interface ZLinkSpotManagerOptions {
   readonly releaseInstanceAuthority?: (
     meshName: string,
     spotId: RoutingId,
-    objectGeneration: bigint
+    objectGeneration: bigint,
+    hostShutdown?: boolean
   ) => Promise<void>;
   readonly beginInstanceIdleClosingAuthority?: (
     meshName: string,
@@ -535,9 +536,13 @@ export class DefaultZLinkSpotManager {
         this.formalRemoteActorAdmissions.routeIngress(actorId, objectGeneration, arrival),
       releaseExecution: (activation) =>
         this.options.locationLifecycle?.forgetExecution(activation.spot),
-      releaseLocation: (activation, meshName, spotId) => {
+      releaseLocation: (activation, meshName, spotId, reason) => {
         if (activation.domain.kind === 'user') {
-          return this.locationClaim.release(meshName, spotId);
+          return this.locationClaim.release(
+            meshName,
+            spotId,
+            reason === ZLinkSpotCloseReason.HostShutdown
+          );
         }
         const currentApplication = this.options.instanceSpotApplicationTargetProvider?.(
           meshName,
@@ -558,7 +563,12 @@ export class DefaultZLinkSpotManager {
           return Promise.resolve();
         }
         this.removeDeferredInstanceAuthorityRelease(key, objectGeneration);
-        return this.releaseInstanceAuthority(meshName, spotId, objectGeneration);
+        return this.releaseInstanceAuthority(
+          meshName,
+          spotId,
+          objectGeneration,
+          reason === ZLinkSpotCloseReason.HostShutdown
+        );
       },
       metrics: options.metrics
     });
@@ -997,10 +1007,11 @@ export class DefaultZLinkSpotManager {
   private releaseInstanceAuthority(
     meshName: string,
     spotId: RoutingId,
-    objectGeneration: bigint
+    objectGeneration: bigint,
+    hostShutdown?: boolean
   ): Promise<void> {
     return (
-      this.options.releaseInstanceAuthority?.(meshName, spotId, objectGeneration) ??
+      this.options.releaseInstanceAuthority?.(meshName, spotId, objectGeneration, hostShutdown) ??
       Promise.resolve()
     );
   }

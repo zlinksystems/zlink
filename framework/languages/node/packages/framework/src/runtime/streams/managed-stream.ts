@@ -135,7 +135,7 @@ export class ZLinkManagedStream implements ZLinkStream {
   shutdownSignal?: AbortSignal;
   private currentLocalAddr: string | undefined;
   private currentRemoteAddr: string | undefined;
-  private transportClosed = false;
+  private transportEnd?: ZLinkSubmitStatus.Shutdown | ZLinkSubmitStatus.RouteNotConnected;
   private currentRoute: ZLinkStreamRoute | undefined;
   private releaseRouteWait?: () => void;
   private readonly nativeActorBindings = new Map<string, ZLinkManagedActorBinding>();
@@ -176,7 +176,7 @@ export class ZLinkManagedStream implements ZLinkStream {
   }
 
   get shutdownTransportClosed(): boolean {
-    return this.transportClosed;
+    return this.isTransportClosed();
   }
 
   isShutdownForced(): boolean {
@@ -184,7 +184,12 @@ export class ZLinkManagedStream implements ZLinkStream {
   }
 
   private isTransportClosed(): boolean {
-    return this.transportClosed;
+    return this.transportEnd !== undefined;
+  }
+
+  private sendTerminal():
+    ZLinkSubmitStatus.Shutdown | ZLinkSubmitStatus.RouteNotConnected | undefined {
+    return this.isShutdownForced() ? ZLinkSubmitStatus.Shutdown : this.transportEnd;
   }
 
   get localAddr(): string | undefined {
@@ -230,12 +235,12 @@ export class ZLinkManagedStream implements ZLinkStream {
     actorId: string,
     submit: (payload: T) => Promise<ZLinkSubmitResult>
   ): (payload: T) => Promise<ZLinkSubmitResult> {
-    if (this.isShutdownForced()) return submit;
+    if (this.sendTerminal() !== undefined) return submit;
     const enqueue = this.boundActorEgress(actorId);
     if (enqueue === undefined) return submit;
     return enqueue === null
-      ? () => Promise.resolve({ status: ZLinkSubmitStatus.TargetNotFound })
-      : (payload) => enqueue(() => submit(payload));
+      ? () => Promise.resolve({ status: ZLinkSubmitStatus.RouteNotConnected })
+      : (payload) => enqueue(() => submit(payload)).catch(classifyStreamSubmitError);
   }
 
   /** Submits from the caller's Session egress turn without entering the FIFO again. */
@@ -257,7 +262,8 @@ export class ZLinkManagedStream implements ZLinkStream {
   }
 
   submitRaw(payload: Message): Promise<ZLinkSubmitResult> {
-    if (this.isShutdownForced()) return Promise.resolve({ status: ZLinkSubmitStatus.Shutdown });
+    const status = this.sendTerminal();
+    if (status !== undefined) return Promise.resolve({ status });
     return submitStreamRaw(this.socket, this.backendSessionRoutingId, payload);
   }
 
@@ -266,6 +272,8 @@ export class ZLinkManagedStream implements ZLinkStream {
     channel: number,
     slot?: ZLinkBoundSessionSlot
   ): Promise<ZLinkSubmitResult> {
+    const status = this.sendTerminal();
+    if (status !== undefined) return { status };
     try {
       if (slot === undefined) {
         this.submitUnreliable(frame, channel, 0, undefined);
@@ -290,8 +298,6 @@ export class ZLinkManagedStream implements ZLinkStream {
     generation: number,
     actorSlot: number | undefined
   ): void {
-    if (this.isShutdownForced())
-      throw new ZLinkBackendResultError('submit', SubmitResult.Terminated);
     const route = this.route;
     if (route === undefined) throw new ZLinkBackendResultError('submit', SubmitResult.NotConnected);
     const byteStream = route === ZLinkStreamRoute.ByteStream;
@@ -343,7 +349,7 @@ export class ZLinkManagedStream implements ZLinkStream {
   async close(signal?: AbortSignal): Promise<void> {
     throwIfAborted(signal);
     if (this.isShutdownForced()) return;
-    this.markTransportClosed();
+    this.markTransportClosed(ZLinkSubmitStatus.Shutdown);
 
     relocationDebug(
       'closeForDrain.disconnectPeer.start',
@@ -395,7 +401,11 @@ export class ZLinkManagedStream implements ZLinkStream {
     try {
       throwIfAborted(signal);
       if (this.isShutdownForced()) return;
-      this.markTransportClosed();
+      this.markTransportClosed(
+        reason === ZLinkStreamCloseReasonCode.ServerDrain
+          ? ZLinkSubmitStatus.Shutdown
+          : ZLinkSubmitStatus.RouteNotConnected
+      );
       const closing = NativeMessage.from(encodeSessionClosingFrame(diagnostic, reason));
       try {
         relocationDebug(
@@ -451,7 +461,7 @@ export class ZLinkManagedStream implements ZLinkStream {
     const deadlineMs = timeoutMs > 0 ? performance.now() + timeoutMs : undefined;
     const bindTimeoutMs = () => remainingRequestTimeout(operationName, deadlineMs) ?? timeoutMs;
     throwIfAborted(signal);
-    if (this.transportClosed) {
+    if (this.shutdownTransportClosed) {
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.RouteNotConnected,
         `Stream session '${this.sessionId}' is disconnected.`
@@ -539,7 +549,7 @@ export class ZLinkManagedStream implements ZLinkStream {
 
   async unbindActor(actorId: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
     throwIfAborted(signal);
-    if (this.transportClosed) {
+    if (this.shutdownTransportClosed) {
       // The native stream session is released by transport teardown. Do not
       // submit a second unbind for a stale binding during reconnect cleanup.
       this.nativeActorBindings.delete(actorId);
@@ -621,7 +631,7 @@ export class ZLinkManagedStream implements ZLinkStream {
   }
 
   async enqueueActorUnbound(actorSlot: number): Promise<void> {
-    if (this.transportClosed) return;
+    if (this.shutdownTransportClosed) return;
     try {
       await this.submitActorBindingControl(encodeActorUnboundFrame(actorSlot));
     } catch (error) {
@@ -644,7 +654,7 @@ export class ZLinkManagedStream implements ZLinkStream {
     parts: readonly Message[],
     flags?: ZLinkBackendSendFlags
   ): Promise<boolean> {
-    if (this.transportClosed) {
+    if (this.shutdownTransportClosed) {
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.RouteNotConnected,
         `Stream session '${this.sessionId}' is disconnected.`
@@ -691,9 +701,13 @@ export class ZLinkManagedStream implements ZLinkStream {
   }
 
   /** @internal Marks transport teardown before asynchronous lifecycle cleanup begins. */
-  markTransportClosed(): void {
-    if (this.transportClosed) return;
-    this.transportClosed = true;
+  markTransportClosed(
+    status:
+      | ZLinkSubmitStatus.Shutdown
+      | ZLinkSubmitStatus.RouteNotConnected = ZLinkSubmitStatus.RouteNotConnected
+  ): void {
+    if (this.shutdownTransportClosed) return;
+    this.transportEnd = status;
     this.releaseRouteWait?.();
     this.releaseRouteWait = undefined;
     this.onTransportClosed?.();

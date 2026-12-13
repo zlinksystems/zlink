@@ -1,7 +1,12 @@
+import {
+  createInternalFrameworkException,
+  ZLinkFrameworkInternalErrorKind
+} from '../framework-errors-internal';
 import type { RequestRuntime } from '../foundation/request-runtime';
 import type { ActorRef, RoutingId, ZLinkActor, ZLinkMessage } from '../../contracts';
 import {
   meshActorSessionNodeAdapter,
+  type ZLinkBackendActorRef,
   type ZLinkBackendMeshNode,
   type ZLinkMeshCompletionTable
 } from '../backend';
@@ -29,6 +34,9 @@ import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import type { ZLinkRemoteActorPacketTarget, ZLinkRemoteBoundSessionTarget } from '../actors';
 import type { ServiceSessionBinding } from '../foundation/service-stateful-registry';
 import type { ZLinkActorJoinRelocation } from '../actors/actor-join-relocation';
+import { routingIdsEqual } from '../routing-id';
+
+const unresolvedSessionRoute = Symbol('unresolved Session route');
 
 export interface ZLinkActorRuntimeOptionsFactoryOptions {
   readonly requests?: RequestRuntime;
@@ -71,6 +79,7 @@ export interface ZLinkActorRuntimeOptionsFactoryOptions {
   readonly actorMeshName: (actorType: string) => string | undefined;
   readonly createLocationSpotRouteResolver: () => ZLinkSpotRouteResolver | undefined;
   readonly createActorLocationResolver: () => ZLinkStoreLocationResolvers | undefined;
+  readonly hasDestroyedActorRef: (actorId: string) => boolean;
   readonly forgetDestroyedActorRef: (actorId: string) => void;
   readonly rememberDestroyedActorRef: (actorId: string, actorRef: ActorRef) => void;
   /**
@@ -130,6 +139,39 @@ export class ZLinkActorRuntimeOptionsFactory {
         readonly projection: ZLinkRemoteBoundSessionTarget;
       }
     >();
+    const projectBoundSession = (
+      actor: ZLinkBackendActorRef,
+      meshName: string | undefined
+    ): ZLinkRemoteBoundSessionTarget | null | undefined | typeof unresolvedSessionRoute => {
+      const node =
+        meshName === undefined
+          ? this.options.primaryMeshNodeOrUndefined()
+          : this.options.meshNode(meshName);
+      // An absent port identifies a backend without the native Session registry.
+      if (node?.actorSessionBinding === undefined) return undefined;
+      const binding = node.actorSessionBinding(actor);
+      if (binding === undefined) return null;
+      const previous = boundSessionProjections.get(binding);
+      const route = this.options.boundSessionRoute(binding.sessionOwnerNodeRid, previous?.route);
+      if (route === undefined) {
+        // A local Session has its own STREAM route and needs no Spot router.
+        return routingIdsEqual(actor.nodeRid, binding.sessionOwnerNodeRid)
+          ? null
+          : unresolvedSessionRoute;
+      }
+      if (route === previous?.route) return previous.projection;
+      const projection = Object.freeze({
+        ...route,
+        sessionNodeRid: binding.sessionOwnerNodeRid,
+        sessionRid: binding.sessionRid,
+        sessionOwnerNodeGeneration: binding.sessionOwnerNodeGeneration,
+        sessionOwnerId: binding.sessionOwnerId,
+        sessionOwnerLeaseGeneration: binding.sessionOwnerLeaseGeneration,
+        bindingGeneration: binding.bindingGeneration
+      });
+      boundSessionProjections.set(binding, { route, projection });
+      return projection;
+    };
     return {
       terminateActorActivation: this.options.terminateActorActivation,
       actorMeshNameProvider: this.options.actorMeshName,
@@ -198,29 +240,8 @@ export class ZLinkActorRuntimeOptionsFactory {
       admission: this.options.admission,
       nativeActorNodeProvider: this.options.primaryMeshNodeOrUndefined,
       projectBoundSession: (actor, meshName) => {
-        const node =
-          meshName === undefined
-            ? this.options.primaryMeshNodeOrUndefined()
-            : this.options.meshNode(meshName);
-        // An absent port identifies a backend without the native Session registry.
-        if (node?.actorSessionBinding === undefined) return undefined;
-        const binding = node.actorSessionBinding(actor);
-        if (binding === undefined) return null;
-        const previous = boundSessionProjections.get(binding);
-        const route = this.options.boundSessionRoute(binding.sessionOwnerNodeRid, previous?.route);
-        if (route === undefined) return null;
-        if (route === previous?.route) return previous.projection;
-        const projection = Object.freeze({
-          ...route,
-          sessionNodeRid: binding.sessionOwnerNodeRid,
-          sessionRid: binding.sessionRid,
-          sessionOwnerNodeGeneration: binding.sessionOwnerNodeGeneration,
-          sessionOwnerId: binding.sessionOwnerId,
-          sessionOwnerLeaseGeneration: binding.sessionOwnerLeaseGeneration,
-          bindingGeneration: binding.bindingGeneration
-        });
-        boundSessionProjections.set(binding, { route, projection });
-        return projection;
+        const projection = projectBoundSession(actor, meshName);
+        return projection === unresolvedSessionRoute ? null : projection;
       },
       nativeActorCompletionTableProvider: this.options.primaryMeshCompletions,
       locationLifecycle: this.options.locationLifecycle(),
@@ -230,6 +251,12 @@ export class ZLinkActorRuntimeOptionsFactory {
           routedTransport: this.options.routeTransport,
           targetProvider: () => {
             const state = this.options.actorManager()?.getState(actorId);
+            if (state === undefined && this.options.hasDestroyedActorRef(actorId)) {
+              throw createInternalFrameworkException(
+                ZLinkFrameworkInternalErrorKind.RequestTargetNotFound,
+                `Actor '${actorId}' was destroyed.`
+              );
+            }
             const actorRef = state?.nativeActorRef;
             const meshName =
               state?.meshName ??
@@ -240,7 +267,17 @@ export class ZLinkActorRuntimeOptionsFactory {
               actorRef?.generation ??
               (actorRef as unknown as { readonly objectGeneration?: bigint } | undefined)
                 ?.objectGeneration;
-            const binding = state?.boundSession;
+            const projection =
+              actorRef === undefined ? undefined : projectBoundSession(actorRef, state?.meshName);
+            if (projection === unresolvedSessionRoute) {
+              throw createInternalFrameworkException(
+                ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+                `Actor '${actorId}' has no route to its bound Session owner.`,
+                true
+              );
+            }
+            const binding =
+              projection === undefined ? state?.boundSession : (projection ?? undefined);
             return {
               remoteTarget: state?.remoteBoundSessionTargetFor(binding),
               actorRef:
