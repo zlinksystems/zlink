@@ -151,8 +151,8 @@ TEST (DiagnosticStderr, DeferredMeshAndHostStopTracesDoNotWaitForStderr)
 
     auto caller = std::async (std::launch::async, [] {
         fw::runtime::mesh::receive_detail::trace_mesh_enabled ("deferred");
-        fw::runtime::host::public_host_runtime_detail::trace_mesh_host_enabled (
-          "deferred", "trace");
+        fw::runtime::host::public_host_runtime_detail::trace_mesh_host_enabled ("deferred",
+                                                                                "trace");
         fw::detail::configure_stream_dispatch_executor ();
         fw::detail::shutdown_stream_dispatch_executor ();
     });
@@ -171,11 +171,10 @@ TEST (DiagnosticStderr, DeferredMeshAndHostStopTracesDoNotWaitForStderr)
         return done.wait_for (2s);
     };
     ASSERT_EQ (wait_for_delivery (), std::future_status::ready);
-    const std::string expected =
-      "zlink mesh deferred\n"
-      "zlink mesh-host stage=deferred trace\n"
-      "zlink-cpp-host-stop stage=configure-stream-executor\n"
-      "zlink-cpp-host-stop stage=shutdown-stream-executor\n";
+    const std::string expected = "zlink mesh deferred\n"
+                                 "zlink mesh-host stage=deferred trace\n"
+                                 "zlink-cpp-host-stop stage=configure-stream-executor\n"
+                                 "zlink-cpp-host-stop stage=shutdown-stream-executor\n";
     EXPECT_EQ (pipe.read_bytes (expected.size ()), expected);
 }
 

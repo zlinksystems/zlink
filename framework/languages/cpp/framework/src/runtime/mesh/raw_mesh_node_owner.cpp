@@ -72,9 +72,8 @@ namespace receive_detail
 {
 void trace_mesh_enabled (const std::string &message)
 {
-    ::zlink::framework::detail::format_diagnostic_stderr ([&] (std::ostream &line) {
-        line << "zlink mesh " << message;
-    });
+    ::zlink::framework::detail::format_diagnostic_stderr (
+      [&] (std::ostream &line) { line << "zlink mesh " << message; });
 }
 
 std::size_t raw_received_bytes (const service_mailbox_record_t &received) noexcept

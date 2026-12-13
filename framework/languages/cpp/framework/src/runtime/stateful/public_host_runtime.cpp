@@ -91,9 +91,8 @@ std::pair<std::uint32_t, std::uint32_t> stateful_failure_pair (stateful::statefu
 
 void trace_mesh_host_enabled (std::string_view stage, std::string_view detail)
 {
-    ::zlink::framework::detail::format_diagnostic_stderr ([&] (std::ostream &line) {
-        line << "zlink mesh-host stage=" << stage << " " << detail;
-    });
+    ::zlink::framework::detail::format_diagnostic_stderr (
+      [&] (std::ostream &line) { line << "zlink mesh-host stage=" << stage << " " << detail; });
 }
 
 bool is_actor_application (record_kind_t kind)
