@@ -23,7 +23,12 @@ const MAX_PAGE_BYTES = 1_024 * 1_024;
 const MAX_MEMBERSHIP_MUTATION_BYTES = 1_024 * 1_024;
 const MAX_COUNT = 0x7fff_ffff;
 const IO_CONCURRENCY = 64;
+const MAX_CLEANUP_RESTARTS = 8;
+// 동시 한도 × 1 MiB = 검증 중 보관 bytes 상한.
+const INVENTORY_VERIFY_READ_CONCURRENCY = 16;
 const EMPTY_MEMBERSHIP_MUTATION = Buffer.from('[]');
+
+class AggregateInventoryCleanupRestartError extends Error {}
 
 interface InventoryEntry {
   readonly index: number;
@@ -144,6 +149,27 @@ export class ZLinkAggregateInventoryStore {
   ) {}
 
   async deleteIfAggregateMissing(fence: ZLinkAggregateFence, signal?: AbortSignal): Promise<void> {
+    for (let restart = 0; ; restart++) {
+      try {
+        await this.deleteIfAggregateMissingOnce(fence, signal);
+        return;
+      } catch (error) {
+        if (!(error instanceof AggregateInventoryCleanupRestartError)) throw error;
+        if (restart >= MAX_CLEANUP_RESTARTS) {
+          throw new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.DataLost,
+            `Aggregate '${fence.aggregateId.value}:${fence.aggregateGeneration}' inventory cleanup could not obtain a stable scan after ${MAX_CLEANUP_RESTARTS} restarts.`,
+            error
+          );
+        }
+      }
+    }
+  }
+
+  private async deleteIfAggregateMissingOnce(
+    fence: ZLinkAggregateFence,
+    signal?: AbortSignal
+  ): Promise<void> {
     validateFence(fence);
     const recordKey = this.localAggregateState === undefined ? aggregateKey(fence) : undefined;
     const recordRead =
@@ -161,16 +187,16 @@ export class ZLinkAggregateInventoryStore {
     const claimed = state !== undefined && terminalCleanupState === undefined;
     const prefix = aggregatePrefix(fence);
     const inventoryRootKey = rootKey(fence);
-    const rows = new Map<string, { key: ZLinkStoreKey; value: ZLinkStoreValue }>();
+    const rows = new Map<string, { key: ZLinkStoreKey; version: ZLinkStoreValue['version'] }>();
     let cursor: ZLinkStoreScanCursor | undefined;
     for (;;) {
       const page = await this.provider.scan({ prefix, cursor, limit: 256 }, signal);
       if (page.kind === 'expired') {
-        rows.clear();
-        cursor = undefined;
-        continue;
+        throw new AggregateInventoryCleanupRestartError('Aggregate inventory scan expired.');
       }
-      for (const row of page.value.items) rows.set(row.key.value, row);
+      for (const row of page.value.items) {
+        rows.set(row.key.value, { key: row.key, version: row.value.version });
+      }
       cursor = page.value.nextCursor;
       if (cursor === undefined) break;
     }
@@ -190,10 +216,19 @@ export class ZLinkAggregateInventoryStore {
             signal?.throwIfAborted();
             const row = rows.get(key.value);
             if (row === undefined) throw missingInventoryValue(fence, key);
+            const value = await this.provider.read(key, signal);
+            if (value.kind !== 'found') throw missingInventoryValue(fence, key);
+            if (value.value.version.value !== row.version.value) {
+              throw new AggregateInventoryCleanupRestartError(
+                `Aggregate inventory value version changed at '${key.value}'.`
+              );
+            }
             validatedRecords++;
-            return row.value.bytes;
+            return value.value.bytes;
           },
-          record?.inventoryDigestSha256
+          record?.inventoryDigestSha256,
+          false,
+          INVENTORY_VERIFY_READ_CONCURRENCY
         );
         if (record !== undefined && entries.length !== record.participantCount) {
           throw dataLost(fence, 'root count differs from the sealed inventory');
@@ -234,7 +269,13 @@ export class ZLinkAggregateInventoryStore {
         )
           return;
         const result = await this.provider.write(
-          deleteVersionedStoreItems(records.slice(offset, offset + 128), conditions),
+          deleteVersionedStoreItems(
+            records.slice(offset, offset + 128).map(({ key, version }) => ({
+              key,
+              value: { version }
+            })),
+            conditions
+          ),
           signal
         );
         if (result.kind === 'conflict') return;
@@ -322,7 +363,21 @@ export class ZLinkAggregateInventoryStore {
     fence: ZLinkAggregateFence,
     readBytes: (key: ZLinkStoreKey) => Promise<Uint8Array>,
     expectedDigest?: string
-  ): Promise<readonly StoredAggregateInventoryEntry[]> {
+  ): Promise<readonly StoredAggregateInventoryEntry[]>;
+  private async readInventory(
+    fence: ZLinkAggregateFence,
+    readBytes: (key: ZLinkStoreKey) => Promise<Uint8Array>,
+    expectedDigest: string | undefined,
+    retainParticipantBytes: false,
+    participantReadConcurrency: number
+  ): Promise<readonly InventoryEntry[]>;
+  private async readInventory(
+    fence: ZLinkAggregateFence,
+    readBytes: (key: ZLinkStoreKey) => Promise<Uint8Array>,
+    expectedDigest?: string,
+    retainParticipantBytes = true,
+    participantReadConcurrency = IO_CONCURRENCY
+  ): Promise<readonly (InventoryEntry | StoredAggregateInventoryEntry)[]> {
     const rootBytes = await readBytes(rootKey(fence));
     if (rootBytes.byteLength > MAX_PAGE_BYTES) throw dataLost(fence, 'root size is invalid');
     const root = decode<InventoryRoot>(rootBytes, fence);
@@ -398,6 +453,26 @@ export class ZLinkAggregateInventoryStore {
     }
     const participants: StoredAggregateInventoryEntry[] = [];
     await parallelForEach(entries, async (entry) => {
+      if (!retainParticipantBytes) {
+        await this.readParticipantBytes(
+          fence,
+          entry.index,
+          'authorityPayload',
+          entry.authorityPayloadSha256,
+          readBytes
+        );
+        const membershipMutation = await this.readParticipantBytes(
+          fence,
+          entry.index,
+          'membershipMutation',
+          entry.membershipMutationSha256,
+          readBytes
+        );
+        if (!validMembershipMutationLength(membershipMutation)) {
+          throw dataLost(fence, 'participant membership mutation length is invalid');
+        }
+        return;
+      }
       const [authorityPayload, membershipMutation] = await Promise.all([
         this.readParticipantBytes(
           fence,
@@ -418,8 +493,8 @@ export class ZLinkAggregateInventoryStore {
         throw dataLost(fence, 'participant membership mutation length is invalid');
       }
       participants[entry.index] = { ...entry, authorityPayload, membershipMutation };
-    });
-    return participants;
+    }, participantReadConcurrency);
+    return retainParticipantBytes ? participants : entries;
   }
 
   readAuthorityPayload(
@@ -698,11 +773,12 @@ function dataLost(
 
 async function parallelForEach<T>(
   values: readonly T[],
-  operation: (value: T) => Promise<void>
+  operation: (value: T) => Promise<void>,
+  concurrency = IO_CONCURRENCY
 ): Promise<void> {
   let next = 0;
   await Promise.all(
-    Array.from({ length: Math.min(IO_CONCURRENCY, values.length) }, async () => {
+    Array.from({ length: Math.min(concurrency, values.length) }, async () => {
       while (next < values.length) await operation(values[next++]!);
     })
   );
