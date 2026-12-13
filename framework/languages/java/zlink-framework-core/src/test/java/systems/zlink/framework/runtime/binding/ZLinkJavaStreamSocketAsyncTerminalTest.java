@@ -36,6 +36,8 @@ import systems.zlink.runtime.framework.FrameworkStreamOperations;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.net.Socket;
+import java.net.URI;
 import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.Arrays;
@@ -43,14 +45,17 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 
 final class ZLinkJavaStreamSocketAsyncTerminalTest {
     @Test
@@ -154,6 +159,119 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                 assertEquals(3, unreliableSubmissions.get());
                 assertEquals(0, reliableSubmissions.get());
             }
+        }
+    }
+
+    @Test
+    void actorBindDoesNotScanOtherSessionsAsRegistryGrows() throws Exception {
+        int atHundred = scanEntriesForBind(100);
+        int atEightThousand = scanEntriesForBind(8_000);
+        System.out.printf(
+                "Bind registry scope: 100 sessions -> %d, 8000 sessions -> %d%n",
+                atHundred, atEightThousand);
+        assertEquals(atHundred, atEightThousand, "socket-wide registry entries scanned per bind");
+        assertEquals(0, atEightThousand, "bind must look up its Session directly");
+    }
+
+    @Test
+    void peerDisconnectRetiresOnlyItsSessionAndEvictsTheEmptyEntry() throws Exception {
+        var peerReady = new CompletableFuture<RoutingId>();
+        var other = RoutingId.from("other");
+        var registry = new ScanCountingRegistry();
+        try (var context = Zlink.createContext();
+                var stream =
+                        new ZLinkJavaStreamSocket(
+                                context.createStreamSocket(),
+                                new ZLinkStateLane(),
+                                (socket, route, parts, timeout) ->
+                                        CompletableFuture.completedFuture(null))) {
+            installRegistry(stream, registry);
+            stream.onTransportError(
+                    (rid, event, code, message) -> {
+                        if (event == MonitorEventType.CONNECTION_READY) {
+                            peerReady.complete(rid);
+                        }
+                    });
+            stream.bind("tcp://127.0.0.1:0");
+            var endpoint = URI.create(stream.lastEndpoint());
+            try (var client = new Socket(endpoint.getHost(), endpoint.getPort())) {
+                var peer = peerReady.get(5, TimeUnit.SECONDS);
+                admitTestBinding(stream, peer, 1);
+                admitTestBinding(stream, peer, 2);
+                admitTestBinding(stream, other, 1);
+                assertEquals(Set.of(peer, other), registry.keySet());
+                registry.scannedEntries = 0;
+
+                stream.disconnectPeer(peer);
+
+                assertEquals(0, registry.scannedEntries);
+                assertEquals(Set.of(other), registry.keySet());
+            }
+        }
+        assertTrue(registry.isEmpty(), "socket close removes the remaining Session");
+    }
+
+    private static int scanEntriesForBind(int bindings) throws Exception {
+        var registry = new ScanCountingRegistry();
+        var target = RoutingId.from("target");
+        try (var context = Zlink.createContext();
+                var stream =
+                        new ZLinkJavaStreamSocket(
+                                context.createStreamSocket(),
+                                new ZLinkStateLane(),
+                                (socket, route, parts, timeout) ->
+                                        CompletableFuture.completedFuture(null))) {
+            installRegistry(stream, registry);
+
+            admitTestBinding(stream, target, 1);
+            for (int peer = 1; peer < bindings; peer++) {
+                admitTestBinding(stream, RoutingId.from(peer), 1);
+            }
+            assertEquals(bindings, registry.size());
+            registry.scannedEntries = 0;
+            admitTestBinding(stream, target, 2);
+            return registry.scannedEntries;
+        }
+    }
+
+    private static void installRegistry(ZLinkJavaStreamSocket stream, ScanCountingRegistry registry)
+            throws ReflectiveOperationException {
+        var field = ZLinkJavaStreamSocket.class.getDeclaredField("bindingEgressLanes");
+        field.setAccessible(true);
+        field.set(stream, registry);
+    }
+
+    private static void admitTestBinding(ZLinkJavaStreamSocket stream, RoutingId rid, int slot)
+            throws Exception {
+        try (var bound = Message.from(ZLinkStreamActorControl.bound(slot, "actor"));
+                var generation = Message.from(ZLinkStreamActorControl.generation(slot, 1))) {
+            stream.admitActorBound(
+                            rid,
+                            streamHeader(
+                                    ZLinkStreamMessageKind.CONTROL, ZLinkStreamActorControl.BOUND),
+                            bound,
+                            streamHeader(
+                                    ZLinkStreamMessageKind.CONTROL,
+                                    ZLinkStreamActorControl.GENERATION),
+                            generation)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    private static final class ScanCountingRegistry extends ConcurrentHashMap<Object, Object> {
+        private int scannedEntries;
+
+        @Override
+        public Set<Map.Entry<Object, Object>> entrySet() {
+            scannedEntries += size();
+            return super.entrySet();
+        }
+
+        @Override
+        public void forEach(BiConsumer<? super Object, ? super Object> action) {
+            scannedEntries += size();
+            super.forEach(action);
         }
     }
 
