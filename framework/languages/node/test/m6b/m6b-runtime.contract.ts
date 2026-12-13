@@ -7136,6 +7136,7 @@ test('raw backend dispatches Spot requests and Actor sends through M6B owners', 
 
     // Non-terminal/programming errors are not converted into session close.
     const unknownDeliveryError = new Error('unknown STREAM delivery failure');
+    const disconnectsBeforeUnknownError = streamState.disconnectCount;
     streamState.nextSubmitError = unknownDeliveryError;
     await assert.rejects(
       backend.sendActorBoundSession(
@@ -7145,7 +7146,7 @@ test('raw backend dispatches Spot requests and Actor sends through M6B owners', 
       ),
       (error) => error === unknownDeliveryError
     );
-    assert.equal(streamState.disconnectCount, 3);
+    assert.equal(streamState.disconnectCount, disconnectsBeforeUnknownError);
     assert.equal(
       await backend.sendActorBoundSession(
         actor,
