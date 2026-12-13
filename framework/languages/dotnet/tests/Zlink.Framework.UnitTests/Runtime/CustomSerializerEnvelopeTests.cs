@@ -4,8 +4,8 @@ using System.Text;
 using System.Text.Json;
 using MessagePack;
 using Systems.Zlink.Stream.Connector.Contracts;
-using Zlink.Framework.Codecs.MessagePack;
 using Zlink.Framework.Codecs;
+using Zlink.Framework.Codecs.MessagePack;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Messaging;
@@ -771,7 +771,9 @@ public sealed class CustomSerializerEnvelopeTests
             codecs.AddSerializer(input, new MarkerSerializer());
             var expectedContentType = scenario.GetProperty("expected").GetString()!;
             Assert.Equal(
-                new[] { expectedContentType, "application/x-protobuf" }.Order(StringComparer.Ordinal),
+                new[] { expectedContentType, "application/x-protobuf" }.Order(
+                    StringComparer.Ordinal
+                ),
                 codecs.Serializers.Keys.Order(StringComparer.Ordinal)
             );
         }

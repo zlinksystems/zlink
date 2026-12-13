@@ -312,7 +312,8 @@ internal abstract record ZLinkTelemetryRecord(ZLinkTelemetryLease? Lease);
 internal sealed record ZLinkStderrRecord(TextWriter Writer, string Message)
     : ZLinkTelemetryRecord(Lease: null);
 
-internal sealed record ZLinkTraceErrorRecord(Exception Exception) : ZLinkTelemetryRecord(Lease: null);
+internal sealed record ZLinkTraceErrorRecord(Exception Exception)
+    : ZLinkTelemetryRecord(Lease: null);
 
 internal sealed record ZLinkMessageFlowRecord(
     ZLinkTelemetryLease Lease,
