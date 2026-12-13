@@ -82,8 +82,9 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
    > 이벤트가 생긴다(0.12.0에서 실제로 겪었다).
 
 4. Conan·vcpkg(Core·binding C++): **릴리스가 끝나면 `sync-recipes` job이 `release-check.sh --write`로
-   `conandata.yml`과 `portfile.cmake`를 갱신해 `main`으로 PR을 연다**(Issue #378).
-   사람이 할 일은 그 PR의 값을 확인하고 merge하는 것이다. 값은 릴리스 자산의 해시라
+   `conandata.yml`과 `portfile.cmake`를 갱신해 `release-recipes/core-vX` 브랜치를 push한다**.
+   저장소 설정이 Actions의 PR 생성을 막으므로 그 브랜치를 `main`으로 PR로 여는 일은 릴리스 담당 봇이 한다
+   (Issue #378, PM 판정 2026-12-14). 사람이 할 일은 그 PR의 값을 확인하고 merge하는 것이다. 값은 릴리스 자산의 해시라
    태그가 나온 뒤에만 계산할 수 있으므로 이 단계는 3번 뒤에 온다. Framework C++ 레시피는 3번에서
    태그 전에 쓴다.
    upstream 저장소(`microsoft/vcpkg`·`conan-io/conan-center-index`)에 PR을 내는 것은 여전히
