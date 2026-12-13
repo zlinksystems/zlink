@@ -77,6 +77,7 @@ typedef enum client_phase {
 typedef struct client_state {
     /* Registry mutex. */
     size_t references;
+    /* Retirement is written with both mutexes held and read under either. */
     bool retired;
 
     /* Immutable after publication. */
@@ -89,6 +90,9 @@ typedef struct client_state {
 
     quic_platform_mutex mutex;
     quic_platform_cond commands_changed;
+    /* Command notifications belong to the worker, not the event waiter. */
+    quic_platform_cond events_changed;
+    bool event_waiting;
     ngtcp2_tstamp connect_started;
     bool connect_pending;
     bool stopping;
@@ -133,6 +137,7 @@ void zlink_quic_test_destroy_waiting(void);
 void zlink_quic_test_worker_started(quic_platform_wake wake);
 quic_platform_wake zlink_quic_test_before_wait(quic_platform_wake wake, bool has_udp);
 void zlink_quic_test_event_published(void);
+void zlink_quic_test_event_wait(bool woke);
 #endif
 
 static unsigned handle_top_level(uintptr_t id)
@@ -227,6 +232,8 @@ static void append_events(client_state *client, event_node *first, event_node *l
     else
         client->events_head = first;
     client->events_tail = last;
+    if (client->event_waiting)
+        quic_platform_cond_broadcast(&client->events_changed);
 #ifdef ZLINK_QUIC_CLIENT_TEST
     zlink_quic_test_event_published();
 #endif
@@ -1307,9 +1314,12 @@ zlink_quic_client *zlink_quic_client_create(const zlink_quic_client_config *conf
         if (!quic_platform_cond_init(&client->commands_changed))
             goto fail_mutex;
 
+        if (!quic_platform_cond_init(&client->events_changed))
+            goto fail_commands_cond;
+
         client->wake = quic_platform_wake_create();
         if (client->wake == QUIC_PLATFORM_INVALID_WAKE)
-            goto fail_cond;
+            goto fail_events_cond;
         if (!quic_platform_thread_create(&client->thread, worker, client))
             goto fail_wake;
 
@@ -1326,7 +1336,9 @@ zlink_quic_client *zlink_quic_client_create(const zlink_quic_client_config *conf
         stop_worker(client);
 fail_wake:
         quic_platform_wake_destroy(client->wake);
-fail_cond:
+fail_events_cond:
+        quic_platform_cond_destroy(&client->events_changed);
+fail_commands_cond:
         quic_platform_cond_destroy(&client->commands_changed);
 fail_mutex:
         quic_platform_mutex_destroy(&client->mutex);
@@ -1540,10 +1552,12 @@ void zlink_quic_client_destroy(zlink_quic_client **handle)
     unsigned level = handle_top_level(id);
     client_state *client = lookup_handle(&registry[level], id, level, true);
     if (client) {
-        client->retired = true;
-        /* Publish cancellation of a pending attempt before draining ABI calls.
+        /* Publish retirement and cancel a pending attempt before draining ABI calls.
          * Registry operations never acquire the registry with client->mutex held. */
         quic_platform_mutex_lock(&client->mutex);
+        client->retired = true;
+        if (client->event_waiting)
+            quic_platform_cond_broadcast(&client->events_changed);
         if (client->phase == CLIENT_CONNECTING) {
             client->phase = CLIENT_CLOSING;
             quic_platform_wake_post(client->wake);
@@ -1565,10 +1579,54 @@ void zlink_quic_client_destroy(zlink_quic_client **handle)
 
     stop_worker(client);
     quic_platform_wake_destroy(client->wake);
+    quic_platform_cond_destroy(&client->events_changed);
     quic_platform_cond_destroy(&client->commands_changed);
     quic_platform_mutex_destroy(&client->mutex);
     free_client(client);
     *handle = NULL;
+}
+
+int zlink_quic_client_wait(zlink_quic_client *client, uint32_t timeout_ms)
+{
+    client_state *state = acquire(client);
+    if (!state)
+        return -1;
+
+    quic_platform_mutex_lock(&state->mutex);
+    int error = 0;
+    if (state->event_waiting) {
+        error = EBUSY;
+    } else if (!state->retired && !state->events_head && timeout_ms) {
+        const uint64_t deadline =
+            quic_platform_monotonic_ns() + (uint64_t)timeout_ms * UINT64_C(1000000);
+        state->event_waiting = true;
+        while (!state->retired && !state->events_head && quic_platform_monotonic_ns() < deadline) {
+#ifdef ZLINK_QUIC_CLIENT_TEST
+            zlink_quic_test_event_wait(false);
+#endif
+            const int result =
+                quic_platform_cond_wait_until(&state->events_changed, &state->mutex, deadline);
+#ifdef ZLINK_QUIC_CLIENT_TEST
+            if (result == 0)
+                zlink_quic_test_event_wait(true);
+#endif
+            if (result != 0 && result != ETIMEDOUT) {
+                error = result;
+                break;
+            }
+        }
+        state->event_waiting = false;
+    }
+    if (state->retired)
+        error = EFAULT;
+    const int ready = state->events_head != NULL;
+    quic_platform_mutex_unlock(&state->mutex);
+    release(state);
+    if (error) {
+        errno = error;
+        return -1;
+    }
+    return ready;
 }
 
 static size_t poll_events(zlink_quic_client *handle, zlink_quic_event *events,

@@ -133,6 +133,9 @@ typedef struct test_barrier {
 static test_barrier call_acquired = TEST_BARRIER_INITIALIZER;
 static test_barrier release_call = TEST_BARRIER_INITIALIZER;
 static test_barrier destroy_waiting = TEST_BARRIER_INITIALIZER;
+static test_barrier event_waiting = TEST_BARRIER_INITIALIZER;
+static _Thread_local bool pause_event_wait;
+static _Thread_local unsigned event_wait_wakes;
 static _Thread_local int pause_call;
 static atomic_bool destroy_returned;
 static quic_platform_mutex event_mutex = QUIC_PLATFORM_MUTEX_INITIALIZER;
@@ -249,6 +252,31 @@ void zlink_quic_test_call_acquired(void)
 void zlink_quic_test_destroy_waiting(void)
 {
     wait_barrier(&destroy_waiting);
+}
+
+void zlink_quic_test_event_wait(bool woke)
+{
+    if (woke) {
+        ++event_wait_wakes;
+    } else if (pause_event_wait) {
+        pause_event_wait = false;
+        wait_barrier(&event_waiting);
+    }
+}
+
+typedef struct event_wait_result {
+    zlink_quic_client *client;
+    int result;
+    int error;
+} event_wait_result;
+
+static void *wait_for_event(void *data)
+{
+    event_wait_result *wait = data;
+    pause_event_wait = true;
+    wait->result = zlink_quic_client_wait(wait->client, UINT32_MAX);
+    wait->error = errno;
+    return NULL;
 }
 
 static void *inflight_poll(void *client)
@@ -431,7 +459,65 @@ static void test_split_receive(void)
     zlink_quic_client_destroy(&client);
 }
 
-static void test_disconnect_once(bool break_wake)
+static void test_event_wait(void)
+{
+    zlink_quic_client *client = zlink_quic_client_create(&valid);
+    CHECK(client);
+    CHECK(zlink_quic_client_wait(client, 0) == 0);
+
+    event_wait_wakes = 0;
+    const uint64_t deadline = test_deadline_ms(150);
+    CHECK(zlink_quic_client_wait(client, 150) == 0);
+    CHECK(quic_platform_monotonic_ns() >= deadline);
+    CHECK(event_wait_wakes == 0);
+
+    zlink_quic_test_mark_connected(client);
+    event_wait_result wait = {.client = client};
+    quic_platform_thread waiter;
+    CHECK(quic_platform_thread_create(&waiter, wait_for_event, &wait));
+    wait_barrier(&event_waiting);
+
+    errno = 0;
+    CHECK(zlink_quic_client_wait(client, 0) == -1 && errno == EBUSY);
+    CHECK(zlink_quic_test_split_receive(client, empty_packet, sizeof(empty_packet)) == 0);
+    quic_platform_thread_join(waiter);
+    CHECK(wait.result == 1);
+
+    /* Waiting leaves the event queued for another wait and for poll_packet. */
+    CHECK(zlink_quic_client_wait(client, 0) == 1);
+    CHECK(zlink_quic_client_wait(client, UINT32_MAX) == 1);
+    zlink_quic_packet_event packet;
+    CHECK(zlink_quic_client_poll_packet(client, &packet, 1) == 1);
+    CHECK(packet.event.type == ZLINK_QUIC_MESSAGE);
+    zlink_quic_event_release(&packet.event);
+    CHECK(zlink_quic_client_wait(client, 0) == 0);
+    zlink_quic_client_destroy(&client);
+}
+
+static void test_destroy_wakes_event_wait(void)
+{
+    zlink_quic_client *client = zlink_quic_client_create(&valid);
+    CHECK(client);
+    event_wait_result wait = {.client = client};
+    quic_platform_thread waiter, destroyer;
+    atomic_store(&destroy_returned, 0);
+    CHECK(quic_platform_thread_create(&waiter, wait_for_event, &wait));
+    wait_barrier(&event_waiting);
+    CHECK(quic_platform_thread_create(&destroyer, destroy_client, &client));
+    wait_barrier(&destroy_waiting);
+
+    quic_platform_thread_join(waiter);
+    quic_platform_thread_join(destroyer);
+    CHECK(wait.result == -1 && wait.error == EFAULT);
+    CHECK(atomic_load(&destroy_returned));
+    CHECK(!client);
+    errno = 0;
+    CHECK(zlink_quic_client_wait(wait.client, 0) == -1 && errno == EFAULT);
+    errno = 0;
+    CHECK(zlink_quic_client_wait(NULL, 0) == -1 && errno == EFAULT);
+}
+
+static void test_disconnect_once(bool break_wake, bool wait_for_close)
 {
     CHECK(quic_platform_network_acquire());
     quic_platform_socket fd = test_udp_peer(AF_INET);
@@ -451,6 +537,12 @@ static void test_disconnect_once(bool break_wake)
     CHECK(zlink_quic_client_connect(client) == 0);
     /* Hold a silent endpoint open until the worker has sent a QUIC Initial. */
     CHECK(test_udp_peer_ready(fd, 3000));
+    event_wait_result wait = {.client = client};
+    quic_platform_thread waiter;
+    if (wait_for_close) {
+        CHECK(quic_platform_thread_create(&waiter, wait_for_event, &wait));
+        wait_barrier(&event_waiting);
+    }
     if (!break_wake) {
         errno = 0;
         CHECK(zlink_quic_client_connect(client) == -1 && errno == EALREADY);
@@ -460,6 +552,10 @@ static void test_disconnect_once(bool break_wake)
         CHECK(zlink_quic_client_close(client) == 0);
     }
 
+    if (wait_for_close) {
+        quic_platform_thread_join(waiter);
+        CHECK(wait.result == 1);
+    }
     const uint64_t deadline = test_deadline_ms(5000);
     quic_platform_mutex_lock(&event_mutex);
     while (previous == event_count)
@@ -656,6 +752,13 @@ int main(int argc, char **argv)
     event_count = 0;
     atomic_store(&idle_waits, 0);
 #endif
+    if (argc == 2 && strcmp(argv[1], "--event-wait") == 0) {
+        test_event_wait();
+        test_disconnect_once(false, true);
+        test_destroy_wakes_event_wait();
+        puts("PASS event wait readiness, timeout, close, destroy and contention");
+        return 0;
+    }
     if (argc == 2 && strcmp(argv[1], "--race") == 0) {
         for (unsigned trial = 0; trial < TEST_RACE_TRIALS; ++trial)
             test_inflight_destroy(inflight_close);
@@ -668,7 +771,7 @@ int main(int argc, char **argv)
     }
     if (argc == 2 && strcmp(argv[1], "--connecting-wake-fault") == 0) {
         wake_fault = WAKE_FAIL_CONNECTING;
-        test_disconnect_once(true);
+        test_disconnect_once(true, false);
         puts("PASS connecting wake failure: one DISCONNECTED(NETWORK_ERROR)");
         return 0;
     }
@@ -693,7 +796,7 @@ int main(int argc, char **argv)
     test_unreliable_receive();
     test_unreliable_receive_queue_full();
     puts("PASS DATAGRAM receive format, serial arithmetic, drop stats and legacy poll");
-    test_disconnect_once(false);
+    test_disconnect_once(false, false);
     puts("PASS single DISCONNECTED");
     return 0;
 }
