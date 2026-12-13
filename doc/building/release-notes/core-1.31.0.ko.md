@@ -15,6 +15,10 @@
 - routing ID 복구 뒤 backpressure 상태였던 raw REPLY에 `POLLOUT`을 다시 알립니다(#102).
 - probe와 close/context termination 경로를 포함해 accepted ROUTER session이 READY까지 진행되도록 합니다(#57, #5306).
 
+## 알려진 문제
+
+- macOS Intel(x86_64): drain 중 STREAM WebSocket을 종료하면 멈출 수 있습니다(1.30.0부터). 수정될 때까지 macOS x86_64 release runner에서는 `test_stream_packet_progress`를 건너뜁니다(#29). Linux x64·ARM64에서는 그대로 돕니다.
+
 ## 호환성
 
 공개 API·ABI 변경은 없으며 linker SOVERSION 0을 유지합니다.

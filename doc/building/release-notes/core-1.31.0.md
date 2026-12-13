@@ -15,6 +15,10 @@
 - Restore `POLLOUT` after a backpressured raw REPLY's routing ID recovers (#102).
 - Keep accepted ROUTER sessions progressing through READY, including probe and close/termination paths (#57, #5306).
 
+## Known issues
+
+- macOS Intel (x86_64): STREAM WebSocket shutdown during drain can hang (since 1.30.0). `test_stream_packet_progress` is skipped on the macOS x86_64 release runner until the fix (#29); Linux x64 and ARM64 run it.
+
 ## Compatibility
 
 There are no public API or ABI changes; linker SOVERSION remains 0.
