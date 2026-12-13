@@ -109,9 +109,21 @@ boost::system::error_code native_error ()
     return {errno, boost::system::generic_category ()};
 }
 
-void keep_native_module_loaded ()
+} // namespace
+
+std::optional<error_t> quic_module_residency_error (bool resident)
 {
-#ifndef __APPLE__
+    if (resident)
+        return std::nullopt;
+    return error_t{error_code_t::configuration_error, "QUIC client module cannot be kept resident"};
+}
+
+std::optional<error_t> keep_native_module_loaded ()
+{
+#ifdef __APPLE__
+    // The iOS package links the native static archive into the executable image.
+    constexpr bool pinned = true;
+#else
     // A cancelled native resolver can still return after its client is destroyed.
     static const bool pinned = [] {
 #ifdef _WIN32
@@ -146,10 +158,12 @@ void keep_native_module_loaded ()
 #endif
         return false;
     } ();
-    (void) pinned;
 #endif
+    return quic_module_residency_error (pinned);
 }
 
+namespace
+{
 struct quic_polled_event_t
 {
     zlink_quic_packet_event packet{};
@@ -500,7 +514,6 @@ void connect_quic_async (boost::asio::io_context &io_context,
         completion (boost::asio::error::operation_aborted, nullptr);
         return;
     }
-    keep_native_module_loaded ();
     const zlink_quic_client_config config{
       sizeof (zlink_quic_client_config), endpoint.host.c_str (), endpoint.port,
       options.server_name.empty () ? nullptr : options.server_name.c_str (),

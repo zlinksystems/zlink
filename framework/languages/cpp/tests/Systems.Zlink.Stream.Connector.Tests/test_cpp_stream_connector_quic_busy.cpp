@@ -103,6 +103,7 @@ void require (bool condition, const char *message)
 
 void busy_write_waits_for_ack ()
 {
+    require (!detail::keep_native_module_loaded (), "QUIC in the executable is already resident");
     boost::asio::io_context io;
     auto work = boost::asio::make_work_guard (io);
     unsigned reads = 0;

@@ -3,6 +3,7 @@
 
 #include "runtime/transport/transport_connection.hpp"
 #include <zlink/stream_connector/contracts/zlink_stream_connector_options.hpp>
+#include <zlink/stream_connector/contracts/zlink_stream_models.hpp>
 
 #include <string>
 
@@ -17,6 +18,8 @@ struct quic_endpoint_t
 
 std::optional<quic_endpoint_t> parse_quic_endpoint (const std::string &endpoint);
 bool quic_requires_ca () noexcept;
+std::optional<error_t> quic_module_residency_error (bool resident);
+std::optional<error_t> keep_native_module_loaded ();
 
 struct quic_failure_t
 {

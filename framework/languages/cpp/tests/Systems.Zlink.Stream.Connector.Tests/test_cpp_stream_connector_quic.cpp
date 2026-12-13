@@ -75,6 +75,16 @@ void quic_reason_mapping ()
     }
 }
 
+void quic_module_residency ()
+{
+    require (!detail::quic_module_residency_error (true),
+             "a resident QUIC module permits connection");
+    const auto error = detail::quic_module_residency_error (false);
+    require (error && error->code == code::configuration_error
+               && error->message == "QUIC client module cannot be kept resident",
+             "a QUIC module that cannot be kept resident fails configuration");
+}
+
 void quic_unreliable_disconnected ()
 {
     sc::connector_options_t options;
@@ -334,9 +344,10 @@ int quic_packet_round_trip (const char *cert, const char *key)
 int main (int argc, char **argv)
 {
     try {
-        if (argc == 2 && std::string_view (argv[1]) == "reasons")
+        if (argc == 2 && std::string_view (argv[1]) == "reasons") {
             quic_reason_mapping ();
-        else if (argc == 2 && std::string_view (argv[1]) == "unreliable-disconnected")
+            quic_module_residency ();
+        } else if (argc == 2 && std::string_view (argv[1]) == "unreliable-disconnected")
             quic_unreliable_disconnected ();
         else if (argc == 2 && std::string_view (argv[1]) == "missing-pem")
             quic_missing_pem ();

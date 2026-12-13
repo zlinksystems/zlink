@@ -1187,6 +1187,9 @@ parse_connect_options (const std::shared_ptr<detail::connector_state_t> &state)
             return result_t<parsed_endpoint_options_t>::failure (
               error_code_t::configuration_error, "QUIC certificate options contain a NUL byte");
         }
+        if (auto error = detail::keep_native_module_loaded ()) {
+            return result_t<parsed_endpoint_options_t>::failure (error->code, std::move (error->message));
+        }
     }
 #endif
     if (transport == transport_t::tcp && !parsed.tcp) {
