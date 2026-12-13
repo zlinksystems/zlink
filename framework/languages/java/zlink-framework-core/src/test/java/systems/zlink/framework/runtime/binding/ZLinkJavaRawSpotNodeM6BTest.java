@@ -50,6 +50,7 @@ import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobCont
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
@@ -2965,7 +2966,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             assertEquals(nodeRid, source);
                             assertEquals(generation, sourceGeneration);
                             assertEquals(
-                                    new ZLinkServiceM6BWireCodec.BoundSessionSend(route, 5),
+                                    new ZLinkBoundSessionPushCodec.Header(route, 5),
                                     command);
                             assertArrayEquals(expectedPayload, payload.payload());
                             deliveries.incrementAndGet();

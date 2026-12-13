@@ -75,6 +75,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
@@ -3394,7 +3395,7 @@ final class ZLinkStreamRuntimeIngressTest {
 
         var source = RoutingId.from("actor-node");
         var command =
-                new ZLinkServiceM6BWireCodec.BoundSessionSend(
+                new ZLinkBoundSessionPushCodec.Header(
                         new ZLinkServiceM6BWireCodec.ActorRouteFence(
                                 new ZLinkBackendActorRef(source, REPLACEMENT_ACTOR, 7), 2, 3, 4),
                         1);
@@ -3533,7 +3534,7 @@ final class ZLinkStreamRuntimeIngressTest {
         assertTrue(first.dispatchLatch.await(5, TimeUnit.SECONDS));
         var actor = bindLocalActor(fixture, first, REPLACEMENT_ACTOR);
         var fence = new ZLinkServiceM6BWireCodec.ActorRouteFence(actor, 3, 7, 11);
-        var command = new ZLinkServiceM6BWireCodec.BoundSessionSend(fence, 1);
+        var command = new ZLinkBoundSessionPushCodec.Header(fence, 1);
 
         try (var part = Message.from("push")) {
             var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(part));
@@ -3562,7 +3563,7 @@ final class ZLinkStreamRuntimeIngressTest {
             return runtime.handleBoundSessionSend(
                             actor.actor().nodeRid(),
                             actor.targetNodeGeneration(),
-                            new ZLinkServiceM6BWireCodec.BoundSessionSend(actor, generation),
+                            new ZLinkBoundSessionPushCodec.Header(actor, generation),
                             payload)
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
