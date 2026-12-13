@@ -298,15 +298,28 @@ void test_control_progress ()
 
 void test_shutdown_during_drain ()
 {
+    //  DIAGNOSTIC (tmp/mcp-core131-case9, #29): stage times to find where
+    //  macOS x86_64 hangs. Not for merge.
+    const auto t0 = std::chrono::steady_clock::now ();
+    auto stage = [&] (const char *name_) {
+        std::fprintf (stderr, "CASE9 %s +%lld ms\n", name_,
+                      static_cast<long long> (
+                        std::chrono::duration_cast<std::chrono::milliseconds> (
+                          std::chrono::steady_clock::now () - t0).count ()));
+        std::fflush (stderr);
+    };
     fixture_t f;
     client_t client (f.port);
+    stage ("connected");
     const std::string bytes = packet ("stop", std::string (262144, 'p'));
     client.fragment (bytes.substr (0, bytes.size () - 1));
+    stage ("fragments written");
     // A pong can only be produced after the peer's WebSocket reader has
     // consumed every preceding data message on this connection. It therefore
     // fences the complete 1-byte-fragment input without imposing a 3-second
     // ingestion rate on instrumented builds.
     client.await_peer_input_fence ();
+    stage ("fence returned");
     TEST_ASSERT_EQUAL_UINT64 (bytes.size () - 1, f.pending ());
     std::atomic<bool> observing (false);
     int shutdown_rc = -1;
@@ -326,7 +339,9 @@ void test_shutdown_during_drain ()
         } while (status.rcv_pending_msgs == bytes.size () - 1
                  && std::chrono::steady_clock::now () < end);
         at_shutdown = status.rcv_pending_msgs;
+        stage ("shutdown requested");
         shutdown_rc = zlink_ctx_shutdown (f.context);
+        stage ("shutdown returned");
     });
     while (!observing.load (std::memory_order_acquire))
         std::this_thread::yield ();
@@ -339,8 +354,10 @@ void test_shutdown_during_drain ()
     //  return while input is still queued. Read the counter before joining:
     //  after the control thread returns, asynchronous teardown may already
     //  have discarded the socket's inbound queue.
+    stage ("recv returned");
     const uint64_t remaining = f.pending ();
     control.join ();
+    stage ("control joined");
     std::printf ("shutdown: %llu chunks at request, %llu at receive return\n",
                  static_cast<unsigned long long> (at_shutdown),
                  static_cast<unsigned long long> (remaining));
@@ -352,6 +369,7 @@ void test_shutdown_during_drain ()
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&header));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&body));
     TEST_ASSERT_TRUE_MESSAGE (remaining > 0, "receive ignored shutdown until all partial input was drained");
+    stage ("asserts passed, teardown next");
 }
 
 void test_invalid_packet_reports_transport_disconnect_reason ()
@@ -390,7 +408,13 @@ int main ()
     UNITY_BEGIN ();
     const char *selected = std::getenv ("ZLINK_TEST_CASE");
 #define RUN_SELECTED(name) \
-    if (!selected || std::strcmp (selected, #name) == 0) RUN_TEST (name)
+    if (!selected || std::strcmp (selected, #name) == 0) { \
+        std::fprintf (stderr, "CASE START %s\n", #name); \
+        std::fflush (stderr); \
+        RUN_TEST (name); \
+        std::fprintf (stderr, "CASE END %s\n", #name); \
+        std::fflush (stderr); \
+    }
     RUN_SELECTED (test_invalid_packet_reports_transport_disconnect_reason);
     RUN_SELECTED (test_buffered_poll);
     RUN_SELECTED (test_buffered_recv);
