@@ -33,22 +33,27 @@ int main ()
     using namespace zlink::framework;
     using namespace zlink::framework::runtime;
     using nlohmann::json;
-    const auto payload = encode_user_spot_authority_payload (
-      {user_spot_authority_state_t::ready, "room", "spot", "owner", 2, "mesh",
-       node_rid_t::from_string ("node"), 3});
+    const auto payload = encode_user_spot_authority_payload ({user_spot_authority_state_t::ready,
+                                                              "room", "spot", "owner", 2, "mesh",
+                                                              node_rid_t::from_string ("node"), 3});
     const json capacity = {
-      {"actors", 0}, {"spots", 1},
+      {"actors", 0},
+      {"spots", 1},
       {"spotType", {{"objectKind", "userSpot"}, {"stableType", "room"}, {"count", 1}}}};
-    const json allocation = {
-      {"state", "active"}, {"objectKind", "userSpot"}, {"stableType", "room"},
-      {"descriptorLifecycleGeneration", "3"},
-      {"descriptor", {{"meshName", "mesh"}, {"routingIdHex", "6e6f6465"}}},
-      {"capacity", capacity}};
-    const json valid = {
-      {"recordVersion", 1}, {"ownerId", "owner"}, {"ownerLeaseGeneration", "2"},
-      {"objectGeneration", "1"}, {"authorityOwnerGeneration", "2"},
-      {"payload", base64_encode (payload)}, {"pendingCreation", nullptr},
-      {"allocation", allocation}};
+    const json allocation = {{"state", "active"},
+                             {"objectKind", "userSpot"},
+                             {"stableType", "room"},
+                             {"descriptorLifecycleGeneration", "3"},
+                             {"descriptor", {{"meshName", "mesh"}, {"routingIdHex", "6e6f6465"}}},
+                             {"capacity", capacity}};
+    const json valid = {{"recordVersion", 1},
+                        {"ownerId", "owner"},
+                        {"ownerLeaseGeneration", "2"},
+                        {"objectGeneration", "1"},
+                        {"authorityOwnerGeneration", "2"},
+                        {"payload", base64_encode (payload)},
+                        {"pendingCreation", nullptr},
+                        {"allocation", allocation}};
     const auto read = [] (const json &value) {
         const auto text = value.dump ();
         const auto bytes = std::as_bytes (std::span (text));
@@ -96,21 +101,21 @@ int main ()
             spot_row["allocation"]["capacity"]["spotType"]["objectKind"] = kind;
             if (reserved) {
                 spot_row["allocation"]["state"] = "reserved";
-                spot_row["pendingCreation"] = {
-                  {"reservationId", "r"},
-                  {"requestContentReference", "inline-v1:AQ"},
-                  {"requestSha256", std::string (64, '0')},
-                  {"requestEncodedSize", 1}};
+                spot_row["pendingCreation"] = {{"reservationId", "r"},
+                                               {"requestContentReference", "inline-v1:AQ"},
+                                               {"requestSha256", std::string (64, '0')},
+                                               {"requestEncodedSize", 1}};
             }
-            auto spot_payload = instance
-              ? encode_instance_spot_authority_payload (
-                  {reserved ? instance_spot_authority_state_t::cold_activating
-                            : instance_spot_authority_state_t::ready,
-                   "room", "spot", "owner", 2, "mesh", node_rid_t::from_string ("node"), 3})
-              : encode_user_spot_authority_payload (
-                  {reserved ? user_spot_authority_state_t::creating
-                            : user_spot_authority_state_t::ready,
-                   "room", "spot", "owner", 2, "mesh", node_rid_t::from_string ("node"), 3});
+            auto spot_payload =
+              instance
+                ? encode_instance_spot_authority_payload (
+                    {reserved ? instance_spot_authority_state_t::cold_activating
+                              : instance_spot_authority_state_t::ready,
+                     "room", "spot", "owner", 2, "mesh", node_rid_t::from_string ("node"), 3})
+                : encode_user_spot_authority_payload (
+                    {reserved ? user_spot_authority_state_t::creating
+                              : user_spot_authority_state_t::ready,
+                     "room", "spot", "owner", 2, "mesh", node_rid_t::from_string ("node"), 3});
             spot_row["payload"] = base64_encode (spot_payload);
             if (read (spot_row).payload != spot_payload)
                 return 2;
@@ -145,7 +150,8 @@ int main ()
         store_write_request_t seed;
         seed.mutations.push_back (store_put_t{key, {bytes.begin (), bytes.end ()}, std::nullopt});
         const auto seeded = store.write (std::move (seed)).result ().value ();
-        const auto &version = std::get<store_write_applied_t> (seeded).put_versions.front ().version;
+        const auto &version =
+          std::get<store_write_applied_t> (seeded).put_versions.front ().version;
         const auto lookup = repository.read_authority (authority_key).result ();
         const auto deletion =
           repository.compare_exchange_authority (authority_key, version.value, authority_delete_t{})
@@ -153,12 +159,13 @@ int main ()
         const auto after = store.read (key).result ().value ();
         const auto *stored = std::get_if<store_found_t> (&after);
         const bool store_rejected =
-          !lookup && lookup.error_kind () == framework_error_kind_t::data_lost
-          && !deletion && deletion.error_kind () == framework_error_kind_t::data_lost
-          && stored && stored->value.version.value == version.value
+          !lookup && lookup.error_kind () == framework_error_kind_t::data_lost && !deletion
+          && deletion.error_kind () == framework_error_kind_t::data_lost && stored
+          && stored->value.version.value == version.value
           && std::ranges::equal (stored->value.bytes, bytes);
         if (!store_rejected)
-            std::cerr << "FAIL: expected DataLost and an unchanged authority row for " << name << '\n';
+            std::cerr << "FAIL: expected DataLost and an unchanged authority row for " << name
+                      << '\n';
         return row_rejected && store_rejected;
     };
 
@@ -168,14 +175,27 @@ int main ()
                                "legacy Instance Spot Closing");
 
     // ZLRA3 reference for the matching User Spot, followed by its canonical application payload.
-    constexpr char reference[] =
-      "ZLRA3\1"
-      "\0\0\0\4" "spot" "\0\0\0\4" "mesh" "\0\0\0\4" "node"
-      "\0\0\0\0\0\0\0\1" "\0\0\0\0\0\0\0\1"
-      "\0\0\0\4" "mesh" "\0\0\0\4" "node" "\0\0\0\0" "\0\0\0\0"
-      "\0\0\0\0\0\0\0\0" "\0\0\0\0\0\0\0\0"
-      "\0\0\0\0\0\0\0\0" "\0\0\0\0\0\0\0\0";
-    const auto reference_bytes = std::as_bytes (std::span (reference).first (sizeof (reference) - 1));
+    constexpr char reference[] = "ZLRA3\1"
+                                 "\0\0\0\4"
+                                 "spot"
+                                 "\0\0\0\4"
+                                 "mesh"
+                                 "\0\0\0\4"
+                                 "node"
+                                 "\0\0\0\0\0\0\0\1"
+                                 "\0\0\0\0\0\0\0\1"
+                                 "\0\0\0\4"
+                                 "mesh"
+                                 "\0\0\0\4"
+                                 "node"
+                                 "\0\0\0\0"
+                                 "\0\0\0\0"
+                                 "\0\0\0\0\0\0\0\0"
+                                 "\0\0\0\0\0\0\0\0"
+                                 "\0\0\0\0\0\0\0\0"
+                                 "\0\0\0\0\0\0\0\0";
+    const auto reference_bytes =
+      std::as_bytes (std::span (reference).first (sizeof (reference) - 1));
     std::vector<std::byte> wrapped{reference_bytes.begin (), reference_bytes.end ()};
     const auto size = static_cast<std::uint32_t> (payload.size ());
     for (int shift = 24; shift >= 0; shift -= 8)
@@ -186,27 +206,30 @@ int main ()
         in_memory_location_store_t store;
         provider_location_repository_t repository (store);
         const auto key = [] (std::string_view kind, std::string_view id) {
-            return store_key_t{std::string ("authority") + '\0' + std::string (kind)
-                               + '\0' + std::string (id)};
+            return store_key_t{std::string ("authority") + '\0' + std::string (kind) + '\0'
+                               + std::string (id)};
         };
         const auto good = key ("spot", "spot");
         const auto corrupt = key ("spot", "first");
         const auto actor = key ("actor", "broken");
         auto invalid_actor = valid;
         invalid_actor["allocation"]["objectKind"] = "actor";
-        invalid_actor["allocation"]["capacity"] = {{"actors", 1}, {"spots", 0}, {"spotType", nullptr}};
+        invalid_actor["allocation"]["capacity"] = {
+          {"actors", 1}, {"spots", 0}, {"spotType", nullptr}};
         store_write_request_t seed;
         for (const auto &[id, row] : {std::pair{good, valid}, std::pair{corrupt, invalid},
                                       std::pair{actor, invalid_actor}}) {
             const auto text = row.dump ();
             const auto bytes = std::as_bytes (std::span (text));
-            seed.mutations.push_back (store_put_t{id, {bytes.begin (), bytes.end ()}, std::nullopt});
+            seed.mutations.push_back (
+              store_put_t{id, {bytes.begin (), bytes.end ()}, std::nullopt});
         }
         (void) store.write (std::move (seed)).result ().value ();
         const auto listing = repository.list_authorities ("zla1:s:", std::nullopt, 8).result ();
         const auto *page = listing ? std::get_if<authority_page_t> (&listing.value ()) : nullptr;
-        const bool continued = page && page->items.size () == 1
-                               && page->items.front ().key.value == spot_authority_key ("spot").value;
+        const bool continued =
+          page && page->items.size () == 1
+          && page->items.front ().key.value == spot_authority_key ("spot").value;
         if (!continued)
             std::cerr << "FAIL: authority scan did not return the valid row after DataLost\n";
         rejected &= continued;
@@ -214,14 +237,22 @@ int main ()
         using namespace std::chrono_literals;
         namespace stateful = zlink::framework::runtime::stateful;
         const auto source = std::get<owner_lease_claimed_t> (
-          repository.claim_owner_lease ("source-owner", 15s).result ().value ()).token;
+                              repository.claim_owner_lease ("source-owner", 15s).result ().value ())
+                              .token;
         const auto source_rid = zlink::routing_id_t::from ("source");
-        const auto publication = repository.update_mesh_node (
-          {.mesh_name = "mesh", .rid = source_rid, .lifecycle_generation = 1,
-           .descriptor_revision = 1, .endpoint = "tcp://127.0.0.1:1",
-           .state = framework_runtime_state_t::serving, .security_identity = "test",
-           .owner_id = source.owner_id, .lease_generation = source.lease_generation},
-          location_write_intent_t::new_claim).result ().value ();
+        const auto publication = repository
+                                   .update_mesh_node ({.mesh_name = "mesh",
+                                                       .rid = source_rid,
+                                                       .lifecycle_generation = 1,
+                                                       .descriptor_revision = 1,
+                                                       .endpoint = "tcp://127.0.0.1:1",
+                                                       .state = framework_runtime_state_t::serving,
+                                                       .security_identity = "test",
+                                                       .owner_id = source.owner_id,
+                                                       .lease_generation = source.lease_generation},
+                                                      location_write_intent_t::new_claim)
+                                   .result ()
+                                   .value ();
         if (publication.status != location_write_status_t::stored)
             return 2;
 
@@ -235,27 +266,32 @@ int main ()
           .requested_authority_owner_generation = 2,
           .requested_object_generation = 1};
         const auto unreadable = resolver (query).result ();
-        const bool data_lost = !unreadable
-                               && unreadable.error_kind () == framework_error_kind_t::data_lost;
+        const bool data_lost =
+          !unreadable && unreadable.error_kind () == framework_error_kind_t::data_lost;
         if (!data_lost)
             std::cerr << "FAIL: ingress resolver must report DataLost for the unreadable row\n";
         rejected &= data_lost;
 
         query.target.key = "spot";
         const auto resolved = resolver (query).result ();
-        const bool admitted = resolved && resolved.value ()
-                              && resolved.value ()->target_owner_lease_generation == 2;
+        const bool admitted =
+          resolved && resolved.value () && resolved.value ()->target_owner_lease_generation == 2;
         if (!admitted)
-            std::cerr << "FAIL: ingress resolver did not resolve the normal row from the same scan\n";
+            std::cerr
+              << "FAIL: ingress resolver did not resolve the normal row from the same scan\n";
         rejected &= admitted;
 
         const auto before = std::get<store_found_t> (store.read (actor).result ().value ());
-        const auto deletion = repository.compare_exchange_authority (
-          actor_authority_key ("broken"), before.value.version.value, authority_delete_t{}).result ();
+        const auto deletion =
+          repository
+            .compare_exchange_authority (actor_authority_key ("broken"), before.value.version.value,
+                                         authority_delete_t{})
+            .result ();
         const auto after = store.read (actor).result ().value ();
         const auto *unchanged = std::get_if<store_found_t> (&after);
         const bool safe = !deletion && deletion.error_kind () == framework_error_kind_t::data_lost
-                          && unchanged && unchanged->value.version.value == before.value.version.value
+                          && unchanged
+                          && unchanged->value.version.value == before.value.version.value
                           && unchanged->value.bytes == before.value.bytes;
         if (!safe)
             std::cerr << "FAIL: Actor delete must preserve an unreadable active authority row\n";
@@ -287,7 +323,8 @@ int main ()
         const auto bytes = std::as_bytes (std::span (text));
         store_write_request_t seed;
         for (const auto &key : {malformed, normal})
-            seed.mutations.push_back (store_put_t{key, {bytes.begin (), bytes.end ()}, std::nullopt});
+            seed.mutations.push_back (
+              store_put_t{key, {bytes.begin (), bytes.end ()}, std::nullopt});
         (void) store.write (std::move (seed)).result ().value ();
 
         const auto first = repository.list_authorities ("zla1:s:", std::nullopt, 1).result ();
@@ -308,8 +345,8 @@ int main ()
         {
             std::unique_lock lock (log_mutex);
             log_ready.wait_for (lock, std::chrono::seconds (5), [&] { return logs.size () >= 2; });
-            malformed_logs = static_cast<std::size_t> (std::count_if (
-              logs.begin (), logs.end (), [] (const auto &record) {
+            malformed_logs = static_cast<std::size_t> (
+              std::count_if (logs.begin (), logs.end (), [] (const auto &record) {
                   return record.level == log_level_t::error
                          && record.message.find (
                               "DataLost kind=spot id= store_key_hex=617574686f726974790073706f7400")
@@ -331,7 +368,8 @@ int main ()
         const store_key_t normal{prefix + "spot"};
         store_write_request_t seed;
         for (const auto &key : {malformed, normal})
-            seed.mutations.push_back (store_put_t{key, {bytes.begin (), bytes.end ()}, std::nullopt});
+            seed.mutations.push_back (
+              store_put_t{key, {bytes.begin (), bytes.end ()}, std::nullopt});
         (void) store.write (std::move (seed)).result ().value ();
 
         const auto before = std::get<store_found_t> (store.read (malformed).result ().value ());
@@ -344,7 +382,8 @@ int main ()
                           && preserved->value.bytes == before.value.bytes
                           && std::holds_alternative<store_missing_t> (normal_after);
         if (!safe)
-            std::cerr << "FAIL: owner cleanup must skip a malformed key and remove its owner's valid row\n";
+            std::cerr
+              << "FAIL: owner cleanup must skip a malformed key and remove its owner's valid row\n";
         rejected &= safe;
     }
     return rejected ? 0 : 1;

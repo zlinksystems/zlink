@@ -447,8 +447,8 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (aggreg
             }
             for (auto &item : page->items) {
                 item.value.bytes.clear ();
-                    item.value.expires_at.reset ();
-                    item.value.store_now = {};
+                item.value.expires_at.reset ();
+                item.value.store_now = {};
                 records.push_back (std::move (item));
             }
             cursor = std::move (page->next_cursor);
@@ -462,15 +462,16 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (aggreg
                 if (!matches_aggregate_fence (record, fence))
                     co_return false;
                 const auto state = record.at (location_record_fields::state);
-                const bool terminal = state == aggregate_status::committed
-                                      || state == aggregate_status::aborted;
-                std::ranges::sort (
-                  records, {}, [] (const auto &row) -> const auto & { return row.key.value; });
+                const bool terminal =
+                  state == aggregate_status::committed || state == aggregate_status::aborted;
+                std::ranges::sort (records, {},
+                                   [] (const auto &row) -> const auto & { return row.key.value; });
                 inventory_rejection_t rejection;
                 bool version_changed = false;
                 std::vector<json_t> validated_entries;
                 const auto participants = co_await read_inventory (
-                  fence, record.at (location_record_fields::inventoryDigestSha256).get<std::string> (),
+                  fence,
+                  record.at (location_record_fields::inventoryDigestSha256).get<std::string> (),
                   &rejection, &records, &version_changed, &validated_entries);
                 if (version_changed)
                     continue;
@@ -483,9 +484,10 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (aggreg
                 } else {
                     if (participants->size ()
                         != record.at (location_record_fields::participantCount).get<std::size_t> ())
-                        throw framework_exception_t (framework_error_kind_t::data_lost,
-                                                     "Aggregate inventory participant count differs at "
-                                                       + aggregate_key.value);
+                        throw framework_exception_t (
+                          framework_error_kind_t::data_lost,
+                          "Aggregate inventory participant count differs at "
+                            + aggregate_key.value);
                     if (!terminal)
                         co_return true;
                     const auto id = aggregate_inventory::uuid (fence.aggregate_id);
@@ -522,16 +524,17 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (aggreg
             }
             catch (const nlohmann::json::exception &) {
                 throw framework_exception_t (framework_error_kind_t::data_lost,
-                                             "Unreadable aggregate record at " + aggregate_key.value);
+                                             "Unreadable aggregate record at "
+                                               + aggregate_key.value);
             }
         }
 
         std::ranges::partition (
           records, [&root] (const auto &record) { return record.key.value != root.value; });
         for (const auto &record : records) {
-            store_write_request_t remove{{condition,
-                                          version_condition (record.key, record.value.version)},
-                                         {store_delete_t{record.key}}};
+            store_write_request_t remove{
+              {condition, version_condition (record.key, record.value.version)},
+              {store_delete_t{record.key}}};
             if (std::holds_alternative<store_write_applied_t> (
                   co_await write_async (std::move (remove))))
                 continue;

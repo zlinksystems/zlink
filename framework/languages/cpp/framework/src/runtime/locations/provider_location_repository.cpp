@@ -92,9 +92,11 @@ require_authority_payload (const authority_snapshot_t &snapshot,
     const auto &allocation = snapshot.allocation;
     if (key.kind == authority_key_codec_detail::actor_kind
         && allocation.state == placement_allocation_state_t::active) {
-        auto actor = decode_direct_actor_authority_payload (snapshot.payload, nullptr, key.object_id);
+        auto actor =
+          decode_direct_actor_authority_payload (snapshot.payload, nullptr, key.object_id);
         if (!actor)
-            throw std::invalid_argument ("Active Actor payload is unreadable or disagrees with the row");
+            throw std::invalid_argument (
+              "Active Actor payload is unreadable or disagrees with the row");
         return actor;
     }
     if (key.kind != authority_key_codec_detail::spot_kind)
@@ -598,7 +600,7 @@ provider_location_repository_t::compare_exchange_authority_core (
 
         const auto old_member =
           snapshot.allocation.object_kind == placement_object_kind_t::actor
-            && snapshot.allocation.state == placement_allocation_state_t::reserved
+              && snapshot.allocation.state == placement_allocation_state_t::reserved
             ? decode_direct_actor_authority_payload (snapshot.payload)
             : std::move (observed.actor);
         const auto *retarget = std::get_if<authority_retarget_t> (&mutation);
@@ -894,8 +896,7 @@ provider_location_repository_t::append_user_membership_conditions (
         if (observed->participation)
             co_return framework_error_kind_t::unavailable;
         const auto &spot = observed->snapshot;
-        const auto ready =
-          decode_ready_user_spot_authority_payload (spot.payload);
+        const auto ready = decode_ready_user_spot_authority_payload (spot.payload);
         if (!ready || ready->spot_id != member->current_spot_id
             || spot.allocation.object_kind != placement_object_kind_t::user_spot
             || spot.allocation.state != placement_allocation_state_t::active
@@ -1014,14 +1015,16 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
         co_return object_reserve_result_t{object_reserve_conflict_t{
           authority_missing_t{std::get<store_missing_t> (authority).store_now}}};
     auto creating_payload = request.creating_payload;
-    const bool reselected = creation_target.owner.owner_id != request.target.owner.owner_id
-                            || creation_target.owner.lease_generation != request.target.owner.lease_generation
-                            || creation_target.node_lifecycle_generation != request.target.node_lifecycle_generation;
+    const bool reselected =
+      creation_target.owner.owner_id != request.target.owner.owner_id
+      || creation_target.owner.lease_generation != request.target.owner.lease_generation
+      || creation_target.node_lifecycle_generation != request.target.node_lifecycle_generation;
     if (reselected) {
         if (request.key.kind == placement_object_kind_t::instance_spot) {
             auto instance = decode_instance_spot_authority_payload (creating_payload);
             if (!instance)
-                throw authority_data_loss (authority_key, "Unreadable Instance Spot reservation payload");
+                throw authority_data_loss (authority_key,
+                                           "Unreadable Instance Spot reservation payload");
             set_authority_owner_location (*instance, creation_target);
             creating_payload = encode_instance_spot_authority_payload (*instance);
         } else {
@@ -1186,8 +1189,7 @@ provider_location_repository_t::try_reclaim_reserved_authority_async (
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "Actor is not steady Ready");
         if (!discarded && current.allocation.object_kind == placement_object_kind_t::user_spot) {
-            const auto spot =
-              decode_ready_user_spot_authority_payload (current.payload);
+            const auto spot = decode_ready_user_spot_authority_payload (current.payload);
             if (!spot || spot->spot_id != request->key.global_id
                 || spot->stable_type != request->intent.stable_type)
                 throw framework_exception_t (framework_error_kind_t::unavailable,
@@ -1815,11 +1817,13 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
             *rejection = {reason, key};
         return std::nullopt;
     };
-    const auto read_record = [this, records, version_changed] (const store_key_t &key)
-      -> task_t<std::optional<std::vector<std::byte>>> {
+    const auto read_record =
+      [this, records,
+       version_changed] (const store_key_t &key) -> task_t<std::optional<std::vector<std::byte>>> {
         if (records) {
             const auto found = std::ranges::lower_bound (
-              *records, key.value, {}, [] (const auto &row) -> const auto & { return row.key.value; });
+              *records, key.value, {},
+              [] (const auto &row) -> const auto & { return row.key.value; });
             if (found != records->end () && found->key.value == key.value) {
                 auto read = co_await _store.read (key);
                 auto *current = std::get_if<store_found_t> (&read);
@@ -1931,7 +1935,8 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
                     participant.membership_mutation.clear ();
                 auto expected_entry = aggregate_inventory::entry (participant, index);
                 if (records) {
-                    expected_entry[location_record_fields::authorityPayloadSha256] = *payload_digest;
+                    expected_entry[location_record_fields::authorityPayloadSha256] =
+                      *payload_digest;
                     expected_entry[location_record_fields::membershipMutationSha256] =
                       *membership_digest;
                 }
@@ -1966,11 +1971,13 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
             if (records->size () != 1 + page_count + 2 * participants.size ())
                 co_return reject (reason_t::invalid_record, root_key);
             const auto expected = aggregate_inventory::build_tree (*validated_entries);
-            if (to_bytes (expected.root.dump ()) != *root_bytes || expected.pages.size () != page_count)
+            if (to_bytes (expected.root.dump ()) != *root_bytes
+                || expected.pages.size () != page_count)
                 co_return reject (reason_t::invalid_record, root_key);
         } else {
             const auto expected = aggregate_inventory::build_tree (participants);
-            if (to_bytes (expected.root.dump ()) != *root_bytes || expected.pages.size () != page_count)
+            if (to_bytes (expected.root.dump ()) != *root_bytes
+                || expected.pages.size () != page_count)
                 co_return reject (reason_t::invalid_record, root_key);
         }
         co_return participants;
@@ -2042,15 +2049,15 @@ provider_location_repository_t::project_authority_async (const store_key_t &auth
         if (aggregate_inventory::digest_hex (stored->value.bytes)
             != authority_aggregate_codec::text (aggregate,
                                                 location_record_fields::authorityPayloadSha256))
-            throw authority_data_loss (authority_key, "Committed authority payload checksum differs");
+            throw authority_data_loss (authority_key,
+                                       "Committed authority payload checksum differs");
         const auto &transition =
           authority_aggregate_codec::text (aggregate, location_record_fields::ownerTransition);
         if (transition == "newOwner") {
             const bool require_projection = snapshot.aggregate->relocation.has_value ();
             try {
                 snapshot.payload = project_aggregate_authority_payload (
-                  stored->value.bytes, snapshot.allocation.object_kind, target,
-                  require_projection);
+                  stored->value.bytes, snapshot.allocation.object_kind, target, require_projection);
             }
             catch (const framework_exception_t &error) {
                 throw authority_data_loss (authority_key, error.what ());
@@ -3006,18 +3013,18 @@ provider_location_repository_t::decode_allocation (const json_t &value,
                                                    const location_owner_token_t &owner)
 {
     const auto &descriptor = value.at (location_record_fields::descriptor);
-    const auto &rid = descriptor.at (location_record_fields::routingIdHex)
-                        .get_ref<const std::string &> ();
+    const auto &rid =
+      descriptor.at (location_record_fields::routingIdHex).get_ref<const std::string &> ();
     if (!authority_aggregate_codec::lower_hex (rid))
         throw std::invalid_argument ("authority descriptor routingIdHex is invalid");
-    return {parse_allocation_state (value.at (location_record_fields::state)),
-            parse_object_kind3 (value.at (location_record_fields::objectKind).get<std::string> ()),
-            value.at (location_record_fields::stableType).get<std::string> (),
-            decode_target_descriptor (
-              descriptor, owner,
-              decode_authority_generation<std::uint64_t> (
-                value, location_record_fields::descriptorLifecycleGeneration)),
-            decode_bundle (value.at (location_record_fields::capacity))};
+    return {
+      parse_allocation_state (value.at (location_record_fields::state)),
+      parse_object_kind3 (value.at (location_record_fields::objectKind).get<std::string> ()),
+      value.at (location_record_fields::stableType).get<std::string> (),
+      decode_target_descriptor (descriptor, owner,
+                                decode_authority_generation<std::uint64_t> (
+                                  value, location_record_fields::descriptorLifecycleGeneration)),
+      decode_bundle (value.at (location_record_fields::capacity))};
 }
 
 provider_location_repository_t::json_t provider_location_repository_t::encode_pending (
@@ -3085,13 +3092,14 @@ provider_location_repository_t::decode_authority (const json_t &value,
 {
     const location_owner_token_t owner{
       value.at (location_record_fields::ownerId).get<std::string> (),
-      decode_authority_generation<std::int64_t> (value, location_record_fields::ownerLeaseGeneration)};
+      decode_authority_generation<std::int64_t> (value,
+                                                 location_record_fields::ownerLeaseGeneration)};
     if (owner.owner_id.empty ())
         throw std::invalid_argument ("authority ownerId is empty");
     return {std::move (provider_version),
             base64_decode (value.at (location_record_fields::payload).get<std::string> ()),
-            static_cast<std::uint64_t> (
-              decode_authority_generation<std::int64_t> (value, location_record_fields::objectGeneration)),
+            static_cast<std::uint64_t> (decode_authority_generation<std::int64_t> (
+              value, location_record_fields::objectGeneration)),
             static_cast<std::uint64_t> (decode_authority_generation<std::int64_t> (
               value, location_record_fields::authorityOwnerGeneration)),
             owner,
@@ -3103,22 +3111,22 @@ provider_location_repository_t::decode_authority (const json_t &value,
               : nullptr};
 }
 
-framework_exception_t
-provider_location_repository_t::authority_data_loss (const store_key_t &key, const char *reason)
+framework_exception_t provider_location_repository_t::authority_data_loss (const store_key_t &key,
+                                                                           const char *reason)
 {
     const auto fields = authority_store_key_fields (key.value);
     _monitoring->diagnostics_logger.error (
-      "Unreadable authority record DataLost kind=" + std::string (fields ? fields->first : "unknown")
+      "Unreadable authority record DataLost kind="
+      + std::string (fields ? fields->first : "unknown")
       + " id=" + std::string (fields ? fields->second : "unknown") + " store_key_hex="
-      + zlink::framework::detail::encode_hex (std::as_bytes (std::span (key.value))) + " reason="
-      + reason);
+      + zlink::framework::detail::encode_hex (std::as_bytes (std::span (key.value)))
+      + " reason=" + reason);
     return framework_exception_t (framework_error_kind_t::data_lost, reason);
 }
 
 std::pair<provider_location_repository_t::json_t, authority_snapshot_t>
-provider_location_repository_t::decode_authority_row (const store_key_t &key,
-                                                      const store_found_t &row,
-                                                      std::optional<actor_authority_payload_t> *actor)
+provider_location_repository_t::decode_authority_row (
+  const store_key_t &key, const store_found_t &row, std::optional<actor_authority_payload_t> *actor)
 {
     const auto authority = authority_from_store_key (key);
     const auto identity =

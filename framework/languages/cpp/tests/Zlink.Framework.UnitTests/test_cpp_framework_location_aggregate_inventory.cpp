@@ -91,8 +91,7 @@ class observed_inventory_store_t final : public location_store_t
             if (const auto *removed = std::get_if<store_delete_t> (&mutation);
                 removed
                 && (removed->key.value.starts_with (inventory_prefix_base)
-                    || removed->key.value.starts_with ("zlink:v11:aggregate:")))
-            {
+                    || removed->key.value.starts_with ("zlink:v11:aggregate:"))) {
                 if (interrupt_before_delete)
                     co_return result_t<store_write_result_t>::failure (
                       framework_error_kind_t::internal_failure, "interrupted inventory cleanup");
@@ -140,8 +139,8 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
                             store_key_t &aggregate,
                             bool terminal)
     {
-        const auto prepared = repository.prepare_aggregate (make_request (repository))
-                                .result ().value ();
+        const auto prepared =
+          repository.prepare_aggregate (make_request (repository)).result ().value ();
         if (!std::holds_alternative<aggregate_prepared_t> (prepared))
             return false;
         fence = std::get<aggregate_prepared_t> (prepared).fence;
@@ -240,8 +239,8 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
         ASSERT_EQ (interrupted.error_kind (), framework_error_kind_t::internal_failure);
         provider.interrupt_before_delete = false;
 
-        ASSERT_TRUE (std::holds_alternative<store_found_t> (
-          provider.read (missing_key).result ().value ()));
+        ASSERT_TRUE (
+          std::holds_alternative<store_found_t> (provider.read (missing_key).result ().value ()));
         store_write_request_t damage;
         damage.mutations.push_back (store_delete_t{missing_key});
         if (damage_payload)
@@ -256,13 +255,13 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
         ASSERT_TRUE (cleaned.value ());
         const auto rows = provider.scan ({prefix, {}, 10}).result ().value ();
         EXPECT_TRUE (std::get<store_scan_page_t> (rows).items.empty ());
-        EXPECT_TRUE (std::holds_alternative<store_missing_t> (
-          provider.read (aggregate).result ().value ()));
+        EXPECT_TRUE (
+          std::holds_alternative<store_missing_t> (provider.read (aggregate).result ().value ()));
 
         ASSERT_EQ (provider.deletion_order.size (), fixture_inventory_record_count + 1);
         EXPECT_EQ (provider.deletion_order.back (), aggregate.value);
-        const auto children = fixture_inventory_record_count
-                              - (root.value == missing_key.value ? 1u : 2u);
+        const auto children =
+          fixture_inventory_record_count - (root.value == missing_key.value ? 1u : 2u);
         if (root.value != missing_key.value)
             EXPECT_EQ (provider.deletion_order[children], root.value);
         for (std::size_t index = 0; index < children; ++index) {
@@ -282,23 +281,23 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
         ASSERT_TRUE (prepare_inventory (repository, fence, prefix, aggregate, terminal));
         const bool damage_root_digest = field == "root-digest";
         const bool damage_aggregate_count = field == "aggregate-participant-count";
-        const store_key_t affected{damage_aggregate_count
-                                     ? aggregate.value
-                                     : prefix + (damage_root_digest ? "root" : std::string (field))};
+        const store_key_t affected{
+          damage_aggregate_count ? aggregate.value
+                                 : prefix + (damage_root_digest ? "root" : std::string (field))};
         store_write_request_t damage;
         if (remove) {
-            ASSERT_TRUE (std::holds_alternative<store_found_t> (
-              provider.read (affected).result ().value ()));
+            ASSERT_TRUE (
+              std::holds_alternative<store_found_t> (provider.read (affected).result ().value ()));
             damage.mutations.push_back (store_delete_t{affected});
         } else if (damage_root_digest) {
-            const auto root_before = std::get<store_found_t> (
-              provider.read (affected).result ().value ());
+            const auto root_before =
+              std::get<store_found_t> (provider.read (affected).result ().value ());
             auto root = nlohmann::json::parse (root_before.value.bytes);
             root["digestSha256"] = "invalid";
             damage.mutations.push_back (store_put_t{affected, bytes (root.dump ()), {}});
         } else if (damage_aggregate_count) {
-            const auto aggregate_before = std::get<store_found_t> (
-              provider.read (affected).result ().value ());
+            const auto aggregate_before =
+              std::get<store_found_t> (provider.read (affected).result ().value ());
             auto record = nlohmann::json::parse (aggregate_before.value.bytes);
             record["participantCount"] = record.at ("participantCount").get<std::size_t> () + 1;
             damage.mutations.push_back (store_put_t{affected, bytes (record.dump ()), {}});
@@ -307,10 +306,10 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
         }
         ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
           provider.inner.write (std::move (damage)).result ().value ()));
-        const auto stored_aggregate = std::get<store_found_t> (
-          provider.read (aggregate).result ().value ());
-        const auto before = std::get<store_scan_page_t> (
-          provider.scan ({prefix, {}, 20}).result ().value ());
+        const auto stored_aggregate =
+          std::get<store_found_t> (provider.read (aggregate).result ().value ());
+        const auto before =
+          std::get<store_scan_page_t> (provider.scan ({prefix, {}, 20}).result ().value ());
         ASSERT_FALSE (before.next_cursor);
         const auto writes = provider.write_attempts;
 
@@ -320,13 +319,14 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
             EXPECT_EQ (cleaned.error_kind (), framework_error_kind_t::data_lost);
         EXPECT_EQ (provider.write_attempts, writes);
 
-        const auto after = std::get<store_scan_page_t> (
-          provider.scan ({prefix, {}, 20}).result ().value ());
+        const auto after =
+          std::get<store_scan_page_t> (provider.scan ({prefix, {}, 20}).result ().value ());
         ASSERT_FALSE (after.next_cursor);
         ASSERT_EQ (after.items.size (), before.items.size ());
         for (std::size_t index = 0; index < before.items.size (); ++index) {
             EXPECT_EQ (after.items[index].key.value, before.items[index].key.value);
-            EXPECT_EQ (after.items[index].value.version.value, before.items[index].value.version.value);
+            EXPECT_EQ (after.items[index].value.version.value,
+                       before.items[index].value.version.value);
             EXPECT_EQ (after.items[index].value.bytes, before.items[index].value.bytes);
         }
         const auto read = provider.read (aggregate).result ().value ();
@@ -664,7 +664,8 @@ TEST_F (LocationAggregateInventory, ResumesTerminalCleanupWithMissingParticipant
 
 TEST_F (LocationAggregateInventory, PreservesTerminalInventoryWithDamagedParticipantBytes)
 {
-    for (const auto *field : {"participant:0:authorityPayload", "participant:0:membershipMutation"}) {
+    for (const auto *field :
+         {"participant:0:authorityPayload", "participant:0:membershipMutation"}) {
         SCOPED_TRACE (field);
         preserve_damaged_inventory (field, true);
     }
