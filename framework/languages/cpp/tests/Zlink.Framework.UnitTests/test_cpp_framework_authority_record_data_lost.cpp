@@ -23,7 +23,9 @@ struct provider_location_repository_test_access_t
 {
     static authority_snapshot_t read (const store_key_t &key, const store_found_t &row)
     {
-        return provider_location_repository_t::decode_authority_row (key, row).second;
+        in_memory_location_store_t store;
+        provider_location_repository_t repository (store);
+        return repository.decode_authority_row (key, row).second;
     }
 };
 } // namespace zlink::framework::runtime
