@@ -22,6 +22,7 @@ if [[ -e "$framework" ]]; then
   exit 1
 fi
 jobs=$(sysctl -n hw.logicalcpu)
+# Match the Unity UDP client's iOS minimum version (core/udp/unity/native/build_ios.sh:11).
 ios_minimum=13.0
 # Clang's first supported arm64 simulator target is iOS 14.0.
 arm_simulator_minimum=14.0
@@ -42,7 +43,8 @@ stage() (
 
 read_openssl_inputs() {
   local inputs key value
-  inputs=$(bash "$here/build-openssl-linux.sh" --print-inputs)
+  inputs=$(env -u QUIC_OPENSSL_VERSION -u QUIC_OPENSSL_SHA256 \
+    bash "$here/build-openssl-linux.sh" --print-inputs)
   while IFS='=' read -r key value; do
     case $key in
       QUIC_OPENSSL_VERSION) version=$value ;;
@@ -50,6 +52,10 @@ read_openssl_inputs() {
       QUIC_OPENSSL_URL) url=$value ;;
     esac
   done <<< "$inputs"
+  if [[ -z ${version:-} || -z ${sha:-} || -z ${url:-} ]]; then
+    echo "OpenSSL builder did not provide version, SHA-256 and URL" >&2
+    return 1
+  fi
 }
 
 download_openssl() {
@@ -60,6 +66,7 @@ download_openssl() {
     curl --fail --silent --show-error --location \
       "${url}openssl-$version/$archive" -o "$scratch/$archive"
   fi
+  # macOS provides shasum; build-openssl-linux.sh uses Linux-only sha256sum.
   (cd "$scratch" && printf '%s  %s\n' "$sha" "$archive" | shasum -a 256 --check)
 }
 
@@ -82,7 +89,7 @@ build_client() {
   fi
   cmake -S "$here" -B "$slice/cmake" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$sdk" -DCMAKE_OSX_ARCHITECTURES="$arch" \
-    -DCMAKE_OSX_DEPLOYMENT_TARGET="$minimum" -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET="$minimum" \
     -DZLINK_IOS_OPENSSL_VERSION="$version" -DZLINK_CLIENT_OPENSSL_ROOT="$slice/openssl" \
     ${emulator[@]+"${emulator[@]}"}
   cmake --build "$slice/cmake" --parallel "$jobs" --target "${targets[@]}"
@@ -154,6 +161,8 @@ build_coexistence_test() {
   local sysroot raw=() path
   sysroot=$(xcrun --sdk "$sdk" --show-sdk-path)
   while IFS= read -r path; do raw+=("$path"); done < "$slice/cmake/zlink_quic_client.inputs"
+  # The .inputs order is defined by CMakeLists.txt:94-102.
+  local ngtcp2_archive=${raw[2]} libssl_archive=${raw[3]}
   local cc=(xcrun --sdk "$sdk" clang -target "$target" -isysroot "$sysroot")
   local peer_libs=("$peer/lib/libssl.a" "$peer/lib/libcrypto.a")
   "${cc[@]}" -std=c11 -Wall -Wextra -Werror -I "$headers" -I "$peer/include" \
@@ -161,15 +170,16 @@ build_coexistence_test() {
     -I "$here/../third_party/ngtcp2/lib/includes" -I "$slice/cmake/ngtcp2/lib/includes" \
     -c "$here/test_zlink_quic_ios_coexist.c" -o "$out/coexist.o"
 
-  "${cc[@]}" "$out/coexist.o" "$packaged" "${raw[2]}" "${peer_libs[@]}" \
+  "${cc[@]}" "$out/coexist.o" "$packaged" "$ngtcp2_archive" \
+    -Xlinker -force_load -Xlinker "${peer_libs[0]}" "${peer_libs[1]}" \
     -Xlinker -map -Xlinker "$out/logs/coexist-link.map" -o "$out/quic-ios-coexist"
   xcrun vtool -show-build "$out/quic-ios-coexist"
   xcrun otool -L "$out/quic-ios-coexist"
 
   # Use the same product inputs before isolation. Force both raw libssl
   # archives into the link so lazy archive search cannot mask a collision.
-  if "${cc[@]}" "$out/coexist.o" "${raw[@]:0:3}" \
-       -Xlinker -force_load -Xlinker "${raw[3]}" \
+  if "${cc[@]}" "$out/coexist.o" "${raw[0]}" "${raw[1]}" "$ngtcp2_archive" \
+       -Xlinker -force_load -Xlinker "$libssl_archive" \
        -Xlinker -force_load -Xlinker "${peer_libs[0]}" "${peer_libs[1]}" \
        -o "$out/quic-ios-unisolated" > "$out/logs/coexist-unisolated.log" 2>&1; then
     echo "unisolated link control unexpectedly succeeded" >&2

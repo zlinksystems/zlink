@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export LC_ALL=C
+allowed='zlink_quic_client_close zlink_quic_client_connect zlink_quic_client_create zlink_quic_client_destroy zlink_quic_client_get_stats zlink_quic_client_poll zlink_quic_client_poll_packet zlink_quic_client_send zlink_quic_client_send_unreliable zlink_quic_event_release'
 
 if [[ ${1:-} == --macho ]]; then
   if [[ $# -ne 5 ]]; then
@@ -9,14 +10,16 @@ if [[ ${1:-} == --macho ]]; then
   fi
   nm_tool=$2
   archive=$3
+  header_symbols=$(sed -nE 's/^[[:alnum:]_ *]+(zlink_quic_(client_[[:alnum:]_]+|event_release))\(.*/\1/p' \
+    "$(dirname "$0")/zlink_quic_client.h" | sort -u | tr '\n' ' ' | sed 's/ $//')
+  if [[ "$(tr ' ' '\n' <<< "$allowed" | sort -u | tr '\n' ' ' | sed 's/ $//')" != "$header_symbols" ]]; then
+    echo "iOS ABI allowlist in $0 does not match the public header" >&2
+    exit 1
+  fi
   macho_names() {
     "$nm_tool" -j "$@" "$archive" | awk 'NF && $0 !~ /:$/' | sort -u
   }
   allowed=$(sed 's/^/_/' "$4" | sort -u)
-  if [[ $(wc -l <<< "$allowed") -ne 10 ]]; then
-    echo "expected 10 iOS C ABI symbols in $4" >&2
-    exit 1
-  fi
   names=$(macho_names -g --defined-only)
   if ! diff -u <(printf '%s\n' "$allowed") <(printf '%s\n' "$names"); then
     echo "unexpected external definitions in $archive" >&2
@@ -51,7 +54,6 @@ archive=$2
 shared_library=$3
 openssl_ssl=$4
 # Disconnect reasons are enum constants. Only the C ABI functions are exported.
-allowed='zlink_quic_client_close zlink_quic_client_connect zlink_quic_client_create zlink_quic_client_destroy zlink_quic_client_get_stats zlink_quic_client_poll zlink_quic_client_poll_packet zlink_quic_client_send zlink_quic_client_send_unreliable zlink_quic_event_release'
 check_allowlist() {
   local artifact=$1
   local names all_symbols full_names openssl_names candidate

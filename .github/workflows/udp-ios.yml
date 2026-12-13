@@ -197,11 +197,14 @@ jobs:
       - name: Select LLVM tools
         run: |
           set -euo pipefail
-          prefix=$(brew --prefix llvm)
-          if [[ ! -x "$prefix/bin/llvm-objcopy" || ! -x "$prefix/bin/llvm-nm" || ! -x "$prefix/bin/llvm-objdump" ]]; then
-            time brew install llvm
-          fi
-          echo "LLVM_BIN=$prefix/bin" >> "$GITHUB_ENV"
+          rustup component add llvm-tools
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          llvm_bin="$(rustc --print sysroot)/lib/rustlib/$host/bin"
+          for tool in llvm-objcopy llvm-nm llvm-objdump; do
+            test -x "$llvm_bin/$tool"
+            "$llvm_bin/$tool" --version
+          done
+          echo "LLVM_BIN=$llvm_bin" >> "$GITHUB_ENV"
       - name: Build XCFramework, audit slices and link coexistence probes
         run: |
           set -euo pipefail
