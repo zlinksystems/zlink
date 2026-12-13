@@ -104,10 +104,8 @@ package_slice() {
   sed 's/^/_/' "$slice/cmake/zlink_quic_client.symbols" > "$slice/exports.txt"
 
   # Resolve the client's dependency closure and localize every definition
-  # outside the C ABI in the resulting relocatable object. -d turns tentative
-  # (common) definitions such as OpenSSL's x86_64 OPENSSL_ia32cap_P into real
-  # definitions; ld -r keeps common symbols external otherwise.
-  xcrun --sdk "$sdk" ld -r -d -arch "$arch" -platform_version "$platform" "$minimum" \
+  # outside the C ABI in the resulting relocatable object.
+  xcrun --sdk "$sdk" ld -r -arch "$arch" -platform_version "$platform" "$minimum" \
     "$(xcrun --sdk "$sdk" --show-sdk-version)" -syslibroot "$(xcrun --sdk "$sdk" --show-sdk-path)" \
     -exported_symbols_list "$slice/exports.txt" -force_load "${renamed[0]}" \
     "${renamed[@]:1}" -o "$slice/zlink_quic_client.o"
