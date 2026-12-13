@@ -1,6 +1,6 @@
 using Google.Protobuf;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Streams;
 
@@ -339,8 +339,12 @@ internal sealed class ZLinkSessionActorCoordinator(
         {
             Correlation = bindingGeneration,
             Actor = ZLinkServiceWireCodec.ToWireActorRouteFence(
-                actor.ActorId, actor.ObjectGeneration, actor.NodeRid, route.OwnerNodeGeneration,
-                route.AuthorityOwnerGeneration, checked((ulong)route.LeaseGeneration)
+                actor.ActorId,
+                actor.ObjectGeneration,
+                actor.NodeRid,
+                route.OwnerNodeGeneration,
+                route.AuthorityOwnerGeneration,
+                checked((ulong)route.LeaseGeneration)
             ),
             SessionRid = ByteString.CopyFrom(sessionRid.ToBytes()),
             Binding = new() { Case1 = new() { BindingGeneration = bindingGeneration } },
@@ -699,7 +703,9 @@ internal sealed class ZLinkSessionActorCoordinator(
             ReplyCapability: replyCapability,
             IsBoundSessionRoute: true,
             BoundSession: ZLinkServiceWireCodec.CreateActorBoundSessionTail(
-                sessionRid, sessionBinding.BindingGeneration, acceptedHighWater
+                sessionRid,
+                sessionBinding.BindingGeneration,
+                acceptedHighWater
             )
         );
         var source = sessionNode.LocalRequestSource;

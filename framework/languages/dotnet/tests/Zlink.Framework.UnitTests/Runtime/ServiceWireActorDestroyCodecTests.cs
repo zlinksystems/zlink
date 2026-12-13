@@ -26,9 +26,14 @@ public sealed class ServiceWireActorDestroyCodecTests
         var encoded = ZLinkServiceWireCodec.EncodeActorDestroy(operation);
 
         Assert.Equal(generated, encoded);
-        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(generated, 1, out var wire, out var error));
+        Assert.True(
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(generated, 1, out var wire, out var error)
+        );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
-        var decoded = ZLinkServiceWireCodec.ProjectActorDestroy(Assert.IsType<Pb.ActorDestroy>(wire.ActorDestroy), "mesh");
+        var decoded = ZLinkServiceWireCodec.ProjectActorDestroy(
+            Assert.IsType<Pb.ActorDestroy>(wire.ActorDestroy),
+            "mesh"
+        );
         Assert.Equal(operation, decoded.Operation);
         Assert.Equal(29UL, decoded.Operation.OwnerLeaseGeneration);
     }
@@ -42,7 +47,10 @@ public sealed class ServiceWireActorDestroyCodecTests
     [InlineData("missing-fence", "InvalidField")]
     [InlineData("truncated-body", "TruncatedField")]
     [InlineData("trailing-body", "TruncatedField")]
-    public void ServiceRecord_preserves_actor_destroy_validation(string vector, string expectedError)
+    public void ServiceRecord_preserves_actor_destroy_validation(
+        string vector,
+        string expectedError
+    )
     {
         var bytes = Convert.FromHexString(ActorDestroyGolden);
         switch (vector)
@@ -57,7 +65,10 @@ public sealed class ServiceWireActorDestroyCodecTests
                 bytes = [90, 77, 1, 27, 0, .. bytes];
                 break;
             case "command":
-                bytes = new Pb.ServiceRecord { LivenessProbe = new() { ProbeId = 1 } }.ToByteArray();
+                bytes = new Pb.ServiceRecord
+                {
+                    LivenessProbe = new() { ProbeId = 1 },
+                }.ToByteArray();
                 break;
             case "missing-fence":
                 // Command 27 whose body carries only correlation 42.
@@ -71,7 +82,12 @@ public sealed class ServiceWireActorDestroyCodecTests
                 break;
         }
 
-        var parsed = ZLinkServiceWireCodec.TryDecodeServiceRecord(bytes, 1, out var wire, out var error);
+        var parsed = ZLinkServiceWireCodec.TryDecodeServiceRecord(
+            bytes,
+            1,
+            out var wire,
+            out var error
+        );
         Assert.Equal(vector is "valid" or "command", parsed);
         if (!parsed)
         {
@@ -87,7 +103,10 @@ public sealed class ServiceWireActorDestroyCodecTests
         }
 
         Assert.Equal(expectedError, error.ToString());
-        var decoded = ZLinkServiceWireCodec.ProjectActorDestroy(Assert.IsType<Pb.ActorDestroy>(wire.ActorDestroy), "mesh");
+        var decoded = ZLinkServiceWireCodec.ProjectActorDestroy(
+            Assert.IsType<Pb.ActorDestroy>(wire.ActorDestroy),
+            "mesh"
+        );
         Assert.Equal(42UL, decoded.Operation.Correlation);
         Assert.Equal("actor-27", decoded.Operation.Actor.ActorId);
         Assert.Equal(17UL, decoded.Operation.Actor.ObjectGeneration);

@@ -1521,7 +1521,12 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                             batchBytes + ZLinkReceiveBatchBudget.MeasureParts(received.Parts)
                         );
                         _liveness?.RecordReceived(_time.GetTimestamp());
-                        if (ZLinkClientServerControlProtocol.TryDecodeRecord(received.Parts, out var control))
+                        if (
+                            ZLinkClientServerControlProtocol.TryDecodeRecord(
+                                received.Parts,
+                                out var control
+                            )
+                        )
                         {
                             switch (control!.CommandCase)
                             {
@@ -1536,8 +1541,12 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                                         StartControlAck(ack);
                                     continue;
                                 case Pb.ServiceRecord.CommandOneofCase.Update:
-                                    if (ZLinkClientServerControlProtocol.ReadAdmission(control.Update.Admission)
-                                        is not { } update)
+                                    if (
+                                        ZLinkClientServerControlProtocol.ReadAdmission(
+                                            control.Update.Admission
+                                        )
+                                        is not { } update
+                                    )
                                         break;
                                     ApplyUpdate(update);
                                     continue;
@@ -1546,7 +1555,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                                     continue;
                             }
                         }
-                        var restartReason = control is { CommandCase: not Pb.ServiceRecord.CommandOneofCase.None }
+                        var restartReason = control
+                            is { CommandCase: not Pb.ServiceRecord.CommandOneofCase.None }
                             ? "protocol:pushed-control"
                             : "protocol:unsolicited-application";
                         // Release the native receive parts before restarting the

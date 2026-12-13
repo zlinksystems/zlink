@@ -19,8 +19,7 @@ public sealed class ZLinkLocationOptions
 
     /// <summary>Owner lease lifetime. Rows of an expired owner are treated
     /// as stale everywhere.</summary>
-    public TimeSpan OwnerLeaseTtl { get; set; } =
-        ZLinkServiceRuntimeRules.OwnerLeaseTtl;
+    public TimeSpan OwnerLeaseTtl { get; set; } = ZLinkServiceRuntimeRules.OwnerLeaseTtl;
 
     private bool _storeOutageRetention;
     private bool _storeOutageRetentionFrozen;

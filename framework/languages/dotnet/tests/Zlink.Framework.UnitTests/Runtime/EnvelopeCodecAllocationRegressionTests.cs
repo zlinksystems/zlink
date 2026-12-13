@@ -1,13 +1,13 @@
-using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
-using Google.Protobuf;
 using System.Text;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using Google.Protobuf;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime;
 using Xunit.Abstractions;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -69,16 +69,23 @@ public sealed class EnvelopeCodecAllocationRegressionTests(ITestOutputHelper out
     public void NativeServiceApplicationHeadAllocatesOnlyOneMessage(int commandId)
     {
         var command = (WireCommand)commandId;
-        var correlation = command is WireCommand.NodeRequest
-            or WireCommand.ChannelRequest ? 1UL : 0;
-        var channel = command is WireCommand.ChannelSend
-            or WireCommand.ChannelRequest ? "bench" : null;
+        var correlation = command is WireCommand.NodeRequest or WireCommand.ChannelRequest
+            ? 1UL
+            : 0;
+        var channel = command is WireCommand.ChannelSend or WireCommand.ChannelRequest
+            ? "bench"
+            : null;
         var bytes =
             PerCallAllocation.MinWindow(
                 () =>
                 {
                     using var head = ZLinkServiceWireCodec.EncodeNativeApplicationHead(
-                        command, correlation, channel, null, 1);
+                        command,
+                        correlation,
+                        channel,
+                        null,
+                        1
+                    );
                 },
                 WindowCalls,
                 warmup: Iterations
@@ -110,9 +117,16 @@ public sealed class EnvelopeCodecAllocationRegressionTests(ITestOutputHelper out
     [InlineData(25)]
     public void StatefulWireStaysWithinAllocationBudgets(int commandId)
     {
-        var (header, payloadLength, name) = StatefulWireSchemaConformanceTests.ReadCanonical(commandId).First();
-        var (encodeTotal, decodeTotal, _) = StatefulWireSchemaConformanceTests.MeasureCanonicalHeader(
-            header, payloadLength, WindowCalls, Iterations);
+        var (header, payloadLength, name) = StatefulWireSchemaConformanceTests
+            .ReadCanonical(commandId)
+            .First();
+        var (encodeTotal, decodeTotal, _) =
+            StatefulWireSchemaConformanceTests.MeasureCanonicalHeader(
+                header,
+                payloadLength,
+                WindowCalls,
+                Iterations
+            );
         var encodeBytes = encodeTotal / WindowCalls;
         var decodeBytes = decodeTotal / WindowCalls;
         output.WriteLine($"command={commandId}: encode={encodeBytes}, decode={decodeBytes} B/call");
@@ -165,14 +179,19 @@ public sealed class EnvelopeCodecAllocationRegressionTests(ITestOutputHelper out
         // Encoded independently with protoc from the pinned wire schema.
         var expected = Convert.FromHexString(
             "8201560a1a0a090a05656d70747912000a0d0a03ed82a41206ed959ceab880"
-            + "12380a175a4c696e6b4672616d65776f726b4d756c746970617274121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274"
+                + "12380a175a4c696e6b4672616d65776f726b4d756c746970617274121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274"
         );
         var encoded = ZLinkServiceWireCodec.EncodeApplicationRecord(
-            WireCommand.NodeSend, 0, null,
-            ZLinkMeshMetadataCodec.CreateWireMetadata(metadata), payloadBytes: 0
+            WireCommand.NodeSend,
+            0,
+            null,
+            ZLinkMeshMetadataCodec.CreateWireMetadata(metadata),
+            payloadBytes: 0
         );
         Assert.Equal(expected, encoded);
-        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(expected, 2, out var wire, out _, 0));
+        Assert.True(
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(expected, 2, out var wire, out _, 0)
+        );
         var decoded = ZLinkMeshMetadataCodec.ProjectWireMetadata(wire.NodeSend.Metadata);
         Assert.Equal("한글", decoded.Find("키"));
         Assert.Equal("", decoded.Find("empty"));
@@ -204,9 +223,11 @@ public sealed class EnvelopeCodecAllocationRegressionTests(ITestOutputHelper out
     public void MetadataDecodeDoesNotAllocateUtf8EncodersPerEntry()
     {
         // This fixture is a MetadataFrame independently encoded with protoc.
-        var frame = Pb.MetadataFrame.Parser.ParseFrom(Convert.FromHexString(
-            "0a100a0674656e616e741206ed959ceab8800a0c0a0574726163651203616263"
-        ));
+        var frame = Pb.MetadataFrame.Parser.ParseFrom(
+            Convert.FromHexString(
+                "0a100a0674656e616e741206ed959ceab8800a0c0a0574726163651203616263"
+            )
+        );
         ZLinkMessageMetadata? decoded = null;
         var bytes = PerCallAllocation.MinWindow(
             () => decoded = ZLinkMeshMetadataCodec.ProjectWireMetadata(frame),
@@ -274,10 +295,7 @@ public sealed class EnvelopeCodecAllocationRegressionTests(ITestOutputHelper out
             body,
         ]);
         Assert.True(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
-                frame,
-                out var view
-            )
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(frame, out var view)
         );
         ZLinkMessage? result = null;
         void Decode(ZLinkCodecRegistryBuilder? registry)

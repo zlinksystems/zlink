@@ -14,11 +14,15 @@ internal static class ZLinkRemoteActorJoinPackets
     public const string BoundSessionBindPacketName = "zlink.framework.actor.bound_session.bind";
     public const string SessionDisconnectedPacketName =
         "zlink.framework.actor.session_disconnected";
-    public const string RecreateRelocationContentType =
-        ServiceWireValidator.CONSTANTS.joinRelocationRecreateContentType;
-    public const string SnapshotRelocationContentType =
-        ServiceWireValidator.CONSTANTS.joinRelocationSnapshotContentType;
-    internal const long SnapshotApplicationStateReservationBytes = ServiceWireValidator.BOUNDS.relocationParticipantStateBytes;
+    public const string RecreateRelocationContentType = ServiceWireValidator
+        .CONSTANTS
+        .joinRelocationRecreateContentType;
+    public const string SnapshotRelocationContentType = ServiceWireValidator
+        .CONSTANTS
+        .joinRelocationSnapshotContentType;
+    internal const long SnapshotApplicationStateReservationBytes = ServiceWireValidator
+        .BOUNDS
+        .relocationParticipantStateBytes;
     private const long FrameworkMetadataUpperBound = 64L * 1024;
     private const long AcceptedJournalUpperBound = 16L * 1024 * 1024;
 

@@ -179,10 +179,7 @@ public class ActorTargetStopRepository : DispatchProxy
             method!.Name == nameof(IZLinkLocationRepository.CompareExchangeAuthorityAsync)
             && Equals(args![0], _key)
             && args[2]
-                is ZLinkAuthorityMutation.Restore
-                {
-                    Relocation.Phase: Pb.RelocationPhase.Prepared
-                }
+                is ZLinkAuthorityMutation.Restore { Relocation.Phase: Pb.RelocationPhase.Prepared }
         )
         {
             if (_wait == RelocationBehaviorConformanceTests.ActorTargetStopWait.PrepareRollback)

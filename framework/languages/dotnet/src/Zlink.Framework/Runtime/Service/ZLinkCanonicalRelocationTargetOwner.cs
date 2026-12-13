@@ -1,7 +1,7 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
-using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.Runtime.Service;
 
@@ -288,7 +288,10 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
         RoutingId authenticatedSourceNodeRid
     )
     {
-        if (data.SenderRole != ZLinkRelocationRole.Source || data.Coordinator.NodeRid != authenticatedSourceNodeRid)
+        if (
+            data.SenderRole != ZLinkRelocationRole.Source
+            || data.Coordinator.NodeRid != authenticatedSourceNodeRid
+        )
             throw new InvalidDataException(
                 $"Command {(byte)WireCommand.RelocationData} does not match its authenticated source."
             );
@@ -299,7 +302,10 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
         RoutingId authenticatedSourceNodeRid
     )
     {
-        if (cutover.SenderRole != ZLinkRelocationRole.Source || cutover.Coordinator.NodeRid != authenticatedSourceNodeRid)
+        if (
+            cutover.SenderRole != ZLinkRelocationRole.Source
+            || cutover.Coordinator.NodeRid != authenticatedSourceNodeRid
+        )
             throw new InvalidDataException(
                 $"Command {(byte)WireCommand.RelocationCutover} does not match its authenticated source."
             );

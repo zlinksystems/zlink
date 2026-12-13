@@ -30,6 +30,7 @@ internal static class ZLinkServiceRuntimeRules
         ServiceWireValidator.CONSTANTS.OwnerLeaseFencingMarginMs
     );
 
-    internal static readonly string FrameworkJsonContentType =
-        ServiceWireValidator.CONSTANTS.FrameworkJsonContentType;
+    internal static readonly string FrameworkJsonContentType = ServiceWireValidator
+        .CONSTANTS
+        .FrameworkJsonContentType;
 }

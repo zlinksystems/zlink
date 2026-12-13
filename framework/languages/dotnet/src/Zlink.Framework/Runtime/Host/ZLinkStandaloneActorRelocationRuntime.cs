@@ -1032,11 +1032,18 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         var savedWork = new List<ZLinkRelocationQueuedJob>();
         if (remoteJoinRecovery is not null)
         {
-            if (remoteJoinRecovery.Request.ActorNodeGeneration != sourceFence.NodeGeneration
+            if (
+                remoteJoinRecovery.Request.ActorNodeGeneration != sourceFence.NodeGeneration
                 || remoteJoinRecovery.Request.RelocationCoordinatorOwnerId != sourceFence.OwnerId
-                || remoteJoinRecovery.Request.RelocationCoordinatorLeaseGeneration != sourceFence.LeaseGeneration
-                || !remoteJoinRecovery.Request.SourceNodeRid.AsSpan().SequenceEqual(sourceFence.NodeRid.ToBytes()))
-                throw DataLost("Actor Join recovery source fence does not match its frozen record.");
+                || remoteJoinRecovery.Request.RelocationCoordinatorLeaseGeneration
+                    != sourceFence.LeaseGeneration
+                || !remoteJoinRecovery
+                    .Request.SourceNodeRid.AsSpan()
+                    .SequenceEqual(sourceFence.NodeRid.ToBytes())
+            )
+                throw DataLost(
+                    "Actor Join recovery source fence does not match its frozen record."
+                );
             savedWork.Add(new(1, ZLinkActorRemoteJoinRecoveryCodec.Create(remoteJoinRecovery)));
         }
         savedWork.AddRange(
@@ -1952,7 +1959,9 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 recovery.MembershipMutation.Span
             );
             if (!recovery.OperationRecovery.IsEmpty)
-                remoteJoinRecovery = ZLinkActorRemoteJoinRecoveryCodec.Decode(recovery.OperationRecovery.Span);
+                remoteJoinRecovery = ZLinkActorRemoteJoinRecoveryCodec.Decode(
+                    recovery.OperationRecovery.Span
+                );
         }
         // The canonical kind-1 state body deliberately has no ZLRP field.
         // Decoding that empty legacy field fails at its first read with
@@ -1960,11 +1969,13 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         // InvalidDataException.  Both cases may be the saved-work migration.
         catch (Exception error) when (error is InvalidDataException or EndOfStreamException)
         {
-            if (ZLinkActorRemoteJoinRecoverySavedWork.TryReadUnique(
+            if (
+                ZLinkActorRemoteJoinRecoverySavedWork.TryReadUnique(
                     participant,
                     out sourceFence,
                     out var savedRecovery
-                ))
+                )
+            )
             {
                 remoteJoinRecovery = savedRecovery;
                 var store =
@@ -2096,8 +2107,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 authority
                     is ZLinkAuthorityReadResult.Found
                     {
-                        Snapshot.Relocation:
-                        { Phase: Pb.RelocationPhase.Prepared } progress,
+                        Snapshot.Relocation: { Phase: Pb.RelocationPhase.Prepared } progress,
                     }
                 && progress.RelocationId == envelope.AggregateId
             )
@@ -2277,8 +2287,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         remoteJoinRecovery!.TargetSpotId,
                         actorState,
                         remoteJoinRequest,
-                        current.Snapshot.Relocation?.Phase
-                            == Pb.RelocationPhase.Prepared,
+                        current.Snapshot.Relocation?.Phase == Pb.RelocationPhase.Prepared,
                         cancellationToken
                     )
                     .ConfigureAwait(false);
@@ -2298,7 +2307,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 )
                     throw DataLost("Standalone Actor Join source membership is unavailable.");
                 previousMembership = (
-                    sourceMembership.CurrentSpotId, sourceMembership.CurrentSpotGeneration
+                    sourceMembership.CurrentSpotId,
+                    sourceMembership.CurrentSpotGeneration
                 );
             }
             var stage = new TargetStage(
@@ -2697,10 +2707,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     }
                     if (
                         canonical.RuntimePhase
-                        is (
-                            Pb.RelocationPhase.Committed
-                            or Pb.RelocationPhase.Activating
-                        )
+                        is (Pb.RelocationPhase.Committed or Pb.RelocationPhase.Activating)
                     )
                     {
                         await ActivatePublishedTargetCoreAsync(stage, cancellationToken)
@@ -3297,9 +3304,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         try
         {
             return jobs.OrderBy(static job => job.AcceptedSequence)
-                .Where(static job =>
-                    !job.IsJoinRecovery
-                )
+                .Where(static job => !job.IsJoinRecovery)
                 .Select(job =>
                     ZLinkCanonicalActorAcceptedJournal
                         .Decode(job.RequireFrozenRecord(), checked((long)job.AcceptedSequence))
@@ -3509,7 +3514,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         internal ZLinkRelocationEnvelope Envelope { get; } = envelope;
         internal ZLinkRelocationParticipantEnvelope Participant => Envelope.Participants[0];
         internal ZLinkActorRuntimeState ActorState { get; } = actorState;
-        internal (string SpotId, ulong ObjectGeneration)? PreviousMembership { get; } = previousMembership;
+        internal (string SpotId, ulong ObjectGeneration)? PreviousMembership { get; } =
+            previousMembership;
         internal ZLinkSpotActivation? TargetActivation { get; } = targetActivation;
         internal ZLinkRemoteActorJoinRequest? RemoteJoinRequest { get; } = remoteJoinRequest;
         internal ZLinkActorRelocationRecoveryRecord? RemoteJoinRecovery { get; } =
@@ -3555,8 +3561,10 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             if (
                 cutover.BoundaryChecksumCrc32c
                 != ZLinkRelocationBoundaryBatch.ComputeChecksum(
-                    batch.Select(static record => record.ReceivedBytes
-                        ?? throw DataLost("The boundary record bytes are missing."))
+                    batch.Select(static record =>
+                        record.ReceivedBytes
+                        ?? throw DataLost("The boundary record bytes are missing.")
+                    )
                 )
             )
                 throw DataLost("Command 34 boundary values do not match the received relay batch.");

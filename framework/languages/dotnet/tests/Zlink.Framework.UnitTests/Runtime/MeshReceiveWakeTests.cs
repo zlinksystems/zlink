@@ -1,4 +1,3 @@
-using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Collections.Concurrent;
 using Xunit.Abstractions;
 using Zlink.Framework.Runtime.Dispatch;
@@ -7,6 +6,7 @@ using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -1559,9 +1559,15 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             var key = MeshMailboxKey.ForNode(MeshReadyDomains.Application);
             var readyMap = new ConcurrentDictionary<MeshMailboxKey, bool>();
             using var payload = Message.From(new byte[] { 1 });
-            var payloadBytes = ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength([payload]);
+            var payloadBytes = ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength([
+                payload,
+            ]);
             var head = ZLinkServiceWireCodec.EncodeApplicationRecord(
-                WireCommand.NodeSend, 0, null, default, payloadBytes
+                WireCommand.NodeSend,
+                0,
+                null,
+                default,
+                payloadBytes
             );
             // The baseline retains the one uncontended source lane turn that reads
             // route currency and generation together, the shared ServiceRecord
@@ -1580,9 +1586,16 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
                 lastActual = GC.GetAllocatedBytesForCurrentThread() - router.RecordStart;
                 var start = GC.GetAllocatedBytesForCurrentThread();
                 baselineScratch.Clear();
-                if (!ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                    head, 2, out var baselineWire, out _, payloadBytes, scratch: baselineScratch
-                ) || baselineWire.NodeSend is null)
+                if (
+                    !ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                        head,
+                        2,
+                        out var baselineWire,
+                        out _,
+                        payloadBytes,
+                        scratch: baselineScratch
+                    ) || baselineWire.NodeSend is null
+                )
                     throw new InvalidOperationException("Baseline NodeSend header was rejected.");
                 _ = lane.RunAsync(static value => value, 0).GetAwaiter().GetResult();
                 if (
@@ -1734,7 +1747,11 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             if (ReceiveRealRecords)
             {
                 var accepted = inner.Recv(result, flags);
-                if (accepted && result.Parts.Count == 2 && result.MessageType == ReceivedMessageType.Raw)
+                if (
+                    accepted
+                    && result.Parts.Count == 2
+                    && result.MessageType == ReceivedMessageType.Raw
+                )
                 {
                     _ = result.RoutingId;
                     RecordPause = GC.GetTotalPauseDuration();

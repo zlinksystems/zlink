@@ -1,4 +1,3 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Buffers.Binary;
 using System.Diagnostics.Metrics;
 using Microsoft.Extensions.DependencyInjection;
@@ -11,6 +10,7 @@ using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Streams;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -163,7 +163,11 @@ public sealed partial class SessionActorCoordinatorTests
             );
             var bytes = ZLinkServiceWireCodec.EncodeSessionRelocationSealed(response!.Value);
             Assert.True(
-                ServiceWireIngressTestDecoders.TryDecodeSessionRelocationSealed(bytes, out var decoded, out _)
+                ServiceWireIngressTestDecoders.TryDecodeSessionRelocationSealed(
+                    bytes,
+                    out var decoded,
+                    out _
+                )
             );
             Assert.Equal(Pb.SessionSealResult.BindingAbsent, decoded.SealResult);
         }
@@ -2124,21 +2128,36 @@ public sealed partial class SessionActorCoordinatorTests
         var send = new Pb.BoundSessionSend
         {
             Actor = ZLinkServiceWireCodec.ToWireActorRouteFence(
-                source.ActorId, source.ObjectGeneration, RoutingId.From("actor-node-b"),
-                identity.TargetNodeGeneration + 5, identity.AuthorityOwnerGeneration + 3,
+                source.ActorId,
+                source.ObjectGeneration,
+                RoutingId.From("actor-node-b"),
+                identity.TargetNodeGeneration + 5,
+                identity.AuthorityOwnerGeneration + 3,
                 identity.OwnerLeaseGeneration + 2
             ),
             ExpectedBindingGeneration = identity.BindingGeneration,
         };
-        await runtime.AdmitBoundSessionSendAsync(RoutingId.From(send.Actor.TargetNodeRid.Span), send, ActorFrame([1, 2, 3]));
+        await runtime.AdmitBoundSessionSendAsync(
+            RoutingId.From(send.Actor.TargetNodeRid.Span),
+            send,
+            ActorFrame([1, 2, 3])
+        );
         Assert.Equal(new byte[] { 1, 2, 3 }, Assert.Single(stream.Writes).Payload);
 
         var wrongBinding = send.Clone();
         wrongBinding.ExpectedBindingGeneration++;
-        await runtime.AdmitBoundSessionSendAsync(RoutingId.From(wrongBinding.Actor.TargetNodeRid.Span), wrongBinding, ActorFrame([4, 5, 6]));
+        await runtime.AdmitBoundSessionSendAsync(
+            RoutingId.From(wrongBinding.Actor.TargetNodeRid.Span),
+            wrongBinding,
+            ActorFrame([4, 5, 6])
+        );
         var wrongActor = send.Clone();
         wrongActor.Actor.ActorObjectGeneration++;
-        await runtime.AdmitBoundSessionSendAsync(RoutingId.From(wrongActor.Actor.TargetNodeRid.Span), wrongActor, ActorFrame([7, 8, 9]));
+        await runtime.AdmitBoundSessionSendAsync(
+            RoutingId.From(wrongActor.Actor.TargetNodeRid.Span),
+            wrongActor,
+            ActorFrame([7, 8, 9])
+        );
         Assert.Single(stream.Writes);
     }
 
@@ -2270,15 +2289,23 @@ public sealed partial class SessionActorCoordinatorTests
         var send = new Pb.BoundSessionSend
         {
             Actor = ZLinkServiceWireCodec.ToWireActorRouteFence(
-                source.ActorId, source.ObjectGeneration, targetNode, targetNodeGeneration,
-                targetAuthority, targetOwnerLease
+                source.ActorId,
+                source.ObjectGeneration,
+                targetNode,
+                targetNodeGeneration,
+                targetAuthority,
+                targetOwnerLease
             ),
             ExpectedBindingGeneration = identity.BindingGeneration,
         };
         var frame = ActorFrame([7, 8, 9]);
 
         if (pushBeforeRoute)
-            await runtime.AdmitBoundSessionSendAsync(RoutingId.From(send.Actor.TargetNodeRid.Span), send, frame);
+            await runtime.AdmitBoundSessionSendAsync(
+                RoutingId.From(send.Actor.TargetNodeRid.Span),
+                send,
+                frame
+            );
         // Actor-to-Session push uses the current binding during a seal.
         Assert.Equal(pushBeforeRoute ? 1 : 0, stream.Writes.Count);
 
@@ -2327,7 +2354,11 @@ public sealed partial class SessionActorCoordinatorTests
         }
 
         if (!pushBeforeRoute)
-            await runtime.AdmitBoundSessionSendAsync(RoutingId.From(send.Actor.TargetNodeRid.Span), send, frame);
+            await runtime.AdmitBoundSessionSendAsync(
+                RoutingId.From(send.Actor.TargetNodeRid.Span),
+                send,
+                frame
+            );
         Assert.Single(stream.Writes);
         Assert.Equal(new byte[] { 7, 8, 9 }, stream.Writes[0].Payload);
 

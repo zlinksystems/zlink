@@ -471,6 +471,5 @@ internal sealed record ZLinkAcceptedWorkRecord(ulong AcceptedSequence, ReadOnlyM
 {
     internal object? State { get; init; }
 
-    public ZLinkAcceptedWorkRecord Snapshot() =>
-        this with { Payload = Payload.ToArray() };
+    public ZLinkAcceptedWorkRecord Snapshot() => this with { Payload = Payload.ToArray() };
 }

@@ -9,7 +9,6 @@ using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Timers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
-
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Spots;
@@ -2140,9 +2139,7 @@ internal abstract partial class ZLinkSpotActivation
                 cancellationToken
             )
             .ConfigureAwait(false);
-        return response.SealResult == Pb.SessionSealResult.BindingAbsent
-            ? default
-            : route;
+        return response.SealResult == Pb.SessionSealResult.BindingAbsent ? default : route;
     }
 
     internal async ValueTask AbortActorBoundSessionRouteSealForRetireAsync(
@@ -2924,8 +2921,14 @@ internal abstract partial class ZLinkSpotActivation
         var application = request.ApplicationPayload;
         if (application.PacketName == ServiceWireValidator.CONSTANTS.frameworkMultipartPacketName)
         {
-            if (application.ContentType != ServiceWireValidator.CONSTANTS.frameworkMultipartContentType
-                || !ZLinkApplicationPayloadEnvelopeCodec.TrySliceMultipartPayload(application.Payload, out var parts))
+            if (
+                application.ContentType
+                    != ServiceWireValidator.CONSTANTS.frameworkMultipartContentType
+                || !ZLinkApplicationPayloadEnvelopeCodec.TrySliceMultipartPayload(
+                    application.Payload,
+                    out var parts
+                )
+            )
                 throw new InvalidDataException("The accepted Spot multipart payload is invalid.");
             return parts;
         }

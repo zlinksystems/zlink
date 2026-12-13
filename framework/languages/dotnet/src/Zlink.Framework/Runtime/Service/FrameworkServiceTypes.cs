@@ -3,7 +3,6 @@ using Systems.Zlink;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Messaging;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
-
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Service;
@@ -1007,8 +1006,7 @@ internal struct MeshReceiveRecord
     public ulong DeadlineUnixMs { get; }
     internal bool InstanceIntent { get; }
     internal Pb.InstanceRouteV1.Types.Case1? ReadyInstanceRoute =>
-        _kindData as Pb.InstanceRouteV1.Types.Case1
-        ?? SpotTargetAdmission?.ReadyInstanceRoute;
+        _kindData as Pb.InstanceRouteV1.Types.Case1 ?? SpotTargetAdmission?.ReadyInstanceRoute;
     public MeshRecordPayload? KindData => _kindData as MeshRecordPayload;
     internal ZLinkMultipartPayloadView? ApplicationPayloadView { get; }
 

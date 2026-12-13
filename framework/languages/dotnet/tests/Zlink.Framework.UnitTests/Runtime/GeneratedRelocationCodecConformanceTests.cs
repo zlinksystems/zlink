@@ -1,6 +1,6 @@
 using System.Buffers;
-using Google.Protobuf;
 using System.Text.Json;
+using Google.Protobuf;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Service;
@@ -10,13 +10,18 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class GeneratedRelocationCodecConformanceTests
 {
-    internal static readonly (ulong Length, uint Checksum) LogicalGoldenManifest = (322, 0x3A09A84E);
+    internal static readonly (ulong Length, uint Checksum) LogicalGoldenManifest = (
+        322,
+        0x3A09A84E
+    );
 
     internal static ZLinkRelocationEnvelope DecodeWriterOutput(ZLinkRelocationEnvelope envelope)
     {
         var transfer = ZLinkRelocationTransferPayload.Create(envelope, 1024);
         return ZLinkRelocationEnvelopeCodec.DecodeOwned(
-            transfer.Encoded, expectedStream: (checked((ulong)transfer.TotalLength), transfer.ChecksumCrc32c));
+            transfer.Encoded,
+            expectedStream: (checked((ulong)transfer.TotalLength), transfer.ChecksumCrc32c)
+        );
     }
 
     [Fact]
@@ -24,37 +29,70 @@ public sealed class GeneratedRelocationCodecConformanceTests
     {
         var golden = ReadLogicalGolden();
         using var validator = new ServiceWireValidator.RelocationStreamValidator(
-            (ulong)golden.Length, ReferenceCrc32C(golden)
+            (ulong)golden.Length,
+            ReferenceCrc32C(golden)
         );
         Assert.Null(validator.Push(golden));
         Assert.Null(validator.Finish());
 
-        var runtime = ZLinkRelocationEnvelopeCodec.DecodeOwned(golden, expectedStream: LogicalGoldenManifest);
+        var runtime = ZLinkRelocationEnvelopeCodec.DecodeOwned(
+            golden,
+            expectedStream: LogicalGoldenManifest
+        );
         Assert.Equal(golden, ZLinkRelocationEnvelopeCodec.Encode(runtime));
     }
 
     [Fact]
     public void RelocationEnvelope_RejectsAdjudicatedCrossSectionMutations()
     {
-        var membershipMutation = RewriteLogicalGolden((header, payload) =>
-        {
-            if (header.SavedWork is { } work)
-                work.ParticipantId = 4;
-            return payload;
-        });
-        Assert.Throws<InvalidDataException>(() => ZLinkRelocationEnvelopeCodec.DecodeOwned(membershipMutation, expectedStream: ((ulong)membershipMutation.Length, ReferenceCrc32C(membershipMutation))));
+        var membershipMutation = RewriteLogicalGolden(
+            (header, payload) =>
+            {
+                if (header.SavedWork is { } work)
+                    work.ParticipantId = 4;
+                return payload;
+            }
+        );
+        Assert.Throws<InvalidDataException>(() =>
+            ZLinkRelocationEnvelopeCodec.DecodeOwned(
+                membershipMutation,
+                expectedStream: (
+                    (ulong)membershipMutation.Length,
+                    ReferenceCrc32C(membershipMutation)
+                )
+            )
+        );
 
-        var timerReferenceMutation = RewriteLogicalGolden((header, payload) =>
-        {
-            if (header.PendingTimerTick is { } tick)
-                tick.TimerName = "xeartbeat";
-            return payload;
-        });
-        Assert.Throws<InvalidDataException>(() => ZLinkRelocationEnvelopeCodec.DecodeOwned(timerReferenceMutation, expectedStream: ((ulong)timerReferenceMutation.Length, ReferenceCrc32C(timerReferenceMutation))));
+        var timerReferenceMutation = RewriteLogicalGolden(
+            (header, payload) =>
+            {
+                if (header.PendingTimerTick is { } tick)
+                    tick.TimerName = "xeartbeat";
+                return payload;
+            }
+        );
+        Assert.Throws<InvalidDataException>(() =>
+            ZLinkRelocationEnvelopeCodec.DecodeOwned(
+                timerReferenceMutation,
+                expectedStream: (
+                    (ulong)timerReferenceMutation.Length,
+                    ReferenceCrc32C(timerReferenceMutation)
+                )
+            )
+        );
 
-        var emptyApplicationStates = RewriteLogicalGolden((header, payload) =>
-            header.ApplicationState is null ? payload : null);
-        Assert.Throws<InvalidDataException>(() => ZLinkRelocationEnvelopeCodec.DecodeOwned(emptyApplicationStates, expectedStream: ((ulong)emptyApplicationStates.Length, ReferenceCrc32C(emptyApplicationStates))));
+        var emptyApplicationStates = RewriteLogicalGolden(
+            (header, payload) => header.ApplicationState is null ? payload : null
+        );
+        Assert.Throws<InvalidDataException>(() =>
+            ZLinkRelocationEnvelopeCodec.DecodeOwned(
+                emptyApplicationStates,
+                expectedStream: (
+                    (ulong)emptyApplicationStates.Length,
+                    ReferenceCrc32C(emptyApplicationStates)
+                )
+            )
+        );
     }
 
     [Fact]
@@ -62,8 +100,16 @@ public sealed class GeneratedRelocationCodecConformanceTests
     {
         var bytes = ReadLogicalGolden();
         var checksum = ReferenceCrc32C(bytes);
-        using var accepted = new ZLinkRelocationChunkAssembler((ulong)bytes.Length, (uint)bytes.Length, checksum);
-        using var rejected = new ZLinkRelocationChunkAssembler((ulong)bytes.Length, (uint)bytes.Length, checksum ^ 1U);
+        using var accepted = new ZLinkRelocationChunkAssembler(
+            (ulong)bytes.Length,
+            (uint)bytes.Length,
+            checksum
+        );
+        using var rejected = new ZLinkRelocationChunkAssembler(
+            (ulong)bytes.Length,
+            (uint)bytes.Length,
+            checksum ^ 1U
+        );
         for (var index = 0; index < bytes.Length - 1; index++)
         {
             accepted.Append((uint)index, bytes.AsMemory(index, 1));
@@ -96,10 +142,17 @@ public sealed class GeneratedRelocationCodecConformanceTests
         var manifest = ReadCanonicalDurableGolden("relocation-manifest-v2");
 
         var writer = new GoldenTreeStore();
-        var envelope = ZLinkRelocationEnvelopeCodec.DecodeOwned(logicalStream, inventory, LogicalGoldenManifest);
+        var envelope = ZLinkRelocationEnvelopeCodec.DecodeOwned(
+            logicalStream,
+            inventory,
+            LogicalGoldenManifest
+        );
         _ = await ZLinkRelocationTreeStore.PutAsync(
             writer,
-            envelope with { Participants = [envelope.Participants[0]] },
+            envelope with
+            {
+                Participants = [envelope.Participants[0]],
+            },
             TimeSpan.FromHours(24),
             CancellationToken.None
         );
@@ -110,7 +163,10 @@ public sealed class GeneratedRelocationCodecConformanceTests
         reader.Seed("chunk-0", chunk);
         reader.Seed("manifest", manifest);
         var decoded = await ZLinkRelocationTreeStore.ReadAsync(
-            reader, "manifest", ReferenceCrc32C(manifest), CancellationToken.None
+            reader,
+            "manifest",
+            ReferenceCrc32C(manifest),
+            CancellationToken.None
         );
         Assert.Equal(logicalStream, decoded.Envelope.CanonicalLogicalStream.ToArray());
         Assert.Equal(inventory, decoded.Envelope.InventoryDigest.ToArray());
@@ -119,9 +175,9 @@ public sealed class GeneratedRelocationCodecConformanceTests
         var oldManifest = ReadGolden("relocation-manifest-v1", "encodedHex");
         legacy.Seed("manifest", oldManifest);
         var failure = await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(() =>
-            ZLinkRelocationTreeStore.ReadAsync(
-                legacy, "manifest", ReferenceCrc32C(oldManifest), CancellationToken.None
-            ).AsTask()
+            ZLinkRelocationTreeStore
+                .ReadAsync(legacy, "manifest", ReferenceCrc32C(oldManifest), CancellationToken.None)
+                .AsTask()
         );
         Assert.IsType<InvalidDataException>(failure.InnerException);
         Assert.Contains("formatVersion", failure.InnerException.Message, StringComparison.Ordinal);
@@ -144,8 +200,9 @@ public sealed class GeneratedRelocationCodecConformanceTests
     {
         var path = Common.FrameworkTestEnvironment.GetWirePath($"golden/{name}.json");
         using var fixture = JsonDocument.Parse(File.ReadAllText(path));
-        return Convert.FromHexString(fixture.RootElement.GetProperty("canonical")[0]
-            .GetProperty("hex").GetString()!);
+        return Convert.FromHexString(
+            fixture.RootElement.GetProperty("canonical")[0].GetProperty("hex").GetString()!
+        );
     }
 
     private static byte[] ReadGolden(string name, string property) =>
@@ -153,13 +210,18 @@ public sealed class GeneratedRelocationCodecConformanceTests
 
     internal static byte[] ReadLogicalGolden()
     {
-        var path = Common.FrameworkTestEnvironment.GetWirePath("golden/relocation-envelope-v2.json");
+        var path = Common.FrameworkTestEnvironment.GetWirePath(
+            "golden/relocation-envelope-v2.json"
+        );
         using var fixture = JsonDocument.Parse(File.ReadAllText(path));
-        return Convert.FromHexString(fixture.RootElement.GetProperty("canonical")[0]
-            .GetProperty("streamHex").GetString()!);
+        return Convert.FromHexString(
+            fixture.RootElement.GetProperty("canonical")[0].GetProperty("streamHex").GetString()!
+        );
     }
 
-    internal static byte[] RewriteLogicalGolden(Func<Pb.RelocationRecordHeader, byte[], byte[]?> rewrite)
+    internal static byte[] RewriteLogicalGolden(
+        Func<Pb.RelocationRecordHeader, byte[], byte[]?> rewrite
+    )
     {
         using var source = new MemoryStream(ReadLogicalGolden(), writable: false);
         using var output = new MemoryStream();
@@ -205,12 +267,7 @@ public sealed class GeneratedRelocationCodecConformanceTests
             Payloads[reference] = bytes;
             var now = DateTimeOffset.UtcNow;
             return ValueTask.FromResult(
-                new ZLinkRelocationStored(
-                    reference,
-                    ReferenceCrc32C(bytes),
-                    now + retention,
-                    now
-                )
+                new ZLinkRelocationStored(reference, ReferenceCrc32C(bytes), now + retention, now)
             );
         }
 

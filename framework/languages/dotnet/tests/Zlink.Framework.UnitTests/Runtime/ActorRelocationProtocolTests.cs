@@ -169,7 +169,9 @@ public sealed class ActorRelocationProtocolTests
         var requestPayload = Enumerable.Repeat((byte)0x5a, maximumMessageBytes).ToArray();
         var replyPayload = Enumerable.Repeat((byte)0xa5, maximumMessageBytes).ToArray();
         var recovery = CreateRecovery(requestPayload, replyPayload);
-        var remoteJoinRecovery = ActorRemoteJoinRecoveryCodecBoundaryTests.EncodeSavedWork(recovery);
+        var remoteJoinRecovery = ActorRemoteJoinRecoveryCodecBoundaryTests.EncodeSavedWork(
+            recovery
+        );
         Assert.True(remoteJoinRecovery.Length > 2 * maximumMessageBytes);
 
         var sourceRid = RoutingId.From("source-node");
@@ -228,7 +230,8 @@ public sealed class ActorRelocationProtocolTests
             Participants = [inventory.Participants[0] with { AcceptedJobs = [job, job] }],
         };
         var failure = Assert.Throws<ArgumentException>(() =>
-            ZLinkCanonicalActorRelocationWriter.CreateInitial(duplicate, 0));
+            ZLinkCanonicalActorRelocationWriter.CreateInitial(duplicate, 0)
+        );
         Assert.Contains("Accepted job sequences must be strictly increasing", failure.Message);
     }
 
@@ -826,7 +829,8 @@ public sealed class ActorRelocationProtocolTests
             recovery
         );
         var initialEnvelope = GeneratedRelocationCodecConformanceTests.DecodeWriterOutput(
-            ZLinkCanonicalActorRelocationWriter.CreateInitial(envelope, applicationVersion: 1));
+            ZLinkCanonicalActorRelocationWriter.CreateInitial(envelope, applicationVersion: 1)
+        );
         var matchingWire = request with
         {
             RelocationAggregateGeneration = initialEnvelope.AggregateGeneration,

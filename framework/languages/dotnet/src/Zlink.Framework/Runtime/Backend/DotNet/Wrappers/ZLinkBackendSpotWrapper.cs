@@ -1,5 +1,4 @@
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
-
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
@@ -314,8 +313,7 @@ internal sealed class ZLinkBackendSpotWrapper
         SendFlags flags,
         CancellationToken cancellationToken,
         Pb.MetadataFrame? metadata = default,
-        Pb.InstanceRouteV1.Types.Case1? readyRoute =
-            null
+        Pb.InstanceRouteV1.Types.Case1? readyRoute = null
     ) =>
         RequireManagedNode()
             .SendToSpotDirectAsync(
@@ -339,8 +337,7 @@ internal sealed class ZLinkBackendSpotWrapper
         TimeSpan timeout,
         CancellationToken cancellationToken,
         Pb.MetadataFrame? metadata = default,
-        Pb.InstanceRouteV1.Types.Case1? readyRoute =
-            null,
+        Pb.InstanceRouteV1.Types.Case1? readyRoute = null,
         ZLinkRequestAdmission? requestAdmission = null
     ) =>
         RequireManagedNode()

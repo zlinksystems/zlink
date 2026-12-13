@@ -1,4 +1,3 @@
-using LegacyPhase = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RelocationPhase;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.AspNetCore;
@@ -7,6 +6,7 @@ using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
+using LegacyPhase = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RelocationPhase;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -488,10 +488,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
 
         Assert.Equal(targetOwner.OwnerId, committed.OwnerId);
         Assert.Equal(steady.AuthorityOwnerGeneration + 1, committed.AuthorityOwnerGeneration);
-        Assert.Equal(
-            (byte)LegacyPhase.Committed,
-            Projection(committed).Phase
-        );
+        Assert.Equal((byte)LegacyPhase.Committed, Projection(committed).Phase);
     }
 
     [Fact]
@@ -707,10 +704,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
         );
 
         Assert.Equal(cutover.TargetAuthority.OwnerId, committed.OwnerId);
-        Assert.Equal(
-            (byte)LegacyPhase.Committed,
-            Projection(committed).Phase
-        );
+        Assert.Equal((byte)LegacyPhase.Committed, Projection(committed).Phase);
         Assert.Equal(2, store.CompareExchangeCount);
     }
 

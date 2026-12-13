@@ -1,9 +1,8 @@
-using Google.Protobuf;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
+using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
@@ -22,6 +21,7 @@ using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -317,10 +317,18 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         wrongSession.Session.SessionRid = ByteString.CopyFromUtf8("other-session");
         var wrongBinding = request.Clone();
         wrongBinding.Session.RetiredBindingGeneration++;
-        foreach (var rejected in new[]
-        {
-            wrongActor, wrongObject, wrongNode, wrongOwner, wrongLease, wrongSession, wrongBinding,
-        })
+        foreach (
+            var rejected in new[]
+            {
+                wrongActor,
+                wrongObject,
+                wrongNode,
+                wrongOwner,
+                wrongLease,
+                wrongSession,
+                wrongBinding,
+            }
+        )
         {
             var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await sender.CloseBoundSessionAsync(

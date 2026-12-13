@@ -1,13 +1,13 @@
 using System.Buffers.Binary;
 using System.Text;
 using Google.Protobuf;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Zlink.Framework.Contracts.Streams;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Actors;
 
@@ -66,15 +66,21 @@ internal static class ZLinkCanonicalActorAcceptedJournal
                 "An accepted Actor frame requires exact operation, reply and authority fences."
             );
 
-        if (boundSession is { } bound && (
-            bound.ActorId != targetActor.ActorId
-            || bound.SessionRid.IsEmpty
-            || string.IsNullOrWhiteSpace(bound.BindingToken)
-            || bound.BindingGeneration == 0
-            || bound.SessionSequence == 0
-            || frame.RouteContext.IsDirectRoute
-            || !frame.RouteContext.IsBoundSessionRoute))
-            throw new InvalidOperationException("The accepted Actor bound-session fence is invalid.");
+        if (
+            boundSession is { } bound
+            && (
+                bound.ActorId != targetActor.ActorId
+                || bound.SessionRid.IsEmpty
+                || string.IsNullOrWhiteSpace(bound.BindingToken)
+                || bound.BindingGeneration == 0
+                || bound.SessionSequence == 0
+                || frame.RouteContext.IsDirectRoute
+                || !frame.RouteContext.IsBoundSessionRoute
+            )
+        )
+            throw new InvalidOperationException(
+                "The accepted Actor bound-session fence is invalid."
+            );
 
         // The application parts remain byte-exact. Local reply and Session replay
         // state that is absent from the frozen record travels in its metadata.
@@ -110,39 +116,56 @@ internal static class ZLinkCanonicalActorAcceptedJournal
         var head = new Pb.FrozenRecord
         {
             Source = boundSession is { } session
-                ? new() { Case4 = new()
+                ? new()
                 {
-                    SourceNodeRid = sourceRid,
-                    SourceNodeGeneration = source.NodeGeneration,
-                    SourceOwnerId = source.OwnerId,
-                    SourceOwnerLeaseGeneration = source.LeaseGeneration,
-                    SourceActorId = session.ActorId,
-                    SourceActorObjectGeneration = session.ActorGeneration,
-                    SourceSessionRid = ByteString.CopyFrom(session.SessionRid.ToBytes()),
-                    SourceBindingGeneration = session.BindingGeneration,
-                    SourceSessionSequence = session.SessionSequence,
-                } }
-                : new() { Case1 = new()
+                    Case4 = new()
+                    {
+                        SourceNodeRid = sourceRid,
+                        SourceNodeGeneration = source.NodeGeneration,
+                        SourceOwnerId = source.OwnerId,
+                        SourceOwnerLeaseGeneration = source.LeaseGeneration,
+                        SourceActorId = session.ActorId,
+                        SourceActorObjectGeneration = session.ActorGeneration,
+                        SourceSessionRid = ByteString.CopyFrom(session.SessionRid.ToBytes()),
+                        SourceBindingGeneration = session.BindingGeneration,
+                        SourceSessionSequence = session.SessionSequence,
+                    },
+                }
+                : new()
                 {
-                    SourceNodeRid = sourceRid,
-                    SourceNodeGeneration = source.NodeGeneration,
-                    SourceOwnerId = source.OwnerId,
-                    SourceOwnerLeaseGeneration = source.LeaseGeneration,
-                } },
-            Metadata = ZLinkMeshMetadataCodec.CreateWireMetadata(new ZLinkMessageMetadata(metadata)),
+                    Case1 = new()
+                    {
+                        SourceNodeRid = sourceRid,
+                        SourceNodeGeneration = source.NodeGeneration,
+                        SourceOwnerId = source.OwnerId,
+                        SourceOwnerLeaseGeneration = source.LeaseGeneration,
+                    },
+                },
+            Metadata = ZLinkMeshMetadataCodec.CreateWireMetadata(
+                new ZLinkMessageMetadata(metadata)
+            ),
             OperationId = new() { High = operation.High, Low = operation.Low },
             Body = request
-                ? new() { Case10 = new() { TargetActor = target, PayloadDescriptor = descriptor } }
-                : new() { Case9 = new() { TargetActor = target, PayloadDescriptor = descriptor } },
+                ? new()
+                {
+                    Case10 = new() { TargetActor = target, PayloadDescriptor = descriptor },
+                }
+                : new()
+                {
+                    Case9 = new() { TargetActor = target, PayloadDescriptor = descriptor },
+                },
         };
         if (request)
         {
             head.OperationKind = Pb.MeshOperationKind.ActorRequest;
             head.ReplyRoute = new() { Case4 = new() { ReplyRouteId = replyRoute } };
         }
-        return new(head, ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
-            (ReadOnlyMemory<byte>[])[frame.Header, frame.Body]
-        ));
+        return new(
+            head,
+            ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
+                (ReadOnlyMemory<byte>[])[frame.Header, frame.Body]
+            )
+        );
     }
 
     internal static ZLinkCanonicalActorAcceptedFrame Decode(
@@ -151,38 +174,76 @@ internal static class ZLinkCanonicalActorAcceptedJournal
     )
     {
         var head = record.Head;
-        var target = head.Body.Case9?.TargetActor ?? head.Body.Case10?.TargetActor
+        var target =
+            head.Body.Case9?.TargetActor
+            ?? head.Body.Case10?.TargetActor
             ?? throw new InvalidDataException("The accepted Actor record kind is invalid.");
         var descriptor = head.Body.Case9?.PayloadDescriptor ?? head.Body.Case10!.PayloadDescriptor;
         ZLinkActorBoundSessionHandoffFence? session = null;
         ZLinkServiceWireCodec.RequestSourceFence source;
         if (head.Source.Case1 is { } node)
-            source = new(node.SourceOwnerId, node.SourceOwnerLeaseGeneration,
-                RoutingId.From(node.SourceNodeRid.Span), node.SourceNodeGeneration);
+            source = new(
+                node.SourceOwnerId,
+                node.SourceOwnerLeaseGeneration,
+                RoutingId.From(node.SourceNodeRid.Span),
+                node.SourceNodeGeneration
+            );
         else if (head.Source.Case4 is { } bound)
         {
-            source = new(bound.SourceOwnerId, bound.SourceOwnerLeaseGeneration,
-                RoutingId.From(bound.SourceNodeRid.Span), bound.SourceNodeGeneration);
-            session = new(bound.SourceActorId, bound.SourceActorObjectGeneration,
-                RoutingId.From(bound.SourceSessionRid.Span), string.Empty,
-                bound.SourceBindingGeneration, bound.SourceSessionSequence);
+            source = new(
+                bound.SourceOwnerId,
+                bound.SourceOwnerLeaseGeneration,
+                RoutingId.From(bound.SourceNodeRid.Span),
+                bound.SourceNodeGeneration
+            );
+            session = new(
+                bound.SourceActorId,
+                bound.SourceActorObjectGeneration,
+                RoutingId.From(bound.SourceSessionRid.Span),
+                string.Empty,
+                bound.SourceBindingGeneration,
+                bound.SourceSessionSequence
+            );
         }
         else
             throw new InvalidDataException("The accepted Actor source kind is invalid.");
 
-        if (!ZLinkServiceWireCodec.IsFrameworkMultipartDescriptor(descriptor)
-            || !ZLinkApplicationPayloadEnvelopeCodec.TrySliceMultipartPayload(record.Payload.GetValueOrDefault(), out var parts)
-            || parts.Count != 2)
-            throw new InvalidDataException("The accepted Actor multipart payload must contain a header and body.");
+        if (
+            !ZLinkServiceWireCodec.IsFrameworkMultipartDescriptor(descriptor)
+            || !ZLinkApplicationPayloadEnvelopeCodec.TrySliceMultipartPayload(
+                record.Payload.GetValueOrDefault(),
+                out var parts
+            )
+            || parts.Count != 2
+        )
+            throw new InvalidDataException(
+                "The accepted Actor multipart payload must contain a header and body."
+            );
         byte[][] streamParts = [parts[0].ToArray(), parts[1].ToArray()];
         var actor = new ZLinkBackendActorRef(
-            RoutingId.From(target.TargetNodeRid.Span), target.ActorId, target.ActorObjectGeneration);
+            RoutingId.From(target.TargetNodeRid.Span),
+            target.ActorId,
+            target.ActorObjectGeneration
+        );
         var metadata = head.Metadata is { } entries
-            ? new ZLinkMessageMetadata(entries.Items.ToDictionary(static entry => entry.Key, static entry => entry.Value, StringComparer.Ordinal))
+            ? new ZLinkMessageMetadata(
+                entries.Items.ToDictionary(
+                    static entry => entry.Key,
+                    static entry => entry.Value,
+                    StringComparer.Ordinal
+                )
+            )
             : ZLinkMessageMetadata.Empty;
         var frame = DecodeFramePayload(
-            ReadReplayFrameMetadata(metadata), streamParts, head, target, metadata,
-            record.MeasureLength(), source, session, arrivalIndex
+            ReadReplayFrameMetadata(metadata),
+            streamParts,
+            head,
+            target,
+            metadata,
+            record.MeasureLength(),
+            source,
+            session,
+            arrivalIndex
         );
         return new(new(frame, source, actor), actor, actor.NodeRid);
     }
@@ -256,7 +317,10 @@ internal static class ZLinkCanonicalActorAcceptedJournal
             capability = reader.Byte() == 1 ? reader.Text8() : null;
         }
         var boundSessionFence = boundSession is { } session
-            ? session with { BindingToken = encoded.IsEmpty ? string.Empty : reader.Text8() }
+            ? session with
+            {
+                BindingToken = encoded.IsEmpty ? string.Empty : reader.Text8(),
+            }
             : null;
         reader.End();
         if (

@@ -121,9 +121,7 @@ public sealed class ClientServerClientAckTests(Xunit.Abstractions.ITestOutputHel
         Assert.Empty(fixture.Failures.Failures);
         using var received = Received.Create();
         Assert.True(fixture.Router.Recv(received));
-        Assert.True(
-            ClientServerControlProbe.TryDecodeLivenessAck(received.Parts, out var id)
-        );
+        Assert.True(ClientServerControlProbe.TryDecodeLivenessAck(received.Parts, out var id));
         Assert.Equal(23UL, id);
         using var duplicate = Received.Create();
         Assert.False(fixture.Router.Recv(duplicate, RecvFlags.DontWait));

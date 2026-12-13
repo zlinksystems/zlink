@@ -125,10 +125,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             var read = Assert.IsType<ZLinkAuthorityReadResult.Found>(
                 await repository.ReadAuthorityAsync(representative, cancellationToken)
             );
-            Assert.Equal(
-                Pb.RelocationPhase.Prepared,
-                read.Snapshot.Relocation?.Phase
-            );
+            Assert.Equal(Pb.RelocationPhase.Prepared, read.Snapshot.Relocation?.Phase);
             Assert.Equal(replaced ? 2UL : 1UL, read.Snapshot.Relocation?.Target?.AttemptGeneration);
             throw Failure;
         }

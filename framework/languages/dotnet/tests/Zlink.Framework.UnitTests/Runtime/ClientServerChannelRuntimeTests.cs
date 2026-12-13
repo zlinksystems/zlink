@@ -1,4 +1,3 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -15,6 +14,7 @@ using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -1746,13 +1746,20 @@ public sealed partial class ClientServerChannelRuntimeTests(
     [InlineData("send", 1_048_576, 1_048_576, 2_097_152)]
     [InlineData("request", 1_048_576, 1_048_576, 2_097_152)]
     public async Task NegotiatedCompleteMessageBoundaryIsEnforcedByClientAndServer(
-        string path, int bound, int serverLimit, int clientLimit)
+        string path,
+        int bound,
+        int serverLimit,
+        int clientLimit
+    )
     {
-        const string sendHex = "08031204776f726b1a084563686f53656e6422106170706c69636174696f6e2f6a736f6e";
-        const string requestHex = "08011204776f726b1a0b4563686f5265717565737422106170706c69636174696f6e2f6a736f6e2a08626f756e64617279";
+        const string sendHex =
+            "08031204776f726b1a084563686f53656e6422106170706c69636174696f6e2f6a736f6e";
+        const string requestHex =
+            "08011204776f726b1a0b4563686f5265717565737422106170706c69636174696f6e2f6a736f6e2a08626f756e64617279";
         var sendHead = Convert.FromHexString(sendHex);
         var requestHead = Convert.FromHexString(requestHex);
-        var rejection = $"The complete ClientServer message exceeds the admitted {bound}-byte bound.";
+        var rejection =
+            $"The complete ClientServer message exceeds the admitted {bound}-byte bound.";
         var timeout = TimeSpan.FromSeconds(5);
 
         await using var server = CreateServer(0, maximumMessageBytes: serverLimit);
@@ -1793,7 +1800,10 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 var requestDenied = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 {
                     var unexpected = await transport.RequestAsync(
-                        Parts(requestHead, bound + 1), timeout, CancellationToken.None);
+                        Parts(requestHead, bound + 1),
+                        timeout,
+                        CancellationToken.None
+                    );
                     ZLinkMessageParts.DisposeAll(unexpected);
                 });
                 Assert.Equal(ZLinkFrameworkErrorKind.Rejected, requestDenied.Kind);
@@ -1801,12 +1811,22 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 Assert.Equal(0, probe.Requests);
 
                 var accepted = await transport.RequestAsync(
-                    Parts(requestHead, bound), timeout, CancellationToken.None);
+                    Parts(requestHead, bound),
+                    timeout,
+                    CancellationToken.None
+                );
                 try
                 {
-                    Assert.Equal(ZLinkMessageKind.Response, ZLinkEnvelopeCodec.DecodeHeader(accepted).Kind);
+                    Assert.Equal(
+                        ZLinkMessageKind.Response,
+                        ZLinkEnvelopeCodec.DecodeHeader(accepted).Kind
+                    );
                     Assert.Equal(2, accepted.Count);
-                    Assert.True(accepted[1].AsReadOnlyMemory().Span.SequenceEqual(JsonBody(bound - requestHead.Length)));
+                    Assert.True(
+                        accepted[1]
+                            .AsReadOnlyMemory()
+                            .Span.SequenceEqual(JsonBody(bound - requestHead.Length))
+                    );
                 }
                 finally
                 {
@@ -1820,8 +1840,12 @@ public sealed partial class ClientServerChannelRuntimeTests(
             var oversized = Parts(requestHead, bound + 1);
             try
             {
-                var rejected = await socket.Request().Messages(oversized).Timeout(timeout)
-                    .Async(CancellationToken.None).Reply;
+                var rejected = await socket
+                    .Request()
+                    .Messages(oversized)
+                    .Timeout(timeout)
+                    .Async(CancellationToken.None)
+                    .Reply;
                 try
                 {
                     var header = ZLinkEnvelopeCodec.DecodeHeader(rejected);
@@ -3466,7 +3490,9 @@ public sealed partial class ClientServerChannelRuntimeTests(
     [InlineData("2A02080B", 4, true)]
     [InlineData("5A4D010500000000000000000B", 13, false)]
     public void ClientServerControlClassification_StaysWithinAllocationBudget(
-        string hex, int length, bool expected
+        string hex,
+        int length,
+        bool expected
     )
     {
         var prefix = Convert.FromHexString(hex);
@@ -3491,7 +3517,10 @@ public sealed partial class ClientServerChannelRuntimeTests(
         var allocated = PerCallAllocation.MinWindow(
             _ =>
             {
-                var decoded = ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out var record);
+                var decoded = ZLinkClientServerControlProtocol.TryDecodeRecord(
+                    parts,
+                    out var record
+                );
                 if (expected ? decoded && record.LivenessProbe?.ProbeId == 11 : !decoded)
                     matches++;
             },
@@ -3524,14 +3553,20 @@ public sealed partial class ClientServerChannelRuntimeTests(
         var allocated = PerCallAllocation.MinWindow(
             _ =>
             {
-                if (ZLinkClientServerControlProtocol.TryDecodeRecord(probes, out var probeRecord)
-                    && probeRecord.LivenessProbe?.ProbeId == 11)
+                if (
+                    ZLinkClientServerControlProtocol.TryDecodeRecord(probes, out var probeRecord)
+                    && probeRecord.LivenessProbe?.ProbeId == 11
+                )
                     matches++;
-                if (ZLinkClientServerControlProtocol.TryDecodeRecord(acks, out var ackRecord)
-                    && ackRecord.LivenessAck?.ProbeId == 11)
+                if (
+                    ZLinkClientServerControlProtocol.TryDecodeRecord(acks, out var ackRecord)
+                    && ackRecord.LivenessAck?.ProbeId == 11
+                )
                     matches++;
-                if (ZLinkClientServerControlProtocol.TryDecodeRecord(rejects, out var rejectRecord)
-                    && rejectRecord.Reject?.Reason == Pb.RejectReason.ProtocolVersionUnsupported)
+                if (
+                    ZLinkClientServerControlProtocol.TryDecodeRecord(rejects, out var rejectRecord)
+                    && rejectRecord.Reject?.Reason == Pb.RejectReason.ProtocolVersionUnsupported
+                )
                     matches++;
             },
             iterations,
@@ -3554,7 +3589,8 @@ public sealed partial class ClientServerChannelRuntimeTests(
 
         const int iterations = 16;
         var allocated = PerCallAllocation.MinWindow(
-            _iteration => ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out _), iterations
+            _iteration => ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out _),
+            iterations
         );
         Assert.InRange(allocated, 0, (long)InvalidControlAllocationLimit * iterations);
     }
@@ -3596,9 +3632,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 "tcp://127.0.0.1:7002"
             )
         );
-        Assert.True(
-            ClientServerControlProbe.TryDecodeAdmission([admit], out var decodedAdmission)
-        );
+        Assert.True(ClientServerControlProbe.TryDecodeAdmission([admit], out var decodedAdmission));
         Assert.Equal(RoutingId.From("server-a"), decodedAdmission!.ServerRid);
         Assert.Equal(3UL, decodedAdmission.LifecycleGeneration);
         Assert.Equal(7UL, decodedAdmission.DescriptorRevision);
@@ -3614,32 +3648,24 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 State = ZLinkFrameworkRuntimeState.Draining,
             }
         );
-        Assert.True(
-            ClientServerControlProbe.TryDecodeUpdate([update], out var decodedUpdate)
-        );
+        Assert.True(ClientServerControlProbe.TryDecodeUpdate([update], out var decodedUpdate));
         Assert.Equal(8UL, decodedUpdate!.DescriptorRevision);
         Assert.Equal(0, decodedUpdate.Weight);
         Assert.Equal(ZLinkFrameworkRuntimeState.Draining, decodedUpdate.State);
 
         using var probe = ZLinkClientServerControlProtocol.EncodeLivenessProbe(11);
-        Assert.Equal(
-            "2A02080B",
-            Convert.ToHexString(probe.AsReadOnlyMemory().Span)
-        );
-        Assert.True(
-            ClientServerControlProbe.TryDecodeLivenessProbe([probe], out var probeId)
-        );
+        Assert.Equal("2A02080B", Convert.ToHexString(probe.AsReadOnlyMemory().Span));
+        Assert.True(ClientServerControlProbe.TryDecodeLivenessProbe([probe], out var probeId));
         Assert.Equal(11UL, probeId);
 
         using var ack = ZLinkClientServerControlProtocol.EncodeLivenessAck(11);
-        Assert.Equal(
-            "3202080B",
-            Convert.ToHexString(ack.AsReadOnlyMemory().Span)
-        );
+        Assert.Equal("3202080B", Convert.ToHexString(ack.AsReadOnlyMemory().Span));
         Assert.True(ClientServerControlProbe.TryDecodeLivenessAck([ack], out var ackId));
         Assert.Equal(11UL, ackId);
 
-        using var reject = ZLinkClientServerControlProtocol.EncodeReject(Pb.RejectReason.ProtocolVersionUnsupported);
+        using var reject = ZLinkClientServerControlProtocol.EncodeReject(
+            Pb.RejectReason.ProtocolVersionUnsupported
+        );
         Assert.Equal("1A020802", Convert.ToHexString(reject.AsReadOnlyMemory().Span));
         Assert.True(ClientServerControlProbe.TryDecodeReject([reject], out var reason));
         Assert.Equal(Pb.RejectReason.ProtocolVersionUnsupported, reason);
@@ -3916,10 +3942,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             TimeSpan.FromSeconds(2)
         );
         Assert.True(
-            ClientServerControlProbe.TryDecodeLivenessProbe(
-                delivered.Parts,
-                out var probeId
-            )
+            ClientServerControlProbe.TryDecodeLivenessProbe(delivered.Parts, out var probeId)
         );
         Assert.Equal(17UL, probeId);
     }
@@ -4083,10 +4106,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 TimeSpan.FromSeconds(5)
             );
             Assert.True(
-                ClientServerControlProbe.TryDecodeLivenessProbe(
-                    first.Parts,
-                    out var firstId
-                )
+                ClientServerControlProbe.TryDecodeLivenessProbe(first.Parts, out var firstId)
             );
             Assert.NotNull(first.ReplyToken);
             Assert.NotEqual(0UL, firstId);
@@ -4098,10 +4118,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 TimeSpan.FromSeconds(5)
             );
             Assert.True(
-                ClientServerControlProbe.TryDecodeLivenessProbe(
-                    second.Parts,
-                    out var secondId
-                )
+                ClientServerControlProbe.TryDecodeLivenessProbe(second.Parts, out var secondId)
             );
             Assert.NotNull(second.ReplyToken);
             Assert.Equal(firstId, secondId);
@@ -4188,10 +4205,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
                     TimeSpan.FromSeconds(5)
                 );
                 Assert.True(
-                    ClientServerControlProbe.TryDecodeLivenessProbe(
-                        probe.Parts,
-                        out var probeId
-                    )
+                    ClientServerControlProbe.TryDecodeLivenessProbe(probe.Parts, out var probeId)
                 );
                 Assert.NotEqual(previousId, probeId);
                 Assert.NotEqual(0UL, probeId);
@@ -4330,9 +4344,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 )
             )
             {
-                Assert.True(
-                    ClientServerControlProbe.TryDecodeHello(firstHello.Parts, out _)
-                );
+                Assert.True(ClientServerControlProbe.TryDecodeHello(firstHello.Parts, out _));
                 clientRid =
                     firstHello.RoutingId
                     ?? throw new InvalidOperationException("missing client routing id");
@@ -4651,9 +4663,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             }
             using (secondHello)
             {
-                Assert.True(
-                    ClientServerControlProbe.TryDecodeHello(secondHello.Parts, out _)
-                );
+                Assert.True(ClientServerControlProbe.TryDecodeHello(secondHello.Parts, out _));
                 // Core owns the endpoint reconnect (transport liveness §6): the
                 // framework restarts only the service handshake, so the Hello
                 // arrives on the same selected route.
@@ -4715,9 +4725,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
         var parts = await replies;
         try
         {
-            Assert.True(
-                ClientServerControlProbe.TryDecodeLivenessAck(parts[0], out var probeId)
-            );
+            Assert.True(ClientServerControlProbe.TryDecodeLivenessAck(parts[0], out var probeId));
             Assert.Equal(17UL, probeId);
             Assert.True(ClientServerControlProbe.TryDecodeAdmission(parts[1], out _));
         }
@@ -4774,9 +4782,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
 
     private static ulong ReplyLivenessProbe(Received probe)
     {
-        Assert.True(
-            ClientServerControlProbe.TryDecodeLivenessProbe(probe.Parts, out var probeId)
-        );
+        Assert.True(ClientServerControlProbe.TryDecodeLivenessProbe(probe.Parts, out var probeId));
         Assert.NotEqual(0UL, probeId);
         Assert.NotNull(probe.ReplyToken);
         using var ack = ZLinkClientServerControlProtocol.EncodeLivenessAck(probeId);
@@ -5250,11 +5256,11 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 }
 
-
 internal static class ClientServerControlProbe
 {
     internal static bool TryDecodeHello(
-        IReadOnlyList<Message> parts, out ZLinkClientServerControlProtocol.Hello? hello
+        IReadOnlyList<Message> parts,
+        out ZLinkClientServerControlProtocol.Hello? hello
     )
     {
         hello = ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out var record)
@@ -5264,7 +5270,8 @@ internal static class ClientServerControlProbe
     }
 
     internal static bool TryDecodeAdmission(
-        IReadOnlyList<Message> parts, out ZLinkClientServerControlProtocol.Admission? admission
+        IReadOnlyList<Message> parts,
+        out ZLinkClientServerControlProtocol.Admission? admission
     )
     {
         admission = ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out var record)
@@ -5274,7 +5281,8 @@ internal static class ClientServerControlProbe
     }
 
     internal static bool TryDecodeUpdate(
-        IReadOnlyList<Message> parts, out ZLinkClientServerControlProtocol.Admission? update
+        IReadOnlyList<Message> parts,
+        out ZLinkClientServerControlProtocol.Admission? update
     )
     {
         update = ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out var record)

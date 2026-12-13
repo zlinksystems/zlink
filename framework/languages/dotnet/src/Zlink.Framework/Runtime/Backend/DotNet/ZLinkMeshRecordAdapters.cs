@@ -2,8 +2,8 @@ using Google.Protobuf;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
-using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Zlink.Framework.Runtime.Spots;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Backend.DotNet;
@@ -108,7 +108,10 @@ internal static class ZLinkMeshRecordAdapters
         if (
             parts.Count == 0
             || !ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                parts[0].AsReadOnlySpan(), parts.Count, out var wire, out _,
+                parts[0].AsReadOnlySpan(),
+                parts.Count,
+                out var wire,
+                out _,
                 parts.Count == 2 ? parts[1].Size : null
             )
             || wire.ActorJoin is not { } body
@@ -207,14 +210,20 @@ internal static class ZLinkMeshRecordAdapters
         var boundSession = send?.BoundSessionTail ?? request?.BoundSessionTail;
         // A first-hop Actor client addresses the current mailbox. Bound
         // Session and followed packets retain the exact incoming incarnation.
-        var target = boundSession is not null || record.MessageFollowHopCount != 0
-            ? send?.TargetActor ?? request?.TargetActor
-            : null;
-        var actorRef = target is not null
-            ? new ActorRef(target.ActorId, target.ActorObjectGeneration, ownerActor.MeshName, ownerActor.NodeRid)
-            : packet is null && record.SourceActor.ActorId is { Length: > 0 }
-                ? record.SourceActor
-                : ownerActor;
+        var target =
+            boundSession is not null || record.MessageFollowHopCount != 0
+                ? send?.TargetActor ?? request?.TargetActor
+                : null;
+        var actorRef =
+            target is not null
+                ? new ActorRef(
+                    target.ActorId,
+                    target.ActorObjectGeneration,
+                    ownerActor.MeshName,
+                    ownerActor.NodeRid
+                )
+            : packet is null && record.SourceActor.ActorId is { Length: > 0 } ? record.SourceActor
+            : ownerActor;
         if (actorRef.ActorId is not { Length: > 0 })
             return Array.Empty<ZLinkBackendActorPart>();
 
@@ -222,11 +231,10 @@ internal static class ZLinkMeshRecordAdapters
         // RequestId is the source-allocated reply route (wire correlation).
         // OperationId remains the independent durable dedupe identity.
         var flags = record.Kind == MeshRecordKind.ActorRequest ? 1u : 0u;
-        var sourceSession = boundSession is not null
-            ? RoutingId.From(boundSession.SourceSessionRid.Span)
-            : string.IsNullOrEmpty(record.SourceSpotId)
-                ? default
-                : ZLinkSpotId.ToNativeRoutingId(record.SourceSpotId);
+        var sourceSession =
+            boundSession is not null ? RoutingId.From(boundSession.SourceSessionRid.Span)
+            : string.IsNullOrEmpty(record.SourceSpotId) ? default
+            : ZLinkSpotId.ToNativeRoutingId(record.SourceSpotId);
         var routeContext = new ZLinkBackendActorRouteContext(
             record.OperationId,
             record.MessageFollowHopCount,

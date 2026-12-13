@@ -4,7 +4,6 @@ using Google.Protobuf;
 using Zlink.Framework.Contracts.Streams;
 using Zlink.Framework.Runtime.Protocol.ChannelHeaderV1;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
-
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Messaging;
@@ -25,7 +24,8 @@ internal static class ZLinkMeshMetadataCodec
             return null;
         var frame = new Pb.MetadataFrame();
         frame.Items.AddRange(
-            values.OrderBy(static pair => pair.Key, Utf8ByteComparer)
+            values
+                .OrderBy(static pair => pair.Key, Utf8ByteComparer)
                 .Select(static pair => new Pb.MetadataEntry { Key = pair.Key, Value = pair.Value })
         );
         return frame;
@@ -34,14 +34,20 @@ internal static class ZLinkMeshMetadataCodec
     internal static ZLinkMessageMetadata ProjectWireMetadata(Pb.MetadataFrame? frame) =>
         frame is null
             ? ZLinkMessageMetadata.Empty
-            : new ZLinkMessageMetadata(frame.Items.ToDictionary(
-                static entry => entry.Key, static entry => entry.Value, StringComparer.Ordinal
-            ));
+            : new ZLinkMessageMetadata(
+                frame.Items.ToDictionary(
+                    static entry => entry.Key,
+                    static entry => entry.Value,
+                    StringComparer.Ordinal
+                )
+            );
 
     internal static void ValidateWireMetadata(Pb.MetadataFrame? frame)
     {
         if (frame is not null && ServiceWireValidator.Validate(frame) is { } error)
-            throw new ArgumentException($"Invalid application metadata at {error.Field} ({error.Rule}).");
+            throw new ArgumentException(
+                $"Invalid application metadata at {error.Field} ({error.Rule})."
+            );
     }
 
     private static int CompareUtf8CodePoints(string left, string right)

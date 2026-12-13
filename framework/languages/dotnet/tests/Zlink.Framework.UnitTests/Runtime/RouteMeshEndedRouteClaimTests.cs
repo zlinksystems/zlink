@@ -1,10 +1,10 @@
-using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Diagnostics;
 using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit.Abstractions;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -105,14 +105,7 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         var rid = RoutingId.From("selected-peer");
         node.ApplySelectedRoutes([new RouterRoute(rid, 2)]);
 
-        foreach (
-            var command in new[]
-            {
-                WireCommand.Hello,
-                WireCommand.Admit,
-                WireCommand.Reject,
-            }
-        )
+        foreach (var command in new[] { WireCommand.Hello, WireCommand.Admit, WireCommand.Reject })
         {
             Assert.False(node.TryClaimIngressSource(rid, 1, command, out _));
             Assert.True(node.TryClaimIngressSource(rid, 2, command, out _));
@@ -187,7 +180,11 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         try
         {
             var wire = ZLinkManagedMeshNode.CreateApplicationWire(
-                WireCommand.ChannelSend, 0, ChannelName, parts, default
+                WireCommand.ChannelSend,
+                0,
+                ChannelName,
+                parts,
+                default
             );
             try
             {
@@ -436,7 +433,10 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
             if (
                 hold is null
                 && ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                    result.FirstPart().AsReadOnlySpan(), result.Parts.Count, out var wire, out _,
+                    result.FirstPart().AsReadOnlySpan(),
+                    result.Parts.Count,
+                    out var wire,
+                    out _,
                     result.Parts.Count == 2 ? result.Parts[1].Size : null
                 )
                 && wire.ChannelSend is not null

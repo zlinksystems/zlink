@@ -51,9 +51,10 @@ internal sealed class ZLinkRelocationTransferPayload
         if (effectiveChunkLimit <= 0)
             throw new ArgumentOutOfRangeException(nameof(effectiveChunkLimit));
         var logicalStream = envelope.CanonicalLogicalStream;
-        var encoded = !logicalStream.IsEmpty && logicalStream.IsSingleSegment
-            ? logicalStream.First
-            : ZLinkRelocationEnvelopeCodec.Encode(envelope);
+        var encoded =
+            !logicalStream.IsEmpty && logicalStream.IsSingleSegment
+                ? logicalStream.First
+                : ZLinkRelocationEnvelopeCodec.Encode(envelope);
         if (encoded.IsEmpty)
             throw new InvalidOperationException("The relocation logical stream is empty.");
         var chunkBytes = Math.Min(
@@ -92,8 +93,9 @@ internal sealed class ZLinkRelocationChunkAssembler : IDisposable
     private readonly ServiceWireValidator.RelocationStreamValidator _validator;
     private readonly ZLinkStateLane _lane = new();
     private readonly List<ReadOnlyMemory<byte>> _chunks = [];
-    private readonly TaskCompletionSource<ZLinkRelocationEnvelope> _completed =
-        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<ZLinkRelocationEnvelope> _completed = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
 
     internal ZLinkRelocationChunkAssembler(ulong totalLength, uint chunkCount, uint checksumCrc32c)
     {
@@ -103,7 +105,9 @@ internal sealed class ZLinkRelocationChunkAssembler : IDisposable
             || chunkCount is 0
             || chunkCount > ZLinkServiceWireCodec.RelocationChunkCountBound
         )
-            throw new ZLinkRelocationDataLostException("The relocation payload manifest bounds are invalid.");
+            throw new ZLinkRelocationDataLostException(
+                "The relocation payload manifest bounds are invalid."
+            );
         TotalLength = totalLength;
         ChunkCount = chunkCount;
         ChecksumCrc32c = checksumCrc32c;
@@ -119,47 +123,62 @@ internal sealed class ZLinkRelocationChunkAssembler : IDisposable
     internal Task<ZLinkRelocationEnvelope> Completed => _completed.Task;
 
     internal void Fail(Exception failure) =>
-        AwaitStateLane(_lane.RunAsync(() =>
-        {
-            _validator.Dispose();
-            _completed.TrySetException(failure);
-        }));
+        AwaitStateLane(
+            _lane.RunAsync(() =>
+            {
+                _validator.Dispose();
+                _completed.TrySetException(failure);
+            })
+        );
 
     public void Dispose() => AwaitStateLane(_lane.RunAsync(_validator.Dispose));
 
     /// <summary>Feeds the next ordered chunk to the validator while its owner retains the bytes.</summary>
     internal void Append(uint ordinal, ReadOnlyMemory<byte> data) =>
-        AwaitStateLane(_lane.RunAsync(() =>
-        {
-            if (ordinal < _chunks.Count)
+        AwaitStateLane(
+            _lane.RunAsync(() =>
             {
-                if (data.Length != _chunks[checked((int)ordinal)].Length)
-                    throw new ZLinkRelocationDataLostException("A duplicate relocation chunk changed its length.");
-                return;
-            }
-            if (ordinal != _chunks.Count || ordinal >= ChunkCount || data.IsEmpty)
-                throw new ZLinkRelocationDataLostException("A relocation chunk violated its declared manifest.");
-
-            try
-            {
-                var error = _validator.Push(data.Span);
-                if (error is null && ordinal + 1 == ChunkCount)
-                    error = _validator.Finish();
-                if (error is { } failure)
+                if (ordinal < _chunks.Count)
+                {
+                    if (data.Length != _chunks[checked((int)ordinal)].Length)
+                        throw new ZLinkRelocationDataLostException(
+                            "A duplicate relocation chunk changed its length."
+                        );
+                    return;
+                }
+                if (ordinal != _chunks.Count || ordinal >= ChunkCount || data.IsEmpty)
                     throw new ZLinkRelocationDataLostException(
-                        $"Invalid relocation logical stream at {failure.Field} ({failure.Rule}).");
-                _chunks.Add(data);
-                if (ordinal + 1 == ChunkCount)
-                    _completed.TrySetResult(_projection.Complete(default) with
-                    {
-                        CanonicalLogicalStream = OwnedStream(),
-                    });
-            }
-            catch (Exception error) when (error is InvalidDataException or ArgumentException or OverflowException)
-            {
-                throw new ZLinkRelocationDataLostException("The direct relocation logical stream is invalid.", error);
-            }
-        }));
+                        "A relocation chunk violated its declared manifest."
+                    );
+
+                try
+                {
+                    var error = _validator.Push(data.Span);
+                    if (error is null && ordinal + 1 == ChunkCount)
+                        error = _validator.Finish();
+                    if (error is { } failure)
+                        throw new ZLinkRelocationDataLostException(
+                            $"Invalid relocation logical stream at {failure.Field} ({failure.Rule})."
+                        );
+                    _chunks.Add(data);
+                    if (ordinal + 1 == ChunkCount)
+                        _completed.TrySetResult(
+                            _projection.Complete(default) with
+                            {
+                                CanonicalLogicalStream = OwnedStream(),
+                            }
+                        );
+                }
+                catch (Exception error)
+                    when (error is InvalidDataException or ArgumentException or OverflowException)
+                {
+                    throw new ZLinkRelocationDataLostException(
+                        "The direct relocation logical stream is invalid.",
+                        error
+                    );
+                }
+            })
+        );
 
     private ReadOnlySequence<byte> OwnedStream()
     {
@@ -201,7 +220,9 @@ internal sealed class ZLinkRelocationChunkAssembler : IDisposable
 /// </summary>
 internal static class ZLinkRelocationBoundaryBatch
 {
-    internal static uint EncodeAndComputeChecksum(ZLinkServiceWireCodec.RelocationDataRecord[] records)
+    internal static uint EncodeAndComputeChecksum(
+        ZLinkServiceWireCodec.RelocationDataRecord[] records
+    )
     {
         var crc = uint.MaxValue;
         for (var index = 0; index < records.Length; index++)

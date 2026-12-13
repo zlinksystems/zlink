@@ -59,7 +59,9 @@ internal static class ZLinkActorRelocationSourceFenceCodec
             if (ReadU32(encoded, ref offset) != Magic)
                 throw new InvalidDataException();
             if (ReadU8(encoded, ref offset) != Version)
-                throw new InvalidDataException("The standalone Actor source fence version is invalid.");
+                throw new InvalidDataException(
+                    "The standalone Actor source fence version is invalid."
+                );
             var ownerLength = ReadU16(encoded, ref offset);
             var owner = StrictUtf8.GetString(Read(encoded, ref offset, ownerLength));
             var ownerLease = ReadU64(encoded, ref offset);

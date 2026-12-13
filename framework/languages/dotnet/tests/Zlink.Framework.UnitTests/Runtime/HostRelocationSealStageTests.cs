@@ -278,7 +278,9 @@ public sealed partial class HostRelocationSealStageTests
             BindingGeneration = 1,
         };
 
-        var error = Zlink.Framework.Runtime.Protocol.ServiceWire.ServiceWireValidator.Validate(binding);
+        var error = Zlink.Framework.Runtime.Protocol.ServiceWire.ServiceWireValidator.Validate(
+            binding
+        );
 
         Assert.Equal("nonzero-u64", error?.Rule);
         Assert.Equal("sessionOwnerNodeGeneration", error?.Field);

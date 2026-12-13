@@ -149,8 +149,10 @@ internal sealed class ZLinkClientServerDispatcher(
         ZLinkApplicationJobQueueLease admission
     )
     {
-        if (header?.ChannelName != channelName
-            || header.Kind is not (ZLinkMessageKind.Command or ZLinkMessageKind.Request))
+        if (
+            header?.ChannelName != channelName
+            || header.Kind is not (ZLinkMessageKind.Command or ZLinkMessageKind.Request)
+        )
             return;
 
         using var flow = ZLinkFlowContext.Enter(

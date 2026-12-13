@@ -30,7 +30,10 @@ internal static partial class ZLinkRelocationTreeStore
         try
         {
             long sourceLength;
-            if (envelope.CanonicalLogicalStream.IsEmpty || !envelope.CanonicalLogicalStream.IsSingleSegment)
+            if (
+                envelope.CanonicalLogicalStream.IsEmpty
+                || !envelope.CanonicalLogicalStream.IsSingleSegment
+            )
             {
                 logicalPath = Path.GetTempFileName();
                 await using (
@@ -128,7 +131,10 @@ internal static partial class ZLinkRelocationTreeStore
                     var dataLength = checked(
                         (int)Math.Min(ChunkBytes, input.Length - input.Position)
                     );
-                    var encodedLength = MeasureChunkEncodedLength(checked((uint)globalOrder), dataLength);
+                    var encodedLength = MeasureChunkEncodedLength(
+                        checked((uint)globalOrder),
+                        dataLength
+                    );
                     if (
                         pending.Count == MaxConcurrentComponentIo
                         || pending.Count != 0 && pendingBytes > MaxComponentIoBytes - encodedLength
@@ -346,7 +352,10 @@ internal static partial class ZLinkRelocationTreeStore
 
             if (
                 !manifest.CanonicalSlices
-                && (logicalLength != manifest.LogicalLength || ~logicalCrcState != manifest.LogicalChecksumCrc32c)
+                && (
+                    logicalLength != manifest.LogicalLength
+                    || ~logicalCrcState != manifest.LogicalChecksumCrc32c
+                )
             )
                 throw DataLost("Relocation participant component stream is invalid.");
 
@@ -367,7 +376,11 @@ internal static partial class ZLinkRelocationTreeStore
             }
             if (manifest.CanonicalSlices)
             {
-                var decoded = ZLinkRelocationEnvelopeCodec.Decode(input, manifest.InventoryDigest, (manifest.LogicalLength, manifest.LogicalChecksumCrc32c));
+                var decoded = ZLinkRelocationEnvelopeCodec.Decode(
+                    input,
+                    manifest.InventoryDigest,
+                    (manifest.LogicalLength, manifest.LogicalChecksumCrc32c)
+                );
                 if (
                     decoded.AggregateId != manifest.AggregateId
                     || !decoded.InventoryDigest.Span.SequenceEqual(manifest.InventoryDigest.Span)
@@ -416,7 +429,8 @@ internal static partial class ZLinkRelocationTreeStore
                 chunks.Length
             );
         }
-        catch (Exception error) when (error is InvalidDataException or EndOfStreamException or OverflowException)
+        catch (Exception error)
+            when (error is InvalidDataException or EndOfStreamException or OverflowException)
         {
             throw DataLost("Relocation participant component stream is malformed.", error);
         }

@@ -1,4 +1,3 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
@@ -11,6 +10,7 @@ using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -107,9 +107,9 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             // The whole ingress path: a real mesh connection delivers the record to a
             // real node whose handler is the one the Spot node runtime registered.
-            var handler = Assert.IsType<
-                Func<RoutingId, Pb.BoundSessionSend, byte[], ValueTask>
-            >(node.BoundSessionSendHandler);
+            var handler = Assert.IsType<Func<RoutingId, Pb.BoundSessionSend, byte[], ValueTask>>(
+                node.BoundSessionSendHandler
+            );
             var pushFrame = ZLinkStreamFrameCodec.Encode(
                 ZLinkStreamProtocolDefaults.EncodeHeader(CreateHeader("push-terminal")).Span,
                 [1]

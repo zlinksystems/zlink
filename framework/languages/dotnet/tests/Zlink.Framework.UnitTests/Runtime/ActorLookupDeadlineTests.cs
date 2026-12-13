@@ -1,7 +1,7 @@
 using System.Text.Json.Nodes;
+using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Locations;
-using Zlink.Framework.LocationProvider;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -86,9 +86,10 @@ public sealed partial class EntrySpotActorDispatchTests
         var row = JsonNode.Parse(original.Bytes.Span)!.AsObject();
         var payload = corruption == "wrongMagic" ? "XLAU"u8.ToArray() : "ZLAU"u8.ToArray();
         row["payload"] = Convert.ToBase64String(payload);
-        var corrupt = corruption == "corruptJson"
-            ? "{"u8.ToArray()
-            : System.Text.Encoding.UTF8.GetBytes(row.ToJsonString());
+        var corrupt =
+            corruption == "corruptJson"
+                ? "{"u8.ToArray()
+                : System.Text.Encoding.UTF8.GetBytes(row.ToJsonString());
         var written = Assert.IsType<ZLinkStoreWriteResult.Applied>(
             await store.WriteAsync(
                 new(
@@ -101,7 +102,8 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             var repository = new ZLinkProviderLocationRepository(store);
             var resolver = new ZLinkStoreLocationResolvers(
-                repository, new ZLinkOwnerLeaseTracker(repository, new ZLinkLocationOptions())
+                repository,
+                new ZLinkOwnerLeaseTracker(repository, new ZLinkLocationOptions())
             );
             var routeFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                 resolver.ResolveActorRowAsync(new ZLinkActorLocationKey(actor.ActorId)).AsTask()
@@ -114,11 +116,15 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.Equal(ZLinkFrameworkErrorKind.DataLost, failure.Kind);
             var destroyFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                 manager
-                    .DestroyAsync(new ActorRef(actor.ActorId, actor.Generation, "entry", actor.NodeRid))
+                    .DestroyAsync(
+                        new ActorRef(actor.ActorId, actor.Generation, "entry", actor.NodeRid)
+                    )
                     .AsTask()
             );
             Assert.Equal(ZLinkFrameworkErrorKind.DataLost, destroyFailure.Kind);
-            var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(key)).Value;
+            var retained = Assert
+                .IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(key))
+                .Value;
             Assert.Equal(written.PutVersions[key], retained.Version);
             Assert.Equal(corrupt, retained.Bytes.ToArray());
         }

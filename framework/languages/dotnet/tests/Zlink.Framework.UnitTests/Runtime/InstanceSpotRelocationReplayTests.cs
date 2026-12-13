@@ -1,18 +1,19 @@
 using Google.Protobuf;
-using Zlink.Framework.Runtime.Protocol.ServiceWire;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed partial class EntrySpotActorDispatchTests
 {
     private const string RelocatedRoomType = "Tests.InstanceSpot";
+
     [Theory]
     [InlineData(false, 0)]
     [InlineData(true, 0)]
@@ -48,25 +49,52 @@ public sealed partial class EntrySpotActorDispatchTests
                     await activation.TrySealRelocationAsync()
                 );
                 using var stream = new MemoryStream();
-                ZLinkRelocationEnvelopeCodec.WriteStreamRoot(stream,
+                ZLinkRelocationEnvelopeCodec.WriteStreamRoot(
+                    stream,
                     new Guid("00000000-0000-0001-0000-000000000002"),
-                    new((byte)ZLinkPlacementObjectKind.InstanceSpot, RelocatedRoomType, "room", 17, 0), 0);
-                ZLinkRelocationEnvelopeCodec.WriteStreamRecord(stream, new()
-                {
-                    ApplicationState = new() { ParticipantId = 1 },
-                }, default);
+                    new(
+                        (byte)ZLinkPlacementObjectKind.InstanceSpot,
+                        RelocatedRoomType,
+                        "room",
+                        17,
+                        0
+                    ),
+                    0
+                );
+                ZLinkRelocationEnvelopeCodec.WriteStreamRecord(
+                    stream,
+                    new() { ApplicationState = new() { ParticipantId = 1 } },
+                    default
+                );
                 if (!relay)
                 {
-                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, 1, new(1, RelocatedRoomRecord(false)));
-                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, 1, new(2, RelocatedRoomRecord(true)));
+                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(
+                        stream,
+                        1,
+                        new(1, RelocatedRoomRecord(false))
+                    );
+                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(
+                        stream,
+                        1,
+                        new(2, RelocatedRoomRecord(true))
+                    );
                 }
                 else if (replayedPrefixCount > 0)
                 {
-                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, 1, new(5, RelocatedRoomRecord(false)));
+                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(
+                        stream,
+                        1,
+                        new(5, RelocatedRoomRecord(false))
+                    );
                 }
                 var encoded = stream.ToArray();
-                var envelope = ZLinkRelocationEnvelopeCodec.DecodeOwned(encoded,
-                    expectedStream: ((ulong)encoded.Length, GeneratedRelocationCodecConformanceTests.ReferenceCrc32C(encoded)));
+                var envelope = ZLinkRelocationEnvelopeCodec.DecodeOwned(
+                    encoded,
+                    expectedStream: (
+                        (ulong)encoded.Length,
+                        GeneratedRelocationCodecConformanceTests.ReferenceCrc32C(encoded)
+                    )
+                );
                 var stage = new TargetStage(
                     target,
                     prepared,
@@ -142,8 +170,14 @@ public sealed partial class EntrySpotActorDispatchTests
                     );
                     Assert.Equal(data.FrozenRecord.Head, held[0].RequireFrozenRecord().Head);
                     Assert.Equal(request.FrozenRecord.Head, held[1].RequireFrozenRecord().Head);
-                    Assert.Equal(data.FrozenRecord.Payload!.Value.ToArray(), held[0].Payload.ToArray());
-                    Assert.Equal(request.FrozenRecord.Payload!.Value.ToArray(), held[1].Payload.ToArray());
+                    Assert.Equal(
+                        data.FrozenRecord.Payload!.Value.ToArray(),
+                        held[0].Payload.ToArray()
+                    );
+                    Assert.Equal(
+                        request.FrozenRecord.Payload!.Value.ToArray(),
+                        held[1].Payload.ToArray()
+                    );
                 }
                 var spot = Assert.IsType<RelocatedRoomSpot>(activation.Spot);
                 Assert.Empty(spot.Deliveries);
@@ -156,7 +190,10 @@ public sealed partial class EntrySpotActorDispatchTests
                 )
                 {
                     var journal = ZLinkSpotActivation.DecodeRelocationReplayRecord(job, "entry");
-                    Assert.Contains(journal.Metadata!.Items, static item => item.Key == "k" && item.Value == "v");
+                    Assert.Contains(
+                        journal.Metadata!.Items,
+                        static item => item.Key == "k" && item.Value == "v"
+                    );
                     Assert.Equal("source-room", journal.SpotId);
                     var delivery = await activation.AdmitAcceptedRelocationJobAsync(
                         job,
@@ -281,7 +318,10 @@ public sealed partial class EntrySpotActorDispatchTests
             RoutingId.From(route.TargetNodeRid.Span),
             0
         );
-        var wire = Assert.Single(Assert.Single(saved.Participants).AcceptedJobs).RequireFrozenRecord().Head;
+        var wire = Assert
+            .Single(Assert.Single(saved.Participants).AcceptedJobs)
+            .RequireFrozenRecord()
+            .Head;
         Assert.Equal(Pb.FrozenRecordBody.SelectedCaseOneofCase.Case14, wire.Body.SelectedCaseCase);
         Assert.Equal(request, wire.HasOperationKind);
         if (request)
@@ -289,12 +329,24 @@ public sealed partial class EntrySpotActorDispatchTests
         Assert.Equal(operation.High, wire.OperationId?.High ?? 0);
         Assert.Equal(operation.Low, wire.OperationId?.Low ?? 0);
         var instance = wire.Body.Case14;
-        Assert.Equal(route.Authority.ObjectGeneration, instance.Route.Case1.Authority.ObjectGeneration);
+        Assert.Equal(
+            route.Authority.ObjectGeneration,
+            instance.Route.Case1.Authority.ObjectGeneration
+        );
         Assert.Equal(route.Authority.OwnerId, instance.Route.Case1.Authority.OwnerId);
-        Assert.Equal(route.Authority.AuthorityOwnerGeneration, instance.Route.Case1.Authority.AuthorityOwnerGeneration);
-        Assert.Equal(route.Authority.LeaseGeneration, instance.Route.Case1.Authority.LeaseGeneration);
+        Assert.Equal(
+            route.Authority.AuthorityOwnerGeneration,
+            instance.Route.Case1.Authority.AuthorityOwnerGeneration
+        );
+        Assert.Equal(
+            route.Authority.LeaseGeneration,
+            instance.Route.Case1.Authority.LeaseGeneration
+        );
         Assert.Equal(route.Authority.StoreVersion, instance.Route.Case1.Authority.StoreVersion);
-        Assert.Equal(request ? Pb.InstanceOperationKind.Request : Pb.InstanceOperationKind.Send, instance.OperationKind);
+        Assert.Equal(
+            request ? Pb.InstanceOperationKind.Request : Pb.InstanceOperationKind.Send,
+            instance.OperationKind
+        );
     }
 
     private static Pb.InstanceRouteV1.Types.Case1 RelocatedRoomRoute() =>
@@ -355,37 +407,58 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             descriptor = ZLinkServiceWireCodec.FrameworkMultipartDescriptor();
             payload = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
-                (ReadOnlyMemory<byte>[])[header.ToArray(), payload]);
+                (ReadOnlyMemory<byte>[])[header.ToArray(), payload]
+            );
         }
         var head = new Pb.FrozenRecord
         {
-            Source = new() { Case2 = new()
+            Source = new()
             {
-                SourceNodeRid = ByteString.CopyFromUtf8("source"),
-                SourceNodeGeneration = 7,
-                SourceOwnerId = "source-owner",
-                SourceOwnerLeaseGeneration = 11,
-                SourceSpotId = "source-room",
-            } },
-            Metadata = new() { Items = { new Pb.MetadataEntry { Key = "k", Value = "v" } } },
-            Body = new() { Case14 = new()
-            {
-                Route = new() { Case1 = new()
+                Case2 = new()
                 {
-                    TargetNodeRid = ByteString.CopyFromUtf8("target"),
-                    TargetNodeGeneration = 13,
-                    TargetSpotId = "room",
-                    Authority = new()
+                    SourceNodeRid = ByteString.CopyFromUtf8("source"),
+                    SourceNodeGeneration = 7,
+                    SourceOwnerId = "source-owner",
+                    SourceOwnerLeaseGeneration = 11,
+                    SourceSpotId = "source-room",
+                },
+            },
+            Metadata = new()
+            {
+                Items =
+                {
+                    new Pb.MetadataEntry { Key = "k", Value = "v" },
+                },
+            },
+            Body = new()
+            {
+                Case14 = new()
+                {
+                    Route = new()
                     {
-                        ObjectGeneration = 17, AuthorityOwnerGeneration = 19, LeaseGeneration = 23,
-                        OwnerId = "target-owner", StoreVersion = "store-version",
+                        Case1 = new()
+                        {
+                            TargetNodeRid = ByteString.CopyFromUtf8("target"),
+                            TargetNodeGeneration = 13,
+                            TargetSpotId = "room",
+                            Authority = new()
+                            {
+                                ObjectGeneration = 17,
+                                AuthorityOwnerGeneration = 19,
+                                LeaseGeneration = 23,
+                                OwnerId = "target-owner",
+                                StoreVersion = "store-version",
+                            },
+                            InstanceIntent = false,
+                        },
                     },
-                    InstanceIntent = false,
-                } },
-                SourceNodeGeneration = 7,
-                OperationKind = request ? Pb.InstanceOperationKind.Request : Pb.InstanceOperationKind.Send,
-                PayloadDescriptor = descriptor,
-            } },
+                    SourceNodeGeneration = 7,
+                    OperationKind = request
+                        ? Pb.InstanceOperationKind.Request
+                        : Pb.InstanceOperationKind.Send,
+                    PayloadDescriptor = descriptor,
+                },
+            },
         };
         if (request)
         {
@@ -404,7 +477,9 @@ public sealed partial class EntrySpotActorDispatchTests
         var encoded = RelocatedRoomRecord(request, javaInput: true);
         Assert.Null(ServiceWireValidator.Validate(encoded.Head));
         var job = ZLinkRelocationEnvelopeCodec.ProjectSavedWork(
-            1, encoded, new((byte)ZLinkPlacementObjectKind.InstanceSpot, RelocatedRoomType, "room", 17, 0)
+            1,
+            encoded,
+            new((byte)ZLinkPlacementObjectKind.InstanceSpot, RelocatedRoomType, "room", 17, 0)
         );
         var projection = Assert.IsType<ZLinkCanonicalAcceptedRequest>(job.CanonicalRequest);
         Assert.Equal("room", projection.TargetSpotId);
@@ -430,17 +505,28 @@ public sealed partial class EntrySpotActorDispatchTests
         Assert.NotNull(ServiceWireValidator.Validate(wire.Head));
 
         using var stream = new MemoryStream();
-        ZLinkRelocationEnvelopeCodec.WriteStreamRoot(stream,
+        ZLinkRelocationEnvelopeCodec.WriteStreamRoot(
+            stream,
             new Guid("00000000-0000-0001-0000-000000000002"),
-            new((byte)ZLinkPlacementObjectKind.InstanceSpot, RelocatedRoomType, "room", 17, 0), 0);
-        ZLinkRelocationEnvelopeCodec.WriteStreamRecord(stream, new()
-        {
-            ApplicationState = new() { ParticipantId = 1 },
-        }, default);
+            new((byte)ZLinkPlacementObjectKind.InstanceSpot, RelocatedRoomType, "room", 17, 0),
+            0
+        );
+        ZLinkRelocationEnvelopeCodec.WriteStreamRecord(
+            stream,
+            new() { ApplicationState = new() { ParticipantId = 1 } },
+            default
+        );
         ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, 1, new(1, wire));
         var encoded = stream.ToArray();
-        Assert.Throws<InvalidDataException>(() => ZLinkRelocationEnvelopeCodec.DecodeOwned(encoded,
-            expectedStream: ((ulong)encoded.Length, GeneratedRelocationCodecConformanceTests.ReferenceCrc32C(encoded))));
+        Assert.Throws<InvalidDataException>(() =>
+            ZLinkRelocationEnvelopeCodec.DecodeOwned(
+                encoded,
+                expectedStream: (
+                    (ulong)encoded.Length,
+                    GeneratedRelocationCodecConformanceTests.ReferenceCrc32C(encoded)
+                )
+            )
+        );
     }
 
     private sealed class RelocatedRoomSpot(IZLinkInstanceSpotContext context) : IZLinkInstanceSpot

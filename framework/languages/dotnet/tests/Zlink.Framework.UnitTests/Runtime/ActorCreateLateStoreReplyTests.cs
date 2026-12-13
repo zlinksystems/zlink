@@ -79,31 +79,37 @@ public sealed partial class EntrySpotActorDispatchTests
                 request.ContentType,
                 request.Payload.Bytes.Span
             );
-            var reservation = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
-                await store.ReserveAsync(new(
-                    ZLinkPlacementObjectKind.Actor,
-                    key,
-                    actorType,
-                    payload,
-                    new ZLinkMeshNodeDescriptorKey(mesh, target.RoutingId),
-                    target.LifecycleGeneration,
-                    owner,
-                    ZLinkActorAuthorityPayloadCodec.Encode(new(
-                        ZLinkActorAuthorityState.Creating,
-                        actorType,
-                        actorId,
-                        descriptor.EntrySpotId!,
-                        target.LifecycleGeneration,
-                        ZLinkSpotKind.Entry,
-                        owner.OwnerId,
-                        checked((ulong)owner.LeaseGeneration),
-                        mesh,
-                        target.RoutingId,
-                        target.LifecycleGeneration
-                    )),
-                    new ZLinkCapacityVector(1, 0, null)
-                ))
-            ).Reservation;
+            var reservation = Assert
+                .IsType<ZLinkObjectReserveResult.Reserved>(
+                    await store.ReserveAsync(
+                        new(
+                            ZLinkPlacementObjectKind.Actor,
+                            key,
+                            actorType,
+                            payload,
+                            new ZLinkMeshNodeDescriptorKey(mesh, target.RoutingId),
+                            target.LifecycleGeneration,
+                            owner,
+                            ZLinkActorAuthorityPayloadCodec.Encode(
+                                new(
+                                    ZLinkActorAuthorityState.Creating,
+                                    actorType,
+                                    actorId,
+                                    descriptor.EntrySpotId!,
+                                    target.LifecycleGeneration,
+                                    ZLinkSpotKind.Entry,
+                                    owner.OwnerId,
+                                    checked((ulong)owner.LeaseGeneration),
+                                    mesh,
+                                    target.RoutingId,
+                                    target.LifecycleGeneration
+                                )
+                            ),
+                            new ZLinkCapacityVector(1, 0, null)
+                        )
+                    )
+                )
+                .Reservation;
             var fence = new ObjectReservationFence(
                 reservation.ReservationVersion,
                 reservation.StoreVersion,
@@ -115,16 +121,26 @@ public sealed partial class EntrySpotActorDispatchTests
                 checked((ulong)owner.LeaseGeneration),
                 1
             );
-            var operation = new ZLinkCreationOperationId(source.RoutingId, source.LifecycleGeneration, 1, 2);
+            var operation = new ZLinkCreationOperationId(
+                source.RoutingId,
+                source.LifecycleGeneration,
+                1,
+                2
+            );
 
             Assert.True(runtime.IsOwnerAdmissionOpen);
             if (rejectInCallback)
             {
                 node.ActorLookupResult = null;
                 var (completion, reply) = await caller.CreateActorRemoteAsync(
-                    target.RoutingId, actorId, actorType, fence, operation,
+                    target.RoutingId,
+                    actorId,
+                    actorType,
+                    fence,
+                    operation,
                     checked((ulong)DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds()),
-                    TimeSpan.FromSeconds(5), CancellationToken.None
+                    TimeSpan.FromSeconds(5),
+                    CancellationToken.None
                 );
                 try
                 {
@@ -134,14 +150,20 @@ public sealed partial class EntrySpotActorDispatchTests
                         Assert.IsType<ActorCreateCompletion>(completion).Result
                     );
                     Assert.Empty(reply);
-                    Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(key));
+                    Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+                        await store.ReadAuthorityAsync(key)
+                    );
                     var retained = Assert.IsType<ZLinkCreationTerminalReadResult.Found>(
                         await store.ReadCreationTerminalAsync(operation)
                     );
                     var terminal = ZLinkActorCreationTerminalCodec.DecodeRetained(
-                        retained.Record, actorId
+                        retained.Record,
+                        actorId
                     );
-                    Assert.Equal(RequestResult.Ok, ZLinkActorCreationTerminalCodec.Result(terminal));
+                    Assert.Equal(
+                        RequestResult.Ok,
+                        ZLinkActorCreationTerminalCodec.Result(terminal)
+                    );
                     Assert.False(terminal.HasFailureCode);
                     Assert.NotNull(terminal.Creation.Case3);
                 }
@@ -157,11 +179,20 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.False(runtime.IsOwnerAdmissionOpen);
 
             var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
-                caller.CreateActorRemoteAsync(
-                    target.RoutingId, actorId, actorType, fence, operation,
-                    checked((ulong)DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds()),
-                    TimeSpan.FromSeconds(5), CancellationToken.None
-                ).AsTask()
+                caller
+                    .CreateActorRemoteAsync(
+                        target.RoutingId,
+                        actorId,
+                        actorType,
+                        fence,
+                        operation,
+                        checked(
+                            (ulong)DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds()
+                        ),
+                        TimeSpan.FromSeconds(5),
+                        CancellationToken.None
+                    )
+                    .AsTask()
             );
 
             Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
@@ -198,8 +229,10 @@ public sealed partial class EntrySpotActorDispatchTests
             return ValueTask.FromResult(response);
         }
 
-        public ValueTask OnJoinedActorAsync(ProbeActor actor, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask OnJoinedActorAsync(
+            ProbeActor actor,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
 
         public ValueTask OnLeaveActorAsync(ProbeActor actor, CancellationToken cancellationToken) =>
             ValueTask.CompletedTask;
@@ -374,10 +407,12 @@ public sealed partial class EntrySpotActorDispatchTests
             {
                 key = ZLinkProviderLocationRepository.TerminalKey(operation);
                 var written = Assert.IsType<ZLinkStoreWriteResult.Applied>(
-                    await provider.WriteAsync(new(
-                        [new ZLinkStoreCondition.Missing(key)],
-                        [new ZLinkStoreMutation.Put(key, bytes, TimeSpan.FromMinutes(5))]
-                    ))
+                    await provider.WriteAsync(
+                        new(
+                            [new ZLinkStoreCondition.Missing(key)],
+                            [new ZLinkStoreMutation.Put(key, bytes, TimeSpan.FromMinutes(5))]
+                        )
+                    )
                 );
                 version = written.PutVersions[key];
             }
@@ -389,12 +424,19 @@ public sealed partial class EntrySpotActorDispatchTests
                 await SeedTerminalAsync(operation);
                 error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                     node.ActorCreateOperationTarget!.CreateAsync(
-                        new ActorCreateOperation(
-                            1, new MeshOperationId(1, 2), operation.SourceNodeRid, 1,
-                            actorId, "probe", default, ulong.MaxValue
-                        ),
-                        CancellationToken.None
-                    ).AsTask()
+                            new ActorCreateOperation(
+                                1,
+                                new MeshOperationId(1, 2),
+                                operation.SourceNodeRid,
+                                1,
+                                actorId,
+                                "probe",
+                                default,
+                                ulong.MaxValue
+                            ),
+                            CancellationToken.None
+                        )
+                        .AsTask()
                 );
             }
             else

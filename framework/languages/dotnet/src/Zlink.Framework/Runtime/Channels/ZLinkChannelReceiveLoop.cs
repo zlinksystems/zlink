@@ -100,23 +100,31 @@ internal sealed class ZLinkChannelReceiveLoop(
                                     )
                                     .ConfigureAwait(false);
                                 var admittedMaximumMessageBytes = admitted.MaximumMessageBytes;
-                                var withinApplicationBound = admitted.Found
+                                var withinApplicationBound =
+                                    admitted.Found
                                     && ZLinkClientServerMessageBound.Fits(
-                                        received.Parts, admittedMaximumMessageBytes
+                                        received.Parts,
+                                        admittedMaximumMessageBytes
                                     );
                                 var envelope = withinApplicationBound
                                     ? clientServerDispatcher.ReadHeader(received.Parts)
                                     : default;
                                 if (envelope.Header is null)
                                 {
-                                    var validControl = ZLinkClientServerControlProtocol.TryDecodeRecord(
-                                        received.Parts, out var control
-                                    );
+                                    var validControl =
+                                        ZLinkClientServerControlProtocol.TryDecodeRecord(
+                                            received.Parts,
+                                            out var control
+                                        );
                                     if (validControl || control?.Hello is not null)
                                     {
                                         ReplyClientServerControl(
-                                            router, received, validControl ? control : null,
-                                            identity, errorSink, cancellationToken
+                                            router,
+                                            received,
+                                            validControl ? control : null,
+                                            identity,
+                                            errorSink,
+                                            cancellationToken
                                         );
                                         continue;
                                     }
@@ -135,7 +143,11 @@ internal sealed class ZLinkChannelReceiveLoop(
                                     continue;
                                 }
                                 var owned = received;
-                                clientServerDispatcher.TraceAdmission(envelope.Header, channelName, admission);
+                                clientServerDispatcher.TraceAdmission(
+                                    envelope.Header,
+                                    channelName,
+                                    admission
+                                );
                                 _ = await applicationDispatch
                                     .PostAsync(
                                         new ClientServerDispatchWork(
@@ -256,7 +268,11 @@ internal sealed class ZLinkChannelReceiveLoop(
         if (control?.LivenessAck is { } livenessAck)
         {
             AwaitStateLane(
-                identity.AcceptLivenessAckAsync(sourceRid, received.RouteGeneration, livenessAck.ProbeId)
+                identity.AcceptLivenessAckAsync(
+                    sourceRid,
+                    received.RouteGeneration,
+                    livenessAck.ProbeId
+                )
             );
             return;
         }
@@ -296,7 +312,9 @@ internal sealed class ZLinkChannelReceiveLoop(
                     NormalizedEffectiveMaxMessageBytes = negotiatedMaximumMessageBytes,
                 }
             )
-            : ZLinkClientServerControlProtocol.EncodeReject(Pb.RejectReason.ProtocolVersionUnsupported);
+            : ZLinkClientServerControlProtocol.EncodeReject(
+                Pb.RejectReason.ProtocolVersionUnsupported
+            );
         if (ReplyOwned(router, sourceRid, received.ReplyToken, reply) && accepted)
             AwaitStateLane(
                 identity.AdmitPeerAsync(

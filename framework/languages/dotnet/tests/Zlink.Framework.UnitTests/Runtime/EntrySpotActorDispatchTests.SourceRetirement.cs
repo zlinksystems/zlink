@@ -1,4 +1,3 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -14,6 +13,7 @@ using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -34,14 +34,15 @@ public sealed partial class EntrySpotActorDispatchTests
     private static Pb.ActorLeft SourceCommand(
         ZLinkActorSessionRegistry.SourceMembershipNotice notice,
         ulong currentGeneration = 2
-    ) => new()
-    {
-        ActorId = notice.ActorRef.ActorId,
-        ActorObjectGeneration = notice.ActorRef.ObjectGeneration,
-        PreviousMembershipSpotId = notice.PreviousMembership.SpotId,
-        PreviousMembershipSpotObjectGeneration = notice.PreviousMembership.ObjectGeneration,
-        CurrentAuthorityOwnerGeneration = currentGeneration,
-    };
+    ) =>
+        new()
+        {
+            ActorId = notice.ActorRef.ActorId,
+            ActorObjectGeneration = notice.ActorRef.ObjectGeneration,
+            PreviousMembershipSpotId = notice.PreviousMembership.SpotId,
+            PreviousMembershipSpotObjectGeneration = notice.PreviousMembership.ObjectGeneration,
+            CurrentAuthorityOwnerGeneration = currentGeneration,
+        };
 
     private static ZLinkFrameworkRuntime CreateSourceNoticeRuntime(
         IServiceProvider services,

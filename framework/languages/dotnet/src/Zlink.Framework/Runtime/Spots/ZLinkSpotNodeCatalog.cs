@@ -2246,8 +2246,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                 $"Spot '{spotId}' generation {expected} is not the current generation {observed}."
             )
             {
-                FrameworkFailureCode = (int)
-                    Pb.FrameworkErrorCode.SpotGenerationStale,
+                FrameworkFailureCode = (int)Pb.FrameworkErrorCode.SpotGenerationStale,
             };
     }
 

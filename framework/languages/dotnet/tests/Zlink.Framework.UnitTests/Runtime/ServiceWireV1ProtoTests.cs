@@ -18,9 +18,9 @@ public sealed class ServiceWireV1ProtoTests
             "golden/service-decoder-fixtures-v2.json"
         );
         foreach (
-            var file in Directory.EnumerateFiles(
-                Path.GetDirectoryName(goldenPath)!, "*-v2.json"
-            ).Order(StringComparer.Ordinal)
+            var file in Directory
+                .EnumerateFiles(Path.GetDirectoryName(goldenPath)!, "*-v2.json")
+                .Order(StringComparer.Ordinal)
         )
         {
             using var fixture = JsonDocument.Parse(File.ReadAllText(file));
@@ -41,21 +41,29 @@ public sealed class ServiceWireV1ProtoTests
     }
 
     private static (
-        string Name, string Message, string[] Frames, string? Layer, string? Rule, string Validation
+        string Name,
+        string Message,
+        string[] Frames,
+        string? Layer,
+        string? Rule,
+        string Validation
     ) ReadProtobufGoldenVector(JsonElement vector, JsonElement frames, bool reject) =>
-    (
-        vector.GetProperty("name").GetString()!,
-        vector.GetProperty("message").GetString()!,
-        frames.EnumerateArray().Select(frame => frame.GetString()!).ToArray(),
-        reject ? vector.GetProperty("layer").GetString() : null,
-        vector.TryGetProperty("rule", out var rule) ? rule.GetString() : null,
-        vector.TryGetProperty("validation", out var validation) ? validation.GetRawText() : "{}"
-    );
+        (
+            vector.GetProperty("name").GetString()!,
+            vector.GetProperty("message").GetString()!,
+            frames.EnumerateArray().Select(frame => frame.GetString()!).ToArray(),
+            reject ? vector.GetProperty("layer").GetString() : null,
+            vector.TryGetProperty("rule", out var rule) ? rule.GetString() : null,
+            vector.TryGetProperty("validation", out var validation) ? validation.GetRawText() : "{}"
+        );
 
     internal static void AssertProtobufGoldenVector(JsonElement vector, bool reject)
     {
-        var (name, message, frames, layer, rule, validation) =
-            ReadProtobufGoldenVector(vector, vector.GetProperty("framesHex"), reject);
+        var (name, message, frames, layer, rule, validation) = ReadProtobufGoldenVector(
+            vector,
+            vector.GetProperty("framesHex"),
+            reject
+        );
         AssertProtobufGoldenVector(name, message, frames, layer, rule, validation);
     }
 
@@ -90,7 +98,9 @@ public sealed class ServiceWireV1ProtoTests
             nameof(ActorRouteFence) => ActorRouteFence.Parser,
             nameof(OperationId) => OperationId.Parser,
             nameof(MetadataFrame) => MetadataFrame.Parser,
-            _ => throw new InvalidDataException($"Unknown protobuf type for {vectorName}: {messageType}"),
+            _ => throw new InvalidDataException(
+                $"Unknown protobuf type for {vectorName}: {messageType}"
+            ),
         };
         var encoded = Convert.FromHexString(frames[0]);
         if (layer == "parse")
@@ -121,10 +131,20 @@ public sealed class ServiceWireV1ProtoTests
         var error = message switch
         {
             ServiceRecord record => ServiceWireValidator.Validate(record, validatorContext),
-            CreationOperationTerminalV2 record => ServiceWireValidator.Validate(record, validatorContext),
+            CreationOperationTerminalV2 record => ServiceWireValidator.Validate(
+                record,
+                validatorContext
+            ),
             DescriptorExtension record => ServiceWireValidator.Validate(record, validatorContext),
-            RelocationRecordHeader record => ValidateRelocationRecord(record, frames, validatorContext),
-            RelocationTimerRegistration record => ServiceWireValidator.Validate(record, validatorContext),
+            RelocationRecordHeader record => ValidateRelocationRecord(
+                record,
+                frames,
+                validatorContext
+            ),
+            RelocationTimerRegistration record => ServiceWireValidator.Validate(
+                record,
+                validatorContext
+            ),
             SortedText8Vector record => ServiceWireValidator.Validate(record, validatorContext),
             ActorRouteFence record => ServiceWireValidator.Validate(record, validatorContext),
             OperationId record => ServiceWireValidator.Validate(record, validatorContext),
@@ -153,7 +173,10 @@ public sealed class ServiceWireV1ProtoTests
     {
         var payload = Convert.FromHexString(frames[1]);
         var error = ServiceWireValidator.ValidateRelocationRecordPayload(
-            record, payload, out var attachment, context
+            record,
+            payload,
+            out var attachment,
+            context
         );
         if (error is null && attachment.JoinRelocationSavedWorkPayload is { } join)
         {
@@ -175,7 +198,9 @@ public sealed class ServiceWireV1ProtoTests
         using var document = ReadGolden(name);
         var format = name switch
         {
-            "instance-activation-recovery-v2" => ServiceWireValidator.DURABLE.InstanceActivationRecoveryV2,
+            "instance-activation-recovery-v2" => ServiceWireValidator
+                .DURABLE
+                .InstanceActivationRecoveryV2,
             "relocation-data-chunk-v2" => ServiceWireValidator.DURABLE.RelocationDataChunkV2,
             "relocation-manifest-v2" => ServiceWireValidator.DURABLE.RelocationManifestV2,
             _ => throw new ArgumentOutOfRangeException(nameof(name)),
@@ -231,7 +256,9 @@ public sealed class ServiceWireV1ProtoTests
             {
                 var count = 0;
                 using var validator = new ServiceWireValidator.RelocationStreamValidator(
-                    length, crc, onRecord: (_, _, _) => count++
+                    length,
+                    crc,
+                    onRecord: (_, _, _) => count++
                 );
                 Assert.Null(validator.Push(stream.AsSpan(0, split)));
                 Assert.Equal((ulong)split, ConsumedStreamBytes(validator));
@@ -263,7 +290,8 @@ public sealed class ServiceWireV1ProtoTests
     {
         using var document = ReadGolden("relocation-envelope-v2");
         var golden = Convert.FromHexString(
-            document.RootElement.GetProperty("canonical")[0].GetProperty("streamHex").GetString()!);
+            document.RootElement.GetProperty("canonical")[0].GetProperty("streamHex").GetString()!
+        );
         var root = golden[..39];
         "éom"u8.CopyTo(root.AsSpan(29, 4));
 
@@ -279,7 +307,9 @@ public sealed class ServiceWireV1ProtoTests
         var crc = IndependentCrc32C(stream);
         var callbacks = 0;
         using var validator = new ServiceWireValidator.RelocationStreamValidator(
-            length, crc, onRecord: (record, bytes, _) =>
+            length,
+            crc,
+            onRecord: (record, bytes, _) =>
             {
                 if (++callbacks == 1)
                 {
@@ -289,7 +319,8 @@ public sealed class ServiceWireV1ProtoTests
                 }
                 Assert.Equal(1UL, record.ApplicationState.ParticipantId);
                 Assert.True(bytes.SequenceEqual(payload));
-            });
+            }
+        );
 
         Feed(0, 30);
         Assert.Equal(0, callbacks);
@@ -310,10 +341,14 @@ public sealed class ServiceWireV1ProtoTests
         Assert.Equal("afterFinish", validator.Push([])?.Field);
 
         // The same complete bytes must remain provisional through CRC validation.
-        var accepted = ZLinkRelocationEnvelopeCodec.DecodeOwned(stream, expectedStream: (length, crc));
+        var accepted = ZLinkRelocationEnvelopeCodec.DecodeOwned(
+            stream,
+            expectedStream: (length, crc)
+        );
         Assert.Equal(1UL, Assert.Single(accepted.Participants).CanonicalParticipantId);
         var badCrc = Assert.Throws<InvalidDataException>(() =>
-            ZLinkRelocationEnvelopeCodec.DecodeOwned(stream, expectedStream: (length, crc ^ 1)));
+            ZLinkRelocationEnvelopeCodec.DecodeOwned(stream, expectedStream: (length, crc ^ 1))
+        );
         Assert.Contains("(relocation-stream-crc32c)", badCrc.Message);
 
         void Feed(int start, int end)
@@ -327,21 +362,73 @@ public sealed class ServiceWireV1ProtoTests
 
     [Theory]
     [InlineData("prefix-overflow", 48, 49, 49, 49, "relocation-record-header-size", "headerLength")]
-    [InlineData("cumulative-limit", 39, 40, 39, 39, "relocation-stream-trailing-bytes", "receivedBytes")]
+    [InlineData(
+        "cumulative-limit",
+        39,
+        40,
+        39,
+        39,
+        "relocation-stream-trailing-bytes",
+        "receivedBytes"
+    )]
     [InlineData("bounded-header-remainder", 39, 40, 40, 40, "relocation-record-header", "header")]
     [InlineData("bounded-header-underrun", 37, 38, 38, 38, "relocation-record-header", "header")]
-    [InlineData("invalid-timer", 251, 252, 252, 322, "timer-overrun-policy-kind", "timerRegistration.overrunPolicy")]
-    [InlineData("terminal-header-underrun", 283, 321, 321, 322, "relocation-record-incomplete", "record")]
-    [InlineData("terminal-payload-underrun", 55, 56, 56, 57, "relocation-record-incomplete", "record")]
+    [InlineData(
+        "invalid-timer",
+        251,
+        252,
+        252,
+        322,
+        "timer-overrun-policy-kind",
+        "timerRegistration.overrunPolicy"
+    )]
+    [InlineData(
+        "terminal-header-underrun",
+        283,
+        321,
+        321,
+        322,
+        "relocation-record-incomplete",
+        "record"
+    )]
+    [InlineData(
+        "terminal-payload-underrun",
+        55,
+        56,
+        56,
+        57,
+        "relocation-record-incomplete",
+        "record"
+    )]
     public void V2_malformed_relocation_stream_fails_at_its_declared_chunk(
-        string fault, int split, int supplied, int consumed, int declared, string rule, string field)
+        string fault,
+        int split,
+        int supplied,
+        int consumed,
+        int declared,
+        string rule,
+        string field
+    )
     {
         using var document = ReadGolden("relocation-envelope-v2");
         var vector = document.RootElement.GetProperty("canonical")[0];
         var golden = Convert.FromHexString(vector.GetProperty("streamHex").GetString()!);
         byte[] stream = fault switch
         {
-            "prefix-overflow" => [.. golden[..39], 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80],
+            "prefix-overflow" =>
+            [
+                .. golden[..39],
+                0x80,
+                0x80,
+                0x80,
+                0x80,
+                0x80,
+                0x80,
+                0x80,
+                0x80,
+                0x80,
+                0x80,
+            ],
             "cumulative-limit" => [.. golden[..39], 1],
             "bounded-header-remainder" => [39, .. golden[1..39], 0],
             "bounded-header-underrun" => [37, .. golden[1..38]],
@@ -351,7 +438,9 @@ public sealed class ServiceWireV1ProtoTests
             stream[236] = 1;
 
         using var validator = new ServiceWireValidator.RelocationStreamValidator(
-            (ulong)declared, vector.GetProperty("streamCrc32c").GetUInt64());
+            (ulong)declared,
+            vector.GetProperty("streamCrc32c").GetUInt64()
+        );
         var first = stream[..split];
         Assert.Null(validator.Push(first));
         Assert.Equal((ulong)split, ConsumedStreamBytes(validator));
@@ -396,16 +485,24 @@ public sealed class ServiceWireV1ProtoTests
     // The generated stream validator exposes records, while these gauges pin
     // consumption and scratch storage at the chunk boundaries in this suite.
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_consumed")]
-    private static extern ref ulong ConsumedStreamBytes(ServiceWireValidator.RelocationStreamValidator validator);
+    private static extern ref ulong ConsumedStreamBytes(
+        ServiceWireValidator.RelocationStreamValidator validator
+    );
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_offset")]
-    private static extern ref int BufferedStreamBytes(ServiceWireValidator.RelocationStreamValidator validator);
+    private static extern ref int BufferedStreamBytes(
+        ServiceWireValidator.RelocationStreamValidator validator
+    );
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_headerBytes")]
-    private static extern ref byte[]? BufferedStreamHeader(ServiceWireValidator.RelocationStreamValidator validator);
+    private static extern ref byte[]? BufferedStreamHeader(
+        ServiceWireValidator.RelocationStreamValidator validator
+    );
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_payloadBytes")]
-    private static extern ref byte[]? BufferedStreamPayload(ServiceWireValidator.RelocationStreamValidator validator);
+    private static extern ref byte[]? BufferedStreamPayload(
+        ServiceWireValidator.RelocationStreamValidator validator
+    );
 
     [Fact]
     public void V2_relocation_stream_checks_binding_record_order_and_boundaries()
@@ -427,14 +524,20 @@ public sealed class ServiceWireV1ProtoTests
         // CRC-32C values are for the independent mutations of the golden stream.
         Check(withoutBinding, 0x5cdafc23, null);
         Check([.. bytes, .. binding], 0xcd79a45b, "relocation-stream-participant-order-unique");
-        Check([.. withoutBinding, .. secondBinding, .. binding], 0xcbbc7043,
-            "relocation-session-binding-stream-order");
+        Check(
+            [.. withoutBinding, .. secondBinding, .. binding],
+            0xcbbc7043,
+            "relocation-session-binding-stream-order"
+        );
         Check([.. withoutBinding, 0x80], 0xe33acfff, "relocation-record-incomplete");
         Check(invalidTimer, 0xae4b659a, "timer-overrun-policy-kind");
 
         static void Check(byte[] input, uint crc, string? expectedRule)
         {
-            using var validator = new ServiceWireValidator.RelocationStreamValidator((ulong)input.Length, crc);
+            using var validator = new ServiceWireValidator.RelocationStreamValidator(
+                (ulong)input.Length,
+                crc
+            );
             var error = validator.Push(input) ?? validator.Finish();
             Assert.Equal(expectedRule, error?.Rule);
         }
@@ -467,7 +570,9 @@ public sealed class ServiceWireV1ProtoTests
 
         ulong seen = 0;
         using var validator = new ServiceWireValidator.RelocationStreamValidator(
-            569_279, 0x2b1e7019, onRecord: (header, _, _) =>
+            569_279,
+            0x2b1e7019,
+            onRecord: (header, _, _) =>
             {
                 if (header.SavedWork is { } work)
                     Assert.Equal(++seen, work.Order);
@@ -482,8 +587,11 @@ public sealed class ServiceWireV1ProtoTests
             Assert.Null(validator.Push(input.AsSpan(start, end - start)));
             Assert.Equal((ulong)end, ConsumedStreamBytes(validator));
             Assert.InRange(BufferedStreamBytes(validator), 0, 128);
-            Assert.InRange(BufferedStreamHeader(validator)?.Length ?? 0, 0,
-                (int)ServiceWireValidator.BOUNDS.relocationRecordHeaderBytes);
+            Assert.InRange(
+                BufferedStreamHeader(validator)?.Length ?? 0,
+                0,
+                (int)ServiceWireValidator.BOUNDS.relocationRecordHeaderBytes
+            );
             Assert.InRange(BufferedStreamPayload(validator)?.Length ?? 0, 0, 16);
             input.AsSpan(start, end - start).Clear();
         }
@@ -503,13 +611,18 @@ public sealed class ServiceWireV1ProtoTests
         Assert.Null(ServiceWireValidator.Validate(valid));
         Assert.Equal(maximumRid, valid.ToByteArray());
         var overlongRid = Convert.FromHexString(prefix + "1a8002" + new string('a', 512) + suffix);
-        Assert.Equal("rid", ServiceWireValidator.Validate(
-            ActorRouteFence.Parser.ParseFrom(overlongRid))?.Rule);
+        Assert.Equal(
+            "rid",
+            ServiceWireValidator.Validate(ActorRouteFence.Parser.ParseFrom(overlongRid))?.Rule
+        );
         Assert.Throws<InvalidProtocolBufferException>(() =>
-            ActorRouteFence.Parser.ParseFrom(Convert.FromHexString(prefix + "1a0261")));
+            ActorRouteFence.Parser.ParseFrom(Convert.FromHexString(prefix + "1a0261"))
+        );
 
         // The vector has two identical one-byte entries.
-        var duplicateText = SortedText8Vector.Parser.ParseFrom(Convert.FromHexString("0a01610a0161"));
+        var duplicateText = SortedText8Vector.Parser.ParseFrom(
+            Convert.FromHexString("0a01610a0161")
+        );
         Assert.NotNull(ServiceWireValidator.Validate(duplicateText));
 
         // One metadata entry, key "a", value "b". The rejected input cuts the value.
@@ -518,7 +631,8 @@ public sealed class ServiceWireV1ProtoTests
         Assert.Null(ServiceWireValidator.Validate(accepted));
         Assert.Equal(metadata, accepted.ToByteArray());
         Assert.Throws<InvalidProtocolBufferException>(() =>
-            MetadataFrame.Parser.ParseFrom(metadata.AsSpan(0, metadata.Length - 1)));
+            MetadataFrame.Parser.ParseFrom(metadata.AsSpan(0, metadata.Length - 1))
+        );
     }
 
     [Theory]
@@ -526,7 +640,9 @@ public sealed class ServiceWireV1ProtoTests
     [InlineData("12070a017310011802", "Case2")]
     [InlineData("1a080a01741201731801", "Case3")]
     public void V2_relocation_identity_round_trips_each_discriminator(
-        string hex, string selectedCase)
+        string hex,
+        string selectedCase
+    )
     {
         var expected = Convert.FromHexString(hex);
         var identity = RelocationObjectIdentity.Parser.ParseFrom(expected);
@@ -550,15 +666,32 @@ public sealed class ServiceWireV1ProtoTests
     {
         // A Reply for correlation 77, REJECTED, REQUEST_REJECTED, and Case4 text "no".
         var expected = Convert.FromHexString("a2010e084d106b1810220622040a026e6f");
-        Assert.True(ZLinkServiceWireCodec.TryDecodeBoundSessionTerminal(
-            expected, MeshOperationKind.StreamBind, out var reply));
+        Assert.True(
+            ZLinkServiceWireCodec.TryDecodeBoundSessionTerminal(
+                expected,
+                MeshOperationKind.StreamBind,
+                out var reply
+            )
+        );
         Assert.Equal("no", reply.Tail.Case4.RejectionMessage);
-        Assert.Equal(expected, ZLinkServiceWireCodec.EncodeBoundSessionTerminal(
-            reply.Correlation, ZLinkServiceWireCodec.FromWireRequestResult(reply.TerminalResult),
-            (uint)reply.FailureCode, reply.Tail, MeshOperationKind.StreamBind));
+        Assert.Equal(
+            expected,
+            ZLinkServiceWireCodec.EncodeBoundSessionTerminal(
+                reply.Correlation,
+                ZLinkServiceWireCodec.FromWireRequestResult(reply.TerminalResult),
+                (uint)reply.FailureCode,
+                reply.Tail,
+                MeshOperationKind.StreamBind
+            )
+        );
         var missingMessage = Convert.FromHexString("a2010a084d106b181022022200");
-        Assert.False(ZLinkServiceWireCodec.TryDecodeBoundSessionTerminal(
-            missingMessage, MeshOperationKind.StreamBind, out _));
+        Assert.False(
+            ZLinkServiceWireCodec.TryDecodeBoundSessionTerminal(
+                missingMessage,
+                MeshOperationKind.StreamBind,
+                out _
+            )
+        );
     }
 
     [Fact]
@@ -570,12 +703,19 @@ public sealed class ServiceWireV1ProtoTests
         using var head = Message.From(expected);
         using var body = Message.From(payload);
         Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord([head, body], out var record));
-        var outgoing = ZLinkServiceWireCodec.EncodeApplicationFrames(record, body.AsReadOnlyMemory());
+        var outgoing = ZLinkServiceWireCodec.EncodeApplicationFrames(
+            record,
+            body.AsReadOnlyMemory()
+        );
         Assert.Equal(expected, outgoing[0].ToArray());
         Assert.Equal(payload, outgoing[1].ToArray());
         using var truncatedDescriptor = Message.From(expected.AsSpan(0, expected.Length - 1));
-        Assert.False(ZLinkManagedMeshNode.TryDecodeIngressRecord([truncatedDescriptor, body], out _));
-        using var emptyMetadata = Message.From(Convert.FromHexString("82010c0a0012080a01501203782f79"));
+        Assert.False(
+            ZLinkManagedMeshNode.TryDecodeIngressRecord([truncatedDescriptor, body], out _)
+        );
+        using var emptyMetadata = Message.From(
+            Convert.FromHexString("82010c0a0012080a01501203782f79")
+        );
         Assert.False(ZLinkManagedMeshNode.TryDecodeIngressRecord([emptyMetadata, body], out _));
     }
 
@@ -587,19 +727,32 @@ public sealed class ServiceWireV1ProtoTests
         var wire = ServiceRecord.Parser.ParseFrom(head);
         const long beyondAbsoluteLimit = 4_294_966_775;
         Assert.Equal(head, ZLinkServiceWireCodec.EncodeApplicationRecord(wire, 4));
-        Assert.Equal(head, ZLinkServiceWireCodec.EncodeApplicationRecord(wire, 4, beyondAbsoluteLimit));
+        Assert.Equal(
+            head,
+            ZLinkServiceWireCodec.EncodeApplicationRecord(wire, 4, beyondAbsoluteLimit)
+        );
         var overflow = Assert.Throws<ArgumentException>(() =>
-            ZLinkServiceWireCodec.EncodeApplicationRecord(wire, beyondAbsoluteLimit, beyondAbsoluteLimit));
+            ZLinkServiceWireCodec.EncodeApplicationRecord(
+                wire,
+                beyondAbsoluteLimit,
+                beyondAbsoluteLimit
+            )
+        );
         Assert.Contains("(payload-frame-size)", overflow.Message);
-        Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(
-            head, 2, out _, out _, beyondAbsoluteLimit));
+        Assert.False(
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(head, 2, out _, out _, beyondAbsoluteLimit)
+        );
 
         wire.NodeSend.Metadata = new MetadataFrame
         {
-            Items = { new MetadataEntry { Key = "\ud800", Value = "value" } },
+            Items =
+            {
+                new MetadataEntry { Key = "\ud800", Value = "value" },
+            },
         };
         var surrogate = Assert.Throws<ArgumentException>(() =>
-            ZLinkServiceWireCodec.EncodeApplicationRecord(wire, 4));
+            ZLinkServiceWireCodec.EncodeApplicationRecord(wire, 4)
+        );
         Assert.Contains("(text8)", surrogate.Message);
     }
 
@@ -609,26 +762,36 @@ public sealed class ServiceWireV1ProtoTests
     [InlineData(1_048_576L, true)]
     [InlineData(1_048_575L, false)]
     public void V2_payload_sender_and_receiver_agree_at_the_one_mib_context_boundary(
-        long? maximum, bool accepted)
+        long? maximum,
+        bool accepted
+    )
     {
         const int length = 1_048_576;
         var header = Convert.FromHexString("82010a12080a01501203782f79");
         var body = new byte[length];
         body.AsSpan().Fill(0x5a);
         var wire = ServiceRecord.Parser.ParseFrom(header);
-        var validation = ServiceWireValidator.Validate(wire, new ValidatorContext
-        {
-            FrameCount = 2,
-            PayloadBytes = length,
-            MaxPayloadBytes = maximum,
-        });
+        var validation = ServiceWireValidator.Validate(
+            wire,
+            new ValidatorContext
+            {
+                FrameCount = 2,
+                PayloadBytes = length,
+                MaxPayloadBytes = maximum,
+            }
+        );
 
         if (accepted)
         {
             Assert.Null(validation);
             using var receivedHead = Message.From(header);
             using var receivedBody = Message.From(body);
-            Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord([receivedHead, receivedBody], out var decoded));
+            Assert.True(
+                ZLinkManagedMeshNode.TryDecodeIngressRecord(
+                    [receivedHead, receivedBody],
+                    out var decoded
+                )
+            );
             var outgoing = ZLinkServiceWireCodec.EncodeApplicationFrames(decoded, body, maximum);
             Assert.Equal(2, outgoing.Length);
             Assert.Equal(header, outgoing[0].ToArray());
@@ -638,7 +801,8 @@ public sealed class ServiceWireV1ProtoTests
         {
             Assert.Equal("payload-frame-size", validation?.Rule);
             var failure = Assert.Throws<ArgumentException>(() =>
-                ZLinkServiceWireCodec.EncodeApplicationFrames(wire, body, maximum));
+                ZLinkServiceWireCodec.EncodeApplicationFrames(wire, body, maximum)
+            );
             Assert.Contains("(payload-frame-size)", failure.Message);
         }
     }
@@ -650,7 +814,9 @@ public sealed class ServiceWireV1ProtoTests
     public void V2_application_payload_preserves_independent_large_raw_frames(int length)
     {
         using var fixture = ReadGolden("protobuf-operation-boundaries-v2");
-        var vector = fixture.RootElement.GetProperty("canonical").EnumerateArray()
+        var vector = fixture
+            .RootElement.GetProperty("canonical")
+            .EnumerateArray()
             .Single(item => item.GetProperty("name").GetString() == "boundary-payload-accept");
         var head = Convert.FromHexString(vector.GetProperty("framesHex")[0].GetString()!);
         var expected = new byte[length];
@@ -658,10 +824,17 @@ public sealed class ServiceWireV1ProtoTests
         var wire = ServiceRecord.Parser.ParseFrom(head);
         using var receivedHead = Message.From(head);
         using var receivedPayload = Message.From(expected);
-        Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord(
-            [receivedHead, receivedPayload], out var incoming));
+        Assert.True(
+            ZLinkManagedMeshNode.TryDecodeIngressRecord(
+                [receivedHead, receivedPayload],
+                out var incoming
+            )
+        );
         Assert.Equal(wire, incoming);
-        var outgoing = ZLinkServiceWireCodec.EncodeApplicationFrames(incoming, receivedPayload.AsReadOnlyMemory());
+        var outgoing = ZLinkServiceWireCodec.EncodeApplicationFrames(
+            incoming,
+            receivedPayload.AsReadOnlyMemory()
+        );
         Assert.Equal(2, outgoing.Length);
         Assert.Equal(head, outgoing[0].ToArray());
         Assert.True(outgoing[1].Span.SequenceEqual(expected));
@@ -680,14 +853,19 @@ public sealed class ServiceWireV1ProtoTests
                     new MetadataEntry
                     {
                         Key = vector.GetProperty("key").GetString()!,
-                        Value = string.Concat(Enumerable.Repeat(
-                            vector.GetProperty("unit").GetString(),
-                            vector.GetProperty("repeat").GetInt32()
-                        )),
+                        Value = string.Concat(
+                            Enumerable.Repeat(
+                                vector.GetProperty("unit").GetString(),
+                                vector.GetProperty("repeat").GetInt32()
+                            )
+                        ),
                     },
                 },
             };
-            Assert.Equal(vector.GetProperty("error").GetString(), ServiceWireValidator.Validate(metadata)?.Rule);
+            Assert.Equal(
+                vector.GetProperty("error").GetString(),
+                ServiceWireValidator.Validate(metadata)?.Rule
+            );
             // The metadata budget omits the explicit empty value tag.
             if (metadata.Items[0].Value.Length == 0)
                 metadata.Items[0].ClearValue();
@@ -701,15 +879,21 @@ public sealed class ServiceWireV1ProtoTests
             if (vector.GetProperty("value").GetString() is { } expected)
                 Assert.Equal(expected, SortedText8Vector.Parser.ParseFrom(bytes).Items[0]);
             else
-                Assert.Throws<System.Text.DecoderFallbackException>(() => utf8.GetString(bytes.AsSpan(2)));
+                Assert.Throws<System.Text.DecoderFallbackException>(() =>
+                    utf8.GetString(bytes.AsSpan(2))
+                );
         }
 
         using var regressions = ReadGolden("canonical-wire-regressions-v2");
-        var canonical = regressions.RootElement.GetProperty("canonical").EnumerateArray()
+        var canonical = regressions
+            .RootElement.GetProperty("canonical")
+            .EnumerateArray()
             .Single(vector => vector.TryGetProperty("crc32c", out _));
         Assert.Equal(
             canonical.GetProperty("expectedCrc32c").GetUInt32(),
-            ServiceWireValidator.Crc32C(Convert.FromHexString(canonical.GetProperty("inputHex").GetString()!))
+            ServiceWireValidator.Crc32C(
+                Convert.FromHexString(canonical.GetProperty("inputHex").GetString()!)
+            )
         );
         foreach (var vector in regressions.RootElement.GetProperty("reject").EnumerateArray())
         {
@@ -721,5 +905,7 @@ public sealed class ServiceWireV1ProtoTests
     }
 
     private static JsonDocument ReadGolden(string name) =>
-        JsonDocument.Parse(File.ReadAllText(Common.FrameworkTestEnvironment.GetWirePath($"golden/{name}.json")));
+        JsonDocument.Parse(
+            File.ReadAllText(Common.FrameworkTestEnvironment.GetWirePath($"golden/{name}.json"))
+        );
 }

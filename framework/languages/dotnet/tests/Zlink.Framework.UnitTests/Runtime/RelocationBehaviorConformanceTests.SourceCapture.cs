@@ -1,10 +1,10 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Locations;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -124,7 +124,9 @@ public sealed partial class RelocationBehaviorConformanceTests
                 "golden/canonical-wire-regressions-v2.json"
             );
             using var fixture = System.Text.Json.JsonDocument.Parse(File.ReadAllText(fixturePath));
-            var captured = fixture.RootElement.GetProperty("canonical").EnumerateArray()
+            var captured = fixture
+                .RootElement.GetProperty("canonical")
+                .EnumerateArray()
                 .Single(vector => vector.GetProperty("name").GetString() == "B.records.captured");
             var capturedPhase = captured.GetProperty("value").GetProperty("phase").GetString();
             Assert.Equal("captured", capturedPhase);

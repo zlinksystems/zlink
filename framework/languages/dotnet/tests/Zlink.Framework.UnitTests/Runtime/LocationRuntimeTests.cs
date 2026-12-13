@@ -1095,9 +1095,7 @@ public sealed partial class LocationRuntimeTests
         time.Advance(
             options.OwnerLeaseTtl + options.OwnerLeaseFencingMargin - TimeSpan.FromSeconds(1)
         );
-        var closed = Assert.Throws<ZLinkFrameworkException>(() =>
-            _ = runtime.AdmissionOwnerToken
-        );
+        var closed = Assert.Throws<ZLinkFrameworkException>(() => _ = runtime.AdmissionOwnerToken);
         Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, closed.Kind);
         Assert.Equal("The owner lease admission deadline has expired.", closed.Message);
         observed.Fail = false;
@@ -4131,9 +4129,7 @@ public sealed partial class LocationRuntimeTests
 
         await runtime.StartAsync(RoutingId.From("node-1"));
         Assert.False(runtime.IsOwnerAdmissionOpen);
-        var closed = Assert.Throws<ZLinkFrameworkException>(() =>
-            _ = runtime.AdmissionOwnerToken
-        );
+        var closed = Assert.Throws<ZLinkFrameworkException>(() => _ = runtime.AdmissionOwnerToken);
         Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, closed.Kind);
         Assert.Equal("The owner lease admission is not open yet.", closed.Message);
         Assert.IsType<ZLinkOwnerLeaseReadResult.Missing>(

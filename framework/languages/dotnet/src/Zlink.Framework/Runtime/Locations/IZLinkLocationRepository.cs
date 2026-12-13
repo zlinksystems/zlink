@@ -107,11 +107,13 @@ internal interface IZLinkLocationRepository
             result is ZLinkAuthorityReadResult.Found { Snapshot: var snapshot }
             && snapshot.Allocation.State == ZLinkPlacementAllocationState.Active
             && !ZLinkLocationStoreFailure.CanReadTypedAuthorityPayload(
-                snapshot.Payload.Span, snapshot.Allocation.ObjectKind
+                snapshot.Payload.Span,
+                snapshot.Allocation.ObjectKind
             )
         )
             throw ZLinkLocationStoreFailure.UnreadableAuthority(
-                key, new ZLinkStoreKey(key.Value),
+                key,
+                new ZLinkStoreKey(key.Value),
                 new InvalidDataException("The authority payload is invalid.")
             );
         return result;

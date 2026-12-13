@@ -17,11 +17,14 @@ internal static class ZLinkLocationStoreFailure
         if (!isActor)
             id = ZLinkAuthorityKeyCodec.DecodeSpot(authority);
         var kind = isActor ? "Actor" : "Spot";
-        var message = $"Unreadable {kind} authority '{id}' at Location Store key "
+        var message =
+            $"Unreadable {kind} authority '{id}' at Location Store key "
             + $"'{key.Value.Replace("\0", @"\0", StringComparison.Ordinal)}'.";
         ObserveDataLost(authority, error, key.Value);
         return new ZLinkFrameworkException(
-            ZLinkFrameworkErrorKind.DataLost, message, innerException: error
+            ZLinkFrameworkErrorKind.DataLost,
+            message,
+            innerException: error
         );
     }
 
@@ -31,10 +34,16 @@ internal static class ZLinkLocationStoreFailure
         string? storeKey = null
     ) => ObserveDataLost(storeKey ?? authority.Value, error, authority.Value);
 
-    internal static void ObserveDataLost(string storeKey, Exception error, string? authority = null) =>
+    internal static void ObserveDataLost(
+        string storeKey,
+        Exception error,
+        string? authority = null
+    ) =>
         Trace.TraceError(
             "DataLost at Location Store key '{0}' (authority '{1}'): {2}",
-            storeKey.Replace("\0", @"\0", StringComparison.Ordinal), authority, error.Message
+            storeKey.Replace("\0", @"\0", StringComparison.Ordinal),
+            authority,
+            error.Message
         );
 
     internal static bool CanReadTypedAuthorityPayload(
@@ -48,11 +57,11 @@ internal static class ZLinkLocationStoreFailure
         return kind switch
         {
             ZLinkPlacementObjectKind.UserSpot => ZLinkUserSpotAuthorityPayloadCodec.TryDecode(
-                payload, out _
+                payload,
+                out _
             ),
-            ZLinkPlacementObjectKind.InstanceSpot => ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
-                payload, out _
-            ),
+            ZLinkPlacementObjectKind.InstanceSpot =>
+                ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(payload, out _),
             _ => false,
         };
     }

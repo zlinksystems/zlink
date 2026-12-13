@@ -2,8 +2,8 @@ using System.Text;
 using Google.Protobuf;
 using Zlink.Framework.Runtime.Protocol.ChannelHeaderV1;
 using Zlink.Framework.Runtime.Service;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Command = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -78,9 +78,16 @@ public sealed class ApplicationMetadataSizeTests
                 () =>
                 {
                     var head = ZLinkServiceWireCodec.EncodeApplicationRecord(
-                        Command.NodeSend, 0, null, call.Encode(), payloadBytes: 0
+                        Command.NodeSend,
+                        0,
+                        null,
+                        call.Encode(),
+                        payloadBytes: 0
                     );
-                    Assert.Equal(inbound.NodeSend.Metadata, Pb.ServiceRecord.Parser.ParseFrom(head).NodeSend.Metadata);
+                    Assert.Equal(
+                        inbound.NodeSend.Metadata,
+                        Pb.ServiceRecord.Parser.ParseFrom(head).NodeSend.Metadata
+                    );
                 },
                 () =>
                 {
@@ -91,10 +98,19 @@ public sealed class ApplicationMetadataSizeTests
                     Assert.Equal(values, ZLinkEnvelopeCodec.DecodeHeader(receivedHeader).Metadata),
                 () =>
                 {
-                    Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                        receivedFrame, 2, out var record, out _, payloadBytes: 0
-                    ));
-                    Assert.Equal(values, ZLinkMeshMetadataCodec.ProjectWireMetadata(record.NodeSend.Metadata).Values);
+                    Assert.True(
+                        ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                            receivedFrame,
+                            2,
+                            out var record,
+                            out _,
+                            payloadBytes: 0
+                        )
+                    );
+                    Assert.Equal(
+                        values,
+                        ZLinkMeshMetadataCodec.ProjectWireMetadata(record.NodeSend.Metadata).Values
+                    );
                 },
                 () => ZLinkMeshMetadataCodec.ValidateWireMetadata(inbound.NodeSend.Metadata)
             );
@@ -102,9 +118,16 @@ public sealed class ApplicationMetadataSizeTests
         else
         {
             Assert.Multiple(
-                () => Assert.Throws<ArgumentException>(() => ZLinkServiceWireCodec.EncodeApplicationRecord(
-                    Command.NodeSend, 0, null, call.Encode(), payloadBytes: 0
-                )),
+                () =>
+                    Assert.Throws<ArgumentException>(() =>
+                        ZLinkServiceWireCodec.EncodeApplicationRecord(
+                            Command.NodeSend,
+                            0,
+                            null,
+                            call.Encode(),
+                            payloadBytes: 0
+                        )
+                    ),
                 () =>
                     Assert.Throws<ZLinkEnvelopeProtocolException>(() =>
                         ZLinkEnvelopeCodec.EncodeHeader(header)
@@ -113,12 +136,20 @@ public sealed class ApplicationMetadataSizeTests
                     Assert.Throws<ZLinkEnvelopeProtocolException>(() =>
                         ZLinkEnvelopeCodec.DecodeHeader(receivedHeader)
                     ),
-                () => Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                    receivedFrame, 2, out _, out _, payloadBytes: 0
-                )),
-                () => Assert.Throws<ArgumentException>(() =>
-                    ZLinkMeshMetadataCodec.ValidateWireMetadata(inbound.NodeSend.Metadata)
-                )
+                () =>
+                    Assert.False(
+                        ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                            receivedFrame,
+                            2,
+                            out _,
+                            out _,
+                            payloadBytes: 0
+                        )
+                    ),
+                () =>
+                    Assert.Throws<ArgumentException>(() =>
+                        ZLinkMeshMetadataCodec.ValidateWireMetadata(inbound.NodeSend.Metadata)
+                    )
             );
         }
     }
@@ -127,17 +158,33 @@ public sealed class ApplicationMetadataSizeTests
     // is exercised by truncating or extending the independent valid head.
     [Theory]
     [InlineData("8201220a080a060a016b12017612160a02503112106170706c69636174696f6e2f6a736f6e", true)]
-    [InlineData("8201280a0e0a050a016b12000a050a016b120012160a02503112106170706c69636174696f6e2f6a736f6e", false)]
+    [InlineData(
+        "8201280a0e0a050a016b12000a050a016b120012160a02503112106170706c69636174696f6e2f6a736f6e",
+        false
+    )]
     [InlineData("8201210a070a050a0100120012160a02503112106170706c69636174696f6e2f6a736f6e", false)]
-    [InlineData("8201220a080a060a016b1201ff12160a02503112106170706c69636174696f6e2f6a736f6e", false)]
+    [InlineData(
+        "8201220a080a060a016b1201ff12160a02503112106170706c69636174696f6e2f6a736f6e",
+        false
+    )]
     [InlineData("8201220a080a060a016b12", false)]
-    [InlineData("8201220a080a060a016b12017612160a02503112106170706c69636174696f6e2f6a736f6e00", false)]
+    [InlineData(
+        "8201220a080a060a016b12017612160a02503112106170706c69636174696f6e2f6a736f6e00",
+        false
+    )]
     [InlineData("0200", false)]
     [InlineData("82011812160a02503112106170706c69636174696f6e2f6a736f6e", true)]
     public void Application_ingress_enforces_metadata_and_record_framing(string hex, bool valid)
     {
-        Assert.Equal(valid, ZLinkServiceWireCodec.TryDecodeServiceRecord(
-            Convert.FromHexString(hex), 2, out _, out _, payloadBytes: 0
-        ));
+        Assert.Equal(
+            valid,
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                Convert.FromHexString(hex),
+                2,
+                out _,
+                out _,
+                payloadBytes: 0
+            )
+        );
     }
 }

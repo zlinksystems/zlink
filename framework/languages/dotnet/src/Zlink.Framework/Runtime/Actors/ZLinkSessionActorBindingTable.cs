@@ -1,7 +1,7 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Microsoft.Extensions.Logging;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Actors;
 
@@ -868,9 +868,13 @@ internal sealed class ZLinkSessionActorBindingTable
     ) =>
         entry.ObjectGeneration == tenure.ObjectGeneration
         && entry.BindingGeneration == tenure.BindingGeneration
-        && (tenure.SessionRid is not { } sessionRid
-            || (entry.SessionOwnerNodeGeneration == tenure.SessionOwnerNodeGeneration
-                && entry.Context.RoutingId == sessionRid));
+        && (
+            tenure.SessionRid is not { } sessionRid
+            || (
+                entry.SessionOwnerNodeGeneration == tenure.SessionOwnerNodeGeneration
+                && entry.Context.RoutingId == sessionRid
+            )
+        );
 
     public ValueTask<ZLinkSessionBindingEntry[]> BindAsync(
         ZLinkActorId actorId,
@@ -1378,10 +1382,7 @@ internal sealed class ZLinkSessionActorBindingTable
         var actorId = ZLinkActorId.FromBoundary(request.Actor.Actor.ActorId, nameof(request));
         if (!TryGetCurrentEntry(actorId, out var entry))
         {
-            reply = reply with
-            {
-                SealResult = Pb.SessionSealResult.BindingAbsent,
-            };
+            reply = reply with { SealResult = Pb.SessionSealResult.BindingAbsent };
             _canonicalSealResults.Add(
                 resultKey,
                 new(request, reply.SealResult, now + _canonicalRelocationSealTimeout)

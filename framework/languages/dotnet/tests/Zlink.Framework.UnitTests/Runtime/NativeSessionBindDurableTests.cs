@@ -1,14 +1,14 @@
-using Google.Protobuf;
-using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using Google.Protobuf;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -846,9 +846,14 @@ public sealed partial class StatefulServiceRuntimeTests
         var encoded = ZLinkServiceWireCodec.EncodeBoundSessionBind(request);
         using var head = Message.From(encoded);
         Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(encoded, 1, out var wire, out _));
-        Assert.True(ZLinkManagedMeshNode.MatchesIngressTransfer(
-            wire.CommandCase, default, ReceivedMessageType.Request, hasReplyToken: replyToken != default
-        ));
+        Assert.True(
+            ZLinkManagedMeshNode.MatchesIngressTransfer(
+                wire.CommandCase,
+                default,
+                ReceivedMessageType.Request,
+                hasReplyToken: replyToken != default
+            )
+        );
         var handled = node.ProcessInfrastructureControl(
             source,
             23UL,
@@ -859,7 +864,8 @@ public sealed partial class StatefulServiceRuntimeTests
                 beforeBind?.Invoke();
                 return reply;
             },
-            null!, wire
+            null!,
+            wire
         );
         Assert.True(handled);
     }
@@ -899,12 +905,15 @@ public sealed partial class StatefulServiceRuntimeTests
 
         public void Submit()
         {
-            Assert.True(ZLinkServiceWireCodec.TryDecodeBoundSessionTerminal(
-                Assert.Single(_parts).AsReadOnlySpan(), Pb.MeshOperationKind.StreamBind, out var reply
-            ));
+            Assert.True(
+                ZLinkServiceWireCodec.TryDecodeBoundSessionTerminal(
+                    Assert.Single(_parts).AsReadOnlySpan(),
+                    Pb.MeshOperationKind.StreamBind,
+                    out var reply
+                )
+            );
             Completed.TrySetResult(reply);
         }
-
     }
 
     [Fact]
@@ -1054,10 +1063,7 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(0, ready.Count);
     }
 
-    private static Pb.BoundSessionBind CanonicalBindRequest(
-        RoutingId target,
-        ulong generation
-    ) =>
+    private static Pb.BoundSessionBind CanonicalBindRequest(RoutingId target, ulong generation) =>
         new()
         {
             Correlation = 1,

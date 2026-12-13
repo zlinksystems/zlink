@@ -1,10 +1,10 @@
-using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Diagnostics;
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Service;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -244,10 +244,19 @@ public sealed partial class StatefulServiceRuntimeTests
         peer.SetRoutingId(RoutingId.From("liveness-form-peer"));
         peer.Connect(Assert.IsType<string>(owner.Status().LocalEndpoint));
         const string endpoint = "inproc://liveness-form-peer";
-        using (var hello = Message.From(ZLinkServiceWireCodec.EncodeRouteAdmission(
-            WireCommand.Hello, "mesh", endpoint, 7, 1, new Dictionary<string, uint>(),
-            objectRole: (byte)ZLinkMeshNodeObjectRole.Server
-        )))
+        using (
+            var hello = Message.From(
+                ZLinkServiceWireCodec.EncodeRouteAdmission(
+                    WireCommand.Hello,
+                    "mesh",
+                    endpoint,
+                    7,
+                    1,
+                    new Dictionary<string, uint>(),
+                    objectRole: (byte)ZLinkMeshNodeObjectRole.Server
+                )
+            )
+        )
             await peer.Send().Message(hello).Async().EnsureAcceptedAsync();
         using var admission = await RawMeshPeerAdmission.CompleteAsync(peer, "mesh", endpoint, 7);
         await WaitUntilAsync(() => owner.Status().AdmittedPeerCount == 1);
@@ -257,7 +266,9 @@ public sealed partial class StatefulServiceRuntimeTests
         using var probe = Message.From(Convert.FromHexString("2A02084D"));
         var request = peer.Request().Message(probe).Timeout(TimeSpan.FromSeconds(5)).Async();
         await request.Admitted;
-        await WaitUntilAsync(() => request.Reply.IsCompleted || monitor.Status().ProtocolErrors != 0);
+        await WaitUntilAsync(() =>
+            request.Reply.IsCompleted || monitor.Status().ProtocolErrors != 0
+        );
         Assert.False(request.Reply.IsCompletedSuccessfully);
         Assert.Equal(1UL, monitor.Status().ProtocolErrors);
 
@@ -271,7 +282,10 @@ public sealed partial class StatefulServiceRuntimeTests
                 return false;
             Assert.Equal(ReceivedMessageType.Raw, response.MessageType);
             var frame = Assert.Single(response.Parts).AsReadOnlySpan();
-            var parsed = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.Parser.ParseFrom(frame);
+            var parsed =
+                Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.Parser.ParseFrom(
+                    frame
+                );
             if (parsed.CommandCase == WireCommand.LivenessProbe)
                 return false;
             Assert.Equal(WireCommand.LivenessAck, parsed.CommandCase);

@@ -1,9 +1,9 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
-using Google.Protobuf;
 using System.Diagnostics.Metrics;
+using Google.Protobuf;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -25,15 +25,15 @@ public sealed partial class BoundSessionSendIngressTests
         var frame = new byte[] { 9, 8, 7 };
 
         var record = BoundSessionSendFixture.Record(
-                "actor-a",
-                1,
-                RoutingId.From(Convert.FromHexString("647374")),
-                2,
-                3,
-                4,
-                5,
-                channel
-            );
+            "actor-a",
+            1,
+            RoutingId.From(Convert.FromHexString("647374")),
+            2,
+            3,
+            4,
+            5,
+            channel
+        );
         record.PayloadDescriptor = new Pb.PayloadDescriptor
         {
             PacketName = "Ping",
@@ -45,9 +45,7 @@ public sealed partial class BoundSessionSendIngressTests
         Assert.Equal(2, received.Length);
         Assert.Equal(GoldenHead("canonical", name, frameworkPayload: false), received[0]);
         Assert.True(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipart(
-                received[1], out var parts
-            )
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipart(received[1], out var parts)
         );
         Assert.Equal(frame, Assert.Single(parts).ToArray());
         ZLinkMessageParts.DisposeAll(parts);

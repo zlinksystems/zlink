@@ -18,7 +18,11 @@ internal static class ZLinkServiceDurableEnvelope
         return encoded;
     }
 
-    internal static T Decode<T>(DurableFormat format, ReadOnlySpan<byte> encoded, MessageParser<T> parser)
+    internal static T Decode<T>(
+        DurableFormat format,
+        ReadOnlySpan<byte> encoded,
+        MessageParser<T> parser
+    )
         where T : IMessage<T>
     {
         if (ServiceWireValidator.OpenDurable(format, encoded, out var body) is { } error)
@@ -26,6 +30,8 @@ internal static class ZLinkServiceDurableEnvelope
         return parser.ParseFrom(body);
     }
 
-    internal static InvalidDataException InvalidRecord(DurableFormat format, ValidationError error) =>
-        new($"Invalid {format.Name} record at {error.Field} ({error.Rule}).");
+    internal static InvalidDataException InvalidRecord(
+        DurableFormat format,
+        ValidationError error
+    ) => new($"Invalid {format.Name} record at {error.Field} ({error.Rule}).");
 }

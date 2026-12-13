@@ -1,6 +1,6 @@
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
-using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.Runtime.Actors;
 
@@ -46,10 +46,15 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
         CancellationToken cancellationToken
     )
     {
-        if ((expected, next) is not (
+        if (
+            (expected, next)
+            is not (
+
                 (Pb.RelocationPhase.Committed, Pb.RelocationPhase.Activating)
-                or (Pb.RelocationPhase.Activating, Pb.RelocationPhase.Activated)
-            ))
+                or
+                (Pb.RelocationPhase.Activating, Pb.RelocationPhase.Activated)
+            )
+        )
             throw new ArgumentOutOfRangeException(
                 nameof(next),
                 "Canonical standalone Actor phases must advance by one durable boundary."
@@ -482,17 +487,16 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
         );
     }
 
-    private static ZLinkActorRelocationAuthorityPhase CanonicalActorPhase(Pb.RelocationPhase phase) =>
+    private static ZLinkActorRelocationAuthorityPhase CanonicalActorPhase(
+        Pb.RelocationPhase phase
+    ) =>
         phase switch
         {
             Pb.RelocationPhase.Committed
             or Pb.RelocationPhase.Activating
-            or Pb.RelocationPhase.Activated =>
-                ZLinkActorRelocationAuthorityPhase.Activated,
-            Pb.RelocationPhase.Cleaning =>
-                ZLinkActorRelocationAuthorityPhase.Cleaning,
-            Pb.RelocationPhase.Completed =>
-                ZLinkActorRelocationAuthorityPhase.Completed,
+            or Pb.RelocationPhase.Activated => ZLinkActorRelocationAuthorityPhase.Activated,
+            Pb.RelocationPhase.Cleaning => ZLinkActorRelocationAuthorityPhase.Cleaning,
+            Pb.RelocationPhase.Completed => ZLinkActorRelocationAuthorityPhase.Completed,
             _ => throw new ZLinkRelocationDataLostException(
                 $"Canonical standalone Actor phase '{phase}' is not target-recoverable."
             ),

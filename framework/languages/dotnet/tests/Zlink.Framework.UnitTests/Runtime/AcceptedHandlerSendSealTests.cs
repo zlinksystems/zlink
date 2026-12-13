@@ -741,7 +741,8 @@ public sealed partial class EntrySpotActorDispatchTests
             );
         Assert.True(admission.Accepted);
         using (admission.Lease)
-            await DispatchActorPacketAsync(runtime,
+            await DispatchActorPacketAsync(
+                runtime,
                 actor.ActorId,
                 actor.Generation,
                 actor.NodeRid,

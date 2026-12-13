@@ -1,10 +1,10 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Microsoft.Extensions.Logging;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Host;
 
@@ -1308,7 +1308,9 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                 sourceSessionRid,
                 binding.BindingGeneration,
                 // Disconnect carries the last accepted sequence rather than a new one.
-                binding.AcceptedHighWater == 0 ? 1 : binding.AcceptedHighWater
+                binding.AcceptedHighWater == 0
+                    ? 1
+                    : binding.AcceptedHighWater
             )
         );
         Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -1370,8 +1372,12 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                 ActorId = actorId,
                 ActorObjectGeneration = session.ObjectGeneration,
                 Session = ZLinkServiceWireCodec.ToWireRetiredSessionFence(
-                    owner, session.SessionOwnerNodeGeneration, session.SessionOwnerId,
-                    session.SessionOwnerLeaseGeneration, session.SessionRid, session.BindingGeneration
+                    owner,
+                    session.SessionOwnerNodeGeneration,
+                    session.SessionOwnerId,
+                    session.SessionOwnerLeaseGeneration,
+                    session.SessionRid,
+                    session.BindingGeneration
                 ),
             },
             _registration.DefaultRequestTimeout,

@@ -1,5 +1,5 @@
-using Google.Protobuf;
 using System.Net.Sockets;
+using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;

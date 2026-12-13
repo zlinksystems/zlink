@@ -305,10 +305,7 @@ public sealed class ClientServerLivenessLaneTests
                 Assert.True(dealer.Recv(received));
                 if (index == accepted + 1)
                     Assert.True(
-                        ClientServerControlProbe.TryDecodeLivenessProbe(
-                            received.Parts,
-                            out _
-                        )
+                        ClientServerControlProbe.TryDecodeLivenessProbe(received.Parts, out _)
                     );
             }
             await tick;
@@ -389,7 +386,9 @@ public sealed class ClientServerLivenessLaneTests
             failures
         );
 
-        Assert.True(ZLinkClientServerControlProtocol.TryDecodeRecord(received.Parts, out var control));
+        Assert.True(
+            ZLinkClientServerControlProtocol.TryDecodeRecord(received.Parts, out var control)
+        );
         ZLinkChannelReceiveLoop.ReplyClientServerControl(
             router,
             received,
@@ -406,9 +405,7 @@ public sealed class ClientServerLivenessLaneTests
         {
             using var ack = Received.Create();
             Assert.True(dealer.Recv(ack));
-            Assert.True(
-                ClientServerControlProbe.TryDecodeLivenessAck(ack.Parts, out var actual)
-            );
+            Assert.True(ClientServerControlProbe.TryDecodeLivenessAck(ack.Parts, out var actual));
             Assert.Equal(probeId, actual);
             Assert.Empty(failures.Failures);
         }
@@ -547,10 +544,7 @@ public sealed class ClientServerLivenessLaneTests
                 if (!router.Recv(received, RecvFlags.DontWait))
                     continue;
                 Assert.True(
-                    ClientServerControlProbe.TryDecodeLivenessProbe(
-                        received.Parts,
-                        out var probeId
-                    )
+                    ClientServerControlProbe.TryDecodeLivenessProbe(received.Parts, out var probeId)
                 );
                 using var ack = ZLinkClientServerControlProtocol.EncodeLivenessAck(probeId);
                 received.Reply().Message(ack).Submit();

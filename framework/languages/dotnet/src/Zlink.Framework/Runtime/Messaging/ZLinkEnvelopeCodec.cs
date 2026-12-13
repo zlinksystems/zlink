@@ -1,4 +1,3 @@
-using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -7,13 +6,13 @@ using Google.Protobuf;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using ProtoChannelHeader = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelHeader;
 using ProtoChannelKind = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelKind;
 using ProtoFlowOrigin = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.FlowOrigin;
 using ProtoMetadataEntry = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.MetadataEntry;
-
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Messaging;
 
@@ -191,7 +190,8 @@ internal static class ZLinkEnvelopeCodec
     }
 
     internal static Message? AttachRouteMetadata(
-        ref IReadOnlyList<Message> parts, Pb.MetadataFrame? encodedMetadata
+        ref IReadOnlyList<Message> parts,
+        Pb.MetadataFrame? encodedMetadata
     )
     {
         ZLinkMeshMetadataCodec.ValidateWireMetadata(encodedMetadata);
@@ -206,14 +206,16 @@ internal static class ZLinkEnvelopeCodec
     }
 
     internal static long MeasureRouteMetadataSizeDelta(
-        IReadOnlyList<Message> parts, Pb.MetadataFrame? encodedMetadata
+        IReadOnlyList<Message> parts,
+        Pb.MetadataFrame? encodedMetadata
     ) =>
         ProjectRouteMetadata(parts, encodedMetadata) is { } header
             ? header.CalculateSize() - parts[0].Size
             : 0;
 
     private static ProtoChannelHeader? ProjectRouteMetadata(
-        IReadOnlyList<Message> parts, Pb.MetadataFrame? encodedMetadata
+        IReadOnlyList<Message> parts,
+        Pb.MetadataFrame? encodedMetadata
     )
     {
         if (encodedMetadata is null)
@@ -567,12 +569,16 @@ internal static class ZLinkEnvelopeCodec
     }
 
     private static void WriteMetadata(
-        ProtoChannelHeader header, IReadOnlyDictionary<string, string> metadata
+        ProtoChannelHeader header,
+        IReadOnlyDictionary<string, string> metadata
     )
     {
-        foreach (var (key, value) in metadata.OrderBy(
-            static pair => pair.Key, ZLinkMeshMetadataCodec.Utf8ByteComparer
-        ))
+        foreach (
+            var (key, value) in metadata.OrderBy(
+                static pair => pair.Key,
+                ZLinkMeshMetadataCodec.Utf8ByteComparer
+            )
+        )
             header.Metadata.Add(new ProtoMetadataEntry { Key = key, Value = value });
     }
 

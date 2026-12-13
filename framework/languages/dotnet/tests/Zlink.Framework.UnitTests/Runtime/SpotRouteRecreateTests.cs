@@ -1,4 +1,3 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 using Zlink.Framework.AspNetCore;
@@ -11,6 +10,7 @@ using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -208,7 +208,8 @@ public sealed class SpotRouteRecreateTests(Xunit.Abstractions.ITestOutputHelper 
                 Assert.Single(reply);
                 Assert.True(
                     ZLinkServiceWireCodec.TryDecodeInstanceSpotReply(
-                        reply, out var decoded,
+                        reply,
+                        out var decoded,
                         Zlink.Framework.Runtime.Protocol.ServiceWireV1.MeshOperationKind.SpotRequest
                     )
                 );
@@ -444,8 +445,7 @@ public sealed class SpotRouteRecreateTests(Xunit.Abstractions.ITestOutputHelper 
         );
         if (remote)
             Assert.Equal(
-                (int)
-                    Pb.FrameworkErrorCode.SpotGenerationStale,
+                (int)Pb.FrameworkErrorCode.SpotGenerationStale,
                 failure.FrameworkFailureCode
             );
         Assert.Equal(0, target.State.HandlerCalls);
@@ -466,11 +466,7 @@ public sealed class SpotRouteRecreateTests(Xunit.Abstractions.ITestOutputHelper 
             await host.Manager.CloseAsync(first)
         );
         Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, failure.Kind);
-        Assert.Equal(
-            (int)
-                Pb.FrameworkErrorCode.SpotGenerationStale,
-            failure.FrameworkFailureCode
-        );
+        Assert.Equal((int)Pb.FrameworkErrorCode.SpotGenerationStale, failure.FrameworkFailureCode);
         Assert.Equal("handlerReply", await host.RequestAsync(first.SpotId));
     }
 

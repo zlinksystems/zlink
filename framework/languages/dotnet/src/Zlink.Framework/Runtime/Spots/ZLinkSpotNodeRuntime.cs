@@ -6,7 +6,6 @@ using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Timers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
-
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Spots;
@@ -608,7 +607,11 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             );
 
         var reply = terminal.Reply is { } retained
-            ? ZLinkMessage.FromEncoded(retained.Descriptor.ContentType, retained.Bytes.Memory, _runtime.Registration.Codecs)
+            ? ZLinkMessage.FromEncoded(
+                retained.Descriptor.ContentType,
+                retained.Bytes.Memory,
+                _runtime.Registration.Codecs
+            )
             : null;
         return (terminal.Completion, reply);
     }

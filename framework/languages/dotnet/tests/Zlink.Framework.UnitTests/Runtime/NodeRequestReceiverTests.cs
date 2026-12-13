@@ -116,10 +116,14 @@ public sealed class NodeRequestReceiverTests
             new Reply("reply"),
             null
         );
-        var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(application);
+        var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
+            application
+        );
         Message[] parts =
         [
-            Message.From(ZLinkServiceWireCodec.EncodeInstanceSpotReply(1, RequestResult.Ok, 0, packed.Size)),
+            Message.From(
+                ZLinkServiceWireCodec.EncodeInstanceSpotReply(1, RequestResult.Ok, 0, packed.Size)
+            ),
             packed,
         ];
         ZLinkMessageParts.DisposeAll(application);

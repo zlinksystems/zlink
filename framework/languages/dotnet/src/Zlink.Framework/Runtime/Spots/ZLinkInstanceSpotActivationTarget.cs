@@ -677,7 +677,8 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                 {
                     prior = ZLinkInstanceActivationRecoveryCodec.Decode(savedRoot.Payload.Span);
                 }
-                catch (Exception error) when (error is IOException or InvalidDataException or ArgumentException)
+                catch (Exception error)
+                    when (error is IOException or InvalidDataException or ArgumentException)
                 {
                     throw new ZLinkFrameworkException(
                         ZLinkFrameworkErrorKind.DataLost,
@@ -706,11 +707,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             }
         }
 
-        var envelope = ZLinkInstanceActivationRecoveryCodec.Encode(
-            operation,
-            metadata,
-            payload
-        );
+        var envelope = ZLinkInstanceActivationRecoveryCodec.Encode(operation, metadata, payload);
         var envelopeHash = SHA256.HashData(envelope);
         var stored = await relocationStore
             .PutRelocationAsync(envelope, RecoveryRetention, cancellationToken)
@@ -888,7 +885,8 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                 {
                     await RecoverEntryAsync(entry, cancellationToken).ConfigureAwait(false);
                 }
-                catch (ZLinkFrameworkException error) when (error.Kind == ZLinkFrameworkErrorKind.DataLost)
+                catch (ZLinkFrameworkException error)
+                    when (error.Kind == ZLinkFrameworkErrorKind.DataLost)
                 {
                     ZLinkLocationStoreFailure.ObserveDataLost(entry.Key, error);
                 }
@@ -906,9 +904,15 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         var status = node.MeshStatus();
         if (snapshot.Allocation.ObjectKind != ZLinkPlacementObjectKind.InstanceSpot)
             return;
-        if (!ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var authority))
+        if (
+            !ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
+                snapshot.Payload.Span,
+                out var authority
+            )
+        )
             throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.DataLost, "The Instance Spot authority payload is invalid."
+                ZLinkFrameworkErrorKind.DataLost,
+                "The Instance Spot authority payload is invalid."
             );
 
         if (
@@ -981,7 +985,8 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         {
             record = ZLinkInstanceActivationRecoveryCodec.Decode(found.Payload.Span);
         }
-        catch (Exception error) when (error is IOException or InvalidDataException or ArgumentException)
+        catch (Exception error)
+            when (error is IOException or InvalidDataException or ArgumentException)
         {
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.DataLost,
@@ -1012,7 +1017,10 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         if (
             record.PayloadDescriptor is not { } descriptor
             || !ZLinkServiceWireCodec.IsFrameworkMultipartDescriptor(descriptor)
-            || !ZLinkApplicationPayloadEnvelopeCodec.TrySliceMultipartPayload(record.Payload.Memory, out var payload)
+            || !ZLinkApplicationPayloadEnvelopeCodec.TrySliceMultipartPayload(
+                record.Payload.Memory,
+                out var payload
+            )
         )
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.DataLost,

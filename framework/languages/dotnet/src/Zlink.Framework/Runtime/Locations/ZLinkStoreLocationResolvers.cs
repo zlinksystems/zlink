@@ -819,10 +819,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         // application payload can still name the previous owner.
         if (
             snapshot.Relocation
-                is {
-                    Phase: >= Pb.RelocationPhase.Committed
-                        and <= Pb.RelocationPhase.Completed,
-                }
+                is { Phase: >= Pb.RelocationPhase.Committed and <= Pb.RelocationPhase.Completed }
             || !ZLinkUserSpotAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var user)
         )
         {

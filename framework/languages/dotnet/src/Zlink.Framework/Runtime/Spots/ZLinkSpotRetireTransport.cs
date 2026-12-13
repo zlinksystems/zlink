@@ -1,4 +1,3 @@
-using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
@@ -12,6 +11,7 @@ using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.Runtime.Spots;
 
@@ -1048,8 +1048,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                         () =>
                             ZLinkRuntimeMetrics.RecordRelocationTargetResume(
                                 Stopwatch.GetElapsedTime(resumeStartedTimestamp),
-                                cutover.Object.Kind
-                                == (byte)ZLinkPlacementObjectKind.InstanceSpot
+                                cutover.Object.Kind == (byte)ZLinkPlacementObjectKind.InstanceSpot
                                     ? ZLinkRuntimeMetrics.NormalizedInstanceSpotKind
                                     : ZLinkRuntimeMetrics.NormalizedUserSpotKind
                             )
@@ -1437,10 +1436,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 .ConfigureAwait(false);
             if (source is null)
                 return false;
-            if (
-                existing is not null
-                && source.Relocation?.Phase != Pb.RelocationPhase.Prepared
-            )
+            if (existing is not null && source.Relocation?.Phase != Pb.RelocationPhase.Prepared)
                 return false;
         }
         var stage = await runtime
@@ -1452,10 +1448,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         {
             if (
                 source.Relocation
-                    is {
-                        Phase: Pb.RelocationPhase.Prepared,
-                        Target: { } attempt
-                    } relocation
+                    is { Phase: Pb.RelocationPhase.Prepared, Target: { } attempt } relocation
                 && attempt.AttemptGeneration != request.TargetAttemptGeneration
             )
             {
@@ -1532,10 +1525,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         var representative = await ReadAuthorityAsync(spotKey).ConfigureAwait(false);
         var capture =
             representative.Relocation
-                is {
-                    Phase: Pb.RelocationPhase.Captured
-                        or Pb.RelocationPhase.Prepared,
-                } progress
+                is { Phase: Pb.RelocationPhase.Captured or Pb.RelocationPhase.Prepared } progress
             && progress.RelocationId == request.AggregateId
                 ? progress
                 : null;
@@ -1835,12 +1825,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         await runtime
             .OpenInboundSpotAggregateAdmissionAsync(
                 stage,
-                () =>
-                    RecordTargetPhaseAsync(
-                        stage,
-                        Pb.RelocationPhase.Activated,
-                        cancellationToken
-                    )
+                () => RecordTargetPhaseAsync(stage, Pb.RelocationPhase.Activated, cancellationToken)
             )
             .ConfigureAwait(false);
     }
@@ -2890,8 +2875,12 @@ internal sealed record TargetStage(
                 if (
                     cutover.BoundaryChecksumCrc32c
                     != ZLinkRelocationBoundaryBatch.ComputeChecksum(
-                        batch.Select(static job => job.RequireFrozenRecord().ReceivedBytes
-                            ?? throw new InvalidDataException("The boundary record bytes are missing."))
+                        batch.Select(static job =>
+                            job.RequireFrozenRecord().ReceivedBytes
+                            ?? throw new InvalidDataException(
+                                "The boundary record bytes are missing."
+                            )
+                        )
                     )
                 )
                     throw new InvalidDataException(

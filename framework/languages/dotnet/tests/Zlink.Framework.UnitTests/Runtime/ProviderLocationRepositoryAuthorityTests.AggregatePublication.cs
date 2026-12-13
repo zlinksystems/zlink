@@ -127,7 +127,11 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     .AsTask()
             );
             Assert.Empty(
-                await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(provider, aggregate.AggregateId, default)
+                await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(
+                    provider,
+                    aggregate.AggregateId,
+                    default
+                )
             );
             var unchanged = Assert.IsType<ZLinkAuthorityReadResult.Found>(
                 await repository.ReadAuthorityAsync(participant.Key)
@@ -150,7 +154,11 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             )
         );
         Assert.NotNull(commit);
-        var rows = await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(provider, aggregate.AggregateId, default);
+        var rows = await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(
+            provider,
+            aggregate.AggregateId,
+            default
+        );
         Assert.Equal(requestCount, rows.Count);
         foreach (var row in rows)
         {
@@ -263,10 +271,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.Equal(preparedRelocation, sourceBefore.Relocation);
         var preserve = capture with
         {
-            Relocation = preparedRelocation with
-            {
-                Phase = Pb.RelocationPhase.Aborted,
-            },
+            Relocation = preparedRelocation with { Phase = Pb.RelocationPhase.Aborted },
         };
         var rejected = Assert.IsType<ZLinkAuthorityCompareExchangeResult.Conflict>(
             await repository.CompareExchangeAuthorityAsync(

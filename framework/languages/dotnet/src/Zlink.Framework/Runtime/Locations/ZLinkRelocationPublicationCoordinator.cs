@@ -51,8 +51,10 @@ internal sealed record ZLinkRelocationManifestReference(
     ReadOnlyMemory<byte> InventoryDigest
 );
 
-internal sealed class ZLinkRelocationDataLostException(string message, Exception? innerException = null)
-    : IOException(message, innerException)
+internal sealed class ZLinkRelocationDataLostException(
+    string message,
+    Exception? innerException = null
+) : IOException(message, innerException)
 {
     internal bool IsMissingInventoryRecord { get; init; }
 }

@@ -612,10 +612,7 @@ public sealed partial class EntrySpotActorDispatchTests
             bodyPart,
         ]);
         Assert.True(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
-                owner,
-                out var view
-            )
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(owner, out var view)
         );
         capture.Owner = owner;
 

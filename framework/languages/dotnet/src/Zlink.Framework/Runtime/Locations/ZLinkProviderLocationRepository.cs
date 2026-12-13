@@ -523,7 +523,8 @@ internal sealed partial class ZLinkProviderLocationRepository(
             {
                 meta = ReadAuthorityMeta(row.Key, row.Value.Bytes);
             }
-            catch (ZLinkFrameworkException error) when (error.Kind == ZLinkFrameworkErrorKind.DataLost)
+            catch (ZLinkFrameworkException error)
+                when (error.Kind == ZLinkFrameworkErrorKind.DataLost)
             {
                 continue;
             }

@@ -6,8 +6,8 @@ using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Service;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using BytesValue = Google.Protobuf.WellKnownTypes.BytesValue;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -188,7 +188,8 @@ public sealed class MeshReplyPayloadOwnershipTests
                 },
             },
         };
-        return [
+        return
+        [
             Message.From(reply.ToByteArray()),
             Message.From(ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(parts)),
         ];

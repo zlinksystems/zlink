@@ -1,12 +1,12 @@
-using Zlink.Framework.Runtime.Service;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Streams;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -98,7 +98,9 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.Equal(1, attempts);
             Assert.True(timeout > TimeSpan.Zero);
             var frame = ZLinkServiceWireCodec.EncodeBoundSessionBind(request);
-            Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(frame, 1, out var wire, out _));
+            Assert.True(
+                ZLinkServiceWireCodec.TryDecodeServiceRecord(frame, 1, out var wire, out _)
+            );
             Assert.Equal(Pb.ServiceRecord.CommandOneofCase.BoundSessionBind, wire.CommandCase);
             var decoded = wire.BoundSessionBind;
             Assert.Equal("actor-a", decoded.Actor.ActorId);
@@ -110,7 +112,11 @@ public sealed partial class EntrySpotActorDispatchTests
                     )
                 )
                 : ValueTask.FromResult<Pb.RequestSpecificTail.Types.Case3?>(
-                    new() { BindingGeneration = 1, AuthorityOwnerGeneration = request.Actor.ExpectedAuthorityOwnerGeneration }
+                    new()
+                    {
+                        BindingGeneration = 1,
+                        AuthorityOwnerGeneration = request.Actor.ExpectedAuthorityOwnerGeneration,
+                    }
                 );
         };
         var (runtime, actor) = await CreateStartedRuntimeAsync(node);
@@ -212,10 +218,7 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.Equal(newOwner, RoutingId.From(fence.TargetNodeRid.Span));
             Assert.Equal(current.ObjectGeneration, fence.ActorObjectGeneration);
             Assert.Equal(newOwnerNodeGeneration, fence.TargetNodeGeneration);
-            Assert.Equal(
-                current.AuthorityOwnerGeneration,
-                fence.ExpectedAuthorityOwnerGeneration
-            );
+            Assert.Equal(current.AuthorityOwnerGeneration, fence.ExpectedAuthorityOwnerGeneration);
             Assert.Equal(
                 checked((ulong)current.OwnerLeaseGeneration),
                 fence.ExpectedOwnerLeaseGeneration

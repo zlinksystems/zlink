@@ -41,5 +41,4 @@ internal sealed partial class ZLinkInMemoryLocationStore
             return transitioned;
         });
     }
-
 }

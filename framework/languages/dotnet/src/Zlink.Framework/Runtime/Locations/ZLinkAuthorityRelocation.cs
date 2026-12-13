@@ -1,20 +1,18 @@
-using Zlink.Framework.Runtime.Service;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Locations;
 
 // The durable JSON stores phase names. The ZLAU projection stores the original byte values.
 internal sealed record ZLinkAuthorityRelocation(
     Guid RelocationId,
-    [property: JsonConverter(
-        typeof(ZLinkCamelCaseEnumJsonConverter<Pb.RelocationPhase>)
-    )]
+    [property: JsonConverter(typeof(ZLinkCamelCaseEnumJsonConverter<Pb.RelocationPhase>))]
         Pb.RelocationPhase Phase,
     ZLinkAuthorityRelocation.Fence Source,
     ZLinkAuthorityRelocation.TargetFence? Target,
@@ -108,9 +106,7 @@ internal sealed record ZLinkAuthorityRelocation(
         string targetOwnerId,
         ulong targetOwnerLeaseGeneration
     ) =>
-        phase
-            is >= Pb.RelocationPhase.Committed
-                and <= Pb.RelocationPhase.Completed
+        phase is >= Pb.RelocationPhase.Committed and <= Pb.RelocationPhase.Completed
         && targetNodeRid == authority.Allocation.Descriptor.Rid.ToHex()
         && targetNodeGeneration == authority.Allocation.DescriptorLifecycleGeneration
         && targetOwnerId == authority.OwnerId
@@ -123,9 +119,7 @@ internal sealed record ZLinkAuthorityRelocation(
         Fence coordinator,
         string originalStoreVersion
     ) =>
-        Phase
-            is Pb.RelocationPhase.Captured
-                or Pb.RelocationPhase.Prepared
+        Phase is Pb.RelocationPhase.Captured or Pb.RelocationPhase.Prepared
         && HoldsSourceFence(relocationId, authority, coordinator, originalStoreVersion);
 
     private bool HoldsSourceFence(
@@ -149,8 +143,7 @@ internal sealed record ZLinkAuthorityRelocation(
     internal bool AcceptsAttempt(TargetFence target) =>
         (
             Phase == Pb.RelocationPhase.Captured
-            || Phase == Pb.RelocationPhase.Prepared
-                && Target?.Identity == target.Identity
+            || Phase == Pb.RelocationPhase.Prepared && Target?.Identity == target.Identity
         )
         && (
             Target?.AttemptGeneration is { } current
@@ -164,10 +157,7 @@ internal sealed record ZLinkAuthorityRelocation(
     internal static bool IsInitialAggregateAttempt(ZLinkAuthorityRelocation? relocation) =>
         relocation is null
         || relocation
-            is {
-                Phase: Pb.RelocationPhase.Prepared,
-                Target.AttemptGeneration: FirstAttempt
-            };
+            is { Phase: Pb.RelocationPhase.Prepared, Target.AttemptGeneration: FirstAttempt };
 
     internal static bool TryReconcilePreparedAttempt(
         ZLinkAuthorityRelocation? current,
@@ -396,9 +386,7 @@ internal static class ZLinkAuthorityAggregateCodec
         var phaseText = Text(value, "phase");
         if (
             !Enum.TryParse<Pb.RelocationPhase>(phaseText, true, out var phase)
-            || phase
-                is < Pb.RelocationPhase.Preparing
-                    or > Pb.RelocationPhase.Aborted
+            || phase is < Pb.RelocationPhase.Preparing or > Pb.RelocationPhase.Aborted
             || JsonNamingPolicy.CamelCase.ConvertName(phase.ToString()) != phaseText
         )
             throw InvalidRecord();
@@ -416,15 +404,11 @@ internal static class ZLinkAuthorityAggregateCodec
                 : ReadFence(targetValue, fieldCount: 5);
         if (
             (
-                phase
-                    is Pb.RelocationPhase.Preparing
-                        or Pb.RelocationPhase.Captured
+                phase is Pb.RelocationPhase.Preparing or Pb.RelocationPhase.Captured
                 && target is not null
             )
             || (
-                phase
-                    is >= Pb.RelocationPhase.Prepared
-                        and <= Pb.RelocationPhase.Completed
+                phase is >= Pb.RelocationPhase.Prepared and <= Pb.RelocationPhase.Completed
                 && target is null
             )
         )

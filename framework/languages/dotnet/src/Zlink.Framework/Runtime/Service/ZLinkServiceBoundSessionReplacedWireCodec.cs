@@ -41,32 +41,66 @@ internal static partial class ZLinkServiceWireCodec
     {
         var actor = record.ActorAuthority;
         var session = record.RetiredSession;
-        return EncodeInfrastructureRecord(new()
-        {
-            BoundSessionReplaced = new()
+        return EncodeInfrastructureRecord(
+            new()
             {
-                ActorAuthority = ToWireActorRouteFence(actor.ActorId, actor.ObjectGeneration, actor.TargetNodeRid,
-                    actor.TargetNodeGeneration, actor.ExpectedAuthorityOwnerGeneration, actor.ExpectedOwnerLeaseGeneration),
-                RetiredSession = ToWireRetiredSessionFence(session.SessionOwnerNodeRid, session.SessionOwnerNodeGeneration,
-                    session.SessionOwnerId, session.SessionOwnerLeaseGeneration, session.SessionRid, session.RetiredBindingGeneration),
-            },
-        });
+                BoundSessionReplaced = new()
+                {
+                    ActorAuthority = ToWireActorRouteFence(
+                        actor.ActorId,
+                        actor.ObjectGeneration,
+                        actor.TargetNodeRid,
+                        actor.TargetNodeGeneration,
+                        actor.ExpectedAuthorityOwnerGeneration,
+                        actor.ExpectedOwnerLeaseGeneration
+                    ),
+                    RetiredSession = ToWireRetiredSessionFence(
+                        session.SessionOwnerNodeRid,
+                        session.SessionOwnerNodeGeneration,
+                        session.SessionOwnerId,
+                        session.SessionOwnerLeaseGeneration,
+                        session.SessionRid,
+                        session.RetiredBindingGeneration
+                    ),
+                },
+            }
+        );
     }
 
-    internal static BoundSessionReplacedRecord ProjectBoundSessionReplaced(Pb.BoundSessionReplaced replaced)
+    internal static BoundSessionReplacedRecord ProjectBoundSessionReplaced(
+        Pb.BoundSessionReplaced replaced
+    )
     {
         var actor = replaced.ActorAuthority;
         var session = replaced.RetiredSession;
         return new(
-            new(actor.ActorId, actor.ActorObjectGeneration, RoutingId.From(actor.TargetNodeRid.Span), actor.TargetNodeGeneration,
-                actor.ExpectedAuthorityOwnerGeneration, actor.ExpectedOwnerLeaseGeneration),
-            new(RoutingId.From(session.SessionOwnerNodeRid.Span), session.SessionOwnerNodeGeneration, session.SessionOwnerId,
-                session.SessionOwnerLeaseGeneration, RoutingId.From(session.SessionRid.Span), session.RetiredBindingGeneration)
+            new(
+                actor.ActorId,
+                actor.ActorObjectGeneration,
+                RoutingId.From(actor.TargetNodeRid.Span),
+                actor.TargetNodeGeneration,
+                actor.ExpectedAuthorityOwnerGeneration,
+                actor.ExpectedOwnerLeaseGeneration
+            ),
+            new(
+                RoutingId.From(session.SessionOwnerNodeRid.Span),
+                session.SessionOwnerNodeGeneration,
+                session.SessionOwnerId,
+                session.SessionOwnerLeaseGeneration,
+                RoutingId.From(session.SessionRid.Span),
+                session.RetiredBindingGeneration
+            )
         );
     }
 
-    internal static Pb.RetiredBoundSessionRouteFence ToWireRetiredSessionFence(RoutingId ownerNode,
-        ulong ownerNodeGeneration, string ownerId, ulong leaseGeneration, RoutingId session, ulong bindingGeneration) =>
+    internal static Pb.RetiredBoundSessionRouteFence ToWireRetiredSessionFence(
+        RoutingId ownerNode,
+        ulong ownerNodeGeneration,
+        string ownerId,
+        ulong leaseGeneration,
+        RoutingId session,
+        ulong bindingGeneration
+    ) =>
         new()
         {
             SessionOwnerNodeRid = ByteString.CopyFrom(ownerNode.ToBytes()),
@@ -108,12 +142,21 @@ internal static partial class ZLinkServiceWireCodec
     }
 
     internal static bool TryDecodeBoundSessionTerminal(
-        ReadOnlySpan<byte> bytes, Pb.MeshOperationKind originalOperationKind, out Pb.Reply reply
+        ReadOnlySpan<byte> bytes,
+        Pb.MeshOperationKind originalOperationKind,
+        out Pb.Reply reply
     )
     {
         reply = null!;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out _, originalOperationKind: originalOperationKind)
-            || wire.Reply is not { } terminal)
+        if (
+            !TryDecodeServiceRecord(
+                bytes,
+                1,
+                out var wire,
+                out _,
+                originalOperationKind: originalOperationKind
+            ) || wire.Reply is not { } terminal
+        )
             return false;
         reply = terminal;
         return true;

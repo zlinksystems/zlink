@@ -1,10 +1,10 @@
-using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using Google.Protobuf;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.Runtime.Service;
 
@@ -18,10 +18,7 @@ internal static partial class ZLinkServiceWireCodec
         TruncatedField,
     }
 
-    internal readonly record struct LivenessRecord(
-        WireCommand Command,
-        ulong ProbeId
-    );
+    internal readonly record struct LivenessRecord(WireCommand Command, ulong ProbeId);
 
     internal readonly record struct ApplicationRecord(
         WireCommand Command,
@@ -56,8 +53,7 @@ internal static partial class ZLinkServiceWireCodec
         Pb.BoundSessionTail? BoundSession = null
     )
     {
-        internal bool InstanceIntent =>
-            ReadyInstanceRoute?.InstanceIntent == true;
+        internal bool InstanceIntent => ReadyInstanceRoute?.InstanceIntent == true;
     }
 
     internal readonly record struct UserSpotOperationRecord(
@@ -104,7 +100,10 @@ internal static partial class ZLinkServiceWireCodec
             },
             _ => throw new ArgumentOutOfRangeException(nameof(command)),
         };
-        if (ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is { } error)
+        if (
+            ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is
+            { } error
+        )
             throw new ArgumentOutOfRangeException(nameof(probeId), error.Rule);
         return wire.ToByteArray();
     }
@@ -128,7 +127,10 @@ internal static partial class ZLinkServiceWireCodec
         if (completion is { } join)
         {
             if (terminalResult != RequestResult.Ok)
-                throw new ArgumentException("A failed reply cannot carry an Actor Join tail.", nameof(completion));
+                throw new ArgumentException(
+                    "A failed reply cannot carry an Actor Join tail.",
+                    nameof(completion)
+                );
 
             var selected = new Pb.ActorJoinReplyTail();
             if (join.JoinResult == ActorJoinResult.Accepted && join.Spot is { } joinedSpot)
@@ -139,12 +141,19 @@ internal static partial class ZLinkServiceWireCodec
                     MembershipEpoch = join.MembershipEpoch,
                     ReceiveChunkLimitBytes = join.ReceiveChunkLimitBytes,
                 };
-            else if (join.JoinResult == ActorJoinResult.Rejected
-                && join.MembershipEpoch == 0 && join.ReceiveChunkLimitBytes == 0)
+            else if (
+                join.JoinResult == ActorJoinResult.Rejected
+                && join.MembershipEpoch == 0
+                && join.ReceiveChunkLimitBytes == 0
+            )
                 selected.Case2 = new()
                 {
                     Spot = join.Spot is { } rejectedSpot
-                        ? new() { SpotId = rejectedSpot.SpotId, SpotObjectGeneration = rejectedSpot.SpotGeneration }
+                        ? new()
+                        {
+                            SpotId = rejectedSpot.SpotId,
+                            SpotObjectGeneration = rejectedSpot.SpotGeneration,
+                        }
                         : null,
                 };
             tail.Case2 = new() { Join = selected };
@@ -168,8 +177,10 @@ internal static partial class ZLinkServiceWireCodec
             OriginalOperationKind = (int)Pb.MeshOperationKind.ActorJoin,
         };
         if (ServiceWireValidator.Validate(wire, context) is { } error)
-            throw new ArgumentOutOfRangeException(nameof(completion),
-                $"Invalid Actor Join reply at {error.Field} ({error.Rule}).");
+            throw new ArgumentOutOfRangeException(
+                nameof(completion),
+                $"Invalid Actor Join reply at {error.Field} ({error.Rule})."
+            );
         return wire.ToByteArray();
     }
 
@@ -183,13 +194,25 @@ internal static partial class ZLinkServiceWireCodec
         reply = default;
         completion = null;
         error = DecodeError.TruncatedField;
-        if (parts.Count == 0 || !TryDecodeServiceRecord(
-            parts[0].AsReadOnlySpan(), parts.Count, out var wire, out error,
-            parts.Count == 2 ? parts[1].Size : null, Pb.MeshOperationKind.ActorJoin
-        ))
+        if (
+            parts.Count == 0
+            || !TryDecodeServiceRecord(
+                parts[0].AsReadOnlySpan(),
+                parts.Count,
+                out var wire,
+                out error,
+                parts.Count == 2 ? parts[1].Size : null,
+                Pb.MeshOperationKind.ActorJoin
+            )
+        )
             return false;
-        if (wire.Reply is not { } body
-            || (body.PayloadDescriptor is { } descriptor && !IsFrameworkMultipartDescriptor(descriptor)))
+        if (
+            wire.Reply is not { } body
+            || (
+                body.PayloadDescriptor is { } descriptor
+                && !IsFrameworkMultipartDescriptor(descriptor)
+            )
+        )
         {
             error = DecodeError.InvalidField;
             return false;
@@ -220,36 +243,49 @@ internal static partial class ZLinkServiceWireCodec
 
     internal static byte[] EncodeActorDestroy(ActorDestroyOperation operation)
     {
-        if (string.IsNullOrEmpty(operation.Actor.MeshName) || operation.Actor.NodeRid != operation.TargetNodeRid)
+        if (
+            string.IsNullOrEmpty(operation.Actor.MeshName)
+            || operation.Actor.NodeRid != operation.TargetNodeRid
+        )
             throw new ArgumentOutOfRangeException(nameof(operation));
 
-        return EncodeControlRecord(new Pb.ServiceRecord
-        {
-            ActorDestroy = new()
+        return EncodeControlRecord(
+            new Pb.ServiceRecord
             {
-                Correlation = operation.Correlation,
-                Actor = new()
+                ActorDestroy = new()
                 {
-                    ActorId = operation.Actor.ActorId,
-                    ActorObjectGeneration = operation.Actor.ObjectGeneration,
-                    TargetNodeRid = ByteString.CopyFrom(operation.TargetNodeRid.ToBytes()),
-                    TargetNodeGeneration = operation.TargetNodeGeneration,
-                    ExpectedAuthorityOwnerGeneration = operation.AuthorityOwnerGeneration,
-                    ExpectedOwnerLeaseGeneration = operation.OwnerLeaseGeneration,
+                    Correlation = operation.Correlation,
+                    Actor = new()
+                    {
+                        ActorId = operation.Actor.ActorId,
+                        ActorObjectGeneration = operation.Actor.ObjectGeneration,
+                        TargetNodeRid = ByteString.CopyFrom(operation.TargetNodeRid.ToBytes()),
+                        TargetNodeGeneration = operation.TargetNodeGeneration,
+                        ExpectedAuthorityOwnerGeneration = operation.AuthorityOwnerGeneration,
+                        ExpectedOwnerLeaseGeneration = operation.OwnerLeaseGeneration,
+                    },
                 },
-            },
-        });
+            }
+        );
     }
 
-    internal static ActorDestroyOperationRecord ProjectActorDestroy(Pb.ActorDestroy operation, string meshName)
+    internal static ActorDestroyOperationRecord ProjectActorDestroy(
+        Pb.ActorDestroy operation,
+        string meshName
+    )
     {
         var fence = operation.Actor;
         var node = RoutingId.From(fence.TargetNodeRid.Span);
-        return new(new(
-            operation.Correlation, new(fence.ActorId, fence.ActorObjectGeneration, meshName, node),
-            node, fence.TargetNodeGeneration, fence.ExpectedAuthorityOwnerGeneration,
-            fence.ExpectedOwnerLeaseGeneration
-        ));
+        return new(
+            new(
+                operation.Correlation,
+                new(fence.ActorId, fence.ActorObjectGeneration, meshName, node),
+                node,
+                fence.TargetNodeGeneration,
+                fence.ExpectedAuthorityOwnerGeneration,
+                fence.ExpectedOwnerLeaseGeneration
+            )
+        );
     }
 
     internal static byte[] EncodeActorLeft(Pb.ActorLeft value) =>
@@ -260,7 +296,10 @@ internal static partial class ZLinkServiceWireCodec
 
     private static byte[] EncodeControlRecord(Pb.ServiceRecord wire)
     {
-        if (ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is { } error)
+        if (
+            ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is
+            { } error
+        )
             throw new ArgumentException($"Invalid control record at {error.Field} ({error.Rule}).");
         return wire.ToByteArray();
     }
@@ -296,17 +335,18 @@ internal static partial class ZLinkServiceWireCodec
         bool request,
         Pb.MetadataFrame? metadata,
         long payloadBytes
-    ) => EncodeInstanceSpot(
-        new Pb.InstanceRouteV1 { Case1 = route },
-        sourceNodeGeneration,
-        sourceNodeRid,
-        sourceSpotId,
-        request ? operationId : default,
-        request,
-        request ? operationId.Low : 0,
-        metadata,
-        payloadBytes
-    );
+    ) =>
+        EncodeInstanceSpot(
+            new Pb.InstanceRouteV1 { Case1 = route },
+            sourceNodeGeneration,
+            sourceNodeRid,
+            sourceSpotId,
+            request ? operationId : default,
+            request,
+            request ? operationId.Low : 0,
+            metadata,
+            payloadBytes
+        );
 
     internal static bool TryProjectInstanceSpotReady(
         Pb.InstanceSpot wire,
@@ -393,8 +433,16 @@ internal static partial class ZLinkServiceWireCodec
         if (!string.IsNullOrEmpty(sourceSpotId))
             body.SourceSpotId = sourceSpotId;
         var wire = new Pb.ServiceRecord { InstanceSpotFollow = body };
-        if (ServiceWireValidator.Validate(wire, new() { FrameCount = 2, PayloadBytes = payloadBytes }) is { } error)
-            throw new ArgumentException($"Invalid Instance Spot Follow record at {error.Field} ({error.Rule}).");
+        if (
+            ServiceWireValidator.Validate(
+                wire,
+                new() { FrameCount = 2, PayloadBytes = payloadBytes }
+            ) is
+            { } error
+        )
+            throw new ArgumentException(
+                $"Invalid Instance Spot Follow record at {error.Field} ({error.Rule})."
+            );
         return wire.ToByteArray();
     }
 
@@ -447,8 +495,13 @@ internal static partial class ZLinkServiceWireCodec
             Route = route,
             SourceNodeGeneration = sourceNodeGeneration,
             SourceNodeRid = ByteString.CopyFrom(sourceNodeRid.ToBytes()),
-            OperationKind = request ? Pb.InstanceOperationKind.Request : Pb.InstanceOperationKind.Send,
-            Operation = operationId == default ? null : new() { High = operationId.High, Low = operationId.Low },
+            OperationKind = request
+                ? Pb.InstanceOperationKind.Request
+                : Pb.InstanceOperationKind.Send,
+            Operation =
+                operationId == default
+                    ? null
+                    : new() { High = operationId.High, Low = operationId.Low },
             ReplyRoute = request ? new() { ReplyRouteId = replyRouteId } : null,
             Metadata = metadata,
             PayloadDescriptor = FrameworkMultipartDescriptor(),
@@ -458,7 +511,9 @@ internal static partial class ZLinkServiceWireCodec
         var wire = new Pb.ServiceRecord { InstanceSpot = body };
         var context = new ValidatorContext { FrameCount = 2, PayloadBytes = payloadBytes };
         if (ServiceWireValidator.Validate(wire, context) is { } error)
-            throw new ArgumentException($"Invalid Instance Spot record at {error.Field} ({error.Rule}).");
+            throw new ArgumentException(
+                $"Invalid Instance Spot record at {error.Field} ({error.Rule})."
+            );
         return wire.ToByteArray();
     }
 
@@ -491,11 +546,15 @@ internal static partial class ZLinkServiceWireCodec
         return true;
     }
 
-    internal static byte[] EncodeRouteAdmission(
-        WireCommand command,
-        AdmissionRecord descriptor
-    ) => EncodeRouteAdmission(command, descriptor.Descriptor
-        ?? throw new ArgumentException("A route admission descriptor is required.", nameof(descriptor)));
+    internal static byte[] EncodeRouteAdmission(WireCommand command, AdmissionRecord descriptor) =>
+        EncodeRouteAdmission(
+            command,
+            descriptor.Descriptor
+                ?? throw new ArgumentException(
+                    "A route admission descriptor is required.",
+                    nameof(descriptor)
+                )
+        );
 
     internal static byte[] EncodeRouteAdmission(
         WireCommand command,
@@ -523,19 +582,30 @@ internal static partial class ZLinkServiceWireCodec
                 ApplicationVersion = 0,
                 SpotTypes = new(),
                 StatefulCapabilities = new(),
-                ProtocolCapabilities = new() { Items = { ServiceWireValidator.CONSTANTS.requiredCapability } },
+                ProtocolCapabilities = new()
+                {
+                    Items = { ServiceWireValidator.CONSTANTS.requiredCapability },
+                },
                 ObjectRole = AdmissionRoles.ToWire((ZLinkMeshNodeObjectRole)objectRole),
                 PlacementWeight = ZLinkSpotNodeRegistration.DefaultPlacementWeight,
-                ActiveCapacityLimit = (uint)ServiceWireValidator.CONSTANTS.nodeActiveCapacityDefault,
-                PendingCapacityLimit = (uint)ServiceWireValidator.CONSTANTS.nodePendingCapacityDefault,
+                ActiveCapacityLimit = (uint)
+                    ServiceWireValidator.CONSTANTS.nodeActiveCapacityDefault,
+                PendingCapacityLimit = (uint)
+                    ServiceWireValidator.CONSTANTS.nodePendingCapacityDefault,
                 ActiveCapacityUsed = 0,
                 PendingCapacityUsed = 0,
             },
         };
-        foreach (var (name, weight) in channels.OrderBy(
-            static entry => entry.Key, ZLinkMeshMetadataCodec.Utf8ByteComparer))
+        foreach (
+            var (name, weight) in channels.OrderBy(
+                static entry => entry.Key,
+                ZLinkMeshMetadataCodec.Utf8ByteComparer
+            )
+        )
         {
-            descriptor.Channels.Items.Add(new Pb.ChannelEntry { ChannelName = name, Weight = weight });
+            descriptor.Channels.Items.Add(
+                new Pb.ChannelEntry { ChannelName = name, Weight = weight }
+            );
         }
         return EncodeRouteAdmission(command, descriptor);
     }
@@ -550,14 +620,23 @@ internal static partial class ZLinkServiceWireCodec
         {
             WireCommand.Hello => new Pb.ServiceRecord
             {
-                Hello = new() { WireMajor = ServiceWireValidator.CONSTANTS.wireMajor, Admission = admission },
+                Hello = new()
+                {
+                    WireMajor = ServiceWireValidator.CONSTANTS.wireMajor,
+                    Admission = admission,
+                },
             },
             WireCommand.Admit => new Pb.ServiceRecord { Admit = new() { Admission = admission } },
             WireCommand.Update => new Pb.ServiceRecord { Update = new() { Admission = admission } },
             _ => throw new ArgumentOutOfRangeException(nameof(command)),
         };
-        if (ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is { } error)
-            throw new ArgumentException($"Invalid RouteMesh admission at {error.Field} ({error.Rule}).");
+        if (
+            ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is
+            { } error
+        )
+            throw new ArgumentException(
+                $"Invalid RouteMesh admission at {error.Field} ({error.Rule})."
+            );
         return wire.ToByteArray();
     }
 
@@ -579,11 +658,15 @@ internal static partial class ZLinkServiceWireCodec
         return false;
     }
 
-    internal static bool TryProjectRouteAdmission(Pb.ServiceRecord wire, out AdmissionRecord admission)
+    internal static bool TryProjectRouteAdmission(
+        Pb.ServiceRecord wire,
+        out AdmissionRecord admission
+    )
     {
         admission = default;
         var descriptor = (wire.Hello?.Admission ?? wire.Admit?.Admission ?? wire.Update?.Admission)
-            ?.Case1?.RouteMesh;
+            ?.Case1
+            ?.RouteMesh;
         if (descriptor is null)
             return false;
 
@@ -622,16 +705,26 @@ internal static partial class ZLinkServiceWireCodec
         long? payloadBytes,
         Pb.MeshOperationKind operationKind = Pb.MeshOperationKind.InstanceSpotRequest,
         Pb.RequestSpecificTail? tail = null
-    ) => (_applicationReplyWriter ??= new()).Write(
-        correlation, ToWireRequestResult(terminal),
-        failureCode == 0 ? null : (Pb.FrameworkErrorCode)failureCode,
-        payloadBytes, operationKind, tail, WriteServiceHeadBytes
-    );
+    ) =>
+        (_applicationReplyWriter ??= new()).Write(
+            correlation,
+            ToWireRequestResult(terminal),
+            failureCode == 0 ? null : (Pb.FrameworkErrorCode)failureCode,
+            payloadBytes,
+            operationKind,
+            tail,
+            WriteServiceHeadBytes
+        );
 
     internal static Message EncodeNativeApplicationReply(ulong correlation, long? payloadBytes) =>
         (_applicationReplyWriter ??= new()).Write(
-            correlation, Pb.RequestTerminalResult.Ok, null, payloadBytes, Pb.MeshOperationKind.NodeRequest,
-            null, WriteNativeServiceHead
+            correlation,
+            Pb.RequestTerminalResult.Ok,
+            null,
+            payloadBytes,
+            Pb.MeshOperationKind.NodeRequest,
+            null,
+            WriteNativeServiceHead
         );
 
     private sealed class ApplicationReplyWriter
@@ -641,8 +734,12 @@ internal static partial class ZLinkServiceWireCodec
         private readonly Pb.PayloadDescriptor _descriptor = FrameworkMultipartDescriptor();
 
         internal T Write<T>(
-            ulong correlation, Pb.RequestTerminalResult terminal, Pb.FrameworkErrorCode? failureCode,
-            long? payloadBytes, Pb.MeshOperationKind operationKind, Pb.RequestSpecificTail? tail,
+            ulong correlation,
+            Pb.RequestTerminalResult terminal,
+            Pb.FrameworkErrorCode? failureCode,
+            long? payloadBytes,
+            Pb.MeshOperationKind operationKind,
+            Pb.RequestSpecificTail? tail,
             Func<Pb.ServiceRecord, T> write
         )
         {
@@ -664,7 +761,9 @@ internal static partial class ZLinkServiceWireCodec
                     OriginalOperationKind = (int)operationKind,
                 };
                 if (ServiceWireValidator.Validate(_wire, context) is { } error)
-                    throw new ArgumentException($"Invalid application reply at {error.Field} ({error.Rule}).");
+                    throw new ArgumentException(
+                        $"Invalid application reply at {error.Field} ({error.Rule})."
+                    );
                 return write(_wire);
             }
             finally
@@ -681,12 +780,22 @@ internal static partial class ZLinkServiceWireCodec
     )
     {
         reply = default;
-        if (parts.Count == 0 || !TryDecodeServiceRecord(
-            parts[0].AsReadOnlySpan(), parts.Count, out var wire, out _,
-            parts.Count == 2 ? parts[1].Size : null,
-            originalOperationKind: operationKind)
+        if (
+            parts.Count == 0
+            || !TryDecodeServiceRecord(
+                parts[0].AsReadOnlySpan(),
+                parts.Count,
+                out var wire,
+                out _,
+                parts.Count == 2 ? parts[1].Size : null,
+                originalOperationKind: operationKind
+            )
             || wire.Reply is not { Tail.OtherwiseCase: not null } body
-            || (body.PayloadDescriptor is { } descriptor && !IsFrameworkMultipartDescriptor(descriptor)))
+            || (
+                body.PayloadDescriptor is { } descriptor
+                && !IsFrameworkMultipartDescriptor(descriptor)
+            )
+        )
             return false;
 
         reply = new ReplyRecord(
@@ -697,11 +806,12 @@ internal static partial class ZLinkServiceWireCodec
         return true;
     }
 
-    internal static Pb.PayloadDescriptor FrameworkMultipartDescriptor() => new()
-    {
-        PacketName = ServiceWireValidator.CONSTANTS.frameworkMultipartPacketName,
-        ContentType = ServiceWireValidator.CONSTANTS.frameworkMultipartContentType,
-    };
+    internal static Pb.PayloadDescriptor FrameworkMultipartDescriptor() =>
+        new()
+        {
+            PacketName = ServiceWireValidator.CONSTANTS.frameworkMultipartPacketName,
+            ContentType = ServiceWireValidator.CONSTANTS.frameworkMultipartContentType,
+        };
 
     internal static bool IsFrameworkMultipartDescriptor(Pb.PayloadDescriptor descriptor) =>
         descriptor.PacketName == ServiceWireValidator.CONSTANTS.frameworkMultipartPacketName

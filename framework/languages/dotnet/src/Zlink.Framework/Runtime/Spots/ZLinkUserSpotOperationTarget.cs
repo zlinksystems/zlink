@@ -1,5 +1,5 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Globalization;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Spots;
 
@@ -12,14 +12,13 @@ internal sealed class ZLinkUserSpotOperationTarget(
     ZLinkLocationLifecycle? locationLifecycle = null
 ) : IUserSpotOperationTarget
 {
-    private static readonly byte[] FailedEnvelope =
-        ZLinkActorCreationTerminalCodec.Encode(
-            new Pb.CreationOperationTerminalV2
-            {
-                TerminalResult = ZLinkServiceWireCodec.ToWireRequestResult(RequestResult.InternalError),
-                FailureCode = Pb.FrameworkErrorCode.SpotCreateFailed,
-            }
-        );
+    private static readonly byte[] FailedEnvelope = ZLinkActorCreationTerminalCodec.Encode(
+        new Pb.CreationOperationTerminalV2
+        {
+            TerminalResult = ZLinkServiceWireCodec.ToWireRequestResult(RequestResult.InternalError),
+            FailureCode = Pb.FrameworkErrorCode.SpotCreateFailed,
+        }
+    );
 
     private static byte[] EncodeRejected(IReadOnlyList<ReadOnlyMemory<byte>>? replyParts)
     {
@@ -220,11 +219,7 @@ internal sealed class ZLinkUserSpotOperationTarget(
                     operationId,
                     reservation,
                     new ZLinkObjectCreationCompletion.Rejected(
-                        Publication(
-                            operation,
-                            operationId,
-                            EncodeRejected(terminal.ReplyParts)
-                        )
+                        Publication(operation, operationId, EncodeRejected(terminal.ReplyParts))
                     ),
                     CancellationToken.None
                 )
@@ -375,23 +370,37 @@ internal sealed class ZLinkUserSpotOperationTarget(
     )
     {
         if (!ZLinkActorCreationTerminalCodec.TryDecode(terminal.TerminalEnvelope, out var decoded))
-            throw Protocol(operation.SpotId, "The retained User Spot creation terminal is invalid.");
+            throw Protocol(
+                operation.SpotId,
+                "The retained User Spot creation terminal is invalid."
+            );
         var result = ZLinkActorCreationTerminalCodec.Result(decoded);
         var failureCode = ZLinkActorCreationTerminalCodec.FailureCode(decoded);
         if (result != RequestResult.Ok)
             return new UserSpotOperationTerminal(result, failureCode);
         if (decoded.Creation?.Case3 is null)
-            throw Protocol(operation.SpotId, "The retained User Spot creation terminal is invalid.");
+            throw Protocol(
+                operation.SpotId,
+                "The retained User Spot creation terminal is invalid."
+            );
         IReadOnlyList<ReadOnlyMemory<byte>>? replyParts = null;
         if (decoded.PayloadDescriptor is not null)
         {
-            if (!ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipart(
-                    decoded.Payload.Span, out var parts))
-                throw Protocol(operation.SpotId, "The retained User Spot creation reply is invalid.");
+            if (
+                !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipart(
+                    decoded.Payload.Span,
+                    out var parts
+                )
+            )
+                throw Protocol(
+                    operation.SpotId,
+                    "The retained User Spot creation reply is invalid."
+                );
             try
             {
-                replyParts = parts.Select(static part =>
-                    (ReadOnlyMemory<byte>)part.AsReadOnlyMemory().ToArray()).ToArray();
+                replyParts = parts
+                    .Select(static part => (ReadOnlyMemory<byte>)part.AsReadOnlyMemory().ToArray())
+                    .ToArray();
             }
             finally
             {

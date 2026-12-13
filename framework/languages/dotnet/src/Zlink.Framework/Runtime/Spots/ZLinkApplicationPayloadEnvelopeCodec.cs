@@ -276,7 +276,15 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
     internal static bool TryDecodeMultipart(ReadOnlySpan<byte> span, out Message[] parts)
     {
         parts = [];
-        if (!TryReadMultipartRanges(span, out var partCount, out var first, out var second, out var ranges))
+        if (
+            !TryReadMultipartRanges(
+                span,
+                out var partCount,
+                out var first,
+                out var second,
+                out var ranges
+            )
+        )
             return false;
 
         var decoded = new Message[partCount];
@@ -287,7 +295,9 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
             {
                 var offset = index * ZLinkMultipartPayloadView.RangeWidth;
                 var (start, length) = ranges is null
-                    ? index == 0 ? first : second
+                    ? index == 0
+                        ? first
+                        : second
                     : (ranges[offset], ranges[offset + 1]);
                 decoded[index] = Message.From(span.Slice(start, length));
                 created++;
@@ -310,12 +320,21 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
     )
     {
         parts = [];
-        if (!TryReadMultipartRanges(payload.Span, out var count, out var first, out var second, out var ranges))
+        if (
+            !TryReadMultipartRanges(
+                payload.Span,
+                out var count,
+                out var first,
+                out var second,
+                out var ranges
+            )
+        )
             return false;
         if (ranges is null)
         {
             var firstPart = payload.Slice(first.Offset, first.Length);
-            parts = count == 1 ? [firstPart] : [firstPart, payload.Slice(second.Offset, second.Length)];
+            parts =
+                count == 1 ? [firstPart] : [firstPart, payload.Slice(second.Offset, second.Length)];
             return true;
         }
         var result = new ReadOnlyMemory<byte>[count];
@@ -328,13 +347,18 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         return true;
     }
 
-    internal static bool TryDecodeMultipartView(
-        Message frame,
-        out ZLinkMultipartPayloadView parts
-    )
+    internal static bool TryDecodeMultipartView(Message frame, out ZLinkMultipartPayloadView parts)
     {
         parts = default;
-        if (!TryReadMultipartRanges(frame.AsReadOnlySpan(), out var count, out var first, out var second, out var ranges))
+        if (
+            !TryReadMultipartRanges(
+                frame.AsReadOnlySpan(),
+                out var count,
+                out var first,
+                out var second,
+                out var ranges
+            )
+        )
             return false;
         parts = new ZLinkMultipartPayloadView(frame, count, first, second, ranges);
         return true;

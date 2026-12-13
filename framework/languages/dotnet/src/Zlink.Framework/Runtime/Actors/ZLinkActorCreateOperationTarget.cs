@@ -1,6 +1,6 @@
 using Google.Protobuf;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Actors;
 
@@ -101,8 +101,7 @@ internal sealed class ZLinkActorOperationTarget(
                 ZLinkRetryAdvice.RetryAfterBackoff
             )
             {
-                FrameworkFailureCode = (int)
-                    Pb.FrameworkErrorCode.RouteNotConnected,
+                FrameworkFailureCode = (int)Pb.FrameworkErrorCode.RouteNotConnected,
             };
         }
 
@@ -145,22 +144,25 @@ internal sealed class ZLinkActorOperationTarget(
                     $"actor_create_prepare_failed actor={operation.ActorId} target={node.RoutingId} exception={exception.GetType().Name} message={exception.Message}"
                 );
                 if (admission is not null)
-                try
-                {
-                    if (
-                        runtime.TryGetActorState(operation.ActorId, out var staged)
-                        && staged.NativeActorRef?.Generation == reservation.ObjectGeneration
-                    )
-                        await runtime
-                            .DiscardReservedActorAsync(operation.ActorId, CancellationToken.None)
-                            .ConfigureAwait(false);
-                }
-                catch (Exception cleanupFailure)
-                {
-                    ZLinkFrameworkDebugLog.SpotDiscovery(
-                        $"actor_create_discard_failed actor={operation.ActorId} exception={cleanupFailure.GetType().Name} message={cleanupFailure.Message}"
-                    );
-                }
+                    try
+                    {
+                        if (
+                            runtime.TryGetActorState(operation.ActorId, out var staged)
+                            && staged.NativeActorRef?.Generation == reservation.ObjectGeneration
+                        )
+                            await runtime
+                                .DiscardReservedActorAsync(
+                                    operation.ActorId,
+                                    CancellationToken.None
+                                )
+                                .ConfigureAwait(false);
+                    }
+                    catch (Exception cleanupFailure)
+                    {
+                        ZLinkFrameworkDebugLog.SpotDiscovery(
+                            $"actor_create_discard_failed actor={operation.ActorId} exception={cleanupFailure.GetType().Name} message={cleanupFailure.Message}"
+                        );
+                    }
                 if (
                     ZLinkCreationApplicationException.IsPrimary(exception)
                     && !cancellationToken.IsCancellationRequested

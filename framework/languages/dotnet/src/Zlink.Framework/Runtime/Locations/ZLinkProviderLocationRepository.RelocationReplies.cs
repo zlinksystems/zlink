@@ -134,7 +134,6 @@ internal sealed partial class ZLinkProviderLocationRepository
             }
         }
     }
-
 }
 
 internal sealed class ZLinkRelocationReplyBatchLimitException()
