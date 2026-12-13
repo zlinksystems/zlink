@@ -135,7 +135,7 @@ struct tree_t
     json_t root;
 };
 
-inline tree_t build_tree (const std::vector<json_t> &inventory_entries)
+inline tree_t build_tree_from_entries (const std::vector<json_t> &inventory_entries)
 {
     tree_t tree;
     auto entries = inventory_entries;
@@ -203,7 +203,7 @@ inline tree_t build_tree (const std::vector<aggregate_participant_t> &participan
     entries.reserve (participants.size ());
     for (std::size_t index = 0; index != participants.size (); ++index)
         entries.push_back (entry (participants[index], index));
-    return build_tree (entries);
+    return build_tree_from_entries (entries);
 }
 
 inline std::string standalone_actor_digest (const authority_key_t &key,

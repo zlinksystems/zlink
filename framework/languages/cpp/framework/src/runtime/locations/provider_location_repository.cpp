@@ -1970,7 +1970,7 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
         if (records) {
             if (records->size () != 1 + page_count + 2 * participants.size ())
                 co_return reject (reason_t::invalid_record, root_key);
-            const auto expected = aggregate_inventory::build_tree (*validated_entries);
+            const auto expected = aggregate_inventory::build_tree_from_entries (*validated_entries);
             if (to_bytes (expected.root.dump ()) != *root_bytes
                 || expected.pages.size () != page_count)
                 co_return reject (reason_t::invalid_record, root_key);
