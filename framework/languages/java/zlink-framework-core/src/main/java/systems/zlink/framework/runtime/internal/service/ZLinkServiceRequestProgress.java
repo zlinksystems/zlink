@@ -103,8 +103,6 @@ public class ZLinkServiceRequestProgress {
         private volatile long localDispatch;
         private volatile long replyReceived;
 
-        Recording() {}
-
         void bindTelemetryHost(ZLinkTelemetryOwner.Host telemetryHost) {
             this.telemetryHost = telemetryHost;
         }

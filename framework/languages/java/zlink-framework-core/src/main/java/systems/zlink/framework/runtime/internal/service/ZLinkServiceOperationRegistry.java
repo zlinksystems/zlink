@@ -1160,12 +1160,11 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
     }
 
     private static final class ObservedOperation<T> extends Operation<T> {
-        private final ZLinkServiceRequestProgress.Recording progress;
+        private final ZLinkServiceRequestProgress.Recording progress =
+                new ZLinkServiceRequestProgress.Recording();
 
-        private ObservedOperation(
-                UUID id, BiConsumer<CompletableFuture<T>, Throwable> observer) {
+        private ObservedOperation(UUID id, BiConsumer<CompletableFuture<T>, Throwable> observer) {
             super(true, id, observer);
-            progress = new ZLinkServiceRequestProgress.Recording();
         }
 
         @Override
