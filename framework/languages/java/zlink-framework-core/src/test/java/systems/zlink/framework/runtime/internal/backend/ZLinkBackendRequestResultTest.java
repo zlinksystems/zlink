@@ -152,7 +152,7 @@ class ZLinkBackendRequestResultTest {
                 ZLinkBackendRequestResult.fromWireTerminal(108)
                         .toFrameworkErrorKind(
                                 FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE)); // busy: remote queue ->
-                                                                          // Unavailable
+        // Unavailable
         //  A generic conflict terminal carrying a remote-queue fine code stays
         //  Unavailable rather than collapsing.
         assertEquals(
@@ -160,6 +160,6 @@ class ZLinkBackendRequestResultTest {
                 ZLinkBackendRequestResult.fromWireTerminal(107)
                         .toFrameworkErrorKind(
                                 FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE)); // conflict +
-                                                                                // workerQueueFull
+        // workerQueueFull
     }
 }
