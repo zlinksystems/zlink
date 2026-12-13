@@ -5,7 +5,6 @@
 typedef struct resolver_request {
     quic_platform_mutex mutex;
     quic_platform_wake wake;
-    uint64_t generation;
     bool done;
     struct addrinfo *addresses;
     char service[6];
@@ -45,15 +44,19 @@ static void *resolver_lookup(void *data)
 /* A NULL request is an immediate result. A NULL address list on completion
  * means lookup or startup failed. AI_NUMERICHOST also handles scoped literals. */
 static resolver_request *resolver_start(const char *host, const char *service,
-                                        uint64_t generation, quic_platform_wake wake,
+                                        quic_platform_wake wake,
                                         struct addrinfo **addresses)
 {
     const struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_DGRAM,
                                    .ai_protocol = IPPROTO_UDP,
                                    .ai_flags = AI_NUMERICHOST | AI_NUMERICSERV};
     const int result = getaddrinfo(host, service, &hints, addresses);
-    if (result != EAI_NONAME)
+    if (result != EAI_NONAME) {
+        if (result != 0)
+            *addresses = NULL;
         return NULL;
+    }
+    *addresses = NULL;
 
     const size_t host_size = strlen(host) + 1;
     resolver_request *request = calloc(1, sizeof(*request) + host_size);
@@ -64,7 +67,6 @@ static resolver_request *resolver_start(const char *host, const char *service,
         return NULL;
     }
     request->wake = wake;
-    request->generation = generation;
     memcpy(request->host, host, host_size);
     strcpy(request->service, service);
     if (!quic_platform_thread_create_detached(resolver_lookup, request)) {
@@ -74,12 +76,12 @@ static resolver_request *resolver_start(const char *host, const char *service,
     return request;
 }
 
-static bool resolver_take(resolver_request *request, uint64_t generation,
+static bool resolver_take(resolver_request *request,
                           struct addrinfo **addresses)
 {
     quic_platform_mutex_lock(&request->mutex);
     const bool ready = request->done;
-    if (ready && request->generation == generation) {
+    if (ready) {
         *addresses = request->addresses;
         request->addresses = NULL;
     }

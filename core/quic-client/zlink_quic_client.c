@@ -93,7 +93,6 @@ typedef struct client_state {
     /* Client mutex. The worker owns the frame after taking the connect command. */
     quic_platform_mutex mutex;
     ngtcp2_tstamp connect_started;
-    uint64_t attempt_generation;
     bool connect_pending;
     bool stopping;
     client_phase phase;
@@ -854,7 +853,7 @@ static int resolution_outcome(client_state *client, ngtcp2_tstamp deadline,
     return result;
 }
 
-static int resolve_udp(connection *io, ngtcp2_tstamp deadline, uint64_t generation)
+static int resolve_udp(connection *io, ngtcp2_tstamp deadline)
 {
     client_state *client = io->client;
     struct addrinfo *addresses = NULL;
@@ -863,11 +862,11 @@ static int resolve_udp(connection *io, ngtcp2_tstamp deadline, uint64_t generati
         return result;
 
     resolver_request *request = resolver_start(client->host, client->service,
-                                               generation, client->wake, &addresses);
+                                               client->wake, &addresses);
     quic_platform_udp_wait idle = {.socket = QUIC_PLATFORM_INVALID_SOCKET};
     int wait_error = 0;
     for (;;) {
-        const bool ready = !request || resolver_take(request, generation, &addresses);
+        const bool ready = !request || resolver_take(request, &addresses);
         result = resolution_outcome(client, deadline, ready, addresses, wait_error);
         if (result != RESOLUTION_PENDING)
             break;
@@ -1145,7 +1144,7 @@ static void finish_quic(connection *io, client_state *client, int result,
 uint64_t zlink_quic_test_dns_timeout_ns(void);
 #endif
 
-static void run_attempt(client_state *client, ngtcp2_tstamp started, uint64_t generation)
+static void run_attempt(client_state *client, ngtcp2_tstamp started)
 {
     connection io = {.client = client, .udp = QUIC_PLATFORM_INVALID_SOCKET, .stream = -1};
 #ifdef ZLINK_QUIC_CLIENT_DNS_TEST
@@ -1154,7 +1153,7 @@ static void run_attempt(client_state *client, ngtcp2_tstamp started, uint64_t ge
     const ngtcp2_duration timeout = HANDSHAKE_SECONDS * NGTCP2_SECONDS;
 #endif
     client_phase phase = CLIENT_CONNECTING;
-    int result = resolve_udp(&io, started + timeout, generation);
+    int result = resolve_udp(&io, started + timeout);
     if (result == 0)
         result = open_tls(&io, client);
     if (result == 0)
@@ -1249,13 +1248,12 @@ static void *worker(void *data)
         quic_platform_mutex_lock(&client->mutex);
         bool connect_pending = client->connect_pending;
         const ngtcp2_tstamp started = client->connect_started;
-        const uint64_t generation = client->attempt_generation;
         bool stopping = client->stopping;
         client->connect_pending = false;
         quic_platform_mutex_unlock(&client->mutex);
 
         if (connect_pending)
-            run_attempt(client, started, generation);
+            run_attempt(client, started);
         if (stopping)
             return NULL;
         if (!connect_pending)
@@ -1356,7 +1354,6 @@ int zlink_quic_client_connect(zlink_quic_client *handle, const uint8_t *token, s
             client->send_end = TOKEN_FRAME_SIZE;
             client->phase = CLIENT_CONNECTING;
             client->connect_started = started;
-            ++client->attempt_generation;
             client->connect_pending = true;
             quic_platform_wake_post(client->wake);
         }
