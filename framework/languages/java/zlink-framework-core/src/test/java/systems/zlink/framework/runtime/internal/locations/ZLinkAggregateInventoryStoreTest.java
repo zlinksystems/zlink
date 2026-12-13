@@ -532,7 +532,7 @@ final class ZLinkAggregateInventoryStoreTest {
         var participants = new ArrayList<ZLinkAggregateParticipant>();
         for (int index = 0; index < 100; index++) {
             participants.add(new ZLinkAggregateParticipant(
-                    "zla1:a:9:page-%03d".formatted(index), index + 1L, index + 2L,
+                    ZLinkAuthorityKeyCodec.actor("page-%03d".formatted(index)), index + 1L, index + 2L,
                     "v" + index, ZLinkAuthorityGenerationTransition.NEW_OWNER,
                     new byte[] {(byte) index}, new byte[] {(byte) (index + 1)}));
         }
