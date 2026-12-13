@@ -137,29 +137,11 @@ internal sealed class ZLinkActorOperationTarget(
                         cancellationToken
                     )
                     .ConfigureAwait(false);
-                if (prepared.Response is { Accepted: false } rejected)
+                if (prepared.Response is not { Accepted: false })
                 {
-                    await runtime
-                        .DiscardReservedActorAsync(operation.ActorId, CancellationToken.None)
-                        .ConfigureAwait(false);
-                    return await CompleteAsync(
-                            operation,
-                            operationId,
-                            reservation,
-                            new ActorCreateOperationTerminal(
-                                RequestResult.Ok,
-                                Pb.FrameworkErrorCode.Unspecified,
-                                new ActorCreateCompletion(ActorCreateResult.Rejected, default),
-                                EncodeReply(rejected.Reply)
-                            ),
-                            readyPayload: null,
-                            cancellationToken
-                        )
-                        .ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    runtime.LocationLifecycle?.EnsureOwnerAdmissionOpen();
                 }
-
-                cancellationToken.ThrowIfCancellationRequested();
-                runtime.LocationLifecycle?.EnsureOwnerAdmissionOpen();
             }
             catch (Exception exception)
             {
@@ -205,6 +187,28 @@ internal sealed class ZLinkActorOperationTarget(
                 cancellationToken.ThrowIfCancellationRequested();
                 throw;
             }
+
+            if (prepared.Response is { Accepted: false } rejected)
+            {
+                await runtime
+                    .DiscardReservedActorAsync(operation.ActorId, CancellationToken.None)
+                    .ConfigureAwait(false);
+                return await CompleteAsync(
+                        operation,
+                        operationId,
+                        reservation,
+                        new ActorCreateOperationTerminal(
+                            RequestResult.Ok,
+                            Pb.FrameworkErrorCode.Unspecified,
+                            new ActorCreateCompletion(ActorCreateResult.Rejected, default),
+                            EncodeReply(rejected.Reply)
+                        ),
+                        readyPayload: null,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+
             var published = new ActorRef(
                 operation.ActorId,
                 snapshot.ObjectGeneration,
