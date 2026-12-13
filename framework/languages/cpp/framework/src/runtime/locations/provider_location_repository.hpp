@@ -348,7 +348,8 @@ class provider_location_repository_t final : public location_repository_t
     task_t<std::optional<std::vector<aggregate_participant_t>>>
     read_inventory (const aggregate_fence_t &fence,
                     const std::string &digest,
-                    inventory_rejection_t *rejection = nullptr);
+                    inventory_rejection_t *rejection = nullptr,
+                    std::vector<store_scan_item_t> *records = nullptr);
 
     task_t<std::optional<resolved_authority_t>> resolve_authority_async (const store_key_t &key,
                                                                          store_read_result_t &read);
