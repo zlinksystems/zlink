@@ -141,9 +141,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     runtime.RemoveActorSessionBinding(actor.ActorId, token);
                 removed = true;
             });
-            var call = new ZLinkBoundSessionService(runtime)
-                .Create(actor.ActorId)
-                .Send(message);
+            var call = new ZLinkBoundSessionService(runtime).Create(actor.ActorId).Send(message);
             if (channel is { } unreliableChannel)
                 call = call.Unreliable(unreliableChannel);
 
