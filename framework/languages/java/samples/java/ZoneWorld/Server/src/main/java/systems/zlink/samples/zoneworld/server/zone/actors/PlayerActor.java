@@ -176,8 +176,7 @@ public final class PlayerActor implements ZLinkActor {
         if (isBot || !zoneId.equals(message.zoneId())) {
             return CompletableFuture.completedFuture(null);
         }
-        return context
-                .boundSession()
+        return context.boundSession()
                 .send(new Messages.WorldAnnounceNotify(message.announcementId(), message.text()))
                 .submit();
     }

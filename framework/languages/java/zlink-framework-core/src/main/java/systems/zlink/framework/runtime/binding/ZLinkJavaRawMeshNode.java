@@ -5629,7 +5629,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     .thenAccept(
                             accepted -> {
                                 if (!accepted) {
-                                    // Session-Actor binding §12: a stale binding fence ends Unavailable.
+                                    // Session-Actor binding §12: a stale binding fence ends
+                                    // Unavailable.
                                     throw new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
                                 }
                             });

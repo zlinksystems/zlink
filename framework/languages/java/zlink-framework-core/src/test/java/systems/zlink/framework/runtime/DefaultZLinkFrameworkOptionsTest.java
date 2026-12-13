@@ -327,9 +327,7 @@ final class DefaultZLinkFrameworkOptionsTest {
         assertEquals(
                 ZLinkStreamCodec.PROTOBUF,
                 ZLinkCodecRegistration.streamCodecForDeclaredType(
-                        serializer,
-                        com.google.protobuf.StringValue.class,
-                        ZLinkStreamCodec.JSON));
+                        serializer, com.google.protobuf.StringValue.class, ZLinkStreamCodec.JSON));
     }
 
     @Test

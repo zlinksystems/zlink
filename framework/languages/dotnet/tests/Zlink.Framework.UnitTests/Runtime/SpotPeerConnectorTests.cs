@@ -119,15 +119,12 @@ public sealed class SpotPeerConnectorTests
 
     private sealed class BlockingTraceWriter : StringWriter
     {
-        internal TaskCompletionSource Entered { get; } = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        internal TaskCompletionSource Release { get; } = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        internal TaskCompletionSource Delivered { get; } = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        internal TaskCompletionSource Entered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Delivered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _lines;
 
         public override void WriteLine(string? value)

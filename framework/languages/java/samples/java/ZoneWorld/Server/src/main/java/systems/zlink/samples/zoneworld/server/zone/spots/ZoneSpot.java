@@ -135,9 +135,11 @@ public final class ZoneSpot implements ZLinkSpot<PlayerActor> {
     public CompletionStage<Void> onLeaveActor(PlayerActor actor) {
         String markerFile = topology.testD1SourceLeaveFile();
         // NW and NE share an owner in this lane. Retain the NW resident through the announcement.
-        if (markerFile != null && !markerFile.isBlank()
+        if (markerFile != null
+                && !markerFile.isBlank()
                 && context.spotId().equals("zone-nw")
-                && actor.actorId().startsWith(ZoneWorldNames.d1ScenarioPlayerIdPrefix("zone-ne") + "-")) {
+                && actor.actorId()
+                        .startsWith(ZoneWorldNames.d1ScenarioPlayerIdPrefix("zone-ne") + "-")) {
             testD1LeavingPlayer = actor;
             try {
                 Files.writeString(Path.of(markerFile), actor.actorId());
@@ -145,8 +147,11 @@ public final class ZoneSpot implements ZLinkSpot<PlayerActor> {
                 removeLeavingActor(actor);
                 return CompletableFuture.failedFuture(error);
             }
-            System.out.println("ZW-D1 test held source leave zone=" + context.spotId()
-                    + " actor=" + actor.actorId());
+            System.out.println(
+                    "ZW-D1 test held source leave zone="
+                            + context.spotId()
+                            + " actor="
+                            + actor.actorId());
         } else {
             removeLeavingActor(actor);
         }
@@ -378,18 +383,27 @@ public final class ZoneSpot implements ZLinkSpot<PlayerActor> {
                         message.announcementId(), message.text(), zoneId);
         CompletionStage<Void> sends = CompletableFuture.completedFuture(null);
         for (String actorId : List.copyOf(residents.keySet())) {
-            sends = sends.thenCompose(ignored -> {
-                var send = actorClient.sendToActor(actorId, delivery).submit();
-                return send.exceptionally(error -> {
-                    System.out.println("zone announcement delivery error zone=" + zoneId
-                            + " actor=" + actorId + " detail=" + error);
-                    return null;
-                });
-            });
+            sends =
+                    sends.thenCompose(
+                            ignored -> {
+                                var send = actorClient.sendToActor(actorId, delivery).submit();
+                                return send.exceptionally(
+                                        error -> {
+                                            System.out.println(
+                                                    "zone announcement delivery error zone="
+                                                            + zoneId
+                                                            + " actor="
+                                                            + actorId
+                                                            + " detail="
+                                                            + error);
+                                            return null;
+                                        });
+                            });
         }
-        return sends.whenComplete((ignored, error) -> {
-            if (testD1LeavingPlayer != null) removeLeavingActor(testD1LeavingPlayer);
-        });
+        return sends.whenComplete(
+                (ignored, error) -> {
+                    if (testD1LeavingPlayer != null) removeLeavingActor(testD1LeavingPlayer);
+                });
     }
 
     public int playerCount() {

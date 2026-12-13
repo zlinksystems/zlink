@@ -86,7 +86,8 @@ final class ZLinkCodecSelectionConformanceTest {
 
         assertEquals(1, scenario.path("finalEntryCount").asInt());
         assertEquals(List.of(PROTOBUF, "application/x-base"), entries);
-        assertSame(ZLinkProtobufMessageSerializer.INSTANCE, registration.serializers().get(PROTOBUF));
+        assertSame(
+                ZLinkProtobufMessageSerializer.INSTANCE, registration.serializers().get(PROTOBUF));
         int selected = scenario.path("selectedRegistrationIndex").asInt();
         assertSame(
                 registrations.get(selected),
@@ -106,7 +107,8 @@ final class ZLinkCodecSelectionConformanceTest {
 
         assertBuiltInCodecOrder(registration);
         assertEquals(
-                "application/x-protobuf", registration.contentTypeFor(com.google.protobuf.StringValue.class));
+                "application/x-protobuf",
+                registration.contentTypeFor(com.google.protobuf.StringValue.class));
         assertSame(
                 ZLinkProtobufMessageSerializer.INSTANCE,
                 registration.serializerForSending(com.google.protobuf.StringValue.class, JSON));

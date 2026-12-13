@@ -1121,9 +1121,8 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
 
     private sealed class BlockingTraceListener : TraceListener
     {
-        internal TaskCompletionSource Entered { get; } = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        internal TaskCompletionSource Entered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal ManualResetEventSlim Release { get; } = new();
         internal ConcurrentQueue<string> Messages { get; } = new();
 

@@ -117,34 +117,51 @@ public sealed class TerminatorInventoryTests
         ],
         ["streamConnector"] =
         [
-            ("Zlink.Stream.Connector",
-                typeof(Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamRequestCall).Assembly),
+            (
+                "Zlink.Stream.Connector",
+                typeof(Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamRequestCall).Assembly
+            ),
         ],
         ["extensions"] =
         [
             ("Zlink.Framework.AspNetCore", typeof(AspNetCore.ServiceCollectionExtensions).Assembly),
-            ("Zlink.Framework.Codecs.MessagePack",
-                typeof(global::Zlink.Framework.Codecs.MessagePack.ZLinkMessagePackCodec).Assembly),
-            ("Zlink.Framework.Codecs.Protobuf",
-                typeof(global::Zlink.Framework.Codecs.Protobuf.ZLinkProtobufCodec).Assembly),
-            ("Zlink.Framework.Locations.Etcd",
-                typeof(global::Zlink.Framework.Locations.Etcd.ZLinkEtcdLocationOptions).Assembly),
-            ("Zlink.Framework.Locations.Postgresql",
-                typeof(global::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions).Assembly),
-            ("Zlink.Framework.Locations.Redis",
-                typeof(global::Zlink.Framework.Locations.Redis.ZLinkRedisLocationOptions).Assembly),
+            (
+                "Zlink.Framework.Codecs.MessagePack",
+                typeof(global::Zlink.Framework.Codecs.MessagePack.ZLinkMessagePackCodec).Assembly
+            ),
+            (
+                "Zlink.Framework.Codecs.Protobuf",
+                typeof(global::Zlink.Framework.Codecs.Protobuf.ZLinkProtobufCodec).Assembly
+            ),
+            (
+                "Zlink.Framework.Locations.Etcd",
+                typeof(global::Zlink.Framework.Locations.Etcd.ZLinkEtcdLocationOptions).Assembly
+            ),
+            (
+                "Zlink.Framework.Locations.Postgresql",
+                typeof(global::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions).Assembly
+            ),
+            (
+                "Zlink.Framework.Locations.Redis",
+                typeof(global::Zlink.Framework.Locations.Redis.ZLinkRedisLocationOptions).Assembly
+            ),
         ],
         ["shared"] =
         [
-            ("Zlink.Framework.Contracts",
-                typeof(global::Zlink.Framework.Contracts.Codecs.IZLinkCodecRegistryBuilder).Assembly),
-            ("Zlink.Framework.Provider.Abstractions",
-                typeof(global::Zlink.Framework.LocationProvider.IZLinkLocationStore).Assembly),
+            (
+                "Zlink.Framework.Contracts",
+                typeof(global::Zlink.Framework.Contracts.Codecs.IZLinkCodecRegistryBuilder).Assembly
+            ),
+            (
+                "Zlink.Framework.Provider.Abstractions",
+                typeof(global::Zlink.Framework.LocationProvider.IZLinkLocationStore).Assembly
+            ),
         ],
     };
-    private static readonly HashSet<Assembly> ScannedAssemblies = Packages.Values
-        .SelectMany(packages => packages.Select(package => package.Assembly))
-        .Append(FrameworkAssembly).ToHashSet();
+    private static readonly HashSet<Assembly> ScannedAssemblies = Packages
+        .Values.SelectMany(packages => packages.Select(package => package.Assembly))
+        .Append(FrameworkAssembly)
+        .ToHashSet();
     private static readonly Dictionary<string, string> ExcludedPackages = new()
     {
         ["zlink-location-postgresql-admin"] = "Packaged command-line tool with no library surface.",
@@ -156,29 +173,60 @@ public sealed class TerminatorInventoryTests
         var root = ContractSurfaceCoverage.FindRepositoryRoot();
         using var manifest = ReadManifest(root);
         var inventory = manifest.RootElement.GetProperty("languages").GetProperty(".NET");
-        var expected = Packages.Values.SelectMany(packages => packages.Select(package => package.Id))
-            .Append("Zlink.Framework").Concat(ExcludedPackages.Keys).Order(StringComparer.Ordinal).ToArray();
-        Assert.Equal(expected, inventory.GetProperty("publishedPackages").EnumerateArray()
-            .Select(item => item.GetString()));
-        Assert.Equal(ExcludedPackages.OrderBy(item => item.Key, StringComparer.Ordinal),
-            inventory.GetProperty("excludedPackages").EnumerateArray()
-                .Select(item => KeyValuePair.Create(item.GetProperty("name").GetString()!,
-                    item.GetProperty("reason").GetString()!)));
-        var dotnet = Path.Combine(root, "framework/languages/dotnet");
-        var packed = Directory.EnumerateFiles(Path.Combine(dotnet, "src"), "*.csproj", SearchOption.AllDirectories)
-            .Select(path => (Path: path, Project: XDocument.Load(path)))
-            .Where(item => item.Project.Descendants("IsPackable").Any(value => value.Value.Trim() == "true"))
-            .Select(item => (Id: item.Project.Descendants("PackageId").SingleOrDefault()?.Value.Trim()
-                    ?? Path.GetFileNameWithoutExtension(item.Path),
-                Tool: item.Project.Descendants("PackAsTool").Any(value => value.Value.Trim() == "true")))
+        var expected = Packages
+            .Values.SelectMany(packages => packages.Select(package => package.Id))
+            .Append("Zlink.Framework")
+            .Concat(ExcludedPackages.Keys)
+            .Order(StringComparer.Ordinal)
             .ToArray();
-        Assert.Equal(ExcludedPackages.Keys.Order(StringComparer.Ordinal),
-            packed.Where(item => item.Tool).Select(item => item.Id).Order(StringComparer.Ordinal));
+        Assert.Equal(
+            expected,
+            inventory
+                .GetProperty("publishedPackages")
+                .EnumerateArray()
+                .Select(item => item.GetString())
+        );
+        Assert.Equal(
+            ExcludedPackages.OrderBy(item => item.Key, StringComparer.Ordinal),
+            inventory
+                .GetProperty("excludedPackages")
+                .EnumerateArray()
+                .Select(item =>
+                    KeyValuePair.Create(
+                        item.GetProperty("name").GetString()!,
+                        item.GetProperty("reason").GetString()!
+                    )
+                )
+        );
+        var dotnet = Path.Combine(root, "framework/languages/dotnet");
+        var packed = Directory
+            .EnumerateFiles(Path.Combine(dotnet, "src"), "*.csproj", SearchOption.AllDirectories)
+            .Select(path => (Path: path, Project: XDocument.Load(path)))
+            .Where(item =>
+                item.Project.Descendants("IsPackable").Any(value => value.Value.Trim() == "true")
+            )
+            .Select(item =>
+                (
+                    Id: item.Project.Descendants("PackageId").SingleOrDefault()?.Value.Trim()
+                        ?? Path.GetFileNameWithoutExtension(item.Path),
+                    Tool: item.Project.Descendants("PackAsTool")
+                        .Any(value => value.Value.Trim() == "true")
+                )
+            )
+            .ToArray();
+        Assert.Equal(
+            ExcludedPackages.Keys.Order(StringComparer.Ordinal),
+            packed.Where(item => item.Tool).Select(item => item.Id).Order(StringComparer.Ordinal)
+        );
         var packedIds = packed.Select(item => item.Id).Order(StringComparer.Ordinal).ToArray();
-        Assert.True(expected.SequenceEqual(packedIds),
-            $"Packable projects [{string.Join(", ", packedIds)}] differ from the fixed scan [{string.Join(", ", expected)}].");
-        var contractPackages = Directory.EnumerateFiles(Path.Combine(dotnet, "contract/packages"), "*.package.txt")
-            .Select(path => Path.GetFileName(path)[..^".package.txt".Length]).Order(StringComparer.Ordinal);
+        Assert.True(
+            expected.SequenceEqual(packedIds),
+            $"Packable projects [{string.Join(", ", packedIds)}] differ from the fixed scan [{string.Join(", ", expected)}]."
+        );
+        var contractPackages = Directory
+            .EnumerateFiles(Path.Combine(dotnet, "contract/packages"), "*.package.txt")
+            .Select(path => Path.GetFileName(path)[..^".package.txt".Length])
+            .Order(StringComparer.Ordinal);
         Assert.Equal(expected, contractPackages);
     }
 
@@ -190,8 +238,11 @@ public sealed class TerminatorInventoryTests
     public void Dotnet_package_call_types_and_terminators_match_manifest(string package)
     {
         using var manifest = ReadManifest(ContractSurfaceCoverage.FindRepositoryRoot());
-        var inventory = manifest.RootElement.GetProperty("packages").GetProperty(package)
-            .GetProperty("languages").GetProperty(".NET");
+        var inventory = manifest
+            .RootElement.GetProperty("packages")
+            .GetProperty(package)
+            .GetProperty("languages")
+            .GetProperty(".NET");
         var framework = manifest.RootElement.GetProperty("languages").GetProperty(".NET");
         var assemblies = Packages[package].Select(item => item.Assembly).ToArray();
         var exceptions = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -199,9 +250,20 @@ public sealed class TerminatorInventoryTests
             "Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamLifecycleCall";
         string[][] patterns = package switch
         {
-            "httpClient" => [["ZLinkHttp", "RequestBuilder"]],
-            "streamConnector" => [["IZlinkStream", "Call"], ["ZlinkStreamTyped", "Builder"]],
-            _ => [["IZLink", "Call"], ["ZLink", "RequestBuilder"]],
+            "httpClient" =>
+            [
+                ["ZLinkHttp", "RequestBuilder"],
+            ],
+            "streamConnector" =>
+            [
+                ["IZlinkStream", "Call"],
+                ["ZlinkStreamTyped", "Builder"],
+            ],
+            _ =>
+            [
+                ["IZLink", "Call"],
+                ["ZLink", "RequestBuilder"],
+            ],
         };
         if (package == "streamConnector")
             exceptions.Add(lifecycle, "Async");
@@ -217,8 +279,12 @@ public sealed class TerminatorInventoryTests
         );
         Assert.Equal(
             patterns.Select(pattern => string.Join(":", pattern)),
-            filter.GetProperty("namePatterns").EnumerateArray()
-                .Select(value => string.Join(":", value.EnumerateArray().Select(item => item.GetString())))
+            filter
+                .GetProperty("namePatterns")
+                .EnumerateArray()
+                .Select(value =>
+                    string.Join(":", value.EnumerateArray().Select(item => item.GetString()))
+                )
         );
         AssertSurface(
             inventory,
@@ -251,20 +317,26 @@ public sealed class TerminatorInventoryTests
         bool allowEmpty = false
     )
     {
-        var expected = inventory.GetProperty("callTypes").EnumerateArray()
+        var expected = inventory
+            .GetProperty("callTypes")
+            .EnumerateArray()
             .ToDictionary(row => row.GetProperty("type").GetString()!, StringComparer.Ordinal);
         Assert.Equal(
             emptyTypes.Order(StringComparer.Ordinal),
-            expected.Where(row => row.Value.GetProperty("terminators").GetArrayLength() == 0)
-                .Select(row => row.Key).Order(StringComparer.Ordinal)
+            expected
+                .Where(row => row.Value.GetProperty("terminators").GetArrayLength() == 0)
+                .Select(row => row.Key)
+                .Order(StringComparer.Ordinal)
         );
 
         var differences = new List<string>();
         var found = new HashSet<string>(StringComparer.Ordinal);
         var visited = new HashSet<Type>();
         var pending = new Queue<(Type Type, MethodInfo? From)>(
-            assemblies.SelectMany(assembly => assembly.GetExportedTypes())
-                .Select(type => (type, (MethodInfo?)null)));
+            assemblies
+                .SelectMany(assembly => assembly.GetExportedTypes())
+                .Select(type => (type, (MethodInfo?)null))
+        );
         while (pending.TryDequeue(out var entry))
         {
             var (type, from) = entry;
@@ -282,18 +354,26 @@ public sealed class TerminatorInventoryTests
             if (!ScannedAssemblies.Contains(type.Assembly))
             {
                 if (IsZlinkName(type.Namespace) || IsZlinkName(type.Assembly.GetName().Name))
-                    differences.Add($"{from?.DeclaringType?.FullName}.{from?.Name}: returned ZLink type "
-                        + $"{type.FullName} is in unscanned assembly {type.Assembly.GetName().Name}.");
+                    differences.Add(
+                        $"{from?.DeclaringType?.FullName}.{from?.Name}: returned ZLink type "
+                            + $"{type.FullName} is in unscanned assembly {type.Assembly.GetName().Name}."
+                    );
                 continue;
             }
             if (!visited.Add(type))
                 continue;
 
             var name = type.FullName!;
-            var methods = (type.IsInterface
+            var methods = (
+                type.IsInterface
                     ? ContractSurfaceCoverage.EnumerateInterfaceMethods(type)
-                    : type.GetMethods(BindingFlags.Public | BindingFlags.Instance
-                        | BindingFlags.Static | BindingFlags.FlattenHierarchy))
+                    : type.GetMethods(
+                        BindingFlags.Public
+                            | BindingFlags.Instance
+                            | BindingFlags.Static
+                            | BindingFlags.FlattenHierarchy
+                    )
+            )
                 .Where(method => method.IsPublic && method.DeclaringType != typeof(object))
                 .ToArray();
             foreach (var method in methods)
@@ -303,25 +383,36 @@ public sealed class TerminatorInventoryTests
             if (!type.IsVisible || !matches(type))
             {
                 foreach (var method in methods.Where(method => sectionNames.Contains(method.Name)))
-                    differences.Add($"{name}.{method.Name}: §16 method is outside the call type filter.");
+                    differences.Add(
+                        $"{name}.{method.Name}: §16 method is outside the call type filter."
+                    );
                 continue;
             }
 
             found.Add(name);
             var actual = new HashSet<string>(StringComparer.Ordinal);
             var actualCallbacks = new HashSet<string>(StringComparer.Ordinal);
-            var counts = new Dictionary<string, (int Regular, int Callback)>(StringComparer.Ordinal);
+            var counts = new Dictionary<string, (int Regular, int Callback)>(
+                StringComparer.Ordinal
+            );
             foreach (var method in methods.Where(method => !method.IsSpecialName))
             {
                 var terminator = sectionNames.Contains(method.Name);
                 if (method.IsStatic || ReturnsCallBuilder(method, type))
                 {
                     if (terminator)
-                        differences.Add($"{name}.{method.Name}: §16 terminator is static or returns the call builder.");
+                        differences.Add(
+                            $"{name}.{method.Name}: §16 terminator is static or returns the call builder."
+                        );
                     continue;
                 }
-                var callback = terminator && method.GetParameters().Any(parameter =>
-                    typeof(Delegate).IsAssignableFrom(parameter.ParameterType));
+                var callback =
+                    terminator
+                    && method
+                        .GetParameters()
+                        .Any(parameter =>
+                            typeof(Delegate).IsAssignableFrom(parameter.ParameterType)
+                        );
                 if (terminator)
                 {
                     var count = counts.GetValueOrDefault(method.Name);
@@ -336,24 +427,40 @@ public sealed class TerminatorInventoryTests
             }
             if (!expected.TryGetValue(name, out var row))
             {
-                differences.Add($"{name}: public call type is missing from {ManifestPath}. "
-                    + $"Methods: {string.Join(", ", actual.Order(StringComparer.Ordinal))}.");
+                differences.Add(
+                    $"{name}: public call type is missing from {ManifestPath}. "
+                        + $"Methods: {string.Join(", ", actual.Order(StringComparer.Ordinal))}."
+                );
                 continue;
             }
 
-            var overloads = counts.Where(item => item.Value.Regular > 1 || item.Value.Callback > 1)
+            var overloads = counts
+                .Where(item => item.Value.Regular > 1 || item.Value.Callback > 1)
                 .ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal);
             var recorded = row.TryGetProperty("overloadCounts", out var overloadCounts)
-                ? overloadCounts.EnumerateObject().ToDictionary(item => item.Name,
-                    item => (Regular: item.Value.GetProperty("regular").GetInt32(),
-                        Callback: item.Value.GetProperty("callback").GetInt32()), StringComparer.Ordinal)
+                ? overloadCounts
+                    .EnumerateObject()
+                    .ToDictionary(
+                        item => item.Name,
+                        item =>
+                            (
+                                Regular: item.Value.GetProperty("regular").GetInt32(),
+                                Callback: item.Value.GetProperty("callback").GetInt32()
+                            ),
+                        StringComparer.Ordinal
+                    )
                 : new Dictionary<string, (int Regular, int Callback)>(StringComparer.Ordinal);
             foreach (var method in overloads.Keys.Union(recorded.Keys))
             {
-                if (!overloads.TryGetValue(method, out var observed)
-                    || !recorded.TryGetValue(method, out var count) || observed != count)
-                    differences.Add($"{name}.{method}: overload counts public {overloads.GetValueOrDefault(method)}, "
-                        + $"manifest {recorded.GetValueOrDefault(method)} (regular, callback).");
+                if (
+                    !overloads.TryGetValue(method, out var observed)
+                    || !recorded.TryGetValue(method, out var count)
+                    || observed != count
+                )
+                    differences.Add(
+                        $"{name}.{method}: overload counts public {overloads.GetValueOrDefault(method)}, "
+                            + $"manifest {recorded.GetValueOrDefault(method)} (regular, callback)."
+                    );
             }
 
             var expectedMethods = ReadNames(row.GetProperty("terminators").EnumerateArray());
@@ -372,28 +479,50 @@ public sealed class TerminatorInventoryTests
             foreach (var method in expectedCallbacks.Except(sectionNames))
                 differences.Add($"{name}.{method}: callback terminator name is absent from §16.");
             CompareMethods(name, expectedMethods, actual, "method", differences);
-            CompareMethods(name, expectedCallbacks, actualCallbacks, "callback terminator", differences);
+            CompareMethods(
+                name,
+                expectedCallbacks,
+                actualCallbacks,
+                "callback terminator",
+                differences
+            );
         }
 
-        Assert.True(allowEmpty || found.Count > 0 || expected.Count > 0, "Public call inventory is empty.");
+        Assert.True(
+            allowEmpty || found.Count > 0 || expected.Count > 0,
+            "Public call inventory is empty."
+        );
         foreach (var name in expected.Keys.Except(found))
             differences.Add($"{name}: call type is missing from the public assembly.");
-        Assert.True(differences.Count == 0,
-            string.Join(Environment.NewLine, differences.Distinct().Order(StringComparer.Ordinal)));
+        Assert.True(
+            differences.Count == 0,
+            string.Join(Environment.NewLine, differences.Distinct().Order(StringComparer.Ordinal))
+        );
     }
 
     private static bool IsZlinkName(string? name) =>
-        name is not null && (name.StartsWith("Zlink.", StringComparison.OrdinalIgnoreCase)
-            || name.StartsWith("Systems.Zlink.", StringComparison.OrdinalIgnoreCase));
+        name is not null
+        && (
+            name.StartsWith("Zlink.", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Systems.Zlink.", StringComparison.OrdinalIgnoreCase)
+        );
 
     private static void CompareMethods(
-        string type, HashSet<string> expected, HashSet<string> actual, string kind, List<string> differences
+        string type,
+        HashSet<string> expected,
+        HashSet<string> actual,
+        string kind,
+        List<string> differences
     )
     {
         foreach (var method in expected.Except(actual))
-            differences.Add($"{type}.{method}: manifest {kind} is missing from the public call type.");
+            differences.Add(
+                $"{type}.{method}: manifest {kind} is missing from the public call type."
+            );
         foreach (var method in actual.Except(expected))
-            differences.Add($"{type}.{method}: unexpected public call {kind} is absent from the manifest.");
+            differences.Add(
+                $"{type}.{method}: unexpected public call {kind} is absent from the manifest."
+            );
     }
 
     private static HashSet<string> OptionalNames(JsonElement row, string property) =>

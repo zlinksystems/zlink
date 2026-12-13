@@ -41,10 +41,7 @@ function runActor<T>(
   actorId: string,
   operation: () => Promise<T> | T
 ): Promise<T> {
-  return serialExecutor.executeActor(
-    actorId,
-    (serial) => serial.execute(operation)
-  );
+  return serialExecutor.executeActor(actorId, (serial) => serial.execute(operation));
 }
 
 function blockFor(ms: number): void {
@@ -167,14 +164,10 @@ test('SpotWide Actor mailbox retains FIFO order for records from the same Actor'
   const serialExecutor = executor(ZLinkUserSpotExecutionMode.SpotWide, undefined);
   const release = deferred<void>();
   const started = deferred<void>();
-  const first = runActor(
-    serialExecutor,
-    'actor-a',
-    async () => {
-      started.resolve();
-      await release.promise;
-    }
-  );
+  const first = runActor(serialExecutor, 'actor-a', async () => {
+    started.resolve();
+    await release.promise;
+  });
   await started.promise;
 
   const large = runActor(serialExecutor, 'actor-a', () => undefined);
@@ -188,14 +181,10 @@ test('SpotWide mailbox accepts work for a second Actor while the first is pendin
     const serialExecutor = executor(ZLinkUserSpotExecutionMode.SpotWide);
     const release = deferred<void>();
     const started = deferred<void>();
-    const first = runActor(
-      serialExecutor,
-      'actor-a',
-      async () => {
-        started.resolve();
-        await release.promise;
-      }
-    );
+    const first = runActor(serialExecutor, 'actor-a', async () => {
+      started.resolve();
+      await release.promise;
+    });
     await started.promise;
     const queued = runActor(serialExecutor, 'actor-b', () => undefined);
     release.resolve();
