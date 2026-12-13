@@ -1,8 +1,8 @@
 package systems.zlink.framework.locationprovider.internal;
 
 import systems.zlink.framework.locationprovider.ZLinkStoreAdd;
-import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStoreCondition;
+import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStoreMutation;
 import systems.zlink.framework.locationprovider.ZLinkStorePut;
 import systems.zlink.framework.locationprovider.ZLinkStoreSumAtMostCondition;
@@ -61,7 +61,9 @@ public final class ZLinkLocationStoreLimits {
             return bytes + value.expected().length;
         }
         if (condition instanceof ZLinkStoreSumAtMostCondition sum) {
-            return bytes + Long.toString(sum.delta()).length() + Long.toString(sum.limit()).length();
+            return bytes
+                    + Long.toString(sum.delta()).length()
+                    + Long.toString(sum.limit()).length();
         }
         return bytes;
     }
@@ -69,7 +71,8 @@ public final class ZLinkLocationStoreLimits {
     public static long encodedBytes(ZLinkStoreMutation mutation) {
         long bytes = utf8Length(mutation.key().value());
         if (mutation instanceof ZLinkStorePut put) return bytes + put.bytes().length;
-        if (mutation instanceof ZLinkStoreAdd add) return bytes + Long.toString(add.delta()).length();
+        if (mutation instanceof ZLinkStoreAdd add)
+            return bytes + Long.toString(add.delta()).length();
         return bytes;
     }
 

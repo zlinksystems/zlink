@@ -118,12 +118,19 @@ final class ZLinkJavaSocketSupport {
                         });
             }
         }
-        bindingReply.whenComplete(
+        CompletionStage<List<Message>> observed =
+                bindingReply.whenComplete(
+                        (parts, failure) -> {
+                            if (failure == null && admission != null) admission.run();
+                            terminal.accept(parts, failure);
+                        });
+        observed.whenComplete(
                 (parts, failure) -> {
-                    if (failure == null && admission != null) admission.run();
-                    terminal.accept(parts, failure);
+                    if (observed.toCompletableFuture().isCancelled()) {
+                        bindingReply.toCompletableFuture().cancel(false);
+                    }
                 });
-        return bindingReply;
+        return observed;
     }
 
     private static <T> CompletionStage<Void> admission(

@@ -189,50 +189,49 @@ export class ZLinkSpotSubscriptionDispatch {
       undefined
     );
     try {
-      await this.options.serial.post(
-        () =>
-          runWithFlow(inboundFlow, async () => {
-            // Payload deserialization belongs to the Spot serial turn. Queue
-            // admission and execution authority therefore precede this work.
-            for (const registration of registrations) {
-              const event = decodeChannelPayload(
-                envelope,
-                this.channelCodecs(),
-                resolveMessageTypeForDecode(registration.messageType)
-              );
-              const handler = await resolveLifecycleHandler(
-                spot,
-                registration.handlerType as Type<ZLinkSpotSubscriptionHandler<ZLinkSpot, unknown>>,
-                this.options.providerResolver
-              );
-              try {
-                await handler.handle(spot, event, {
-                  channelName: envelope.header.channelName,
-                  contentType: envelope.header.contentType,
-                  packetName: envelope.packetName!,
-                  topic: message.topic,
-                  source: subSource,
-                  metadata: zlinkMessageMetadata(envelope.header.metadata),
-                  correlationId: envelope.header.correlationId ?? undefined,
-                  receivedAt
-                });
-              } catch (error) {
-                this.options.dispatchErrors?.report({
-                  surface: ZLinkDispatchErrorSurface.SpotSubscription,
-                  messageKind: ZLinkDispatchMessageKind.Send,
-                  reason: ZLinkDispatchErrorReason.HandlerException,
-                  action: ZLinkDispatchErrorAction.Drop,
-                  packetName: envelope.packetName,
-                  channelName: envelope.header.channelName,
-                  topic: message.topic,
-                  sourceRid: message.routingId === null ? undefined : String(message.routingId),
-                  correlationId: envelope.header.correlationId ?? undefined,
-                  error
-                });
-                throw error;
-              }
+      await this.options.serial.post(() =>
+        runWithFlow(inboundFlow, async () => {
+          // Payload deserialization belongs to the Spot serial turn. Queue
+          // admission and execution authority therefore precede this work.
+          for (const registration of registrations) {
+            const event = decodeChannelPayload(
+              envelope,
+              this.channelCodecs(),
+              resolveMessageTypeForDecode(registration.messageType)
+            );
+            const handler = await resolveLifecycleHandler(
+              spot,
+              registration.handlerType as Type<ZLinkSpotSubscriptionHandler<ZLinkSpot, unknown>>,
+              this.options.providerResolver
+            );
+            try {
+              await handler.handle(spot, event, {
+                channelName: envelope.header.channelName,
+                contentType: envelope.header.contentType,
+                packetName: envelope.packetName!,
+                topic: message.topic,
+                source: subSource,
+                metadata: zlinkMessageMetadata(envelope.header.metadata),
+                correlationId: envelope.header.correlationId ?? undefined,
+                receivedAt
+              });
+            } catch (error) {
+              this.options.dispatchErrors?.report({
+                surface: ZLinkDispatchErrorSurface.SpotSubscription,
+                messageKind: ZLinkDispatchMessageKind.Send,
+                reason: ZLinkDispatchErrorReason.HandlerException,
+                action: ZLinkDispatchErrorAction.Drop,
+                packetName: envelope.packetName,
+                channelName: envelope.header.channelName,
+                topic: message.topic,
+                sourceRid: message.routingId === null ? undefined : String(message.routingId),
+                correlationId: envelope.header.correlationId ?? undefined,
+                error
+              });
+              throw error;
             }
-          })
+          }
+        })
       );
     } catch (error) {
       if (

@@ -81,10 +81,9 @@ actor_terminal_envelope (terminal_codec::request_terminal_result_t terminal_resu
 
 std::vector<std::byte> creation_failed_envelope (placement_object_kind_t kind)
 {
-    return actor_terminal_envelope (
-      terminal_codec::request_terminal_result_t::internalError,
-      creation_failed_code (kind),
-      std::nullopt, std::nullopt, std::nullopt);
+    return actor_terminal_envelope (terminal_codec::request_terminal_result_t::internalError,
+                                    creation_failed_code (kind), std::nullopt, std::nullopt,
+                                    std::nullopt);
 }
 
 std::optional<terminal_codec::creation_operation_terminal_v1_t>

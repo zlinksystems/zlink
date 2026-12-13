@@ -14,9 +14,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
-import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
+import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
+import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStoreMissingCondition;
 import systems.zlink.framework.locationprovider.ZLinkStorePut;
@@ -437,18 +437,23 @@ final class ZLinkAggregateInventoryStoreTest {
         var payload = provider.writes.getFirst().mutations().getFirst().key();
         var page = provider.writes.get(1).mutations().getFirst().key();
         var root = provider.writes.getLast().mutations().getFirst().key();
-        provider.delegate.write(
+        provider.delegate
+                .write(
                         new ZLinkStoreWriteRequest(
-                                List.of(), List.of(new ZLinkStoreDelete(payload), new ZLinkStoreDelete(page))),
+                                List.of(),
+                                List.of(new ZLinkStoreDelete(payload), new ZLinkStoreDelete(page))),
                         cancellation)
-                .toCompletableFuture().join();
-        assertInstanceOf(ZLinkStoreReadFound.class,
+                .toCompletableFuture()
+                .join();
+        assertInstanceOf(
+                ZLinkStoreReadFound.class,
                 provider.read(root, cancellation).toCompletableFuture().join());
 
         provider.writes.clear();
         inventory.store(fence, participants, cancellation).toCompletableFuture().join();
         for (var key : List.of(payload, page)) {
-            assertInstanceOf(ZLinkStoreReadMissing.class,
+            assertInstanceOf(
+                    ZLinkStoreReadMissing.class,
                     provider.read(key, cancellation).toCompletableFuture().join());
         }
         assertTrue(provider.writes.isEmpty());
@@ -492,12 +497,17 @@ final class ZLinkAggregateInventoryStoreTest {
                                                         mutation ->
                                                                 mutation.key()
                                                                         .value()
-                                                                        .contains(":participant:"))));
+                                                                        .contains(
+                                                                                ":participant:"))));
         assertTrue(
                 provider.writes.subList(10, 21).stream()
                         .allMatch(
                                 request ->
-                                        request.mutations().getFirst().key().value().contains(":page:")));
+                                        request.mutations()
+                                                .getFirst()
+                                                .key()
+                                                .value()
+                                                .contains(":page:")));
         assertTrue(
                 provider.writes.getLast().mutations().getFirst().key().value().endsWith(":root"));
     }
@@ -549,8 +559,8 @@ final class ZLinkAggregateInventoryStoreTest {
                                         .toCompletableFuture()
                                         .join());
 
-        assertInstanceOf(ZLinkAggregateInventoryStore.InventoryConflictException.class,
-                failure.getCause());
+        assertInstanceOf(
+                ZLinkAggregateInventoryStore.InventoryConflictException.class, failure.getCause());
         assertEquals(1, provider.writes.size());
     }
 
@@ -603,7 +613,8 @@ final class ZLinkAggregateInventoryStoreTest {
 
         @Override
         public java.util.concurrent.CompletionStage<ZLinkStoreReadResult> read(
-                ZLinkStoreKey key, systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+                ZLinkStoreKey key,
+                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
             return delegate.read(key, cancellation);
         }
 

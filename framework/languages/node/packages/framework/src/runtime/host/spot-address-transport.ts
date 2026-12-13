@@ -328,13 +328,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
               );
             }
             this.validateExisting(existing, call);
-            return await this.requestToExistingSpot(
-              spotId,
-              request,
-              call,
-              existing,
-              deadline
-            );
+            return await this.requestToExistingSpot(spotId, request, call, existing, deadline);
           } catch (error) {
             if (
               (existing !== undefined || isPreAdmissionStaleRoute(error)) &&
@@ -537,7 +531,12 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
           );
           throw error;
         }
-        const reply = decodeChannelReply<TReply>(completion.parts, this.options.codecs, call.replyType, packetName);
+        const reply = decodeChannelReply<TReply>(
+          completion.parts,
+          this.options.codecs,
+          call.replyType,
+          packetName
+        );
         this.traceInstanceAddress(
           ZLinkMessageFlowOutcome.ReplyReceived,
           ZLinkDispatchMessageKind.Request,

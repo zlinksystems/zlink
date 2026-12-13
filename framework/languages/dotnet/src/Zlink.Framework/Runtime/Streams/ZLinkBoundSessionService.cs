@@ -255,6 +255,6 @@ internal sealed class ZLinkBoundSessionSendCall<TMessage>(
                 _unreliableChannel,
                 cancellationToken
             )
-            .EnsureAcceptedAsync("Bound session send", ZLinkFrameworkErrorKind.Unavailable);
+            .EnsureAcceptedAsync("Bound session send");
     }
 }

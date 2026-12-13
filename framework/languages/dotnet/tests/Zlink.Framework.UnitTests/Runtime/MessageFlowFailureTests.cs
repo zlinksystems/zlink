@@ -181,7 +181,8 @@ public sealed partial class MessageFlowFailureTests
             Factory.Dispose();
             var failure = Assert.Single(
                 _provider.Entries,
-                entry => entry.Message.Contains("zlink.dispatch_error", StringComparison.Ordinal)
+                entry =>
+                    entry.Message.Contains("zlink.dispatch_error", StringComparison.Ordinal)
                     && entry.Message.Contains($"reason={reason}", StringComparison.Ordinal)
             );
             Assert.Contains("outcome=failed", failure.Message, StringComparison.Ordinal);
