@@ -424,7 +424,13 @@ TEST (ZLinkStateLane, AbortedActorMaterializationCleansStateAfterRecoveryReplace
                                                          "member", "member", 1);
     detail::spot_node_runtime_t spots (node);
     spots.track_reserved_actor (actor).result ().value ();
-    ASSERT_TRUE (spots.discard_local_actor_async (actor).result ().value ().value ());
+    ASSERT_TRUE (spots
+                   .discard_local_actor_async (
+                     actor, runtime::serial_execution_queue_t::execution_status_t::stopped,
+                     framework_error_kind_t::not_found)
+                   .result ()
+                   .value ()
+                   .value ());
     node->lane.run_sync ([&] {
         node->actor_types_by_id.emplace ("member", "member");
         node->actor_instances.emplace (key, std::make_shared<int> (1));

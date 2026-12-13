@@ -133,14 +133,11 @@ spot_node_runtime_t::bound_session_cleanup_failure (const actor_ref_t &actor_ref
             || _state->destroying_actors.contains (key))
             return std::nullopt;
 
-        const auto disposal = cleanup->second.disposal;
-        if (disposal == framework_error_kind_t::unavailable)
-            return result_t<void>::failure (framework_error_kind_t::unavailable,
-                                            "Actor is no longer owned by this node");
-        return result_t<void>::failure (framework_error_kind_t::not_found,
-                                        disposal == framework_error_kind_t::not_found
-                                          ? "Actor has been destroyed"
-                                          : "Actor never became current on this node");
+        // disposal is the kind a push reports; a cleanup without one never installed authority.
+        const auto kind = cleanup->second.disposal.value_or (framework_error_kind_t::not_found);
+        return result_t<void>::failure (kind, kind == framework_error_kind_t::unavailable
+                                                ? "Actor is no longer owned by this node"
+                                                : "Actor is not current on this node");
     });
 }
 

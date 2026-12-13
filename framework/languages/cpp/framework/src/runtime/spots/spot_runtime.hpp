@@ -923,11 +923,10 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
                     service::spot_close_done_t done,
                     detail::task_scheduler_t resume,
                     spot_close_reason_t reason,
-                    std::shared_ptr<spot_serial_executor_t::preparation_t> operation = {},
-                    std::chrono::system_clock::time_point deadline =
-                      std::chrono::system_clock::time_point::max (),
-                    std::stop_token cleanup_cancellation = {},
-                    framework_error_kind_t member_disposal = framework_error_kind_t::not_found);
+                    std::shared_ptr<spot_serial_executor_t::preparation_t> operation,
+                    std::chrono::system_clock::time_point deadline,
+                    std::stop_token cleanup_cancellation,
+                    framework_error_kind_t member_disposal);
 
     /* Runs a Close on this Spot's lifecycle lane after the lifecycle work
      * accepted before it (Spot address messaging §7). */
@@ -1422,9 +1421,8 @@ class spot_node_runtime_t
                                      std::string expected_owner);
     task_t<result_t<bool>>
     discard_local_actor_async (actor_ref_t actor,
-                               runtime::serial_execution_queue_t::execution_status_t status =
-                                 runtime::serial_execution_queue_t::execution_status_t::stopped,
-                               framework_error_kind_t disposal = framework_error_kind_t::not_found);
+                               runtime::serial_execution_queue_t::execution_status_t status,
+                               framework_error_kind_t disposal);
     task_t<runtime::serial_execution_queue_t::ready_confirmation_t>
     prepare_store_ready (runtime::stateful::object_ref_t object);
     void bind_spot_location_resolver (std::shared_ptr<runtime::spot_address_resolver_t> resolver);

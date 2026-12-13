@@ -705,7 +705,8 @@ void spot_context_state_t::request_close (service::spot_close_begin_t begin,
               (*report) (std::move (result));
               finished ();
           },
-          std::move (resume), reason, std::move (operation), deadline, cleanup_cancellation);
+          std::move (resume), reason, std::move (operation), deadline, cleanup_cancellation,
+          framework_error_kind_t::not_found);
     };
     const auto queue = serial_queue;
     if (!queue) {
