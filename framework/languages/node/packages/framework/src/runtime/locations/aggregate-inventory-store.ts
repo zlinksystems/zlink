@@ -11,7 +11,7 @@ import {
 import { decodeAuthorityKey } from './authority-key-codec';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
 import { aggregateKey } from './legacy-aggregate-record';
-import { deleteVersionedStoreItems, type VersionedStoreItem } from './provider-write-request';
+import { deleteVersionedStoreItems } from './provider-write-request';
 import type {
   ZLinkAggregateFence,
   ZLinkAggregateParticipant,
@@ -158,17 +158,9 @@ export class ZLinkAggregateInventoryStore {
         : undefined;
     const state = this.localAggregateState?.(fence) ?? record?.state;
     const terminalCleanupState = state === 'committed' || state === 'aborted' ? state : undefined;
-    if (state !== undefined && terminalCleanupState === undefined) return;
-    const conditions =
-      recordKey === undefined
-        ? []
-        : terminalCleanupState === undefined
-          ? [{ kind: 'missing' as const, key: recordKey }]
-          : recordRead?.kind === 'found'
-            ? [{ kind: 'version' as const, key: recordKey, expected: recordRead.value.version }]
-            : [];
+    const claimed = state !== undefined && terminalCleanupState === undefined;
     const prefix = aggregatePrefix(fence);
-    const rootKeyValue = rootKey(fence).value;
+    const inventoryRootKey = rootKey(fence);
     const rows = new Map<string, { key: ZLinkStoreKey; value: ZLinkStoreValue }>();
     let cursor: ZLinkStoreScanCursor | undefined;
     for (;;) {
@@ -183,24 +175,22 @@ export class ZLinkAggregateInventoryStore {
       if (cursor === undefined) break;
     }
 
-    const root = rows.get(rootKeyValue);
-    const children: VersionedStoreItem[] = [];
-    if (root !== undefined) {
+    const root = rows.get(inventoryRootKey.value);
+    if (root !== undefined || claimed) {
       try {
+        if (root === undefined) throw missingInventoryValue(fence, inventoryRootKey);
         if (record !== undefined && !isSha256(record.inventoryDigestSha256)) {
           throw dataLost(fence, 'sealed inventory checksum is invalid');
         }
         // Validate the exact versions that the conditional deletes will use.
+        let validatedRecords = 0;
         const entries = await this.readInventory(
           fence,
           async (key) => {
             signal?.throwIfAborted();
             const row = rows.get(key.value);
             if (row === undefined) throw missingInventoryValue(fence, key);
-            rows.delete(key.value);
-            if (key.value !== rootKeyValue) {
-              children.push({ key, value: { version: row.value.version } });
-            }
+            validatedRecords++;
             return row.value.bytes;
           },
           record?.inventoryDigestSha256
@@ -208,7 +198,7 @@ export class ZLinkAggregateInventoryStore {
         if (record !== undefined && entries.length !== record.participantCount) {
           throw dataLost(fence, 'root count differs from the sealed inventory');
         }
-        if (rows.size !== 0) {
+        if (validatedRecords !== rows.size) {
           throw dataLost(fence, 'contains records outside the sealed inventory');
         }
       } catch (error) {
@@ -221,13 +211,18 @@ export class ZLinkAggregateInventoryStore {
         }
       }
     }
-    if (root !== undefined || terminalCleanupState === undefined) {
-      // An interrupted cleanup or seal can leave children that validation did not visit.
-      for (const { key, value } of rows.values()) {
-        children.push({ key, value: { version: value.version } });
-      }
-      rows.clear();
-    }
+    if (claimed) return;
+
+    rows.delete(inventoryRootKey.value);
+    const children = [...rows.values()];
+    const conditions =
+      recordKey === undefined
+        ? []
+        : terminalCleanupState === undefined
+          ? [{ kind: 'missing' as const, key: recordKey }]
+          : recordRead?.kind === 'found'
+            ? [{ kind: 'version' as const, key: recordKey, expected: recordRead.value.version }]
+            : [];
     for (const records of [children, root === undefined ? [] : [root]]) {
       for (let offset = 0; offset < records.length; offset += 128) {
         // The in-memory provider applies each batch synchronously with this check.
