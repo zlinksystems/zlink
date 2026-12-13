@@ -9,6 +9,8 @@ on:
       - "core/builds/cmake/msquic.cmake"
       - "core/third_party/msquic/**"
       - "core/quic-client/**"
+      - "framework/languages/cpp/connector/**"
+      - "framework/languages/cpp/tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_connector_quic.cpp"
       - "core/tests/integration/stream_quic_listener_fixture.hpp"
       - "core/tests/certs/gen/**"
       - ".github/actions/msvc-env/**"
@@ -103,7 +105,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev ninja-build
+          sudo apt-get install -y liblz4-dev libssl-dev ninja-build
       - name: Read pinned OpenSSL inputs
         shell: bash
         run: bash core/quic-client/build-openssl-linux.sh --print-inputs >> "${GITHUB_ENV}"
@@ -140,10 +142,32 @@ jobs:
             -DZLINK_QUIC_TEST_CLIENT_LIBRARY="${PWD}/build-quic-client/libzlink_quic_client.so" \
             -DZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY="${PWD}/build-quic-client/libzlink_quic_client_interop_seams.so"
           cmake --build build-quic-interop --parallel 4 --target \
-            test_zlink_quic_client_interop test_zlink_quic_client_datagram_seams test_zlink_quic_client_lifetime
+            libzlink test_zlink_quic_client_interop test_zlink_quic_client_datagram_seams test_zlink_quic_client_lifetime
       - name: Run client interop against S1 Core
         run: |
           ctest --test-dir build-quic-interop --no-tests=error --output-on-failure -R '^test_zlink_quic_client_(interop|datagram_seams|lifetime|receive_bounds|unpolled_status)$'
+      - name: Build and test the C++ QUIC connector
+        shell: bash
+        run: |
+          set -euo pipefail
+          certs="${RUNNER_TEMP}/connector-quic-certs"
+          mkdir -p "${certs}"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+            -addext subjectAltName=DNS:localhost,IP:127.0.0.1 \
+            -keyout "${certs}/server.key" -out "${certs}/server.crt"
+          cmake -S framework/languages/cpp/connector -B build-quic-connector -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST=OFF \
+            -DZLINK_STREAM_CONNECTOR_QUIC_LIBRARY="${PWD}/build-quic-client/libzlink_quic_client.so" \
+            -DZLINK_STREAM_CONNECTOR_QUIC_TEST_CORE_LIBRARY="${PWD}/build-quic-interop/lib/libzlink.so" \
+            -DZLINK_HTTP_CLIENT_TEST_WITH_OPENSSL=ON \
+            -DZLINK_HTTP_CLIENT_TEST_CERT="${certs}/server.crt" \
+            -DZLINK_HTTP_CLIENT_TEST_KEY="${certs}/server.key"
+          cmake --build build-quic-connector --parallel 4 --target test_cpp_stream_connector_quic
+          tests="$(ctest --test-dir build-quic-connector -N -R '^test_cpp_stream_connector_quic_')"
+          printf '%s\n' "${tests}"
+          grep -Fx 'Total Tests: 3' <<< "${tests}"
+          ctest --test-dir build-quic-connector --no-tests=error --output-on-failure \
+            -R '^test_cpp_stream_connector_quic_'
 
   quic-client-windows:
     name: Windows x64 QUIC client and S1 V2 interop

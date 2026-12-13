@@ -3,12 +3,21 @@
 #include "runtime/transport/quic_connection.hpp"
 
 #include <boost/asio/steady_timer.hpp>
+#ifdef ZLINK_STREAM_CONNECTOR_QUIC_DLL_IMPORT
+// The C ABI header also serves static consumers. Mark this import here so
+// its address resolves to the DLL implementation instead of the PE thunk.
+struct zlink_quic_client;
+struct zlink_quic_client_config;
+extern "C" __declspec(dllimport) zlink_quic_client *
+zlink_quic_client_create (const zlink_quic_client_config *config);
+#endif
 #include <zlink_quic_client.h>
 
 #include <array>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
+#include <cstdio>
 #include <string_view>
 #ifdef _WIN32
 #include <windows.h>
@@ -16,13 +25,16 @@
 #include <TargetConditionals.h>
 #else
 #include <dlfcn.h>
+#include <sys/auxv.h>
 #endif
 
 namespace zlink::stream_connector::detail
 {
 namespace
 {
-constexpr auto poll_interval = std::chrono::milliseconds (2);
+// The QUIC C ABI has no wait handle. Match the 2 ms native pump cadence in
+// the .NET Stream Connector Runtime/Transport/UdpStreamConnection.cs.
+constexpr auto native_event_poll_interval = std::chrono::milliseconds (2);
 
 using connect_completion_t =
   std::function<void (boost::system::error_code, std::unique_ptr<stream_connection_t>)>;
@@ -96,23 +108,44 @@ boost::system::error_code native_error ()
     return {errno, boost::system::generic_category ()};
 }
 
-bool keep_native_module_loaded ()
+void keep_native_module_loaded ()
 {
-#ifdef _WIN32
+#ifndef __APPLE__
     // A cancelled native resolver can still return after its client is destroyed.
     static const bool pinned = [] {
+#ifdef _WIN32
+        const auto address = reinterpret_cast<LPCWSTR> (&zlink_quic_client_create);
+        constexpr DWORD from_address = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS;
         HMODULE module = nullptr;
-        return GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_PIN, L"zlink_quic_client.dll", &module)
-               != 0;
-    } ();
-    return pinned;
-#elif defined(__APPLE__)
-    // iOS links the packaged static slice.
-    return true;
+        if (GetModuleHandleExW (from_address | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                address, &module)
+            && (module == GetModuleHandleW (nullptr)
+                || GetModuleHandleExW (from_address | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                                       address, &module))) {
+            return true;
+        }
+        std::fprintf (stderr, "ZLink QUIC client module pin failed (Windows error %lu).\n",
+                      GetLastError ());
 #else
-    // Keep a process-lifetime reference to the already linked shared module.
-    static const auto *module = dlopen ("libzlink_quic_client.so", RTLD_NOW | RTLD_NOLOAD);
-    return module != nullptr;
+        Dl_info native{};
+        Dl_info executable{};
+        if (!dladdr (reinterpret_cast<const void *> (&zlink_quic_client_create), &native)
+            || !dladdr (reinterpret_cast<const void *> (getauxval (AT_ENTRY)), &executable)) {
+            std::fputs ("ZLink QUIC client module pin failed (dladdr could not identify the "
+                        "native module or executable).\n", stderr);
+            return false;
+        }
+        if (native.dli_fbase == executable.dli_fbase)
+            return true;
+        if (dlopen (native.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE))
+            return true;
+        const auto *error = dlerror ();
+        std::fprintf (stderr, "ZLink QUIC client module pin failed for %s: %s\n",
+                      native.dli_fname, error ? error : "unknown loader error");
+#endif
+        return false;
+    } ();
+    (void) pinned;
 #endif
 }
 
@@ -231,7 +264,7 @@ class quic_connection_t final : public stream_connection_t
             completion (error, std::move (bytes), generation);
             return;
         }
-        timer->expires_after (poll_interval);
+        timer->expires_after (native_event_poll_interval);
         timer->async_wait ([self = self (), timer, completion = std::move (completion)] (
                              auto error) mutable {
             if (error)
@@ -259,7 +292,7 @@ class quic_connection_t final : public stream_connection_t
         // budget is full. Its PACKET has not been copied by the native queue.
         if (!timer)
             timer = std::make_shared<boost::asio::steady_timer> (_io_context);
-        timer->expires_after (poll_interval);
+        timer->expires_after (native_event_poll_interval);
         timer->async_wait ([self = self (), timer, bytes = std::move (bytes),
                             completion = std::move (completion)] (auto error) mutable {
             if (error)
@@ -296,7 +329,7 @@ void poll_connect (std::unique_ptr<quic_connection_t> connection,
         completion (disconnect_error (item.packet.event.reason), nullptr);
         return;
     }
-    timer->expires_after (poll_interval);
+    timer->expires_after (native_event_poll_interval);
     auto &wait = *timer;
     wait.async_wait ([connection = std::move (connection), timer = std::move (timer),
                       control = std::move (control), completion = std::move (completion)] (
@@ -375,10 +408,7 @@ void connect_quic_async (boost::asio::io_context &io_context,
         completion (boost::asio::error::operation_aborted, nullptr);
         return;
     }
-    if (!keep_native_module_loaded ()) {
-        completion (boost::asio::error::operation_not_supported, nullptr);
-        return;
-    }
+    keep_native_module_loaded ();
     const zlink_quic_client_config config{
       sizeof (zlink_quic_client_config), endpoint.host.c_str (), endpoint.port,
       options.server_name.empty () ? nullptr : options.server_name.c_str (),
