@@ -13,19 +13,8 @@ set(SOURCES crypt.c hashtable.c pcp.c platform_worker.c toeplitz.c)
 
 if("${CX_PLATFORM}" STREQUAL "windows")
     set(SOURCES ${SOURCES} platform_winuser.c storage_winuser.c datapath_win.c datapath_winuser.c datapath_xplat.c)
-    # The vendored source omits the XDP submodule. Keep the Winsock datapath.
-    set(XDP_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/submodules/xdp-for-windows/published/external")
-    if(NOT EXISTS "${XDP_INCLUDE_DIR}/xdp/wincommon.h" OR
-       QUIC_UWP_BUILD OR
-       QUIC_GAMECORE_BUILD OR
-       ${SYSTEM_PROCESSOR} STREQUAL "arm" OR
-       ${SYSTEM_PROCESSOR} STREQUAL "arm64" OR
-       ${SYSTEM_PROCESSOR} STREQUAL "arm64ec")
-        set(SOURCES ${SOURCES} datapath_raw_dummy.c)
-    else()
-        set(SOURCES ${SOURCES} datapath_raw.c datapath_raw_win.c datapath_raw_socket.c datapath_raw_socket_win.c datapath_raw_xdp_win.c)
-        set(EXTRA_PLATFORM_INCLUDE_DIRECTORIES ${EXTRA_PLATFORM_INCLUDE_DIRECTORIES} "${XDP_INCLUDE_DIR}")
-    endif()
+    # MANIFEST.md lines 11-15 document the omitted submodules, including XDP.
+    set(SOURCES ${SOURCES} datapath_raw_dummy.c)
 else()
     set(SOURCES ${SOURCES} platform_posix.c storage_posix.c cgroup.c datapath_unix.c)
     if(CX_PLATFORM STREQUAL "linux" AND NOT CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")

@@ -1,28 +1,25 @@
 diff --git a/src/platform/CMakeLists.txt b/src/platform/CMakeLists.txt
-index 834f06b86ef..63b51f3030d 100644
 --- a/src/platform/CMakeLists.txt
 +++ b/src/platform/CMakeLists.txt
-@@ -13,7 +13,10 @@ set(SOURCES crypt.c hashtable.c pcp.c platform_worker.c toeplitz.c)
+@@ -13,15 +13,8 @@
 
  if("${CX_PLATFORM}" STREQUAL "windows")
      set(SOURCES ${SOURCES} platform_winuser.c storage_winuser.c datapath_win.c datapath_winuser.c datapath_xplat.c)
 -    if(QUIC_UWP_BUILD OR
-+    # The vendored source omits the XDP submodule. Keep the Winsock datapath.
-+    set(XDP_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/submodules/xdp-for-windows/published/external")
-+    if(NOT EXISTS "${XDP_INCLUDE_DIR}/xdp/wincommon.h" OR
-+       QUIC_UWP_BUILD OR
-        QUIC_GAMECORE_BUILD OR
-        ${SYSTEM_PROCESSOR} STREQUAL "arm" OR
-        ${SYSTEM_PROCESSOR} STREQUAL "arm64" OR
-@@ -21,6 +24,7 @@ if("${CX_PLATFORM}" STREQUAL "windows")
-         set(SOURCES ${SOURCES} datapath_raw_dummy.c)
-     else()
-         set(SOURCES ${SOURCES} datapath_raw.c datapath_raw_win.c datapath_raw_socket.c datapath_raw_socket_win.c datapath_raw_xdp_win.c)
-+        set(EXTRA_PLATFORM_INCLUDE_DIRECTORIES ${EXTRA_PLATFORM_INCLUDE_DIRECTORIES} "${XDP_INCLUDE_DIR}")
-     endif()
+-       QUIC_GAMECORE_BUILD OR
+-       ${SYSTEM_PROCESSOR} STREQUAL "arm" OR
+-       ${SYSTEM_PROCESSOR} STREQUAL "arm64" OR
+-       ${SYSTEM_PROCESSOR} STREQUAL "arm64ec")
+-        set(SOURCES ${SOURCES} datapath_raw_dummy.c)
+-    else()
+-        set(SOURCES ${SOURCES} datapath_raw.c datapath_raw_win.c datapath_raw_socket.c datapath_raw_socket_win.c datapath_raw_xdp_win.c)
+-    endif()
++    # MANIFEST.md lines 11-15 document the omitted submodules, including XDP.
++    set(SOURCES ${SOURCES} datapath_raw_dummy.c)
  else()
      set(SOURCES ${SOURCES} platform_posix.c storage_posix.c cgroup.c datapath_unix.c)
-@@ -82,15 +86,7 @@ target_link_libraries(msquic_platform PRIVATE warnings main_binary_link_args)
+     if(CX_PLATFORM STREQUAL "linux" AND NOT CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+@@ -82,15 +75,7 @@
 
  set_property(TARGET msquic_platform PROPERTY FOLDER "${QUIC_FOLDER_PREFIX}libraries")
 

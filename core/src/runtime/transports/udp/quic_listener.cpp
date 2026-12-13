@@ -94,14 +94,13 @@ std::string udp_uri (const QUIC_ADDR &address_)
     return uri;
 }
 
-#if defined ZLINK_HAVE_WINDOWS
 int validate_local_address (QUIC_ADDR address_, zlink::zlink_socklen_t length_)
 {
     if (QuicAddrIsWildCard (&address_))
         return 0;
 
     // MsQuic binds a wildcard socket and filters this address in software.
-    // Let Winsock validate the requested address without claiming its port.
+    // Check that the address can be bound without claiming the requested port.
     const auto family = QuicAddrGetFamily (&address_);
     const auto socket = zlink::open_socket (family, SOCK_DGRAM, IPPROTO_UDP);
     if (socket == zlink::retired_fd)
@@ -109,16 +108,16 @@ int validate_local_address (QUIC_ADDR address_, zlink::zlink_socklen_t length_)
     if (family == AF_INET6)
         zlink::enable_ipv4_mapping (socket);
     QuicAddrSetPort (&address_, 0);
-    const int rc = bind (socket, reinterpret_cast<const sockaddr *> (&address_), length_);
-    const int error = rc == SOCKET_ERROR ? WSAGetLastError () : 0;
-    closesocket (socket);
-    if (error != 0) {
-        errno = zlink::wsa_error_to_errno (error);
-        return -1;
-    }
-    return 0;
+    const int rc =
+      zlink::bind_socket (socket, reinterpret_cast<const sockaddr *> (&address_), length_);
+    if (rc == 0)
+        return zlink::close_socket (socket);
+
+    const int error = errno;
+    zlink::close_socket (socket);
+    errno = error;
+    return rc;
 }
-#endif
 
 int bind_error (QUIC_STATUS status_)
 {
@@ -564,10 +563,8 @@ int quic_listener_t::set_local_address (const char *address_)
         memcpy (&local.Ipv4, address.addr (), sizeof local.Ipv4);
     else
         memcpy (&local.Ipv6, address.addr (), sizeof local.Ipv6);
-#if defined ZLINK_HAVE_WINDOWS
     if (validate_local_address (local, address.addrlen ()) != 0)
         return -1;
-#endif
 
     const QUIC_REGISTRATION_CONFIG registration = {
       "zlink", QUIC_EXECUTION_PROFILE_LOW_LATENCY};

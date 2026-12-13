@@ -80,6 +80,9 @@ typedef int zlink_socklen_t;
 typedef socklen_t zlink_socklen_t;
 #endif
 
+// Bind a native socket, reporting errors through errno.
+int bind_socket (fd_t fd_, const sockaddr *addr_, zlink_socklen_t addrlen_);
+
 enum socket_end_t
 {
     socket_end_local,
