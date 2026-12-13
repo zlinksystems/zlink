@@ -1,5 +1,5 @@
 import { ServiceWireCommand } from '../../../../runtime/wire/generated/node/service_wire_constants';
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   ZLinkFrameworkException,
@@ -96,10 +96,16 @@ async function fixture(discovery: 'newer' | 'older' | 'absent' = 'newer') {
   assert.equal(await raw.pumpOne(), 'infrastructure');
   if (discovery === 'newer')
     raw.connectPeerByRoutingId('inproc://target', 'target', 'default', 11n);
-  let ingress!: (record: Omit<RawServiceIngressRecord, 'wire'>) => ReturnType<Parameters<RawServiceMeshRuntime['setServiceIngress']>[0]>;
+  let ingress!: (
+    record: Omit<RawServiceIngressRecord, 'wire'>
+  ) => ReturnType<Parameters<RawServiceMeshRuntime['setServiceIngress']>[0]>;
   const setServiceIngress = raw.setServiceIngress.bind(raw);
   raw.setServiceIngress = (handler, accepts) => {
-    ingress = (record) => handler({ ...record, ...decodeRouteMeshIngress(record.parts, record.requestSequence !== undefined) });
+    ingress = (record) =>
+      handler({
+        ...record,
+        ...decodeRouteMeshIngress(record.parts, record.requestSequence !== undefined)
+      });
     setServiceIngress(handler, accepts);
   };
   const runtime = new ServiceStatefulRuntime(raw, 'source', 7n);

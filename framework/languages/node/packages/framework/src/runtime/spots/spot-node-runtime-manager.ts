@@ -408,7 +408,9 @@ export class ZLinkSpotNodeRuntimeManager {
           statefulCapabilities: [
             ...actors.map(([type, factory]) => objectCapability('actor', type, factory)),
             ...userSpots.map(([type, factory]) => objectCapability('user_spot', type, factory)),
-            ...instanceSpots.map(([type, factory]) => objectCapability('instance_spot', type, factory))
+            ...instanceSpots.map(([type, factory]) =>
+              objectCapability('instance_spot', type, factory)
+            )
           ],
           spotTypes: [
             ...userSpots.map(([type]) => type),

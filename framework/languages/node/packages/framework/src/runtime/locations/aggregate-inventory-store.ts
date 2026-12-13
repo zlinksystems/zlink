@@ -16,10 +16,7 @@ import {
 import { decodeAuthorityKey } from './authority-key-codec';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
 import { aggregateKey } from './legacy-aggregate-record';
-import {
-  deleteVersionedStoreItems,
-  storeWriteRequestSize,
-} from './provider-write-request';
+import { deleteVersionedStoreItems, storeWriteRequestSize } from './provider-write-request';
 import type {
   ZLinkAggregateFence,
   ZLinkAggregateParticipant,

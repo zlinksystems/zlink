@@ -1,5 +1,9 @@
 import { AUTHORITY_ENVELOPE_MAX_BYTES } from '../../contracts/Configuration/InternalDefaults';
-import { ZLinkFrameworkErrorKind, ZLinkFrameworkException, ZLinkTimerOverrunPolicy } from '../../contracts';
+import {
+  ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException,
+  ZLinkTimerOverrunPolicy
+} from '../../contracts';
 import { decodeAuthorityKey } from '../locations/authority-key-codec';
 import type {
   ZLinkAuthorityKey,
@@ -8,16 +12,25 @@ import type {
 import { zlink } from '../protocol/generated/service-wire-v1';
 import { Zlau } from '../protocol/generated/zlau-enums.generated';
 import {
-  projectRelocationSavedWork, relocationObjectFromWire, relocationObjectToWire,
-  type ServiceWireFrozenRecord, type ServiceWireRelocationObject,
+  projectRelocationSavedWork,
+  relocationObjectFromWire,
+  relocationObjectToWire,
+  type ServiceWireFrozenRecord,
+  type ServiceWireRelocationObject,
   type ServiceWireSavedWorkAttachment
 } from './service-stateful-wire-codec';
 import {
-  BOUNDS, createRelocationStreamValidator, validateRelocationRecordPayload
+  BOUNDS,
+  createRelocationStreamValidator,
+  validateRelocationRecordPayload
 } from '../protocol/generated/service_wire_validator.generated';
 import {
-  encodeDelimitedServiceWireMessage, parseServiceWireMessage, receivedServiceWireBytes,
-  ServiceWireValidationError, type RequiredServiceWireFields, type ServiceWireValue
+  encodeDelimitedServiceWireMessage,
+  parseServiceWireMessage,
+  receivedServiceWireBytes,
+  ServiceWireValidationError,
+  type RequiredServiceWireFields,
+  type ServiceWireValue
 } from './service-wire-protobuf';
 const MAX_RELOCATION_GENERATION = BOUNDS.signed64Max;
 
@@ -36,15 +49,12 @@ export const zlauPhaseByWire = {
 const zlauPhases: readonly number[] = Object.values(zlauPhaseByWire);
 export const RELOCATION_CAPTURED_PHASE = zlauPhaseByWire[RelocationPhase.RELOCATION_PHASE_CAPTURED];
 
-type RelocationTimerRegistration = RequiredServiceWireFields<
-  zlink.framework.service.v1.RelocationTimerRegistration.$Properties
->;
-type RelocationPendingTimerTick = RequiredServiceWireFields<
-  zlink.framework.service.v1.RelocationPendingTimerTick.$Properties
->;
-type RelocationSessionBinding = RequiredServiceWireFields<
-  zlink.framework.service.v1.RelocationSessionBinding.$Properties
->;
+type RelocationTimerRegistration =
+  RequiredServiceWireFields<zlink.framework.service.v1.RelocationTimerRegistration.$Properties>;
+type RelocationPendingTimerTick =
+  RequiredServiceWireFields<zlink.framework.service.v1.RelocationPendingTimerTick.$Properties>;
+type RelocationSessionBinding =
+  RequiredServiceWireFields<zlink.framework.service.v1.RelocationSessionBinding.$Properties>;
 
 export interface ServiceRelocationParticipant {
   /** Wire-local participant ordinal; identity is projected from Location Store. */
@@ -159,9 +169,10 @@ export class ServiceRelocationAuthorityPayloadCodec {
 
   clear(currentPayload: Uint8Array, expectedReference: string): Uint8Array {
     const canonical = readCanonicalAuthorityLayout(currentPayload);
-    const publication = canonical === undefined || canonical.slot.byteLength === 0
-      ? undefined
-      : readCanonicalRelocationSlot(canonical.slot);
+    const publication =
+      canonical === undefined || canonical.slot.byteLength === 0
+        ? undefined
+        : readCanonicalRelocationSlot(canonical.slot);
     if (
       canonical === undefined ||
       publication === undefined ||
@@ -275,7 +286,8 @@ function decodeCanonicalRelocationSlot(payload: Uint8Array): CanonicalRelocation
     if (
       !reader.done ||
       aggregateGeneration > 0x7fff_ffff_ffff_fffen ||
-      (aggregateGeneration === 0n && phase !== zlauPhaseByWire[RelocationPhase.RELOCATION_PHASE_PREPARING]) ||
+      (aggregateGeneration === 0n &&
+        phase !== zlauPhaseByWire[RelocationPhase.RELOCATION_PHASE_PREPARING]) ||
       targetAttemptGeneration > MAX_RELOCATION_GENERATION ||
       sourceNodeGeneration === 0n ||
       sourceNodeGeneration > MAX_RELOCATION_GENERATION ||
@@ -485,8 +497,10 @@ function projectServiceRelocationEnvelope(
   if (aggregateId === undefined) throw new TypeError('Invalid relocation identity.');
   positiveBigInt(aggregateGeneration, 'aggregate generation');
   // #66 PM wire 후속: 이 불변식은 스펙·생성 validator로 옮긴다.
-  if (generated.applicationStates.length === 0 ||
-      (generated.object.kind !== 'userSpot' && generated.applicationStates.length !== 1)) {
+  if (
+    generated.applicationStates.length === 0 ||
+    (generated.object.kind !== 'userSpot' && generated.applicationStates.length !== 1)
+  ) {
     throw new TypeError('Relocation application-state inventory does not match its root.');
   }
   const bindings = new Map(
@@ -540,8 +554,9 @@ function projectServiceRelocationEnvelope(
     });
   }
   for (const tick of generated.pendingTimerTicks) {
-    const timer = participant(tick.participantId)
-      .timers.find((value) => value.timerId === tick.timerName);
+    const timer = participant(tick.participantId).timers.find(
+      (value) => value.timerId === tick.timerName
+    );
     if (timer === undefined) {
       throw new TypeError('Relocation pending tick names an unknown timer.');
     }
@@ -569,15 +584,18 @@ function projectServiceRelocationEnvelope(
 function joinRelocationAttachment(message: ServiceWireValue) {
   return {
     message,
-    metadataEncodedBytes: message.metadata === undefined
-      ? 0
-      : receivedServiceWireBytes(message.metadata as object)!.byteLength
+    metadataEncodedBytes:
+      message.metadata === undefined
+        ? 0
+        : receivedServiceWireBytes(message.metadata as object)!.byteLength
   };
 }
 
 const attachmentParsers = {
   JoinRelocationSavedWorkPayload(bytes: Uint8Array) {
-    return joinRelocationAttachment(parseServiceWireMessage('JoinRelocationSavedWorkPayload', bytes));
+    return joinRelocationAttachment(
+      parseServiceWireMessage('JoinRelocationSavedWorkPayload', bytes)
+    );
   }
 };
 
@@ -609,10 +627,19 @@ function encodeRelocationStream(wire: RelocationStreamRecords): Buffer {
     payload: Uint8Array = Buffer.alloc(0),
     attachment?: ServiceWireSavedWorkAttachment
   ) => {
-    const value = { ...header, payloadLength: payload.byteLength === 0 ? undefined : BigInt(payload.byteLength) };
-    const error = validateRelocationRecordPayload(value, payload, attachment === undefined ? attachmentParsers : {
-      JoinRelocationSavedWorkPayload: () => attachment
-    });
+    const value = {
+      ...header,
+      payloadLength: payload.byteLength === 0 ? undefined : BigInt(payload.byteLength)
+    };
+    const error = validateRelocationRecordPayload(
+      value,
+      payload,
+      attachment === undefined
+        ? attachmentParsers
+        : {
+            JoinRelocationSavedWorkPayload: () => attachment
+          }
+    );
     if ('rule' in error) throw new ServiceWireValidationError(error);
     if (byteLength + payload.byteLength > BOUNDS.relocationEnvelopeBytes) {
       throw new RangeError('Relocation stream exceeds its encoded size bound.');
@@ -621,20 +648,31 @@ function encodeRelocationStream(wire: RelocationStreamRecords): Buffer {
     byteLength += bytes.byteLength + payload.byteLength;
     records.push(bytes, payload);
   };
-  append({ root: {
-    relocation: { high: wire.relocationHigh, low: wire.relocationLow },
-    object: relocationObjectToWire(wire.object),
-    applicationVersion: wire.applicationVersion
-  } });
+  append({
+    root: {
+      relocation: { high: wire.relocationHigh, low: wire.relocationLow },
+      object: relocationObjectToWire(wire.object),
+      applicationVersion: wire.applicationVersion
+    }
+  });
   for (const state of wire.applicationStates) {
-    append({ applicationState: {
-      participantId: state.participantId,
-      applicationState: state.hasState ? {} : undefined
-    } }, state.payload);
+    append(
+      {
+        applicationState: {
+          participantId: state.participantId,
+          applicationState: state.hasState ? {} : undefined
+        }
+      },
+      state.payload
+    );
   }
   for (const work of wire.savedWork) {
     const { wire: record, rawPayload, attachment } = work.frozenRecord;
-    append({ savedWork: { participantId: work.participantId, order: work.order, record } }, rawPayload, attachment);
+    append(
+      { savedWork: { participantId: work.participantId, order: work.order, record } },
+      rawPayload,
+      attachment
+    );
   }
   for (const timer of wire.timerRegistrations) {
     append({ timerRegistration: timer });
@@ -669,26 +707,38 @@ export function createServiceRelocationStreamDecoder(
     expectedCrc32c,
     parseHeader(header) {
       return parseServiceWireMessage(
-        'RelocationRecordHeader', Buffer.from(header.buffer, header.byteOffset, header.byteLength)
+        'RelocationRecordHeader',
+        Buffer.from(header.buffer, header.byteOffset, header.byteLength)
       );
     },
     attachmentParsers,
     onRecord(header: ServiceWireValue, payload, attachment) {
       if (header.root !== undefined) root = header.root as Root;
       if (header.applicationState !== undefined) {
-        const state = header.applicationState as { participantId: bigint; applicationState?: object };
+        const state = header.applicationState as {
+          participantId: bigint;
+          applicationState?: object;
+        };
         applicationStates.push({
-          participantId: state.participantId, hasState: state.applicationState !== undefined, payload
+          participantId: state.participantId,
+          hasState: state.applicationState !== undefined,
+          payload
         });
       }
       if (header.savedWork !== undefined) {
-        const work = header.savedWork as { participantId: bigint; order: bigint; record: ServiceWireValue };
+        const work = header.savedWork as {
+          participantId: bigint;
+          order: bigint;
+          record: ServiceWireValue;
+        };
         const frozenBytes = receivedServiceWireBytes(work.record)!;
         savedWork.push({
           participantId: work.participantId,
           order: work.order,
           frozenRecord: projectRelocationSavedWork(
-            work.record, payload, frozenBytes,
+            work.record,
+            payload,
+            frozenBytes,
             attachment === undefined ? undefined : joinRelocationAttachment(attachment)
           )
         });
@@ -697,10 +747,14 @@ export function createServiceRelocationStreamDecoder(
         timerRegistrations.push(header.timerRegistration as RelocationTimerRegistration);
       }
       if (header.pendingTimerTick !== undefined) {
-        pendingTimerTicks.push(header.pendingTimerTick as RelocationStreamRecords['pendingTimerTicks'][number]);
+        pendingTimerTicks.push(
+          header.pendingTimerTick as RelocationStreamRecords['pendingTimerTicks'][number]
+        );
       }
       if (header.sessionBinding !== undefined) {
-        sessionBindings.push(header.sessionBinding as RelocationStreamRecords['sessionBindings'][number]);
+        sessionBindings.push(
+          header.sessionBinding as RelocationStreamRecords['sessionBindings'][number]
+        );
       }
     }
   });
@@ -716,13 +770,20 @@ export function createServiceRelocationStreamDecoder(
       if (objectKind !== undefined && object.kind !== objectKind) {
         throw new TypeError('Relocation stream root object kind is invalid.');
       }
-      return projectServiceRelocationEnvelope({
-        relocationHigh: root!.relocation.high,
-        relocationLow: root!.relocation.low,
-        object,
-        applicationVersion: root!.applicationVersion,
-        applicationStates, savedWork, timerRegistrations, pendingTimerTicks, sessionBindings
-      }, aggregateGeneration);
+      return projectServiceRelocationEnvelope(
+        {
+          relocationHigh: root!.relocation.high,
+          relocationLow: root!.relocation.low,
+          object,
+          applicationVersion: root!.applicationVersion,
+          applicationStates,
+          savedWork,
+          timerRegistrations,
+          pendingTimerTicks,
+          sessionBindings
+        },
+        aggregateGeneration
+      );
     }
   };
 }
@@ -848,9 +909,18 @@ function timerPolicy(value: string): zlink.framework.service.v1.TimerOverrunPoli
 }
 
 const timerPolicies = new Map([
-  [TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS, ZLinkTimerOverrunPolicy.SkipLateTicks],
-  [TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_CATCH_UP_BOUNDED, ZLinkTimerOverrunPolicy.CatchUpBounded],
-  [TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_DELAY_NEXT_TICK, ZLinkTimerOverrunPolicy.DelayNextTick]
+  [
+    TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS,
+    ZLinkTimerOverrunPolicy.SkipLateTicks
+  ],
+  [
+    TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_CATCH_UP_BOUNDED,
+    ZLinkTimerOverrunPolicy.CatchUpBounded
+  ],
+  [
+    TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_DELAY_NEXT_TICK,
+    ZLinkTimerOverrunPolicy.DelayNextTick
+  ]
 ]);
 
 function nonNegativeUnixMilliseconds(value: number, label: string): bigint {

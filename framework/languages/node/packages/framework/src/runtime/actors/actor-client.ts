@@ -496,12 +496,13 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
           requestOperation,
           receiver
         ),
-      (raw) => decodeActorCompletion<TReply>(
-        raw as import('../backend').ZLinkMeshCompletion,
-        this.options.messageSerializers,
-        packetName,
-        replyType
-      ),
+      (raw) =>
+        decodeActorCompletion<TReply>(
+          raw as import('../backend').ZLinkMeshCompletion,
+          this.options.messageSerializers,
+          packetName,
+          replyType
+        ),
       identityRequestReply,
       destination
     );

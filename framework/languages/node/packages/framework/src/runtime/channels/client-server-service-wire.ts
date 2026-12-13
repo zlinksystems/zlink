@@ -14,7 +14,11 @@ import {
   type ServiceWireValue
 } from '../foundation/service-wire-protobuf';
 import { zlink } from '../protocol/generated/service-wire-v1';
-import { BOUNDS, COMMANDS, CONSTANTS } from '../protocol/generated/service_wire_validator.generated';
+import {
+  BOUNDS,
+  COMMANDS,
+  CONSTANTS
+} from '../protocol/generated/service_wire_validator.generated';
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
 import { closeMessages } from './channel-envelope';
 

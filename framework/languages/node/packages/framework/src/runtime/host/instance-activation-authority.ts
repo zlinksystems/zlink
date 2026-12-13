@@ -397,11 +397,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     }
     const current = await this.options.store.readAuthority(authorityKey(target.targetSpotId));
     if (current.kind === 'snapshot') {
-      const ready = readyRead(
-        current,
-        target,
-        readInstanceAuthorityPayload(current)
-      );
+      const ready = readyRead(current, target, readInstanceAuthorityPayload(current));
       if (ready.kind === 'ready') {
         this.pending.delete(reservation.token);
         return { kind: 'lost', route: ready.route };
@@ -652,10 +648,15 @@ function authorityKey(spotId: string): ZLinkAuthorityKey {
   return encodeAuthorityKey('instance_spot', spotId);
 }
 
-function sameActivationMetadata(left: ServiceMetadataWire | undefined, right: ServiceMetadataWire | undefined): boolean {
+function sameActivationMetadata(
+  left: ServiceMetadataWire | undefined,
+  right: ServiceMetadataWire | undefined
+): boolean {
   const leftItems = left?.items ?? [];
   const rightItems = right?.items ?? [];
   const rightValues = new Map(rightItems.map(({ key, value }) => [key, value ?? '']));
-  return leftItems.length === rightItems.length &&
-    leftItems.every(({ key, value }) => rightValues.get(key) === (value ?? ''));
+  return (
+    leftItems.length === rightItems.length &&
+    leftItems.every(({ key, value }) => rightValues.get(key) === (value ?? ''))
+  );
 }

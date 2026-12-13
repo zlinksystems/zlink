@@ -56,8 +56,7 @@ export class ZLinkBoundSessionRelay {
       streamBindingRuntime: options.streamBindingRuntime,
       meshRouters: options.meshRouters,
       spotNodeRuntime: options.spotNodeRuntime,
-      detachedTaskRunner: options.detachedTaskRunner,
-
+      detachedTaskRunner: options.detachedTaskRunner
     });
     this.boundSessions = new ZLinkRemoteBoundSessionRelay({
       diagnosticLease: options.diagnosticLease,

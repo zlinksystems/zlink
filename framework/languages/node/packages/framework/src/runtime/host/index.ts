@@ -553,11 +553,7 @@ export class ZLinkFrameworkRuntimeHost
         const sessionNode = this.spotNodeRuntime?.primaryMeshNode;
         return sessionNode === undefined
           ? Promise.resolve()
-          : this.boundSessionRelay.actorPackets.confirmRemoteSessionBinding(
-              actor,
-              signal,
-              options
-            );
+          : this.boundSessionRelay.actorPackets.confirmRemoteSessionBinding(actor, signal, options);
       },
       relay: (actor, header, payload, binding) =>
         this.boundSessionRelay.actorPackets.relayActorPacket(actor, header, payload, binding),
@@ -571,7 +567,8 @@ export class ZLinkFrameworkRuntimeHost
     });
     this.actorHandoff = new ZLinkActorHandoffCoordinator({
       requests: this.requests,
-      relayMessageFollow: (...args) => this.boundSessionRelay.actorPackets.relayMessageFollow(...args),
+      relayMessageFollow: (...args) =>
+        this.boundSessionRelay.actorPackets.relayMessageFollow(...args),
       messageFollowDurationMs: options.registration.locations.options.messageFollowDurationMs,
       requestTimeoutMs: options.registration.requestTimeoutMs,
       requestSource: (actorId) => {

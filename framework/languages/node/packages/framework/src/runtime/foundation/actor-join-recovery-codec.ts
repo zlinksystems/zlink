@@ -2,9 +2,15 @@ import { UINT64_MAX } from '@zlink-systems/stream-wire';
 import { createHash } from 'node:crypto';
 import type { RoutingId, ZLinkActorJoinOperationId } from '../../contracts';
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
-import { projectRelocationSavedWork, type ServiceWireFrozenRecord } from './service-stateful-wire-codec';
+import {
+  projectRelocationSavedWork,
+  type ServiceWireFrozenRecord
+} from './service-stateful-wire-codec';
 import { CONSTANTS } from '../protocol/generated/service_wire_validator.generated';
-import { encodeServiceWireMessageWithFieldBytes, type ServiceWireValue } from './service-wire-protobuf';
+import {
+  encodeServiceWireMessageWithFieldBytes,
+  type ServiceWireValue
+} from './service-wire-protobuf';
 import { ServiceWireProtocolError } from './service-wire-m6a-codec';
 const ACTOR_ID_DIGEST_MAX_BYTES = 0xffff;
 
@@ -120,12 +126,14 @@ export function canonicalActorJoinHandoffId(input: {
 export function captureCanonicalActorJoinRecoverySavedWork(
   input: CanonicalActorJoinRecoveryRequest
 ): ServiceWireFrozenRecord {
-  const source = { case_1: {
-    sourceNodeRid: routingIdBytes(input.sourceNodeRid),
-    sourceNodeGeneration: input.actorNodeGeneration,
-    sourceOwnerId: input.coordinator.ownerId,
-    sourceOwnerLeaseGeneration: input.coordinator.leaseGeneration
-  } };
+  const source = {
+    case_1: {
+      sourceNodeRid: routingIdBytes(input.sourceNodeRid),
+      sourceNodeGeneration: input.actorNodeGeneration,
+      sourceOwnerId: input.coordinator.ownerId,
+      sourceOwnerLeaseGeneration: input.coordinator.leaseGeneration
+    }
+  };
   const body = {
     joinRelocationSavedWork: {
       relocation: recoveryId(input.relocationId),
@@ -148,7 +156,9 @@ export function captureCanonicalActorJoinRecoverySavedWork(
     relocationContentType: input.relocationContentType,
     requestContentType: input.requestContentType,
     reservationToken: input.handoffId,
-    reservedPayloadBytes: BigInt(predictedRelocationPayloadBytes(input.request.byteLength, input.relocationContentType)),
+    reservedPayloadBytes: BigInt(
+      predictedRelocationPayloadBytes(input.request.byteLength, input.relocationContentType)
+    ),
     targetSpotId: input.targetSpotId,
     targetNodeRid: routingIdBytes(input.targetNodeRid),
     targetNodeGeneration: input.targetNodeGeneration,
@@ -171,12 +181,14 @@ export function captureCanonicalActorJoinRecoverySavedWork(
     reply: input.reply
   };
   const { bytes, fieldBytes } = encodeServiceWireMessageWithFieldBytes(
-    'JoinRelocationSavedWorkPayload', attachment, 'JoinRelocationSavedWorkMetadata'
+    'JoinRelocationSavedWorkPayload',
+    attachment,
+    'JoinRelocationSavedWorkMetadata'
   );
-  return projectRelocationSavedWork(
-    { source, body }, bytes, undefined,
-    { message: attachment, metadataEncodedBytes: fieldBytes.byteLength }
-  );
+  return projectRelocationSavedWork({ source, body }, bytes, undefined, {
+    message: attachment,
+    metadataEncodedBytes: fieldBytes.byteLength
+  });
 }
 
 function recoveryId(value: string): { readonly high: bigint; readonly low: bigint } {
@@ -194,16 +206,20 @@ export function projectCanonicalActorJoinRecovery(
   const { wire: record } = frozen;
   const attachment = frozen.attachment?.message;
   const body = record.body as ServiceWireValue;
-  const header = body.joinRelocationSavedWork as {
-    relocation: { high: bigint; low: bigint };
-    handoffId: { high: bigint; low: bigint };
-    operation: ZLinkActorJoinOperationId;
-    completion?: Record<string, never>;
-  } | undefined;
+  const header = body.joinRelocationSavedWork as
+    | {
+        relocation: { high: bigint; low: bigint };
+        handoffId: { high: bigint; low: bigint };
+        operation: ZLinkActorJoinOperationId;
+        completion?: Record<string, never>;
+      }
+    | undefined;
   if (header === undefined) return undefined;
   const source = (record.source as ServiceWireValue).case_1 as {
-    sourceNodeRid: Uint8Array; sourceNodeGeneration: bigint;
-    sourceOwnerId: string; sourceOwnerLeaseGeneration: bigint;
+    sourceNodeRid: Uint8Array;
+    sourceNodeGeneration: bigint;
+    sourceOwnerId: string;
+    sourceOwnerLeaseGeneration: bigint;
   };
   const bytes = bufferView(source.sourceNodeRid);
   if (attachment === undefined) {
@@ -212,8 +228,13 @@ export function projectCanonicalActorJoinRecovery(
   const metadata = attachment.metadata as ServiceWireValue;
   const handoffId = recoveryIdHex(header.handoffId);
   const relocationAggregateId = canonicalUuid(recoveryIdHex(header.relocation));
-  if (canonicalUuid(handoffId) !== relocationAggregateId || metadata.reservationToken !== handoffId) {
-    throw new ServiceWireProtocolError('Canonical Actor Join recovery reservation identity changed.');
+  if (
+    canonicalUuid(handoffId) !== relocationAggregateId ||
+    metadata.reservationToken !== handoffId
+  ) {
+    throw new ServiceWireProtocolError(
+      'Canonical Actor Join recovery reservation identity changed.'
+    );
   }
   return {
     source: {
@@ -243,8 +264,11 @@ export function projectCanonicalActorJoinRecovery(
     targetAuthorityOwnerGeneration: metadata.targetAuthorityOwnerGeneration as bigint,
     operationId: header.operation,
     completionRequested: header.completion !== undefined,
-    ...(attachment.replyContentType === undefined ? {} : { replyContentType: attachment.replyContentType as string }),
-    reply: attachment.reply === undefined ? Buffer.alloc(0) : bufferView(attachment.reply as Uint8Array)
+    ...(attachment.replyContentType === undefined
+      ? {}
+      : { replyContentType: attachment.replyContentType as string }),
+    reply:
+      attachment.reply === undefined ? Buffer.alloc(0) : bufferView(attachment.reply as Uint8Array)
   };
 }
 

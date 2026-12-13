@@ -119,9 +119,7 @@ export {
   type ZLinkActorTransferPayloadState
 } from './actor-transfer-registry';
 export { ZLINK_REMOTE_ACTOR_JOIN_PACKET } from './actor-remote-wire';
-export {
-  ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET
-} from './actor-packet-relay-wire';
+export { ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET } from './actor-packet-relay-wire';
 export {
   ZLINK_REMOTE_BOUND_SESSION_ERROR_PACKET,
   ZLINK_REMOTE_BOUND_SESSION_FENCE_NACK_CODE,

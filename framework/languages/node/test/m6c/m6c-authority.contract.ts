@@ -1112,7 +1112,11 @@ for (const backend of ['provider', 'memory'] as const) {
         ...baseRequest,
         key: { ...baseRequest.key, kind: 'actor' as const },
         intent: { ...baseRequest.intent, stableType: 'player' },
-        creatingPayload: actorAuthorityPayload(baseRequest.key.globalId, baseRequest.target, 'creating'),
+        creatingPayload: actorAuthorityPayload(
+          baseRequest.key.globalId,
+          baseRequest.target,
+          'creating'
+        ),
         capacity: { actors: 1, spots: 0 }
       };
       const first = await store.reserve(request);
@@ -2826,13 +2830,10 @@ test('Actor factory failure records and replays a typed failed terminal', async 
   const retained = await store.readCreationTerminal(operation);
   assert.equal(retained.kind, 'found');
   if (retained.kind === 'found') {
-    assert.deepEqual(
-      decodeCreationOperationTerminal(retained.terminalEnvelope),
-      {
-        terminalResult: RequestResult.InternalError,
-        failureCode: ServiceWireFrameworkErrorCode.actorCreateFailed
-      }
-    );
+    assert.deepEqual(decodeCreationOperationTerminal(retained.terminalEnvelope), {
+      terminalResult: RequestResult.InternalError,
+      failureCode: ServiceWireFrameworkErrorCode.actorCreateFailed
+    });
   }
   assert.equal((await store.readAuthority(authorityKey('actor-callback-failed'))).kind, 'missing');
 });
@@ -2927,13 +2928,10 @@ test('Actor onCreateActor failure records and replays a typed failed terminal', 
   const retained = await store.readCreationTerminal(operation);
   assert.equal(retained.kind, 'found');
   if (retained.kind === 'found') {
-    assert.deepEqual(
-      decodeCreationOperationTerminal(retained.terminalEnvelope),
-      {
-        terminalResult: RequestResult.InternalError,
-        failureCode: ServiceWireFrameworkErrorCode.actorCreateFailed
-      }
-    );
+    assert.deepEqual(decodeCreationOperationTerminal(retained.terminalEnvelope), {
+      terminalResult: RequestResult.InternalError,
+      failureCode: ServiceWireFrameworkErrorCode.actorCreateFailed
+    });
   }
   assert.equal((await store.readAuthority(authorityKey('actor-on-create-failed'))).kind, 'missing');
 });

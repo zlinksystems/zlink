@@ -112,7 +112,9 @@ export class ServiceMailbox {
   tryEnqueue(record: ServiceMailboxRecord): boolean {
     if (
       record.owner.length === 0 ||
-      (record.parts.length === 0 && record.completion === undefined && record.stateful === undefined)
+      (record.parts.length === 0 &&
+        record.completion === undefined &&
+        record.stateful === undefined)
     ) {
       throw new TypeError('Mailbox records require an owner and retained payload.');
     }

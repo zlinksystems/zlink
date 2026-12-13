@@ -540,22 +540,20 @@ export class ZLinkUserSpotCreationCoordinator {
               kind: 'rejected',
               terminal: {
                 operation,
-                terminalEnvelope: encodeCreationOperationTerminal(
-                  {
-                    terminalResult: RequestResult.Ok,
-                    failureCode: ServiceWireFrameworkErrorCode.none,
-                    creation: { createResult: 'rejected' },
-                    ...(encodedReply === undefined
-                      ? {}
-                      : {
-                          applicationPayload: {
-                            packetName: 'ZLinkFrameworkUserSpotReply',
-                            contentType: 'application/octet-stream',
-                            payload: Buffer.from(encodedReply)
-                          }
-                        })
-                  }
-                ),
+                terminalEnvelope: encodeCreationOperationTerminal({
+                  terminalResult: RequestResult.Ok,
+                  failureCode: ServiceWireFrameworkErrorCode.none,
+                  creation: { createResult: 'rejected' },
+                  ...(encodedReply === undefined
+                    ? {}
+                    : {
+                        applicationPayload: {
+                          packetName: 'ZLinkFrameworkUserSpotReply',
+                          contentType: 'application/octet-stream',
+                          payload: Buffer.from(encodedReply)
+                        }
+                      })
+                }),
                 operationDeadline: new Date(Number(record.deadlineUnixMs))
               }
             }

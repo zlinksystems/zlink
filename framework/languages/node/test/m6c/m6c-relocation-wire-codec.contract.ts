@@ -21,8 +21,12 @@ import {
   type ServiceSessionRelocationSeal
 } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
 import {
-  decodeServiceWireRecord, encodeServiceRecord, parseServiceWireMessage,
-  ServiceWireParseError, ServiceWireValidationError, type ServiceWireValue
+  decodeServiceWireRecord,
+  encodeServiceRecord,
+  parseServiceWireMessage,
+  ServiceWireParseError,
+  ServiceWireValidationError,
+  type ServiceWireValue
 } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import {
   restoreRelocationAdapterState,
@@ -46,9 +50,10 @@ function frames(entry: FramesFixture): Buffer[] {
 }
 
 function rejectedByFixture(entry: FramesFixture) {
-  return (error: Error) => entry.layer === 'parse'
-    ? error instanceof ServiceWireParseError
-    : error instanceof ServiceWireValidationError && error.rule === entry.rule;
+  return (error: Error) =>
+    entry.layer === 'parse'
+      ? error instanceof ServiceWireParseError
+      : error instanceof ServiceWireValidationError && error.rule === entry.rule;
 }
 
 const relocation = fixture('relocation-control');
@@ -65,7 +70,10 @@ for (const entry of relocation.canonical) {
 }
 for (const entry of relocation.reject) {
   test(`Relocation wire rejects ${entry.name}`, () => {
-    assert.throws(() => decodeMaintenanceRelocationControl(frames(entry)), rejectedByFixture(entry));
+    assert.throws(
+      () => decodeMaintenanceRelocationControl(frames(entry)),
+      rejectedByFixture(entry)
+    );
   });
 }
 
@@ -78,17 +86,25 @@ test('command 40 carries target version and a nonzero deadline', () => {
   assert.equal(control.applicationVersion, 8n);
   assert.equal(control.deadlineUnixMs, 1_700_000_000_000n);
   assert.deepEqual(encodeMaintenanceRelocationFrames(control), parts);
-  const invalidDeadline = (error: Error) => error instanceof ServiceWireValidationError &&
-    error.rule === 'nonzero-u64' && error.field === 'relocationPrepare.deadlineUnixMs';
-  assert.throws(() => encodeMaintenanceRelocationFrames({ ...control, deadlineUnixMs: 0n }), invalidDeadline);
-  const body = parseServiceWireMessage('ServiceRecord', parts[0]!).relocationPrepare as ServiceWireValue;
+  const invalidDeadline = (error: Error) =>
+    error instanceof ServiceWireValidationError &&
+    error.rule === 'nonzero-u64' &&
+    error.field === 'relocationPrepare.deadlineUnixMs';
+  assert.throws(
+    () => encodeMaintenanceRelocationFrames({ ...control, deadlineUnixMs: 0n }),
+    invalidDeadline
+  );
+  const body = parseServiceWireMessage('ServiceRecord', parts[0]!)
+    .relocationPrepare as ServiceWireValue;
   const malformed = encodeServiceRecord('relocationPrepare', { ...body, deadlineUnixMs: 0n });
   assert.throws(() => decodeMaintenanceRelocationControl([malformed]), invalidDeadline);
 });
 
 test('boundary checksum uses protobuf records in relay order without command or payload frames', () => {
-  const relayEntries = relocation.canonical.filter(({ name }) => name === 'relocationDataPostCaptureIngress' ||
-    name === 'relocationDataSecondBoundaryRecord');
+  const relayEntries = relocation.canonical.filter(
+    ({ name }) =>
+      name === 'relocationDataPostCaptureIngress' || name === 'relocationDataSecondBoundaryRecord'
+  );
   const parts = relayEntries.map(frames);
   const records = parts.map((recordParts) => {
     const control = decodeMaintenanceRelocationControl(recordParts);
@@ -96,8 +112,9 @@ test('boundary checksum uses protobuf records in relay order without command or 
     assert.ok(control.frozenRecord.recordBytes);
     return control.frozenRecord.recordBytes;
   });
-  const cutover = decodeMaintenanceRelocationControl(frames(relocation.canonical.find(({ name }) =>
-    name === 'relocationCutover')!));
+  const cutover = decodeMaintenanceRelocationControl(
+    frames(relocation.canonical.find(({ name }) => name === 'relocationCutover')!)
+  );
   if (cutover.kind !== 'cutover') return assert.fail('Expected Cutover.');
   assert.equal(computeBoundaryChecksum(records), cutover.boundaryChecksumCrc32c);
   assert.notEqual(computeBoundaryChecksum([...records].reverse()), cutover.boundaryChecksumCrc32c);
@@ -128,12 +145,18 @@ for (const entry of session.reject) {
 
 test('command 42 decode rejects a zero target node generation', () => {
   const entry = session.canonical.find(({ name }) => name === 'sessionRelocationSeal')!;
-  const body = parseServiceWireMessage('ServiceRecord', frames(entry)[0]!).sessionRelocationSeal as ServiceWireValue;
-  const malformed = encodeServiceRecord('sessionRelocationSeal', { ...body, targetNodeGeneration: 0n });
+  const body = parseServiceWireMessage('ServiceRecord', frames(entry)[0]!)
+    .sessionRelocationSeal as ServiceWireValue;
+  const malformed = encodeServiceRecord('sessionRelocationSeal', {
+    ...body,
+    targetNodeGeneration: 0n
+  });
   assert.throws(
     () => projectSessionRelocationSeal(decodeServiceWireRecord([malformed]).value),
-    (error: Error) => error instanceof ServiceWireValidationError &&
-      error.rule === 'nonzero-u64' && error.field === 'sessionRelocationSeal.targetNodeGeneration'
+    (error: Error) =>
+      error instanceof ServiceWireValidationError &&
+      error.rule === 'nonzero-u64' &&
+      error.field === 'sessionRelocationSeal.targetNodeGeneration'
   );
 });
 
@@ -141,23 +164,32 @@ const actorJoin = fixture('actor-join-reply');
 const maxGeneration = (1n << 63n) - 1n;
 const joinReplies = {
   actorJoinAcceptedTypical: {
-    correlation: 42n, tail: {
-      kind: 'actorJoin', joinResult: 0,
-      spot: { spotId: 'spot-1', generation: 3n }, membershipEpoch: 5n, receiveChunkLimitBytes: 32_768
+    correlation: 42n,
+    tail: {
+      kind: 'actorJoin',
+      joinResult: 0,
+      spot: { spotId: 'spot-1', generation: 3n },
+      membershipEpoch: 5n,
+      receiveChunkLimitBytes: 32_768
     }
   },
   actorJoinAcceptedAtRelocationChunkLimitBound: {
-    correlation: maxGeneration, tail: {
-      kind: 'actorJoin', joinResult: 0,
-      spot: { spotId: 'spot-max', generation: maxGeneration }, membershipEpoch: maxGeneration,
+    correlation: maxGeneration,
+    tail: {
+      kind: 'actorJoin',
+      joinResult: 0,
+      spot: { spotId: 'spot-max', generation: maxGeneration },
+      membershipEpoch: maxGeneration,
       receiveChunkLimitBytes: 67_108_864
     }
   },
   actorJoinRejectedWithSpot: {
-    correlation: 8n, tail: { kind: 'actorJoin', joinResult: 1, spot: { spotId: 'spot-2', generation: 7n } }
+    correlation: 8n,
+    tail: { kind: 'actorJoin', joinResult: 1, spot: { spotId: 'spot-2', generation: 7n } }
   },
   actorJoinRejectedWithoutSpot: {
-    correlation: 9n, tail: { kind: 'actorJoin', joinResult: 1 }
+    correlation: 9n,
+    tail: { kind: 'actorJoin', joinResult: 1 }
   }
 };
 for (const entry of actorJoin.canonical) {
@@ -166,8 +198,14 @@ for (const entry of actorJoin.canonical) {
     const { correlation, tail } = joinReplies[entry.name as keyof typeof joinReplies];
     const reply = decodeStatefulReply(parts, correlation, 'actorJoin');
     assert.deepEqual(reply, { correlation, terminalResult: 0, failureCode: 0, tail });
-    assert.deepEqual(encodeStatefulReply(correlation, reply.terminalResult, reply.failureCode, reply.tail), parts[0]);
-    assert.throws(() => decodeStatefulReply(parts, correlation + 1n, 'actorJoin'), /correlation mismatch/);
+    assert.deepEqual(
+      encodeStatefulReply(correlation, reply.terminalResult, reply.failureCode, reply.tail),
+      parts[0]
+    );
+    assert.throws(
+      () => decodeStatefulReply(parts, correlation + 1n, 'actorJoin'),
+      /correlation mismatch/
+    );
   });
 }
 for (const entry of actorJoin.reject) {
@@ -175,7 +213,11 @@ for (const entry of actorJoin.reject) {
     assert.throws(() => {
       const parts = frames(entry);
       const record = parseServiceWireMessage('ServiceRecord', parts[0]!);
-      decodeStatefulReply(parts, (record.reply as { correlation: bigint }).correlation, 'actorJoin');
+      decodeStatefulReply(
+        parts,
+        (record.reply as { correlation: bigint }).correlation,
+        'actorJoin'
+      );
     }, rejectedByFixture(entry));
   });
 }

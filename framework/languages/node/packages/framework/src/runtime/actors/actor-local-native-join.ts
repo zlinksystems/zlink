@@ -486,7 +486,8 @@ export class ZLinkLocalNativeActorJoin {
     try {
       if (
         operationId.high.toString(16).padStart(16, '0') +
-          operationId.low.toString(16).padStart(16, '0') === relocationId.replaceAll('-', '')
+          operationId.low.toString(16).padStart(16, '0') ===
+        relocationId.replaceAll('-', '')
       ) {
         throw new Error('Actor Join OperationId must be distinct from RelocationId.');
       }

@@ -1,4 +1,7 @@
-import { createInternalFrameworkException, ZLinkFrameworkInternalErrorKind } from '../framework-errors-internal';
+import {
+  createInternalFrameworkException,
+  ZLinkFrameworkInternalErrorKind
+} from '../framework-errors-internal';
 import { decodeActorCompletion } from '../actors/actor-client';
 import { type ZLinkBackendMeshNode, type ZLinkMeshCompletion } from '../backend';
 import type { PendingOperation } from '../foundation/operation-registry';
@@ -57,7 +60,6 @@ export interface ZLinkActorPacketRelayOptions {
   readonly actorManager: () => DefaultZLinkActorManager | undefined;
   readonly spotNodeRuntime: () => ZLinkSpotNodeRuntimeManager | undefined;
   readonly detachedTaskRunner: ZLinkDetachedTaskRunner;
-
 }
 
 export class ZLinkActorPacketRelay {
@@ -217,45 +219,69 @@ export class ZLinkActorPacketRelay {
   ): Promise<boolean> {
     if (binding === undefined) return false;
     const streamRuntime = this.options.streamBindingRuntime();
-    const route = await actorSessionBindingRuntimeOwnerIfRegistered(streamRuntime)
-      ?.committedRoute(actor.actorId);
-    const ref = route?.actor ?? (await streamRuntime.sessionRouteFence(actor.actorId))?.actor ?? actor.ref;
+    const route = await actorSessionBindingRuntimeOwnerIfRegistered(streamRuntime)?.committedRoute(
+      actor.actorId
+    );
+    const ref =
+      route?.actor ?? (await streamRuntime.sessionRouteFence(actor.actorId))?.actor ?? actor.ref;
     const node = this.options.spotNodeRuntime()?.meshNode(ref.meshName);
     if (node === undefined || routingIdsEqual(ref.nodeRid, node.status().routingId)) return false;
     const authority = route?.authorityFence;
     const target = { actorId: ref.actorId, generation: ref.objectGeneration, nodeRid: ref.nodeRid };
-    const routeFence = authority?.ownerNodeGeneration === undefined ? undefined : {
-      actor: target,
-      targetNodeGeneration: authority.ownerNodeGeneration,
-      authorityOwnerGeneration: authority.authorityOwnerGeneration,
-      ownerLeaseGeneration: authority.ownerLeaseGeneration
-    };
+    const routeFence =
+      authority?.ownerNodeGeneration === undefined
+        ? undefined
+        : {
+            actor: target,
+            targetNodeGeneration: authority.ownerNodeGeneration,
+            authorityOwnerGeneration: authority.authorityOwnerGeneration,
+            ownerLeaseGeneration: authority.ownerLeaseGeneration
+          };
     const boundSession = {
       sessionRid: binding.sessionRid,
       bindingGeneration: binding.bindingGeneration
     };
     const parts = [encodeStreamHeader(frameHeader), messageToBytes(payload)];
-    if (frameHeader.kind !== ZLinkStreamMessageKind.Request || frameHeader.requestSeq === undefined) {
+    if (
+      frameHeader.kind !== ZLinkStreamMessageKind.Request ||
+      frameHeader.requestSeq === undefined
+    ) {
       await this.submitActorSend(node, target, parts, { routeFence, boundSession });
       return true;
     }
     const responseTarget = await streamRuntime.captureBoundSessionResponseTarget(actor);
     let onAdmitted!: () => void;
-    const admission = new Promise<void>((resolve) => { onAdmitted = resolve; });
+    const admission = new Promise<void>((resolve) => {
+      onAdmitted = resolve;
+    });
     const terminal = this.submitActorRequest(ref.meshName, node, target, parts, frameHeader.name, {
-      routeFence, boundSession, onAdmitted
+      routeFence,
+      boundSession,
+      onAdmitted
     });
     await Promise.race([admission, terminal]);
     const { name, requestSeq, metadata } = frameHeader;
     const responseMetadata = streamMetadataMap(metadata);
     this.options.detachedTaskRunner.runDetached('remote bound Session Actor request', async () => {
       const sent = await terminal.then(
-        (response) => this.sendCapturedOrCurrentBoundSessionResponse(
-          responseTarget, actor.actorId, name, requestSeq, response, responseMetadata
-        ),
-        (error) => this.sendCapturedOrCurrentBoundSessionError(
-          responseTarget, actor.actorId, name, requestSeq, error, responseMetadata
-        )
+        (response) =>
+          this.sendCapturedOrCurrentBoundSessionResponse(
+            responseTarget,
+            actor.actorId,
+            name,
+            requestSeq,
+            response,
+            responseMetadata
+          ),
+        (error) =>
+          this.sendCapturedOrCurrentBoundSessionError(
+            responseTarget,
+            actor.actorId,
+            name,
+            requestSeq,
+            error,
+            responseMetadata
+          )
       );
       if (!sent) throw new Error('Bound Session Actor request response route is unavailable.');
     });
@@ -276,7 +302,13 @@ export class ZLinkActorPacketRelay {
       return this.submitActorSend(node, routeFence.actor, parts, options);
     }
     return this.submitActorRequest(
-      actor.meshName, node, routeFence.actor, parts, decodeStreamHeader(parts[0]).name, options, request
+      actor.meshName,
+      node,
+      routeFence.actor,
+      parts,
+      decodeStreamHeader(parts[0]).name,
+      options,
+      request
     );
   }
 
@@ -305,18 +337,26 @@ export class ZLinkActorPacketRelay {
       throw new ZLinkConfigurationException('Actor relay requires a MeshNode completion table.');
     }
     const submit = (completion?: Parameters<ZLinkBackendMeshNode['requestToActor']>[3]) =>
-      node.requestToActor(target, parts, {
-        timeoutMs: this.options.requestTimeoutMs, ...options, requestOperation
-      }, completion);
-    const terminal = requestOperation === undefined
-      ? await completions.submit(submit, signal)
-      : await new Promise<ZLinkMeshCompletion>((resolve, reject) => {
-          requestOperation.deferCompletion();
-          completions.submit(submit, requestOperation.signal, requestOperation, {
-            operationCompleted: (_id, value) => resolve(value as ZLinkMeshCompletion),
-            operationFailed: (_id, error) => reject(error)
+      node.requestToActor(
+        target,
+        parts,
+        {
+          timeoutMs: this.options.requestTimeoutMs,
+          ...options,
+          requestOperation
+        },
+        completion
+      );
+    const terminal =
+      requestOperation === undefined
+        ? await completions.submit(submit, signal)
+        : await new Promise<ZLinkMeshCompletion>((resolve, reject) => {
+            requestOperation.deferCompletion();
+            completions.submit(submit, requestOperation.signal, requestOperation, {
+              operationCompleted: (_id, value) => resolve(value as ZLinkMeshCompletion),
+              operationFailed: (_id, error) => reject(error)
+            });
           });
-        });
     return decodeActorCompletion(terminal, this.options.messageSerializers, packetName);
   }
 
@@ -335,7 +375,9 @@ export class ZLinkActorPacketRelay {
       throw new ZLinkConfigurationException('Actor disconnect requires a running MeshNode.');
     }
     const target = {
-      actorId, generation: bindingActorRef.objectGeneration, nodeRid: bindingActorRef.nodeRid
+      actorId,
+      generation: bindingActorRef.objectGeneration,
+      nodeRid: bindingActorRef.nodeRid
     };
     const peer = node.observePeerRoute?.(target.nodeRid);
     if (peer !== undefined && peer.endpoint === undefined) {
@@ -346,14 +388,19 @@ export class ZLinkActorPacketRelay {
         `Actor '${actorId}' disconnect target is no longer in the RouteMesh.`
       );
     }
-    const routeFence = authorityFence?.ownerNodeGeneration === undefined ? undefined : {
-      actor: target,
-      targetNodeGeneration: authorityFence.ownerNodeGeneration,
-      authorityOwnerGeneration: authorityFence.authorityOwnerGeneration,
-      ownerLeaseGeneration: authorityFence.ownerLeaseGeneration
-    };
+    const routeFence =
+      authorityFence?.ownerNodeGeneration === undefined
+        ? undefined
+        : {
+            actor: target,
+            targetNodeGeneration: authorityFence.ownerNodeGeneration,
+            authorityOwnerGeneration: authorityFence.authorityOwnerGeneration,
+            ownerLeaseGeneration: authorityFence.ownerLeaseGeneration
+          };
     const frame = this.disconnectedFrame(
-      actorId, binding, 'sessionNodeRid' in remoteTarget ? remoteTarget : undefined,
+      actorId,
+      binding,
+      'sessionNodeRid' in remoteTarget ? remoteTarget : undefined,
       binding?.bindingGeneration ?? 1n
     );
     await this.submitActorRequest(

@@ -128,7 +128,7 @@ export class ZLinkRelocationPayloadAssembly<T = Buffer> {
     ) {
       throw new RangeError('Relocation payload chunk count is invalid.');
     }
-    this.sink = sink ?? this.bufferedSink() as ZLinkRelocationChunkSink<T>;
+    this.sink = sink ?? (this.bufferedSink() as ZLinkRelocationChunkSink<T>);
     if (chunkCount === 0) this.finish();
   }
 

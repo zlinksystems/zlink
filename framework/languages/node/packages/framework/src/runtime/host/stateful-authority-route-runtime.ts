@@ -174,9 +174,9 @@ export class ZLinkStatefulAuthorityRouteRuntime {
     try {
       await operation();
     } catch (error) {
-      if (
-        !(error instanceof ZLinkFrameworkException && error.kind === ZLinkFrameworkErrorKind.DataLost)
-      ) {
+      if (!(
+        error instanceof ZLinkFrameworkException && error.kind === ZLinkFrameworkErrorKind.DataLost
+      )) {
         throw error;
       }
       this.options.reportError(error);

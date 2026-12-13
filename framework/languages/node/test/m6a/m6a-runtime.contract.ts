@@ -127,9 +127,7 @@ test('RouteMesh HELLO uses the generated v2 wire major and required capability',
   const peer = {
     ...descriptor('peer'),
     spotTypes: ['Town'],
-    statefulCapabilities: [
-      { objectKind: 'actor', stableType: 'Player', policy: 'snapshot' }
-    ]
+    statefulCapabilities: [{ objectKind: 'actor', stableType: 'Player', policy: 'snapshot' }]
   } satisfies ServiceNodeDescriptor;
   const head = encodeRouteMeshAdmission(ServiceWireCommand.hello, peer);
   const { value } = decodeServiceWireRecord([head]);
@@ -334,7 +332,8 @@ test('RouteMesh admission rejects malformed UTF-8 instead of replacing bytes', (
   frame[meshOffset] = 0xff;
   assert.throws(
     () => decodeRouteMeshAdmission(frame, ServiceWireCommand.update, 'utf8-peer'),
-    (error: Error) => error instanceof ServiceWireParseError &&
+    (error: Error) =>
+      error instanceof ServiceWireParseError &&
       (error.cause as NodeJS.ErrnoException).code === 'ERR_ENCODING_INVALID_ENCODED_DATA'
   );
 });
@@ -343,7 +342,8 @@ test('golden: RouteMesh reply records carry the selected protobuf tail', () => {
   const ok = encodeStatefulReply(7n, RequestResult.Ok, 0);
   assert.equal(ok.toString('hex'), 'a201080807100122024200');
   const denied = encodeStatefulReply(8n, 106, code.requestRejected, {
-    kind: 'streamBindRejected', rejectionMessage: 'denied'
+    kind: 'streamBindRejected',
+    rejectionMessage: 'denied'
   });
   assert.equal(denied.toString('hex'), 'a201120808106b1810220a22080a0664656e696564');
 });
@@ -351,10 +351,13 @@ test('golden: RouteMesh reply records carry the selected protobuf tail', () => {
 test('reply headers round-trip a typed Stream bind rejection and reject the wrong operation', () => {
   const ok = encodeStatefulReply(7n, RequestResult.Ok, 0);
   assert.deepEqual(decodeStatefulReply([ok], 7n, 'nodeRequest'), {
-    correlation: 7n, terminalResult: RequestResult.Ok, failureCode: 0
+    correlation: 7n,
+    terminalResult: RequestResult.Ok,
+    failureCode: 0
   });
   const denied = encodeStatefulReply(8n, 106, code.requestRejected, {
-    kind: 'streamBindRejected', rejectionMessage: 'denied'
+    kind: 'streamBindRejected',
+    rejectionMessage: 'denied'
   });
   assert.deepEqual(decodeStatefulReply([denied], 8n, 'streamBind'), {
     correlation: 8n,
@@ -374,10 +377,13 @@ test('application receives exactly the offset Uint8Array supplied as the payload
   const head = encodeServiceRecord('nodeSend', { payloadDescriptor });
   const received = decodeServiceWireRecord([head, payload]);
   assert.equal(received.payload, payload);
-  assert.deepEqual(serviceApplicationPayload(received.value.nodeSend as ServiceWireValue, payload), {
-    ...payloadDescriptor,
-    payload: Uint8Array.from([2, 3, 4])
-  });
+  assert.deepEqual(
+    serviceApplicationPayload(received.value.nodeSend as ServiceWireValue, payload),
+    {
+      ...payloadDescriptor,
+      payload: Uint8Array.from([2, 3, 4])
+    }
+  );
 });
 
 test('topology snapshots fence reconnect and exclude retiring placement targets', () => {
@@ -760,13 +766,7 @@ test('raw runtime admits a discovered same-RID replacement only after its exact 
 
   const expected = internal.expectedPeers.get(old.nodeRoutingId)!;
   assert.equal(
-    internal.admitPeer(
-      replacement,
-      replacementConnection,
-      2,
-      expected,
-      ServiceWireCommand.admit
-    ),
+    internal.admitPeer(replacement, replacementConnection, 2, expected, ServiceWireCommand.admit),
     'admitted'
   );
   assert.equal(
@@ -1222,40 +1222,59 @@ test('raw protocol errors reply when correlation is recoverable and always repor
   });
   runtime.start();
   for (const peer of ['peer-request', 'peer-send']) {
-    assert.equal(runtime.topology.admit(
-      descriptor(peer),
-      1n,
-      undefined,
-      () => runtime.liveness.admit(peer, 1n, 0),
-      ServiceWireCommand.admit
-    ), 'admitted');
+    assert.equal(
+      runtime.topology.admit(
+        descriptor(peer),
+        1n,
+        undefined,
+        () => runtime.liveness.admit(peer, 1n, 0),
+        ServiceWireCommand.admit
+      ),
+      'admitted'
+    );
   }
   const owner = await runtime.reserveLocalIngress();
   try {
     let reply: readonly Uint8Array[] | undefined;
-    assert.equal(await runtime.processReceived({
-      sourceRid: 'peer-request',
-      sourceRoute: Buffer.from('peer-request'),
-      routeGeneration: 1n,
-      requestSeq: 41n,
-      parts: [encodeServiceRecord('nodeRequest', { correlation: 9n })],
-      reply(parts) {
-        assert.ok(parts.every((part) => part instanceof Uint8Array));
-        reply = parts;
-      },
-      close() {}
-    }, 0, owner), 'protocolError');
+    assert.equal(
+      await runtime.processReceived(
+        {
+          sourceRid: 'peer-request',
+          sourceRoute: Buffer.from('peer-request'),
+          routeGeneration: 1n,
+          requestSeq: 41n,
+          parts: [encodeServiceRecord('nodeRequest', { correlation: 9n })],
+          reply(parts) {
+            assert.ok(parts.every((part) => part instanceof Uint8Array));
+            reply = parts;
+          },
+          close() {}
+        },
+        0,
+        owner
+      ),
+      'protocolError'
+    );
     assert.ok(reply);
     assert.deepEqual(decodeStatefulReply(reply, 9n, 'nodeRequest'), {
-      correlation: 9n, terminalResult: 104, failureCode: code.requestProtocolError
+      correlation: 9n,
+      terminalResult: 104,
+      failureCode: code.requestProtocolError
     });
-    assert.equal(await runtime.processReceived({
-      sourceRid: 'peer-send',
-      sourceRoute: Buffer.from('peer-send'),
-      routeGeneration: 1n,
-      parts: [Buffer.from([0xff])],
-      close() {}
-    }, 0, owner), 'protocolError');
+    assert.equal(
+      await runtime.processReceived(
+        {
+          sourceRid: 'peer-send',
+          sourceRoute: Buffer.from('peer-send'),
+          routeGeneration: 1n,
+          parts: [Buffer.from([0xff])],
+          close() {}
+        },
+        0,
+        owner
+      ),
+      'protocolError'
+    );
     assert.deepEqual(observed, [
       {
         sourceRoutingId: 'peer-request',
@@ -1278,13 +1297,16 @@ test('#2512 malformed requests recover only schema correlations and original rep
     onProtocolError: (event) => observed.push(event)
   });
   runtime.start();
-  assert.equal(runtime.topology.admit(
-    descriptor('decode-source'),
-    1n,
-    undefined,
-    () => runtime.liveness.admit('decode-source', 1n, 0),
-    ServiceWireCommand.admit
-  ), 'admitted');
+  assert.equal(
+    runtime.topology.admit(
+      descriptor('decode-source'),
+      1n,
+      undefined,
+      () => runtime.liveness.admit('decode-source', 1n, 0),
+      ServiceWireCommand.admit
+    ),
+    'admitted'
+  );
   const owner = await runtime.reserveLocalIngress();
   try {
     const correlation = 0x7fffffffffffffffn;
@@ -1302,37 +1324,50 @@ test('#2512 malformed requests recover only schema correlations and original rep
       ['boundSessionClose', 'boundSessionClose']
     ] as const;
     for (const [command, operation] of commands) {
-      for (const mode of ['request', 'truncated', 'admitted-truncated', 'unadmitted', 'zero', 'above-bound', 'one-way', 'no-token'] as const) {
+      for (const mode of [
+        'request',
+        'truncated',
+        'admitted-truncated',
+        'unadmitted',
+        'zero',
+        'above-bound',
+        'one-way',
+        'no-token'
+      ] as const) {
         let replies = 0;
         const diagnosticsBefore = observed.length;
         // The incomplete body parses as protobuf but fails generated field or frame validation.
-        const suppliedCorrelation = mode === 'zero' ? 0n
-          : mode === 'above-bound' ? correlation + 1n
-          : correlation;
+        const suppliedCorrelation =
+          mode === 'zero' ? 0n : mode === 'above-bound' ? correlation + 1n : correlation;
         const head = encodeServiceRecord(command, { correlation: suppliedCorrelation });
-        const bytes = mode === 'truncated' || mode === 'admitted-truncated'
-          ? head.subarray(0, -1)
-          : head;
+        const bytes =
+          mode === 'truncated' || mode === 'admitted-truncated' ? head.subarray(0, -1) : head;
         const outsideAdmission = mode === 'truncated' || mode === 'unadmitted';
-        const result = await runtime.processReceived({
-          sourceRid: 'decode-source',
-          sourceRoute: Buffer.from('decode-source'),
-          routeGeneration: outsideAdmission ? 2n : 1n,
-          ...(mode === 'one-way' ? {} : { requestSeq: 1n }),
-          parts: [bytes],
-          ...(mode === 'no-token'
-            ? {}
-            : {
-                reply(parts: readonly (Uint8Array | string)[]) {
-                  ++replies;
-                  assert.ok(parts.every((part) => part instanceof Uint8Array));
-                  assert.deepEqual(decodeStatefulReply(parts, correlation, operation), {
-                    correlation, terminalResult: 104, failureCode: code.requestProtocolError
-                  });
-                }
-              }),
-          close() {}
-        }, 0, owner);
+        const result = await runtime.processReceived(
+          {
+            sourceRid: 'decode-source',
+            sourceRoute: Buffer.from('decode-source'),
+            routeGeneration: outsideAdmission ? 2n : 1n,
+            ...(mode === 'one-way' ? {} : { requestSeq: 1n }),
+            parts: [bytes],
+            ...(mode === 'no-token'
+              ? {}
+              : {
+                  reply(parts: readonly (Uint8Array | string)[]) {
+                    ++replies;
+                    assert.ok(parts.every((part) => part instanceof Uint8Array));
+                    assert.deepEqual(decodeStatefulReply(parts, correlation, operation), {
+                      correlation,
+                      terminalResult: 104,
+                      failureCode: code.requestProtocolError
+                    });
+                  }
+                }),
+            close() {}
+          },
+          0,
+          owner
+        );
         assert.equal(result, outsideAdmission ? 'dropped' : 'protocolError', `${command}/${mode}`);
         assert.equal(replies, mode === 'request' ? 1 : 0, `${command}/${mode}`);
         // 06-wire-protocol.ko.md:174-177 requires observing discarded records without a reply path.
@@ -1371,26 +1406,28 @@ test('unsequenced canonical actorJoin(28) drops with ProtocolError observation a
     () => runtime.liveness.admit('peer', 1n, 0)
   );
   const stateful = new ServiceStatefulRuntime(runtime, 'local', 1n);
-  const frames = [encodeServiceRecord('actorJoin', {
-    correlation: 17n,
-    actor: {
-      actorId: 'actor-a',
-      actorObjectGeneration: 3n,
-      targetNodeRid: Buffer.from('peer'),
-      targetNodeGeneration: 1n,
-      expectedAuthorityOwnerGeneration: 5n,
-      expectedOwnerLeaseGeneration: 7n
-    },
-    entry: false,
-    targetSpot: {
-      spotId: 'missing-spot',
-      spotObjectGeneration: 11n,
-      targetNodeRid: Buffer.from('local'),
-      targetNodeGeneration: 1n,
-      expectedAuthorityOwnerGeneration: 13n,
-      expectedOwnerLeaseGeneration: 17n
-    }
-  })];
+  const frames = [
+    encodeServiceRecord('actorJoin', {
+      correlation: 17n,
+      actor: {
+        actorId: 'actor-a',
+        actorObjectGeneration: 3n,
+        targetNodeRid: Buffer.from('peer'),
+        targetNodeGeneration: 1n,
+        expectedAuthorityOwnerGeneration: 5n,
+        expectedOwnerLeaseGeneration: 7n
+      },
+      entry: false,
+      targetSpot: {
+        spotId: 'missing-spot',
+        spotObjectGeneration: 11n,
+        targetNodeRid: Buffer.from('local'),
+        targetNodeGeneration: 1n,
+        expectedAuthorityOwnerGeneration: 13n,
+        expectedOwnerLeaseGeneration: 17n
+      }
+    })
+  ];
   let replyAttempts = 0;
   const received: UnsequencedReceived = {
     sourceRid: 'peer',
@@ -1524,9 +1561,11 @@ test('security identity mismatch reject does not mark a peer NotRequired', async
       await internals.processReceived(
         {
           sourceRid: 'peer',
-          parts: [encodeServiceRecord('reject', {
-            reason: RejectReason.REJECT_REASON_SECURITY_IDENTITY_MISMATCH
-          })]
+          parts: [
+            encodeServiceRecord('reject', {
+              reason: RejectReason.REJECT_REASON_SECURITY_IDENTITY_MISMATCH
+            })
+          ]
         },
         0
       ),

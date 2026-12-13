@@ -55,13 +55,8 @@ import {
 import { decodeRouteMeshIngress } from './route-mesh-service-wire';
 import type { ServiceInstanceActivationRecoveryEnvelope } from './service-instance-activation-recovery-codec';
 import type { ServiceMailboxRecord } from './service-mailbox';
-import {
-  type ServiceMetadataWire
-} from './service-metadata-codec';
-import {
-  serviceApplicationPayload,
-  type ServiceWireValue
-} from './service-wire-protobuf';
+import { type ServiceMetadataWire } from './service-metadata-codec';
+import { serviceApplicationPayload, type ServiceWireValue } from './service-wire-protobuf';
 import {
   ActorLifecycleKind,
   OperationKind,
@@ -1147,9 +1142,16 @@ export class ServiceStatefulRuntime {
     const payloadFrame = payloadView(payload.payload);
     const parts = [
       encodeInstanceSpotActivationHeader(
-        record.target, envelope.sourceNodeGeneration, envelope.sourceNodeRid, envelope.sourceSpotId,
-        envelope.operationKind, envelope.operation, envelope.deadlineUnixMs, envelope.replyRouteId,
-        envelope.metadataFrame, payload
+        record.target,
+        envelope.sourceNodeGeneration,
+        envelope.sourceNodeRid,
+        envelope.sourceSpotId,
+        envelope.operationKind,
+        envelope.operation,
+        envelope.deadlineUnixMs,
+        envelope.replyRouteId,
+        envelope.metadataFrame,
+        payload
       ),
       payloadFrame
     ];
@@ -1677,10 +1679,18 @@ export class ServiceStatefulRuntime {
     if (target === undefined) {
       return SubmitResult.NotFound;
     }
-    const header = encodeSpotHeader('spotSend', sourceSpotId, target, undefined, {
-      high: this.nodeGeneration,
-      low: this.nextMessageFollowOperation++
-    }, 0, payload);
+    const header = encodeSpotHeader(
+      'spotSend',
+      sourceSpotId,
+      target,
+      undefined,
+      {
+        high: this.nodeGeneration,
+        low: this.nextMessageFollowOperation++
+      },
+      0,
+      payload
+    );
     return this.submitOneWay(
       target.targetNodeRid,
       [header, payloadView(payload.payload)],
@@ -1712,10 +1722,18 @@ export class ServiceStatefulRuntime {
       else receiver.operationCompleted(pending.id, result, undefined);
       return pending;
     }
-    const header = encodeSpotHeader('spotRequest', sourceSpotId, target, pending.id, {
-      high: this.nodeGeneration,
-      low: this.nextMessageFollowOperation++
-    }, 0, payload);
+    const header = encodeSpotHeader(
+      'spotRequest',
+      sourceSpotId,
+      target,
+      pending.id,
+      {
+        high: this.nodeGeneration,
+        low: this.nextMessageFollowOperation++
+      },
+      0,
+      payload
+    );
     this.submitRequest(
       pending,
       target.targetNodeRid,
@@ -1734,7 +1752,11 @@ export class ServiceStatefulRuntime {
     target: ServiceActorRef,
     payload: ServiceApplicationPayload,
     sourceActor?: ServiceActorRef,
-    boundSession?: { readonly sessionRid: string; readonly bindingGeneration: bigint; readonly sequence?: bigint },
+    boundSession?: {
+      readonly sessionRid: string;
+      readonly bindingGeneration: bigint;
+      readonly sequence?: bigint;
+    },
     routeFence?: ServiceActorRouteFence,
     relay?: import('./service-stateful-wire-codec').ServiceActorRelay
   ): Promise<number> {
@@ -1767,14 +1789,21 @@ export class ServiceStatefulRuntime {
     payload: ServiceApplicationPayload,
     timeoutMs: number,
     sourceActor?: ServiceActorRef,
-    boundSession?: { readonly sessionRid: string; readonly bindingGeneration: bigint; readonly sequence?: bigint },
+    boundSession?: {
+      readonly sessionRid: string;
+      readonly bindingGeneration: bigint;
+      readonly sequence?: bigint;
+    },
     onAdmitted?: () => void,
     routeFence?: ServiceActorRouteFence,
     requestOperation?: PendingOperation<unknown>,
     receiver?: import('./operation-registry').OperationObserver<unknown, unknown>,
     relay?: import('./service-stateful-wire-codec').ServiceActorRelay
   ): ServiceStatefulPendingOperation {
-    const operation = relay?.operation ?? { high: this.nodeGeneration, low: this.nextMessageFollowOperation++ };
+    const operation = relay?.operation ?? {
+      high: this.nodeGeneration,
+      low: this.nextMessageFollowOperation++
+    };
     const pending =
       (requestOperation as PendingOperation<ServiceStatefulResult> | undefined) ??
       this.operations.register(timeoutMs);
@@ -1834,8 +1863,16 @@ export class ServiceStatefulRuntime {
   ): Promise<number> {
     return this.submitOneWay(route.targetNodeRid, [
       encodeInstanceSpotHeader(
-        route, this.nodeGeneration, this.nodeRid, sourceSpotId, 'send',
-        { high: 0n, low: 0n }, undefined, metadataFrame, instanceIntent, payload
+        route,
+        this.nodeGeneration,
+        this.nodeRid,
+        sourceSpotId,
+        'send',
+        { high: 0n, low: 0n },
+        undefined,
+        metadataFrame,
+        instanceIntent,
+        payload
       ),
       payloadView(payload.payload)
     ]);
@@ -1851,8 +1888,16 @@ export class ServiceStatefulRuntime {
     const operation = { high: this.nodeGeneration, low: this.nextInstanceOperation++ };
     return await this.submitOneWay(target.targetNodeRid, [
       encodeInstanceSpotActivationHeader(
-        target, this.nodeGeneration, this.nodeRid, sourceSpotId, 'send',
-        operation, deadlineUnixMs, undefined, metadataFrame, payload
+        target,
+        this.nodeGeneration,
+        this.nodeRid,
+        sourceSpotId,
+        'send',
+        operation,
+        deadlineUnixMs,
+        undefined,
+        metadataFrame,
+        payload
       ),
       payloadView(payload.payload)
     ]);
@@ -1880,8 +1925,16 @@ export class ServiceStatefulRuntime {
       route.targetNodeGeneration,
       [
         encodeInstanceSpotHeader(
-          route, this.nodeGeneration, this.nodeRid, sourceSpotId, 'request',
-          operation, pending.id, metadataFrame, instanceIntent, payload
+          route,
+          this.nodeGeneration,
+          this.nodeRid,
+          sourceSpotId,
+          'request',
+          operation,
+          pending.id,
+          metadataFrame,
+          instanceIntent,
+          payload
         ),
         payloadView(payload.payload)
       ],
@@ -1933,9 +1986,16 @@ export class ServiceStatefulRuntime {
       target.targetNodeGeneration,
       [
         encodeInstanceSpotActivationHeader(
-          target, this.nodeGeneration, this.nodeRid, sourceSpotId, 'request',
+          target,
+          this.nodeGeneration,
+          this.nodeRid,
+          sourceSpotId,
+          'request',
           { high: ZLINK_NATIVE_CORRELATION_OPERATION_NAMESPACE, low: pending.id },
-          deadlineUnixMs, pending.id, metadataFrame, payload
+          deadlineUnixMs,
+          pending.id,
+          metadataFrame,
+          payload
         ),
         payloadView(payload.payload)
       ],
@@ -1952,7 +2012,10 @@ export class ServiceStatefulRuntime {
     queueMicrotask(() => {
       try {
         this.registry.destroyActor(actor);
-        pending.reply({ terminalResult: RequestResult.Ok, failureCode: ServiceWireFrameworkErrorCode.none });
+        pending.reply({
+          terminalResult: RequestResult.Ok,
+          failureCode: ServiceWireFrameworkErrorCode.none
+        });
       } catch (error) {
         pending.reply(failure(error));
       }
@@ -2085,7 +2148,10 @@ export class ServiceStatefulRuntime {
           currentMembershipEpoch: transition.currentMembershipEpoch,
           resultCode: 0
         });
-        pending.reply({ terminalResult: RequestResult.Ok, failureCode: ServiceWireFrameworkErrorCode.none });
+        pending.reply({
+          terminalResult: RequestResult.Ok,
+          failureCode: ServiceWireFrameworkErrorCode.none
+        });
       } catch (error) {
         pending.reply(failure(error));
       }
@@ -2339,7 +2405,10 @@ export class ServiceStatefulRuntime {
     if (actor.nodeRid === this.nodeRid) {
       try {
         this.registry.unbindSession(actor, expectedBindingGeneration);
-        pending.reply({ terminalResult: RequestResult.Ok, failureCode: ServiceWireFrameworkErrorCode.none });
+        pending.reply({
+          terminalResult: RequestResult.Ok,
+          failureCode: ServiceWireFrameworkErrorCode.none
+        });
       } catch (error) {
         pending.reply(failure(error));
       }
@@ -2432,10 +2501,7 @@ export class ServiceStatefulRuntime {
       }
     }
     const header = encodeBoundSessionSendHeader(actorFence, expectedBindingGeneration, payload);
-    return this.submitOneWay(binding.sessionOwnerNodeRid, [
-      header,
-      payloadView(payload.payload)
-    ]);
+    return this.submitOneWay(binding.sessionOwnerNodeRid, [header, payloadView(payload.payload)]);
   }
 
   expireOperations(nowMs: number, turnDeadlineMs: number): number {
@@ -2490,9 +2556,7 @@ export class ServiceStatefulRuntime {
   private async ingress(
     record: RawServiceIngressRecord
   ): Promise<RawServicePumpResult | undefined> {
-    if (
-      record.wire.command === undefined
-    ) {
+    if (record.wire.command === undefined) {
       return 'protocolError';
     }
     try {
@@ -2500,12 +2564,7 @@ export class ServiceStatefulRuntime {
       const payloadFrame = record.parts[1];
       const metadataFrame = statefulIngressMetadata(record);
       try {
-        return await this.handleIngress(
-          record,
-          decoded,
-          payloadFrame,
-          metadataFrame
-        );
+        return await this.handleIngress(record, decoded, payloadFrame, metadataFrame);
       } catch (error) {
         if (
           decoded.kind === 'instanceSpot' &&
@@ -2527,9 +2586,8 @@ export class ServiceStatefulRuntime {
           this.replyWire(record, correlation, result.terminalResult, result.failureCode);
           return 'infrastructure';
         }
-        const kind = error instanceof ZLinkFrameworkException
-          ? internalFrameworkErrorKind(error)
-          : undefined;
+        const kind =
+          error instanceof ZLinkFrameworkException ? internalFrameworkErrorKind(error) : undefined;
         if (
           decoded.kind === 'actorSend' &&
           (error instanceof ServiceStaleGenerationError ||
@@ -2681,7 +2739,8 @@ export class ServiceStatefulRuntime {
                 outcome: ZLinkMessageFlowOutcome.Dropped,
                 surface: ZLinkDispatchErrorSurface.StreamSession,
                 messageKind: ZLinkDispatchMessageKind.Send,
-                packetName: serviceApplicationPayload(statefulIngressBody(ingress), payloadFrame!).packetName,
+                packetName: serviceApplicationPayload(statefulIngressBody(ingress), payloadFrame!)
+                  .packetName,
                 ...(this.dispatchErrorMeshName === undefined
                   ? {}
                   : { meshName: this.dispatchErrorMeshName }),
@@ -3137,24 +3196,29 @@ export class ServiceStatefulRuntime {
       const durablePayload = encodeOwnedApplicationPayload(
         serviceApplicationPayload(statefulIngressBody(ingress), payloadFrame)
       );
-      await this.activateMissingInstanceAsync(record, durablePayload, metadataFrame, (activation) => {
-        if (this.closed) return;
-        const terminal = this.activationTerminalCompletion(record.target, activation.route);
-        const admitted = this.enqueueActivatedInstanceSpot(
-          ingress,
-          record,
-          payloadFrame,
-          activation.spot,
-          localReply,
-          terminal.onTerminalCompletion,
-          metadataFrame,
-          terminal.onHandlerTurnStarted,
-          this.instanceApplicationTarget(record, activation.route.objectGeneration)
-        );
-        if (admitted !== 'application') {
-          throw new Error('Activated Instance message was not admitted to the local queue.');
+      await this.activateMissingInstanceAsync(
+        record,
+        durablePayload,
+        metadataFrame,
+        (activation) => {
+          if (this.closed) return;
+          const terminal = this.activationTerminalCompletion(record.target, activation.route);
+          const admitted = this.enqueueActivatedInstanceSpot(
+            ingress,
+            record,
+            payloadFrame,
+            activation.spot,
+            localReply,
+            terminal.onTerminalCompletion,
+            metadataFrame,
+            terminal.onHandlerTurnStarted,
+            this.instanceApplicationTarget(record, activation.route.objectGeneration)
+          );
+          if (admitted !== 'application') {
+            throw new Error('Activated Instance message was not admitted to the local queue.');
+          }
         }
-      });
+      );
     } catch (error) {
       this.finishMissingInstanceActivationFailure(ingress, record, error, localReply, payloadFrame);
     }
@@ -4054,9 +4118,10 @@ export class ServiceStatefulRuntime {
         ownerLeaseGeneration: record.actor.ownerLeaseGeneration
       }
     };
-    const canonicalApplicationPayload = payloadFrame === undefined
-      ? undefined
-      : serviceApplicationPayload(statefulIngressBody(ingress), payloadFrame);
+    const canonicalApplicationPayload =
+      payloadFrame === undefined
+        ? undefined
+        : serviceApplicationPayload(statefulIngressBody(ingress), payloadFrame);
     const applicationFrame = payloadFrame ?? payloadView(emptyPayload().payload);
     return this.enqueueLifecycleFrame(
       ingress,
@@ -4232,7 +4297,12 @@ export class ServiceStatefulRuntime {
         }
         return delivery.close!();
       });
-      this.replyWire(ingress, record.correlation, RequestResult.Ok, ServiceWireFrameworkErrorCode.none);
+      this.replyWire(
+        ingress,
+        record.correlation,
+        RequestResult.Ok,
+        ServiceWireFrameworkErrorCode.none
+      );
     } catch (error) {
       const result = failure(error);
       this.replyWire(ingress, record.correlation, result.terminalResult, result.failureCode);
@@ -4360,7 +4430,12 @@ export class ServiceStatefulRuntime {
       current.sessionOwnerNodeRid !== ingress.sourceRoutingId ||
       current.sessionOwnerNodeGeneration !== sourceGeneration
     ) {
-      this.replyWire(ingress, record.correlation, RequestResult.Ok, ServiceWireFrameworkErrorCode.none);
+      this.replyWire(
+        ingress,
+        record.correlation,
+        RequestResult.Ok,
+        ServiceWireFrameworkErrorCode.none
+      );
       return;
     }
     const delivery = this.sessionDeliveries.get(actorKey(actor));
@@ -4583,8 +4658,8 @@ export class ServiceStatefulRuntime {
       ...(stateful.correlation === undefined ? {} : { correlation: stateful.correlation }),
       stateful: {
         ...stateful,
-        payloadDescriptor: statefulIngressBody(ingress).payloadDescriptor as
-          ServiceStatefulMailboxData['payloadDescriptor']
+        payloadDescriptor: statefulIngressBody(ingress)
+          .payloadDescriptor as ServiceStatefulMailboxData['payloadDescriptor']
       },
       sourcePreparationOwner:
         domain === 'application' &&
@@ -4863,14 +4938,24 @@ export class ServiceStatefulRuntime {
     }
     if (admitted === undefined) {
       if (record.deadlineUnixMs < BigInt(Date.now())) {
-        this.replyWire(ingress, record.correlation, RequestResult.TimedOut, ServiceWireFrameworkErrorCode.none);
+        this.replyWire(
+          ingress,
+          record.correlation,
+          RequestResult.TimedOut,
+          ServiceWireFrameworkErrorCode.none
+        );
         return 'infrastructure';
       }
       if (this.admittedUserSpotOperations.size >= USER_SPOT_OPERATION_CAPACITY) {
         this.releaseExpiredUserSpotOperations();
       }
       if (this.admittedUserSpotOperations.size >= USER_SPOT_OPERATION_CAPACITY) {
-        this.replyWire(ingress, record.correlation, RequestResult.Busy, ServiceWireFrameworkErrorCode.none);
+        this.replyWire(
+          ingress,
+          record.correlation,
+          RequestResult.Busy,
+          ServiceWireFrameworkErrorCode.none
+        );
         return 'infrastructure';
       }
       const replayExpiresAtMs =
@@ -4901,8 +4986,14 @@ export class ServiceStatefulRuntime {
     void admitted.result.then(
       (result) => {
         if (this.closed) return;
-        this.replyWire(ingress, record.correlation, result.terminalResult, result.failureCode,
-          result.payload, result.tail);
+        this.replyWire(
+          ingress,
+          record.correlation,
+          result.terminalResult,
+          result.failureCode,
+          result.payload,
+          result.tail
+        );
       },
       (error) => {
         if (this.closed) return;
@@ -5428,7 +5519,12 @@ export class ServiceStatefulRuntime {
           kindData: control,
           ...(payloadFrame === undefined
             ? {}
-            : { canonicalApplicationPayload: serviceApplicationPayload(statefulIngressBody(ingress), payloadFrame) }),
+            : {
+                canonicalApplicationPayload: serviceApplicationPayload(
+                  statefulIngressBody(ingress),
+                  payloadFrame
+                )
+              }),
           isPending: () => pending.isPending(),
           ...(deadlineUnixMs === undefined ? {} : { deadlineUnixMs }),
           onTerminalCompletion: () => completeOnJoinDispatchTerminal?.(),
@@ -5495,7 +5591,10 @@ export class ServiceStatefulRuntime {
             this.nodeRid
           );
         }
-        pending.reply({ terminalResult: RequestResult.Ok, failureCode: ServiceWireFrameworkErrorCode.none });
+        pending.reply({
+          terminalResult: RequestResult.Ok,
+          failureCode: ServiceWireFrameworkErrorCode.none
+        });
       } catch (error) {
         pending.reply(failure(error));
       }
@@ -6116,7 +6215,10 @@ export class ServiceStatefulRuntime {
           const correlation = statefulCorrelation(wire);
           const metadataFrame = statefulIngressMetadata(current.ingress);
           const payloadFrame = current.ingress.parts[1]!;
-          const payload = serviceApplicationPayload(statefulIngressBody(current.ingress), payloadFrame);
+          const payload = serviceApplicationPayload(
+            statefulIngressBody(current.ingress),
+            payloadFrame
+          );
           if (wire.kind === 'instanceSpot' && wire.operationKind === 'send') {
             await this.relayInstanceSpotOneWay(wire, state.target, 0, payload, metadataFrame);
             continue;
@@ -6189,8 +6291,11 @@ export class ServiceStatefulRuntime {
               if (current.localReply === undefined) {
                 this.raw.replyService(current.ingress, reply);
               } else {
-                const terminal = decodeStatefulReply(reply, correlation,
-                  wire.kind === 'instanceSpot' ? 'instanceSpotRequest' : 'spotRequest');
+                const terminal = decodeStatefulReply(
+                  reply,
+                  correlation,
+                  wire.kind === 'instanceSpot' ? 'instanceSpotRequest' : 'spotRequest'
+                );
                 current.localReply(terminal.terminalResult, terminal.failureCode, terminal.payload);
               }
             } catch (error) {
@@ -7059,7 +7164,9 @@ function statefulIngressBody(ingress: Pick<RawServiceIngressRecord, 'wire'>): Se
   return (ingress.wire[ingress.wire.command as string] ?? {}) as ServiceWireValue;
 }
 
-function statefulIngressMetadata(ingress: Pick<RawServiceIngressRecord, 'wire'>): ServiceMetadataWire | undefined {
+function statefulIngressMetadata(
+  ingress: Pick<RawServiceIngressRecord, 'wire'>
+): ServiceMetadataWire | undefined {
   return statefulIngressBody(ingress).metadata as ServiceMetadataWire | undefined;
 }
 

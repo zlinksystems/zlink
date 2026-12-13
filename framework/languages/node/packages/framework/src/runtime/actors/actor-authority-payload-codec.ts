@@ -1,8 +1,5 @@
 import { UINT64_MAX } from '@zlink-systems/stream-wire';
-import {
-  type RoutingId,
-  ZLinkSpotKind
-} from '../../contracts';
+import { type RoutingId, ZLinkSpotKind } from '../../contracts';
 
 import { ZLINK_MAX_ROUTING_ID_BYTES } from '../../contracts/Common/CoreTypes';
 import { AUTHORITY_ENVELOPE_MAX_BYTES } from '../../contracts/Configuration/InternalDefaults';

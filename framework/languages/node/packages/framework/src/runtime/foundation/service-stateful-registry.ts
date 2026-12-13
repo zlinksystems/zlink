@@ -1,4 +1,7 @@
-import { createInternalFrameworkException, ZLinkFrameworkInternalErrorKind } from '../framework-errors-internal';
+import {
+  createInternalFrameworkException,
+  ZLinkFrameworkInternalErrorKind
+} from '../framework-errors-internal';
 import {
   ZLINK_MAX_IDENTITY_TEXT_BYTES,
   ZLINK_MAX_ROUTING_ID_BYTES
@@ -478,7 +481,10 @@ export class ServiceStatefulRegistry {
         `Actor '${actor.actorId}' has no current binding for this Session relay.`
       );
     }
-    if (directSessionOwner !== undefined && entry.binding.sessionOwnerNodeRid !== directSessionOwner) {
+    if (
+      directSessionOwner !== undefined &&
+      entry.binding.sessionOwnerNodeRid !== directSessionOwner
+    ) {
       throw new ServiceStaleGenerationError('binding', actor.actorId);
     }
     const { sequence } = tail;

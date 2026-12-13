@@ -1,7 +1,16 @@
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
 import { zlink } from '../protocol/generated/service-wire-v1';
 import type { ServiceMetadataWire } from './service-metadata-codec';
-import { decodeServiceWireRecord, encodeServiceRecord, encodeServiceWireMessageWithFieldBytes, receivedServiceWireBytes, serviceApplicationPayload, validateServiceWireMessage, type ServiceWireValue, type RequiredServiceWireFields } from './service-wire-protobuf';
+import {
+  decodeServiceWireRecord,
+  encodeServiceRecord,
+  encodeServiceWireMessageWithFieldBytes,
+  receivedServiceWireBytes,
+  serviceApplicationPayload,
+  validateServiceWireMessage,
+  type ServiceWireValue,
+  type RequiredServiceWireFields
+} from './service-wire-protobuf';
 import { BOUNDS, COMMANDS } from '../protocol/generated/service_wire_validator.generated';
 
 import type {
@@ -15,18 +24,25 @@ import {
   serviceWireCase,
   toWireFailureCode,
   toWireTerminalResult,
-  ServiceWireCommand } from './service-wire-constants';
+  ServiceWireCommand
+} from './service-wire-constants';
 import { OperationKind } from './service-runtime-contracts';
 import { ServiceWireProtocolError, type ServiceApplicationPayload } from './service-wire-m6a-codec';
 
-
-type GeneratedActorCreate49 = RequiredServiceWireFields<zlink.framework.service.v1.ActorCreate.$Properties>;
-type GeneratedUserSpotCreate47 = RequiredServiceWireFields<zlink.framework.service.v1.UserSpotCreate.$Properties>;
-type GeneratedUserSpotClose48 = RequiredServiceWireFields<zlink.framework.service.v1.UserSpotClose.$Properties>;
-type GeneratedCoordinatorFence = RequiredServiceWireFields<zlink.framework.service.v1.RelocationCoordinatorFence.$Properties>;
-type GeneratedRequestSourceFence = RequiredServiceWireFields<zlink.framework.service.v1.RequestSourceFence.$Properties>;
-type GeneratedTargetFence = RequiredServiceWireFields<zlink.framework.service.v1.RelocationTargetFence.$Properties>;
-type GeneratedRouteFence = RequiredServiceWireFields<zlink.framework.service.v1.ActorRouteFence.$Properties>;
+type GeneratedActorCreate49 =
+  RequiredServiceWireFields<zlink.framework.service.v1.ActorCreate.$Properties>;
+type GeneratedUserSpotCreate47 =
+  RequiredServiceWireFields<zlink.framework.service.v1.UserSpotCreate.$Properties>;
+type GeneratedUserSpotClose48 =
+  RequiredServiceWireFields<zlink.framework.service.v1.UserSpotClose.$Properties>;
+type GeneratedCoordinatorFence =
+  RequiredServiceWireFields<zlink.framework.service.v1.RelocationCoordinatorFence.$Properties>;
+type GeneratedRequestSourceFence =
+  RequiredServiceWireFields<zlink.framework.service.v1.RequestSourceFence.$Properties>;
+type GeneratedTargetFence =
+  RequiredServiceWireFields<zlink.framework.service.v1.RelocationTargetFence.$Properties>;
+type GeneratedRouteFence =
+  RequiredServiceWireFields<zlink.framework.service.v1.ActorRouteFence.$Properties>;
 
 export const M6bServiceWireCommand = ServiceWireCommand;
 
@@ -855,7 +871,9 @@ function generatedSpotFence(target: ServiceSpotRouteFence) {
   };
 }
 
-function fromGeneratedSpotFence(target: ReturnType<typeof generatedSpotFence>): ServiceSpotRouteFence {
+function fromGeneratedSpotFence(
+  target: ReturnType<typeof generatedSpotFence>
+): ServiceSpotRouteFence {
   return {
     spot: { spotId: target.spotId, generation: target.spotObjectGeneration },
     targetNodeRid: fromGeneratedRoutingId(target.targetNodeRid),
@@ -876,7 +894,9 @@ function generatedActorFence(target: ServiceActorRouteFence) {
   };
 }
 
-function fromGeneratedActorFence(target: ReturnType<typeof generatedActorFence>): ServiceActorRouteFence {
+function fromGeneratedActorFence(
+  target: ReturnType<typeof generatedActorFence>
+): ServiceActorRouteFence {
   return {
     actor: {
       actorId: target.actorId,
@@ -925,9 +945,10 @@ export function encodeSpotHeader(
     messageFollowHopCount,
     sourceSpotId,
     targetSpot: generatedSpotFence(target),
-    payloadDescriptor: payload === undefined
-      ? undefined
-      : { packetName: payload.packetName, contentType: payload.contentType }
+    payloadDescriptor:
+      payload === undefined
+        ? undefined
+        : { packetName: payload.packetName, contentType: payload.contentType }
   });
 }
 
@@ -950,20 +971,23 @@ export function encodeActorHeader(
     correlation,
     operation,
     messageFollowHopCount,
-    sourceActor: sourceActor === undefined
-      ? undefined
-      : { actorId: sourceActor.actorId, generation: sourceActor.generation },
+    sourceActor:
+      sourceActor === undefined
+        ? undefined
+        : { actorId: sourceActor.actorId, generation: sourceActor.generation },
     targetActor: generatedActorFence(target),
-    boundSessionTail: boundSession === undefined
-      ? undefined
-      : {
-          sourceSessionRid: toGeneratedRoutingId(boundSession.sessionRid),
-          sourceBindingGeneration: boundSession.bindingGeneration,
-          sourceSessionSequence: boundSession.sequence
-        },
-    payloadDescriptor: payload === undefined
-      ? undefined
-      : { packetName: payload.packetName, contentType: payload.contentType }
+    boundSessionTail:
+      boundSession === undefined
+        ? undefined
+        : {
+            sourceSessionRid: toGeneratedRoutingId(boundSession.sessionRid),
+            sourceBindingGeneration: boundSession.bindingGeneration,
+            sourceSessionSequence: boundSession.sequence
+          },
+    payloadDescriptor:
+      payload === undefined
+        ? undefined
+        : { packetName: payload.packetName, contentType: payload.contentType }
   });
 }
 
@@ -974,15 +998,24 @@ export function encodeLogicalMulticastHeader(
   payload?: Pick<ServiceApplicationPayload, 'packetName' | 'contentType'>
 ): Buffer {
   return encodeServiceRecord(logicalMulticastCommand, {
-    channelName, topic, sourceSpotId,
-    payloadDescriptor: payload === undefined
-      ? undefined
-      : { packetName: payload.packetName, contentType: payload.contentType }
+    channelName,
+    topic,
+    sourceSpotId,
+    payloadDescriptor:
+      payload === undefined
+        ? undefined
+        : { packetName: payload.packetName, contentType: payload.contentType }
   });
 }
 
-export function encodeActorDestroyHeader(correlation: bigint, actor: ServiceActorRouteFence): Buffer {
-  return encodeServiceRecord(actorDestroyCommand, { correlation, actor: generatedActorFence(actor) });
+export function encodeActorDestroyHeader(
+  correlation: bigint,
+  actor: ServiceActorRouteFence
+): Buffer {
+  return encodeServiceRecord(actorDestroyCommand, {
+    correlation,
+    actor: generatedActorFence(actor)
+  });
 }
 
 export function encodeActorJoin(
@@ -993,10 +1026,14 @@ export function encodeActorJoin(
   payload?: ServiceApplicationPayload
 ): readonly Buffer[] {
   const head = encodeServiceRecord(actorJoinCommand, {
-    correlation, actor: generatedActorFence(actor), entry, targetSpot: generatedSpotFence(target),
-    payloadDescriptor: payload === undefined
-      ? undefined
-      : { packetName: payload.packetName, contentType: payload.contentType }
+    correlation,
+    actor: generatedActorFence(actor),
+    entry,
+    targetSpot: generatedSpotFence(target),
+    payloadDescriptor:
+      payload === undefined
+        ? undefined
+        : { packetName: payload.packetName, contentType: payload.contentType }
   });
   return payload === undefined ? [head] : [head, payloadBuffer(payload.payload)];
 }
@@ -1008,10 +1045,13 @@ export function encodeBoundSessionSendHeader(
   channel?: number
 ): Buffer {
   return encodeServiceRecord(boundSessionSendCommand, {
-    actor: generatedActorFence(actor), expectedBindingGeneration, channel,
-    payloadDescriptor: payload === undefined
-      ? undefined
-      : { packetName: payload.packetName, contentType: payload.contentType }
+    actor: generatedActorFence(actor),
+    expectedBindingGeneration,
+    channel,
+    payloadDescriptor:
+      payload === undefined
+        ? undefined
+        : { packetName: payload.packetName, contentType: payload.contentType }
   });
 }
 
@@ -1025,9 +1065,10 @@ export function encodeBoundSessionBindHeader(
     correlation,
     actor: generatedActorFence(actor),
     sessionRid: toGeneratedRoutingId(sessionRid),
-    binding: binding.state === 'active'
-      ? { case_1: { bindingGeneration: binding.generation } }
-      : { case_2: { retiredBindingGeneration: binding.retiredGeneration } }
+    binding:
+      binding.state === 'active'
+        ? { case_1: { bindingGeneration: binding.generation } }
+        : { case_2: { retiredBindingGeneration: binding.retiredGeneration } }
   });
 }
 
@@ -1093,9 +1134,13 @@ export function projectSessionRelocationSeal(wire: ServiceWireValue): ServiceSes
     targetNodeGeneration: value.targetNodeGeneration as bigint,
     relocation: value.relocation as ServiceWireOperationId,
     coordinator: fromGeneratedCoordinatorFence(value.coordinator as GeneratedCoordinatorFence),
-    senderRole: relocationRoles[value.senderRole as number] as ServiceSessionRelocationSeal['senderRole'],
+    senderRole: relocationRoles[
+      value.senderRole as number
+    ] as ServiceSessionRelocationSeal['senderRole'],
     actor: fromGeneratedRouteFence(value.actor as GeneratedRouteFence),
-    session: fromGeneratedSessionOwnerFence(value as ReturnType<typeof toGeneratedSessionOwnerFence>)
+    session: fromGeneratedSessionOwnerFence(
+      value as ReturnType<typeof toGeneratedSessionOwnerFence>
+    )
   };
 }
 
@@ -1105,21 +1150,30 @@ export function encodeSessionRelocationSealed(value: ServiceSessionRelocationSea
     coordinator: toGeneratedCoordinatorFence(value.coordinator),
     actor: toGeneratedRouteFence(value.actor),
     ...toGeneratedSessionOwnerFence(value.session),
-    sealResult: value.sealResult === 'sealed'
-      ? SessionSealResult.SESSION_SEAL_RESULT_SEALED
-      : SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT
+    sealResult:
+      value.sealResult === 'sealed'
+        ? SessionSealResult.SESSION_SEAL_RESULT_SEALED
+        : SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT
   });
 }
 
-export function projectSessionRelocationSealed(wire: ServiceWireValue): ServiceSessionRelocationSealed {
-  if (wire.command !== sessionRelocationSealedCommand) fail('Expected a session relocation sealed response.');
+export function projectSessionRelocationSealed(
+  wire: ServiceWireValue
+): ServiceSessionRelocationSealed {
+  if (wire.command !== sessionRelocationSealedCommand)
+    fail('Expected a session relocation sealed response.');
   const value = wire[sessionRelocationSealedCommand] as ServiceWireValue;
   return {
-    sealResult: value.sealResult === SessionSealResult.SESSION_SEAL_RESULT_SEALED ? 'sealed' : 'bindingAbsent',
+    sealResult:
+      value.sealResult === SessionSealResult.SESSION_SEAL_RESULT_SEALED
+        ? 'sealed'
+        : 'bindingAbsent',
     relocation: value.relocation as ServiceWireOperationId,
     coordinator: fromGeneratedCoordinatorFence(value.coordinator as GeneratedCoordinatorFence),
     actor: fromGeneratedRouteFence(value.actor as GeneratedRouteFence),
-    session: fromGeneratedSessionOwnerFence(value as ReturnType<typeof toGeneratedSessionOwnerFence>)
+    session: fromGeneratedSessionOwnerFence(
+      value as ReturnType<typeof toGeneratedSessionOwnerFence>
+    )
   };
 }
 
@@ -1132,34 +1186,53 @@ export function encodeSessionRelocationRoute(value: ServiceSessionRelocationRout
     actorId: value.actor.actorId,
     actorObjectGeneration: value.actor.generation,
     ...toGeneratedSessionOwnerFence(value.session),
-    route: route.action === 'commit'
-      ? { case_1: { ...route, targetNodeRid: toGeneratedRoutingId(route.targetNodeRid) } }
-      : { case_2: { currentAuthorityOwnerGeneration: route.currentAuthorityOwnerGeneration } }
+    route:
+      route.action === 'commit'
+        ? { case_1: { ...route, targetNodeRid: toGeneratedRoutingId(route.targetNodeRid) } }
+        : { case_2: { currentAuthorityOwnerGeneration: route.currentAuthorityOwnerGeneration } }
   });
 }
 
-export function projectSessionRelocationRoute(wire: ServiceWireValue): ServiceSessionRelocationRoute {
-  if (wire.command !== sessionRelocationRouteCommand) fail('Expected a session relocation route update.');
+export function projectSessionRelocationRoute(
+  wire: ServiceWireValue
+): ServiceSessionRelocationRoute {
+  if (wire.command !== sessionRelocationRouteCommand)
+    fail('Expected a session relocation route update.');
   const value = wire[sessionRelocationRouteCommand] as ServiceWireValue;
   const route = value.route as ServiceWireValue;
   const common = {
     relocation: value.relocation as ServiceWireOperationId,
     coordinator: fromGeneratedCoordinatorFence(value.coordinator as GeneratedCoordinatorFence),
-    actor: { actorId: value.actorId as string, generation: value.actorObjectGeneration as bigint, nodeRid: '' },
-    session: fromGeneratedSessionOwnerFence(value as ReturnType<typeof toGeneratedSessionOwnerFence>)
+    actor: {
+      actorId: value.actorId as string,
+      generation: value.actorObjectGeneration as bigint,
+      nodeRid: ''
+    },
+    session: fromGeneratedSessionOwnerFence(
+      value as ReturnType<typeof toGeneratedSessionOwnerFence>
+    )
   };
   const role = relocationRoles[value.senderRole as number]!;
   if (route.case_1 === undefined) {
     const abort = route.case_2 as { currentAuthorityOwnerGeneration: bigint };
-    return { ...common, senderRole: role as 'source' | 'coordinator', route: { action: 'abort', ...abort } };
+    return {
+      ...common,
+      senderRole: role as 'source' | 'coordinator',
+      route: { action: 'abort', ...abort }
+    };
   }
-  const commit = route.case_1 as
-    Omit<Extract<ServiceSessionRelocationRoute['route'], { action: 'commit' }>, 'action' | 'targetNodeRid'> &
-    { targetNodeRid: Uint8Array };
+  const commit = route.case_1 as Omit<
+    Extract<ServiceSessionRelocationRoute['route'], { action: 'commit' }>,
+    'action' | 'targetNodeRid'
+  > & { targetNodeRid: Uint8Array };
   return {
     ...common,
     senderRole: role as 'target' | 'coordinator',
-    route: { action: 'commit', ...commit, targetNodeRid: fromGeneratedRoutingId(commit.targetNodeRid) }
+    route: {
+      action: 'commit',
+      ...commit,
+      targetNodeRid: fromGeneratedRoutingId(commit.targetNodeRid)
+    }
   };
 }
 
@@ -1184,15 +1257,17 @@ function instanceOperation(
     sourceNodeGeneration,
     sourceNodeRid: toGeneratedRoutingId(sourceNodeRid),
     sourceSpotId,
-    operationKind: operationKind === 'send'
-      ? InstanceOperationKind.INSTANCE_OPERATION_KIND_SEND
-      : InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST,
+    operationKind:
+      operationKind === 'send'
+        ? InstanceOperationKind.INSTANCE_OPERATION_KIND_SEND
+        : InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST,
     operation: operation.high === 0n && operation.low === 0n ? undefined : operation,
     replyRoute: replyRouteId === undefined ? undefined : { replyRouteId },
     metadata: metadataFrame,
-    payloadDescriptor: payload === undefined
-      ? undefined
-      : { packetName: payload.packetName, contentType: payload.contentType }
+    payloadDescriptor:
+      payload === undefined
+        ? undefined
+        : { packetName: payload.packetName, contentType: payload.contentType }
   };
 }
 
@@ -1213,12 +1288,21 @@ export function encodeInstanceSpotHeader(
     route: {
       case_1: {
         targetNodeRid: toGeneratedRoutingId(targetNodeRid),
-        targetNodeGeneration, targetSpotId, authority, instanceIntent
+        targetNodeGeneration,
+        targetSpotId,
+        authority,
+        instanceIntent
       }
     },
     ...instanceOperation(
-      sourceNodeGeneration, sourceNodeRid, sourceSpotId, operationKind, operation,
-      replyRouteId, metadataFrame, payload
+      sourceNodeGeneration,
+      sourceNodeRid,
+      sourceSpotId,
+      operationKind,
+      operation,
+      replyRouteId,
+      metadataFrame,
+      payload
     )
   });
 }
@@ -1246,13 +1330,21 @@ export function encodeInstanceSpotActivationHeader(
       }
     },
     ...instanceOperation(
-      sourceNodeGeneration, sourceNodeRid, sourceSpotId, operationKind, operation,
-      replyRouteId, metadataFrame, payload
+      sourceNodeGeneration,
+      sourceNodeRid,
+      sourceSpotId,
+      operationKind,
+      operation,
+      replyRouteId,
+      metadataFrame,
+      payload
     )
   });
 }
 
-export function encodeUserSpotCreateHeader(record: Omit<ServiceUserSpotCreateRecord, 'kind'>): Buffer {
+export function encodeUserSpotCreateHeader(
+  record: Omit<ServiceUserSpotCreateRecord, 'kind'>
+): Buffer {
   return encodeServiceRecord(userSpotCreateCommand, { ...toGeneratedUserSpotCreate(record) });
 }
 
@@ -1260,15 +1352,22 @@ export function encodeActorCreateHeader(record: Omit<ServiceActorCreateRecord, '
   return encodeServiceRecord(actorCreateCommand, { ...toGeneratedActorCreate(record) });
 }
 
-export function encodeUserSpotCloseHeader(record: Omit<ServiceUserSpotCloseRecord, 'kind'>): Buffer {
+export function encodeUserSpotCloseHeader(
+  record: Omit<ServiceUserSpotCloseRecord, 'kind'>
+): Buffer {
   return encodeServiceRecord(userSpotCloseCommand, toGeneratedUserSpotClose(record));
 }
 
 function generatedMessageFollowRoute(value: ServiceMessageFollowRoute) {
   return value.kind === 'actor'
-    ? { case_1: { actor: generatedActorFence({
-        ...value, actor: { ...value.actor, nodeRid: value.targetNodeRid }
-      }) } }
+    ? {
+        case_1: {
+          actor: generatedActorFence({
+            ...value,
+            actor: { ...value.actor, nodeRid: value.targetNodeRid }
+          })
+        }
+      }
     : { case_2: { spot: generatedSpotFence(value) } };
 }
 
@@ -1277,12 +1376,19 @@ function fromGeneratedMessageFollowRoute(
 ): ServiceMessageFollowRoute {
   if (value.case_1 !== undefined) {
     const route = fromGeneratedActorFence(value.case_1.actor);
-    return { kind: 'actor', ...route, targetNodeRid: route.actor.nodeRid, actor: { ...route.actor, nodeRid: '' } };
+    return {
+      kind: 'actor',
+      ...route,
+      targetNodeRid: route.actor.nodeRid,
+      actor: { ...route.actor, nodeRid: '' }
+    };
   }
   return { kind: 'spot', ...fromGeneratedSpotFence(value.case_2!.spot) };
 }
 
-export function encodeMessageFollowHeader(record: Omit<ServiceMessageFollowRecord, 'kind'>): Buffer {
+export function encodeMessageFollowHeader(
+  record: Omit<ServiceMessageFollowRecord, 'kind'>
+): Buffer {
   return encodeServiceRecord(messageFollowCommand, {
     route: {
       ...record,
@@ -1300,7 +1406,8 @@ export function decodeStatefulHeader(value: ServiceWireValue): ServiceStatefulWi
     case 'spotSend':
     case 'spotRequest':
       return {
-        kind, ...(kind === 'spotRequest' ? { correlation } : {}),
+        kind,
+        ...(kind === 'spotRequest' ? { correlation } : {}),
         operation: operationId(body.operation),
         messageFollowHopCount: body.messageFollowHopCount as number,
         sourceSpotId: body.sourceSpotId as string,
@@ -1309,38 +1416,48 @@ export function decodeStatefulHeader(value: ServiceWireValue): ServiceStatefulWi
     case 'actorSend':
     case 'actorRequest': {
       const source = body.sourceActor as Omit<ServiceActorRef, 'nodeRid'> | undefined;
-      const bound = body.boundSessionTail as {
-        sourceSessionRid: Uint8Array;
-        sourceBindingGeneration: bigint;
-        sourceSessionSequence: bigint;
-      } | undefined;
+      const bound = body.boundSessionTail as
+        | {
+            sourceSessionRid: Uint8Array;
+            sourceBindingGeneration: bigint;
+            sourceSessionSequence: bigint;
+          }
+        | undefined;
       return {
-        kind, ...(kind === 'actorRequest' ? { correlation } : {}),
+        kind,
+        ...(kind === 'actorRequest' ? { correlation } : {}),
         operation: operationId(body.operation),
         messageFollowHopCount: body.messageFollowHopCount as number,
         ...(source === undefined ? {} : { sourceActor: { ...source, nodeRid: '' } }),
         target: fromGeneratedActorFence(body.targetActor as ReturnType<typeof generatedActorFence>),
-        ...(bound === undefined ? {} : {
-          boundSession: {
-            sessionRid: fromGeneratedRoutingId(bound.sourceSessionRid),
-            bindingGeneration: bound.sourceBindingGeneration,
-            sequence: bound.sourceSessionSequence
-          }
-        })
+        ...(bound === undefined
+          ? {}
+          : {
+              boundSession: {
+                sessionRid: fromGeneratedRoutingId(bound.sourceSessionRid),
+                bindingGeneration: bound.sourceBindingGeneration,
+                sequence: bound.sourceSessionSequence
+              }
+            })
       };
     }
     case 'logicalMulticast':
       return {
-        kind, channelName: body.channelName as string, topic: body.topic as string,
+        kind,
+        channelName: body.channelName as string,
+        topic: body.topic as string,
         sourceSpotId: body.sourceSpotId as string
       };
     case 'actorDestroy':
       return {
-        kind, correlation, actor: fromGeneratedActorFence(body.actor as ReturnType<typeof generatedActorFence>)
+        kind,
+        correlation,
+        actor: fromGeneratedActorFence(body.actor as ReturnType<typeof generatedActorFence>)
       };
     case 'actorJoin':
       return {
-        kind, correlation,
+        kind,
+        correlation,
         actor: fromGeneratedActorFence(body.actor as ReturnType<typeof generatedActorFence>),
         entry: body.entry as boolean,
         target: fromGeneratedSpotFence(body.targetSpot as ReturnType<typeof generatedSpotFence>)
@@ -1348,7 +1465,8 @@ export function decodeStatefulHeader(value: ServiceWireValue): ServiceStatefulWi
     case 'boundSessionSend': {
       const channel = body.channel as number | undefined;
       return {
-        kind, actor: fromGeneratedActorFence(body.actor as ReturnType<typeof generatedActorFence>),
+        kind,
+        actor: fromGeneratedActorFence(body.actor as ReturnType<typeof generatedActorFence>),
         expectedBindingGeneration: body.expectedBindingGeneration as bigint,
         ...(channel === undefined ? {} : { channel })
       };
@@ -1359,25 +1477,37 @@ export function decodeStatefulHeader(value: ServiceWireValue): ServiceStatefulWi
         case_2?: { retiredBindingGeneration: bigint };
       };
       return {
-        kind, correlation,
+        kind,
+        correlation,
         actor: fromGeneratedActorFence(body.actor as ReturnType<typeof generatedActorFence>),
         sessionRid: fromGeneratedRoutingId(body.sessionRid as Uint8Array),
-        binding: binding.case_1 === undefined
-          ? { state: 'tombstone', retiredGeneration: binding.case_2!.retiredBindingGeneration }
-          : { state: 'active', generation: binding.case_1.bindingGeneration }
+        binding:
+          binding.case_1 === undefined
+            ? { state: 'tombstone', retiredGeneration: binding.case_2!.retiredBindingGeneration }
+            : { state: 'active', generation: binding.case_1.bindingGeneration }
       };
     }
     case 'boundSessionClose':
       return {
-        kind, correlation,
-        actor: { actorId: body.actorId as string, generation: body.actorObjectGeneration as bigint },
-        session: fromGeneratedRetiredSession(body.session as ReturnType<typeof generatedRetiredSession>)
+        kind,
+        correlation,
+        actor: {
+          actorId: body.actorId as string,
+          generation: body.actorObjectGeneration as bigint
+        },
+        session: fromGeneratedRetiredSession(
+          body.session as ReturnType<typeof generatedRetiredSession>
+        )
       };
     case boundSessionReplacedCommand:
       return {
         kind,
-        actorAuthority: fromGeneratedActorFence(body.actorAuthority as ReturnType<typeof generatedActorFence>),
-        retiredSession: fromGeneratedRetiredSession(body.retiredSession as ReturnType<typeof generatedRetiredSession>)
+        actorAuthority: fromGeneratedActorFence(
+          body.actorAuthority as ReturnType<typeof generatedActorFence>
+        ),
+        retiredSession: fromGeneratedRetiredSession(
+          body.retiredSession as ReturnType<typeof generatedRetiredSession>
+        )
       };
     case 'instanceSpot':
       return instanceSpotFromWire(body);
@@ -1407,12 +1537,22 @@ export function decodeStatefulHeader(value: ServiceWireValue): ServiceStatefulWi
       };
       const source = fromGeneratedMessageFollowRoute(route.source);
       const target = fromGeneratedMessageFollowRoute(route.target);
-      const sameObject = source.kind === 'actor' && target.kind === 'actor'
-        ? source.actor.actorId === target.actor.actorId && source.actor.generation === target.actor.generation
-        : source.kind === 'spot' && target.kind === 'spot' &&
-          source.spot.spotId === target.spot.spotId && source.spot.generation === target.spot.generation;
+      const sameObject =
+        source.kind === 'actor' && target.kind === 'actor'
+          ? source.actor.actorId === target.actor.actorId &&
+            source.actor.generation === target.actor.generation
+          : source.kind === 'spot' &&
+            target.kind === 'spot' &&
+            source.spot.spotId === target.spot.spotId &&
+            source.spot.generation === target.spot.generation;
       if (!sameObject) fail('Message Follow source and target object identities differ.');
-      return { kind, ...route, source, target, originalOperation: operationId(route.originalOperation) };
+      return {
+        kind,
+        ...route,
+        source,
+        target,
+        originalOperation: operationId(route.originalOperation)
+      };
     }
     default:
       return fail(`Unsupported stateful command '${kind}'.`);
@@ -1433,7 +1573,9 @@ function instanceSpotSourceFromWire(body: ServiceWireValue): ServiceInstanceSpot
   };
 }
 
-function instanceSpotFromWire(body: ServiceWireValue): Extract<ServiceStatefulWireRecord, { kind: 'instanceSpot' }> {
+function instanceSpotFromWire(
+  body: ServiceWireValue
+): Extract<ServiceStatefulWireRecord, { kind: 'instanceSpot' }> {
   type InstanceDestination = {
     targetNodeRid: Uint8Array;
     targetNodeGeneration: bigint;
@@ -1441,7 +1583,10 @@ function instanceSpotFromWire(body: ServiceWireValue): Extract<ServiceStatefulWi
   };
   const route = body.route as {
     case_1?: InstanceDestination & {
-      authority: Omit<ServiceInstanceRouteFence, 'targetNodeRid' | 'targetNodeGeneration' | 'targetSpotId'>;
+      authority: Omit<
+        ServiceInstanceRouteFence,
+        'targetNodeRid' | 'targetNodeGeneration' | 'targetSpotId'
+      >;
       instanceIntent: boolean;
     };
     case_2?: InstanceDestination & {
@@ -1456,8 +1601,10 @@ function instanceSpotFromWire(body: ServiceWireValue): Extract<ServiceStatefulWi
     kind: 'instanceSpot' as const,
     ...instanceSpotSourceFromWire(body),
     operation: operationId(body.operation),
-    operationKind: body.operationKind === InstanceOperationKind.INSTANCE_OPERATION_KIND_SEND
-      ? 'send' as const : 'request' as const,
+    operationKind:
+      body.operationKind === InstanceOperationKind.INSTANCE_OPERATION_KIND_SEND
+        ? ('send' as const)
+        : ('request' as const),
     ...(replyRouteId === undefined ? {} : { replyRouteId })
   };
   const target = route.case_1 ?? route.case_2!;
@@ -1468,7 +1615,8 @@ function instanceSpotFromWire(body: ServiceWireValue): Extract<ServiceStatefulWi
   };
   return route.case_1 === undefined
     ? {
-        ...common, activation: 'missing',
+        ...common,
+        activation: 'missing',
         target: {
           ...destination,
           targetMeshName: route.case_2!.targetMeshName,
@@ -1478,7 +1626,9 @@ function instanceSpotFromWire(body: ServiceWireValue): Extract<ServiceStatefulWi
         deadlineUnixMs: route.case_2!.deadlineUnixMs
       }
     : {
-        ...common, activation: 'ready', instanceIntent: route.case_1.instanceIntent,
+        ...common,
+        activation: 'ready',
+        instanceIntent: route.case_1.instanceIntent,
         route: { ...destination, ...route.case_1.authority }
       };
 }
@@ -1495,9 +1645,10 @@ export function encodeStatefulReply(
     terminalResult: toWireTerminalResult(terminalResult),
     failureCode: toWireFailureCode(failureCode),
     tail: encodeReplyTail(tail),
-    payloadDescriptor: payload === undefined
-      ? undefined
-      : { packetName: payload.packetName, contentType: payload.contentType }
+    payloadDescriptor:
+      payload === undefined
+        ? undefined
+        : { packetName: payload.packetName, contentType: payload.contentType }
   });
 }
 
@@ -1515,43 +1666,69 @@ const relayStatuses = {
   alreadyTerminal: ReplyRelayAckStatus.REPLY_RELAY_ACK_STATUS_ALREADY_TERMINAL
 } as const;
 
-
 export function relocationObjectToWire(value: ServiceWireRelocationObject): ServiceWireValue {
   switch (value.kind) {
     case 'actor':
-      return { case_1: {
-        actorId: value.actorId,
-        actorObjectGeneration: value.objectGeneration,
-        expectedAuthorityOwnerGeneration: value.expectedAuthorityOwnerGeneration
-      } };
+      return {
+        case_1: {
+          actorId: value.actorId,
+          actorObjectGeneration: value.objectGeneration,
+          expectedAuthorityOwnerGeneration: value.expectedAuthorityOwnerGeneration
+        }
+      };
     case 'userSpot':
-      return { case_2: {
-        spotId: value.spotId,
-        spotObjectGeneration: value.objectGeneration,
-        expectedAuthorityOwnerGeneration: value.expectedAuthorityOwnerGeneration
-      } };
+      return {
+        case_2: {
+          spotId: value.spotId,
+          spotObjectGeneration: value.objectGeneration,
+          expectedAuthorityOwnerGeneration: value.expectedAuthorityOwnerGeneration
+        }
+      };
     case 'instanceSpot':
-      return { case_3: {
-        instanceType: value.stableType,
-        spotId: value.spotId,
-        objectGeneration: value.objectGeneration
-      } };
+      return {
+        case_3: {
+          instanceType: value.stableType,
+          spotId: value.spotId,
+          objectGeneration: value.objectGeneration
+        }
+      };
   }
 }
 
 export function relocationObjectFromWire(wire: ServiceWireValue): ServiceWireRelocationObject {
   if (wire.case_1 !== undefined) {
-    const value = wire.case_1 as {actorId: string; actorObjectGeneration: bigint; expectedAuthorityOwnerGeneration: bigint};
-    return { kind: 'actor', actorId: value.actorId, objectGeneration: value.actorObjectGeneration,
-      expectedAuthorityOwnerGeneration: value.expectedAuthorityOwnerGeneration };
+    const value = wire.case_1 as {
+      actorId: string;
+      actorObjectGeneration: bigint;
+      expectedAuthorityOwnerGeneration: bigint;
+    };
+    return {
+      kind: 'actor',
+      actorId: value.actorId,
+      objectGeneration: value.actorObjectGeneration,
+      expectedAuthorityOwnerGeneration: value.expectedAuthorityOwnerGeneration
+    };
   }
   if (wire.case_2 !== undefined) {
-    const value = wire.case_2 as {spotId: string; spotObjectGeneration: bigint; expectedAuthorityOwnerGeneration: bigint};
-    return { kind: 'userSpot', spotId: value.spotId, objectGeneration: value.spotObjectGeneration,
-      expectedAuthorityOwnerGeneration: value.expectedAuthorityOwnerGeneration };
+    const value = wire.case_2 as {
+      spotId: string;
+      spotObjectGeneration: bigint;
+      expectedAuthorityOwnerGeneration: bigint;
+    };
+    return {
+      kind: 'userSpot',
+      spotId: value.spotId,
+      objectGeneration: value.spotObjectGeneration,
+      expectedAuthorityOwnerGeneration: value.expectedAuthorityOwnerGeneration
+    };
   }
-  const value = wire.case_3 as {instanceType: string; spotId: string; objectGeneration: bigint};
-  return { kind: 'instanceSpot', stableType: value.instanceType, spotId: value.spotId, objectGeneration: value.objectGeneration };
+  const value = wire.case_3 as { instanceType: string; spotId: string; objectGeneration: bigint };
+  return {
+    kind: 'instanceSpot',
+    stableType: value.instanceType,
+    spotId: value.spotId,
+    objectGeneration: value.objectGeneration
+  };
 }
 
 export function encodeMaintenanceRelocationFrames(
@@ -1561,9 +1738,10 @@ export function encodeMaintenanceRelocationFrames(
   return encodeMaintenanceRelocationData(value).frame;
 }
 
-export function encodeMaintenanceRelocationData(
-  value: ServiceMaintenanceRelocationData
-): { frame: readonly Uint8Array[]; recordBytes: Uint8Array } {
+export function encodeMaintenanceRelocationData(value: ServiceMaintenanceRelocationData): {
+  frame: readonly Uint8Array[];
+  recordBytes: Uint8Array;
+} {
   const payload = value.frozenRecord.rawPayload;
   const command = relocationDataCommand;
   const body = {
@@ -1572,12 +1750,18 @@ export function encodeMaintenanceRelocationData(
     senderRole: relocationRoleCodes[value.senderRole],
     record: value.frozenRecord.wire
   };
-  validateServiceWireMessage('ServiceRecord', { [command]: body }, {
-    frameCount: payload === undefined ? 1 : 2,
-    payloadBytes: payload?.byteLength
-  });
+  validateServiceWireMessage(
+    'ServiceRecord',
+    { [command]: body },
+    {
+      frameCount: payload === undefined ? 1 : 2,
+      payloadBytes: payload?.byteLength
+    }
+  );
   const { bytes: head, fieldBytes: recordBytes } = encodeServiceWireMessageWithFieldBytes(
-    'ServiceRecord', { [command]: body }, 'FrozenRecord'
+    'ServiceRecord',
+    { [command]: body },
+    'FrozenRecord'
   );
   return { frame: payload === undefined ? [head] : [head, payload], recordBytes };
 }
@@ -1605,12 +1789,15 @@ export function encodeMaintenanceRelocationControl(
       });
     case 'ready':
     case 'failed':
-      return encodeCheckedRelocationHead(value.kind === 'ready' ? relocationReadyCommand : relocationFailedCommand, {
-        ...base,
-        target: toGeneratedTargetFence(value.target),
-        senderRole: relocationRoleCodes[value.senderRole],
-        failureCode: value.kind === 'failed' ? toWireFailureCode(value.failureCode) : undefined
-      });
+      return encodeCheckedRelocationHead(
+        value.kind === 'ready' ? relocationReadyCommand : relocationFailedCommand,
+        {
+          ...base,
+          target: toGeneratedTargetFence(value.target),
+          senderRole: relocationRoleCodes[value.senderRole],
+          failureCode: value.kind === 'failed' ? toWireFailureCode(value.failureCode) : undefined
+        }
+      );
     case 'cutover':
       return encodeCheckedRelocationHead(relocationCutoverCommand, {
         ...base,
@@ -1633,14 +1820,20 @@ function encodeCheckedRelocationHead(
   body: ServiceWireValue,
   payload?: Uint8Array
 ): Buffer {
-  validateServiceWireMessage('ServiceRecord', { [command]: body }, {
-    frameCount: payload === undefined ? 1 : 2,
-    payloadBytes: payload?.byteLength
-  });
+  validateServiceWireMessage(
+    'ServiceRecord',
+    { [command]: body },
+    {
+      frameCount: payload === undefined ? 1 : 2,
+      payloadBytes: payload?.byteLength
+    }
+  );
   return encodeServiceRecord(command, body);
 }
 
-export function decodeMaintenanceRelocationControl(frame: Uint8Array | readonly Uint8Array[]): ServiceMaintenanceRelocationControl {
+export function decodeMaintenanceRelocationControl(
+  frame: Uint8Array | readonly Uint8Array[]
+): ServiceMaintenanceRelocationControl {
   const parts = frame instanceof Uint8Array ? [frame] : frame;
   const { value, payload } = decodeServiceWireRecord(parts);
   const result = projectMaintenanceRelocationControl(value, payload);
@@ -1653,8 +1846,15 @@ export function projectMaintenanceRelocationControl(
   payload?: Uint8Array
 ): ServiceMaintenanceRelocationControl | undefined {
   const command = wire.command;
-  if (command !== relocationPrepareCommand && command !== relocationReadyCommand && command !== relocationFailedCommand &&
-      command !== relocationCutoverCommand && command !== relocationStateCommand && command !== relocationDataCommand) return undefined;
+  if (
+    command !== relocationPrepareCommand &&
+    command !== relocationReadyCommand &&
+    command !== relocationFailedCommand &&
+    command !== relocationCutoverCommand &&
+    command !== relocationStateCommand &&
+    command !== relocationDataCommand
+  )
+    return undefined;
   const value = wire[command] as ServiceWireValue;
   const base = {
     relocation: value.relocation as ServiceWireOperationId,
@@ -1682,45 +1882,72 @@ export function projectMaintenanceRelocationControl(
     const target = fromGeneratedTargetFence(value.target as GeneratedTargetFence);
     return command === relocationReadyCommand
       ? { kind: 'ready', ...base, target, senderRole }
-      : { kind: 'failed', ...base, target, senderRole, failureCode: fromWireFailureCode(value.failureCode as number) };
+      : {
+          kind: 'failed',
+          ...base,
+          target,
+          senderRole,
+          failureCode: fromWireFailureCode(value.failureCode as number)
+        };
   }
   if (command === relocationDataCommand) {
     const record = value.record as ServiceWireValue;
-    return { kind: 'data', ...base, senderRole,
-      frozenRecord: projectFrozenRecord(record, payload, receivedServiceWireBytes(record)!) };
+    return {
+      kind: 'data',
+      ...base,
+      senderRole,
+      frozenRecord: projectFrozenRecord(record, payload, receivedServiceWireBytes(record)!)
+    };
   }
   if (command === relocationCutoverCommand) {
     return {
-      kind: 'cutover', ...base, senderRole,
+      kind: 'cutover',
+      ...base,
+      senderRole,
       boundaryRecordCount: value.boundaryRecordCount as bigint,
       boundaryChecksumCrc32c: value.boundaryChecksumCrc32c as number
     };
   }
-  return { kind: 'state', ...base, senderRole,
+  return {
+    kind: 'state',
+    ...base,
+    senderRole,
     chunkOrdinal: value.chunkOrdinal as number,
     chunkData: value.chunkData as Uint8Array
   };
 }
 
-export function encodeMaintenanceReplyRelay(value: ServiceMaintenanceReplyRelay): readonly Uint8Array[] {
+export function encodeMaintenanceReplyRelay(
+  value: ServiceMaintenanceReplyRelay
+): readonly Uint8Array[] {
   const { payload } = value;
-  const head = encodeCheckedRelocationHead(replyRelayCommand, {
-    operation: value.operation,
-    replyRouteId: value.replyRouteId,
-    context: { case_2: {
-      ...toGeneratedRelocationBase(value),
-      participantId: value.participantId,
-      sequence: value.sequence
-    } },
-    terminalResult: toWireTerminalResult(value.terminalResult),
-    failureCode: toWireFailureCode(value.failureCode),
-    payloadDescriptor: payload === undefined ? undefined :
-      { packetName: payload.packetName, contentType: payload.contentType }
-  }, payload?.bytes);
+  const head = encodeCheckedRelocationHead(
+    replyRelayCommand,
+    {
+      operation: value.operation,
+      replyRouteId: value.replyRouteId,
+      context: {
+        case_2: {
+          ...toGeneratedRelocationBase(value),
+          participantId: value.participantId,
+          sequence: value.sequence
+        }
+      },
+      terminalResult: toWireTerminalResult(value.terminalResult),
+      failureCode: toWireFailureCode(value.failureCode),
+      payloadDescriptor:
+        payload === undefined
+          ? undefined
+          : { packetName: payload.packetName, contentType: payload.contentType }
+    },
+    payload?.bytes
+  );
   return payload === undefined ? [head] : [head, payload.bytes];
 }
 
-export function decodeMaintenanceReplyRelay(frames: readonly Uint8Array[]): ServiceMaintenanceReplyRelay {
+export function decodeMaintenanceReplyRelay(
+  frames: readonly Uint8Array[]
+): ServiceMaintenanceReplyRelay {
   const { value, payload } = decodeServiceWireRecord(frames);
   return projectMaintenanceReplyRelay(value, payload);
 }
@@ -1734,11 +1961,14 @@ export function projectMaintenanceReplyRelay(
   const context = (value.context as ServiceWireValue).case_2;
   if (context === undefined) fail('replyRelay context must be maintenanceRelocation.');
   const maintenance = context as ServiceWireValue;
-  const descriptor = value.payloadDescriptor as { packetName: string; contentType: string } | undefined;
+  const descriptor = value.payloadDescriptor as
+    { packetName: string; contentType: string } | undefined;
   return {
     relocation: maintenance.relocation as ServiceWireOperationId,
     targetAttemptGeneration: maintenance.targetAttemptGeneration as bigint,
-    coordinator: fromGeneratedCoordinatorFence(maintenance.coordinator as GeneratedCoordinatorFence),
+    coordinator: fromGeneratedCoordinatorFence(
+      maintenance.coordinator as GeneratedCoordinatorFence
+    ),
     operation: value.operation as ServiceWireOperationId,
     replyRouteId: value.replyRouteId as bigint,
     participantId: maintenance.participantId as bigint,
@@ -1758,15 +1988,20 @@ export function encodeMaintenanceReplyRelayAck(value: ServiceMaintenanceReplyRel
   });
 }
 
-export function projectMaintenanceReplyRelayAck(wire: ServiceWireValue): ServiceMaintenanceReplyRelayAck {
-  if (wire.command !== replyRelayAckCommand) fail('Expected a maintenance reply relay acknowledgement.');
+export function projectMaintenanceReplyRelayAck(
+  wire: ServiceWireValue
+): ServiceMaintenanceReplyRelayAck {
+  if (wire.command !== replyRelayAckCommand)
+    fail('Expected a maintenance reply relay acknowledgement.');
   const value = wire[replyRelayAckCommand] as ServiceWireValue;
   return {
     relocation: value.relocation as ServiceWireOperationId,
     coordinator: fromGeneratedCoordinatorFence(value.coordinator as GeneratedCoordinatorFence),
     operation: value.operation as ServiceWireOperationId,
     replyRouteId: value.replyRouteId as bigint,
-    requestSource: fromGeneratedRequestSourceFence(value.requestSource as GeneratedRequestSourceFence),
+    requestSource: fromGeneratedRequestSourceFence(
+      value.requestSource as GeneratedRequestSourceFence
+    ),
     status: value.status === relayStatuses.terminalReceived ? 'terminalReceived' : 'alreadyTerminal'
   };
 }
@@ -1787,7 +2022,7 @@ export const operationKindToWire = {
   [OperationKind.InstanceSpotRequest]: MeshOperationKind.MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST,
   [OperationKind.UserSpotCreate]: MeshOperationKind.MESH_OPERATION_KIND_USER_SPOT_CREATE,
   [OperationKind.UserSpotClose]: MeshOperationKind.MESH_OPERATION_KIND_USER_SPOT_CLOSE,
-  [OperationKind.ActorCreate]: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_CREATE,
+  [OperationKind.ActorCreate]: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_CREATE
 } as const;
 const operationKindFromWire = new Map<number, number>(
   Object.entries(operationKindToWire).map(([internal, wire]) => [wire, Number(internal)])
@@ -1805,7 +2040,7 @@ const replyOperationKinds = {
   instanceSpotRequest: OperationKind.InstanceSpotRequest,
   userSpotCreate: OperationKind.UserSpotCreate,
   userSpotClose: OperationKind.UserSpotClose,
-  actorCreate: OperationKind.ActorCreate,
+  actorCreate: OperationKind.ActorCreate
 } as const;
 
 export function decodeStatefulReply(
@@ -1838,23 +2073,34 @@ const userSpotCreateResultToWire = {
 } as const;
 type UserSpotCreateResultName = keyof typeof userSpotCreateResultToWire;
 const userSpotCreateResultFromWire = new Map<number, UserSpotCreateResultName>(
-  (Object.keys(userSpotCreateResultToWire) as UserSpotCreateResultName[])
-    .map((name) => [userSpotCreateResultToWire[name], name])
+  (Object.keys(userSpotCreateResultToWire) as UserSpotCreateResultName[]).map((name) => [
+    userSpotCreateResultToWire[name],
+    name
+  ])
 );
 
-function decodeReplyTail(body: ServiceWireValue, targetNodeRid: string): ServiceStatefulReplyTail | undefined {
+function decodeReplyTail(
+  body: ServiceWireValue,
+  targetNodeRid: string
+): ServiceStatefulReplyTail | undefined {
   const selectedCase = body.selectedCase as string;
   const tail = body[selectedCase] as ServiceWireValue;
   switch (selectedCase) {
     case 'case_2': {
       const join = tail.join as {
-        case_1?: { spotId: string; spotObjectGeneration: bigint; membershipEpoch: bigint; receiveChunkLimitBytes: number };
+        case_1?: {
+          spotId: string;
+          spotObjectGeneration: bigint;
+          membershipEpoch: bigint;
+          receiveChunkLimitBytes: number;
+        };
         case_2?: { spot?: { spotId: string; spotObjectGeneration: bigint } };
       };
       const accepted = join.case_1;
       if (accepted !== undefined) {
         return {
-          kind: 'actorJoin', joinResult: 0,
+          kind: 'actorJoin',
+          joinResult: 0,
           spot: { spotId: accepted.spotId, generation: accepted.spotObjectGeneration },
           membershipEpoch: accepted.membershipEpoch,
           receiveChunkLimitBytes: accepted.receiveChunkLimitBytes
@@ -1862,8 +2108,11 @@ function decodeReplyTail(body: ServiceWireValue, targetNodeRid: string): Service
       }
       const spot = join.case_2?.spot;
       return {
-        kind: 'actorJoin', joinResult: 1,
-        ...(spot === undefined ? {} : { spot: { spotId: spot.spotId, generation: spot.spotObjectGeneration } })
+        kind: 'actorJoin',
+        joinResult: 1,
+        ...(spot === undefined
+          ? {}
+          : { spot: { spotId: spot.spotId, generation: spot.spotObjectGeneration } })
       };
     }
     case 'case_3':
@@ -1891,17 +2140,23 @@ function decodeReplyTail(body: ServiceWireValue, targetNodeRid: string): Service
       const actor = creation.case_1 ?? creation.case_2;
       return {
         kind: 'actorCreate',
-        createResult: creation.case_1 !== undefined ? 'existing' : actor !== undefined ? 'created' : 'rejected',
+        createResult:
+          creation.case_1 !== undefined ? 'existing' : actor !== undefined ? 'created' : 'rejected',
         ...(actor === undefined
           ? {}
-          : { actor: { nodeRid: targetNodeRid, actorId: actor.actorId, generation: actor.actorObjectGeneration } })
+          : {
+              actor: {
+                nodeRid: targetNodeRid,
+                actorId: actor.actorId,
+                generation: actor.actorObjectGeneration
+              }
+            })
       };
     }
     default:
       return undefined;
   }
 }
-
 
 export function sessionBindingFromWire(
   actor: ServiceActorRef,
@@ -1928,41 +2183,65 @@ export function sessionBindingFromWire(
 function encodeReplyTail(tail: ServiceStatefulReplyTail | undefined): ServiceWireValue {
   switch (tail?.kind) {
     case 'actorJoin': {
-      const spot = tail.spot === undefined ? undefined : {
-        spotId: tail.spot.spotId, spotObjectGeneration: tail.spot.generation
+      const spot =
+        tail.spot === undefined
+          ? undefined
+          : {
+              spotId: tail.spot.spotId,
+              spotObjectGeneration: tail.spot.generation
+            };
+      return {
+        case_2: {
+          join:
+            tail.joinResult === 0
+              ? {
+                  case_1: {
+                    ...spot,
+                    membershipEpoch: tail.membershipEpoch,
+                    receiveChunkLimitBytes: tail.receiveChunkLimitBytes ?? 0
+                  }
+                }
+              : { case_2: { spot } }
+        }
       };
-      return { case_2: { join: tail.joinResult === 0
-        ? { case_1: {
-            ...spot,
-            membershipEpoch: tail.membershipEpoch,
-            receiveChunkLimitBytes: tail.receiveChunkLimitBytes ?? 0
-          } }
-        : { case_2: { spot } }
-      } };
     }
     case 'streamBind':
-      return { case_3: {
-        bindingGeneration: tail.bindingGeneration,
-        authorityOwnerGeneration: tail.authorityOwnerGeneration
-      } };
+      return {
+        case_3: {
+          bindingGeneration: tail.bindingGeneration,
+          authorityOwnerGeneration: tail.authorityOwnerGeneration
+        }
+      };
     case 'streamBindRejected':
       return { case_4: { rejectionMessage: tail.rejectionMessage } };
     case 'userSpotCreate':
-      return { case_5: {
-        createResult: userSpotCreateResultToWire[tail.createResult],
-        spotId: tail.spotId,
-        spotObjectGeneration: tail.objectGeneration
-      } };
+      return {
+        case_5: {
+          createResult: userSpotCreateResultToWire[tail.createResult],
+          spotId: tail.spotId,
+          spotObjectGeneration: tail.objectGeneration
+        }
+      };
     case 'userSpotClose':
       return { case_6: { closed: tail.closed } };
     case 'actorCreate': {
-      const actor = tail.actor === undefined ? undefined : {
-        actorId: tail.actor.actorId, actorObjectGeneration: tail.actor.generation
+      const actor =
+        tail.actor === undefined
+          ? undefined
+          : {
+              actorId: tail.actor.actorId,
+              actorObjectGeneration: tail.actor.generation
+            };
+      return {
+        case_7: {
+          creation:
+            tail.createResult === 'existing'
+              ? { case_1: actor }
+              : tail.createResult === 'created'
+                ? { case_2: actor }
+                : { case_3: {} }
+        }
       };
-      return { case_7: { creation: tail.createResult === 'existing'
-        ? { case_1: actor }
-        : tail.createResult === 'created' ? { case_2: actor } : { case_3: {} }
-      } };
     }
     default:
       return { otherwiseCase: {} };
@@ -1975,12 +2254,9 @@ function payloadBuffer(payload: Uint8Array): Buffer {
     : Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
 }
 
-
 function fail(message: string): never {
   throw new ServiceWireProtocolError(message);
 }
-
-
 
 export function freezeReadyInstanceSpot(
   source: ServiceWireRequestSourceFence,
@@ -1991,26 +2267,37 @@ export function freezeReadyInstanceSpot(
   const identity = toGeneratedRequestSourceFence(source);
   const { targetNodeRid, targetNodeGeneration, targetSpotId, ...authority } = value.route;
   const request = value.operationKind === 'request';
-  return projectFrozenRecord({
-    source: value.sourceSpotId === undefined
-      ? { case_1: identity }
-      : { case_2: { ...identity, sourceSpotId: value.sourceSpotId } },
-    metadata: metadataFrame,
-    operationId: request ? value.operation : undefined,
-    operationKind: request ? operationKindToWire[OperationKind.InstanceSpotRequest] : undefined,
-    replyRoute: request ? { case_5: { replyRouteId: value.replyRouteId } } : undefined,
-    body: { case_14: {
-      route: { case_1: {
-        targetNodeRid: toGeneratedRoutingId(targetNodeRid),
-        targetNodeGeneration, targetSpotId, authority, instanceIntent: value.instanceIntent
-      } },
-      sourceNodeGeneration: value.sourceNodeGeneration,
-      operationKind: request
-        ? InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST
-        : InstanceOperationKind.INSTANCE_OPERATION_KIND_SEND,
-      payloadDescriptor: { packetName: payload.packetName, contentType: payload.contentType }
-    } }
-  }, payload.payload);
+  return projectFrozenRecord(
+    {
+      source:
+        value.sourceSpotId === undefined
+          ? { case_1: identity }
+          : { case_2: { ...identity, sourceSpotId: value.sourceSpotId } },
+      metadata: metadataFrame,
+      operationId: request ? value.operation : undefined,
+      operationKind: request ? operationKindToWire[OperationKind.InstanceSpotRequest] : undefined,
+      replyRoute: request ? { case_5: { replyRouteId: value.replyRouteId } } : undefined,
+      body: {
+        case_14: {
+          route: {
+            case_1: {
+              targetNodeRid: toGeneratedRoutingId(targetNodeRid),
+              targetNodeGeneration,
+              targetSpotId,
+              authority,
+              instanceIntent: value.instanceIntent
+            }
+          },
+          sourceNodeGeneration: value.sourceNodeGeneration,
+          operationKind: request
+            ? InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST
+            : InstanceOperationKind.INSTANCE_OPERATION_KIND_SEND,
+          payloadDescriptor: { packetName: payload.packetName, contentType: payload.contentType }
+        }
+      }
+    },
+    payload.payload
+  );
 }
 
 export function projectRelocationSavedWork(
@@ -2023,7 +2310,9 @@ export function projectRelocationSavedWork(
 }
 
 function firstWireCase(wire: ServiceWireValue): readonly [name: string, value: ServiceWireValue] {
-  const name = Object.keys(wire).find((key) => key.startsWith('case_') || key === 'joinRelocationSavedWork');
+  const name = Object.keys(wire).find(
+    (key) => key.startsWith('case_') || key === 'joinRelocationSavedWork'
+  );
   if (name === undefined) fail('Missing frozen record case.');
   return [name, wire[name] as ServiceWireValue];
 }
@@ -2035,24 +2324,30 @@ function projectFrozenRecord(
   attachment?: ServiceWireSavedWorkAttachment
 ): ServiceWireFrozenRecord {
   const [, sourceValue] = firstWireCase(wire.source as ServiceWireValue);
-  const source = fromGeneratedRequestSourceFence(sourceValue as unknown as GeneratedRequestSourceFence);
+  const source = fromGeneratedRequestSourceFence(
+    sourceValue as unknown as GeneratedRequestSourceFence
+  );
   const [recordCase, record] = firstWireCase(wire.body as ServiceWireValue);
   const sourceSpotId = sourceValue.sourceSpotId as string | undefined;
   const operation = wire.operationId as ServiceWireOperationId | undefined;
   const replyRoute = wire.replyRoute as ServiceWireValue | undefined;
-  const replyRouteId = replyRoute === undefined ? undefined :
-    firstWireCase(replyRoute)[1].replyRouteId as bigint;
-  const descriptor = record.payloadDescriptor as { packetName: string; contentType: string } | undefined;
+  const replyRouteId =
+    replyRoute === undefined ? undefined : (firstWireCase(replyRoute)[1].replyRouteId as bigint);
+  const descriptor = record.payloadDescriptor as
+    { packetName: string; contentType: string } | undefined;
   const metadata = wire.metadata as ServiceMetadataWire | undefined;
   const followHop = metadata?.items.find(({ key }) => key === '__zlink.messageFollowHopCount');
   const operationId = operation ?? { high: 0n, low: 0n };
-  const instanceSpot = recordCase === 'case_14' ? instanceSpotFromWire({
-    ...record,
-    sourceNodeRid: sourceValue.sourceNodeRid,
-    sourceSpotId,
-    operation: operationId,
-    replyRoute: replyRouteId === undefined ? undefined : { replyRouteId }
-  }) : undefined;
+  const instanceSpot =
+    recordCase === 'case_14'
+      ? instanceSpotFromWire({
+          ...record,
+          sourceNodeRid: sourceValue.sourceNodeRid,
+          sourceSpotId,
+          operation: operationId,
+          replyRoute: replyRouteId === undefined ? undefined : { replyRouteId }
+        })
+      : undefined;
   const actor = record.targetActor as ServiceWireValue | undefined;
   const spot = record.targetSpot as ServiceWireValue | undefined;
   let target: ServiceWireFrozenRecord['target'];
@@ -2064,24 +2359,37 @@ function projectFrozenRecord(
       authorityOwnerGeneration: fence.expectedAuthorityOwnerGeneration as bigint,
       ownerLeaseGeneration: fence.expectedOwnerLeaseGeneration as bigint
     };
-    target = actor === undefined
-      ? { ...authority, kind: 'spot', spotId: fence.spotId as string,
-          generation: fence.spotObjectGeneration as bigint }
-      : { ...authority, kind: 'actor', actorId: fence.actorId as string,
-          generation: fence.actorObjectGeneration as bigint };
+    target =
+      actor === undefined
+        ? {
+            ...authority,
+            kind: 'spot',
+            spotId: fence.spotId as string,
+            generation: fence.spotObjectGeneration as bigint
+          }
+        : {
+            ...authority,
+            kind: 'actor',
+            actorId: fence.actorId as string,
+            generation: fence.actorObjectGeneration as bigint
+          };
   }
   return {
     source,
     ...(metadata === undefined ? {} : { metadataFrame: metadata }),
     ...(followHop === undefined ? {} : { messageFollowHopCount: Number(followHop.value) }),
     operationId,
-    operationKind: wire.operationKind === undefined ? 0 :
-      operationKindFromWire.get(wire.operationKind as number)!,
+    operationKind:
+      wire.operationKind === undefined
+        ? 0
+        : operationKindFromWire.get(wire.operationKind as number)!,
     ...(replyRouteId === undefined ? {} : { replyRouteId }),
     ...(target === undefined ? {} : { target }),
-    ...(descriptor === undefined || payload === undefined ? {} : {
-      applicationPayload: { ...descriptor, bytes: payload }
-    }),
+    ...(descriptor === undefined || payload === undefined
+      ? {}
+      : {
+          applicationPayload: { ...descriptor, bytes: payload }
+        }),
     ...(instanceSpot?.activation === 'ready' ? { instanceSpot } : {}),
     wire,
     ...(recordBytes === undefined ? {} : { recordBytes }),
@@ -2106,21 +2414,26 @@ export function encodeServiceWireFrozenActorApplicationRecord(input: {
 }): ServiceWireFrozenRecord {
   const request = input.replyRouteId !== undefined;
   const { target, payload } = input;
-  return projectFrozenRecord({
-    source: { case_1: toGeneratedRequestSourceFence(input.source) },
-    operationId: input.operationId,
-    operationKind: request ? operationKindToWire[OperationKind.ActorRequest] : undefined,
-    replyRoute: request ? { case_4: { replyRouteId: input.replyRouteId } } : undefined,
-    body: { [request ? 'case_10' : 'case_9']: {
-      targetActor: {
-        actorId: target.actorId,
-        actorObjectGeneration: target.objectGeneration,
-        targetNodeRid: toGeneratedRoutingId(target.nodeRid),
-        targetNodeGeneration: target.nodeGeneration,
-        expectedAuthorityOwnerGeneration: target.authorityOwnerGeneration,
-        expectedOwnerLeaseGeneration: target.ownerLeaseGeneration
-      },
-      payloadDescriptor: { packetName: payload.packetName, contentType: payload.contentType }
-    } }
-  }, payload.bytes);
+  return projectFrozenRecord(
+    {
+      source: { case_1: toGeneratedRequestSourceFence(input.source) },
+      operationId: input.operationId,
+      operationKind: request ? operationKindToWire[OperationKind.ActorRequest] : undefined,
+      replyRoute: request ? { case_4: { replyRouteId: input.replyRouteId } } : undefined,
+      body: {
+        [request ? 'case_10' : 'case_9']: {
+          targetActor: {
+            actorId: target.actorId,
+            actorObjectGeneration: target.objectGeneration,
+            targetNodeRid: toGeneratedRoutingId(target.nodeRid),
+            targetNodeGeneration: target.nodeGeneration,
+            expectedAuthorityOwnerGeneration: target.authorityOwnerGeneration,
+            expectedOwnerLeaseGeneration: target.ownerLeaseGeneration
+          },
+          payloadDescriptor: { packetName: payload.packetName, contentType: payload.contentType }
+        }
+      }
+    },
+    payload.bytes
+  );
 }

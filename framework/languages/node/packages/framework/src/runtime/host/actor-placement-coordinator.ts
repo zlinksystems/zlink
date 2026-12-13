@@ -312,7 +312,10 @@ export class ZLinkActorPlacementCoordinator {
           excludedHostRuns.set(encodeRoutingIdStorageHex(target.nodeRid), target.nodeGeneration);
           continue;
         }
-        if (remote.terminalResult !== RequestResult.Ok || remote.failureCode !== ServiceWireFrameworkErrorCode.none) {
+        if (
+          remote.terminalResult !== RequestResult.Ok ||
+          remote.failureCode !== ServiceWireFrameworkErrorCode.none
+        ) {
           //  Classify the (terminal, fine failure code) pair via the shared
           //  ownership-aware translator instead of collapsing every non-OK
           //  remote create to InternalFailure (spec 32-framework-error-model:
@@ -736,22 +739,25 @@ function encodeActorTerminal(terminal: ActorTerminal): Buffer {
   return encodeCreationOperationTerminal({
     terminalResult: RequestResult.Ok,
     failureCode: ServiceWireFrameworkErrorCode.none,
-    creation: terminal.result === 'rejected'
-      ? { createResult: 'rejected' }
+    creation:
+      terminal.result === 'rejected'
+        ? { createResult: 'rejected' }
+        : {
+            createResult: 'created',
+            actor: {
+              actorId: terminal.actor.actorId,
+              objectGeneration: terminal.actor.objectGeneration
+            }
+          },
+    ...(terminal.reply === undefined
+      ? {}
       : {
-          createResult: 'created',
-          actor: {
-            actorId: terminal.actor.actorId,
-            objectGeneration: terminal.actor.objectGeneration
+          applicationPayload: {
+            packetName: 'ZLinkFrameworkActorCreateReply',
+            contentType: 'application/octet-stream',
+            payload: terminal.reply
           }
-        },
-    ...(terminal.reply === undefined ? {} : {
-      applicationPayload: {
-        packetName: 'ZLinkFrameworkActorCreateReply',
-        contentType: 'application/octet-stream',
-        payload: terminal.reply
-      }
-    })
+        })
   });
 }
 

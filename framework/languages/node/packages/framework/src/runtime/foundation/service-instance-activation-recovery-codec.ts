@@ -1,9 +1,6 @@
 import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '../../contracts';
 import { zlink } from '../protocol/generated/service-wire-v1';
-import {
-  openDurable,
-  sealDurable
-} from '../protocol/generated/service_wire_validator.generated';
+import { openDurable, sealDurable } from '../protocol/generated/service_wire_validator.generated';
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
 import type { ServiceMetadataWire } from './service-metadata-codec';
 import type { ServiceInstanceActivationTarget } from './service-stateful-wire-codec';
@@ -74,12 +71,12 @@ export function decodeInstanceActivationRecoveryEnvelope(
   try {
     return decodeStoredInstanceActivation(encoded);
   } catch (error) {
-    if (
-      !(error instanceof TypeError ||
-        error instanceof RangeError ||
-        error instanceof ServiceWireParseError ||
-        error instanceof ServiceWireValidationError)
-    ) {
+    if (!(
+      error instanceof TypeError ||
+      error instanceof RangeError ||
+      error instanceof ServiceWireParseError ||
+      error instanceof ServiceWireValidationError
+    )) {
       throw error;
     }
     throw new ZLinkFrameworkException(
@@ -95,11 +92,14 @@ function decodeStoredInstanceActivation(
 ): ServiceInstanceActivationRecoveryEnvelope {
   const envelope = openDurable(message, encoded);
   if ('rule' in envelope) {
-    throw new TypeError(`Invalid Instance activation recovery envelope (${envelope.rule} ${envelope.field}).`);
+    throw new TypeError(
+      `Invalid Instance activation recovery envelope (${envelope.rule} ${envelope.field}).`
+    );
   }
   const value = parseServiceWireMessage(message, envelope.body);
   validateServiceWireMessage(message, value, {});
-  const descriptor = value.payloadDescriptor as Omit<ServiceApplicationPayload, 'payload'> | undefined;
+  const descriptor = value.payloadDescriptor as
+    Omit<ServiceApplicationPayload, 'payload'> | undefined;
   if (descriptor === undefined) {
     throw new TypeError('Instance activation recovery is missing the application payload.');
   }

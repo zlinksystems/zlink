@@ -526,6 +526,7 @@ const BOUNDARY_WIRE_TERMINAL_RESULTS = new Set<number>(ServiceWireBoundaryTermin
 export function isCanonicalWireReplyTerminal(terminalResult: number, failureCode: number): boolean {
   if (terminalResult === RequestResult.Ok)
     return failureCode === ServiceWireFrameworkErrorCode.none;
-  if (BOUNDARY_WIRE_TERMINAL_RESULTS.has(terminalResult)) return failureCode === ServiceWireFrameworkErrorCode.none;
+  if (BOUNDARY_WIRE_TERMINAL_RESULTS.has(terminalResult))
+    return failureCode === ServiceWireFrameworkErrorCode.none;
   return internalFrameworkErrorKindFromWireReply(terminalResult, failureCode) !== undefined;
 }

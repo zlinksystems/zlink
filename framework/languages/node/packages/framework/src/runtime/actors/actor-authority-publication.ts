@@ -112,7 +112,10 @@ export async function publishInitialActorAuthority(
     requireActorAuthority(completed.ready, identity);
     return completed.ready;
   } catch (error) {
-    if (error instanceof ZLinkFrameworkException && error.kind === ZLinkFrameworkErrorKind.DataLost) {
+    if (
+      error instanceof ZLinkFrameworkException &&
+      error.kind === ZLinkFrameworkErrorKind.DataLost
+    ) {
       throw error;
     }
     const aborted = await store.abort(

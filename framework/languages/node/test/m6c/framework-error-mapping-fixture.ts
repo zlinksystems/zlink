@@ -3,7 +3,10 @@ import type { ZLinkFrameworkErrorKind } from '../../packages/framework/src/contr
 import { wireDirectory } from '../../scripts/wire-paths';
 
 export const frameworkErrorMappingFixture = require(
-  resolve(wireDirectory, '../../languages/node/test/contract/helpers/framework-error-mapping-fixture')
+  resolve(
+    wireDirectory,
+    '../../languages/node/test/contract/helpers/framework-error-mapping-fixture'
+  )
 ) as {
   send: {
     kind: keyof typeof ZLinkFrameworkErrorKind;

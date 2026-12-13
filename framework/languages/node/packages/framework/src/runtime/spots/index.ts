@@ -116,7 +116,10 @@ import type { ZLinkActorHandoffPacket } from '../actors/actor-handoff';
 import { decodeRemoteActorRef } from './spot-remote-codec';
 import { encodeRoutingIdStorageHex } from '../routing-id';
 import type { CanonicalActorJoinRecovery } from '../foundation/actor-join-recovery-codec';
-import { JSON_CONTENT_TYPE, SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE } from '../foundation/service-wire-constants';
+import {
+  JSON_CONTENT_TYPE,
+  SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+} from '../foundation/service-wire-constants';
 
 export { ZLinkSpotSerialTurnExecutor } from './spot-serial-turn-executor';
 export { ZLinkSpotSerialExecutor } from './spot-serial-executor';

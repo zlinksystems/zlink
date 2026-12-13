@@ -1284,9 +1284,11 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
       ) {
         throw meshRequestFailure(meshName, completion.terminalResult, completion.failureCode);
       }
-      if (completion.parts.length === 0 &&
-          (completion.operationKind === OperationKind.NodeRequest ||
-           completion.operationKind === OperationKind.ChannelRequest)) {
+      if (
+        completion.parts.length === 0 &&
+        (completion.operationKind === OperationKind.NodeRequest ||
+          completion.operationKind === OperationKind.ChannelRequest)
+      ) {
         return undefined as TReply;
       }
       return decodeChannelReply<TReply>(completion.parts, this.codecs, replyType, requestName);

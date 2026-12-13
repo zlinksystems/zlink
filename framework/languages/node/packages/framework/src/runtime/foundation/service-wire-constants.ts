@@ -62,7 +62,7 @@ const terminalResults = {
   [RequestResult.InvalidArgument]: RequestTerminalResult.REQUEST_TERMINAL_RESULT_INVALID_ARGUMENT,
   [RequestResult.InvalidState]: RequestTerminalResult.REQUEST_TERMINAL_RESULT_INVALID_STATE,
   [RequestResult.NotSupported]: RequestTerminalResult.REQUEST_TERMINAL_RESULT_NOT_SUPPORTED,
-  [RequestResult.Backpressured]: RequestTerminalResult.REQUEST_TERMINAL_RESULT_BACKPRESSURED,
+  [RequestResult.Backpressured]: RequestTerminalResult.REQUEST_TERMINAL_RESULT_BACKPRESSURED
 } satisfies Record<RequestResult, zlink.framework.service.v1.RequestTerminalResult>;
 
 const terminalResultToWire = new Map<number, number>(
@@ -81,7 +81,8 @@ export const ServiceWireFrameworkErrorCode = {
   actorSessionNotBound: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_SESSION_NOT_BOUND,
   handlerNotFound: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_HANDLER_NOT_FOUND,
   routeHandlerNotFound: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_HANDLER_NOT_FOUND,
-  actorDispatchHandlerNotFound: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_DISPATCH_HANDLER_NOT_FOUND,
+  actorDispatchHandlerNotFound:
+    FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_DISPATCH_HANDLER_NOT_FOUND,
   payloadDecodeFailed: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_PAYLOAD_DECODE_FAILED,
   routeNotConnected: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED,
   requestTargetNotFound: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND,
@@ -95,14 +96,16 @@ export const ServiceWireFrameworkErrorCode = {
   actorCreateRejected: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_CREATE_REJECTED,
   spotGenerationStale: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE,
   spotMoving: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING,
-  relocationDataLost: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST,
+  relocationDataLost: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST
 } as const;
 
 const terminalResultFromWire = new Map<number, number>(
   Array.from(terminalResultToWire, ([internal, wire]) => [wire, internal])
 );
 export function toWireTerminalResult(result: number): number {
-  return terminalResultToWire.get(result) ?? RequestTerminalResult.REQUEST_TERMINAL_RESULT_UNSPECIFIED;
+  return (
+    terminalResultToWire.get(result) ?? RequestTerminalResult.REQUEST_TERMINAL_RESULT_UNSPECIFIED
+  );
 }
 
 export function fromWireTerminalResult(result: number): number {
@@ -153,5 +156,5 @@ export const ServiceWireExactTerminalByFailureCode = {
   [ServiceWireFrameworkErrorCode.actorCreateRejected]: RequestResult.Rejected,
   [ServiceWireFrameworkErrorCode.spotGenerationStale]: RequestResult.Conflict,
   [ServiceWireFrameworkErrorCode.spotMoving]: RequestResult.Conflict,
-  [ServiceWireFrameworkErrorCode.relocationDataLost]: RequestResult.InternalError,
+  [ServiceWireFrameworkErrorCode.relocationDataLost]: RequestResult.InternalError
 } as const;

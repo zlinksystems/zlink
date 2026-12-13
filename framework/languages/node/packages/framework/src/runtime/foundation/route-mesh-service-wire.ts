@@ -1,5 +1,9 @@
 import { zlink } from '../protocol/generated/service-wire-v1';
-import { BOUNDS, COMMANDS, CONSTANTS } from '../protocol/generated/service_wire_validator.generated';
+import {
+  BOUNDS,
+  COMMANDS,
+  CONSTANTS
+} from '../protocol/generated/service_wire_validator.generated';
 import { serviceWireCase, ServiceWireCommand } from './service-wire-constants';
 import { ServiceWireProtocolError } from './service-wire-m6a-codec';
 import {
@@ -14,8 +18,13 @@ import type {
   ServiceStatefulCapability
 } from './service-topology-registry';
 
-const { InstanceOperationKind, RuntimeState, ObjectRole, StatefulObjectKind, RelocationPolicyKind } =
-  zlink.framework.service.v1;
+const {
+  InstanceOperationKind,
+  RuntimeState,
+  ObjectRole,
+  StatefulObjectKind,
+  RelocationPolicyKind
+} = zlink.framework.service.v1;
 const helloCommand = serviceWireCase(COMMANDS.hello);
 const admitCommand = serviceWireCase(COMMANDS.admit);
 const updateCommand = serviceWireCase(COMMANDS.update);
@@ -46,9 +55,12 @@ const policyByWire = {
   [RelocationPolicyKind.RELOCATION_POLICY_KIND_SNAPSHOT]: 'snapshot'
 } as const;
 
-function byWireName<T extends string>(values: Readonly<Record<number, T>>): Readonly<Record<T, number>> {
-  return Object.fromEntries(Object.entries(values).map(([code, name]) => [name, Number(code)])) as
-    Readonly<Record<T, number>>;
+function byWireName<T extends string>(
+  values: Readonly<Record<number, T>>
+): Readonly<Record<T, number>> {
+  return Object.fromEntries(
+    Object.entries(values).map(([code, name]) => [name, Number(code)])
+  ) as Readonly<Record<T, number>>;
 }
 
 const stateToWire = byWireName(stateByWire);
@@ -83,10 +95,13 @@ export function serviceRecordCommand(wire: ServiceWireValue): number | undefined
 export function serviceRecordCorrelation(wire: ServiceWireValue): bigint | undefined {
   const name = wire.command as CommandName;
   const body = wire[name] as ServiceWireValue | undefined;
-  const candidate = name === instanceOperationCommand
-    ? (body?.replyRoute as ServiceWireValue | undefined)?.replyRouteId
-    : body?.correlation;
-  return typeof candidate === 'bigint' && candidate > 0n && candidate <= BOUNDS.signed64Max ? candidate : undefined;
+  const candidate =
+    name === instanceOperationCommand
+      ? (body?.replyRoute as ServiceWireValue | undefined)?.replyRouteId
+      : body?.correlation;
+  return typeof candidate === 'bigint' && candidate > 0n && candidate <= BOUNDS.signed64Max
+    ? candidate
+    : undefined;
 }
 
 export function decodeRouteMeshIngress(
@@ -96,10 +111,13 @@ export function decodeRouteMeshIngress(
   const { value: wire, payload } = decodeServiceWireRecord(parts);
   const name = wire.command as CommandName;
   const definition = commandDefinitions.get(name)!;
-  const transfer = definition.transfer === 'operationKind'
-    ? ((wire[name] as ServiceWireValue).operationKind === InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST
-      ? 'request' : 'send')
-    : definition.transfer;
+  const transfer =
+    definition.transfer === 'operationKind'
+      ? (wire[name] as ServiceWireValue).operationKind ===
+        InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST
+        ? 'request'
+        : 'send'
+      : definition.transfer;
   if (transfer !== (request ? 'request' : 'send')) {
     throw new RouteMeshCategoryError(wire);
   }
@@ -110,9 +128,12 @@ export function encodeRouteMeshAdmission(
   command: number,
   descriptor: ServiceNodeDescriptor
 ): Buffer {
-  const name = command === ServiceWireCommand.hello ? helloCommand
-    : command === ServiceWireCommand.admit ? admitCommand
-    : updateCommand;
+  const name =
+    command === ServiceWireCommand.hello
+      ? helloCommand
+      : command === ServiceWireCommand.admit
+        ? admitCommand
+        : updateCommand;
   const extension = {
     runtimeState: stateToWire[descriptor.state === 'retiring' ? 'draining' : descriptor.state],
     applicationVersion: descriptor.applicationVersion,
@@ -159,9 +180,11 @@ export function routeMeshDescriptor(
   sourceRid: string
 ): ServiceNodeDescriptor {
   const name = wire.command as AdmissionCommand;
-  const value = (wire[name] as {
-    admission: Admission;
-  }).admission.case_1?.routeMesh;
+  const value = (
+    wire[name] as {
+      admission: Admission;
+    }
+  ).admission.case_1?.routeMesh;
   if (value == null) throw new ServiceWireProtocolError('Expected a RouteMesh admission.');
   const extension = value.extension!;
   return {
@@ -181,9 +204,13 @@ export function routeMeshDescriptor(
     protocolCapabilities: extension.protocolCapabilities!.items!,
     spotTypes: extension.spotTypes!.items ?? [],
     statefulCapabilities: (extension.statefulCapabilities!.items ?? []).map((entry) => ({
-      objectKind: kindByWire[entry.objectKind as keyof typeof kindByWire] as ServiceStatefulCapability['objectKind'],
+      objectKind: kindByWire[
+        entry.objectKind as keyof typeof kindByWire
+      ] as ServiceStatefulCapability['objectKind'],
       stableType: entry.type!,
-      policy: policyByWire[entry.relocationPolicy as keyof typeof policyByWire] as ServiceStatefulCapability['policy']
+      policy: policyByWire[
+        entry.relocationPolicy as keyof typeof policyByWire
+      ] as ServiceStatefulCapability['policy']
     })),
     objectRole: roleByWire[extension.objectRole as keyof typeof roleByWire] as ServiceObjectRole,
     placementWeight: extension.placementWeight!,

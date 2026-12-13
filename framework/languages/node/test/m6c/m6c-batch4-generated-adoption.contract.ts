@@ -1,4 +1,10 @@
-import { encodeSavedWork, frameSavedWork, readRelocationStream, readSavedWork, savedWorkStream } from './relocation-stream-fixture';
+import {
+  encodeSavedWork,
+  frameSavedWork,
+  readRelocationStream,
+  readSavedWork,
+  savedWorkStream
+} from './relocation-stream-fixture';
 import { encodeServiceRelocationEnvelope } from '../../packages/framework/src/runtime/foundation/service-relocation-runtime';
 import type { ServiceWireFrozenRecord } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
 import { goldenPath } from '../../scripts/wire-paths';
@@ -83,7 +89,11 @@ for (const name of ['user-spot-create', 'user-spot-close', 'actor-create']) {
           if (entry.layer === 'parse') return error instanceof ServiceWireParseError;
           const field = rejectedCreationFields[entry.name];
           assert.ok(field);
-          return error instanceof ServiceWireValidationError && error.rule === entry.rule && error.field === field;
+          return (
+            error instanceof ServiceWireValidationError &&
+            error.rule === entry.rule &&
+            error.field === field
+          );
         }
       );
     });
@@ -126,23 +136,30 @@ function goldenRecoveryRequest(): CanonicalActorJoinRecoveryRequest {
 }
 
 function writeRecovery(input: CanonicalActorJoinRecoveryRequest): Buffer {
-  return encodeServiceRelocationEnvelope({
-    aggregateId: '00000000-0000-0000-0000-000000000001',
-    aggregateGeneration: 1n,
-    participants: [{
-      key: 'actor:actor',
-      objectKind: 'actor',
-      stableType: 'actor',
-      objectGeneration: 1n,
-      authorityOwnerGeneration: 1n,
-      applicationStatePresent: false,
-      applicationState: Buffer.alloc(0),
-      boundSessionState: Buffer.alloc(0),
-      queuedMessages: [{ sequence: 1n, payload: captureCanonicalActorJoinRecoverySavedWork(input) }],
-      timers: []
-    }],
-    memberships: []
-  }, 0n);
+  return encodeServiceRelocationEnvelope(
+    {
+      aggregateId: '00000000-0000-0000-0000-000000000001',
+      aggregateGeneration: 1n,
+      participants: [
+        {
+          key: 'actor:actor',
+          objectKind: 'actor',
+          stableType: 'actor',
+          objectGeneration: 1n,
+          authorityOwnerGeneration: 1n,
+          applicationStatePresent: false,
+          applicationState: Buffer.alloc(0),
+          boundSessionState: Buffer.alloc(0),
+          queuedMessages: [
+            { sequence: 1n, payload: captureCanonicalActorJoinRecoverySavedWork(input) }
+          ],
+          timers: []
+        }
+      ],
+      memberships: []
+    },
+    0n
+  );
 }
 
 function roundTripRecovery(input: CanonicalActorJoinRecoveryRequest) {
@@ -186,31 +203,49 @@ test('deferred Actor Join recovery matches the case-15 v2 golden', () => {
   assert.deepEqual(recovery.reply, Buffer.from('[]'));
   assert.equal(recovery.request.request.buffer, incoming.rawPayload!.buffer);
   assert.equal(recovery.reply.buffer, incoming.rawPayload!.buffer);
-  assert.throws(() => readSavedWork(framed.subarray(0, -1)), { name: 'ServiceWireValidationError' });
+  assert.throws(() => readSavedWork(framed.subarray(0, -1)), {
+    name: 'ServiceWireValidationError'
+  });
   const frozen = incoming.wire;
   const body = frozen.body as { joinRelocationSavedWork: Record<string, unknown> };
   const missingOperation = { ...body.joinRelocationSavedWork, operation: undefined };
-  assert.throws(() => readSavedWork(encodeSavedWork({
-    ...frozen, body: { joinRelocationSavedWork: missingOperation }
-  }, payload)), { name: 'ServiceWireValidationError', field: /operation$/u });
+  assert.throws(
+    () =>
+      readSavedWork(
+        encodeSavedWork(
+          {
+            ...frozen,
+            body: { joinRelocationSavedWork: missingOperation }
+          },
+          payload
+        )
+      ),
+    { name: 'ServiceWireValidationError', field: /operation$/u }
+  );
 
   const badSource = {
     ...frozen,
-    source: { case_1: {
-      ...(frozen.source as { case_1: object }).case_1,
-      sourceOwnerLeaseGeneration: 18n
-    } }
+    source: {
+      case_1: {
+        ...(frozen.source as { case_1: object }).case_1,
+        sourceOwnerLeaseGeneration: 18n
+      }
+    }
   };
   assert.throws(() => readSavedWork(encodeSavedWork(badSource, payload)), {
-    name: 'ServiceWireValidationError', rule: 'join-relocation-attachment', field: 'source'
+    name: 'ServiceWireValidationError',
+    rule: 'join-relocation-attachment',
+    field: 'source'
   });
 
   const attachment = parseServiceWireMessage('JoinRelocationSavedWorkPayload', payload);
-  const noMetadata = encodeServiceWireMessage(
-    'JoinRelocationSavedWorkPayload', { ...attachment, metadata: undefined }
-  );
+  const noMetadata = encodeServiceWireMessage('JoinRelocationSavedWorkPayload', {
+    ...attachment,
+    metadata: undefined
+  });
   assert.throws(() => readSavedWork(encodeSavedWork(frozen, noMetadata)), {
-    name: 'ServiceWireValidationError', field: 'attachment.metadata'
+    name: 'ServiceWireValidationError',
+    field: 'attachment.metadata'
   });
 });
 
@@ -227,11 +262,26 @@ test('saved work keeps received FrozenRecord bytes when protobuf skips an unknow
   const order = entry.uint32();
   assert.equal(entry.uint32(), 26);
   const original = entry.bytes();
-  const extended = Buffer.concat([original, Writer.create().uint32(127 << 3).uint32(1).finish()]);
+  const extended = Buffer.concat([
+    original,
+    Writer.create()
+      .uint32(127 << 3)
+      .uint32(1)
+      .finish()
+  ]);
   const extendedEntry = Writer.create()
-    .uint32(8).uint32(participantId).uint32(16).uint32(order).uint32(26).bytes(extended)
+    .uint32(8)
+    .uint32(participantId)
+    .uint32(16)
+    .uint32(order)
+    .uint32(26)
+    .bytes(extended)
     .finish();
-  const extendedHead = Writer.create().uint32(8).uint32(payloadLength).uint32(34).bytes(extendedEntry)
+  const extendedHead = Writer.create()
+    .uint32(8)
+    .uint32(payloadLength)
+    .uint32(34)
+    .bytes(extendedEntry)
     .finish();
   const payload = Buffer.from(payloadHex!, 'hex');
   const ordinary = readSavedWork(frameSavedWork(head.buf, payload));
@@ -251,22 +301,29 @@ test('Actor Join recovery round-trips request and reply above 1 MiB', () => {
 
 test('Case 15 rejects an all-zero or absent operation without completion', () => {
   const input = {
-    ...goldenRecoveryRequest(), operationId: { high: 0n, low: 0n }, completionRequested: false
+    ...goldenRecoveryRequest(),
+    operationId: { high: 0n, low: 0n },
+    completionRequested: false
   };
-  assert.throws(() => writeRecovery(input), { name: 'ServiceWireValidationError', field: /operation$/u });
+  assert.throws(() => writeRecovery(input), {
+    name: 'ServiceWireValidationError',
+    field: /operation$/u
+  });
   const captured = captureCanonicalActorJoinRecoverySavedWork(input);
   assert.throws(() => readSavedWork(encodeSavedWork(captured.wire, captured.rawPayload!)), {
-    name: 'ServiceWireValidationError', field: /operation$/u
+    name: 'ServiceWireValidationError',
+    field: /operation$/u
   });
   const { operationId: _missing, ...missingOperation } = input;
   assert.throws(() => writeRecovery(missingOperation as CanonicalActorJoinRecoveryRequest), {
-    name: 'ServiceWireValidationError', field: /operation$/u
+    name: 'ServiceWireValidationError',
+    field: /operation$/u
   });
 });
 
 test('Case 15 encodes an operation with no completion in the v2 golden', () => {
-  const entry = golden('zljr').canonical.find(({ name }) =>
-    name === 'nodeFrozenActorJoinRecoveryWithoutCompletion'
+  const entry = golden('zljr').canonical.find(
+    ({ name }) => name === 'nodeFrozenActorJoinRecoveryWithoutCompletion'
   )!;
   const framed = frameSavedWork(
     Buffer.from(entry.framesHex[0]!, 'hex'),

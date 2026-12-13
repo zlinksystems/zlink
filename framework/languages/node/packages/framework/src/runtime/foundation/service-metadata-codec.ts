@@ -1,10 +1,15 @@
 import type { zlink } from '../protocol/generated/service-wire-v1';
-import { BOUNDS, validators, type ValidationError } from '../protocol/generated/service_wire_validator.generated';
+import {
+  BOUNDS,
+  validators,
+  type ValidationError
+} from '../protocol/generated/service_wire_validator.generated';
 
 type MetadataItems = NonNullable<zlink.framework.service.v1.IMetadataFrame['items']>;
 export type ServiceMetadataWire = { readonly items: MetadataItems };
-const validateMetadataFrame: (value: { readonly items: Readonly<MetadataItems> }) =>
-  ValidationError | null = validators.MetadataFrame;
+const validateMetadataFrame: (value: {
+  readonly items: Readonly<MetadataItems>;
+}) => ValidationError | null = validators.MetadataFrame;
 
 export function createServiceMetadata(
   entries: ReadonlyMap<string, string>

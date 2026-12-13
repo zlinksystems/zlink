@@ -9,7 +9,11 @@ import {
   type ServiceWireValue
 } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 
-export function readRelocationStream(bytes: Uint8Array, generation: bigint, checksum = crc32c(bytes)) {
+export function readRelocationStream(
+  bytes: Uint8Array,
+  generation: bigint,
+  checksum = crc32c(bytes)
+) {
   const decoder = createServiceRelocationStreamDecoder(bytes.byteLength, checksum, generation);
   decoder.push(bytes);
   return decoder.finish();
@@ -33,7 +37,13 @@ const savedWorkPrefix = Buffer.concat([
   encodeDelimitedServiceWireMessage('RelocationRecordHeader', {
     root: {
       relocation: { high: 0n, low: 1n },
-      object: { case_1: { actorId: 'actor', actorObjectGeneration: 1n, expectedAuthorityOwnerGeneration: 1n } },
+      object: {
+        case_1: {
+          actorId: 'actor',
+          actorObjectGeneration: 1n,
+          expectedAuthorityOwnerGeneration: 1n
+        }
+      },
       applicationVersion: 0n
     }
   }),
@@ -43,8 +53,8 @@ const savedWorkPrefix = Buffer.concat([
 ]);
 
 export function readSavedWork(framed: Uint8Array): ServiceWireFrozenRecord {
-  return readRelocationStream(savedWorkStream(framed), 1n)
-    .participants[0]!.queuedMessages[0]!.payload as ServiceWireFrozenRecord;
+  return readRelocationStream(savedWorkStream(framed), 1n).participants[0]!.queuedMessages[0]!
+    .payload as ServiceWireFrozenRecord;
 }
 
 export function savedWorkStream(framed: Uint8Array): Buffer {

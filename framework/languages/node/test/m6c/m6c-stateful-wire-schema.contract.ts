@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  decodeStatefulHeader, encodeActorHeader, encodeSpotHeader
+  decodeStatefulHeader,
+  encodeActorHeader,
+  encodeSpotHeader
 } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
 import {
-  encodeServiceRecord, serviceApplicationPayload, ServiceWireValidationError, type ServiceWireValue
+  encodeServiceRecord,
+  serviceApplicationPayload,
+  ServiceWireValidationError,
+  type ServiceWireValue
 } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import { decodeRouteMeshIngress } from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
 
@@ -23,7 +28,11 @@ import {
   encodeChannelEnvelopePartsAtDeadline
 } from '../../packages/framework/src/runtime/channels/channel-envelope';
 
-const application = { packetName: 'request', contentType: 'application/json', payload: Buffer.from('{}') };
+const application = {
+  packetName: 'request',
+  contentType: 'application/json',
+  payload: Buffer.from('{}')
+};
 const operation = { high: 3n, low: 8n };
 const spot = {
   spot: { spotId: 'spot-a', generation: 7n },
@@ -42,13 +51,37 @@ const actor = {
 
 test('stateful commands 21, 22, 24, and 25 use generated wire bytes', () => {
   const cases = [
-    ['spotSend', encodeSpotHeader('spotSend', 'source', spot, undefined, operation, 2, application)],
-    ['spotRequest', encodeSpotHeader('spotRequest', 'source', spot, 11n, operation, 2, application)],
-    ['actorSend', encodeActorHeader('actorSend', actor, undefined, undefined, undefined, operation, 2, application)],
-    ['actorRequest', encodeActorHeader('actorRequest', actor, 12n, undefined, undefined, operation, 2, application)]
+    [
+      'spotSend',
+      encodeSpotHeader('spotSend', 'source', spot, undefined, operation, 2, application)
+    ],
+    [
+      'spotRequest',
+      encodeSpotHeader('spotRequest', 'source', spot, 11n, operation, 2, application)
+    ],
+    [
+      'actorSend',
+      encodeActorHeader(
+        'actorSend',
+        actor,
+        undefined,
+        undefined,
+        undefined,
+        operation,
+        2,
+        application
+      )
+    ],
+    [
+      'actorRequest',
+      encodeActorHeader('actorRequest', actor, 12n, undefined, undefined, operation, 2, application)
+    ]
   ] as const;
   for (const [command, head] of cases) {
-    const decoded = decodeRouteMeshIngress([head, application.payload], command.endsWith('Request'));
+    const decoded = decodeRouteMeshIngress(
+      [head, application.payload],
+      command.endsWith('Request')
+    );
     assert.equal(decoded.wire.command, command);
     assert.equal(decoded.payload, application.payload);
     const body = decoded.wire[command] as ServiceWireValue;
@@ -64,14 +97,24 @@ test('stateful commands 21, 22, 24, and 25 use generated wire bytes', () => {
 
 test('Spot request retains application metadata, operation and Follow hop through v2 framing', () => {
   const channel = encodeChannelEnvelopePartsAtDeadline(
-    ZLinkChannelMessageKind.Request, 'mesh', 'Request', {}, undefined,
-    undefined, undefined, 'request-id', false, new Map([['trace', 'java']])
+    ZLinkChannelMessageKind.Request,
+    'mesh',
+    'Request',
+    {},
+    undefined,
+    undefined,
+    undefined,
+    'request-id',
+    false,
+    new Map([['trace', 'java']])
   );
   let multipart: Buffer;
   try {
-    multipart = encodeMultipartPayload(channel.map((part) =>
-      typeof part === 'string' || part instanceof Uint8Array ? part : part.data()
-    ));
+    multipart = encodeMultipartPayload(
+      channel.map((part) =>
+        typeof part === 'string' || part instanceof Uint8Array ? part : part.data()
+      )
+    );
   } finally {
     closeMessages(channel);
   }
@@ -91,11 +134,15 @@ test('Spot request retains application metadata, operation and Follow hop throug
   assert.equal(Object.hasOwn(body, 'remainingDeadlineMs'), false);
   assert.deepEqual(encodeServiceRecord('spotRequest', body), head);
   const [channelHead, payload] = decodeMultipartParts(
-    serviceApplicationPayload(body, ingress.payload!).payload, (part) => Buffer.from(part)
+    serviceApplicationPayload(body, ingress.payload!).payload,
+    (part) => Buffer.from(part)
   );
   const metadata = decodeChannelHeaderRecord(channelHead!).metadata;
   assert.ok(Array.isArray(metadata));
-  assert.deepEqual(metadata.map(({ key, value }) => ({ key, value })), [{ key: 'trace', value: 'java' }]);
+  assert.deepEqual(
+    metadata.map(({ key, value }) => ({ key, value })),
+    [{ key: 'trace', value: 'java' }]
+  );
   assert.deepEqual(payload, Buffer.from('{}'));
 });
 
