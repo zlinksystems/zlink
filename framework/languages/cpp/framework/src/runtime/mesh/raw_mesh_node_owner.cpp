@@ -4,6 +4,7 @@
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
 
@@ -41,7 +42,6 @@
 #include <algorithm>
 #include <cstdlib>
 #include <iomanip>
-#include <iostream>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -72,7 +72,9 @@ namespace receive_detail
 {
 void trace_mesh_enabled (const std::string &message)
 {
-    std::cerr << "zlink mesh " << message << '\n';
+    ::zlink::framework::detail::format_diagnostic_stderr ([&] (std::ostream &line) {
+        line << "zlink mesh " << message;
+    });
 }
 
 std::size_t raw_received_bytes (const service_mailbox_record_t &received) noexcept
