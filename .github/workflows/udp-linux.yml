@@ -26,6 +26,12 @@ on:
   push:
     paths: *udp_paths
   workflow_dispatch:
+    inputs:
+      windows_quic_bench_preflight:
+        description: Build and run the Windows QUIC bench preflight
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -367,3 +373,119 @@ jobs:
           }
           Write-Host 'PASS missing zlinkquic.dll and zlinkquic.lib controls'
           exit 0
+
+  windows-quic-bench-preflight:
+    name: Windows QUIC bench preflight
+    if: github.event_name == 'workflow_dispatch' && inputs.windows_quic_bench_preflight
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/msvc-env
+      - name: Read pinned OpenSSL inputs
+        shell: bash
+        run: bash core/quic-client/build-openssl-linux.sh --print-inputs >> "${GITHUB_ENV}"
+      - *windows-openssl-inputs
+      - *windows-openssl-cache
+      - name: Build Windows static OpenSSL
+        if: steps.quic-openssl.outputs.cache-hit != 'true'
+        run: ./core/quic-client/run-v2-windows.ps1 -Step OpenSSL
+      - name: Configure Windows Core and build QUIC bench
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $build = "$env:RUNNER_TEMP/quic-bench"
+          cmake -S core -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            -DBUILD_SHARED=ON -DBUILD_STATIC=ON -DENABLE_LTO=OFF -DBUILD_TESTS=ON -DZLINK_BUILD_TESTS=ON `
+            -DWITH_DOCS=OFF -DWITH_UDP=OFF -DZLINK_WITH_QUIC_SERVER=ON `
+            "-DZLINK_QUIC_OPENSSL_ROOT=$env:QUIC_OPENSSL_PREFIX" `
+            "-DOPENSSL_ROOT_DIR=$env:QUIC_OPENSSL_PREFIX" -DOPENSSL_USE_STATIC_LIBS=TRUE
+          cmake --build $build --parallel 4 --target stream_quic_bench
+          & "$build/bin/stream_quic_bench.exe" --build-info
+      - name: Run handshake and pause-both preflight
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $build = "$env:RUNNER_TEMP/quic-bench"
+          $bench = "$build/bin/stream_quic_bench.exe"
+          $artifact = "$env:RUNNER_TEMP/windows-quic-bench"
+          New-Item -ItemType Directory -Force $artifact | Out-Null
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,OSArchitecture,TotalVisibleMemorySize |
+            ConvertTo-Json | Set-Content "$artifact/runner-os.json"
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors |
+            ConvertTo-Json | Set-Content "$artifact/runner-cpu.json"
+          function Read-BenchRows($rows, $kind, $columns) {
+            $table = $rows | Where-Object { $_ -like "$kind,*" }
+            $header = @($table | Where-Object { ($_ -split ',') -contains 'cycle' })
+            if ($header.Count -ne 1) { throw "Invalid $kind header" }
+            $names = $header[0] -split ','
+            foreach ($column in $columns) {
+              if ($column -notin $names) { throw "$kind column is missing: $column" }
+            }
+            $table | Where-Object { $_ -ne $header[0] } | ConvertFrom-Csv -Header $names
+          }
+
+          foreach ($scenario in @('handshake', 'pause-both')) {
+            $base = if ($scenario -eq 'handshake') { 13512 } else { 13612 }
+            $serverArgs = @('server', $scenario, '--host', '127.0.0.1', '--connections', '100',
+              '--port', "$base", '--control-port', "$($base + 1)", '--cert', 'core/tests/certs/gen/server.crt',
+              '--key', 'core/tests/certs/gen/server.key')
+            $clientArgs = @('client', $scenario, '--host', '127.0.0.1', '--connections', '100',
+              '--port', "$base", '--control-port', "$($base + 1)", '--cert', 'core/tests/certs/gen/ca.crt')
+            $serverLog = "$artifact/$scenario-server.log"
+            $server = Start-Process -FilePath $bench -ArgumentList $serverArgs -PassThru -WindowStyle Hidden `
+              -RedirectStandardOutput "$artifact/$scenario-server.csv" -RedirectStandardError $serverLog
+            $startup = [System.Diagnostics.Stopwatch]::StartNew()
+            $readyLine = "waiting for client on 127.0.0.1:$($base + 1)"
+            while ($true) {
+              if ($server.HasExited) { throw "$scenario server exited before listening: $($server.ExitCode)" }
+              if ((Test-Path -LiteralPath $serverLog) -and
+                  (Get-Content -LiteralPath $serverLog) -contains $readyLine) { break }
+              if ($startup.Elapsed.TotalSeconds -ge 30) { throw "$scenario server did not listen within 30 seconds" }
+              Start-Sleep -Milliseconds 100
+            }
+            $client = Start-Process -FilePath $bench -ArgumentList $clientArgs -PassThru -WindowStyle Hidden `
+              -RedirectStandardOutput "$artifact/$scenario-client.csv" -RedirectStandardError "$artifact/$scenario-client.log"
+            $server.WaitForExit(480000) | Out-Null
+            $client.WaitForExit(480000) | Out-Null
+            if (!$server.HasExited -or !$client.HasExited) { throw "$scenario timed out" }
+            if ($server.ExitCode -ne 0 -or $client.ExitCode -ne 0) { throw "$scenario failed: server=$($server.ExitCode) client=$($client.ExitCode)" }
+            $serverRows = Get-Content "$artifact/$scenario-server.csv"
+            $monitor = @(Read-BenchRows $serverRows 'monitor_counts' @(
+              'expected_accepted_ready', 'expected_disconnected', 'accepted', 'ready', 'disconnected', 'mismatches'
+            ) | Where-Object cycle -eq '1')
+            if ($monitor.Count -ne 1) { throw "$scenario expected one server monitor counts row for cycle 1" }
+            $counts = $monitor[0]
+            if (!$counts.expected_accepted_ready -or !$counts.expected_disconnected -or
+                $counts.accepted -ne $counts.expected_accepted_ready -or
+                $counts.ready -ne $counts.expected_accepted_ready -or
+                $counts.disconnected -ne $counts.expected_disconnected -or $counts.mismatches -ne '0') {
+              throw "$scenario connection counts did not match: $counts"
+            }
+            foreach ($path in @("$artifact/$scenario-server.csv", "$artifact/$scenario-client.csv")) {
+              $rows = Get-Content $path
+              # Handshake prints the traffic header without data rows.
+              $traffic = @(Read-BenchRows $rows 'traffic' @('send_errors'))
+              if ($scenario -ne 'handshake' -and $traffic.Count -eq 0) {
+                throw "$scenario has no traffic rows: $path"
+              }
+              foreach ($row in $traffic) {
+                if ($row.send_errors -ne '0') { throw "$scenario send errors were nonzero: $row" }
+              }
+              $closed = Read-BenchRows $rows 'sample' @(
+                'phase', 'quic_conn_active', 'quic_conn_connected', 'quic_stream_active'
+              ) | Where-Object { $_.cycle -eq '1' -and $_.phase -eq 'closed' } | Select-Object -Last 1
+              if (!$closed) { throw "$scenario closed sample is missing in $path" }
+              if ($closed.quic_conn_active -ne '0' -or $closed.quic_conn_connected -ne '0' -or
+                  $closed.quic_stream_active -ne '0') {
+                throw "$scenario final connection/stream counters were not zero in $path"
+              }
+            }
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-quic-bench-preflight
+          path: ${{ runner.temp }}/windows-quic-bench
+          if-no-files-found: warn

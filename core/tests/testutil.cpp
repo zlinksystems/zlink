@@ -44,9 +44,7 @@
 
 #ifdef ZLINK_WITH_QUIC_SERVER
 #include <chrono>
-#ifdef _WIN32
-#include <psapi.h>
-#else
+#ifndef _WIN32
 #include <poll.h>
 #include <spawn.h>
 #ifdef __GLIBC__
@@ -230,72 +228,8 @@ void msleep (int milliseconds_)
 #ifdef ZLINK_WITH_QUIC_SERVER
 void wait_for_test_socket_readable (fd_t fd_, int timeout_ms_)
 {
-    pollfd ready = {fd_, POLLIN, 0};
-#ifdef _WIN32
-    TEST_ASSERT_EQUAL_INT (1, WSAPoll (&ready, 1, timeout_ms_));
-#else
-    TEST_ASSERT_EQUAL_INT (1, poll (&ready, 1, timeout_ms_));
-#endif
-    TEST_ASSERT_TRUE ((ready.revents & POLLIN) != 0);
-}
-
-size_t test_process_handle_count ()
-{
-#ifdef _WIN32
-    DWORD count = 0;
-    TEST_ASSERT_TRUE (GetProcessHandleCount (GetCurrentProcess (), &count));
-    return count;
-#else
-    DIR *directory = opendir ("/proc/self/fd");
-    TEST_ASSERT_NOT_NULL (directory);
-    size_t count = 0;
-    while (const auto *entry = readdir (directory)) {
-        if (entry->d_name[0] != '.')
-            ++count;
-    }
-    TEST_ASSERT_EQUAL_INT (0, closedir (directory));
-    return count - 1; // Exclude the directory descriptor.
-#endif
-}
-
-const char *test_process_handle_metric ()
-{
-#ifdef _WIN32
-    return "Handles";
-#else
-    return "FDs";
-#endif
-}
-
-size_t test_process_resident_kib ()
-{
-#ifdef _WIN32
-    PROCESS_MEMORY_COUNTERS memory = {};
-    memory.cb = sizeof memory;
-    TEST_ASSERT_TRUE (GetProcessMemoryInfo (GetCurrentProcess (), &memory, sizeof memory));
-    return memory.WorkingSetSize / 1024;
-#else
-    FILE *file = fopen ("/proc/self/smaps_rollup", "r");
-    if (!file)
-        return 0;
-    char line[128];
-    size_t kib = 0;
-    while (fgets (line, sizeof line, file)) {
-        if (sscanf (line, "Rss: %zu kB", &kib) == 1)
-            break;
-    }
-    fclose (file);
-    return kib;
-#endif
-}
-
-const char *test_process_resident_metric ()
-{
-#ifdef _WIN32
-    return "WorkingSet_KiB";
-#else
-    return "RSS_KiB";
-#endif
+    TEST_ASSERT_TRUE_MESSAGE ((test_socket_poll_events (fd_, timeout_ms_) & POLLIN) != 0,
+                              "expected readable test socket");
 }
 
 bool trim_test_process_heap ()

@@ -164,9 +164,9 @@ Recommended per-test budget:
 
 ## QUIC STREAM V8·V9 하니스
 
-`stream_quic_bench`는 Linux에서 Core STREAM 수명과 신뢰 PACKET의 backpressure를 확인한다.
+`stream_quic_bench`는 Linux와 Windows에서 QUIC Core STREAM 수명과 신뢰 PACKET의 backpressure를 확인한다.
 QUIC 서버는 Core의 `udp://` bind를 사용하고, 클라이언트는 통합 시험과 같은 공개 MsQuic API를
-사용한다. TLS 비교에서는 서버를 `tls://`로 바꾸고 OpenSSL 클라이언트로 같은 PACKET을 보낸다.
+사용한다. Linux의 TLS 비교에서는 서버를 `tls://`로 바꾸고 OpenSSL 클라이언트로 같은 PACKET을 보낸다.
 이 타깃은 명시적으로 빌드한다. 실행은 두 프로세스가 별도의 TCP 제어 포트로 단계를 맞춘다.
 
 ```bash
@@ -239,7 +239,9 @@ RCVHWM을 기록한다. 공개 STREAM 모니터에서 RID별 수신 큐 점유�
 경로 수는 `per_route_unavailable`로 남긴다. 송신 측 수락 바이트는 읽기 재개 전후의
 상대 수신 바이트 합과 대조한다.
 
-- `sample`은 단계·주기별 RSS와 VmHWM(KiB), FD, READY 경로 수, 공개 QUIC 카운터를 기록한다.
+- `sample`은 단계·주기별 READY 경로 수와 공개 QUIC 카운터를 기록한다.
+  Linux 프로세스 계측 열은 `FDs`, `RSS_KiB`, `VmHWM_KiB`이며,
+  Windows에서는 `Handles`, `WorkingSet_KiB`, `PeakWorkingSet_KiB`다.
   QUIC V9에서 설계 §2.13 제안식 `N × (64 KiB + 64 KiB + 21 KiB)`를 비교 기준으로 둔다.
   서버 설정 예산은 `N × (QUIC 수신 창 + QUIC 수신 창 / 2 + RCVHWM + SNDHWM + 21 KiB)`다.
   수신 창의 절반(128 KiB 창에서 64 KiB)은 MsQuic이 버퍼를 확장할 때 외부 참조가 남아 보류하는 이전 chunk의 예산이다.

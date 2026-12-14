@@ -331,9 +331,15 @@ target_include_directories(testutil-common PUBLIC
 target_compile_definitions(testutil-common PRIVATE ZLINK_NO_EXPORT)
 target_link_libraries(testutil-common PUBLIC
   ${OPTIONAL_LIBRARIES} ${CMAKE_THREAD_LIBS_INIT} unity)
+add_library(testutil-process STATIC testutil_process.cpp)
+target_include_directories(testutil-process PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}"
+  "${ZLINK_CORE_SOURCE_DIR}/include")
+target_compile_definitions(testutil-process PRIVATE ZLINK_NO_EXPORT)
 if(WIN32 AND ZLINK_WITH_QUIC_SERVER)
-  target_link_libraries(testutil-common PRIVATE psapi)
+  target_link_libraries(testutil-process PRIVATE psapi)
 endif()
+target_link_libraries(testutil-common PUBLIC testutil-process)
 add_library(testutil INTERFACE)
 target_link_libraries(testutil INTERFACE testutil-common libzlink)
 set(TESTUTIL_LIB testutil)
@@ -1367,7 +1373,34 @@ if(WITH_UDP)
   set_tests_properties(test_stream_udp test_stream_udp_faults PROPERTIES TIMEOUT 45)
 endif()
 
-if(ZLINK_WITH_QUIC_SERVER AND ZLINK_HAVE_ASIO_SSL AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+function(link_quic_core_and_msquic target without_unity)
+  if(WIN32)
+    # Core and the executable use the same MsQuic DLL.
+    if(without_unity)
+      target_link_libraries(${target} PRIVATE testutil-process libzlink msquic)
+    else()
+      target_link_libraries(${target} PRIVATE testutil msquic)
+    endif()
+    return()
+  endif()
+
+  set_source_files_properties("${ZLINK_MSQUIC_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+  add_dependencies(${target} zlink-msquic-embedded)
+  target_sources(${target} PRIVATE "${ZLINK_MSQUIC_OBJECT}")
+  if(without_unity)
+    # The bench shares the embedded MsQuic instance with the Core objects.
+    if(TARGET zlink-udp-objects)
+      target_sources(${target} PRIVATE $<TARGET_OBJECTS:zlink-udp-objects>)
+    endif()
+    target_link_libraries(${target} PRIVATE ${ZLINK_MSQUIC_PLATFORM_LIBRARIES}
+      objects testutil-process $<TARGET_PROPERTY:libzlink-static,INTERFACE_LINK_LIBRARIES>)
+  else()
+    target_link_libraries(${target} PRIVATE testutil ${ZLINK_MSQUIC_PLATFORM_LIBRARIES})
+  endif()
+endfunction()
+
+if(ZLINK_WITH_QUIC_SERVER AND ((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ZLINK_HAVE_ASIO_SSL)
+                               OR CMAKE_SYSTEM_NAME STREQUAL "Windows"))
   add_executable(stream_quic_bench EXCLUDE_FROM_ALL perf/stream_quic_bench.cpp)
   set(stream_quic_build_header "${CMAKE_CURRENT_BINARY_DIR}/stream_quic_build_info.hpp")
   add_custom_target(stream_quic_build_info
@@ -1380,16 +1413,7 @@ if(ZLINK_WITH_QUIC_SERVER AND ZLINK_HAVE_ASIO_SSL AND CMAKE_SYSTEM_NAME STREQUAL
   target_include_directories(stream_quic_bench PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
   target_include_directories(stream_quic_bench SYSTEM PRIVATE
     "${ZLINK_CORE_SOURCE_DIR}/third_party/msquic/src/inc")
-  # Link the production objects before the distribution link hides MsQuic.
-  # The listener and public counter reader share one MsQuic instance.
-  set_source_files_properties("${ZLINK_MSQUIC_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
-  add_dependencies(stream_quic_bench zlink-msquic-embedded)
-  target_sources(stream_quic_bench PRIVATE "${ZLINK_MSQUIC_OBJECT}")
-  if(TARGET zlink-udp-objects)
-    target_sources(stream_quic_bench PRIVATE $<TARGET_OBJECTS:zlink-udp-objects>)
-  endif()
-  target_link_libraries(stream_quic_bench PRIVATE objects
-    $<TARGET_PROPERTY:libzlink-static,INTERFACE_LINK_LIBRARIES>)
+  link_quic_core_and_msquic(stream_quic_bench TRUE)
 endif()
 
 if(ZLINK_WITH_QUIC_SERVER)
@@ -1407,15 +1431,7 @@ if(ZLINK_WITH_QUIC_SERVER)
       target_include_directories(${quic_test} PRIVATE "${ZLINK_CORE_SOURCE_DIR}/src")
       target_link_libraries(${quic_test} PRIVATE testutil-common test-core)
     else()
-      target_link_libraries(${quic_test} PRIVATE testutil)
-      if(WIN32)
-        target_link_libraries(${quic_test} PRIVATE msquic)
-      else()
-        set_source_files_properties("${ZLINK_MSQUIC_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
-        add_dependencies(${quic_test} zlink-msquic-embedded)
-        target_sources(${quic_test} PRIVATE "${ZLINK_MSQUIC_OBJECT}")
-        target_link_libraries(${quic_test} PRIVATE ${ZLINK_MSQUIC_PLATFORM_LIBRARIES})
-      endif()
+      link_quic_core_and_msquic(${quic_test} FALSE)
     endif()
     add_test(NAME ${quic_test} COMMAND ${quic_test})
     set_tests_properties(${quic_test} PROPERTIES TIMEOUT 45)
