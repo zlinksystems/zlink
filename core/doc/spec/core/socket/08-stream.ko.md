@@ -167,8 +167,8 @@ ZLINK_EXPORT zlink_submit_result_t zlink_stream_send_unreliable (
 `body_`는 PACKET frame의 `header | payload`이고 `header_length_`가 그 경계이다. 성공하면 호출 안에서 사본을 만든다.
 연결 계층의 비신뢰 채널(yojimbo 채널 1)에 big-endian `version:u8=1 | channel:u8 | seq:u32 | binding_generation:u16 | header_len:u16 | header | payload`로 싣는다
 (Framework UDP 전송 스펙 §3.3과 같은 배치). 연결마다 `channel_`별로 보내지 않은 최신 1건만 남기고, 새 호출이 옛 것을 바꾼다.
-`tcp`·`tls`·`ws`·`wss`·`ipc` 연결에서는 같은 연결별 큐에 넣되 비신뢰 prefix를 붙이지 않고 `body_`를 그대로 일반 길이 prefix 메시지로
-쓴다(core wire 변경 없음). 채널과 binding 세대는 Framework header(`Unreliable` kind)가 나르므로 core는 `binding_generation_`을 쓰지 않는다.
+`tcp`·`tls`·`ws`·`wss`·`ipc`·`inproc` 연결에서는 같은 연결별 큐에 넣되 비신뢰 prefix를 붙이지 않고 `body_`를 그대로 일반 길이 prefix 메시지로
+쓴다(core wire 변경 없음). `inproc`은 엔진이 없어도 같은 큐·같은 번갈아 꺼내기·빈 큐로 시작 규칙을 그 연결의 송신 순서에서 지킨다. 채널과 binding 세대는 Framework header(`Unreliable` kind)가 나르므로 core는 `binding_generation_`을 쓰지 않는다.
 엔진은 쓰기 직전에 신뢰 큐와 비신뢰 큐에서 1건씩 번갈아 꺼낸다. 비신뢰 큐는 SNDHWM·쓰기 가능 판정에 들어가지 않고, 새 연결은 빈
 큐로 시작한다(끊긴 연결의 남은 것은 다시 보내지 않는다).
 남은 1건은 다음 서버 송신 틱에 나간다(틱 주기는 연결 계층 설정이 소유한다, Framework UDP 전송 스펙 §3.4). `channel_`은 0~255 모두 쓸 수 있고 연결마다 채널 수 상한은 따로 두지 않는다. 대기 메모리는 연결마다 최대 256 × (890 + 10) byte이다.

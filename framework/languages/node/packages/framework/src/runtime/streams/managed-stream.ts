@@ -94,8 +94,7 @@ export enum ZLinkStreamRoute {
   /** UDP or QUIC: a `Send` header and the Core unreliable prefix. */
   Datagram = 1,
   /**
-   * TCP, TLS, WS, WSS, IPC or INPROC: an `Unreliable` (kind 6) header in Core's queue. An INPROC
-   * peer has no Core unreliable queue, so Core answers its sends with NotSupported.
+   * TCP, TLS, WS, WSS, IPC or INPROC: an `Unreliable` (kind 6) header in Core's queue.
    */
   ByteStream = 2
 }
@@ -290,7 +289,7 @@ export class ZLinkManagedStream implements ZLinkStream {
    * The single place an unreliable send picks its path from the connection's route: a datagram
    * route keeps the `Send` header and the Core prefix carries channel and generation, a
    * byte-stream route sends the `Unreliable` (kind 6) form in Core's per-connection queue.
-   * Core's NotSupported (INPROC) is a failure, not a reliable send.
+   * Core's NotSupported is a failure, not a reliable send.
    */
   private submitUnreliable(
     source: ZLinkUnencodedStreamFrame,
