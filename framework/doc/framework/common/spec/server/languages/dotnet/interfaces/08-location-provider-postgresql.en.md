@@ -51,7 +51,7 @@ public sealed class ZLinkPostgresqlRelocationStore :
 
 The constructors reject violations of the
 [common option](../../../05-location-relocation/08-location-store-postgresql.en.md#12-public-options) conditions with
-`ArgumentException` before connecting to the database. The operations each Store owns are exactly the generic
+`ArgumentException` before connecting to the database. `ConnectionString` is a connection string that Npgsql accepts. The operations each Store owns are exactly the generic
 provider SPI it implements.
 
 ## 3. Lifetime

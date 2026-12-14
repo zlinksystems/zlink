@@ -433,6 +433,40 @@ Store is provided. The meaning and conditions of each option are defined by the
 connecting to etcd if those conditions are violated. Kotlin uses the same class. The
 [official etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.en.md) owns the rest of the behavior.
 
+## PostgreSQL Extension
+
+```java
+public final class ZLinkPostgresqlLocationOptions {
+ public String connectionString();                // JDBC URL (jdbc:postgresql:), null when not set
+ public ZLinkPostgresqlLocationOptions setConnectionString(String value);
+ public String schema();                          // default "zlink"
+ public ZLinkPostgresqlLocationOptions setSchema(String value);
+ public String namespace();                       // null when not set
+ public ZLinkPostgresqlLocationOptions setNamespace(String value);
+ public Duration operationTimeout();              // default 5 seconds
+ public ZLinkPostgresqlLocationOptions setOperationTimeout(Duration value);
+}
+
+public final class ZLinkPostgresqlLocationStore
+ implements ZLinkLocationStore, AutoCloseable {
+ public ZLinkPostgresqlLocationStore(ZLinkPostgresqlLocationOptions options);
+}
+
+public final class ZLinkPostgresqlRelocationStore
+ implements ZLinkRelocationStore, AutoCloseable {
+ public ZLinkPostgresqlRelocationStore(ZLinkPostgresqlLocationOptions options);
+}
+```
+
+These classes are in the `systems.zlink.framework.locations.postgresql` package of the
+`zlink-framework-locations-postgresql` module. The PostgreSQL public surface is limited to the options above and
+the constructors of one Location Store class and one Relocation Store class. Both Stores take the same options and
+are registered separately. The meaning and conditions of each option are defined by the
+[common options](../../../05-location-relocation/08-location-store-postgresql.en.md#12-public-options); `connectionString` is a `jdbc:postgresql:` URL that the PostgreSQL JDBC
+driver accepts. `null` is the initial value of the options object, not a valid setting. The constructor throws
+`IllegalArgumentException` before it connects to the database when an option violates those conditions. Kotlin
+uses the same classes. The [official PostgreSQL provider](../../../05-location-relocation/08-location-store-postgresql.en.md) owns the remaining behavior.
+
 ## Contract Not Made Public
 
 The following items aren't an interface a provider or application
