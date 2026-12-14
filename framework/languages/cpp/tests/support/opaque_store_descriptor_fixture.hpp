@@ -25,11 +25,9 @@ class unanswered_descriptor_store_t final : public location_store_t
     task_t<store_read_result_t> read (store_key_t key) override
     {
         if (armed
-            && ((phase == phase_t::initial_read && !held)
-                || (phase == phase_t::confirmation_read && wrote && !held))) {
-            held = true;
+            && (phase == phase_t::initial_read || (phase == phase_t::confirmation_read && wrote))
+            && held.complete (result_t<void>::success ()))
             co_await release.task ();
-        }
         co_return co_await inner.read (std::move (key));
     }
     task_t<store_write_result_t> write (store_write_request_t request) override
@@ -40,8 +38,7 @@ class unanswered_descriptor_store_t final : public location_store_t
                                 return std::holds_alternative<store_delete_t> (mutation);
                             }))
             ++delete_writes;
-        if (armed && phase == phase_t::write && !held) {
-            held = true;
+        if (armed && phase == phase_t::write && held.complete (result_t<void>::success ())) {
             // Keep the public provider's input alive through the suspended write.
             input = request;
             co_await release.task ();
@@ -62,11 +59,11 @@ class unanswered_descriptor_store_t final : public location_store_t
     }
 
     in_memory_location_store_t inner;
+    task_completion_source_t<void> held;
     task_completion_source_t<void> release;
     phase_t phase;
     int delete_writes = 0;
     bool armed = false;
-    bool held = false;
     bool wrote = false;
     store_write_request_t input;
     bool input_stable = true;
