@@ -24,10 +24,13 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       APT_CACHE_DIR: ${{ github.workspace }}/.cache/framework-cpp/apt
-      XLANG_OUTPUT_DIR: ${{ runner.temp }}/kind6
       XLANG_BROWSER_INSTALL_SCRIPT: browser:install:ci
       BUILD_PARALLEL: "2"
     steps:
+      # The runner context is not available in job-level env.
+      - name: Select the output directory
+        run: echo "XLANG_OUTPUT_DIR=${RUNNER_TEMP}/kind6" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
