@@ -17,13 +17,16 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 #include <zlink/Contracts/Core/routing_id.hpp>
+#include <zlink/Contracts/Errors/errors.hpp>
 #include <zlink/Contracts/Messaging/message.hpp>
 #include <atomic>
 #include <cassert>
+#include <cerrno>
 #include <cstdint>
 #include <functional>
 #include <fstream>
 #include <future>
+#include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -81,8 +84,9 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     session_gateway.bind_serializers (serializers);
     detail::actor_gateway_runtime_t actor_gateway;
     actor_gateway.bind_serializers (serializers);
-    const auto actor_ref =
-      detail::actor_ref_access_t::make (node_rid_t::from_string ("dst"), "player", "actor-a", 1);
+    const auto actor_node = local_drop ? "session-owner" : "dst";
+    const auto actor_ref = detail::actor_ref_access_t::make (
+      node_rid_t::from_string (actor_node), "player", "actor-a", 1);
     std::vector<detail::stream_header_t> writes;
     std::vector<std::string> written_payloads;
     if (roundtrip) {
@@ -109,7 +113,7 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     const auto session_id = zlink::routing_id_t::from ("session").to_hex ();
     auto connection = target->sessions ().open (session_id);
     const stateful::object_ref_t actor{
-      stateful::object_kind_t::actor, "actor-a", 1, 3, "m6b-mesh", "dst"};
+      stateful::object_kind_t::actor, "actor-a", 1, 3, "m6b-mesh", actor_node};
     const auto [binding_error, binding] =
       target->sessions ().bind_remote (connection, actor, 2, 4, {}, 5);
     assert (binding_error == stateful::stateful_error_t::none && binding.binding_generation == 5);
@@ -119,17 +123,72 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
       diagnostics, [observed] (const auto &event) { observed->record (event); });
     if (local_drop) {
         session_gateway.set_dispatch (diagnostics);
-        auto stale =
-          session_gateway.actor_context (actor_ref).bound_session ().send (std::string ("stale"));
-        const auto replacement = target->sessions ().open ("replacement");
-        const auto [error, updated] =
-          target->sessions ().bind_remote (replacement, actor, 2, 4, {}, 6);
-        assert (error == stateful::stateful_error_t::none && updated.binding_generation == 6);
-        const auto terminal = stale.unreliable (255).async ().result ();
-        assert (terminal.error_kind () == framework_error_kind_t::unavailable);
+        const auto reliable_only = detail::actor_ref_access_t::make (
+          node_rid_t::from_string (actor_node), "player", "reliable-only", 1);
+        assert (session_gateway.bind_session_sink (
+          reliable_only, [] (std::string, stream_codec_t, const zlink::message_t &) {
+              assert (false && "unsupported unreliable push entered the reliable sink");
+              return task_t<void> (result_t<void>::success ());
+          }));
+        const auto unsupported = session_gateway.actor_context (reliable_only)
+                                   .bound_session ()
+                                   .send (std::string ("unsupported"))
+                                   .unreliable (255)
+                                   .async ()
+                                   .result ();
+        assert (unsupported.error_kind () == framework_error_kind_t::invalid_operation);
         acknowledge_delivery (clock::now () + 5s);
         assert (observed->snapshot ().empty ());
+        std::cerr << "same-node unsupported unreliable: InvalidOperation, 0 traces\n";
+
+        auto bound =
+          session_gateway.actor_context (actor_ref, binding.binding_generation).bound_session ();
+        const auto [error, updated] =
+          target->sessions ().bind_remote (connection, actor, 2, 4, {}, 6);
+        assert (error == stateful::stateful_error_t::none && updated.binding_generation == 6);
+        session_gateway.bind_session_stream ("actor-a", stream, stream_codec_t::json,
+                                             stream.session_id (), updated.binding_generation,
+                                             actor_ref, 11);
+        assert (session_gateway.record_bound_session_route (
+          actor_ref, zlink::routing_id_t::from ("session-owner"),
+          zlink::routing_id_t::from ("session"), 1, 3, 4, updated.binding_generation));
+        const auto expect_stale_drop = [&] (const result_t<void> &terminal, const char *mode) {
+            assert (terminal.error_kind () == framework_error_kind_t::unavailable);
+            acknowledge_delivery (clock::now () + 5s);
+            const auto drops = observed->snapshot ();
+            std::cerr << "same-node stale " << mode << ": Unavailable, " << drops.size ()
+                      << " traces\n";
+            assert (drops.size () == 1);
+            assert (drops.front ().outcome == message_flow_outcome_t::dropped);
+            assert (drops.front ().surface == dispatch_error_surface_t::stream_session);
+            assert (drops.front ().error_action == dispatch_error_action_t::drop);
+            assert (drops.front ().reason == message_flow_reason_t::stale_target);
+            assert (drops.front ().actor_id == actor.key && !drops.front ().stream_session_id);
+            observed->clear ();
+        };
+        expect_stale_drop (bound.send (std::string ("stale reliable")).async ().result (),
+                           "reliable");
+        expect_stale_drop (
+          bound.send (std::string ("stale unreliable")).unreliable (255).async ().result (),
+          "unreliable");
         assert (writes.empty ());
+
+        streams.attach_transport_writer (
+          stream, [] (const detail::stream_header_t &header, const zlink::message_t &) -> task_t<void> {
+              assert (header.unreliable);
+              throw zlink::submit_error_t (zlink::submit_result_t::not_supported, ENOTSUP);
+          });
+        const auto native_unsupported =
+          session_gateway.actor_context (actor_ref, updated.binding_generation)
+            .bound_session ()
+            .send (std::string ("unsupported writer"))
+            .unreliable (255)
+            .async ()
+            .result ();
+        assert (native_unsupported.error_kind () == framework_error_kind_t::invalid_operation);
+        acknowledge_delivery (clock::now () + 5s);
+        assert (observed->snapshot ().empty ());
+        std::cerr << "same-node unsupported native writer: InvalidOperation, 0 traces\n";
         return;
     }
     host::public_host_runtime_test_access_t::set_dispatch (*target, std::move (diagnostics));
@@ -457,20 +516,21 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
           target->sessions ().bind_remote (replacement, actor, 2, 4, {}, 6);
         assert (rebind_error == stateful::stateful_error_t::none
                 && updated.binding_generation == 6);
-        submit (reliable, true, false);
-        acknowledge_delivery (clock::now () + 5s);
-        drops = observed->snapshot ();
-        assert (drops.size () == 1);
-        assert (drops.front ().outcome == message_flow_outcome_t::dropped);
-        assert (drops.front ().error_action == dispatch_error_action_t::drop);
-        assert (drops.front ().reason == message_flow_reason_t::stale_target);
-        assert (!drops.front ().packet_name && !drops.front ().stream_session_id);
-        observed->clear ();
-        submit (golden.at ("canonical").at (2), true, false);
-        acknowledge_delivery (clock::now () + 5s);
-        drops = observed->snapshot ();
-        assert (drops.size () == 1 && drops.front ().reason == message_flow_reason_t::stale_target);
-        assert (!drops.front ().packet_name && !drops.front ().stream_session_id);
+        for (const int index : {0, 2}) {
+            submit (golden.at ("canonical").at (index), true, false);
+            acknowledge_delivery (clock::now () + 5s);
+            drops = observed->snapshot ();
+            assert (drops.size () == 1);
+            assert (drops.front ().outcome == message_flow_outcome_t::dropped);
+            assert (drops.front ().surface == dispatch_error_surface_t::stream_session);
+            assert (drops.front ().error_action == dispatch_error_action_t::drop);
+            assert (drops.front ().reason == message_flow_reason_t::stale_target);
+            assert (drops.front ().actor_id == actor.key && !drops.front ().stream_session_id);
+            assert (!drops.front ().packet_name);
+            std::cerr << "remote stale " << (index == 0 ? "reliable" : "unreliable")
+                      << ": dispatch rejected, 1 stale_target trace\n";
+            observed->clear ();
+        }
         return;
     }
     for (const auto &sample : golden.at ("canonical")) {

@@ -252,6 +252,9 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
         }
     }
     catch (const zlink::submit_error_t &error) {
+        // The Session owner handles bound push capability refusal for both ingress paths.
+        if (drop_reason && error.result () == zlink::submit_result_t::not_supported)
+            throw;
         if (drop_reason && error.result () == zlink::submit_result_t::backpressured)
             *drop_reason = message_flow_reason_t::backpressure;
         throw_core_submit_failure (error, header.unreliable.has_value (), pending.has_value ());

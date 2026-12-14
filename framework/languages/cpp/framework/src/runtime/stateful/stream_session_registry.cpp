@@ -7,6 +7,8 @@
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/execution/task_result.hpp"
 
+#include <zlink/Contracts/Errors/errors.hpp>
+
 #include <iterator>
 #include <limits>
 #include <stdexcept>
@@ -761,10 +763,10 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
                                             const dispatch_options_t &dispatch,
                                             const void *context,
                                             outbound_submit_t submit,
-                                            bool report_drop)
+                                            std::span<const std::uint8_t> source_node_rid)
 {
     detail::message_flow_tracer_t tracer (dispatch);
-    const bool trace_drop = report_drop && tracer.enabled_for (message_flow_outcome_t::dropped);
+    const bool trace_drop = tracer.enabled_for (message_flow_outcome_t::dropped);
     std::shared_ptr<const std::string> matched_session;
     std::optional<message_flow_reason_t> reason = message_flow_reason_t::stale_target;
     std::optional<dispatch_error_reason_t> error_reason;
@@ -789,6 +791,15 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
         terminal = result_t<void>::failure (framework_error_kind_t::unavailable,
                                             "Actor bound Session fence is no longer current");
     }
+    catch (const zlink::submit_error_t &error) {
+        if (error.result () != zlink::submit_result_t::not_supported)
+            throw;
+        terminal = result_t<void>::failure (framework_error_kind_t::invalid_operation,
+                                            "Bound STREAM Session has no unreliable push route");
+        // A local caller observes capability refusal directly (§5).
+        if (source_node_rid.empty ())
+            co_return terminal;
+    }
     catch (const framework_exception_t &error) {
         if (submission_reason)
             reason = submission_reason;
@@ -811,6 +822,11 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
           .outcome = message_flow_outcome_t::dropped,
           .surface = dispatch_error_surface_t::stream_session,
           .message_kind = dispatch_message_kind_t::send,
+          .source_rid = source_node_rid.empty ()
+                          ? std::nullopt
+                          : std::optional (zlink::routing_id_t::from (source_node_rid.data (),
+                                                                    source_node_rid.size ())
+                                             .to_hex ()),
           .actor_id = actor_id,
           .error_reason = error_reason,
           .error_action = dispatch_error_action_t::drop,

@@ -447,9 +447,8 @@ int bound_session_push_keeps_original_native_writer (bool reliable)
                       : !*terminal))
             return 5;
         const auto expected_id = current.to_hex ();
-        const bool report_drop = reliable && fails;
         const auto completion = [&] (const auto &event) {
-            if (report_drop)
+            if (fails)
                 return event.detail_stage == "session_owner_push"
                        && event.outcome == message_flow_outcome_t::dropped
                        && event.reason == message_flow_reason_t::target_closed
@@ -468,7 +467,7 @@ int bound_session_push_keeps_original_native_writer (bool reliable)
             const auto drops = std::count_if (
               observations->events.begin (), observations->events.end (),
               [] (const auto &event) { return event.outcome == message_flow_outcome_t::dropped; });
-            if (drops != (report_drop ? 1 : 0))
+            if (drops != (fails ? 1 : 0))
                 return 7;
             observations->events.clear ();
         }

@@ -1106,7 +1106,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
         const std::string &name, const send_call_t::metadata_map_t &,
         std::optional<std::uint8_t> channel) mutable -> task_t<void> {
           if ((!sink && !remote_sender) || (channel && !supports_unreliable)) {
-              // 02-session-actor-binding.ko.md:276: no unreliable route at submit.
+              // Session–Actor binding §5 refuses a missing unreliable route at submit.
               return task_t<void> (result_t<void>::failure (
                 channel ? framework_error_kind_t::invalid_operation
                         : framework_error_kind_t::not_configured,
@@ -1132,10 +1132,11 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
           if (native_session ? tracer.enabled (message_flow_log_mode_t::detailed)
                              : tracer.capture_enabled ()) {
               complete = [weak_state = std::weak_ptr (state), actor_id,
-                          session_rid = queue_key.session_rid, native_session, channel,
+                          session_rid = queue_key.session_rid, native_session,
                           after = std::move (complete)] (result_t<void> terminal) {
                   const auto state = weak_state.lock ();
-                  if (state && (terminal || !native_session || channel)
+                  // The Session owner records native submission rejections.
+                  if (state && (terminal || !native_session)
                       && detail::message_flow_tracer_t (state->dispatch)
                            .enabled (message_flow_log_mode_t::detailed)) {
                       detail::trace_detached_bound_session_send_stage (
@@ -1143,7 +1144,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                         [&] { return terminal ? "ok" : "failed"; }, nullptr,
                         session_rid ? &*session_rid : nullptr);
                   }
-                  if (state && !terminal && !native_session && !channel)
+                  if (state && !terminal && !native_session)
                       trace_detached_bound_session_send_failure (
                         state, actor_id, "delivery_failed", message_flow_reason_t::target_closed,
                         nullptr, session_rid ? &*session_rid : nullptr);
@@ -1194,8 +1195,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                                return detail::actor_gateway_runtime_t (gateway_state)
                                  .submit_session_owner_push (binding, std::move (name), codec,
                                                              payload, channel, reason);
-                           },
-                           !channel);
+                           });
                      }
                      if (sink) {
                          co_await (*sink) (name, codec, payload, channel, nullptr);

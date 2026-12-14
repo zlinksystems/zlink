@@ -663,8 +663,7 @@ TEST (RoutePayloadOwnership, NativeBoundSessionSnapshotCannotEnqueueAfterUnbind)
                                   return gateway.submit_session_owner_push (
                                     current, "push", stream_codec_t::raw,
                                     zlink::message_t::from ("payload"), 3, reason);
-                              },
-                              false)
+                              })
                             .result ();
     ASSERT_TRUE (physical);
     EXPECT_TRUE (approved);

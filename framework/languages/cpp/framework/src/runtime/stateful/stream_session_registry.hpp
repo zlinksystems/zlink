@@ -18,6 +18,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -169,14 +170,14 @@ class stream_session_registry_t
                                             std::uint64_t binding_generation,
                                             const dispatch_options_t &dispatch,
                                             const Submit &submit,
-                                            bool report_drop = true)
+                                            std::span<const std::uint8_t> source_node_rid = {})
     {
         return submit_outbound (
           actor_id, object_generation, binding_generation, dispatch, &submit,
           [] (const void *context, const stream_binding_t &binding, auto *reason) {
               return (*static_cast<const Submit *> (context)) (binding, reason);
           },
-          report_drop);
+          source_node_rid);
     }
     void drop_held_relays (message_flow_reason_t reason);
     /* Internal projection hook. commit_remote_route runs it after the
@@ -214,7 +215,7 @@ class stream_session_registry_t
                                             const dispatch_options_t &dispatch,
                                             const void *context,
                                             outbound_submit_t submit,
-                                            bool report_drop);
+                                            std::span<const std::uint8_t> source_node_rid);
     struct session_binding_aggregate_t
     {
         stream_binding_t binding;
