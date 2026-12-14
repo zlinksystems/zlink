@@ -1413,6 +1413,9 @@ if(ZLINK_WITH_QUIC_SERVER AND ((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ZLINK_HAV
   target_include_directories(stream_quic_bench PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
   target_include_directories(stream_quic_bench SYSTEM PRIVATE
     "${ZLINK_CORE_SOURCE_DIR}/third_party/msquic/src/inc")
+  if(WIN32 AND ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS)
+    target_compile_definitions(stream_quic_bench PRIVATE ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS)
+  endif()
   link_quic_core_and_msquic(stream_quic_bench TRUE)
 endif()
 
@@ -1474,6 +1477,9 @@ if(ZLINK_WITH_QUIC_SERVER AND (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
       set_tests_properties(test_zlink_quic_client_receive_bounds test_zlink_quic_client_unpolled_status PROPERTIES TIMEOUT 45)
     endif()
     add_quic_client_interop_test(test_zlink_quic_client_lifetime test_zlink_quic_client_lifetime.cpp "${ZLINK_QUIC_TEST_CLIENT_LIBRARY}")
+    if(WIN32 AND ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS)
+      target_compile_definitions(test_zlink_quic_client_lifetime PRIVATE ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS)
+    endif()
     # 100 connections, each waiting up to the 30 s handshake deadline under sanitizers.
     set_tests_properties(test_zlink_quic_client_lifetime PROPERTIES TIMEOUT 120)
   endif()

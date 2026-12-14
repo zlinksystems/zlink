@@ -14,6 +14,10 @@
 #include <string>
 #include <thread>
 
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+#include "../tests/windows_handle_diagnostics.hpp"
+#endif
+
 #ifdef _WIN32
 #include <tlhelp32.h>
 #else
@@ -403,6 +407,27 @@ void warm_thread_runtime ()
 #endif
 }
 
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+void print_handle_negative_control (const windows_handle_snapshot &baseline)
+{
+    const auto retained = CreateEventW (nullptr, FALSE, FALSE, nullptr);
+    if (!retained) {
+        printf ("handle_negative_control,CreateEventW_failed,%lu\n", GetLastError ());
+        return;
+    }
+    const auto control =
+      print_windows_handle_types ("negative_control_event_open", test_process_handle_count ());
+    const auto closed = CloseHandle (retained);
+    const auto after =
+      print_windows_handle_types ("negative_control_event_closed", test_process_handle_count ());
+    const bool detected = baseline.complete && control.complete && after.complete && closed
+                          && control.total == baseline.total + 1
+                          && control.events == baseline.events + 1 && after.total == baseline.total
+                          && after.events == baseline.events;
+    printf ("handle_negative_control,%s\n", detected ? "event_plus_one_detected" : "inconclusive");
+}
+#endif
+
 void test_connected_lifetime ()
 {
     warm_thread_runtime ();
@@ -410,18 +435,50 @@ void test_connected_lifetime ()
     const auto initial_process = snapshot_process ();
 #endif
     const auto initial_handles = test_process_handle_count ();
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+    const bool handle_diagnostics =
+      !external_port && std::getenv ("ZLINK_QUIC_LIFETIME_HANDLE_DIAGNOSTICS");
+    if (handle_diagnostics)
+        print_windows_handle_types ("cold", initial_handles);
+#endif
 #ifndef _WIN32
     const auto initial_tasks = directory_entries ("/proc/self/task");
 #endif
     core_listener_t listener;
     const auto port = external_port ? external_port : listener.open ();
     const auto *ca = external_ca ? external_ca : listener.certificates.ca_cert.c_str ();
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+    zlink_quic_client_config config = {sizeof config, "127.0.0.1", port, nullptr, ca};
+    windows_handle_snapshot previous_fixture = {};
+    if (handle_diagnostics) {
+        auto *warmup = zlink_quic_client_create (&config);
+        require (warmup, "warmup client create");
+        const int connected = zlink_quic_client_connect (warmup);
+        require (connected == 0, "warmup client connect", connected);
+        wait_connected (warmup);
+        std::mt19937 warmup_schedule (seed);
+        race (warmup, warmup_schedule);
+        listener.shutdown ();
+        previous_fixture =
+          print_windows_handle_types ("first_fixture_closed", test_process_handle_count ());
+    }
+#else
     const zlink_quic_client_config config = {sizeof config, "127.0.0.1", port, nullptr, ca};
+#endif
     std::set<zlink_quic_client *> retired;
     std::mt19937 schedule (seed);
     unsigned close_first = 0;
     zlink_quic_client *previous = nullptr;
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+    for (unsigned round = 0; round < (handle_diagnostics ? 2 : rounds); ++round) {
+        if (handle_diagnostics) {
+            const auto measured_port = listener.open ();
+            config = {sizeof config, "127.0.0.1", measured_port, nullptr,
+                      listener.certificates.ca_cert.c_str ()};
+        }
+#else
     for (unsigned round = 0; round < rounds; ++round) {
+#endif
         for (unsigned trial = 0; trial < 100; ++trial) {
             fprintf (stderr, "seed=%#x round=%u connection=%u\n", seed, round, trial);
             auto *handle = zlink_quic_client_create (&config);
@@ -442,7 +499,25 @@ void test_connected_lifetime ()
             if (!external_port)
                 listener.drain ();
         }
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        if (handle_diagnostics) {
+            listener.shutdown ();
+            const auto current = print_windows_handle_types (
+              round == 0 ? "round_1_closed" : "round_2_closed", test_process_handle_count ());
+            printf ("handle_round_delta,round=%u,delta=%lld\n", round + 1,
+                    static_cast<long long> (current.total)
+                      - static_cast<long long> (previous_fixture.total));
+            previous_fixture = current;
+        }
+#endif
     }
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+    if (handle_diagnostics) {
+        if (std::getenv ("ZLINK_QUIC_LIFETIME_HANDLE_NEGATIVE_CONTROL"))
+            print_handle_negative_control (previous_fixture);
+        return;
+    }
+#endif
     if (!external_port)
         listener.shutdown ();
 

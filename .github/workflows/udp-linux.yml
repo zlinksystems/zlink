@@ -549,7 +549,7 @@ jobs:
           $env:PATH = "$env:V8_CLIENT_BUILD;$env:PATH"
           cmake -S core -B $env:V8_CORE_BUILD -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DENABLE_ASAN=$env:V8_ASAN" `
             -DBUILD_SHARED=ON -DBUILD_STATIC=ON -DENABLE_LTO=OFF -DBUILD_TESTS=ON -DZLINK_BUILD_TESTS=ON `
-            -DWITH_DOCS=OFF -DWITH_UDP=OFF -DZLINK_WITH_QUIC_SERVER=ON `
+            -DWITH_DOCS=OFF -DWITH_UDP=OFF -DZLINK_WITH_QUIC_SERVER=ON -DZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS=ON `
             "-DZLINK_QUIC_OPENSSL_ROOT=$env:QUIC_OPENSSL_PREFIX" `
             "-DOPENSSL_ROOT_DIR=$env:QUIC_OPENSSL_PREFIX" -DOPENSSL_USE_STATIC_LIBS=TRUE `
             "-DZLINK_QUIC_TEST_CLIENT_LIBRARY=$env:V8_CLIENT_BUILD/zlink_quic_client.lib"
@@ -573,6 +573,16 @@ jobs:
           ctest --test-dir $env:V8_CORE_BUILD --no-tests=error --output-on-failure `
             -R '^test_(stream_quic|zlink_quic_client)_lifetime$' -O "$env:V8_ARTIFACT/core-lifetime.log"
           if ($unitStatus -ne 0 -or $LASTEXITCODE -ne 0) { throw 'A QUIC lifetime test failed' }
+      - name: Collect Windows handle lifetime diagnostics
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          ZLINK_QUIC_LIFETIME_HANDLE_DIAGNOSTICS: '1'
+          ZLINK_QUIC_LIFETIME_HANDLE_NEGATIVE_CONTROL: '1'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          ctest --test-dir $env:V8_CORE_BUILD --no-tests=error -V `
+            -R '^test_zlink_quic_client_lifetime$' -O "$env:V8_ARTIFACT/handle-lifetime.log"
+          if ($LASTEXITCODE -ne 0) { Write-Warning 'Lifetime diagnostics ended before all snapshots were collected' }
       - name: Run and check the four V8 bench scenarios
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ./core/tests/perf/run-quic-v8-windows.ps1 -Bench "$env:V8_CORE_BUILD/bin/stream_quic_bench.exe" -Artifact $env:V8_ARTIFACT
@@ -583,6 +593,9 @@ jobs:
             -Pattern 'ERROR: (AddressSanitizer|LeakSanitizer)|AddressSanitizer:(DEADLYSIGNAL| CHECK failed)|AddressSanitizer CHECK failed')
           "asan_reports=$($reports.Count)" | Tee-Object -FilePath "$env:V8_ARTIFACT/asan-summary.txt"
           if ($reports.Count -gt 0) { $reports | Write-Host; throw 'ASan reported failures' }
+      - name: Preserve the MsQuic event schema
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: Copy-Item core/third_party/msquic/src/manifest/MsQuicEtw.man $env:V8_ARTIFACT
       - uses: actions/upload-artifact@v4
         if: always()
         with:

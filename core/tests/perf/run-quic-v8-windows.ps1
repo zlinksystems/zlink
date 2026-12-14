@@ -56,8 +56,88 @@ function Test-BenchSamples($Path, [switch]$CheckLimit) {
     return $result
 }
 
-function Write-BenchFailureEvidence($Scenario, $ServerCsv, $ClientCsv) {
+function Start-MsQuicTrace($Session, $Path) {
+    $PSNativeCommandUseErrorActionPreference = $false
+    $provider = '{ff15e657-4f26-570e-88ab-0796b258d11c}'
+    # Listener, worker queue delay, binding drops, connection, API, and STOP_COMPLETE logs.
+    $result = & logman start $Session -ets -p $provider 0x183c 5 -ct perf -bs 64 -nb 16 128 -f bincirc -max 128 -o $Path 2>&1
+    $started = $LASTEXITCODE -eq 0
+    $result | Add-Content -LiteralPath "$Path.log"
+    return $started
+}
+
+function Stop-MsQuicTrace($Session, $Path) {
+    $PSNativeCommandUseErrorActionPreference = $false
+    $result = & logman stop $Session -ets 2>&1
+    $stopped = $LASTEXITCODE -eq 0
+    $result | Add-Content -LiteralPath "$Path.log"
+    if ($stopped -and (Test-Path -LiteralPath $Path)) {
+        $bytes = (Get-Item -LiteralPath $Path).Length
+        "trace_bytes=$bytes cap_mib=128 at_cap=$($bytes -ge 128MB)" | Add-Content -LiteralPath "$Path.log"
+    }
+    return $stopped
+}
+
+function Write-ListenerEvidence($Scenario, $Path, $ServerPid, $ServerCsv) {
+    # IDs and API types are from the vendored manifest and quic_trace.h.
+    $filter = "*[System[Execution[@ProcessID=$ServerPid] and (EventID=11 or EventID=4097 or EventID=4098 or EventID=4099 or EventID=4102 or EventID=10243)]]"
+    $openUtc = $null
+    $clock, $open = @(Get-Content -LiteralPath $ServerCsv | Where-Object {
+        $_ -match '^v8_clock,server,|^v8_event,\d+,1,\d+,open_sent,'
+    })
+    if ($clock -and $open) {
+        $anchor = $clock -split ','
+        $openQpc = [long]($open -split ',')[3]
+        $openUtc = [long]$anchor[5] + [long](($openQpc - [long]$anchor[3]) * 1e7 / [long]$anchor[4])
+    }
+    $events = @(Get-WinEvent -Path $Path -Oldest -FilterXPath $filter | ForEach-Object {
+        $fields = $_.Properties
+        $event = switch ($_.Id) {
+            11 {
+                if ($fields[0].Value -eq 9) { 'listener_close' }
+                if ($fields[0].Value -eq 11) { 'listener_stop' }
+            }
+            4097 { 'listener_destroyed' }
+            4098 { 'listener_started' }
+            4099 { 'listener_stopped' }
+            4102 { if ($fields[2].Value -eq 'NEW_CONNECTION callback') { 'callback_reject' } }
+            10243 { if ($fields[0].Value -like '*Indicating STOP_COMPLETE*') { 'listener_stop_complete' } }
+        }
+        if ($event) {
+            [pscustomobject]@{
+                pid = $_.ProcessId
+                utc_filetime = $_.TimeCreated.ToFileTimeUtc()
+                event = $event
+                listener = if ($_.Id -eq 11) { $fields[1].Value } elseif ($_.Id -ne 10243) { $fields[0].Value }
+                callback_status = if ($_.Id -eq 4102) { '0x{0:x8}' -f $fields[1].Value }
+            }
+        }
+    })
+    "$Scenario listener_etw_events=$($events.Count)" | Add-Content -LiteralPath "$Artifact/bench-summary.txt"
+    $events | Export-Csv -LiteralPath "$Artifact/$Scenario-listener-etw.csv" -NoTypeInformation
+    $firstStop = $events | Where-Object event -eq 'listener_stop' | Select-Object -First 1
+    $rejects = @($events | Where-Object event -eq 'callback_reject')
+    $rejects | Group-Object {
+        if ($_.callback_status -eq '0x8007000e') { 'out_of_memory' }
+        elseif ($_.callback_status -ne '0x800704c9') { 'other_status' }
+        elseif ($firstStop -and $_.utc_filetime -ge $firstStop.utc_filetime) { 'refused_after_stop' }
+        elseif ($Scenario -eq 'limit' -and $openUtc -and $rejects.Count -eq 1 -and
+                $_.utc_filetime -ge $openUtc) { 'refused_limit_probe' }
+        else { 'refused_accepting_or_slots_unresolved' }
+    } | ForEach-Object {
+        "$Scenario callback_reject_observed=$($_.Count) reason=$($_.Name)"
+    } | Add-Content -LiteralPath "$Artifact/bench-summary.txt"
+}
+
+function Write-BenchFailureEvidence($Scenario, $ServerCsv, $ClientCsv, $Server, $Client) {
     $summary = "$Artifact/bench-summary.txt"
+    foreach ($role in @('server', 'client')) {
+        $process = if ($role -eq 'server') { $Server } else { $Client }
+        if ($process -and $process.HasExited) {
+            "$Scenario $role pid=$($process.Id) exit_utc_filetime=$($process.ExitTime.ToFileTimeUtc()) exit_code=$($process.ExitCode)" |
+                Add-Content -LiteralPath $summary
+        }
+    }
     if (Test-Path -LiteralPath $ServerCsv) {
         $opening = @(Get-Content -LiteralPath $ServerCsv | Where-Object {
             $_ -match '^sample,(cycle,phase,|\d+,(idle|opening|open|open_failed),)'
@@ -69,6 +149,13 @@ function Write-BenchFailureEvidence($Scenario, $ServerCsv, $ClientCsv) {
         }
     }
 
+    foreach ($path in @($ServerCsv, $ClientCsv)) {
+        if (Test-Path -LiteralPath $path) {
+            Get-Content -LiteralPath $path | Where-Object { $_ -like 'v8_clock,*' } | ForEach-Object {
+                "$Scenario $_"
+            } | Add-Content -LiteralPath $summary
+        }
+    }
     $shutdowns = @(if (Test-Path -LiteralPath $ClientCsv) {
         Get-Content -LiteralPath $ClientCsv | Where-Object { $_ -like 'quic_shutdown,*' } |
             ConvertFrom-Csv | Sort-Object { [long]$_.elapsed_us } -Stable
@@ -81,6 +168,10 @@ function Write-BenchFailureEvidence($Scenario, $ServerCsv, $ClientCsv) {
     $first = $shutdowns[0]
     "$Scenario first_client_shutdown cycle=$($first.cycle) peer_index=$($first.peer_index) elapsed_us=$($first.elapsed_us) connected=$($first.connected) reason=$($first.reason) status=$($first.status) error_code=$($first.error_code)" |
         Add-Content -LiteralPath $summary
+    $firstTuple = Get-Content -LiteralPath $ClientCsv | Where-Object {
+        $_ -match "^v8_failure_peer,\d+,$($first.cycle),\d+,$($first.peer_index),"
+    } | Select-Object -First 1
+    if ($firstTuple) { "$Scenario $firstTuple" | Add-Content -LiteralPath $summary }
     $shutdowns | Group-Object -Property reason, status, error_code | ForEach-Object {
         $event = $_.Group[0]
         "$Scenario client_shutdown_count=$($_.Count) reason=$($event.reason) status=$($event.status) error_code=$($event.error_code)"
@@ -102,7 +193,18 @@ foreach ($scenario in @('handshake', 'term', 'limit', 'churn')) {
     $serverLog = "$Artifact/$scenario-server.log"
     $previousFailures = $failures.Count
     $passed = $false
+    $traceSession = "zlink-quic-v8-$PID-$scenario"
+    $tracePath = "$Artifact/$scenario-msquic.etl"
+    $traceStarted = $false
+    $server = $null
+    $client = $null
     try {
+        try {
+            $traceStarted = Start-MsQuicTrace $traceSession $tracePath
+            if (!$traceStarted) { Write-Warning "$scenario MsQuic ETW session did not start" }
+        } catch {
+            Write-Warning "$scenario MsQuic ETW start evidence is unavailable: $($_.Exception.Message)"
+        }
         $server = Start-Process -FilePath $Bench -ArgumentList $serverArgs -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $serverCsv -RedirectStandardError $serverLog
         $startup = [Diagnostics.Stopwatch]::StartNew()
@@ -135,9 +237,18 @@ foreach ($scenario in @('handshake', 'term', 'limit', 'churn')) {
         }
         $passed = $failures.Count -eq $previousFailures
     } finally {
+        if ($traceStarted) {
+            try {
+                if ((Stop-MsQuicTrace $traceSession $tracePath) -and $server) {
+                    Write-ListenerEvidence $scenario $tracePath $server.Id $serverCsv
+                }
+            } catch {
+                "$scenario etw_summary_unavailable=$($_.Exception.Message)" | Add-Content -LiteralPath "$Artifact/bench-summary.txt"
+            }
+        }
         if (!$passed) {
             try {
-                Write-BenchFailureEvidence $scenario $serverCsv $clientCsv
+                Write-BenchFailureEvidence $scenario $serverCsv $clientCsv $server $client
             } catch {
                 Write-Warning "$scenario failure evidence could not be summarized: $($_.Exception.Message)"
             }

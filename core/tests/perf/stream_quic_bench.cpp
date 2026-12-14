@@ -3,6 +3,10 @@
 #include "stream_quic_build_info.hpp"
 #include "testutil.hpp"
 
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+#include "../windows_handle_diagnostics.hpp"
+#endif
+
 #include <zlink.h>
 #include <msquic.h>
 
@@ -73,9 +77,27 @@ constexpr uint64_t server_receive_window_copy = 128 * 1024;
 constexpr uint64_t server_retired_receive_chunk_bytes = server_receive_window_copy / 2;
 constexpr uint64_t quic_fixed_bytes = 21 * 1024;
 
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+long long qpc ()
+{
+    LARGE_INTEGER value = {};
+    QueryPerformanceCounter (&value);
+    return value.QuadPart;
+}
+
+void v8_event (int cycle, const char *event, uint64_t value = 0, long long timestamp = qpc ())
+{
+    std::printf ("v8_event,%lu,%d,%lld,%s,%llu\n", GetCurrentProcessId (), cycle, timestamp, event,
+                 static_cast<unsigned long long> (value));
+}
+#endif
+
 [[noreturn]] void fail (const char *what)
 {
     std::fprintf (stderr, "%s (errno=%d, zlink_errno=%d)\n", what, errno, zlink_errno ());
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+    v8_event (0, what);
+#endif
     std::exit (1);
 }
 
@@ -88,6 +110,9 @@ void check (bool ok, const char *what)
 void quic_check (QUIC_STATUS status, const char *what)
 {
     if (QUIC_FAILED (status)) {
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        v8_event (0, what, static_cast<uint32_t> (status));
+#endif
         std::fprintf (stderr, "%s (QUIC_STATUS=0x%x)\n", what, unsigned (status));
         std::exit (1);
     }
@@ -284,6 +309,17 @@ void until (const options &o, const char *label, Step step)
     check (wait_until (o, step), label);
 }
 
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+template <typename Step, typename OnFailure>
+void until (const options &o, const char *label, Step step, OnFailure on_failure)
+{
+    if (!wait_until (o, step)) {
+        on_failure ();
+        fail (label);
+    }
+}
+#endif
+
 unsigned long long ull (uint64_t value) { return static_cast<unsigned long long> (value); }
 
 struct totals
@@ -316,6 +352,9 @@ struct core_socket
     void *monitor;
     totals stats;
     uint64_t accepted = 0, ready = 0, disconnected = 0, unmatched = 0;
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+    int churn_cycle = 0;
+#endif
     std::vector<route> routes;
     std::unordered_map<uint64_t, size_t> pending;
     std::unordered_map<std::string, size_t> by_rid;
@@ -442,6 +481,10 @@ struct core_socket
             }
             check (rc == ZLINK_RECV_OK, "zlink_stream_recv_packet");
             const auto bytes = 6 + zlink_msg_size (&header) + zlink_msg_size (&body);
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+            if (churn_cycle && !opening && !stats.received)
+                v8_event (churn_cycle, "first_rx", bytes);
+#endif
             stats.received += bytes;
             if (opening) {
                 uint32_t index;
@@ -485,11 +528,18 @@ struct core_socket
         zlink_msg_t msg;
         check (zlink_msg_init_size (&msg, frame.size ()) == 0, "zlink_msg_init_size");
         std::memcpy (zlink_msg_data (&msg), frame.data (), frame.size ());
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        const auto first_submit = churn_cycle && !stats.sent ? qpc () : 0;
+#endif
         const auto rc = zlink_send_rid (socket, &r.rid, &msg, 1, ZLINK_SEND_FLAGS_DONTWAIT,
                                         nullptr, &r.waiting);
         const int err = zlink_errno ();
         zlink_msg_close (&msg);
         if (rc == ZLINK_SUBMIT_OK) {
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+            if (first_submit)
+                v8_event (churn_cycle, "first_tx_submit", frame.size (), first_submit);
+#endif
             stats.sent += frame.size ();
         } else if (rc == ZLINK_SUBMIT_BACKPRESSURED && err == EAGAIN) {
             check (r.waiting != 0, "missing WRITABLE token");
@@ -523,6 +573,12 @@ struct quic_shutdown_trace
 {
     int cycle;
     clock_type::time_point start;
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+    const QUIC_API_TABLE *api;
+    size_t normal_count;
+    size_t batch;
+    mutable std::atomic<bool> first_connected_transport_failure{false};
+#endif
 };
 
 struct quic_peer
@@ -536,12 +592,51 @@ struct quic_peer
     uint64_t flow_blocked_us = 0;
     const quic_shutdown_trace *shutdown_trace = nullptr;
     size_t peer_index = 0;
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+    std::atomic<long long> *first_rx = nullptr;
+    int churn_cycle = 0;
+
+    void print_failure_peer (const quic_shutdown_trace &trace,
+                             long long timestamp,
+                             const char *reason,
+                             const char *local = "",
+                             const char *remote = "") const
+    {
+        const auto first =
+          peer_index < trace.normal_count ? peer_index / trace.batch * trace.batch : peer_index;
+        const auto end = peer_index < trace.normal_count
+                           ? std::min (first + trace.batch, trace.normal_count)
+                           : peer_index + 1;
+        std::printf ("v8_failure_peer,%lu,%d,%lld,%zu,%zu,%zu,%s,%s,%s\n", GetCurrentProcessId (),
+                     trace.cycle, timestamp, peer_index, first, end, local, remote, reason);
+    }
+
+    void record_failure_tuple (const quic_shutdown_trace &trace,
+                               long long timestamp,
+                               const char *reason) const
+    {
+        const auto get_address = [&] (uint32_t param) {
+            QUIC_ADDR address = {};
+            QUIC_ADDR_STR formatted = {};
+            uint32_t size = sizeof address;
+            if (QUIC_SUCCEEDED (trace.api->GetParam (connection, param, &size, &address)))
+                QuicAddrToString (&address, &formatted);
+            return formatted;
+        };
+        const auto local = get_address (QUIC_PARAM_CONN_LOCAL_ADDRESS);
+        const auto remote = get_address (QUIC_PARAM_CONN_REMOTE_ADDRESS);
+        print_failure_peer (trace, timestamp, reason, local.Address, remote.Address);
+    }
+#endif
 
     void record_shutdown (const QUIC_CONNECTION_EVENT &event)
     {
         if (!shutdown_trace)
             return;
 
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        const auto timestamp = qpc ();
+#endif
         const auto us = std::chrono::duration_cast<std::chrono::microseconds> (
           clock_type::now () - shutdown_trace->start).count ();
         const char *reason = "complete";
@@ -561,6 +656,12 @@ struct quic_peer
         std::printf ("quic_shutdown,%d,%zu,%llu,%d,%s,%s,%s\n",
                      shutdown_trace->cycle, peer_index, ull (us), int (connected.load ()),
                      reason, status, error_code);
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        if (!connected
+            || (event.Type == QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_TRANSPORT && !closing
+                && !shutdown_trace->first_connected_transport_failure.exchange (true)))
+            record_failure_tuple (*shutdown_trace, timestamp, reason);
+#endif
         // Subsequent callbacks on this connection must preserve its first reason.
         shutdown_trace = nullptr;
     }
@@ -588,6 +689,16 @@ struct quic_peer
                 p.stream_status = e->START_COMPLETE.Status;
                 break;
             case QUIC_STREAM_EVENT_RECEIVE:
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+                if (p.first_rx && !p.first_rx->load (std::memory_order_relaxed)
+                    && e->RECEIVE.TotalBufferLength) {
+                    long long unset = 0;
+                    const auto timestamp = qpc ();
+                    if (p.first_rx->compare_exchange_strong (unset, timestamp))
+                        std::printf ("v8_event,%lu,%d,%lld,first_rx,%llu\n", GetCurrentProcessId (),
+                                     p.churn_cycle, timestamp, ull (e->RECEIVE.TotalBufferLength));
+                }
+#endif
                 p.received += e->RECEIVE.TotalBufferLength;
                 break;
             case QUIC_STREAM_EVENT_SEND_COMPLETE:
@@ -749,6 +860,9 @@ struct sampler
 
     void sample (const char *phase, int cycle, size_t in_use, uint64_t opening_ready = 0)
     {
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        const auto sample_qpc = qpc ();
+#endif
         const auto c = quic_counters (api);
         const uint64_t proposed = uint64_t (o.connections) * (65536 + 65536 + 21 * 1024);
         const uint64_t configured = uint64_t (o.connections)
@@ -763,6 +877,17 @@ struct sampler
                      ull (c[QUIC_PERF_COUNTER_CONN_HANDSHAKE_FAIL]),
                      ull (o.pressure () && !o.tls ? proposed : 0),
                      ull (o.server && o.pressure () && !o.tls ? configured : 0), ull (opening_ready));
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        std::printf (
+          "v8_counters,%lu,%d,%lld,%s,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
+          GetCurrentProcessId (), cycle, sample_qpc, phase,
+          ull (c[QUIC_PERF_COUNTER_CONN_LOAD_REJECT]), ull (c[QUIC_PERF_COUNTER_UDP_RECV]),
+          ull (c[QUIC_PERF_COUNTER_UDP_SEND]), ull (c[QUIC_PERF_COUNTER_UDP_RECV_BYTES]),
+          ull (c[QUIC_PERF_COUNTER_UDP_SEND_BYTES]), ull (c[QUIC_PERF_COUNTER_PKTS_DROPPED]),
+          ull (c[QUIC_PERF_COUNTER_SEND_STATELESS_RESET]),
+          ull (c[QUIC_PERF_COUNTER_SEND_STATELESS_RETRY]),
+          ull (c[QUIC_PERF_COUNTER_APP_SEND_BYTES]), ull (c[QUIC_PERF_COUNTER_APP_RECV_BYTES]));
+#endif
         next = clock_type::now () + 1s;
     }
 
@@ -879,6 +1004,9 @@ void run_server (const options &o, const control &ctl, sampler &samples)
     void *ctx = context_for (o);
     core_socket server (ctx, o);
     check (zlink_bind (server.socket, o.endpoint ().c_str ()) == ZLINK_BIND_OK, "zlink_bind");
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+    v8_event (0, "bind_complete", o.port);
+#endif
     const auto frame = packet (o.frame);
     const bool handshake = o.scenario == "handshake";
     const bool churn = o.scenario == "churn";
@@ -887,7 +1015,13 @@ void run_server (const options &o, const control &ctl, sampler &samples)
     uint64_t close_ms = 0;
     for (int cycle = 1; cycle <= o.cycles; ++cycle) {
         samples.sample ("idle", cycle, server.by_rid.size ());
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        const auto go_qpc = qpc ();
+#endif
         ctl.write ("go");
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        v8_event (cycle, "go_sent", 0, go_qpc);
+#endif
         const bool opened = wait_until (o, [&] {
             server.events ();
             server.drain (true);
@@ -913,7 +1047,20 @@ void run_server (const options &o, const control &ctl, sampler &samples)
         server.stats = {};
         samples.sample ("open", cycle, count, server.ready);
         const auto rejects = quic_counters (samples.api)[QUIC_PERF_COUNTER_CONN_APP_REJECT];
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        const auto open_qpc = qpc ();
+#endif
         ctl.write ("open");
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        v8_event (cycle, "open_sent", server.ready, open_qpc);
+        server.churn_cycle = churn ? cycle : 0;
+        const auto churn_progress = [&] (const char *phase) {
+            std::printf ("v8_churn,%lu,%d,%lld,%s,%llu,%llu,%llu,%llu,%llu\n",
+                         GetCurrentProcessId (), cycle, qpc (), phase, ull (server.stats.sent),
+                         ull (server.stats.received), ull (server.stats.writable),
+                         ull (server.stats.eagain), ull (server.stats.send_errors));
+        };
+#endif
         auto close_start = clock_type::now ();
         const auto churn_transfer = [&] {
             server.events ();
@@ -921,6 +1068,10 @@ void run_server (const options &o, const control &ctl, sampler &samples)
             server.completions ();
             for (auto &r : server.routes)
                 server.send_frame (r, frame);
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+            if (clock_type::now () >= samples.next)
+                churn_progress ("traffic");
+#endif
             samples.tick ("churn", cycle, server.by_rid.size ());
         };
         if (handshake) {
@@ -944,10 +1095,20 @@ void run_server (const options &o, const control &ctl, sampler &samples)
                    "cap did not reject exactly one excess connection");
             ctl.write ("close");
         } else if (churn) {
-            until (o, "no client traffic before churn", [&] {
-                churn_transfer ();
-                return server.stats.received > 0;
-            });
+            until (
+              o, "no client traffic before churn",
+              [&] {
+                  churn_transfer ();
+                  return server.stats.received > 0;
+              }
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+              ,
+              [&] {
+                  churn_progress ("receive_deadline");
+                  samples.sample ("churn_failed", cycle, server.by_rid.size ());
+              }
+#endif
+            );
             ctl.write ("churn-close");
             ctl.expect ("churn-close");
             close_start = clock_type::now ();
@@ -1149,9 +1310,24 @@ void run_quic_client (const options &o, const control &ctl)
     const size_t count = o.connections - handshake;
     for (int cycle = 1; cycle <= o.cycles; ++cycle) {
         ctl.expect ("go");
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        v8_event (cycle, "go_received");
+        std::atomic<long long> first_churn_rx{0};
+        const quic_shutdown_trace trace{cycle, samples.start, client.api, count,
+                                        static_cast<size_t> (o.batch)};
+#else
         const quic_shutdown_trace trace{cycle, samples.start};
+#endif
         const auto *shutdown_trace = trace_shutdown ? &trace : nullptr;
         std::unique_ptr<quic_peer[]> peers (new quic_peer[count]);
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        if (o.scenario == "churn") {
+            for (size_t i = 0; i < count; ++i) {
+                peers[i].first_rx = &first_churn_rx;
+                peers[i].churn_cycle = cycle;
+            }
+        }
+#endif
         // Bootstrap buffers stay alive until the stream releases them.
         std::vector<std::vector<uint8_t>> packets;
         std::vector<QUIC_BUFFER> boot (count);
@@ -1163,6 +1339,10 @@ void run_quic_client (const options &o, const control &ctl)
         totals stats;
         for (size_t first = 0; first < count; first += o.batch) {
             const size_t end = std::min (first + o.batch, count);
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+            std::printf ("v8_batch,%lu,%d,%lld,%zu,%zu\n", GetCurrentProcessId (), cycle, qpc (),
+                         first, end);
+#endif
             for (size_t i = first; i < end; ++i)
                 client.open (peers[i], o.host, o.port, shutdown_trace, i);
             until (o, "QUIC connect batch timed out", [&] {
@@ -1180,6 +1360,10 @@ void run_quic_client (const options &o, const control &ctl)
                     const auto rc = peers[i].stream_status.load ();
                     if (rc == QUIC_STATUS_PENDING)
                         return false;
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+                    if (QUIC_FAILED (rc))
+                        peers[i].print_failure_peer (trace, qpc (), "stream_start_failed");
+#endif
                     quic_check (rc, "stream start");
                 }
                 return true;
@@ -1189,12 +1373,46 @@ void run_quic_client (const options &o, const control &ctl)
             samples.tick ("opening", cycle, end);
         }
         ctl.expect ("open");
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        v8_event (cycle, "open_received");
+        const bool trace_keepalive = o.scenario == "churn";
+        auto next_progress = clock_type::now () + 1s;
+        size_t previous_completed = 0;
+        long long previous_qpc = qpc (), max_setparam_ticks = 0;
+        const auto report_keepalive = [&] (const char *phase, size_t completed, long long now) {
+            std::printf ("v8_keepalive,%lu,%d,%lld,%s,%zu,%zu,%lld,%lld\n", GetCurrentProcessId (),
+                         cycle, now, phase, completed, completed - previous_completed,
+                         now - previous_qpc, max_setparam_ticks);
+            previous_completed = completed;
+            previous_qpc = now;
+        };
+        if (trace_keepalive)
+            report_keepalive ("start", 0, previous_qpc);
+#endif
         // Stop keep-alive traffic before exercising the scenario.
         QUIC_SETTINGS settings = {};
         settings.IsSet.KeepAliveIntervalMs = TRUE;
         for (size_t i = 0; i < count; ++i)
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        {
+            const auto before = trace_keepalive ? qpc () : 0;
+#endif
             quic_check (client.api->SetParam (peers[i].connection, QUIC_PARAM_CONN_SETTINGS,
                                               sizeof settings, &settings), "stop opening keep-alive");
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+            if (trace_keepalive) {
+                const auto after = qpc ();
+                max_setparam_ticks = std::max (max_setparam_ticks, after - before);
+                if (clock_type::now () >= next_progress) {
+                    report_keepalive ("progress", i + 1, after);
+                    samples.sample ("keepalive", cycle, count);
+                    next_progress = clock_type::now () + 1s;
+                }
+            }
+        }
+        if (trace_keepalive)
+            report_keepalive ("end", count, qpc ());
+#endif
         stats = {};
         samples.sample ("open", cycle, count);
         const auto start = clock_type::now ();
@@ -1213,19 +1431,55 @@ void run_quic_client (const options &o, const control &ctl)
             ctl.expect ("close");
         } else if (o.scenario == "churn") {
             const auto order = close_order (o);
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+            const auto churn_progress = [&] (const char *phase) {
+                uint64_t received = 0, outstanding = 0, canceled = 0;
+                for (size_t i = 0; i < count; ++i) {
+                    received += peers[i].received.load ();
+                    outstanding += peers[i].outstanding.load ();
+                    canceled += peers[i].canceled.load ();
+                }
+                std::printf ("v8_client_churn,%lu,%d,%lld,%s,%llu,%llu,%llu,%llu,%llu\n",
+                             GetCurrentProcessId (), cycle, qpc (), phase, ull (stats.sent),
+                             ull (received), ull (outstanding), ull (canceled),
+                             ull (stats.send_errors));
+            };
+#endif
             const auto transfer = [&] {
                 size_t live = 0;
                 for (size_t i = 0; i < count; ++i) {
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+                    const auto first_submit = !stats.sent ? qpc () : 0;
+#endif
                     client.send_frame (peers[i], buffer, 2, stats);
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+                    if (first_submit && stats.sent)
+                        v8_event (cycle, "first_tx_submit", stats.sent, first_submit);
+#endif
                     live += !peers[i].stopped;
                 }
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+                if (clock_type::now () >= samples.next)
+                    churn_progress ("traffic");
+#endif
                 samples.tick ("churn", cycle, live);
             };
-            until (o, "no server traffic before churn", [&] {
-                transfer ();
-                return readable (ctl.fd, 0) && std::any_of (peers.get (), peers.get () + count,
-                  [](const quic_peer &p) { return p.received > 0; });
-            });
+            until (
+              o, "no server traffic before churn",
+              [&] {
+                  transfer ();
+                  return readable (ctl.fd, 0)
+                         && std::any_of (peers.get (), peers.get () + count,
+                                         [] (const quic_peer &p) { return p.received > 0; });
+              }
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+              ,
+              [&] {
+                  churn_progress ("receive_deadline");
+                  samples.sample ("churn_failed", cycle, 0);
+              }
+#endif
+            );
             ctl.expect ("churn-close");
             ctl.write ("churn-close");
             const size_t shared = shared_closes (count);
@@ -1570,6 +1824,32 @@ int main (int argc, char **argv)
     std::signal (SIGPIPE, SIG_IGN);
 #endif
     const auto o = parse (argc, argv);
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+    LARGE_INTEGER frequency = {};
+    FILETIME utc = {};
+    QueryPerformanceFrequency (&frequency);
+    const auto anchor = qpc ();
+    GetSystemTimePreciseAsFileTime (&utc);
+    ULARGE_INTEGER filetime = {};
+    filetime.LowPart = utc.dwLowDateTime;
+    filetime.HighPart = utc.dwHighDateTime;
+    std::printf ("v8_clock,%s,%lu,%lld,%lld,%llu,%s,%d,%d\n", o.server ? "server" : "client",
+                 GetCurrentProcessId (), anchor, frequency.QuadPart, ull (filetime.QuadPart),
+                 o.host.c_str (), o.port, o.control_port);
+    std::puts ("v8_event,pid,cycle,qpc,event,value");
+    std::puts ("v8_batch,pid,cycle,qpc,batch_first,batch_end_exclusive");
+    std::puts ("v8_failure_peer,pid,cycle,qpc,peer_index,batch_first,batch_end_exclusive,local,"
+               "remote,reason");
+    std::puts (
+      "v8_counters,pid,cycle,qpc,phase,load_reject,udp_rx,udp_tx,udp_rx_bytes,udp_tx_bytes,msquic_"
+      "drop,stateless_reset,stateless_retry,quic_app_tx_bytes,quic_app_rx_bytes");
+    std::puts (
+      "v8_churn,pid,cycle,qpc,phase,tx_submitted_bytes,rx_bytes,writable,eagain,send_errors");
+    std::puts ("v8_client_churn,pid,cycle,qpc,phase,tx_submitted_bytes,rx_bytes,outstanding,"
+               "canceled,send_errors");
+    std::puts ("v8_keepalive,pid,cycle,qpc,phase,completed,interval_completed,interval_ticks,max_"
+               "setparam_ticks");
+#endif
     const auto addr = address (o.host, o.control_port);
     const bench_socket_t listener =
       o.server ? socket_at (addr, SOCK_STREAM, true) : invalid_socket;
@@ -1615,6 +1895,9 @@ int main (int argc, char **argv)
     std::puts ("lifetime,cycle,ready_success,failed_checks,accepted,ready,disconnected,event_mismatches,remaining_ready_routes,close_ms,unpaired_accepted");
     sampler process{nullptr, o};
     process.sample ("process_start", 0, 0);
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+    print_windows_handle_types ("process_start", test_process_handle_count ());
+#endif
     if (o.server) {
         const QUIC_API_TABLE *api = nullptr;
         if (!o.tls)
@@ -1631,5 +1914,8 @@ int main (int argc, char **argv)
         ctl.expect ("done");
     }
     process.sample ("api_closed", o.cycles, 0);
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+    print_windows_handle_types ("api_closed", test_process_handle_count ());
+#endif
     return 0;
 }

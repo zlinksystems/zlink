@@ -53,6 +53,11 @@ function(zlink_add_msquic)
   set(QUIC_USE_EXTERNAL_OPENSSL ON)
 
   if(WIN32)
+    option(ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS "Enable diagnostics for the Windows QUIC V8 build" OFF)
+    if(ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS)
+      set(QUIC_ENABLE_LOGGING ON)
+      set(QUIC_LOGGING_TYPE etw)
+    endif()
     set(QUIC_BUILD_EMBEDDED OFF)
     set(QUIC_BUILD_SHARED ON)
     # The vendor initializes these cache entries with CMake 3.20 policy
