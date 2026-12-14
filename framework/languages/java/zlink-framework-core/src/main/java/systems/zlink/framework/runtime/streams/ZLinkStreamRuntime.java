@@ -46,6 +46,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCod
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload;
+import systems.zlink.framework.runtime.internal.transport.ZLinkEndpointNotation;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
 import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
@@ -652,23 +653,9 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                     (routingId, event, nativeCode, message) ->
                             reportTransportError(
                                     streamNode, routingId, event, nativeCode, message));
-            if (streamNode.bindsUdp()) {
-                byte[] key = options.key();
-                byte[] previousKey = options.previousKey();
-                try {
-                    stream.configureUdp(
-                            key,
-                            previousKey,
-                            options.protocolId().orElseThrow(),
-                            options.spotAddress());
-                } finally {
-                    java.util.Arrays.fill(key, (byte) 0);
-                    if (previousKey != null) java.util.Arrays.fill(previousKey, (byte) 0);
-                }
-            }
             for (String bindEndpoint : streamNode.bindEndpoints()) {
                 stream.bind(bindEndpoint);
-                if (StreamNodeRegistration.isUdpEndpoint(bindEndpoint)) {
+                if (ZLinkEndpointNotation.isUdpEndpoint(bindEndpoint)) {
                     receiveLoop.boundEndpoint = stream.lastEndpoint();
                 }
             }

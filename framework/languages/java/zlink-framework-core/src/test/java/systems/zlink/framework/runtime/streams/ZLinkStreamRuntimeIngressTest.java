@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.streams;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -207,7 +206,7 @@ final class ZLinkStreamRuntimeIngressTest {
 
     @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
-    void udpStartupConfiguresTokenOptionsBeforeBindingBothEndpoints(boolean explicitFallbackBind) {
+    void udpStartupConfiguresTlsBeforeBindingBothEndpoints(boolean explicitFallbackBind) {
         org.junit.jupiter.api.Assumptions.assumeTrue(
                 System.getenv("ZLINK_UDP_NATIVE_DIR") != null,
                 "Set ZLINK_UDP_NATIVE_DIR to the directory with the Core UDP issuer");
@@ -218,19 +217,14 @@ final class ZLinkStreamRuntimeIngressTest {
         byte[] previous = ConnectTokenFixture.key((byte) 11);
         var tokens = ConnectTokenFixture.options(key, previous, ConnectTokenFixture.SPOT);
         var callOrder = new ArrayList<String>();
-        var transferred = new ArrayList<byte[]>();
         var stream =
                 new FakeStream() {
                     @Override
-                    public void configureUdp(
-                            byte[] current, byte[] previousKey, long protocol, String address) {
-                        assertArrayEquals(key, current);
-                        assertArrayEquals(previous, previousKey);
-                        assertEquals(ConnectTokenFixture.PROTOCOL, protocol);
-                        assertEquals(ConnectTokenFixture.SPOT, address);
-                        transferred.add(current);
-                        transferred.add(previousKey);
-                        callOrder.add("configureUdp");
+                    public void setTlsServer(String certificate, String key, boolean clientCert) {
+                        assertEquals("certificate.pem", certificate);
+                        assertEquals("key.pem", key);
+                        assertTrue(clientCert);
+                        callOrder.add("setTlsServer");
                     }
 
                     @Override
@@ -247,7 +241,7 @@ final class ZLinkStreamRuntimeIngressTest {
         var builder =
                 options.addStreamNode("stream")
                         .bind("UDP://127.0.0.1:0")
-                        .setTlsServer("certificate.pem", "key.pem")
+                        .setTlsServer("certificate.pem", "key.pem", true)
                         .setFallbackEndpoint("TLS://127.0.0.1:40002")
                         .registerSession(TestSession.class)
                         .authenticationPacketName("Login")
@@ -266,14 +260,9 @@ final class ZLinkStreamRuntimeIngressTest {
         var runtime = start(stream, registration);
         runtimes.add(runtime);
 
-        assertEquals(List.of("configureUdp", udp, fallback), callOrder);
+        assertEquals(List.of("setTlsServer", udp, fallback), callOrder);
         assertEquals(
                 udpBound, runtime.boundListenerEndpoint(registration.streamNodes().getFirst()));
-        for (byte[] copy : transferred) {
-            assertArrayEquals(new byte[32], copy);
-        }
-        assertArrayEquals(key, tokens.key());
-        assertArrayEquals(previous, tokens.previousKey());
     }
 
     @ParameterizedTest
@@ -296,16 +285,12 @@ final class ZLinkStreamRuntimeIngressTest {
                 .connectTokenVerification(tokenOptions);
         options.addStreamNode("tls")
                 .bind("tls://127.0.0.1:40003")
+                .setTlsServer("certificate.pem", "key.pem")
                 .registerSession(TlsTokenSession.class)
                 .authenticationPacketName("Login")
                 .connectTokenVerification(tokenOptions);
         options.validate();
-        var udp =
-                new FakeStream() {
-                    @Override
-                    public void configureUdp(
-                            byte[] current, byte[] previous, long protocol, String address) {}
-                };
+        var udp = new FakeStream();
         var tls = new FakeStream();
         var sockets = List.of(udp, tls).iterator();
         var registration = options.registration();

@@ -24,6 +24,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.streams.ZLinkSession;
@@ -35,7 +36,10 @@ import systems.zlink.stream.connector.ZLinkStreamConnectorFactory;
 import systems.zlink.stream.connector.ZLinkStreamConnectorOptions;
 import systems.zlink.stream.connector.ZLinkStreamDispatchMode;
 
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -46,7 +50,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Real TLS and WSS STREAM connections: a Core-issued connect token is accepted once, a second
+ * Real TLS, WSS and QUIC STREAM connections: a Core-issued connect token is accepted once, a second
  * connection with the same token is spent, a token for another client or another Spot address is
  * rejected, and each verification increments zlink.stream.connect_token.validations with the
  * matching result label.
@@ -61,8 +65,13 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
     private record Login(String token, long clientId) {}
 
     @ParameterizedTest(name = "{0}")
-    @ValueSource(strings = {"tls", "wss"})
+    @ValueSource(strings = {"tls", "wss", "udp"})
     void tokenIsAcceptedOnceAndBindingsAreEnforced(String scheme) throws Throwable {
+        String quicClient = System.getenv("ZLINK_STREAM_QUIC_TEST_CLIENT");
+        boolean quic = scheme.equals("udp");
+        assumeTrue(
+                !quic || (quicClient != null && !quicClient.isBlank()),
+                "Set ZLINK_STREAM_QUIC_TEST_CLIENT to the C++ QUIC test executable");
         String nativeDirectory = System.getenv("ZLINK_UDP_NATIVE_DIR");
         // The node loads the Core UDP issuer at start; without it the runtime cannot start.
         assumeTrue(
@@ -79,15 +88,32 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
                 .addEntrySpot(Entry.class)
                 .addActorFactory(
                         "player", Player.class, PlayerFactory.class, f -> f.disableRelocation());
-        options.addStreamNode("gateway")
-                .bind(scheme + "://127.0.0.1:0")
-                .enableActorDispatch()
-                .setTlsServer(
-                        CERTS.resolve("server.crt").toString(),
-                        CERTS.resolve("server.key").toString())
-                .authenticationPacketName("Login")
-                .connectTokenVerification(options(current, null, SPOT))
-                .registerSession(TokenSession.class);
+        var gateway =
+                options.addStreamNode("gateway")
+                        .bind(scheme + "://127.0.0.1:0")
+                        .enableActorDispatch()
+                        .setTlsServer(
+                                CERTS.resolve("server.crt").toString(),
+                                CERTS.resolve("server.key").toString())
+                        .authenticationPacketName("Login")
+                        .connectTokenVerification(options(current, null, SPOT))
+                        .registerSession(TokenSession.class);
+        URI fallback = null;
+        if (quic) {
+            try (var socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+                fallback = URI.create("tls://127.0.0.1:" + socket.getLocalPort());
+            }
+            gateway.setFallbackEndpoint(fallback.toString());
+            options.addStreamNode("websocket")
+                    .bind("wss://127.0.0.1:0")
+                    .enableActorDispatch()
+                    .setTlsServer(
+                            CERTS.resolve("server.crt").toString(),
+                            CERTS.resolve("server.key").toString())
+                    .authenticationPacketName("Login")
+                    .connectTokenVerification(options(current, null, SPOT))
+                    .registerSession(WebSocketTokenSession.class);
+        }
 
         try (var metrics = ZLinkRuntimeMetricProbe.install();
                 var runtime =
@@ -110,17 +136,46 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
             byte[] otherClient = issue(current, CLIENT + 1, SPOT, now);
             byte[] otherServer = issue(current, CLIENT, "127.0.0.1:40002", now);
 
-            assertEquals("accepted", login(endpoint, valid, CLIENT));
-            assertEquals("rejected", login(endpoint, valid, CLIENT));
-            assertEquals("rejected", login(endpoint, otherClient, CLIENT));
-            assertEquals("rejected", login(endpoint, otherServer, CLIENT));
+            if (quic) {
+                assertEquals("accepted", quicLogin(quicClient, endpoint, valid));
+                assertEquals("rejected", login(fallback, valid, CLIENT));
+                var websocket = runtime.listenerStatus(ZLinkListenerKind.STREAM, "websocket");
+                assertEquals("rejected", login(URI.create(websocket.endpoint()), valid, CLIENT));
+            } else {
+                assertEquals("accepted", login(endpoint, valid, CLIENT));
+                assertEquals("rejected", login(endpoint, valid, CLIENT));
+                assertEquals("rejected", login(endpoint, otherClient, CLIENT));
+                assertEquals("rejected", login(endpoint, otherServer, CLIENT));
+            }
 
             assertEquals(
-                    List.of("accepted", "spent", "wrong_client", "wrong_server"),
+                    quic
+                            ? List.of("accepted", "spent", "spent")
+                            : List.of("accepted", "spent", "wrong_client", "wrong_server"),
                     metrics.samples.stream()
                             .filter(sample -> sample.name().equals(METRIC))
                             .map(sample -> sample.tags().get("result"))
                             .toList());
+        }
+    }
+
+    private static String quicLogin(String probe, URI endpoint, byte[] token) throws Exception {
+        var login = new Login(Base64.getEncoder().encodeToString(token), CLIENT);
+        var json = new String(
+                new ZLinkJsonMessageSerializer().serialize(login).bytes(), StandardCharsets.UTF_8);
+        var process = new ProcessBuilder(
+                        probe, "quic_login", endpoint.toString(),
+                        CERTS.resolve("ca.crt").toString(), "Login", json)
+                .redirectErrorStream(true)
+                .start();
+        try {
+            if (!process.waitFor(15, TimeUnit.SECONDS))
+                throw new AssertionError("QUIC test client timed out");
+            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertEquals(0, process.exitValue(), output);
+            return output.strip();
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
         }
     }
 
@@ -154,7 +209,7 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
         }
     }
 
-    public static final class TokenSession implements ZLinkSession {
+    public static class TokenSession implements ZLinkSession {
         private final ZLinkSessionContext context;
 
         public TokenSession(ZLinkSessionContext context) {
@@ -184,6 +239,8 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
         @Override
         public CompletionStage<Void> onDispatch(
                 ZLinkSessionDispatchContext dispatch, ZLinkMessage message) {
+            if ("Barrier".equals(dispatch.packetName()))
+                return context.client().reply("ready").submit();
             var login = message.decode(Login.class);
             var claims =
                     context.connectTokens()
@@ -192,6 +249,12 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
             return context.actors()
                     .bindOrGet(bound)
                     .thenCompose(actor -> context.client().reply("accepted").submit());
+        }
+    }
+
+    public static final class WebSocketTokenSession extends TokenSession {
+        public WebSocketTokenSession(ZLinkSessionContext context) {
+            super(context);
         }
     }
 
