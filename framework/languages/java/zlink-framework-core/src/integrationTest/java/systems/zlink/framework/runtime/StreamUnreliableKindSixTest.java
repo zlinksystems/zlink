@@ -1,17 +1,23 @@
 package systems.zlink.framework.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.Zlink;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.handlers.ZLinkPacket;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
+import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.streams.ZLinkSession;
 import systems.zlink.framework.streams.ZLinkSessionContext;
 import systems.zlink.framework.streams.ZLinkSessionDispatchContext;
@@ -22,6 +28,7 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -71,7 +78,49 @@ final class StreamUnreliableKindSixTest {
                 ZLinkSessionDispatchContext dispatch, ZLinkMessage payload) {
             DISPATCHED.add(dispatch.packetName());
             switch (dispatch.packetName()) {
-                case "Push" -> context.client().send(new Pushed("hello")).unreliable(3).submit();
+                case "Push" -> {
+                    var call = context.client().send(new Pushed("hello"));
+                    call.unreliable(3);
+                    return call.submit();
+                }
+                case "PushCompressed" -> {
+                    var call = context.client().send(new Pushed("x".repeat(2000)));
+                    call.compress();
+                    return call.submit();
+                }
+                case "PushMetadata" -> {
+                    var call = context.client().send(new Pushed("hello"));
+                    call.metadata("test-key", "test-value");
+                    return call.submit();
+                }
+                case "SubmissionLifecycle" -> {
+                    var call = context.client().send(new Pushed("hello"));
+                    return call.submit()
+                            .thenRun(
+                                    () -> {
+                                        assertDuplicate(
+                                                () -> call.submit().toCompletableFuture().join());
+                                        var modified = call.compress();
+                                        assertSame(call, modified);
+                                        assertDuplicate(
+                                                () ->
+                                                        modified.submit()
+                                                                .toCompletableFuture()
+                                                                .join());
+                                    })
+                            .whenComplete((ignored, failure) -> BIG_RESULT.get().complete(failure));
+                }
+                case "InvalidSubmissionLifecycle" -> {
+                    try {
+                        var call =
+                                context.client().send(new Pushed("hello")).unreliable(3).compress();
+                        assertThrows(IllegalArgumentException.class, call::submit);
+                        assertDuplicate(() -> call.submit().toCompletableFuture().join());
+                        BIG_RESULT.get().complete(null);
+                    } catch (AssertionError failure) {
+                        BIG_RESULT.get().complete(failure);
+                    }
+                }
                 case "PushBig" ->
                         context.client()
                                 .send(new Pushed("x".repeat(2000)))
@@ -90,6 +139,7 @@ final class StreamUnreliableKindSixTest {
         Zlink.version();
         DISPATCHED.clear();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
+        options.configureStreamCompression().useLz4();
         var stream = options.addStreamNode("gateway");
         stream.bind("tcp://127.0.0.1:0");
         stream.registerSession(UnreliableSession.class);
@@ -145,6 +195,57 @@ final class StreamUnreliableKindSixTest {
                     "UnreliablePushed",
                     new String(header, 8, Byte.toUnsignedInt(header[7]), StandardCharsets.UTF_8));
             assertEquals("{\"value\":\"hello\"}", new String(frame.body(), StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    void tcpCompressSurvivesDiscardedReturnValue() throws Exception {
+        var frame = readPush("PushCompressed");
+        assertEquals(0x04, Byte.toUnsignedInt(frame.headerBytes()[3]) & 0x04, "compression flag");
+    }
+
+    @Test
+    void tcpMetadataSurvivesDiscardedReturnValue() throws Exception {
+        var frame = readPush("PushMetadata");
+        assertEquals(
+                "test-value",
+                ZLinkStreamHeaderCodec.decodeOrPlain(frame.headerBytes())
+                        .metadata()
+                        .get("test-key"));
+    }
+
+    private static ZLinkStreamTestFrames.Frame readPush(String packet) throws Exception {
+        try (ZLinkFrameworkRuntime runtime = start();
+                Socket client = new Socket("127.0.0.1", StreamSessionTest.streamPort(runtime))) {
+            client.setSoTimeout(StreamSessionTest.CLIENT_TIMEOUT_MILLIS);
+            client.getOutputStream().write(send(packet, false, 0, null, 0));
+            client.getOutputStream().flush();
+            return ZLinkStreamTestFrames.readSkippingHeartbeatPings(client);
+        }
+    }
+
+    private static void assertDuplicate(Runnable submit) {
+        var failure = assertThrows(CompletionException.class, submit::run);
+        assertEquals(
+                ZLinkFrameworkErrorKind.INVALID_OPERATION,
+                ((ZLinkFrameworkException) failure.getCause()).kind());
+    }
+
+    @Test
+    void secondSubmitIsRejectedAndModifiersRemainCallableAfterSubmit() throws Exception {
+        BIG_RESULT.set(new CompletableFuture<>());
+        readPush("SubmissionLifecycle");
+        assertNull(BIG_RESULT.get().get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void secondSubmitAfterInvalidOptions() throws Exception {
+        BIG_RESULT.set(new CompletableFuture<>());
+        try (ZLinkFrameworkRuntime runtime = start();
+                Socket client = new Socket("127.0.0.1", StreamSessionTest.streamPort(runtime))) {
+            client.getOutputStream().write(send("InvalidSubmissionLifecycle", false, 0, null, 0));
+            client.getOutputStream().flush();
+            assertNull(BIG_RESULT.get().get(5, TimeUnit.SECONDS));
         }
     }
 
