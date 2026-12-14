@@ -25,6 +25,7 @@ import type {
   ZLinkSpotLocation
 } from '../../contracts/Locations/Rows';
 import type { ZLinkBackendSocketMonitor, ZLinkBackendSocketMonitorEvent } from '../backend';
+import { isWallClockDeadlineExpired } from '../execution/deadline-timer';
 import { startOutsideStateLane, ZLinkStateLane } from '../execution/state-lane';
 import { normalizeOpaqueRoutingId } from '../routing-id';
 import {
@@ -164,7 +165,7 @@ export function traceHostShutdown(
   if (!isRelocationDebugEnabled()) return operation(runUntracedShutdownStep);
   const trace = new ShutdownDeadlineTrace(deadlineAtMs, lease);
   return shutdownTrace.run(trace, async () => {
-    const onAbort = () => trace.captureAtDeadline(performance.now(), true);
+    const onAbort = () => trace.captureAtDeadline(true);
     signal.addEventListener('abort', onAbort, { once: true });
     if (signal.aborted) onAbort();
     try {
@@ -184,6 +185,7 @@ class ShutdownDeadlineTrace {
     stage: string;
     meshName: string | undefined;
     startedAtMs: number;
+    budgetMs: number;
   }>();
   pendingSteps?: { stage: string; meshName: string | undefined; elapsedMs: number }[];
 
@@ -193,28 +195,37 @@ class ShutdownDeadlineTrace {
   ) {}
 
   async runStep<T>(stage: string, operation: () => T | Promise<T>, meshName?: string): Promise<T> {
-    const startedAtMs = performance.now();
-    this.captureAtDeadline(startedAtMs);
+    const wallNowMs = Date.now();
+    this.captureAtDeadline(false, wallNowMs);
     if (this.pendingSteps !== undefined) return operation();
-    const step = { stage, meshName, startedAtMs };
+    const step = {
+      stage,
+      meshName,
+      startedAtMs: performance.now(),
+      budgetMs: this.deadlineAtMs - wallNowMs
+    };
     this.active.add(step);
     try {
       return await operation();
     } finally {
-      this.captureAtDeadline(performance.now());
+      this.captureAtDeadline();
       this.active.delete(step);
     }
   }
 
-  captureAtDeadline(now: number, aborted = false): void {
-    if (this.pendingSteps !== undefined || (!aborted && now < this.deadlineAtMs)) return;
+  captureAtDeadline(aborted = false, wallNowMs = Date.now()): void {
+    if (this.pendingSteps !== undefined) return;
+    if (!aborted && !isWallClockDeadlineExpired(this.deadlineAtMs, wallNowMs)) return;
     // The event loop can finish a late step before running the existing deadline timer.
-    const cutoffAtMs = Math.min(now, this.deadlineAtMs);
-    this.pendingSteps = Array.from(this.active, ({ stage, meshName, startedAtMs }) => ({
-      stage,
-      meshName,
-      elapsedMs: cutoffAtMs - startedAtMs
-    }));
+    const cutoffAtMs = performance.now() - Math.max(0, wallNowMs - this.deadlineAtMs);
+    this.pendingSteps = Array.from(
+      this.active,
+      ({ stage, meshName, startedAtMs, budgetMs }) => ({
+        stage,
+        meshName,
+        elapsedMs: Math.max(0, Math.min(budgetMs, cutoffAtMs - startedAtMs))
+      })
+    );
     this.active.clear();
   }
 }
