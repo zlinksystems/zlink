@@ -233,6 +233,7 @@ jobs:
         if: ${{ !inputs.skip_tests && matrix.target.name == 'linux-x64' }}
         shell: bash
         run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install --yes libssl-dev redis-server
           redis-server --version

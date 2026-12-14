@@ -51,6 +51,7 @@ type benchmarkConfig struct {
 	rcvHWM         uint64
 	sendTimeout    time.Duration
 	receiveTimeout time.Duration
+	cgoPhases      *cgoPhases
 }
 
 func main() {
@@ -103,7 +104,13 @@ func main() {
 		}
 	}
 
+	if os.Getenv("PERF_GO_CGO_PHASES") == "1" && !strings.HasSuffix(cfg.Pattern, "_REQREP") {
+		cfg.cgoPhases = &cgoPhases{last: runtime.NumCgoCall()}
+	}
 	result := runBenchmark(cfg)
+	if cfg.cgoPhases != nil {
+		cfg.cgoPhases.print(perfcommon.MeasurementPartCount(), uint64(result.Count))
+	}
 	if !result.Valid {
 		perfcommon.PrintFail(cfg.Pattern, cfg.Transport, cfg.MsgSize)
 		os.Exit(1)

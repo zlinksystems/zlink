@@ -89,6 +89,7 @@ jobs:
           set -euo pipefail
           mkdir -p "${APT_CACHE_DIR}"
           sudo install -d -o _apt -g root -m 0755 "${APT_CACHE_DIR}/partial"
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get -o DPkg::Lock::Timeout=600 update
           # Core is built separately with system OpenSSL.
           sudo apt-get -o DPkg::Lock::Timeout=600 \
