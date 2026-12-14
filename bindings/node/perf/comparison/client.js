@@ -114,8 +114,10 @@ async function run(mode, size, concurrency, warmupSeconds, durationSeconds) {
       const now = performance.now();
       if (failure) throw failure;
       poller.wait(events, 0);
+      let progressed = false;
       if (mode === 'request') {
         while (stream.recvPacket(packet, zlink.RecvFlags.DontWait)) {
+          progressed = true;
           try {
             if (!packet.routingId?.equals(route))
               throw new Error('reply routing id mismatch');
@@ -144,6 +146,7 @@ async function run(mode, size, concurrency, warmupSeconds, durationSeconds) {
         }
       }
       if (now < measureEnd) {
+        progressed ||= ready.length > 0;
         for (let next = 0; next < ready.length; next += 1)
           submit(ready[next]);
         ready.length = 0;
@@ -153,7 +156,7 @@ async function run(mode, size, concurrency, warmupSeconds, durationSeconds) {
       if (now >= measureEnd && inFlight === 0) break;
       if (drainDeadline !== null && performance.now() >= drainDeadline)
         throw new Error('STREAM completion drain timed out');
-      await tick();
+      if (!progressed) await tick();
     }
     if (peakInFlight !== concurrency)
       throw new Error(`in-flight peak ${peakInFlight} differs from concurrency ${concurrency}`);
@@ -167,9 +170,20 @@ async function run(mode, size, concurrency, warmupSeconds, durationSeconds) {
     packet.close();
     events.close();
     poller.close();
-    stream.close();
-    await Promise.allSettled(admissions);
-    ctx.close();
+    let timer;
+    try {
+      await Promise.race([
+        Promise.allSettled(admissions),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('STREAM admission drain timed out')),
+            drainTimeoutMs);
+        })
+      ]);
+    } finally {
+      clearTimeout(timer);
+      stream.close();
+      ctx.close();
+    }
   }
 }
 
