@@ -390,7 +390,11 @@ int main ()
     UNITY_BEGIN ();
     const char *selected = std::getenv ("ZLINK_TEST_CASE");
 #define RUN_SELECTED(name) \
-    if (!selected || std::strcmp (selected, #name) == 0) RUN_TEST (name)
+    if (!selected || std::strcmp (selected, #name) == 0) { \
+        std::fprintf (stderr, "CASE START %s\n", #name); \
+        std::fflush (stderr); \
+        RUN_TEST (name); \
+    }
     RUN_SELECTED (test_invalid_packet_reports_transport_disconnect_reason);
     RUN_SELECTED (test_buffered_poll);
     RUN_SELECTED (test_buffered_recv);

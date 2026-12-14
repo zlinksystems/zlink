@@ -293,6 +293,19 @@ if [ "$RUN_TESTS" = "ON" ]; then
     # Run tests with ctest. Tests labelled "serial" are run one at a time
     # (they share ports and timing budgets); the rest run in parallel. Any
     # failure fails the build, like the Linux and Windows CI jobs.
+
+    if [ -n "${ZLINK_REPEAT_TEST:-}" ]; then
+        # tmp diagnostic branch only: repeat one test, count failures and durations
+        fails=0
+        for i in $(seq 1 "${ZLINK_REPEAT_COUNT:-30}"); do
+            start=$(date +%s)
+            if ctest --test-dir "$PWD" --output-on-failure -R "^${ZLINK_REPEAT_TEST}\$" --timeout 120; then r=pass; else r=FAIL; fails=$((fails+1)); fi
+            echo "REPEAT ${i} ${r} $(( $(date +%s) - start ))s"
+        done
+        echo "REPEAT_SUMMARY test=${ZLINK_REPEAT_TEST} runs=${ZLINK_REPEAT_COUNT:-30} failures=${fails}"
+        [ "$fails" -eq 0 ] || exit 1
+        exit 0
+    fi
     CTEST_JOBS="$(sysctl -n hw.ncpu)"
     # Default per-test limit for tests without their own TIMEOUT property: about twice the
     # slowest passing test on the macOS Intel runner (26 s, test_router_reciprocal_handover_lanes,

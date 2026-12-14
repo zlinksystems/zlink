@@ -178,6 +178,19 @@ if [ "$RUN_TESTS" = "ON" ]; then
     echo ""
     echo "Step 5: Running tests..."
     TEST_DIR="$BUILD_DIR"
+
+    if [ -n "${ZLINK_REPEAT_TEST:-}" ]; then
+        # tmp diagnostic branch only: repeat one test, count failures and durations
+        fails=0
+        for i in $(seq 1 "${ZLINK_REPEAT_COUNT:-30}"); do
+            start=$(date +%s)
+            if ctest --test-dir "$TEST_DIR" --output-on-failure -R "^${ZLINK_REPEAT_TEST}\$" --timeout 120; then r=pass; else r=FAIL; fails=$((fails+1)); fi
+            echo "REPEAT ${i} ${r} $(( $(date +%s) - start ))s"
+        done
+        echo "REPEAT_SUMMARY test=${ZLINK_REPEAT_TEST} runs=${ZLINK_REPEAT_COUNT:-30} failures=${fails}"
+        [ "$fails" -eq 0 ] || exit 1
+        exit 0
+    fi
     bash "$REPO_ROOT/core/tests/run_test_lanes.sh" \
         --build-dir "$TEST_DIR" \
         --include-e2e
