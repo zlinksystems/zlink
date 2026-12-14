@@ -146,10 +146,17 @@ private fun request(
     )
 
 private fun verify(expected: EchoRequest, reply: EchoReply, body: String) {
-    check(expected.runId == reply.runId && expected.cellId == reply.cellId &&
-        expected.resetSeq == reply.resetSeq && expected.phase == reply.phase &&
-        expected.clientId == reply.clientId && expected.sequence == reply.sequence &&
-        expected.correlationId == reply.correlationId) { "echo identity mismatch" }
+    check(
+        expected.runId == reply.runId &&
+            expected.cellId == reply.cellId &&
+            expected.resetSeq == reply.resetSeq &&
+            expected.phase == reply.phase &&
+            expected.clientId == reply.clientId &&
+            expected.sequence == reply.sequence &&
+            expected.correlationId == reply.correlationId
+    ) {
+        "echo identity mismatch"
+    }
     check(reply.payload == body) { "echo payload mismatch" }
     check(reply.clockDomainId.isNotEmpty()) { "missing peer clock domain" }
     reply.receivedTicks.toLong()
@@ -201,7 +208,11 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                                                     poller.readyHasEventAt(0, PollEventFlags.POLLIN)
                                             ) {
                                                 while (receive(socket, packet)) {
-                                                    val reply = mapper.readValue(packet.body().toByteArray(), EchoReply::class.java)
+                                                    val reply =
+                                                        mapper.readValue(
+                                                            packet.body().toByteArray(),
+                                                            EchoReply::class.java,
+                                                        )
                                                     val key = reply.correlationId
                                                     pending.remove(key)?.complete(reply)
                                                         ?: error("unknown echo correlation")
