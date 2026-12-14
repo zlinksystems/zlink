@@ -186,6 +186,13 @@ result_t<std::vector<std::uint8_t>> header_codec_t::encode (const stream_header_
     } else {
         clear_flag (flags, header_flags_t::has_actor_slot);
     }
+    if (header.unreliable
+        && (header.kind != message_kind_t::send
+            || !zlink::detail::stream_wire::valid_unreliable_fields (
+              *header.unreliable, static_cast<std::uint8_t> (flags)))) {
+        return result_t<std::vector<std::uint8_t>>::failure (error_code_t::validation_failed,
+                                        "Invalid unreliable STREAM header.");
+    }
     if (header.correlation_id.size () > std::numeric_limits<std::uint8_t>::max ()) {
         return result_t<std::vector<std::uint8_t>>::failure (error_code_t::validation_failed,
                                                              "Correlation id is too large.");
@@ -208,13 +215,20 @@ result_t<std::vector<std::uint8_t>> header_codec_t::encode (const stream_header_
           error_code_t::validation_failed, "Metadata payload exceeds fixed limit.");
     }
 
+    namespace wire = zlink::detail::stream_wire;
     std::vector<std::uint8_t> bytes;
-    bytes.reserve (4 + (header.request_seq ? 8 : 0) + 1 + header.name.size ()
+    bytes.reserve (4 + (header.unreliable ? wire::unreliable_fields_size : 0)
+                   + (header.request_seq ? 8 : 0) + 1 + header.name.size ()
                    + (metadata.value ().empty () ? 0 : 2 + metadata.value ().size ()));
     bytes.push_back (flow_id_codec_t::format_marker);
-    bytes.push_back (static_cast<std::uint8_t> (header.kind));
+    bytes.push_back (header.unreliable ? wire::unreliable_kind
+                                       : static_cast<std::uint8_t> (header.kind));
     bytes.push_back (static_cast<std::uint8_t> (header.codec));
     bytes.push_back (static_cast<std::uint8_t> (flags));
+    if (header.unreliable) {
+        const auto fields = wire::encode_unreliable_fields (*header.unreliable);
+        bytes.insert (bytes.end (), fields.begin (), fields.end ());
+    }
     if (header.request_seq) {
         write_u64 (bytes, *header.request_seq);
     }

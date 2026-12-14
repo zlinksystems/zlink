@@ -217,6 +217,10 @@ class connector_state_t : public std::enable_shared_from_this<connector_state_t>
      * started, in acceptance order. One write runs at a time (active_write);
      * the next starts when it completes. */
     std::deque<pending_write_t> write_queue;
+    // §5.1 keeps only the newest unsent frame for each channel of this connection.
+    std::map<std::uint8_t, std::vector<std::uint8_t>> unreliable_writes;
+    std::uint8_t next_unreliable_channel = 0;
+    bool prefer_unreliable_write = false;
     std::optional<pending_write_t> active_write;
     std::vector<std::uint8_t> inbound_buffer;
     std::deque<dispatch_envelope_t> dispatch_queue;

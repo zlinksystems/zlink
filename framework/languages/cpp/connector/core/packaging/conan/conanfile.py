@@ -53,6 +53,13 @@ class ZlinkStreamConnectorConan(ConanFile):
                 "framework/languages/cpp/framework/include/zlink/framework/codecs",
             ),
         )
+        core_stream = "core/src/runtime/sockets/stream"
+        copy(
+            self,
+            "unreliable_channel_queue.hpp",
+            src=os.path.join(repo_root, core_stream),
+            dst=os.path.join(self.export_sources_folder, core_stream),
+        )
         for folder in folders:
             copy(
                 self,

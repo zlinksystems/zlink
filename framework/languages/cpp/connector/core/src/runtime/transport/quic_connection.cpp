@@ -317,6 +317,8 @@ class quic_connection_t final : public stream_connection_t
         });
     }
 
+    bool has_unreliable_datagram_path () const noexcept override { return true; }
+
     boost::system::error_code send_unreliable (std::uint8_t channel,
                                                std::uint16_t generation,
                                                std::uint16_t header_size,
