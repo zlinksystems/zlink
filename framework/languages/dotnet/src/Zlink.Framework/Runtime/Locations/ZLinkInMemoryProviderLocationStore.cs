@@ -192,6 +192,7 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
                             ToValue(pair.Value, now)
                         ))
                         .ToArray(),
+                    now,
                     now + ScanRetention
                 );
                 _snapshots[id] = snapshot;
@@ -225,7 +226,7 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
                 );
             }
             return new ZLinkStoreScanResult.Page(
-                new ZLinkStoreScanPage(items.ToArray(), next, now)
+                new ZLinkStoreScanPage(items.ToArray(), next, snapshot.StoreNow)
             );
         });
     }
@@ -350,6 +351,7 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
 
     private sealed record Snapshot(
         IReadOnlyList<KeyValuePair<ZLinkStoreKey, ZLinkStoreValue>> Items,
+        DateTimeOffset StoreNow,
         DateTimeOffset ExpiresAt
     );
 }

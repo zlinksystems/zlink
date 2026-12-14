@@ -501,9 +501,8 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                     ByteString prefix = EtcdEncoding.validateKey(request.prefix(), true);
                     EtcdCursor.Snapshot snapshot = null;
                     if (request.cursor() != null) {
-                        ByteString cursor = EtcdEncoding.utf8(request.cursor().value());
-                        if (cursor.isEmpty() || cursor.size() > 4096)
-                            throw new IllegalArgumentException("Invalid Store cursor length.");
+                        systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits
+                                .validateCursor(request.cursor().value());
                         snapshot = cursors.decode(request.cursor().value(), namespace, prefix);
                         if (snapshot == null)
                             return CompletableFuture.completedFuture(new ZLinkStoreScanExpired());
