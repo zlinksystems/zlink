@@ -22,6 +22,11 @@
 #include <utility>
 #include <variant>
 
+namespace zlink
+{
+class submit_error_t;
+}
+
 namespace zlink::framework::runtime
 {
 
@@ -29,6 +34,10 @@ namespace asio = boost::asio;
 using detail::stream_header_flags_t;
 using detail::stream_header_t;
 using detail::stream_message_kind_t;
+
+[[noreturn]] void throw_core_submit_failure (
+  const zlink::submit_error_t &error, bool unreliable, bool admitted,
+  stateful::stream_push_diagnostics_t *push_diagnostics);
 
 namespace stream_host_detail
 {
@@ -297,7 +306,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
                      stream_header_t header,
                      zlink::message_t payload,
                      std::shared_ptr<detail::stream_reply_submission_t> admission_reply = {},
-                     std::optional<message_flow_reason_t> *drop_reason = nullptr);
+                     runtime::stateful::stream_push_diagnostics_t *push_diagnostics = nullptr);
 
     void send_core_error_frame (const zlink::routing_id_t &rid,
                                 const stream_t &stream,

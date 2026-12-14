@@ -15,6 +15,7 @@
 #include "runtime/stateful/stateful_object_runtime.hpp"
 #include "runtime/stateful/stream_session_registry.hpp"
 #include "runtime/spots/spot_runtime.hpp"
+#include "runtime/streams/stream_host_service_internal.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 #include <zlink/Contracts/Core/routing_id.hpp>
 #include <zlink/Contracts/Errors/errors.hpp>
@@ -61,11 +62,12 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     using namespace std::chrono_literals;
     const auto golden =
       nlohmann::json::parse (std::ifstream (ZLINK_BOUND_SESSION_SEND_GOLDEN_PATH));
-    const auto make_host = [] (mesh::service_node_descriptor_t local) {
+    const auto failures = std::make_shared<runtime::runtime_failure_collector_t> ();
+    const auto make_host = [&] (mesh::service_node_descriptor_t local) {
         return std::make_shared<host::public_host_runtime_t> (
           host::host_options_t{mesh::raw_mesh_node_options_t{
             .descriptor = std::move (local),
-            .runtime_failures = std::make_shared<runtime::runtime_failure_collector_t> ()}});
+            .runtime_failures = failures}});
     };
     auto actor_descriptor = descriptor ("dst");
     actor_descriptor.lifecycle_generation = 2;
@@ -213,11 +215,11 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
          [&] (const protocol::bound_session_send_t &record,
               const stateful::stream_binding_t &matched,
               std::pair<detail::stream_header_t, zlink::message_t> frame,
-              std::optional<message_flow_reason_t> *drop_reason) {
+              stateful::stream_push_diagnostics_t *push_diagnostics) {
              if (roundtrip) {
                  assert (frame.second.bytes ().data () == wire_stream_payload);
                  return detail::submit_bound_session_frame (session_gateway, record, matched,
-                                                            std::move (frame), drop_reason);
+                                                            std::move (frame), push_diagnostics);
              }
              assert (frame.first.packet_name () == "push");
              assert (frame.second.to_bytes () == payload);
@@ -226,9 +228,25 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
              assert (!delivered);
              delivered = record;
              if (submission_at_capacity)
-                 *drop_reason = message_flow_reason_t::backpressure;
-             if (fixture_name == "drops" && record.channel)
-                 throw zlink::submit_error_t (zlink::submit_result_t::not_supported, ENOTSUP);
+                 push_diagnostics->drop_reason = message_flow_reason_t::backpressure;
+             if (fixture_name == "drops" && record.channel) {
+                 try {
+                     throw zlink::submit_error_t (zlink::submit_result_t::not_supported, ENOTSUP);
+                 }
+                 catch (const zlink::submit_error_t &error) {
+                     std::cerr << "owner writer: typed NOT_SUPPORTED, Core conversion\n";
+                     try {
+                         runtime::throw_core_submit_failure (error, true, false, push_diagnostics);
+                     }
+                     catch (const framework_exception_t &mapped) {
+                         assert (mapped.kind () == framework_error_kind_t::internal_failure);
+                         std::cerr << "owner writer: framework_exception_t kind="
+                                   << static_cast<int> (mapped.kind ()) << ", what=" << mapped.what ()
+                                   << '\n';
+                         throw;
+                     }
+                 }
+             }
              return task_t<void> (reject_submission || submission_at_capacity
                                     ? result_t<void>::failure (framework_error_kind_t::unavailable,
                                                                "submission rejected")
@@ -515,18 +533,6 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
         assert (!drops.front ().packet_name && drops.front ().stream_session_id == session_id);
         observed->clear ();
         submission_at_capacity = false;
-        submit (golden.at ("canonical").at (2), true);
-        acknowledge_delivery (clock::now () + 5s);
-        drops = observed->snapshot ();
-        // Characterize owner-side NOT_SUPPORTED pending a cross-language trace contract.
-        assert (drops.size () == 1);
-        assert (drops.front ().outcome == message_flow_outcome_t::dropped);
-        assert (drops.front ().error_action == dispatch_error_action_t::drop);
-        assert (drops.front ().reason == message_flow_reason_t::stale_target);
-        assert (!drops.front ().error_reason && drops.front ().stream_session_id == session_id);
-        std::cerr << "remote unsupported unreliable with current binding: "
-                  << drops.size () << " stale_target trace\n";
-        observed->clear ();
         const auto replacement =
           target->sessions ().open (zlink::routing_id_t::from ("replacement").to_hex ());
         const auto [rebind_error, updated] =
@@ -548,6 +554,23 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
                       << ": dispatch rejected, 1 stale_target trace\n";
             observed->clear ();
         }
+        // Send against the current fence after the stale-fence checks.
+        auto send = protocol::decode_bound_session_send (golden_head (golden.at ("canonical").at (2)));
+        send.expected_binding_generation = updated.binding_generation;
+        const auto head = protocol::encode_bound_session_send (send);
+        const auto ingress = send_frame (head);
+        const auto dispatched = await_task (target->dispatch_ready (discard));
+        acknowledge_delivery (clock::now () + 5s);
+        drops = observed->snapshot ();
+        assert (ingress == mesh::raw_mesh_pump_result_t::application);
+        assert (dispatched == 0);
+        assert (delivered && protocol::encode_bound_session_send (*delivered) == head);
+        assert (drops.empty ());
+        std::cerr << "remote unsupported: ingress=application, dispatch_ready=" << dispatched
+                  << ", writer=" << delivered.has_value () << ", traces=" << drops.size ()
+                  << ", reason=none, error_reason=none, session_id=none\n";
+        failures->rethrow_if_failed ();
+        std::cerr << "runtime failure collector: empty\n";
         return;
     }
     for (const auto &sample : golden.at ("canonical")) {
@@ -635,12 +658,12 @@ void verify_bound_session_push_uses_session_registry_when_gateway_projection_rej
         [gateway, jobs] (const protocol::bound_session_send_t &send,
                          const stateful::stream_binding_t &matched,
                          std::pair<stream_header_t, zlink::message_t> frame,
-                         std::optional<message_flow_reason_t> *drop_reason) {
+                         stateful::stream_push_diagnostics_t *push_diagnostics) {
             assert (jobs->snapshot ().permits_in_use == 0);
             assert (frame.first.packet_name () == "ProjectionPush");
             assert (frame.second.to_string () == "{}");
             return detail::submit_bound_session_frame (gateway, send, matched, std::move (frame),
-                                                       drop_reason);
+                                                       push_diagnostics);
         },
       .replaced = [] (const protocol::bound_session_replaced_t &) {},
       .commit_relocation_route = [] (const protocol::session_relocation_route_t &,

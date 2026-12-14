@@ -25,6 +25,13 @@
 namespace zlink::framework::runtime::stateful
 {
 
+// Borrowed by the writer until the Session owner awaits its terminal.
+struct stream_push_diagnostics_t
+{
+    std::span<const std::uint8_t> source_node_rid;
+    std::optional<message_flow_reason_t> drop_reason;
+};
+
 struct stream_connection_t
 {
     std::string connection_id;
@@ -174,10 +181,10 @@ class stream_session_registry_t
     {
         return submit_outbound (
           actor_id, object_generation, binding_generation, dispatch, &submit,
-          [] (const void *context, const stream_binding_t &binding, auto *reason) {
-              return (*static_cast<const Submit *> (context)) (binding, reason);
+          [] (const void *context, const stream_binding_t &binding, auto *diagnostics) {
+              return (*static_cast<const Submit *> (context)) (binding, diagnostics);
           },
-          source_node_rid);
+          {source_node_rid, std::nullopt});
     }
     void drop_held_relays (message_flow_reason_t reason);
     /* Internal projection hook. commit_remote_route runs it after the
@@ -208,14 +215,14 @@ class stream_session_registry_t
   private:
     using outbound_submit_t = task_t<void> (*) (const void *,
                                                 const stream_binding_t &,
-                                                std::optional<message_flow_reason_t> *);
+                                                stream_push_diagnostics_t *);
     task_t<result_t<void>> submit_outbound (const std::string &actor_id,
                                             std::uint64_t object_generation,
                                             std::uint64_t binding_generation,
                                             const dispatch_options_t &dispatch,
                                             const void *context,
                                             outbound_submit_t submit,
-                                            std::span<const std::uint8_t> source_node_rid);
+                                            stream_push_diagnostics_t push_diagnostics);
     struct session_binding_aggregate_t
     {
         stream_binding_t binding;

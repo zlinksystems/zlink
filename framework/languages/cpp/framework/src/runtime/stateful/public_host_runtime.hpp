@@ -386,7 +386,7 @@ struct bound_session_operations_t
     std::function<task_t<void> (const protocol::bound_session_send_t &,
                                 const stateful::stream_binding_t &,
                                 std::pair<detail::stream_header_t, zlink::message_t>,
-                                std::optional<message_flow_reason_t> *)>
+                                runtime::stateful::stream_push_diagnostics_t *)>
       send;
     std::function<void (const protocol::bound_session_replaced_t &)> replaced;
     std::function<bool (const protocol::session_relocation_route_t &,

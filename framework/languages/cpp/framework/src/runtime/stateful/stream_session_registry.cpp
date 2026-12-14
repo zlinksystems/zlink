@@ -763,14 +763,13 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
                                             const dispatch_options_t &dispatch,
                                             const void *context,
                                             outbound_submit_t submit,
-                                            std::span<const std::uint8_t> source_node_rid)
+                                            stream_push_diagnostics_t push_diagnostics)
 {
     detail::message_flow_tracer_t tracer (dispatch);
     const bool trace_drop = tracer.enabled_for (message_flow_outcome_t::dropped);
     std::shared_ptr<const std::string> matched_session;
     std::optional<message_flow_reason_t> reason = message_flow_reason_t::stale_target;
     std::optional<dispatch_error_reason_t> error_reason;
-    std::optional<message_flow_reason_t> submission_reason;
     auto terminal = result_t<void>::success ();
     try {
         auto submitted = _lane.run_sync ([&] () -> std::optional<task_t<void>> {
@@ -782,7 +781,7 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
             if (trace_drop)
                 matched_session =
                   _connections.at (aggregate->binding.connection.connection_id).diagnostic_id;
-            return submit (context, aggregate->binding, &submission_reason);
+            return submit (context, aggregate->binding, &push_diagnostics);
         });
         if (submitted) {
             co_await *submitted;
@@ -794,15 +793,13 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
     catch (const zlink::submit_error_t &error) {
         if (error.result () != zlink::submit_result_t::not_supported)
             throw;
-        terminal = result_t<void>::failure (framework_error_kind_t::invalid_operation,
-                                            "Bound STREAM Session has no unreliable push route");
-        // A local caller observes capability refusal directly (§5).
-        if (source_node_rid.empty ())
-            co_return terminal;
+        // The Core writer only propagates typed capability refusals for local pushes (§5).
+        co_return result_t<void>::failure (framework_error_kind_t::invalid_operation,
+                                           "Bound STREAM Session has no unreliable push route");
     }
     catch (const framework_exception_t &error) {
-        if (submission_reason)
-            reason = submission_reason;
+        if (push_diagnostics.drop_reason)
+            reason = push_diagnostics.drop_reason;
         else if (error.kind () == framework_error_kind_t::shutting_down)
             reason = message_flow_reason_t::shutdown;
         else if (error.kind () == framework_error_kind_t::unavailable)
@@ -818,6 +815,7 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
         co_return terminal;
     const flow_context_t::scope_t no_ambient_flow (std::nullopt);
     tracer.trace (message_flow_outcome_t::dropped, [&] {
+        const auto source_node_rid = push_diagnostics.source_node_rid;
         return message_flow_event_t{
           .outcome = message_flow_outcome_t::dropped,
           .surface = dispatch_error_surface_t::stream_session,

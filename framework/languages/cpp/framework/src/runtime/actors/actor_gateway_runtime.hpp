@@ -36,6 +36,7 @@ namespace zlink::framework::runtime::stateful
 {
 struct stream_binding_t;
 class stream_session_registry_t;
+struct stream_push_diagnostics_t;
 }
 
 namespace zlink::framework::runtime::host
@@ -149,7 +150,7 @@ using bound_session_native_sink_t =
                               stream_codec_t,
                               const zlink::message_t &,
                               std::optional<std::uint8_t>,
-                              std::optional<message_flow_reason_t> *)>;
+                              runtime::stateful::stream_push_diagnostics_t *)>;
 
 class bound_session_sink_t
 {
@@ -163,7 +164,7 @@ class bound_session_sink_t
                              stream_codec_t codec,
                              const zlink::message_t &payload,
                              std::optional<std::uint8_t> channel,
-                             std::optional<message_flow_reason_t> *drop_reason) const
+                             runtime::stateful::stream_push_diagnostics_t *push_diagnostics) const
     {
         if (const auto *reliable = std::get_if<bound_session_reliable_sink_t> (&_sink)) {
             if (channel)
@@ -173,7 +174,7 @@ class bound_session_sink_t
             return (*reliable) (std::move (name), codec, payload);
         }
         return std::get<bound_session_native_sink_t> (_sink) (std::move (name), codec, payload,
-                                                              channel, drop_reason);
+                                                              channel, push_diagnostics);
     }
 
   private:
@@ -623,13 +624,10 @@ class actor_gateway_runtime_t
                                                 std::string packet_name,
                                                 stream_codec_t codec,
                                                 const zlink::message_t &payload) const;
-    task_t<void>
-    submit_session_owner_push (const runtime::stateful::stream_binding_t &binding,
-                               std::string packet_name,
-                               stream_codec_t codec,
-                               const zlink::message_t &payload,
-                               std::optional<std::uint8_t> channel,
-                               std::optional<message_flow_reason_t> *drop_reason = nullptr) const;
+    task_t<void> submit_session_owner_push (
+      const runtime::stateful::stream_binding_t &binding, std::string packet_name,
+      stream_codec_t codec, const zlink::message_t &payload, std::optional<std::uint8_t> channel,
+      runtime::stateful::stream_push_diagnostics_t *push_diagnostics = nullptr) const;
     std::shared_ptr<bound_session_replacement_handler_t>
     register_bound_session_replacement_handler (const zlink::routing_id_t &session_rid,
                                                 bound_session_replacement_handler_t handler);
