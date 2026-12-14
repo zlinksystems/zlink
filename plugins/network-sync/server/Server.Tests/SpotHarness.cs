@@ -4,6 +4,7 @@ using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Contracts.Streams;
+using Zlink.NetworkSync.Wire;
 
 namespace Zlink.NetworkSync.Server.Tests;
 
@@ -14,6 +15,7 @@ public class FakeProxy : DispatchProxy
     public List<object?> Sent { get; } = [];
     public List<Type> SentTypes { get; } = [];
     public List<string> Calls { get; } = [];
+    public object? Serializer { get; private set; }
     public Dictionary<string, Type> ActorPacketHandlers { get; } = [];
 
     protected override object? Invoke(MethodInfo? method, object?[]? args)
@@ -22,9 +24,11 @@ public class FakeProxy : DispatchProxy
         Calls.Add(name);
         if (name == "AddActorPacket" && args is [string packet])
             ActorPacketHandlers.Add(packet, method.GetGenericArguments()[0]);
+        if (name == "AddSerializer" && args is [_, var serializer, _])
+            Serializer = serializer;
         if (name == "Send" && args is { Length: 1 })
         {
-            Sent.Add(args[0]);
+            Sent.Add(CopyMessage(args[0]));
             SentTypes.Add(method.GetGenericArguments()[0]);
         }
         if (Values.TryGetValue(name, out var value))
@@ -47,6 +51,30 @@ public class FakeProxy : DispatchProxy
             return child;
         }
         return type.IsValueType ? Activator.CreateInstance(type) : null;
+    }
+
+    // Retain packet contents after admission, as the real synchronous serialization does.
+    internal static object? CopyMessage(object? message)
+    {
+        if (message is not NetworkSyncObjectsV2 snapshot)
+            return message;
+
+        var packet = snapshot.Packet;
+        return new NetworkSyncObjectsV2(new ObjectPacket
+        {
+            MatchId = packet.MatchId,
+            Epoch = packet.Epoch,
+            Tick = packet.Tick,
+            TickUs = packet.TickUs,
+            SinceTickUs = packet.SinceTickUs,
+            SnapshotUs = packet.SnapshotUs,
+            Index = packet.Index,
+            Reliable = packet.Reliable,
+            ContentType = packet.ContentType,
+            Feedback = packet.Feedback,
+            Records = packet.Records.ToArray(),
+            Removed = packet.Removed.ToArray(),
+        });
     }
 
     public static T Make<T>(params (string Member, object? Value)[] values) where T : class

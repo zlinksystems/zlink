@@ -177,7 +177,15 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
             header.Metadata.Count == 0
                 ? ZLinkMessageMetadata.Empty
                 : new ZLinkMessageMetadata(
-                    new Dictionary<string, string>(header.Metadata.Values, StringComparer.Ordinal)
+                    header
+                        .Metadata.Values.Where(entry =>
+                            !ZLinkReservedMetadataKey.IsReserved(entry.Key)
+                        )
+                        .ToDictionary(
+                            entry => entry.Key,
+                            entry => entry.Value,
+                            StringComparer.Ordinal
+                        )
                 );
         _currentDispatch = new ZLinkSessionDispatchContext(
             header.Name,
@@ -235,9 +243,18 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
         ushort bindingGeneration
     )
     {
-        // External streams expose boolean admission; native streams can retain a pending submission.
         if (_stream is not ZLinkManagedStream)
+        {
+            if (unreliableChannel is not null)
+            {
+                payload.Dispose();
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.InvalidOperation,
+                    "The current Session binding has no unreliable route."
+                );
+            }
             return Write(payload);
+        }
         await SubmitAsync(payload, header: null, unreliableChannel, bindingGeneration)
             .ConfigureAwait(false);
         return true;

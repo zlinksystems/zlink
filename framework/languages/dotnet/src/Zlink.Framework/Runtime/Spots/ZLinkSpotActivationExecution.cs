@@ -7,6 +7,7 @@ using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Timers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Spots;
@@ -680,18 +681,26 @@ internal abstract partial class ZLinkSpotActivation
 
     public async ValueTask<ZLinkSpotCreateResponse> InitializeAsync(
         ZLinkMessage request,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool durableCreation
     )
     {
-        var create = new SpotCreateCallState(request);
+        var create = new SpotCreateCallState(request, durableCreation);
         await _serial.ExecuteApplicationCallbackAsync(
             static async (activation, state, ct) =>
             {
-                state.Response = await activation.UserSpot.OnCreateAsync(state.Request, ct);
-                if (!state.Response.Accepted)
-                    return;
+                try
+                {
+                    state.Response = await activation.UserSpot.OnCreateAsync(state.Request, ct);
+                    if (!state.Response.Accepted)
+                        return;
 
-                await activation.UserSpot.OnInitializeAsync(ct);
+                    await activation.UserSpot.OnInitializeAsync(ct);
+                }
+                catch (Exception cause) when (state.DurableCreation && !ct.IsCancellationRequested)
+                {
+                    throw new ZLinkCreationApplicationException(cause);
+                }
             },
             create,
             cancellationToken
@@ -3010,10 +3019,10 @@ internal abstract partial class ZLinkSpotActivation
     private async ValueTask<bool> DispatchTimerAsync(
         ZLinkSpotTimerDescriptor descriptor,
         ZLinkTimerTick tick,
+        ZLinkTimerTurn runInTurnAsync,
         CancellationToken cancellationToken
     )
     {
-        var state = new TimerDispatchState(descriptor, tick);
         var operationAdmission = (
             await _runtime
                 .TryAdmitInboundOperationAsync(countAsRequest: false)
@@ -3026,21 +3035,22 @@ internal abstract partial class ZLinkSpotActivation
             // schedule; the lifecycle boundary owns freezing and disposal.
             return false;
         }
+        var delivered = false;
         using (operationAdmission.Lease)
             await _serial
                 .ExecuteTimerAsync(
                     descriptor.Name,
-                    static async (activation, state, innerCt) =>
-                    {
-                        state.Delivered = await activation
-                            .InvokeTimerAsync(state.Descriptor, state.Tick, innerCt)
-                            .ConfigureAwait(false);
-                    },
-                    state,
+                    async (activation, _, ct) =>
+                        delivered = await runInTurnAsync(
+                                innerCt => activation.InvokeTimerAsync(descriptor, tick, innerCt),
+                                ct
+                            )
+                            .ConfigureAwait(false),
+                    0,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-        return state.Delivered;
+        return delivered;
     }
 
     internal async ValueTask<ZLinkSpotRelocationApplicationState> CaptureRelocationApplicationStateAsync(
@@ -3430,23 +3440,12 @@ internal abstract partial class ZLinkSpotActivation
         }
     }
 
-    private sealed class SpotCreateCallState(ZLinkMessage request)
+    private sealed class SpotCreateCallState(ZLinkMessage request, bool durableCreation)
     {
         public ZLinkMessage Request { get; } = request;
 
+        public bool DurableCreation { get; } = durableCreation;
         public ZLinkSpotCreateResponse Response { get; set; }
-    }
-
-    private sealed class TimerDispatchState(
-        ZLinkSpotTimerDescriptor descriptor,
-        ZLinkTimerTick tick
-    )
-    {
-        public ZLinkSpotTimerDescriptor Descriptor { get; } = descriptor;
-
-        public ZLinkTimerTick Tick { get; } = tick;
-
-        public bool Delivered { get; set; }
     }
 
     private sealed record PendingMessageFollowRoute(

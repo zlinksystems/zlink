@@ -31,7 +31,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
     private bool _stopSourceDisposed;
     private ZLinkActorOperationTarget? _actorOperationTarget;
     private ZLinkInstanceSpotActivationTarget? _instanceSpotActivationTarget;
-    private IUserSpotOperationTarget? _userSpotOperationTarget;
+    private ZLinkUserSpotOperationTarget? _userSpotOperationTarget;
     private IRelocationReplyRelayTarget? _relocationReplyRelayTarget;
     private ZLinkCanonicalRelocationTargetOwner? _canonicalRelocationTargetOwner;
     private ZLinkSessionRelocationBarrierOwner? _sessionRelocationBarrierOwner;
@@ -126,6 +126,11 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                         reply,
                         cancellationToken
                     )
+            );
+        if (node is IZLinkBackendBoundSessionSend boundSessionSend)
+            boundSessionSend.SetBoundSessionSendHandler(
+                (sourceNodeRid, record, frame) =>
+                    runtime.AdmitBoundSessionSendAsync(sourceNodeRid, record, frame)
             );
         if (node is IZLinkBackendBoundSessionClose boundSessionClose)
             boundSessionClose.SetBoundSessionCloseHandler(
@@ -423,7 +428,8 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     reservation,
                     deadlineUnixMs
                 ),
-                deadline.Token
+                deadline.Token,
+                preserveApplicationException: true
             )
             .ConfigureAwait(false);
         if (
@@ -815,26 +821,40 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         );
     }
 
-    internal ValueTask<ZLinkBackendRouteReceived> RequestToNodeAsync(
+    internal async ValueTask<ZLinkBackendRouteReceived> RequestToOwnerNodeAsync(
         RoutingId targetNodeRid,
         IReadOnlyList<Message> parts,
         TimeSpan timeout,
-        CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default,
-        ZLinkRequestAdmission? requestAdmission = null
-    ) =>
-        RequestToNodeAsync(
-            targetNodeRid,
-            parts,
-            timeout,
-            cancellationToken,
-            static reply => reply,
-            static failure => failure,
-            metadata,
-            requestAdmission
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            return await Node.RequestToOwnerNodeAsync(
+                    targetNodeRid,
+                    parts,
+                    timeout,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception failure)
+        {
+            throw CreateNodeRequestFailure(targetNodeRid, failure);
+        }
+        finally
+        {
+            ZLinkMessageParts.DisposeAll(parts);
+        }
+    }
+
+    private static Exception CreateNodeRequestFailure(RoutingId targetNodeRid, Exception failure) =>
+        ZLinkRequestFailureMapper.CreateSubmitException(
+            failure,
+            $"Node request to '{targetNodeRid}'"
         );
 
-    internal ValueTask<TReply> RequestToNodeAsync<TReply>(
+    internal ValueTask<TReply> RequestToNodeDirectAsync<TReply>(
         RoutingId targetNodeRid,
         IReadOnlyList<Message> parts,
         TimeSpan timeout,
@@ -847,7 +867,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
     {
         try
         {
-            return Node.RequestToNodeAsync(
+            return Node.RequestToNodeDirectAsync(
                 targetNodeRid,
                 parts,
                 SendFlags.None,
@@ -872,12 +892,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             try
             {
                 return receive(
-                    failure is null
-                        ? null
-                        : ZLinkRequestFailureMapper.CreateSubmitException(
-                            failure,
-                            $"Node request to '{targetNodeRid}'"
-                        )
+                    failure is null ? null : CreateNodeRequestFailure(targetNodeRid, failure)
                 );
             }
             finally

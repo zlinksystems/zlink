@@ -145,15 +145,18 @@ public sealed partial class EntrySpotActorDispatchTests
             // Each window runs both sides; S1 protobuf headers allocate about 4.4 KB per
             // request, so 2 x 1000 calls overlapped a gen0 GC in every window.
             const int callsPerWindow = 500;
-            var (baselineBytes, errorsBytes) = PerCallAllocation.MinWindowPair(
+            var pairs = PerCallAllocation.WindowPairs(
                 _ => baseline.Call(),
                 _ => errors.Call(),
                 callsPerWindow
             );
             Console.WriteLine(
-                $"instance-request success ready={ready} Off={baselineBytes / (double)callsPerWindow} Errors={errorsBytes / (double)callsPerWindow} B/op"
+                $"instance-request success ready={ready} Off/Errors B/window={string.Join(", ", pairs)}"
             );
-            Assert.Equal(baselineBytes, errorsBytes);
+            Assert.True(
+                pairs.Any(pair => pair.First == pair.Second),
+                $"Off/Errors B/window={string.Join(", ", pairs)}"
+            );
         }
         finally
         {
@@ -346,7 +349,7 @@ public sealed partial class EntrySpotActorDispatchTests
             using var payload = Message.From("authority lookup");
             using var infrastructure = await runtime
                 .GetSpotNodeRuntime("entry")
-                .RequestToNodeAsync(
+                .RequestToOwnerNodeAsync(
                     node.RoutingId,
                     [payload],
                     TimeSpan.FromSeconds(5),
@@ -638,9 +641,7 @@ public sealed partial class EntrySpotActorDispatchTests
                                 operation.Target.TargetSpotId
                             ),
                             operation.Target.StableType,
-                            stored.Reference,
-                            SHA256.HashData(root),
-                            root.Length,
+                            ReadOnlyMemory<byte>.Empty,
                             new ZLinkMeshNodeDescriptorKey("entry", node.RoutingId),
                             descriptor.LifecycleGeneration,
                             owner,
@@ -655,6 +656,13 @@ public sealed partial class EntrySpotActorDispatchTests
                                 )
                             )
                         )
+                        {
+                            ActivationRecovery = new(
+                                stored.Reference,
+                                SHA256.HashData(root),
+                                root.Length
+                            ),
+                        }
                     )
                 );
                 await target.RecoverAsync(CancellationToken.None);

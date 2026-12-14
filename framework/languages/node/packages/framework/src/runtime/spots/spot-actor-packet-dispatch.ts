@@ -53,11 +53,9 @@ import {
   streamCodecContentType,
   ZLinkStreamMessageKind
 } from '../streams/protocol';
-import { decodeFrameworkTypedPayloadMessage } from '../messaging/payload-codec';
+import { decodeFrameworkPayloadMessage } from '../messaging/payload-codec';
 import type { ZLinkProviderResolver } from '../../contracts/Common/ZLinkProviderResolver';
 import type { ZLinkSpotSerialTurnExecutor } from './spot-serial-turn-executor';
-import type { ZLinkSerialWorkOptions } from '../execution/serial-execution-queue';
-import { zlinkMetadataByteLength, zlinkSerialWorkOptions } from '../execution/serial-work-size';
 import type { ZLinkMessageFollowOrigin } from '../foundation/service-runtime-contracts';
 import { releaseApplicationJobPermitBeforeHandler } from '../application-jobs/application-job-queue-scope';
 
@@ -238,7 +236,13 @@ export class ZLinkSpotActorPacketDispatch {
             routeToActorJoinPrewarm: this.options.routeToActorJoinPrewarm
           }
         );
-        if ('terminal' in admitted) return { terminal: admitted.terminal };
+        if ('terminal' in admitted)
+          return {
+            terminal: admitted.terminal.catch((error: unknown) => {
+              this.reportDispatchFailure(actorId, header, messageKind, action, error);
+              throw error;
+            })
+          };
         if (admitted.kind === 'stale')
           return {
             response: await this.dispatchUnavailableActor(
@@ -305,10 +309,6 @@ export class ZLinkSpotActorPacketDispatch {
             requestTerminal,
             requestDeadlineUnixMs,
             serial,
-            zlinkSerialWorkOptions(
-              parts[1].data().byteLength,
-              zlinkMetadataByteLength(header.metadata)
-            ),
             receivedAt,
             delivery.onLocalSendAdmitted
           )
@@ -365,7 +365,7 @@ export class ZLinkSpotActorPacketDispatch {
     header: ReturnType<typeof decodeStreamHeader>
   ): (messageType?: Type) => unknown {
     return (messageType) =>
-      decodeFrameworkTypedPayloadMessage(
+      decodeFrameworkPayloadMessage(
         message,
         this.options.messageSerializers,
         messageType,
@@ -387,7 +387,6 @@ export class ZLinkSpotActorPacketDispatch {
     requestTerminal: ZLinkActorRequestTerminal | undefined,
     requestDeadlineUnixMs: number | undefined,
     serial: ZLinkSpotSerialTurnExecutor | undefined,
-    workOptions: ZLinkSerialWorkOptions,
     receivedAt: Date,
     onLocalSendAdmitted?: () => void
   ): Promise<unknown> {
@@ -397,7 +396,6 @@ export class ZLinkSpotActorPacketDispatch {
       spot,
       providerResolver: this.options.providerResolver,
       serial,
-      serialWorkOptions: workOptions,
       messageSerializers: this.options.messageSerializers,
       onAdmitted: () => this.trace(ZLinkMessageFlowOutcome.Admitted, actorId, header, messageKind),
       onHandlerStart: () => {
@@ -537,17 +535,7 @@ export class ZLinkSpotActorPacketDispatch {
       );
       return undefined;
     } catch (error) {
-      this.options.dispatchErrors?.report({
-        surface: ZLinkDispatchErrorSurface.SpotActor,
-        messageKind,
-        reason: dispatchReasonFromError(error),
-        action,
-        packetName: header.name,
-        spotId: this.options.spotId(),
-        actorId,
-        correlationId: header.correlationId ?? header.requestSeq?.toString(),
-        error
-      });
+      this.reportDispatchFailure(actorId, header, messageKind, action, error);
       // A local Session SEND has its own admission completion. This drop is
       // already reported by dispatch, so the relay terminal need only release the frame.
       if (messageKind === ZLinkDispatchMessageKind.ActorSend && onLocalSendAdmitted !== undefined)
@@ -571,6 +559,26 @@ export class ZLinkSpotActorPacketDispatch {
       }
       throw error;
     }
+  }
+
+  private reportDispatchFailure(
+    actorId: string,
+    header: ReturnType<typeof decodeStreamHeader>,
+    messageKind: ZLinkDispatchMessageKind,
+    action: ZLinkDispatchErrorAction,
+    error: unknown
+  ): void {
+    this.options.dispatchErrors?.report({
+      surface: ZLinkDispatchErrorSurface.SpotActor,
+      messageKind,
+      reason: dispatchReasonFromError(error),
+      action,
+      packetName: header.name,
+      spotId: this.options.spotId(),
+      actorId,
+      correlationId: header.correlationId ?? header.requestSeq?.toString(),
+      error
+    });
   }
 
   private reportInvalidFrame(

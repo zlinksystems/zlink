@@ -225,22 +225,30 @@ final class SubmitResultTerminalContractTest {
     private static void awaitPollUntil(Poller poller,
                                        BooleanSupplier completed) {
         PollEvents events = new PollEvents(4);
-        for (int attempt = 0; attempt < 32 && !completed.getAsBoolean();
-             attempt++) {
-            assertTrue(poller.wait(events, WAIT_TIMEOUT) > 0,
-                "completion owner did not expose progress");
-            boolean matched = false;
-            for (int index = 0; index < events.readyCount(); index++) {
-                if (events.slot(index) == CLIENT_SLOT
-                    && events.hasEvent(index,
-                        PollEventFlags.POLLCOMPLETION)) {
-                    matched = true;
-                }
-            }
-            assertTrue(matched, "client completion event was not reported");
+        long deadline = System.nanoTime() + WAIT_TIMEOUT.toNanos();
+        assertTrue(poller.wait(events, WAIT_TIMEOUT) > 0,
+            "completion owner did not expose progress");
+        assertCompletionEvent(events);
+        // Once Core's record is drained, the strand can settle the stage
+        // without any further poller event. Keep driving readiness for any
+        // remaining records while observing the stage within the same budget.
+        while (!completed.getAsBoolean() && System.nanoTime() < deadline) {
+            if (poller.wait(events, Duration.ofMillis(1)) > 0)
+                assertCompletionEvent(events);
         }
         assertTrue(completed.getAsBoolean(),
             "submission did not complete after public completion progress");
+    }
+
+    private static void assertCompletionEvent(PollEvents events) {
+        boolean matched = false;
+        for (int index = 0; index < events.readyCount(); index++) {
+            if (events.slot(index) == CLIENT_SLOT
+                && events.hasEvent(index, PollEventFlags.POLLCOMPLETION)) {
+                matched = true;
+            }
+        }
+        assertTrue(matched, "client completion event was not reported");
     }
 
     private static void replyOnce(RouterSocket server,

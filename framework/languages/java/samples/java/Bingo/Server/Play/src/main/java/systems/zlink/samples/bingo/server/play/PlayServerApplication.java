@@ -10,7 +10,6 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 
-import systems.zlink.framework.codecs.protobuf.ZLinkProtobufCodec;
 import systems.zlink.framework.configuration.ZLinkMeshNodeBuilder;
 import systems.zlink.framework.configuration.ZLinkSpotRelocationCoordinationMode;
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
@@ -52,7 +51,6 @@ public final class PlayServerApplication {
         return options -> {
             options.addLocationStore(locations);
             options.configureDispatch().messageFlow(topology.diagnosticsLevel());
-            options.codecs().use(ZLinkProtobufCodec.defaultCodec());
             options.configureLocations();
             options.addRelocationStore(
                     new ZLinkRedisRelocationStore(

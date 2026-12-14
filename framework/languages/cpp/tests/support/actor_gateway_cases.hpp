@@ -49,6 +49,9 @@ int bound_session_transition_is_atomic_and_idempotent ();
 int authority_only_route_update_keeps_physical_session_current ();
 int app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends ();
 int bound_session_push_detaches_before_direct_sink_entry ();
+int slotless_terminal_reply_is_submitted_without_slot_lookup ();
+int reliable_remote_bound_session_push_waits_for_local_transport ();
+int reliable_native_bound_session_push_waits_for_stream_writer ();
 int admitted_bound_session_delivery_keeps_original_session_after_rebind ();
 int generated_protobuf_bound_session_uses_typed_serializer_codec ();
 int relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_atomically ();
@@ -118,9 +121,12 @@ int actor_terminal_sdk_controlled_counter_projection ();
 int actor_native_terminal_cause (std::string_view cause,
                                  zlink::framework::message_flow_log_mode_t mode,
                                  bool meter);
+int stable_actor_dispatch_skips_handoff_metadata_allocations ();
+int native_handoff_terminal_races ();
 int local_relay_failure_returns_without_waiting_for_handoff_deadline ();
 int local_relay_preserves_handoff_request_route (bool has_original_operation,
-                                                 bool expire_native = false);
+                                                 bool expire_native = false,
+                                                 bool log_codec_bytes = false);
 int parked_request_reply_case (const std::string &requester_rid,
                                parked_request_case_t test_case = parked_request_case_t::replay);
 int parked_request_without_route_fence_receives_reply_after_replay ();

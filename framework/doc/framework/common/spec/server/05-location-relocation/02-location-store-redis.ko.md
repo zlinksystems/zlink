@@ -28,8 +28,9 @@ relocation phase의 의미를 알아야 하는 것은 아니다. Framework가 �
 설정 이름만으로 이 보장을 충족한다고 간주하지 않는다. 운영자는 복구·승격 뒤 성공한 쓰기를
 잃지 않고 이전 primary의 쓰기가 차단되는 구성을 사용해야 한다. 마지막 성공 변경 이후의 쓰기를
 담지 않은 백업으로 같은 namespace를 복원하는 것도 후퇴다. 비동기 복제와 자동 승격을 함께 쓰는
-Redis·Valkey 구성은 이 요구를 만족하지 않는다. 합의(Raft)로 이 요구를 만족하는 공식 provider는
-[07. Location Store (etcd)](07-location-store-etcd.ko.md)가 정의한다. 후퇴를 감지하면 Framework는
+Redis·Valkey 구성은 이 요구를 만족하지 않는다. 이 요구를 만족하는 공식 provider는 합의(Raft)로 복제하는
+[07. Location Store (etcd)](07-location-store-etcd.ko.md)와 동기 복제하는
+[08. Location·Relocation Store (PostgreSQL)](08-location-store-postgresql.ko.md)가 정의한다. 후퇴를 감지하면 Framework는
 보존 없이 local 객체를 모두 정리하고 빈 상태로 재참여한다([Location runtime §5.1](01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여)).
 Node는 같은 발급 counter 자체의 현재값을 관측하고, 그 이전 관측 뒤에 수행했음이 확인되는
 현재값 관측이 더 작을 때만 후퇴로 판정한다. 기존 object record의 과거 generation read나
@@ -58,9 +59,10 @@ Framework가 등록된 instance를 사용한다.
 provider(Redis가 아닌 provider 포함)가 지켜야 하는 SPI 계약이다 — 코드가 이와 다르면 코드를
 고친다. §8~§9는 공식 Redis provider가 사용하는 Redis 자체의 key 배치와 data type을 정하는
 구현 계약이다. 이 중 §8~§9에서 서로 다른 언어의 Redis provider가 상호 읽어야 하는
-부분(counter 발급 key, 여섯 record의 opaque 저장 형식)은 **MUST-level 공개 계약**이며 코드가
+부분(counter 발급 key, 일곱 record의 opaque 저장 형식)은 **MUST-level 공개 계약**이며 코드가
 이와 다르면 코드를 고친다 — Redis가 아닌 provider는 이 부분을 따를 필요가 없다. 공식 etcd
-provider의 저장 형식은 [07. Location Store (etcd)](07-location-store-etcd.ko.md)가 소유한다. 그 밖에
+provider의 저장 형식은 [07. Location Store (etcd)](07-location-store-etcd.ko.md)가, 공식 PostgreSQL provider의
+저장 형식은 [08. Location·Relocation Store (PostgreSQL)](08-location-store-postgresql.ko.md)가 소유한다. 그 밖에
 Redis provider가 내부적으로 선택하는 세부 구현(Lua script 분할, connection 관리)은 §9
 끝에서 명시적으로 구분하며, 이 부분은 구현이 바뀌면 문서를 코드에 맞춘다.
 
@@ -349,8 +351,8 @@ Automatic discovery에서 message를 보내거나 받는 runtime node인
 [MeshNode](../00-foundation/02-glossary.ko.md#meshnode)가 자신의 identity와 접속 정보를 다른 node에 알리기 위해
 게시하는 [MeshNode descriptor](../00-foundation/02-glossary.ko.md#meshnode-descriptor), owner lease,
 ClientServer server descriptor, fanout publisher
-descriptor, authority record와 creation terminal은 언어가 달라도 같은 opaque record 표현을
-사용해야 한다 — 그래야 한 언어가 사용한 record를 다른 언어가 읽을 수 있다. 이 여섯 record는
+descriptor, authority record, 생성 요청 record와 creation terminal은 언어가 달라도 같은 opaque record 표현을
+사용해야 한다 — 그래야 한 언어가 사용한 record를 다른 언어가 읽을 수 있다. 이 일곱 record는
 다음 저장 방식을
 **반드시** 따른다.
 
@@ -359,7 +361,7 @@ provider가 등록 시 지정하는 key namespace, `preimage`는
 [Location runtime §3.4](01-location-runtime.ko.md#34-여러-언어가-같은-redis-record를-읽고-쓰는-방법)가
 정하는 record별 logical key preimage다(주의 — 이 `sha256hex(preimage)`는 §8의
 `sha256hex(logicalKey)`와 다른 입력을 사용한다. Counter는 짧은 literal logical key를 그대로
-해시하고, 이 여섯 record는 record별로 구성한 preimage 문자열을 해시한다).
+해시하고, 이 일곱 record는 record별로 구성한 preimage 문자열을 해시한다).
 
 `{zlink-location-v3}`을 감싼 중괄호는 Redis Cluster hashtag다 — `Put`이 record·sequence
 counter·index를 같은 script 안에서 함께 바꾸므로(§4), 이 domain 전체를 하나의 hash slot에
@@ -400,7 +402,7 @@ deployment에서 서로 다른 key namespace를 사용할 수도 있고 물리�
 Correctness는 connection 공유나 cross-store
 Redis transaction에 의존하지 않는다.
 
-**여기까지가 MUST-level 공개 계약이다.** 위 여섯 record와 그 opaque record 표현을 제외하면,
+**여기까지가 MUST-level 공개 계약이다.** 위 일곱 record와 그 opaque record 표현을 제외하면,
 다음 항목은 Redis provider가 자유롭게 고르는 implementation detail이며 public contract가
 아니다 — 문서가 코드와 어긋나면 문서를 코드에 맞춘다.
 
@@ -441,10 +443,10 @@ golden fixture로 검증하는 key·value byte — 만으로 다음을 확인한
 
 **공식 Redis provider의 key·byte 형식**
 
-- §9의 여섯 record는 store record golden fixture(`framework/runtime/wire/golden/store-record-v1.json`)의
+- §9의 일곱 record는 store record golden fixture(`framework/runtime/wire/golden/store-record-v1.json`)의
   key 파생 벡터(preimage → SHA-256 → 전체 key 문자열)를, 그중 canonical JSON value를 갖는 다섯
   record는 value byte 벡터(tombstone·만료 variant 포함)도 그대로 소비하는 conformance test로
-  검증한다. Creation terminal의 value byte 형식은 service-wire schema가 소유한다.
+  검증한다. Creation terminal의 value byte 형식은 service-wire schema가 소유하고, 생성 요청 record의 value는 요청 bytes 그대로다([Location runtime §7](01-location-runtime.ko.md)).
 - 인식하지 못하는 format tag나 `recordVersion`은 명시적으로 실패하며, 옛 key·value 형식을
   읽어 새 opaque record로 변환하는 하위 호환 경로가 없다.
 - v11 MeshNode 수용 공간 record가 그대로 남아 있고 그 record의 대상 counter key 하나가 이미 있는 Store로 v12

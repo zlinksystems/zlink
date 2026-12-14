@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.google.protobuf.StringValue;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.ZLinkEncodedPayload;
@@ -12,6 +14,7 @@ import systems.zlink.framework.configuration.ZLinkCodecRegistrar;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.internal.codecs.ZLinkProtobufMessageSerializer;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
@@ -20,6 +23,38 @@ import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 
 final class ZLinkCodecRegistrationTest {
+    @Test
+    void protobufSerializerReportsCompleteTypeNameForRejectedValues() {
+        IllegalArgumentException nullFailure =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> ZLinkProtobufMessageSerializer.INSTANCE.serialize(null));
+        IllegalArgumentException objectFailure =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> ZLinkProtobufMessageSerializer.INSTANCE.serialize(new Object()));
+
+        assertEquals(
+                "Protobuf codec cannot serialize value of type null", nullFailure.getMessage());
+        assertEquals(
+                "Protobuf codec cannot serialize value of type java.lang.Object",
+                objectFailure.getMessage());
+    }
+
+    @Test
+    void protobufMessageLiteIsBuiltInWithoutExtensionRegistration() {
+        ZLinkCodecRegistration registration = new ZLinkCodecRegistration();
+        ZLinkMessageSerializer serializer =
+                registration.serializerWithFallback(new MarkerSerializer());
+
+        assertEquals("application/x-protobuf", registration.contentTypeFor(StringValue.class));
+        assertEquals("application/json", registration.contentTypeFor(Probe.class));
+        StringValue original = StringValue.of("built-in");
+        StringValue decoded =
+                serializer.deserialize(serializer.serialize(original), StringValue.class);
+        assertEquals(original, decoded);
+    }
+
     @Test
     void registersSingleCustomSerializerAndRoundTripsPayload() {
         ZLinkCodecRegistration registration = new ZLinkCodecRegistration();

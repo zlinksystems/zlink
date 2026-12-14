@@ -1,3 +1,5 @@
+using Zlink.Framework.Codecs;
+
 namespace Zlink.Framework.Runtime.Codecs;
 
 internal sealed class ZLinkCodecRegistryBuilder
@@ -15,6 +17,11 @@ internal sealed class ZLinkCodecRegistryBuilder
 
     private int _frozen;
     private ZLinkCodecRegistrySnapshot _snapshot = ZLinkCodecRegistrySnapshot.Empty;
+
+    public ZLinkCodecRegistryBuilder()
+    {
+        RegisterStreamCodec(ZLinkProtobufCodec.CodecContentType, ZlinkStreamCodec.Protobuf);
+    }
 
     public IReadOnlyDictionary<string, IZLinkMessageSerializer> Serializers =>
         _serializerSelections.Serializers;
@@ -103,11 +110,19 @@ internal sealed class ZLinkCodecRegistryBuilder
 
     IZLinkMessageCodecResolver IZLinkMessageCodecRegistry.Snapshot() => Snapshot();
 
-    internal static ZLinkSerializerSelectionRegistry CreateSerializerSelectionRegistry() =>
-        new(
+    internal static ZLinkSerializerSelectionRegistry CreateSerializerSelectionRegistry()
+    {
+        var registry = new ZLinkSerializerSelectionRegistry(
             ZLinkEnvelopeCodec.DefaultContentType,
             ZLinkFrameworkJsonPayloadCodec.ReceiveSerializer
         );
+        registry.Add(
+            ZLinkProtobufCodec.CodecContentType,
+            ZLinkProtobufCodec.FrameworkSerializer,
+            ZLinkProtobufCodec.CanSerialize
+        );
+        return registry;
+    }
 
     private void RefreshSnapshot()
     {

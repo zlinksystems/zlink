@@ -130,7 +130,7 @@ poller wait 이후 hot path는 poller가 ready로 보고한 source만 처리해�
     멈췄다가 수락으로 자리가 나면 재개한다. route별 FIFO의 용량은 1이고, 이미 한 개를 가진 route에
     두 번째 packet이 오면 client 계약 위반이므로 그 칸을 실패로 기록한다. 현재 코드에서는 C++와 .NET이
     dispatcher FIFO를, Go가 route별 queue와 송신 goroutine을 사용한다. Rust와
-    Node는 public async terminal을 사용하고 Java는 `submit_sync()`로 제출한다.
+    Node는 public async terminal을 사용하고, Java는 dispatcher FIFO에서 public async terminal(`submit()`)로 제출하며 continuation은 단일 실행자 `stream-echo`에서 실행한다(`bindings/java/perf/multi/Zlink.BindingBench.Multi/src/main/java/systems/zlink/perf/multi/PerfMultiStream.java:91-95`, 위 단일 실행자 예외).
     Python은 nonblocking packet 수신 후 public send 작업을 예약한다.
 - **zlink send/send echo 클라이언트** (per-socket):
   - inflight 깊이를 인위적으로 고정하지 않는다. backpressure를 만날 때까지

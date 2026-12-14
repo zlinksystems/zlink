@@ -7,6 +7,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegi
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** Bounded, shared labels for confirmed mesh delivery and selection failures. */
@@ -34,7 +35,8 @@ public final class ZLinkMeshMessageMetrics {
                     ZLinkDispatchErrorSurface.CHANNEL,
                     ZLinkDispatchErrorSurface.SPOT_ROUTE,
                     ZLinkDispatchErrorSurface.INSTANCE_SPOT,
-                    ZLinkDispatchErrorSurface.SPOT_ACTOR
+                    ZLinkDispatchErrorSurface.SPOT_ACTOR,
+                    ZLinkDispatchErrorSurface.STREAM_SESSION
                 }) {
             String surface = metricSurface.traceName();
             Map<String, Map<String, String>> reasons = new HashMap<>();
@@ -68,7 +70,7 @@ public final class ZLinkMeshMessageMetrics {
         if (ZLinkRuntimeMetrics.enabled()) {
             ZLinkRuntimeMetrics.increment(
                     ZLinkRuntimeMetrics.Metric.MESSAGES_DROPPED.metricName(),
-                    drops.get(surface).get(reason));
+                    Objects.requireNonNull(drops.get(surface).get(reason)));
         }
     }
 

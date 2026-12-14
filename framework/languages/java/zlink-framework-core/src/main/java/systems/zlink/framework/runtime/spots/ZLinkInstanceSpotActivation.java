@@ -411,14 +411,6 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
         return tail.thenCompose(ignored -> operation.get());
     }
 
-    @Override
-    CompletionStage<Void> appendSpotHandler(
-            CompletionStage<Void> tail,
-            long payloadBytes,
-            Supplier<CompletionStage<Void>> operation) {
-        return tail.thenCompose(ignored -> operation.get());
-    }
-
     CompletionStage<Void> closeAsync(ZLinkSpotCloseReason reason, Instant deadline) {
         return onStateLane(
                         () -> {

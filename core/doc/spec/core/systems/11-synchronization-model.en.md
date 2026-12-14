@@ -211,7 +211,7 @@ registration, poller notification. It is the only lock allowed on the hot path o
 to awake, when an applied command changes public readiness so a poller must be woken again, and
 when state is changed without a command and signalled explicitly. The rule is the same for each —
 **notify once at the transition that creates the reason, and do not notify a consumer that is
-already awake.** The consumer goes to sleep only after draining the mailbox, and checks the queue
+already awake.** Receive progress published without a command (a pipe that became readable, a returned reply slot, and so on) wakes the command waiters asleep on the mailbox at the one point that publishes the progress; with no waiter it passes without a lock. The publisher advances the progress epoch and then reads the waiter count, and a waiter registers and then re-reads the epoch, so one of them always sees the other's change. The consumer goes to sleep only after draining the mailbox, and checks the queue
 once more just before sleeping so that a command inserted in between is not missed. Who consumes the
 public poller's notification descriptor is owned by
 [Polling](../05-polling.en.md#3-source-types-and-readiness).
@@ -221,6 +221,12 @@ socket's C2 state is applied inside the socket turn of [§3.1](#31-the-socket-tu
 changes a connection's engine state is applied by that connection's I/O thread
 ([I/O thread](03-io-thread.en.md)). Each mailbox's commands are applied by the owner of the
 destination state.
+
+**Progress.** Even while transport completions stay ready without pause on an I/O thread, an expired Core
+poller timer and a mailbox command that thread processes each start after a finite number of transport
+completions. The poller of the I/O thread, which owns the completion-processing boundary, keeps this
+guarantee. There is no count-limit constant or separate timer for it, and transport-side yielding (such as
+limiting consecutive work on one reader) does not replace it. (#29)
 
 Internal check condition: no wake-up is lost between waiter registration and notification — the
 queue is re-checked after registering and before sleeping, and the notification is issued after

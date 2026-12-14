@@ -1788,3 +1788,44 @@ test('Actor send target refusal invalidates its route and preserves NotFound wit
   assert.deepEqual(fences, [{ actorId: 'actor-1', objectGeneration: 1n, targetNodeRid: 'node-a',
     targetNodeGeneration: 7n, authorityOwnerGeneration: 4n, ownerLeaseGeneration: 3n }]);
 });
+
+test('Actor requests decode protobuf handler replies with submit and yield', async () => {
+  const { encodeActorReply } = require('../../packages/framework/dist/runtime/actors/actor-reply');
+  const { ZLinkSpotSerialTurnExecutor } = require('../../packages/framework/dist/runtime/spots/spot-serial-turn-executor');
+  const { root } = require('protobufjs').parse('syntax = "proto3"; message Reply { string value = 1; }');
+  const Reply = root.lookupType('Reply').ctor;
+  const request = framework.encodeStreamHeader({
+    kind: framework.ZLinkStreamMessageKind.Request,
+    codec: framework.ZLinkStreamCodec.Json,
+    flags: framework.ZLinkStreamHeaderFlags.None,
+    requestSeq: 7n,
+    name: 'ActorAsk',
+    metadata: new Map()
+  });
+  const serial = new ZLinkSpotSerialTurnExecutor(true);
+  const call = () => createActorClient({
+    nodeProvider: () => ({ requestToActor: () => operationId }),
+    completionTableProvider: () => completionTable(
+      RequestResult.Ok,
+      encodeActorReply(
+        request,
+        framework.ZLinkStreamMessageKind.Response,
+        Reply.create({ value: 'actor' }),
+        framework.createFrameworkRegistration({}).messageSerializers,
+        false
+      ).map((bytes) => Message.from(bytes))
+    ),
+    locationResolver: () => createResolver()
+  }).requestToActor('actor-1', new ActorAsk('ping'));
+  try {
+    for (const reply of [
+      await call().submit(Reply),
+      await serial.execute(() => call().yield(Reply))
+    ]) {
+      assert.ok(reply instanceof Reply);
+      assert.equal(reply.value, 'actor');
+    }
+  } finally {
+    serial.closeAdmission();
+  }
+});

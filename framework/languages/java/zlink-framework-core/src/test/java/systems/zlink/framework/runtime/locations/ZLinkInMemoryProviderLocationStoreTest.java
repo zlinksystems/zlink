@@ -175,7 +175,12 @@ final class ZLinkInMemoryProviderLocationStoreTest {
                                         List.of(),
                                         List.of(
                                                 new ZLinkStorePut(
-                                                        key, new byte[1024 * 1024 + 1], null))),
+                                                        key,
+                                                        new byte
+                                                                [ZLinkLocationStoreLimits
+                                                                                .MAXIMUM_VALUE_BYTES
+                                                                        + 1],
+                                                        null))),
                                 ACTIVE));
     }
 
@@ -363,6 +368,49 @@ final class ZLinkInMemoryProviderLocationStoreTest {
                 List.of(second),
                 snapshotTail.items().stream().map(ZLinkStoreScanItem::key).toList());
         assertEquals(2, applied.putVersions().size());
+    }
+
+    @Test
+    void scanPagesKeepSnapshotClockAndExpiredItems() throws Exception {
+        var clock = new MutableClock(Instant.parse("2026-07-29T00:00:00Z"));
+        var store = new ZLinkInMemoryProviderLocationStore(clock);
+        store.write(
+                        new ZLinkStoreWriteRequest(
+                                List.of(),
+                                List.of(
+                                        new ZLinkStorePut(
+                                                new ZLinkStoreKey("a"), new byte[] {1}, null),
+                                        new ZLinkStorePut(
+                                                new ZLinkStoreKey("b"),
+                                                new byte[] {2},
+                                                Duration.ofSeconds(10)))),
+                        ACTIVE)
+                .toCompletableFuture()
+                .get();
+        var first =
+                assertInstanceOf(
+                                ZLinkStoreScanPageResult.class,
+                                store.scan(new ZLinkStoreScanRequest("", null, 1), ACTIVE)
+                                        .toCompletableFuture()
+                                        .get())
+                        .value();
+        clock.advance(Duration.ofSeconds(11));
+        assertInstanceOf(
+                ZLinkStoreReadMissing.class,
+                store.read(new ZLinkStoreKey("b"), ACTIVE).toCompletableFuture().get());
+        var second =
+                assertInstanceOf(
+                                ZLinkStoreScanPageResult.class,
+                                store.scan(
+                                                new ZLinkStoreScanRequest(
+                                                        "", first.nextCursor(), 1),
+                                                ACTIVE)
+                                        .toCompletableFuture()
+                                        .get())
+                        .value();
+        assertEquals(first.storeNow(), second.storeNow());
+        assertEquals(first.storeNow(), second.items().get(0).value().storeNow());
+        assertEquals(new ZLinkStoreKey("b"), second.items().get(0).key());
     }
 
     @Test

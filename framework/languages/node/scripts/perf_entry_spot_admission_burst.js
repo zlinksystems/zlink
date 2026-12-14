@@ -3,8 +3,7 @@
 //
 // The first turn is held so one physical application FIFO reaches its count
 // boundary. The workload intentionally submits past both the historical 4096
-// limit and the canonical 1024 limit, then measures drain and recovery with the
-// same payload cost in every run.
+// limit and the canonical 1024 limit, then measures drain and recovery.
 
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
@@ -32,7 +31,6 @@ const {
 ));
 
 const ATTEMPTS = Number(process.env.PERF_ATTEMPTS ?? 4_352);
-const PAYLOAD_BYTES = Number(process.env.PERF_PAYLOAD_BYTES ?? 1_024);
 const ROUNDS = Number(process.env.PERF_ROUNDS ?? 5);
 
 function deferred() {
@@ -86,7 +84,7 @@ async function runRound() {
   for (let index = 0; index < ATTEMPTS; index += 1) {
     const startedAt = performance.now();
     const operation = index === 0 ? () => gate.promise : () => undefined;
-    const submission = scheduler.submit(operation, { payloadBytes: PAYLOAD_BYTES }).then(
+    const submission = scheduler.submit(operation).then(
       () => {
         latencies.push(performance.now() - startedAt);
         return true;
@@ -115,7 +113,7 @@ async function runRound() {
   await submissions[0];
 
   const recoveryStartedAt = performance.now();
-  const recovery = scheduler.submit(() => undefined, { payloadBytes: PAYLOAD_BYTES });
+  const recovery = scheduler.submit(() => undefined);
   const recoveryAdmittedAt = performance.now();
   await recovery;
   const recoveryCompletedAt = performance.now();
@@ -150,9 +148,6 @@ async function main() {
   if (!Number.isSafeInteger(ATTEMPTS) || ATTEMPTS <= 4_096) {
     throw new RangeError('PERF_ATTEMPTS must be a safe integer greater than 4096.');
   }
-  if (!Number.isSafeInteger(PAYLOAD_BYTES) || PAYLOAD_BYTES < 0) {
-    throw new RangeError('PERF_PAYLOAD_BYTES must be a non-negative safe integer.');
-  }
   if (!Number.isSafeInteger(ROUNDS) || ROUNDS < 1) {
     throw new RangeError('PERF_ROUNDS must be a positive safe integer.');
   }
@@ -169,7 +164,7 @@ async function main() {
   const defaults = ZLINK_DEFAULT_SERIAL_SCHEDULER_OPTIONS;
   console.log('entry-spot admission burst (single bounded application FIFO)');
   console.log(
-    `attempts=${ATTEMPTS} payloadBytes=${PAYLOAD_BYTES} rounds=${ROUNDS} ` +
+    `attempts=${ATTEMPTS} rounds=${ROUNDS} ` +
     `capacity=${defaults.applicationMessageCapacity}/${defaults.applicationByteCapacity} ` +
     `ownerBudgetMs=${defaults.ownerTimeBudget}`
   );

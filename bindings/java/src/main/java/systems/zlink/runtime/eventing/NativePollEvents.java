@@ -27,6 +27,10 @@ final class NativePollEvents {
             ValueLayout.ADDRESS.byteAlignment());
     }
 
+    static boolean hasCapacity(MemorySegment state, int capacity) {
+        return state.byteSize() >= POLLER_EVENT_SIZE * capacity;
+    }
+
     static int sourceKindValue(MemorySegment state, int index) {
         return state.get(ValueLayout.JAVA_INT,
             offset(index, EVENT_SOURCE_KIND_OFFSET));

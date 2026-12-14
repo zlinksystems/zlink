@@ -77,6 +77,7 @@ env:
   FRAMEWORK_CONTRACT_TESTS: framework/languages/dotnet/tests/Zlink.Framework.ContractTests/Zlink.Framework.ContractTests.csproj
   STREAM_CONNECTOR_TESTS: framework/languages/dotnet/tests/Systems.Zlink.Stream.Connector.Tests/Systems.Zlink.Stream.Connector.Tests.csproj
   REDIS_LOCATION_TESTS: framework/languages/dotnet/tests/Zlink.Framework.Locations.Redis.Tests/Zlink.Framework.Locations.Redis.Tests.csproj
+  POSTGRESQL_LOCATION_TESTS: framework/languages/dotnet/tests/Zlink.Framework.Locations.Postgresql.Tests/Zlink.Framework.Locations.Postgresql.Tests.csproj
   ETCD_LOCATION_TESTS: framework/languages/dotnet/tests/Zlink.Framework.Locations.Etcd.Tests/Zlink.Framework.Locations.Etcd.Tests.csproj
   HTTP_CLIENT_TESTS: framework/languages/dotnet/tests/Zlink.HttpClient.UnitTests/Zlink.HttpClient.UnitTests.csproj
   SCHEDULING_REGRESSION_TESTS: framework/languages/dotnet/tests/Zlink.Framework.SchedulingRegressionTests/Zlink.Framework.SchedulingRegressionTests.csproj
@@ -135,6 +136,9 @@ jobs:
         # PR-stage queue checks and main queue batches run linux-x64 only: batches share
         # 20 hosted-runner slots and arm64 left 10+ batch jobs waiting (2026-11-21). Hosted macOS arm64 capacity runs out often enough
         # to fail whole batches, so macOS runs in schedule, manual and release runs.
+        # When hosted macOS arm64 capacity is short, the job is cancelled with "not acquired" after 15 minutes
+        # ("Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
+        # runs 49018159913 and 49011654390 on 2026-12-12); judge a PR on Linux and Windows then and check macOS on main.
         target: ${{ fromJSON(inputs.single_worker && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || inputs.queue_checks_only && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","rid":"linux-arm64","core_platform":"linux-arm64"},{"name":"osx-arm64","runner":"macos-15","rid":"osx-arm64","core_platform":"macos-arm64"}]') }}
         # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
         include: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only) && '[]' || '[{"target":{"name":"win-x64","runner":"windows-latest","rid":"win-x64","core_platform":"windows-x64"}}]') }}
@@ -200,6 +204,10 @@ jobs:
       - name: Build framework solution (Release)
         run: bash scripts/ci/framework-dotnet-solution.sh Release
 
+      - name: Start PostgreSQL for PostgreSQL-backed tests
+        if: ${{ startsWith(matrix.target.name, 'linux-') }}
+        uses: ./.github/actions/test-postgres
+
       # Redis-backed tests fail instead of skipping once the job provides Redis (#4542).
       - name: Start Redis for Redis-backed tests
         if: ${{ startsWith(matrix.target.name, 'linux-') }}
@@ -209,6 +217,7 @@ jobs:
         if: ${{ matrix.target.name == 'linux-x64' }}
         shell: bash
         run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install --yes libssl-dev
 
@@ -290,6 +299,12 @@ jobs:
         if: ${{ startsWith(matrix.target.name, 'linux-') }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.REDIS_LOCATION_TESTS }} Debug net8.0
 
+      - name: Run PostgreSQL Location Store tests (Debug, net8.0)
+        if: ${{ startsWith(matrix.target.name, 'linux-') }}
+        env:
+          ZLINK_REQUIRE_PG: '1'
+        run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Debug net8.0 'Category!=PostgresqlFailover'
+
       # etcd provider tests use an in-process fake gRPC server; the live-etcd test skips
       # without ZLINK_ETCD_ENDPOINTS (#4077).
       - name: Run etcd Location Store tests (Debug, net8.0)
@@ -311,6 +326,12 @@ jobs:
 
       - name: Run stream connector tests (Release, net10.0)
         run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Release net10.0
+
+      - name: Run PostgreSQL Location Store tests (Release, net10.0)
+        if: ${{ startsWith(matrix.target.name, 'linux-') }}
+        env:
+          ZLINK_REQUIRE_PG: '1'
+        run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Release net10.0 'Category!=PostgresqlFailover&Postgresql!=Long'
 
       - name: Run etcd Location Store tests (Release, net10.0)
         run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Release net10.0
@@ -337,6 +358,11 @@ jobs:
         uses: ./.github/actions/test-redis-cleanup
         with:
           job-status: ${{ job.status }}
+
+      - name: Stop PostgreSQL test container
+        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
+        shell: bash
+        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
 
   framework-dotnet-gate:
     if: ${{ always() && !cancelled() && (inputs.skip_tests || needs.framework-dotnet.result == 'success') }}

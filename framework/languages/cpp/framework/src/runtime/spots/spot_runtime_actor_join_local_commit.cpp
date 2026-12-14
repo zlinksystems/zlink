@@ -196,9 +196,13 @@ spot_node_runtime_t::commit_accepted_actor_join (
           _state->lane
             .run ([&] {
                 const auto target = find_context_core (plan.target_spot_id);
+                const auto generation = _state->actor_generations.find (key);
                 if (!target || target->_state.get () != context._state.get ()
                     || !target_state.accepts_membership_core (*_state)
-                    || target_state.spot_instance.get () != plan.target_spot_instance.get ()) {
+                    || target_state.spot_instance.get () != plan.target_spot_instance.get ()
+                    || _state->actor_disposed (key)
+                    || (generation != _state->actor_generations.end ()
+                        && generation->second != committed.object_generation ())) {
                     return false;
                 }
                 _state->actor_created_keys.insert (key);
@@ -320,7 +324,7 @@ spot_node_runtime_t::commit_accepted_actor_join (
                 decrement_actor_count_unlocked (*previous_context->_state);
             // Replace the native projection without discarding the committed owner fence.
             _state->native_actors.erase (key);
-            _state->destroyed_actor_keys.erase (key);
+            _state->actor_cleanups.erase (key);
             if (native_actor && !_state->native_actors.contains (key)
                 && !_state->mesh_runtime_owned_native_actor_ids.contains (
                   std::string (committed.actor_id ().value ()))) {
@@ -435,7 +439,8 @@ task_t<void> spot_node_runtime_t::replay_actor_handoff_batch (actor_ref_t actor_
                                  std::string message)
         {
             const auto terminal_route =
-              packet.is_request ? handoff_terminal_route (packet.metadata) : std::nullopt;
+              packet.is_request ? handoff_terminal_route (packet.identity, packet.metadata)
+                                : std::nullopt;
             const auto failure = result_t<zlink::message_t>::failure (kind, std::move (message));
             if (spot_node_runtime_t (node).actor_transfer_marker_enabled (
                   message_flow_result_t::failed)) {
@@ -518,8 +523,9 @@ task_t<void> spot_node_runtime_t::replay_actor_handoff_batch (actor_ref_t actor_
           invocation ? std::move (invocation->second)
                      : spot_inbound_message_t{.content_type = std::move (packet.content_type),
                                               .values = std::move (packet.metadata)};
-        const auto terminal_route =
-          packet.is_request ? handoff_terminal_route (metadata.values) : std::nullopt;
+        const auto terminal_route = packet.is_request
+                                      ? handoff_terminal_route (packet.identity, metadata.values)
+                                      : std::nullopt;
         const auto replay_operation =
           terminal_route ? std::make_optional (terminal_route->operation) : std::nullopt;
         if (replay_operation) {

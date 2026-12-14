@@ -16,4 +16,9 @@ public interface IZLinkBoundSessionSendCall : IZLinkMetadataCall<IZLinkBoundSess
     IZLinkBoundSessionSendCall Unreliable(byte channel);
 
     ValueTask Async();
+    void Submit()
+    {
+        Zlink.Framework.Runtime.Execution.ZLinkApplicationExecutionContext.EnsureBlockingSubmitAllowed();
+        Async().AsTask().GetAwaiter().GetResult();
+    }
 }

@@ -27,13 +27,41 @@ class PerfMultiSocketReqRepCompletionTest {
             ACTIVE_END, WINDOW_NS);
 
     @Test
-    void activeReplyCountsOneEventAndNoLatencySample() {
+    void activeRepliesCountTowardThroughputAndPacedRepliesSupplyLatency() {
+        // doc/perf/PERF_MULTI_TEST_POLICY.md:29,31,435,446,733 assigns throughput
+        // to active replies and header-based latency to paced replies.
         complete(PHASE_ACTIVE, ACTIVE_END - 4_000, ACTIVE_END - 2_000);
         assertEquals(1, metrics.eventCount(), "active event count");
-        assertEquals(0, metrics.latencySampleCount(), "active replies must not add samples");
+        assertEquals(0, metrics.latencySampleCount(), "active latency sample count");
 
         complete(PHASE_ACTIVE, ACTIVE_END - 1, ACTIVE_END);
         assertEquals(1, metrics.eventCount(), "active deadline is exclusive");
+
+        completions.startPaced(EPOCH);
+        complete(PHASE_LATENCY, SAMPLE_START, SAMPLE_START + 6_000);
+        complete(PHASE_LATENCY, SAMPLE_START, SAMPLE_START + 10_000);
+        assertEquals(1, metrics.eventCount());
+        assertEquals(2, metrics.latencySampleCount(), "one sample per paced completion");
+        assertEquals(4_000.0, metrics.latencyPercentilesNanos(0.50)[0]);
+    }
+
+    @Test
+    void heavySocketCountsTowardThroughputAndIsExcludedFromPacedLatency() {
+        try (Message payload = PerfUtil.payloadTemplate(CONFIG.size())) {
+            PerfUtil.writePayload(payload, payload.size(), (byte) PHASE_ACTIVE, ACTIVE_END - 4_000);
+            completions.recordCompletion(payload, ACTIVE_END - 2_000, false);
+
+            completions.startPaced(EPOCH);
+            PerfUtil.writePayload(payload, payload.size(), (byte) PHASE_LATENCY, SAMPLE_START);
+            completions.recordCompletion(payload, SAMPLE_START + 8_000, false);
+        }
+        assertEquals(1, metrics.eventCount(), "active event count");
+        assertEquals(0, metrics.latencySampleCount(), "heavy socket replies must not add samples");
+
+        complete(PHASE_LATENCY, SAMPLE_START, SAMPLE_START + 6_000);
+        assertEquals(1, metrics.eventCount());
+        assertEquals(1, metrics.latencySampleCount(), "only the other socket supplies a sample");
+        assertEquals(3_000.0, metrics.latencyPercentilesNanos(0.50)[0]);
     }
 
     @Test

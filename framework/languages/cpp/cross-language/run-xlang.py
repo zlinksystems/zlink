@@ -47,6 +47,7 @@ def check_evidence(doc, run_id, sha, server, connector, transport):
         and barrier["write_started"] <= barrier["write_blocked"] < barrier["first_submit"]
         <= barrier["last_submit"] < barrier["write_released"] <= barrier["write_completed"]
         and barrier["reliable_pending_before_release"] == RELIABLE - 1
+        and barrier["zero_window_send_queue"] > 0
         and 0 <= barrier["held_start"] < barrier["blocked_write_offset"]
         and 0 < barrier["blocked_write_size"]
         and barrier["blocked_write_offset"] + barrier["blocked_write_size"]
@@ -107,6 +108,8 @@ def check_evidence(doc, run_id, sha, server, connector, transport):
 
 def invoke(command, cwd, env, log_path, timeout):
     with log_path.open("w", encoding="utf-8") as log:
+        log.write(env.get("XLANG_LOG_HEADER", "HEAD unknown") + "\n")
+        log.flush()
         process = subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True,
                                    stdout=log, stderr=subprocess.STDOUT)
         try:
@@ -151,13 +154,15 @@ def main():
     parser.add_argument("--plan", action="store_true", help="print the matrix without building")
     parser.add_argument("--extended", action="store_true", help="also exercise native connectors over WS")
     parser.add_argument("--build-only", action="store_true")
-    parser.add_argument("--cell", help="select one server/connector/transport cell")
+    parser.add_argument("--cell", action="append", help="select a server/connector/transport cell; may be repeated")
     parser.add_argument("--driver", type=Path, help="executable scenario adapter")
     args = parser.parse_args()
     if args.sha and not re.fullmatch(r"[0-9a-fA-F]{7,40}", args.sha):
         parser.error("sha must be a hexadecimal commit ID")
 
-    rows = [row for row in cases(args.extended) if not args.cell or "/".join(row[:3]) == args.cell]
+    selected = set(args.cell or ())
+    rows = [row for row in cases(args.extended)
+            if not selected or "/".join(row[:3]) in selected]
     if not rows:
         parser.error("cell is outside the selected matrix")
     print("| 서버 | Connector | 전송 | 결과 |", flush=True)
@@ -206,12 +211,12 @@ def main():
         env.pop(key, None)
     checkout(git_command, sha, source, env)
     env.update(XLANG_SHA=sha, XLANG_RUN=run_dir.name, XLANG_SOURCE=str(source),
-               XLANG_RUN_DIR=str(run_dir), PLAYWRIGHT_BROWSERS_PATH=str(run_dir / "chromium"))
+               XLANG_RUN_DIR=str(run_dir), PLAYWRIGHT_BROWSERS_PATH=str(run_dir / "chromium"),
+               XLANG_LOG_HEADER=f"HEAD {sha}")
     active = [row for row in rows if row[3]]
-    needed = set(SERVERS if not args.cell else (active[0][0], active[0][1]))
-    if "ts" in needed:
-        needed.remove("ts")
-        needed.add("node")
+    needed = {server for server, _, _, _ in active}
+    needed.update("node" if connector == "ts" else connector
+                   for _, connector, _, _ in active)
     build = here / "build-xlang.sh"
     build_timeout = int(os.environ.get("XLANG_BUILD_TIMEOUT", "7200"))
     common = invoke(["bash", str(build), "common"], source, env, run_dir / "build-common.log", build_timeout)

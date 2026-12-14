@@ -168,9 +168,9 @@ implementation("systems.zlink:zlink-framework-codec-msgpack")
 **Completion result.** Registers synchronously with no return value. Call this only before the
 host starts.
 
-**When to use.** Use this when a non-JSON content type (MessagePack, Protobuf, etc.) is needed.
-Besides the official `ZLinkMessagePackCodec.defaultCodec()`/`ZLinkProtobufCodec.defaultCodec()`,
-you can also implement `ZLinkCodecExtension` directly to register a custom serializer.
+**When to use.** Protobuf generated types are selected automatically by core and need no
+registration. Register this extension for MessagePack or custom serializers. Select the Protobuf
+codec for a STREAM connector through its connector option.
 
 A STREAM connection's wire codec is a separate contract (`ZLinkStreamCompressionBuilder`, the
 "Other host-wide options" entry in the topology-discovery category). This entry only covers

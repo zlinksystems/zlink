@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import { currentZLinkActorExecution } from '../actors/actor-execution-context';
 import { inspectRuntime } from '../internal-observation';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
@@ -27,6 +28,7 @@ import type {
   ZLinkSpotInfo,
   ZLinkSpotPublisherClient
 } from '../../contracts';
+import { hasRuntimeMessageDecoder } from '../../contracts/Common/ZLinkMessage';
 import type { ZLinkProviderResolver } from '../../contracts/Common/ZLinkProviderResolver';
 import type {
   ZLinkSpotActorRequestHandlerRegistration,
@@ -74,7 +76,6 @@ import {
   type ReadyRecord,
   type ReceiveRecord
 } from '../foundation/service-runtime-contracts';
-import { zlinkMetadataByteLength, zlinkSerialWorkOptions } from '../execution/serial-work-size';
 import { ZLinkConfigurationException } from '../configuration';
 import { releaseApplicationJobPermitBeforeHandler } from '../application-jobs/application-job-queue-scope';
 import {
@@ -152,6 +153,7 @@ import type {
 import type { ZLinkRuntimeAdmissionGate, ZLinkMeshDispatchAdmission } from '../admission';
 import type { ZLinkActivationAdmission } from '../activation-admission';
 import type { ZLinkDetachedTaskRunner } from './spot-actor-join-dispatch';
+import { creationPreparationError } from '../creation-preparation-error';
 import type { ZLinkLocalSpotCreateResult } from './spot-manager-internal-contracts';
 export type { ZLinkLocalSpotCreateResult } from './spot-manager-internal-contracts';
 export type { ZLinkDetachedTaskRunner } from './spot-actor-join-dispatch';
@@ -250,7 +252,8 @@ export interface ZLinkSpotManagerOptions {
   readonly releaseInstanceAuthority?: (
     meshName: string,
     spotId: RoutingId,
-    objectGeneration: bigint
+    objectGeneration: bigint,
+    hostShutdown?: boolean
   ) => Promise<void>;
   readonly beginInstanceIdleClosingAuthority?: (
     meshName: string,
@@ -377,7 +380,7 @@ export class DefaultZLinkSpotManager {
   private readonly discardDisposals = new Map<string, Set<Promise<void>>>();
   private readonly pendingInstanceTerminalGenerations = new Map<string, Map<string, number>>();
   private readonly deferredInstanceAuthorityReleases = new Map<string, Set<bigint>>();
-  private idleSweepTimer?: ReturnType<typeof setTimeout>;
+  private idleSweepTimer?: ReturnType<typeof scheduleDeadline>;
   private idleSweepRunning = false;
 
   constructor(
@@ -533,9 +536,13 @@ export class DefaultZLinkSpotManager {
         this.formalRemoteActorAdmissions.routeIngress(actorId, objectGeneration, arrival),
       releaseExecution: (activation) =>
         this.options.locationLifecycle?.forgetExecution(activation.spot),
-      releaseLocation: (activation, meshName, spotId) => {
+      releaseLocation: (activation, meshName, spotId, reason) => {
         if (activation.domain.kind === 'user') {
-          return this.locationClaim.release(meshName, spotId);
+          return this.locationClaim.release(
+            meshName,
+            spotId,
+            reason === ZLinkSpotCloseReason.HostShutdown
+          );
         }
         const currentApplication = this.options.instanceSpotApplicationTargetProvider?.(
           meshName,
@@ -556,7 +563,12 @@ export class DefaultZLinkSpotManager {
           return Promise.resolve();
         }
         this.removeDeferredInstanceAuthorityRelease(key, objectGeneration);
-        return this.releaseInstanceAuthority(meshName, spotId, objectGeneration);
+        return this.releaseInstanceAuthority(
+          meshName,
+          spotId,
+          objectGeneration,
+          reason === ZLinkSpotCloseReason.HostShutdown
+        );
       },
       metrics: options.metrics
     });
@@ -995,10 +1007,11 @@ export class DefaultZLinkSpotManager {
   private releaseInstanceAuthority(
     meshName: string,
     spotId: RoutingId,
-    objectGeneration: bigint
+    objectGeneration: bigint,
+    hostShutdown?: boolean
   ): Promise<void> {
     return (
-      this.options.releaseInstanceAuthority?.(meshName, spotId, objectGeneration) ??
+      this.options.releaseInstanceAuthority?.(meshName, spotId, objectGeneration, hostShutdown) ??
       Promise.resolve()
     );
   }
@@ -1021,7 +1034,7 @@ export class DefaultZLinkSpotManager {
     );
     if (delays.length === 0) return;
     const delay = Math.max(1, Math.min(...delays));
-    const timer = setTimeout(() => {
+    const timer = scheduleDeadline(() => {
       this.idleSweepTimer = undefined;
       void this.runIdleSweep();
     }, delay);
@@ -1102,15 +1115,13 @@ export class DefaultZLinkSpotManager {
     const args = normalizeSpotCreateArgs(requestOrSignal, signal);
     this.options.admission?.requireRequest('SPOT create', meshName);
     const spotId = this.activations.allocateSpotId(meshName);
-    const ownedRequest =
-      args.request === undefined
-        ? RuntimeMessage.from(Buffer.alloc(0))
-        : encodeFrameworkPayloadMessage(args.request, this.options.messageSerializers);
-    try {
-      return await this.createActivation(meshName, spotType, spotId, ownedRequest, args.signal);
-    } finally {
-      ownedRequest.close();
-    }
+    return await this.createActivation(
+      meshName,
+      spotType,
+      spotId,
+      this.createRequestMessage(args.request),
+      args.signal
+    );
   }
 
   async getOrCreate<TSpot extends ZLinkSpot>(
@@ -1160,25 +1171,35 @@ export class DefaultZLinkSpotManager {
   ): Promise<ZLinkLocalSpotCreateResult> {
     requireMeshName(meshName);
     const args = normalizeSpotCreateArgs(requestOrSignal, signal);
-    throwIfAborted(args.signal);
-    this.options.admission?.requireRequest('SPOT create', meshName);
+    try {
+      throwIfAborted(args.signal);
+      this.options.admission?.requireRequest('SPOT create', meshName);
+    } catch (error) {
+      if (authority === undefined) throw error;
+      throw creationPreparationError(error);
+    }
     const operation = this.activations.getOrBegin(meshName, spotType, spotId, async () => {
-      const release = await this.options.activationAdmission?.acquire(meshName, args.signal);
-      const ownedRequest =
-        args.request === undefined
-          ? RuntimeMessage.from(Buffer.alloc(0))
-          : encodeFrameworkPayloadMessage(args.request, this.options.messageSerializers);
+      let release: (() => void) | undefined;
+      const creation = { factoryStarted: false };
       try {
+        release = await this.options.activationAdmission?.acquire(meshName, args.signal);
         return await this.createActivation(
           meshName,
           spotType,
           spotId,
-          ownedRequest,
-          undefined,
-          authority
+          this.createRequestMessage(args.request),
+          authority === undefined ? undefined : args.signal,
+          authority,
+          authority === undefined
+            ? undefined
+            : () => {
+                creation.factoryStarted = true;
+              }
         );
+      } catch (error) {
+        if (authority === undefined || creation.factoryStarted) throw error;
+        throw creationPreparationError(error);
       } finally {
-        ownedRequest.close();
         release?.();
       }
     });
@@ -1641,14 +1662,28 @@ export class DefaultZLinkSpotManager {
     await published?.serialExecutor.finishPreparation();
   }
 
-  async abortUserSpotPublication(meshName: string, spotId: RoutingId): Promise<void> {
+  async abortUserSpotPublication(
+    meshName: string,
+    spotId: RoutingId,
+    signal?: AbortSignal
+  ): Promise<void> {
     this.activations.abandonStage(meshName, spotId);
     const activation = this.activations.activationForClose(meshName, spotId);
-    if (activation?.serialExecutor.isPreparing === true) {
+    if (activation?.serialExecutor.isPreparing !== true) return;
+
+    const discard = async () => {
       await this.activationLifecycle.cleanupFailedIncarnation(activation);
-      this.activations.finishClose(meshName, spotId);
+      if (this.activations.activationForClose(meshName, spotId) === activation) {
+        this.activations.finishClose(meshName, spotId);
+      }
       await activation.serialExecutor.close();
+    };
+    if (signal?.aborted === true) {
+      // A running lifecycle callback can hold the execution gate past the operation deadline.
+      this.options.detachedTaskRunner.runDetached('Discard cancelled User Spot creation', discard);
+      return;
     }
+    await discard();
   }
 
   resolveLocalSpotRoute(spotId: RoutingId): ZLinkSpotRouteTarget | undefined {
@@ -1987,11 +2022,7 @@ export class DefaultZLinkSpotManager {
             relocationDeadlineUnixMs: Date.parse(envelope.header.deadline)
           }
         : {}),
-      metadata: envelope.header.metadata,
-      workOptions: zlinkSerialWorkOptions(
-        envelope.payload.byteLength,
-        record.applicationMetadata?.byteLength ?? zlinkMetadataByteLength(envelope.header.metadata)
-      )
+      metadata: envelope.header.metadata
     };
     flowIfEnabled(tracer, ZLinkMessageFlowOutcome.Received, undefined, inboundFlow?.flowId)?.trace({
       outcome: ZLinkMessageFlowOutcome.Received,
@@ -2154,12 +2185,7 @@ export class DefaultZLinkSpotManager {
                       false,
                       error
                     )
-                : undefined,
-            workOptions: zlinkSerialWorkOptions(
-              envelope.payload.byteLength,
-              record.applicationMetadata?.byteLength ??
-                zlinkMetadataByteLength(envelope.header.metadata)
-            )
+                : undefined
           };
           // Spot messaging §7 step 3: an Instance intent request that reaches an
           // incarnation whose Close ended admission is refused before admission
@@ -3305,13 +3331,31 @@ export class DefaultZLinkSpotManager {
     );
   }
 
+  private createRequestMessage(request: unknown): ZLinkMessage {
+    if (hasRuntimeMessageDecoder(request)) return request;
+    const message =
+      request === undefined
+        ? RuntimeMessage.fromOwned(Buffer.alloc(0))
+        : encodeFrameworkPayloadMessage(request, this.options.messageSerializers);
+    try {
+      return wrapFrameworkPayloadMessage(
+        message,
+        this.options.messageSerializers,
+        frameworkPayloadContentType(message)
+      );
+    } finally {
+      message.close();
+    }
+  }
+
   private async createActivation<TSpot extends ZLinkSpot>(
     meshName: string,
     spotType: Type<TSpot>,
     spotId: RoutingId,
-    request: Message,
+    request: ZLinkMessage,
     signal?: AbortSignal,
-    authority?: ZLinkNativeSpotAuthority
+    authority?: ZLinkNativeSpotAuthority,
+    onFactoryStart?: () => void
   ): Promise<ZLinkLocalSpotCreateResult> {
     this.requireRegisteredFactory(spotType);
     return await this.activationLifecycle.create(
@@ -3320,7 +3364,8 @@ export class DefaultZLinkSpotManager {
       spotId,
       request,
       signal,
-      authority
+      authority,
+      onFactoryStart
     );
   }
 

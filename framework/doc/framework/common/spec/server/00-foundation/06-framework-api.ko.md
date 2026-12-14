@@ -390,7 +390,7 @@ Operation별 call object는 해당 기능에 유효한 설정만 제공한다.
 - one-way send와 session Actor relay의 비동기 완료 경계는
   [Submit과 완료 §4](../01-execution/01-submit-and-completion.ko.md#4-one-way-submit--admission-경계)가 정의한다.
 - request는 metadata, reply timeout, 취소와 typed reply를 제공한다.
-- Logical Multicast publish는 metadata, ChannelName, [topic](02-glossary.ko.md#topic)과 비동기 submit 하나를 사용한다.
+- Logical Multicast publish는 metadata, ChannelName, [topic](02-glossary.ko.md#topic)을 쓰고, 종결자는 다른 one-way와 같다([Submit과 완료 §4](../01-execution/01-submit-and-completion.ko.md#4-one-way-submit--admission-경계)).
 - Spot과 Actor message 호출은 global ID를 보존하고 current Ready [authority](02-glossary.ko.md#authority)를 Framework 내부에서 찾는다.
 - Create·lookup이 반환한 ref는 그 incarnation을 변경하거나 session에 bind할 때 사용하며 일반 message의
   target으로 사용하지 않는다.
@@ -577,8 +577,14 @@ Service-wire control과 Core completion의 수신 경계는
 
 ## 12. Codec
 
-JSON은 typed message의 기본 codec이다. JSON만 사용하는 application은 메시지 타입마다 codec을 등록하지
-않는다. Protobuf, MessagePack과 사용자 codec은 선택 extension package로 root codec registry에 등록한다.
+**Framework는 JSON과 Protobuf codec을 내장한다.** 두 codec은 root codec registry에 처음부터 등록되어 있으며
+application은 package를 더하거나 codec을 등록하지 않는다. Protobuf codec은 그 언어의 protobuf 생성 message
+type(.NET `Google.Protobuf.IMessage`, Java `com.google.protobuf.MessageLite`, Node.js protobufjs가 생성한 message class, C++
+`google::protobuf::MessageLite`를 구현한 type)에 맞고 content-type `application/x-protobuf`로 기록한다. 그 밖의
+typed message는 JSON codec을 쓴다. Node.js의 plain object와 같이 생성 type이 아닌 값은 Protobuf로 보내지
+않고 JSON으로 보낸다. 생성 type 없이 값마다 종류 tag를 붙여 protobuf로 쓰는 동적 값 형식(옛 Node.js `framework-codec-protobuf`의 dynamic value wire)은 다른 언어의 생성 type이 읽을 수 없으므로 쓰지 않는다. 내장에 따른
+protobuf runtime 의존은 언어마다 다르다. .NET과 Node.js는 Framework가 header codec 때문에 이미 쓰는 runtime이라 추가가 없다. Java와 C++는 내장 codec이 사용자가 생성한 message와 같은 runtime type을 봐야 하므로 protobuf runtime을 공개 의존으로 내보낸다(각 언어 interface 문서). MessagePack과 사용자 codec은 선택 extension package로 root codec registry에 등록하며, 아래
+순서 규칙에 따라 내장 등록보다 뒤에 등록한 것으로 취급한다.
 
 Codec extension은 content-type을 parameter가 없는 ASCII media type인 `type/subtype`으로
 등록한다. `type`과 `subtype`에는 RFC가 정한 media type token 문자만 사용할 수 있다.
@@ -626,6 +632,12 @@ constructor를 선언 type으로 사용한다. 호출 지점의 base class와 in
 다르면 `ZLinkMessage.from(value, declaredType)`의 두 번째 인자로 base class constructor를
 전달한다. TypeScript interface에는 runtime constructor가 없으므로, interface 계약을 나타내려면
 그 interface와 호환되는 application-defined class의 constructor token을 명시한다.
+
+Node.js는 다음 중 하나인 생성자를 protobufjs 생성 message class로 본다: 서로 연결된 protobufjs Reflection Type과
+생성자(`ctor`·`$type`), 또는 자기 static `encode`·`decode`를 가지고, 생성자를 호출하지 않고 만든 빈 instance로 한 번
+실행한 `encode`가 `finish`·`uint32`·`fork`·`ldelim`을 모두 가진 Writer를 돌려주는 생성자. 판정은 생성자마다 한 번만
+하고 결과를 저장한다. 판정이 실패하거나 예외가 나면 JSON을 선택하고, static `encode`·`decode`가 있는데 실패한
+생성자는 타입마다 한 번 경고를 남긴다.
 
 C++는 `codec_registration_context_t::add_serializer<TPayload>(...)`의 compile-time `TPayload`를
 declared payload descriptor로 사용한다. 실제 instance의 runtime type으로 다시 고르지 않는다.

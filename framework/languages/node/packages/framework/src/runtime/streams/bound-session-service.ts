@@ -1,3 +1,5 @@
+import type { ZLinkBoundSessionActorOwner } from '../actors/actor-runtime-contracts';
+import type { ZLinkActorRuntimeState } from '../actors/actor-runtime-state';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException
@@ -6,14 +8,25 @@ import { ZLinkBufferMessage as ZLinkBindingMessage } from '../backend/runtime-me
 import type { ActorRef } from '../../contracts';
 import { ZLinkSubmitStatus, type ZLinkSubmitResult } from '../messaging/submission-result';
 import type { Message } from '../../contracts/Common/Message';
+import {
+  ZLinkDispatchErrorSurface,
+  ZLinkDispatchMessageKind,
+  ZLinkRuntimeMessageFlowOutcome
+} from '../../contracts/Dispatch/ZLinkDispatchOptions';
+import type { ZLinkDispatchErrorReporter } from '../channels';
+import { flowIfEnabled } from '../diagnostics';
 import { throwIfAborted } from '../abort';
 import type { ZLinkBackendActorRef, ZLinkBackendActorSessionNode } from '../backend/contracts';
 import {
   encodeStreamHeader,
+  decodeStreamFrame,
+  decodeStreamHeader,
   resolvePacketName,
+  streamFrameWithActorSlot,
   ZLinkStreamCodec,
   ZLinkStreamHeaderFlags,
-  ZLinkStreamMessageKind
+  ZLinkStreamMessageKind,
+  type ZLinkStreamFrameHeader
 } from './protocol';
 import {
   ZLinkActorSessionBindingRegistry,
@@ -61,6 +74,32 @@ export interface ZLinkBoundSessionServiceOptions {
   readonly transport?: ZLinkBoundSessionTransport;
   readonly actorBindTimeoutMs?: number;
   readonly nativeActorMeshNameProvider?: () => string | undefined;
+  readonly dispatchErrors?: ZLinkDispatchErrorReporter;
+}
+
+/**
+ * A bound push must name the Actor owner that acquired it. Relocation
+ * detaches that owner from the live Actor registry while Message Follow
+ * retains the inbound relay. The retained relay cannot admit outbound push.
+ */
+export function requireBoundSessionPushOwner(
+  actorId: string,
+  current: ZLinkActorRuntimeState | undefined,
+  expected: ZLinkBoundSessionActorOwner
+): void {
+  if (expected.context.authorityAbsent) {
+    throw createInternalFrameworkException(
+      ZLinkFrameworkInternalErrorKind.RequestTargetNotFound,
+      `Actor '${actorId}' has no authority.`
+    );
+  }
+  if (current !== expected.state || !current.ownsContext(expected.context)) {
+    throw createInternalFrameworkException(
+      ZLinkFrameworkInternalErrorKind.ActorLocationStale,
+      `Actor '${actorId}' no longer owns this bound Session push.`,
+      true
+    );
+  }
 }
 
 export class ZLinkBoundSessionService {
@@ -92,6 +131,11 @@ export class ZLinkBoundSessionService {
         unreliableChannel
       );
       if (result.status !== ZLinkSubmitStatus.TargetNotFound) return result;
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.InvalidOperation,
+        `Unreliable bound session send for actor '${actorId}' has no local session route.`,
+        true
+      );
     }
     const route = await this.routes.requireRoute(actorId);
     const frame = this.frameMessages.createJsonFrameMessage(
@@ -105,14 +149,15 @@ export class ZLinkBoundSessionService {
       this.actorSlot(route)
     );
     try {
-      const result = await this.requireTransport().send(actorId, frame, {
-        bindingToken: route.bindingToken,
-        packetName,
-        metadata,
-        signal
-      });
-      await this.routes.requireCurrentToken(actorId, route.bindingToken);
-      return result;
+      const result = await this.routes.submitCurrent(actorId, route.bindingToken, (current) =>
+        this.requireTransport().send(actorId, frame, {
+          bindingToken: current.bindingToken,
+          packetName,
+          metadata,
+          signal
+        })
+      );
+      return result ?? { status: ZLinkSubmitStatus.RouteNotConnected };
     } finally {
       frame.close();
     }
@@ -130,6 +175,21 @@ export class ZLinkBoundSessionService {
     if (route === undefined) {
       return { status: ZLinkSubmitStatus.TargetNotFound };
     }
+    if (unreliableChannel !== undefined) {
+      const frame = this.frameMessages.createJsonSendFrame(
+        resolvePacketName(message, packetName),
+        metadata,
+        message
+      );
+      const result = await this.routes.submitCurrent(actorId, route.bindingToken, (current) => {
+        throwIfAborted(signal);
+        const { stream } = current.context;
+        const submit = (payload: typeof frame) =>
+          stream.submitUnreliableFrame(payload, unreliableChannel, current);
+        return (stream.captureBoundActorSubmission?.(actorId, submit) ?? submit)(frame);
+      });
+      return result ?? { status: ZLinkSubmitStatus.RouteNotConnected };
+    }
     const frame = this.frameMessages.createJsonFrameMessage(
       ZLinkStreamMessageKind.Send,
       resolvePacketName(message, packetName),
@@ -144,17 +204,8 @@ export class ZLinkBoundSessionService {
       return (
         (await this.routes.submitCurrent(actorId, route.bindingToken, (current) => {
           throwIfAborted(signal);
-          const generation =
-            unreliableChannel === undefined
-              ? undefined
-              : current.context.udpBindingGenerationForSlot(current.actorSlot);
-          return captureBoundSessionSubmission(
-            current.context,
-            actorId,
-            unreliableChannel,
-            generation
-          )(frame);
-        })) ?? { status: ZLinkSubmitStatus.TargetNotFound }
+          return captureBoundSessionSubmission(current.context, actorId)(frame);
+        })) ?? { status: ZLinkSubmitStatus.RouteNotConnected }
       );
     } finally {
       frame.close();
@@ -209,6 +260,18 @@ export class ZLinkBoundSessionService {
     );
   }
 
+  async sendLocalBoundSessionFrame(actorId: string, bytes: Buffer): Promise<boolean> {
+    const route = await this.routes.route(actorId);
+    if (route === undefined) {
+      this.traceUnboundFrameDrop(decodeStreamHeader(decodeStreamFrame(bytes).header));
+      return false;
+    }
+    const frame = ZLinkBindingMessage.fromOwned(
+      route.actorSlot === undefined ? bytes : streamFrameWithActorSlot(bytes, route.actorSlot)
+    );
+    return await this.submitLocalBoundSessionFrame(actorId, route, frame, 'relay frame');
+  }
+
   async sendLocalBoundSessionError(
     actorId: string,
     packetName: string,
@@ -218,6 +281,7 @@ export class ZLinkBoundSessionService {
   ): Promise<boolean> {
     const route = await this.routes.route(actorId);
     if (route === undefined) {
+      this.traceUnboundFrameDrop({ name: packetName });
       return false;
     }
     return await this.writeLocalBoundSessionFrame(
@@ -231,6 +295,26 @@ export class ZLinkBoundSessionService {
       boundSessionErrorPayload(error),
       'error response'
     );
+  }
+
+  private traceUnboundFrameDrop(
+    header: Pick<ZLinkStreamFrameHeader, 'name' | 'flowId' | 'flowOrigin' | 'correlationId'>
+  ): void {
+    flowIfEnabled(
+      this.options.dispatchErrors?.flow,
+      ZLinkRuntimeMessageFlowOutcome.Dropped,
+      undefined,
+      header.flowId
+    )?.trace({
+      outcome: ZLinkRuntimeMessageFlowOutcome.Dropped,
+      surface: ZLinkDispatchErrorSurface.StreamSession,
+      messageKind: ZLinkDispatchMessageKind.Send,
+      packetName: header.name,
+      flowId: header.flowId,
+      flowOrigin: header.flowOrigin,
+      correlationId: header.correlationId,
+      errorReason: 'stale_target'
+    });
   }
 
   async sendNativeBoundSession(
@@ -395,6 +479,15 @@ export class ZLinkBoundSessionService {
       undefined,
       this.actorSlot(route)
     );
+    return await this.submitLocalBoundSessionFrame(actorId, route, frame, operationName);
+  }
+
+  private async submitLocalBoundSessionFrame(
+    actorId: string,
+    route: ZLinkStreamActorSessionRoute,
+    frame: Message,
+    operationName: string
+  ): Promise<boolean> {
     try {
       const result = await this.routes.submitCurrent(actorId, route.bindingToken, (current) =>
         captureBoundSessionSubmission(current.context, actorId)(frame)

@@ -19,6 +19,8 @@ from kind6_contract import BURST, CHANNELS, RELIABLE, packet
 PADDING = 8 * 1024 * 1024
 LIMIT = 32 * 1024 * 1024
 TIMEOUT = 25
+# framework/doc/framework/common/spec/stream-connector/32-stream-connector.ko.md:330-339
+CONTROL_FRAME_KINDS = frozenset({5})
 
 
 @dataclass
@@ -43,6 +45,19 @@ def writes(path):
         write = Write(*map(int, line.split()), offset)
         offset = write.end
         yield write
+
+
+def zero_window_send_queue(server_port, relay_port):
+    # Linux /proc/net/tcp writes IPv4 addresses in host byte order.
+    loopback = int.from_bytes(socket.inet_aton("127.0.0.1"), sys.byteorder)
+    local = f"{loopback:08X}:{server_port:04X}"
+    remote = f"{loopback:08X}:{relay_port:04X}"
+    for line in Path("/proc/net/tcp").read_text().splitlines()[1:]:
+        _, source, destination, state, queues, timer, *_ = line.split()
+        if (source, destination, state) == (local, remote, "01"):
+            # Timer 04 is the zero-window probe for an established connection.
+            return int(queues.split(":")[0], 16) if timer.startswith("04:") else 0
+    return 0
 
 
 def unpack_value(value):
@@ -114,7 +129,8 @@ def decode_wire(raw, transport):
         name_at = 4 + (3 if kind == 6 else 0) + (8 if flags & 1 else 0)
         name = header[name_at + 1:name_at + 1 + header[name_at]].decode()
         if name != "Kind6Probe":
-            if name or kind not in (3, 5):
+            # Kind 3 with an empty name is the reply to the fixture's echo request.
+            if kind not in CONTROL_FRAME_KINDS and (kind != 3 or name):
                 raise ValueError(f"unexpected control frame: kind {kind}, name {name!r}")
             continue
         value = unpack_value(json.loads(data[payload_at:cursor])["value"])
@@ -131,23 +147,27 @@ def decode_wire(raw, transport):
     return frames, held
 
 
-def prove_barrier(trace, blocked, first_submit, last_submit, release, held, capture_size,
-                  reliable_pending):
+def prove_barrier(trace, blocked, blocked_at, send_queue, first_submit, last_submit,
+                  release, held, capture_size, reliable_pending):
     held_start, held_end = held
     pre_release = [write for write in trace if write.start < release and write.end > held_start]
     completion = next((write for write in trace if write.end >= held_end), None)
-    if not (blocked.error == errno.EAGAIN and held_start < blocked.offset
-            and blocked.offset + blocked.requested <= held_end
-            and blocked.finish < first_submit):
+    unaccepted = blocked.offset + blocked.requested - blocked.end
+    if not (held_start <= blocked.offset and held_start < blocked.end
+            and 0 < unaccepted and blocked.end + unaccepted <= held_end
+            and blocked.finish <= blocked_at < first_submit):
         raise ValueError("blocked socket write did not belong entirely to R/0")
-    if (not pre_release or any(write.offset + write.requested > held_end for write in pre_release)
+    if (not pre_release
+            or any(write.offset + write.requested > held_end or write.end > blocked.end
+                   for write in pre_release)
             or completion is None or completion.start <= release or trace[-1].end != capture_size):
         raise ValueError("write trace does not prove R/0 remained blocked until relay release")
     return dict(held_seq=0, write_started=pre_release[0].start,
-                write_blocked=blocked.finish, first_submit=first_submit, last_submit=last_submit,
+                write_blocked=blocked_at, first_submit=first_submit, last_submit=last_submit,
                 write_released=release, write_completed=completion.finish,
                 reliable_pending_before_release=reliable_pending,
-                blocked_write_offset=blocked.offset, blocked_write_size=blocked.requested,
+                blocked_write_offset=blocked.end, blocked_write_size=unaccepted,
+                zero_window_send_queue=send_queue,
                 held_start=held_start, held_end=held_end, socket_total=trace[-1].end)
 
 
@@ -227,6 +247,8 @@ def commands(language, role, endpoint):
 
 async def launch(stack, language, role, endpoint, cell, env):
     log = stack.enter_context((cell / f"{role}.log").open("wb"))
+    log.write((env.get("XLANG_LOG_HEADER", "HEAD unknown") + "\n").encode())
+    log.flush()
     process = await asyncio.create_subprocess_exec(
         *commands(language, role, endpoint), env=env, limit=LIMIT, cwd=cell,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=log)
@@ -260,13 +282,14 @@ async def scenario(server_lang, connector_lang, transport, cell):
         backend = stack.enter_context(socket.socket())
         backend.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32768)
         backend.bind(("127.0.0.1", 0))
+        relay_port = port(backend)
         backend.setblocking(False)
         # Reserve the server's address until immediately before its bind.
         with socket.socket() as server_address:
             server_address.bind(("127.0.0.1", 0))
             server_port = port(server_address)
         interposed = dict(env, LD_PRELOAD=str(run / "observe-write.so"),
-                          XLANG_WRITE_TRACE=str(observation), XLANG_TRACE_PEER=str(port(backend)))
+                          XLANG_WRITE_TRACE=str(observation), XLANG_TRACE_PEER=str(relay_port))
         server = await launch(stack, server_lang, "server",
                               f"{transport}://127.0.0.1:{server_port}", cell, interposed)
         loop = asyncio.get_running_loop()
@@ -321,12 +344,17 @@ async def scenario(server_lang, connector_lang, transport, cell):
 
         async def wait_for_block():
             while True:
-                for write in writes(observation):
-                    if write.start > mark and write.error == errno.EAGAIN:
-                        return write
+                queue = zero_window_send_queue(server_port, relay_port)
+                if queue:
+                    trace = list(writes(observation))
+                    if trace:
+                        last = trace[-1]
+                        if last.start > mark and (last.error == errno.EAGAIN
+                                                  or 0 < last.result < last.requested):
+                            return last, time.monotonic_ns(), queue
                 await asyncio.sleep(0.01)
 
-        blocked = await asyncio.wait_for(wait_for_block(), TIMEOUT)
+        blocked, blocked_at, send_queue = await asyncio.wait_for(wait_for_block(), TIMEOUT)
         for value in reliable[1:]:
             await submit(value)
         offered = [packet("U", seq, channel) for seq in range(BURST) for channel in CHANNELS]
@@ -350,8 +378,8 @@ async def scenario(server_lang, connector_lang, transport, cell):
         capture.seek(0)
         raw = capture.read()
         frames, held = decode_wire(raw, transport)
-        barrier = prove_barrier(list(writes(observation)), blocked, times[0], times[-1],
-                                release, held, len(raw), len(reliable) - 1)
+        barrier = prove_barrier(list(writes(observation)), blocked, blocked_at, send_queue,
+                                times[0], times[-1], release, held, len(raw), len(reliable) - 1)
         return dict(run=env["XLANG_RUN"], sha=env["XLANG_SHA"], server=server_lang,
                     connector=connector_lang, transport=transport, submitted=offered,
                     reliable_submitted=reliable, barrier=barrier, wire=frames,

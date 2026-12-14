@@ -1153,7 +1153,7 @@ final class InstanceSpotRuntimeIntegrationTest {
                             "EchoInstance",
                             "descriptor",
                             java.time.Instant.now().plusSeconds(5).toEpochMilli());
-            var originals =
+            var parts =
                     systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.encode(
                             systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.create(
                                     systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope
@@ -1166,22 +1166,6 @@ final class InstanceSpotRuntimeIntegrationTest {
                                     java.util.Map.of(),
                                     null),
                             systems.zlink.contracts.messaging.Message.from("\"retained\""));
-            var parts =
-                    new java.util.AbstractList<systems.zlink.contracts.messaging.Message>() {
-                        @Override
-                        public int size() {
-                            return originals.size();
-                        }
-
-                        @Override
-                        public systems.zlink.contracts.messaging.Message get(int index) {
-                            if (!beforeAdmission.isDone()) {
-                                beforeAdmission.complete(null);
-                                resumeAdmission.orTimeout(5, TimeUnit.SECONDS).join();
-                            }
-                            return originals.get(index);
-                        }
-                    };
             var received =
                     new systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived(
                             systems.zlink.framework.runtime.internal.backend
@@ -1232,7 +1216,16 @@ final class InstanceSpotRuntimeIntegrationTest {
                             var completion =
                                     systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTesting
                                             .admitInstanceSpotRoute(
-                                                    runtime, spotId, received, admitted);
+                                                    runtime,
+                                                    spotId,
+                                                    received,
+                                                    admitted,
+                                                    () -> {
+                                                        beforeAdmission.complete(null);
+                                                        resumeAdmission
+                                                                .orTimeout(5, TimeUnit.SECONDS)
+                                                                .join();
+                                                    });
                             completion.whenComplete(
                                     (value, failure) -> {
                                         if (failure != null) reply.completeExceptionally(failure);

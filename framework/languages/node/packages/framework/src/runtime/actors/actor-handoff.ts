@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation } from '../foundation/operation-registry';
 import { inspectRuntime } from '../internal-observation';
@@ -57,6 +58,7 @@ import {
 } from './actor-packet-relay-wire';
 import type { ZLinkActorRoutedJoinTransport } from './actor-routed-join-transport';
 import type { ZLinkRemoteBoundSessionTarget } from './actor-runtime-state';
+import { requireOneWayCompletion } from '../messaging/submission-result';
 
 export const DEFAULT_MESSAGE_FOLLOW_DURATION_MS =
   zlinkDefaultLocationOptions.messageFollowDurationMs;
@@ -140,7 +142,6 @@ export interface ZLinkActorHandoffPrefixRecord {
     prepare(signal: AbortSignal): Promise<void>;
     cancel(): void;
   };
-  readonly payloadBytes: number;
 }
 
 /**
@@ -195,7 +196,7 @@ interface ReplyRoute {
   readonly sourceOwner: ZLinkActorMessageFollowOwnerFence;
   readonly resolve: (value: unknown) => void;
   readonly reject: (reason: unknown) => void;
-  deadline?: ReturnType<typeof setTimeout>;
+  deadline?: ReturnType<typeof scheduleDeadline>;
   targetNodeRid?: RoutingId;
   targetAuthorityOwnerGeneration?: bigint;
 }
@@ -234,7 +235,7 @@ interface MessageFollowRoute {
   readonly targetActorRef: ActorRef;
   readonly suppressionFence: MessageFollowSuppressionFence;
   readonly expiresAt: number;
-  readonly deadline: ReturnType<typeof setTimeout>;
+  readonly deadline: ReturnType<typeof scheduleDeadline>;
   tail: Promise<void>;
   queuedMessages: number;
   queuedBytes: number;
@@ -669,7 +670,6 @@ export class ZLinkActorHandoffCoordinator {
             ? withdraw
             : () => pending.confirmation === undefined && withdraw();
       },
-      payloadBytes: packetBytes(pending.packet),
       reject: (error) => this.failReleasedPending(pending, error),
       preparation: {
         prepare: async (signal) => {
@@ -1036,7 +1036,7 @@ export class ZLinkActorHandoffCoordinator {
             (error) => settle(() => route.reject(error))
           );
         } else if (context.deadlineUnixMs !== undefined) {
-          route.deadline = setTimeout(
+          route.deadline = scheduleDeadline(
             () => {
               this.removeReplyRoute(source);
               route.reject(actorDeadlineExceeded(actorId));
@@ -1045,7 +1045,7 @@ export class ZLinkActorHandoffCoordinator {
           );
           route.deadline.unref();
         } else {
-          route.deadline = setTimeout(() => {
+          route.deadline = scheduleDeadline(() => {
             this.removeReplyRoute(source);
             route.reject(actorLocationStale(actorId));
           }, RELOCATION_REPLY_RETENTION_MS);
@@ -1385,7 +1385,7 @@ export class ZLinkActorHandoffCoordinator {
   private removeReplyRoute(source: ZLinkActorHandoffRequestSource | undefined): void {
     const route = this.replyRouteForSource(source);
     if (route === undefined) return;
-    if (route.deadline !== undefined) clearTimeout(route.deadline);
+    if (route.deadline !== undefined) route.deadline.cancel();
     this.replyRoutes.delete(route.source.replyRouteId);
   }
 
@@ -1455,7 +1455,7 @@ export class ZLinkActorHandoffCoordinator {
       routes.set(key, owners);
     }
     const previous = owners.get(sourceOwner.ownerId);
-    if (previous !== undefined) clearTimeout(previous.deadline);
+    if (previous !== undefined) previous.deadline.cancel();
     const suppressionFence = actorMessageFollowSuppressionFence(
       actorId,
       oldGeneration,
@@ -1474,13 +1474,13 @@ export class ZLinkActorHandoffCoordinator {
       targetActorRef,
       suppressionFence,
       expiresAt,
-      deadline: undefined as unknown as ReturnType<typeof setTimeout>,
+      deadline: undefined as unknown as ReturnType<typeof scheduleDeadline>,
       tail: Promise.resolve(),
       queuedMessages: 0,
       queuedBytes: 0,
       operations: new Map()
     };
-    entry.deadline = setTimeout(
+    entry.deadline = scheduleDeadline(
       () => this.removeMessageFollowRoute(entry),
       this.messageFollowDurationMs
     );
@@ -1501,7 +1501,7 @@ export class ZLinkActorHandoffCoordinator {
     if (routes === undefined) return;
     const owners = routes.get(entry.key);
     if (owners?.get(entry.sourceOwner.ownerId) !== entry) return;
-    clearTimeout(entry.deadline);
+    entry.deadline.cancel();
     owners.delete(entry.sourceOwner.ownerId);
     if (owners.size === 0) routes.delete(entry.key);
     if (routes.size === 0) this.messageFollowRoutes.delete(actorId);
@@ -1803,9 +1803,12 @@ export class ZLinkActorHandoffCoordinator {
       messageFollowContext: advanced
     });
     if (!packet.returnResponse) {
-      await this.options.routedTransport.sendToSpot(target, payload, {
-        packetName: ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET
-      });
+      requireOneWayCompletion(
+        await this.options.routedTransport.sendToSpot(target, payload, {
+          packetName: ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET
+        }),
+        `Actor '${actorId}' Message Follow relay`
+      );
       await this.messageFollowRelayed(actorId, entry, packet, advanced);
       resolve(undefined);
       return;

@@ -3,7 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.AspNetCore;
-using Zlink.Framework.Codecs.Protobuf;
+using Zlink.Framework.Codecs;
 using Zlink.Framework.Runtime.Backend.Contracts;
 
 namespace Zlink.Framework.UnitTests;
@@ -229,7 +229,6 @@ public sealed class MonitoringTests : RegistrationValidationSupport
         services.AddZLinkFramework(options =>
         {
             options.DefaultRequestTimeout = TimeSpan.FromSeconds(5);
-            options.Codecs.Use(ZLinkProtobufCodec.Default);
             options.UseFilter<TestFilter>();
             options.UseTestLocationStore();
 

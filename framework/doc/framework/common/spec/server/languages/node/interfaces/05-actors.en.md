@@ -139,7 +139,9 @@ export interface ZLinkActorRequestCall {
  metadata(key: string, value: string): this;
  timeout(timeoutMs: number): this;
  submit<TReply>(signal?: AbortSignal): ZLinkRequest<TReply>;
+ submit<TReply>(replyType: Type<TReply>, signal?: AbortSignal): ZLinkRequest<TReply>;
  yield<TReply>(signal?: AbortSignal): Promise<TReply>;
+ yield<TReply>(replyType: Type<TReply>, signal?: AbortSignal): Promise<TReply>;
 }
 
 export interface ZLinkActorSendCall {

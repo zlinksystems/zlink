@@ -102,7 +102,8 @@ class actor_cutover_probe_t final : public zlink::framework::actor_t
         target_completion_finished.store (false, std::memory_order_release);
         target_joined.store (false, std::memory_order_release);
         submit_bound_push_on_join.store (false, std::memory_order_release);
-        joined_bound_push_submitted.store (false, std::memory_order_release);
+        joined_bound_push_pending.store (false, std::memory_order_release);
+        joined_bound_push_admitted.store (false, std::memory_order_release);
         source_leave_before_target_joined.store (false, std::memory_order_release);
         source_leave_calls.store (0, std::memory_order_release);
         target_completion_gate =
@@ -124,7 +125,8 @@ class actor_cutover_probe_t final : public zlink::framework::actor_t
     static inline std::atomic_bool target_completion_finished{false};
     static inline std::atomic_bool target_joined{false};
     static inline std::atomic_bool submit_bound_push_on_join{false};
-    static inline std::atomic_bool joined_bound_push_submitted{false};
+    static inline std::atomic_bool joined_bound_push_pending{false};
+    static inline std::atomic_bool joined_bound_push_admitted{false};
     static inline std::atomic_bool source_leave_before_target_joined{false};
     static inline std::atomic_int source_leave_calls{0};
     static inline std::shared_ptr<zlink::framework::task_completion_source_t<void>>
@@ -189,13 +191,15 @@ class actor_cutover_probe_spot_t final : public zlink::framework::spot_t<actor_c
         actor_cutover_probe_t::target_joined.store (true, std::memory_order_release);
         if (actor.target ()
             && actor_cutover_probe_t::submit_bound_push_on_join.load (std::memory_order_acquire)) {
-            const auto submitted = actor.context ()
-                                     .bound_session ()
-                                     .send (std::string ("target-joined"))
-                                     .async ()
-                                     .result ();
-            actor_cutover_probe_t::joined_bound_push_submitted.store (static_cast<bool> (submitted),
-                                                                      std::memory_order_release);
+            auto submitted =
+              actor.context ().bound_session ().send (std::string ("target-joined")).async ();
+            actor_cutover_probe_t::joined_bound_push_pending.store (!submitted.await_ready (),
+                                                                    std::memory_order_release);
+            zlink::framework::detail::observe_task_terminal (
+              submitted, [] (const zlink::framework::result_t<void> &terminal) {
+                  actor_cutover_probe_t::joined_bound_push_admitted.store (
+                    static_cast<bool> (terminal), std::memory_order_release);
+              });
         }
         co_return;
     }
@@ -261,10 +265,11 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
             store_calls.fetch_add (1, std::memory_order_relaxed);
             return delegate.capture_source (primary, preparing_version);
         }
-        stateful::source_relocation_settlement_t
-        settle_source_relocation (const stateful::relocation_authority_fence_t &fence,
-                                  const std::vector<stateful::object_ref_t> &participants,
-                                  bool preserve) override
+        stateful::source_relocation_settlement_t settle_source_relocation (
+          const stateful::relocation_authority_fence_t &fence,
+          const std::vector<stateful::object_ref_t> &participants,
+          bool preserve,
+          zlink::framework::location_store_cancellation_t cancellation = {}) override
         {
             store_calls.fetch_add (1, std::memory_order_relaxed);
             // Stop the delay synchronously in the source decision that observes
@@ -278,7 +283,7 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
             }
             if (keep_unknown)
                 return {};
-            return delegate.settle_source_relocation (fence, participants, preserve);
+            return delegate.settle_source_relocation (fence, participants, preserve, cancellation);
         }
         stateful::authority_publish_result_t
         publish (const stateful::object_ref_t &source,
@@ -314,10 +319,12 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
             store_calls.fetch_add (1, std::memory_order_relaxed);
             return delegate.read (kind, key);
         }
-        std::optional<bool> owner_lease_live (const location_owner_token_t &owner) override
+        std::optional<bool> owner_lease_live (
+          const location_owner_token_t &owner,
+          zlink::framework::location_store_cancellation_t cancellation = {}) override
         {
             store_calls.fetch_add (1, std::memory_order_relaxed);
-            return delegate.owner_lease_live (owner);
+            return delegate.owner_lease_live (owner, cancellation);
         }
     };
 
@@ -1193,7 +1200,8 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
       && actor_cutover_probe_t::source_leave_calls.load (std::memory_order_acquire) == 1
       && target_completion_started && target_completed
       && actor_cutover_probe_t::target_completion_finished.load (std::memory_order_acquire)
-      && actor_cutover_probe_t::joined_bound_push_submitted.load (std::memory_order_acquire)
+      && actor_cutover_probe_t::joined_bound_push_pending.load (std::memory_order_acquire)
+      && actor_cutover_probe_t::joined_bound_push_admitted.load (std::memory_order_acquire)
       && bound_delivery_started.load (std::memory_order_acquire)
       && bound_delivery_calls.load (std::memory_order_acquire) == 1
       && completion_waited_for_bound_delivery && source_completions_before_release == 0

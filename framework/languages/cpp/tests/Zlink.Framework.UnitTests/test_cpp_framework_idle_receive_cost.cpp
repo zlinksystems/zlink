@@ -41,8 +41,8 @@ extern "C" fw::task_t<std::size_t> real_dispatch (
   std::function<bool ()> next,
   std::optional<zlink::poll_event_flag_t>
     readiness) __asm__ ("__real__ZN5zlink9framework6detail19mesh_node_runtime_t21dispatch_hosted_"
-                        "readyESt8functionIFvRKNS0_7runtime4host14ready_record_tERKNS5_"
-                        "16receive_record_tESt6vectorINS_9message_tESaISD_EENS4_"
+                        "readyESt8functionIFvRKNS0_7runtime4host14ready_record_tERNS5_"
+                        "16receive_record_tESt6vectorINS_9message_tESaISC_EENS4_"
                         "23application_job_queue_t8permit_tEEEbS3_IFbvEESt8optionalINS_17poll_"
                         "event_flag_tEE");
 extern "C" fw::task_t<std::size_t> wrap_dispatch (
@@ -52,8 +52,8 @@ extern "C" fw::task_t<std::size_t> wrap_dispatch (
   std::function<bool ()> next,
   std::optional<zlink::poll_event_flag_t>
     readiness) __asm__ ("__wrap__ZN5zlink9framework6detail19mesh_node_runtime_t21dispatch_hosted_"
-                        "readyESt8functionIFvRKNS0_7runtime4host14ready_record_tERKNS5_"
-                        "16receive_record_tESt6vectorINS_9message_tESaISD_EENS4_"
+                        "readyESt8functionIFvRKNS0_7runtime4host14ready_record_tERNS5_"
+                        "16receive_record_tESt6vectorINS_9message_tESaISC_EENS4_"
                         "23application_job_queue_t8permit_tEEEbS3_IFbvEESt8optionalINS_17poll_"
                         "event_flag_tEE");
 extern "C" std::optional<zlink::poll_event_flag_t> real_wait (

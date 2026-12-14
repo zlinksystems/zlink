@@ -1,3 +1,5 @@
+import { creationPreparationError } from '../../packages/framework/src/runtime/creation-preparation-error';
+import { createHash } from 'node:crypto';
 import {
   createActive,
   reserveRequest,
@@ -41,6 +43,7 @@ import { ZLinkLocationStoreRepository } from '../../packages/framework/src/runti
 import { ZLinkOwnerLeaseReleaseDelay } from '../../packages/framework/src/runtime/locations/owner-lease-release-delay';
 import { opaqueRecordPreimage } from '../../packages/framework/src/runtime/locations/opaque-record-key';
 import { encodeAuthorityKey } from '../../packages/framework/src/runtime/locations/authority-key-codec';
+import { ZLinkSpotLocationClaims } from '../../packages/framework/src/runtime/locations/spot-location-claims';
 import { ZLinkUserSpotCreationCoordinator } from '../../packages/framework/src/runtime/host/user-spot-creation-coordinator';
 import { ZLinkActorPlacementCoordinator } from '../../packages/framework/src/runtime/host/actor-placement-coordinator';
 import { randomOperationId } from '../../packages/framework/src/runtime/locations/creation-operation-id';
@@ -54,7 +57,7 @@ import {
 import { publishInitialActorAuthority } from '../../packages/framework/src/runtime/actors/actor-authority-publication';
 import { encodeActorAuthorityPayload } from '../../packages/framework/src/runtime/actors/actor-authority-payload-codec';
 import { DefaultZLinkActorManager } from '../../packages/framework/src/runtime/actors';
-import { decodeFrameworkCreationPayload } from '../../packages/framework/src/runtime/messaging/creation-payload-codec';
+import { readFrameworkCreationPayload } from '../../packages/framework/src/runtime/messaging/creation-payload-codec';
 import {
   internalFrameworkErrorKind,
   internalFrameworkWireReply,
@@ -80,6 +83,15 @@ const detachedTaskRunner = new ZLinkRuntimeTaskRunner(
   new ZLinkRuntimeTaskErrorSink(),
   new AbortController().signal
 );
+
+function instanceReservationIntent(spotId: string) {
+  return {
+    stableType: 'room',
+    requestContentReference: `request:${spotId}`,
+    requestSha256: Buffer.alloc(32, 1),
+    requestEncodedSize: 10n
+  };
+}
 
 for (const backend of ['provider', 'memory'] as const) {
   for (const kind of ['user_spot', 'instance_spot'] as const) {
@@ -161,9 +173,12 @@ for (const backend of ['provider', 'memory'] as const) {
           );
         };
         await configure(old);
+        const spotId = `ended-${kind}-${scenario}`;
+        const base = reserveRequest(spotId, target('node-a', 'owner-a'));
         const request = {
-          ...reserveRequest(`ended-${kind}-${scenario}`, target('node-a', 'owner-a')),
-          key: { kind, globalId: `ended-${kind}-${scenario}` },
+          ...base,
+          key: { kind, globalId: spotId },
+          intent: kind === 'instance_spot' ? instanceReservationIntent(spotId) : base.intent,
           capacity: {
             actors: 0,
             spots: 1,
@@ -215,9 +230,7 @@ for (const backend of ['provider', 'memory'] as const) {
             key: { kind: 'actor' as const, globalId: actorId },
             intent: {
               stableType: 'player',
-              requestContentReference: `request:${actorId}`,
-              requestSha256: Buffer.alloc(32, 2),
-              requestEncodedSize: 10n
+              requestBytes: Buffer.alloc(10, 2)
             },
             target: request.target,
             creatingPayload: Buffer.from('creating'),
@@ -318,7 +331,8 @@ for (const backend of ['provider', 'memory'] as const) {
                   key: {
                     ...next.key,
                     kind: kind === 'user_spot' ? ('instance_spot' as const) : ('user_spot' as const)
-                  }
+                  },
+                  intent: kind === 'user_spot' ? instanceReservationIntent(spotId) : base.intent
                 };
           assert.equal((await store.reserve(mismatched)).kind, 'typeMismatch');
           assert.deepEqual(
@@ -670,9 +684,7 @@ for (const backend of ['provider', 'memory'] as const) {
           key: { kind: 'actor' as const, globalId: actorId },
           intent: {
             stableType: 'player',
-            requestContentReference: `request:${actorId}`,
-            requestSha256: Buffer.alloc(32, 2),
-            requestEncodedSize: 10n
+            requestBytes: Buffer.alloc(10, 2)
           },
           target: placement(descriptor),
           creatingPayload:
@@ -812,9 +824,7 @@ for (const backend of ['provider', 'memory'] as const) {
             key: { kind: 'actor', globalId: 'member-a' },
             intent: {
               stableType: 'player',
-              requestContentReference: 'request:member-a-before-spot-release',
-              requestSha256: Buffer.alloc(32, 4),
-              requestEncodedSize: 10n
+              requestBytes: Buffer.alloc(10, 4)
             },
             target: placement(live),
             creatingPayload: Buffer.from('creating'),
@@ -830,9 +840,7 @@ for (const backend of ['provider', 'memory'] as const) {
             key: { kind: 'actor', globalId: 'member-a' },
             intent: {
               stableType: 'player',
-              requestContentReference: 'request:member-a-reclaimed',
-              requestSha256: Buffer.alloc(32, 3),
-              requestEncodedSize: 10n
+              requestBytes: Buffer.alloc(10, 3)
             },
             target: placement(live),
             creatingPayload: Buffer.from('creating'),
@@ -952,9 +960,7 @@ for (const backend of ['provider', 'memory'] as const) {
               key: { kind: 'actor', globalId: 'member-a' },
               intent: {
                 stableType: 'player',
-                requestContentReference: 'request:member-a-reclaimed',
-                requestSha256: Buffer.alloc(32, 3),
-                requestEncodedSize: 10n
+                requestBytes: Buffer.alloc(10, 3)
               },
               target: placement(live),
               creatingPayload: Buffer.from('creating'),
@@ -1010,9 +1016,7 @@ for (const backend of ['provider', 'memory'] as const) {
           key: { kind: 'actor', globalId: 'member-a' },
           intent: {
             stableType: 'player',
-            requestContentReference: 'request:member-a-again',
-            requestSha256: Buffer.alloc(32, 3),
-            requestEncodedSize: 10n
+            requestBytes: Buffer.alloc(10, 3)
           },
           target: placement(live),
           creatingPayload: Buffer.from('creating'),
@@ -2007,7 +2011,7 @@ test('a late Commit wins against reservation release only by winning the Store b
   assert.equal(committed, true);
 });
 
-test('startup releases previous lifecycle Creating and capacity before deleting its root', async () => {
+async function seedStaleInstanceActivation() {
   const provider = new ZLinkInMemoryProviderLocationStore(() => new Date(100));
   const store = new ZLinkLocationStoreRepository(provider, () => new Date(100));
   const initial = await writeTargetDescriptor(store, 'owner-a', 'node-a', 60_000);
@@ -2031,6 +2035,7 @@ test('startup releases previous lifecycle Creating and capacity before deleting 
   const request = {
     ...reserveRequest('startup-root', target('node-a', 'owner-a')),
     key: { kind: 'instance_spot' as const, globalId: 'startup-root' },
+    intent: instanceReservationIntent('startup-root'),
     capacity: {
       actors: 0,
       spots: 1,
@@ -2053,7 +2058,6 @@ test('startup releases previous lifecycle Creating and capacity before deleting 
     { ...descriptor, lifecycleGeneration: 2n },
     ZLinkLocationWriteIntent.NewClaim
   );
-  let rootExists = true;
   const sink = {
     status: () => ({ routingId: 'node-a', lifecycleGeneration: 2n, descriptorRevision: 1n }),
     rememberSpotRoute() {},
@@ -2070,6 +2074,12 @@ test('startup releases previous lifecycle Creating and capacity before deleting 
       throw new Error('old creation was completed');
     }
   };
+  return { provider, store, sink };
+}
+
+test('startup releases previous lifecycle Creating and capacity before deleting its root', async () => {
+  const { provider, store, sink } = await seedStaleInstanceActivation();
+  let rootExists = true;
   const runtime = new ZLinkStatefulAuthorityRouteRuntime({
     store,
     creationStore: store,
@@ -2093,6 +2103,24 @@ test('startup releases previous lifecycle Creating and capacity before deleting 
   });
   await runtime.start();
   assert.equal(rootExists, false);
+});
+
+test('startup without a Relocation Store skips Instance activation recovery', async () => {
+  const { store, sink } = await seedStaleInstanceActivation();
+  const runtime = new ZLinkStatefulAuthorityRouteRuntime({
+    store,
+    creationStore: store,
+    meshNodes: new Map([['mesh', sink as never]]),
+    pageSize: 100,
+    reportError(error) {
+      throw error;
+    }
+  });
+  await runtime.start();
+  assert.equal(
+    (await store.readAuthority(encodeAuthorityKey('instance_spot', 'startup-root'))).kind,
+    'snapshot'
+  );
 });
 
 test('provider reclaims Reserved after descriptor lifecycle replacement with a live lease', async () => {
@@ -2298,8 +2326,8 @@ test('generic reservation is the only Missing to Pending to Active path', async 
   assert.equal(reserved.creating.ownerId, 'owner-a');
   assert.deepEqual(reserved.creating.pendingCreation, {
     reservationId: reserved.reservationId,
-    requestContentReference: 'request:room',
-    requestSha256: Buffer.alloc(32, 1),
+    requestContentReference: 'record-v1',
+    requestSha256: createHash('sha256').update(Buffer.alloc(10, 1)).digest(),
     requestEncodedSize: 10n
   });
 
@@ -2594,9 +2622,14 @@ test('creation terminal codec round-trips taxonomy failures and rejects malforme
 test('initial Actor authority publication stores a schema creation terminal', async () => {
   const store = authority(new Set(['mesh:node-a:1:owner-a:1']));
   const completeCreation = store.completeCreation.bind(store);
+  const requestBytes = Buffer.from([0x00, 0xff]);
   let terminalEnvelope: Uint8Array | undefined;
   let terminalOperation: ZLinkCreationOperationIdentity | undefined;
   store.completeCreation = async (request, signal) => {
+    assert.deepEqual(
+      Buffer.from((await store.readCreationRequest(request.reservationId))!),
+      requestBytes
+    );
     terminalEnvelope = request.completion.terminal.terminalEnvelope;
     terminalOperation = request.completion.terminal.operation;
     return await completeCreation(request, signal);
@@ -2615,7 +2648,8 @@ test('initial Actor authority publication stores a schema creation terminal', as
     owner: owner('owner-a', 1n),
     spotId: 'entry-node-a',
     spotGeneration: 1n,
-    spotKind: ZLinkSpotKind.Entry
+    spotKind: ZLinkSpotKind.Entry,
+    requestBytes
   });
 
   if (terminalEnvelope === undefined) throw new Error('Publication omitted creation terminal.');
@@ -2659,7 +2693,8 @@ test('initial Actor authority publication does not hide abort transport failure'
         owner: owner('owner-a', 1n),
         spotId: 'entry-node-a',
         spotGeneration: 1n,
-        spotKind: ZLinkSpotKind.Entry
+        spotKind: ZLinkSpotKind.Entry,
+        requestBytes: Buffer.from('creation request')
       }),
     abortFailure
   );
@@ -2974,7 +3009,7 @@ test('Actor payload decode failure aborts without recording a terminal', async (
       return await targetCoordinator.handleRemoteCreate(
         { kind: 'actorCreate', correlation: 1n, ...request },
         async (requestPayload) => {
-          decodeFrameworkCreationPayload(requestPayload);
+          readFrameworkCreationPayload(requestPayload);
           throw new Error('invalid payload must not reach the application callback');
         },
         AbortSignal.timeout(1_000)
@@ -3201,6 +3236,7 @@ test('User Spot rejection is terminal and aborts the Location reservation withou
   const coordinator = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(store),
     store,
+    encodeRemoteReply: (reply) => Buffer.from(JSON.stringify(reply)),
     target: async () => ({
       meshName: 'mesh',
       nodeRid: 'node-a',
@@ -3292,7 +3328,7 @@ test('User Spot reconciliation and abort cleanup stop at their bounded cleanup d
           timeoutMs: 1_000
         },
         async () => {
-          throw new Error('factory failed');
+          throw creationPreparationError(new Error('target retired before the factory'));
         }
       ),
     AggregateError
@@ -3514,7 +3550,13 @@ test('User Spot creation reserves at the source and materializes exact Pending c
     }),
     remoteCreate: async (_meshName, _targetNodeRid, record) => {
       const coordinated = await targetCoordinator.handleRemoteCreate(
-        { kind: 'userSpotCreate', correlation: 1n, operation: { high: 1n, low: 1n }, ...record },
+        {
+          kind: 'userSpotCreate',
+          meshName: _meshName,
+          correlation: 1n,
+          operation: { high: 1n, low: 1n },
+          ...record
+        },
         async (requestPayload) => {
           materializations++;
           assert.deepEqual(requestPayload, Buffer.from('create'));
@@ -3573,7 +3615,7 @@ test('User Spot creation reserves at the source and materializes exact Pending c
   if (ready.kind === 'snapshot') assert.equal(ready.allocation.state, 'active');
 });
 
-test('remote User Spot target aborts the exact reservation when materialization fails', async () => {
+test('remote User Spot target records Failed and releases the exact reservation when materialization fails', async () => {
   const store = authority(new Set(['mesh:node-b:2:owner-b:2']));
   const targetCoordinator = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(store),
@@ -3591,22 +3633,35 @@ test('remote User Spot target aborts the exact reservation when materialization 
       isLocal: false
     }),
     remoteCreate: async (_meshName, _targetNodeRid, record) => {
+      const operation = {
+        sourceNodeRid: 'source-node',
+        sourceNodeGeneration: 1n,
+        operationId: { high: 1n, low: 1n }
+      };
       await assert.rejects(
         () =>
           targetCoordinator.handleRemoteCreate(
             {
               kind: 'userSpotCreate',
+              meshName: _meshName,
               correlation: 1n,
-              operation: { high: 1n, low: 1n },
-              ...record
+              ...record,
+              operation: operation.operationId,
+              sourceNodeRid: operation.sourceNodeRid,
+              sourceNodeGeneration: operation.sourceNodeGeneration
             },
             async () => {
               throw new Error('factory failed');
             }
           ),
-        /factory failed/
+        (error) =>
+          error instanceof ZLinkFrameworkException &&
+          /factory failed/.test(error.message) &&
+          internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.SpotCreateFailed
       );
       assert.equal((await store.readAuthority(authorityKey(record.spotId))).kind, 'missing');
+      assert.equal((await store.readCreationTerminal(operation)).kind, 'found');
+      assert.equal(await store.readCreationRequest(record.reservation.reservationId), undefined);
       throw new Error('remote target rejected creation');
     }
   });
@@ -3758,6 +3813,52 @@ test('Spot closing callback receives exact reason, absolute deadline, and cleanu
     100
   );
   assert.equal(observed, true);
+});
+
+test('Instance Spot host shutdown keeps a fenced Delete conflict and completes cleanup', async () => {
+  const snapshot = {
+    objectGeneration: 3n,
+    authorityOwnerGeneration: 2n,
+    ownerId: 'owner-a',
+    ownerLeaseGeneration: 1n,
+    allocation: {
+      state: 'active',
+      objectKind: 'instance_spot',
+      stableType: 'room',
+      descriptor: { meshName: 'mesh', rid: 'node-a' },
+      descriptorLifecycleGeneration: 4n
+    }
+  };
+  let deleteAttempts = 0;
+  const store = {
+    compareExchangeAuthority: async () => {
+      deleteAttempts += 1;
+      return {
+        kind: 'conflict',
+        current: { kind: 'snapshot', ...snapshot, storeVersion: { value: 'v1' } }
+      };
+    }
+  };
+  const makeClaims = () => {
+    const claims = new ZLinkSpotLocationClaims({} as never, store as never);
+    claims.trackInstanceAuthority({
+      meshName: 'mesh',
+      spotId: 'spot-a',
+      stableType: 'room',
+      nodeRid: 'node-a',
+      nodeGeneration: 4n,
+      objectGeneration: 3n,
+      authorityOwnerGeneration: 2n,
+      ownerId: 'owner-a',
+      ownerLeaseGeneration: 1n,
+      storeVersion: 'v0'
+    });
+    return claims;
+  };
+
+  await assert.doesNotReject(makeClaims().release('mesh', 'spot-a', undefined, true));
+  assert.equal(deleteAttempts, 2);
+  await assert.rejects(makeClaims().release('mesh', 'spot-a'));
 });
 
 test('Spot closing deadline aborts cleanup and stops waiting for a stuck callback', async () => {
@@ -4570,9 +4671,7 @@ async function createReadyMember(
     key: { kind: 'actor' as const, globalId: actorId },
     intent: {
       stableType: 'player',
-      requestContentReference: `request:${actorId}`,
-      requestSha256: Buffer.alloc(32, 2),
-      requestEncodedSize: 10n
+      requestBytes: Buffer.alloc(10, 2)
     },
     target: placement,
     creatingPayload: Buffer.from('creating'),

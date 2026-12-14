@@ -55,7 +55,7 @@ public class Kind6 {
                 if ("CLOSE".equals(fields[0])) break;
                 var payload = new Kind6Probe(fields[2] + "x".repeat(Integer.parseInt(fields[3])));
                 var send = SESSION.join().client().send(payload);
-                if (!"-".equals(fields[1])) send.unreliable(Integer.parseInt(fields[1]));
+                if (!"-".equals(fields[1])) send = send.unreliable(Integer.parseInt(fields[1]));
                 send.submit().toCompletableFuture().join();
                 line("ACCEPT", fields[2]);
             }

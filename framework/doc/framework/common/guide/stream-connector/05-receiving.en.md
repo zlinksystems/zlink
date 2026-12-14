@@ -160,6 +160,21 @@ blocks that path and delays the receive work behind it.
     --8<-- "framework/languages/dotnet/tutorial/StreamClient/Receiving.cs:receiving-pump"
     ```
 
+    #### Dispatch for event-driven UIs
+
+    Use `Manual` when the game's frame loop drives dispatch.
+    For event-driven apps such as MAUI or Blazor, use `Immediate` so the app needs no pump.
+    Have the receive handler post UI work to the UI execution context and return promptly.
+    Dispatch state and view updates through `MainThread.BeginInvokeOnMainThread` in MAUI or the component's `InvokeAsync` in Blazor.
+
+    ```csharp
+    var options = new ZlinkStreamConnectorOptions
+    {
+        Endpoint = new Uri("tcp://127.0.0.1:7301"),
+        DispatchMode = ZlinkStreamDispatchMode.Immediate
+    };
+    ```
+
 === "Java"
 
     ```java

@@ -20,6 +20,7 @@ import {
 } from '../backend/mesh-completion-table';
 import {
   RequestResult,
+  isZLinkBackendResultError,
   type ZLinkBackendMessageLike as MessageLike
 } from '../backend/runtime-values';
 import type { ZLinkDispatchErrorReporter } from '../channels';
@@ -286,18 +287,18 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
   requestToSpotAddress<TReply = unknown>(
     spotId: RoutingId,
     request: unknown,
-    call: ZLinkSpotAddressCallOptions
+    call: ZLinkSpotAddressCallOptions<TReply>
   ): Promise<TReply> {
     return runWithOutboundFlow(
       this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true,
-      () => this.requestToSpotAddressScoped<TReply>(spotId, request, call)
+      () => this.requestToSpotAddressScoped(spotId, request, call)
     );
   }
 
   private async requestToSpotAddressScoped<TReply = unknown>(
     spotId: RoutingId,
     request: unknown,
-    call: ZLinkSpotAddressCallOptions
+    call: ZLinkSpotAddressCallOptions<TReply>
   ): Promise<TReply> {
     const timeoutMs = call.timeoutMs ?? this.options.defaultRequestTimeoutMs;
     return this.requests.request(timeoutMs, call.signal, async (requestOperation) => {
@@ -373,7 +374,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
   private async requestToExistingSpot<TReply>(
     spotId: RoutingId,
     request: unknown,
-    call: ZLinkSpotAddressCallOptions,
+    call: ZLinkSpotAddressCallOptions<TReply>,
     existing: ZLinkSpotRouteTarget,
     deadline: ZLinkSpotAddressDeadline
   ): Promise<TReply> {
@@ -394,6 +395,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
         request,
         {
           instanceSpot: call.instanceSpot,
+          replyType: call.replyType,
           timeoutMs: deadline.requireRemaining(),
           deadlineMs: deadline.deadlineMs,
           signal: deadline.signal,
@@ -424,7 +426,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
   private async requestToMissingInstance<TReply>(
     spotId: RoutingId,
     request: unknown,
-    call: ZLinkSpotAddressCallOptions,
+    call: ZLinkSpotAddressCallOptions<TReply>,
     deadline: ZLinkSpotAddressDeadline,
     current?: ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute
   ): Promise<TReply> {
@@ -529,7 +531,12 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
           );
           throw error;
         }
-        const reply = decodeChannelReply<TReply>(completion.parts, this.options.codecs, packetName);
+        const reply = decodeChannelReply<TReply>(
+          completion.parts,
+          this.options.codecs,
+          call.replyType,
+          packetName
+        );
         this.traceInstanceAddress(
           ZLinkMessageFlowOutcome.ReplyReceived,
           ZLinkDispatchMessageKind.Request,
@@ -637,10 +644,10 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     }
   }
 
-  private reactivationCall(
+  private reactivationCall<TCall extends ZLinkSpotAddressCallOptions>(
     route: ZLinkInstanceReactivationRoute,
-    call: ZLinkSpotAddressCallOptions
-  ): ZLinkSpotAddressCallOptions {
+    call: TCall
+  ): TCall {
     this.validateExisting(route, call);
     return { ...call, initialMeshName: route.meshName, instanceSpotType: route.stableType };
   }
@@ -831,7 +838,10 @@ function missingInstanceRequestFailure(
   failureCode: number,
   cause?: unknown
 ): ZLinkFrameworkException {
-  const canonical = isCanonicalWireReplyTerminal(result, failureCode);
+  //  A native binding terminal is not a wire reply, so the wire integrity rule does not apply;
+  //  both sources share the one classification below.
+  const canonical =
+    isZLinkBackendResultError(cause) || isCanonicalWireReplyTerminal(result, failureCode);
   const wireKind = canonical
     ? internalFrameworkErrorKindFromWireReply(result, failureCode)
     : undefined;

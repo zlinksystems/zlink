@@ -24,23 +24,19 @@ export interface ZLinkBoundSessionResponseTarget {
 export interface ZLinkBoundSessionResponseContext {
   readonly stream: {
     captureBoundSessionSubmission?(
-      actorId: string,
-      unreliableChannel?: number,
-      generation?: number
+      actorId: string
     ): (payload: Message) => Promise<ZLinkSubmitResult>;
-    submitRaw(payload: Message, unreliableChannel?: number): Promise<ZLinkSubmitResult>;
+    submitRaw(payload: Message): Promise<ZLinkSubmitResult>;
   };
 }
 
 export function captureBoundSessionSubmission(
   context: ZLinkBoundSessionResponseContext,
-  actorId: string,
-  unreliableChannel?: number,
-  generation?: number
+  actorId: string
 ): (payload: Message) => Promise<ZLinkSubmitResult> {
   return (
-    context.stream.captureBoundSessionSubmission?.(actorId, unreliableChannel, generation) ??
-    ((payload) => context.stream.submitRaw(payload, unreliableChannel))
+    context.stream.captureBoundSessionSubmission?.(actorId) ??
+    ((payload) => context.stream.submitRaw(payload))
   );
 }
 

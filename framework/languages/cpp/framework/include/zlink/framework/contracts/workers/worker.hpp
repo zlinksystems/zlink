@@ -299,6 +299,12 @@ template <typename TResult> class worker_call_t
 
     task_t<TResult> async () { return start (); }
 
+    TResult submit ()
+    {
+        detail::ensure_blocking_submit_allowed ();
+        return std::move (async ()).result ().value ();
+    }
+
     task_t<TResult> yield ()
     {
         return detail::yield_call<TResult> ([this] { return start (); });

@@ -82,6 +82,7 @@ jobs:
               bindings/python/*) python=true ;;
               bindings/dotnet/*) dotnet=true ;;
               bindings/cpp/*) cpp=true ;;
+              bindings/perf/*|framework/perf/tests/*) cpp=true ;;
               bindings/c/*) c=true ;;
               bindings/java/*) java=true ;;
               bindings/node/*) node=true ;;
@@ -166,6 +167,33 @@ jobs:
           distribution: temurin
           java-version: '25'
 
+      - name: Select CI Gradle home
+        if: matrix.scope == 'java' && needs.changes.outputs.java == 'true'
+        shell: bash
+        env:
+          CI_GRADLE_HOME: ${{ runner.temp }}/bindings-java-gradle
+        run: echo "GRADLE_USER_HOME=${CI_GRADLE_HOME}" >> "${GITHUB_ENV}"
+
+      # plugin marker와 의존성을 Central mirror로 먼저 받는다(이것 없이 12-12에 Kotlin plugin
+      # 2.3.21 해석이 두 번 실패). Gradle cache는 main만 저장하고 모든 ref가 복원한다 —
+      # framework-java.yml과 같은 방식.
+      - name: Cache Gradle dependencies and wrapper
+        if: matrix.scope == 'java' && needs.changes.outputs.java == 'true'
+        uses: ./.github/actions/main-cache
+        with:
+          path: |
+            ${{ env.GRADLE_USER_HOME }}/caches
+            ${{ env.GRADLE_USER_HOME }}/wrapper
+          key: bindings-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-${{ hashFiles('**/*.gradle*', '**/gradle/libs.versions.toml', '**/gradle/wrapper/gradle-wrapper.properties') }}-v1
+          restore-keys: bindings-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-
+
+      - name: Install CI Gradle repository policy
+        if: matrix.scope == 'java' && needs.changes.outputs.java == 'true'
+        shell: bash
+        run: |
+          mkdir -p "${GRADLE_USER_HOME}/init.d"
+          cp scripts/ci/gradle/ci-mirror.gradle "${GRADLE_USER_HOME}/init.d/ci-mirror.gradle"
+
       - uses: actions/setup-node@v5
         if: matrix.scope == 'node' && needs.changes.outputs.node == 'true'
         with:
@@ -191,6 +219,8 @@ jobs:
           if [[ "$BINDING_SCOPE" == cpp ]]; then
             packages+=(libboost-dev)
           fi
+          bash scripts/ci/apt-drop-microsoft-source.sh
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install -y "${packages[@]}"
 
@@ -252,6 +282,10 @@ jobs:
         env:
           ZLINK_BUILD_JOBS: '4'
         run: nice -n 10 bash bindings/cpp/tests/run_tests.sh
+
+      - name: Test binding comparison runner contract
+        if: matrix.scope == 'cpp' && needs.changes.outputs.cpp == 'true'
+        run: python3 -m unittest framework/perf/tests/test_binding_comparison.py
 
       - name: Test C binding and build native comparison benches
         if: matrix.scope == 'c' && needs.changes.outputs.c == 'true'

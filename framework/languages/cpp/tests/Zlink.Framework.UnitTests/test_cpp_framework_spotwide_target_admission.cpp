@@ -22,8 +22,9 @@ namespace wire = rt::protocol;
 class committed_repository_t final : public rt::in_memory_location_repository_t
 {
   public:
-    fw::task_t<fw::authority_read_result_t> read_authority_core (fw::authority_key_t key,
-                                                                 std::stop_token stop) override
+    fw::task_t<fw::authority_read_result_t>
+    read_authority_core (fw::authority_key_t key,
+                         zlink::framework::location_store_cancellation_t stop) override
     {
         if (snapshot && key.value == rt::actor_authority_key ("member").value)
             return fw::task_t<fw::authority_read_result_t> (

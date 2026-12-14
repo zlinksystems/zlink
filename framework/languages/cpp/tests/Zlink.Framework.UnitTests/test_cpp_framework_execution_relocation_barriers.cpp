@@ -109,7 +109,7 @@ bool verify_relocation_ready_keeps_registering_turn_across_state_lane ()
         try {
             owner->defer_relocation_ready ();
             registered = true;
-            registering_turn_retained = owner->relocation_ready_turn.lock () == registering_turn;
+            registering_turn_retained = owner->relocation_ready.turn.lock () == registering_turn;
             owner->ensure_relocation_turn_open ();
         }
         catch (const framework_exception_t &error) {
@@ -180,12 +180,13 @@ bool verify_relocation_readiness_root_rejection ()
     actor->drain ();
     coordinator->close ();
     node->worker_executor->drain ();
-    std::cout << "readiness-root-rejection rejected=" << rejected
-              << " deferred=" << spot->relocation_ready_deferred
-              << " holder=" << bool (spot->relocation_ready_barrier)
+    std::cout << "readiness-root-rejection rejected=" << rejected << " deferred="
+              << (spot->relocation_ready.phase != detail::relocation_ready_phase_t::unregistered)
+              << " holder=" << bool (spot->relocation_ready.barrier)
               << " pending=" << actor->pending_count () << '\n';
-    return rejected && !spot->relocation_ready_deferred && !spot->relocation_ready_barrier
-           && actor->pending_count () == 0;
+    return rejected
+           && spot->relocation_ready.phase == detail::relocation_ready_phase_t::unregistered
+           && !spot->relocation_ready.barrier && actor->pending_count () == 0;
 }
 
 bool verify_relocation_participant_resources (bool fail_reserve, bool abort)
@@ -241,7 +242,7 @@ bool verify_relocation_participant_resources (bool fail_reserve, bool abort)
     });
     registered.get_future ().wait ();
     std::atomic_bool captured{false};
-    auto capture = spot->relocation_ready_barrier->run ([&] () -> fw::task_t<void> {
+    auto capture = spot->relocation_ready.barrier->run ([&] () -> fw::task_t<void> {
         captured.store (true);
         co_return;
     });
@@ -353,7 +354,7 @@ bool verify_relocation_membership_pending_releases_root_turn ()
         registered.set_value ();
     });
     registered.get_future ().wait ();
-    auto capture = spot->relocation_ready_barrier->run ([&] () -> fw::task_t<void> {
+    auto capture = spot->relocation_ready.barrier->run ([&] () -> fw::task_t<void> {
         captured.store (true);
         co_return;
     });
@@ -540,7 +541,7 @@ bool verify_aggregate_capture_waits_for_participant_terminal ()
           if (object.kind == stateful::object_kind_t::user_spot) {
               // This is the same readiness phase used by Spot capture. Publish
               // admission after run() returns, so neither result relies on time.
-              auto pending = spot->relocation_ready_barrier->run ([&] () -> fw::task_t<void> {
+              auto pending = spot->relocation_ready.barrier->run ([&] () -> fw::task_t<void> {
                   terminals_at_capture.store (handler_terminal.load ());
                   captured_after_terminal.store (terminals_at_capture.load () == 2);
                   captured.store (true);

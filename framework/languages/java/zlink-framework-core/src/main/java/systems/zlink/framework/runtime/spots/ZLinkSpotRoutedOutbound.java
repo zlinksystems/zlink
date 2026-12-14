@@ -101,31 +101,25 @@ final class ZLinkSpotRoutedOutbound {
                         contentType,
                         metadata.values(),
                         captureOutboundFlow());
-        try {
-            return ZLinkOneWayCalls.adaptOneWay(
-                    channels.sendToSpotViaRouterChannel(
-                                    routerChannelId,
-                                    targetNodeRid,
-                                    spotId,
-                                    spotGeneration,
-                                    targetNodeGeneration,
-                                    parts)
-                            .whenComplete(
-                                    (ignored, error) -> {
-                                        ZLinkFrameworkMultipartView.closeAll(parts);
-                                        if (error != null) {
-                                            ZLinkTelemetryOwner.log(
-                                                    flow.telemetryHost(),
-                                                    LOGGER,
-                                                    Level.SEVERE,
-                                                    () -> "one-way routed SPOT submission failed",
-                                                    error);
-                                        }
-                                    }));
-        } catch (RuntimeException error) {
-            ZLinkFrameworkMultipartView.closeAll(parts);
-            throw error;
-        }
+        return ZLinkOneWayCalls.adaptOneWay(
+                channels.sendOwnedPartsToSpotViaRouterChannel(
+                                routerChannelId,
+                                targetNodeRid,
+                                spotId,
+                                spotGeneration,
+                                targetNodeGeneration,
+                                parts)
+                        .whenComplete(
+                                (ignored, error) -> {
+                                    if (error != null) {
+                                        ZLinkTelemetryOwner.log(
+                                                flow.telemetryHost(),
+                                                LOGGER,
+                                                Level.SEVERE,
+                                                () -> "one-way routed SPOT submission failed",
+                                                error);
+                                    }
+                                }));
     }
 
     <TReply> CompletionStage<TReply> submitRequest(

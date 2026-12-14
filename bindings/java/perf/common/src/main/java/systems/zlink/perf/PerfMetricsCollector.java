@@ -2,11 +2,7 @@
 
 package systems.zlink.perf;
 
-
-
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
 import java.util.concurrent.atomic.LongAdder;
 
 final class PerfMetricsCollector {
@@ -17,40 +13,24 @@ final class PerfMetricsCollector {
     private long singleCount;
     private long singleSampleCount;
     private long singleSum;
-    private ThreadReservoir singleReservoir;
-    // Per-thread latency reservoirs use the same bounded sampling rule as the
-    // C harness. The cap bounds measurement memory and must not turn an
-    // unbounded Java array into part of the measured receive path.
-    private final ThreadLocal<ThreadReservoir> threadReservoir;
-    private final List<ThreadReservoir> registry =
-        new ArrayList<>();
-    private final Object registryLock = new Object();
+    private final int latencyCapacity;
+    private LatencyReservoir singleReservoir;
+    private final LatencyReservoir[] stripes;
 
     PerfMetricsCollector(String suite) {
         singleThreaded = "single".equals(suite);
-        threadReservoir = ThreadLocal.withInitial(() -> {
-            ThreadReservoir reservoir = new ThreadReservoir(
-                resolveInitialLatencyCapacity(suite));
-            synchronized (registryLock) {
-                registry.add(reservoir);
-            }
-            return reservoir;
-        });
+        latencyCapacity = resolveLatencyCapacity(suite);
+        // Fixed for the measurement, including when completion workers turn over.
+        stripes = singleThreaded ? null
+            : new LatencyReservoir[Runtime.getRuntime().availableProcessors()];
+        if (stripes != null) {
+            Arrays.setAll(stripes, index -> new LatencyReservoir(latencyCapacity));
+        }
     }
 
     void recordNanos(long value) {
-        if (singleThreaded) {
-            singleCount++;
-            singleSampleCount++;
-            singleSum += value;
-            singleReservoir().add(value);
-            return;
-        }
-        count.increment();
-        sampleCount.increment();
-        sum.add(value);
-        ThreadReservoir reservoir = threadReservoir.get();
-        reservoir.add(value);
+        recordEvent();
+        recordLatencySampleNanos(value);
     }
 
     void recordEvent() {
@@ -65,13 +45,20 @@ final class PerfMetricsCollector {
         if (singleThreaded) {
             singleSampleCount++;
             singleSum += value;
-            singleReservoir().add(value);
+            if (singleReservoir == null) {
+                singleReservoir = new LatencyReservoir(latencyCapacity);
+            }
+            singleReservoir.add(value);
             return;
         }
         sampleCount.increment();
         sum.add(value);
-        ThreadReservoir reservoir = threadReservoir.get();
-        reservoir.add(value);
+        // Thread IDs with the same remainder share a reservoir and its cap.
+        int index = (int) (Thread.currentThread().threadId() % stripes.length);
+        LatencyReservoir stripe = stripes[index];
+        synchronized (stripe) {
+            stripe.add(value);
+        }
     }
 
     long eventCount() {
@@ -122,54 +109,42 @@ final class PerfMetricsCollector {
     }
 
     private long[] sortedLatencySamples() {
-        List<ThreadReservoir> snapshot;
-        if (singleThreaded) {
-            snapshot = singleReservoir == null
-                ? List.of()
-                : List.of(singleReservoir);
-        } else {
-            synchronized (registryLock) {
-                snapshot = new ArrayList<>(registry);
+        long[] samples = singleThreaded
+            ? (singleReservoir == null ? new long[0] : singleReservoir.snapshot())
+            : mergeStripes();
+        Arrays.sort(samples);
+        return samples;
+    }
+
+    private long[] mergeStripes() {
+        long[][] snapshots = new long[stripes.length][];
+        int totalLength = 0;
+        for (int i = 0; i < stripes.length; i++) {
+            LatencyReservoir stripe = stripes[i];
+            synchronized (stripe) {
+                snapshots[i] = stripe.snapshot();
             }
+            totalLength += snapshots[i].length;
         }
-        List<long[]> samples = new ArrayList<>(snapshot.size());
-        int totalLen = 0;
-        for (ThreadReservoir reservoir : snapshot) {
-            long[] reservoirSamples = reservoir.snapshot();
-            samples.add(reservoirSamples);
-            totalLen += reservoirSamples.length;
-        }
-        long[] merged = new long[totalLen];
+        long[] merged = new long[totalLength];
         int offset = 0;
-        for (long[] reservoirSamples : samples) {
-            System.arraycopy(reservoirSamples, 0, merged, offset,
-                reservoirSamples.length);
-            offset += reservoirSamples.length;
+        for (long[] samples : snapshots) {
+            System.arraycopy(samples, 0, merged, offset, samples.length);
+            offset += samples.length;
         }
-        Arrays.sort(merged);
         return merged;
     }
 
-    private ThreadReservoir singleReservoir() {
-        if (singleReservoir == null) {
-            singleReservoir = new ThreadReservoir(
-                resolveInitialLatencyCapacity("single"));
-        }
-        return singleReservoir;
-    }
-
-    // Per-thread sample storage; no synchronization required because each
-    // reservoir is owned by exactly one thread for its hot path lifetime.
-    private static final class ThreadReservoir {
-        private long[] samples;
+    private static final class LatencyReservoir {
+        private final long[] samples;
         private int size;
         private final int sampleCap;
         private long samplesSeen;
         private int randomState = 0xA341316C;
 
-        ThreadReservoir(int sampleCap) {
-            this.sampleCap = Math.max(0, sampleCap);
-            this.samples = new long[this.sampleCap];
+        LatencyReservoir(int sampleCap) {
+            this.sampleCap = sampleCap;
+            this.samples = new long[sampleCap];
         }
 
         void add(long value) {
@@ -210,7 +185,7 @@ final class PerfMetricsCollector {
         return sorted[lo] + (sorted[hi] - sorted[lo]) * frac;
     }
 
-    private static int resolveInitialLatencyCapacity(String suite) {
+    private static int resolveLatencyCapacity(String suite) {
         String envName = "multi".equals(suite)
             ? "PERF_MULTI_LATENCY_SAMPLE_CAP"
             : "PERF_SINGLE_LATENCY_SAMPLE_CAP";

@@ -225,7 +225,7 @@ export class ZLinkRuntimeAdmissionGate {
       return state;
     }
     throw createInternalFrameworkException(
-      state.sealed ? state.sealedReason : ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
+      this.meshRefusalReason(state),
       `${operation} was rejected because framework admission is closed.`
     );
   }
@@ -263,7 +263,7 @@ export class ZLinkRuntimeAdmissionGate {
       return;
     }
     throw createInternalFrameworkException(
-      meshName === undefined ? this.firstSealedReason() : this.requireState(meshName).sealedReason,
+      this.refusalReason(meshName),
       `${operation} was rejected because framework admission is closed.`
     );
   }
@@ -275,14 +275,23 @@ export class ZLinkRuntimeAdmissionGate {
     } else if (this.accepts(meshName)) {
       return;
     }
-    const reason =
-      meshName === undefined ? this.firstSealedReason() : this.requireState(meshName).sealedReason;
+    const reason = this.refusalReason(meshName);
     throw createInternalFrameworkException(
       reason === ZLinkFrameworkInternalErrorKind.RuntimeShutdown
         ? ZLinkFrameworkInternalErrorKind.RuntimeShutdown
         : ZLinkFrameworkInternalErrorKind.ActorCreateRejected,
       `Actor '${actorId}' create request was rejected because framework admission is closed.`
     );
+  }
+
+  private meshRefusalReason(state: ZLinkMeshAdmissionState): ZLinkFrameworkInternalErrorKind {
+    return state.sealed ? state.sealedReason : ZLinkFrameworkInternalErrorKind.RuntimeShutdown;
+  }
+
+  private refusalReason(meshName?: string): ZLinkFrameworkInternalErrorKind {
+    return meshName === undefined
+      ? this.firstSealedReason()
+      : this.meshRefusalReason(this.requireState(meshName));
   }
 
   private requireState(meshName: string): ZLinkMeshAdmissionState {

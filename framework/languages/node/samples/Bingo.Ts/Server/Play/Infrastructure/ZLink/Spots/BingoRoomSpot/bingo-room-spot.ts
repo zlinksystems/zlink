@@ -50,7 +50,7 @@ import type {
   BingoRoomSnapshot
 } from '../../../../Domain/Bingo/bingo-room-game';
 import type { BingoRoomSettings as BingoRoomRuntimeSettings } from '../../../../Domain/Bingo/bingo-room-models';
-import type {
+import {
   GetPlayerRecordRes,
   ReportBingoResultRes,
   SubmitBingoCardReq,
@@ -97,7 +97,7 @@ class BingoRoomSpot implements ZLinkSpot<PlayerActor> {
 
   async onCreate(request: ZLinkMessage): Promise<ZLinkSpotCreateResponse> {
     this.roomId = this.context.spotId;
-    const create = request.decode<BingoRoomCreateReq>();
+    const create = request.decode(BingoRoomCreateReq);
     this.initializeRoom(roomSettingsFromPayload(create.settings));
     return { accepted: true };
   }
@@ -177,7 +177,7 @@ class BingoRoomSpot implements ZLinkSpot<PlayerActor> {
       try {
         observation = await this.context.outbound
           .requestToSpot(request.roomId, new GetBingoObservationReq({}))
-          .submit<GetBingoObservationRes>();
+          .submit(GetBingoObservationRes);
       } catch (error) {
         if (
           error instanceof ZLinkFrameworkException &&
@@ -208,7 +208,7 @@ class BingoRoomSpot implements ZLinkSpot<PlayerActor> {
     // --8<-- [start:doc-bingo-room-join]
     const record = await this.channels
       .requestToChannel(SampleNames.apiChannel, new GetPlayerRecordReq({ actorId }))
-      .yield<GetPlayerRecordRes>();
+      .yield(GetPlayerRecordRes);
     // Yield starts a new Spot turn. Do not use the admission state that was
     // observed before the external API call if the room finished or the Actor
     // left while that call was pending.
@@ -253,7 +253,7 @@ class BingoRoomSpot implements ZLinkSpot<PlayerActor> {
           finalDrawSeq: state.drawSeq
         })
       )
-      .submit<ReportBingoResultRes>();
+      .submit(ReportBingoResultRes);
     this.playerIds.delete(actorId);
     console.error(
       `bingo-record reported actor=${actorId} wins=${record.wins} losses=${record.losses}`

@@ -1,16 +1,16 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 
-#include "stream_capture.hpp"
+#include "fd_capture.hpp"
 
 #include <array>
 #include <atomic>
 #include <cassert>
 #include <cstdlib>
 #include <future>
-#include <iostream>
-#include <sstream>
+#include <string_view>
 #include <thread>
+#include <unordered_set>
 
 namespace mesh = zlink::framework::runtime::mesh;
 using namespace std::chrono_literals;
@@ -277,8 +277,47 @@ void verify_liveness_and_failed_update_preserve_draining ()
     source.close ();
 }
 
+bool has_ordered_handshake (const std::string &log, std::string_view source)
+{
+    const auto source_field = " source=" + std::string (source) + " ";
+    std::unordered_set<std::string> awaiting_owners;
+    for (std::size_t begin = 0; begin < log.size ();) {
+        const auto end = log.find ('\n', begin);
+        if (end == std::string::npos)
+            break;
+        const std::string_view line (log.data () + begin, end - begin);
+        begin = end + 1;
+        if (line.find (source_field) == std::string_view::npos)
+            continue;
+        const auto owner_field = line.find (" owner=");
+        if (owner_field == std::string_view::npos)
+            continue;
+        const auto owner_begin = owner_field + sizeof (" owner=") - 1;
+        const auto owner_end = line.find (' ', owner_begin);
+        if (owner_end == std::string_view::npos)
+            continue;
+        const std::string owner (line.substr (owner_begin, owner_end - owner_begin));
+        if (line.find ("handshake phase=local-admission-awaiting-remote-admit")
+            != std::string_view::npos)
+            awaiting_owners.insert (owner);
+        if (line.find ("handshake phase=bilateral-ready") != std::string_view::npos
+            && line.find (" result=1 peer=present") != std::string_view::npos
+            && awaiting_owners.contains (owner))
+            return true;
+    }
+    return false;
+}
+
 void verify_crossed_admission_diagnostics ()
 {
+    assert (!has_ordered_handshake (
+      "handshake phase=local-admission-awaiting-remote-admit owner=a source=65\n"
+      "handshake phase=bilateral-ready owner=b source=65 result=1 peer=present\n",
+      "65"));
+    assert (!has_ordered_handshake (
+      "handshake phase=bilateral-ready owner=a source=65 result=1 peer=present\n"
+      "handshake phase=local-admission-awaiting-remote-admit owner=a source=65\n",
+      "65"));
     mesh::raw_mesh_node_owner_t source (options ('e'));
     mesh::raw_mesh_node_owner_t target (options ('f'));
     source.start ();
@@ -301,8 +340,16 @@ void verify_crossed_admission_diagnostics ()
         target_readiness.push_back (peer->ready);
         assert (target_changes == (peer->ready ? 2 : 1));
     });
-    zlink::framework::test::stream_capture_t trace (std::cerr);
+    zlink::framework::test::fd_stderr_capture_t trace;
     connect (source, target);
+    // Telemetry delivery is asynchronous; the existing two-second test budget
+    // ends only after both sources have complete, ordered phase lines.
+    until (
+      [&] {
+          const auto log = trace.text ();
+          return has_ordered_handshake (log, "65") && has_ordered_handshake (log, "66");
+      },
+      [] {});
     trace.close ();
     source.topology ().set_change_handler ({});
     target.topology ().set_change_handler ({});
@@ -311,22 +358,8 @@ void verify_crossed_admission_diagnostics ()
     assert ((source_readiness == std::vector<bool>{false, true}));
     assert ((target_readiness == std::vector<bool>{false, true}));
     const auto log = trace.text ();
-    for (const auto *rid : {"65", "66"}) {
-        const auto phase =
-          log.find ("handshake phase=bilateral-ready",
-                    log.find ("handshake phase=local-admission-awaiting-remote-admit"));
-        assert (phase != std::string::npos);
-        std::istringstream lines (log);
-        std::string line;
-        bool found = false;
-        while (std::getline (lines, line)) {
-            if (line.find ("handshake phase=bilateral-ready") != std::string::npos
-                && line.find (std::string ("source=") + rid + " result=1 peer=present")
-                     != std::string::npos)
-                found = true;
-        }
-        assert (found);
-    }
+    for (const auto *rid : {"65", "66"})
+        assert (has_ordered_handshake (log, rid));
     const auto before = source.topology ().peer (std::array<std::uint8_t, 1>{'f'});
     assert (source.topology ().admit (before->descriptor, before->connection_id)
             == mesh::peer_admission_result_t::duplicate_connection);

@@ -6,7 +6,6 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 
-import systems.zlink.framework.codecs.protobuf.ZLinkProtobufCodec;
 import systems.zlink.framework.configuration.ZLinkMeshNodeBuilder;
 import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime;
@@ -39,7 +38,6 @@ public final class SessionServerApplication {
             options.addLocationStore(locations);
             options.addHandlersFromPackageOf(SessionServerApplication.class);
             options.configureDispatch().messageFlow(topology.diagnosticsLevel());
-            options.codecs().use(ZLinkProtobufCodec.defaultCodec());
             options.configureLocations();
             // --8<-- [start:doc-bingo-session-register]
             ZLinkMeshNodeBuilder node = options.addRouteMesh(SampleNames.Mesh);

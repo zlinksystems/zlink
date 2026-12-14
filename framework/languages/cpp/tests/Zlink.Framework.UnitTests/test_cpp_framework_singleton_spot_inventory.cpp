@@ -18,11 +18,11 @@ using namespace zlink::framework::runtime::stateful;
 class singleton_inventory_store_t final : public m6c_test::public_memory_authority_store_t
 {
   public:
-    task_t<authority_compare_exchange_result_t>
-    compare_exchange_authority_core (authority_key_t key,
-                                     std::string version,
-                                     authority_mutation_t mutation,
-                                     std::stop_token cancellation) override
+    task_t<authority_compare_exchange_result_t> compare_exchange_authority_core (
+      authority_key_t key,
+      std::string version,
+      authority_mutation_t mutation,
+      zlink::framework::location_store_cancellation_t cancellation) override
     {
         const auto *put = std::get_if<authority_put_t> (&mutation);
         if (hold_progress_removal && put && put->replace_aggregate && !*put->replace_aggregate) {
@@ -34,13 +34,16 @@ class singleton_inventory_store_t final : public m6c_test::public_memory_authori
                                            std::move (mutation), cancellation);
     }
 
-    task_t<bool> delete_relocation_inventory (aggregate_fence_t fence) override
+    task_t<bool> delete_relocation_inventory (
+      aggregate_fence_t fence,
+      zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         if (hold_progress_removal) {
             inventory_delete_started.complete (result_t<void>::success ());
             co_return co_await inventory_deleted.task ();
         }
-        co_return co_await in_memory_location_repository_t::delete_relocation_inventory (fence);
+        co_return co_await in_memory_location_repository_t::delete_relocation_inventory (
+          fence, cancellation);
     }
 
     bool hold_progress_removal = false;

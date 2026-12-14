@@ -3,9 +3,6 @@
 #include "utils/precompiled.hpp"
 #include "utils/macros.hpp"
 #include "utils/debug_log.hpp"
-#ifndef ZLINK_HAVE_WINDOWS
-#include <unistd.h>
-#endif
 
 #include <limits>
 #include <climits>
@@ -21,6 +18,7 @@
 #include "core/pipe.hpp"
 #include "core/control_runtime.hpp"
 #include "utils/err.hpp"
+#include "utils/fork_generation.hpp"
 #include "utils/heap_owner.hpp"
 #include "utils/random.hpp"
 
@@ -75,7 +73,7 @@ zlink::ctx_t::ctx_t () :
     _ipv6 (false)
 {
 #ifdef HAVE_FORK
-    _pid = getpid ();
+    _fork_generation = fork_generation::capture ();
 #endif
 
     //  Initialise crypto library, if needed.

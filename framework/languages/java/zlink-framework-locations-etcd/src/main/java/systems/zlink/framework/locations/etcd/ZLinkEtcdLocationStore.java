@@ -6,6 +6,7 @@ import static systems.zlink.framework.locationprovider.internal.ZLinkLocationSto
 import com.google.protobuf.ByteString;
 
 import systems.zlink.framework.locationprovider.*;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locations.etcd.internal.proto.etcdserverpb.Rpc.*;
 import systems.zlink.framework.locations.etcd.internal.proto.mvccpb.Kv.KeyValue;
 
@@ -195,7 +196,8 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                 size += bytes.size();
             }
             if (condition instanceof ZLinkStoreValueCondition value) {
-                if (value.expected() == null || value.expected().length > EtcdEncoding.MAX_PAYLOAD)
+                if (value.expected() == null
+                        || value.expected().length > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES)
                     throw new IllegalArgumentException("Invalid Store value length.");
                 size += value.expected().length;
             }
@@ -206,7 +208,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
             if (!mutations.add(key)) throw new IllegalArgumentException("Duplicate mutation key.");
             if (mutation instanceof ZLinkStorePut put) {
                 byte[] bytes = put.bytes();
-                if (bytes.length > EtcdEncoding.MAX_PAYLOAD)
+                if (bytes.length > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES)
                     throw new IllegalArgumentException("Invalid Store value length.");
                 EtcdEncoding.retention(put.retention());
                 size += bytes.length;
@@ -499,9 +501,8 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                     ByteString prefix = EtcdEncoding.validateKey(request.prefix(), true);
                     EtcdCursor.Snapshot snapshot = null;
                     if (request.cursor() != null) {
-                        ByteString cursor = EtcdEncoding.utf8(request.cursor().value());
-                        if (cursor.isEmpty() || cursor.size() > 4096)
-                            throw new IllegalArgumentException("Invalid Store cursor length.");
+                        systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits
+                                .validateCursor(request.cursor().value());
                         snapshot = cursors.decode(request.cursor().value(), namespace, prefix);
                         if (snapshot == null)
                             return CompletableFuture.completedFuture(new ZLinkStoreScanExpired());

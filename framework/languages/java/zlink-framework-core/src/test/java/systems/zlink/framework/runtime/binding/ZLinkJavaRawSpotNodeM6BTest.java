@@ -50,6 +50,8 @@ import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobCont
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
@@ -334,6 +336,12 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             createCalls.incrementAndGet();
                             assertEquals(sourceRid, request.sourceNodeRid());
                             assertEquals(spotId, request.intent().spotId());
+                            if (targetClock.get() >= request.intent().deadlineUnixMs()) {
+                                return CompletableFuture.failedFuture(
+                                        new ZLinkFrameworkException(
+                                                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                                                "create deadline expired"));
+                            }
                             return CompletableFuture.completedFuture(
                                     new ZLinkInternalMeshNode.UserSpotCreateResponse(
                                             ZLinkServiceM6BWireCodec.UserSpotCreateResult.CREATED,
@@ -396,13 +404,23 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                 replayedAfterDeadline.applicationReply().forEach(Message::close);
             }
 
-            assertThrows(
-                    ExecutionException.class,
-                    () ->
-                            source.requestUserSpotCreate(
-                                            targetRid, intent, Duration.ofSeconds(2), 72, 74)
-                                    .toCompletableFuture()
-                                    .get(2, TimeUnit.SECONDS));
+            var expiredCreate =
+                    assertThrows(
+                            ExecutionException.class,
+                            () ->
+                                    source.requestUserSpotCreate(
+                                                    targetRid,
+                                                    intent,
+                                                    Duration.ofSeconds(2),
+                                                    72,
+                                                    74)
+                                            .toCompletableFuture()
+                                            .get(2, TimeUnit.SECONDS));
+
+            assertEquals(
+                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                    assertInstanceOf(ZLinkFrameworkException.class, expiredCreate.getCause())
+                            .kind());
 
             long closeDeadline = targetClock.get() + 2_000;
             var closed =
@@ -421,7 +439,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             .toCompletableFuture()
                             .get(2, TimeUnit.SECONDS);
             assertTrue(closed.closed());
-            assertEquals(1, createCalls.get());
+            assertEquals(2, createCalls.get());
             assertEquals(1, closeCalls.get());
         }
     }
@@ -2914,6 +2932,69 @@ final class ZLinkJavaRawSpotNodeM6BTest {
     }
 
     @Test
+    void relocatedActorCanPushToItsLocalSessionBeforeRouteUpdate() throws Exception {
+        try (var context = Zlink.createContext();
+                var node = new ZLinkJavaRawMeshNode(context, "mesh")) {
+            RoutingId nodeRid = RoutingId.from("jvm-m6b-colocated-owner");
+            node.setRoutingId(nodeRid);
+            node.setBind("inproc://jvm-m6b-colocated-" + System.nanoTime());
+            node.start();
+
+            var target = node.spotNode();
+            ZLinkBackendActorRef actor;
+            try (Message create = Message.from("create")) {
+                actor = target.createActor("colocated-actor", create);
+            }
+            long generation = node.lifecycleGeneration();
+            var route = new ZLinkServiceM6BWireCodec.ActorRouteFence(actor, generation, 41, 7);
+            var session =
+                    new ZLinkServiceM6BWireCodec.SessionOwnerFence(
+                            nodeRid,
+                            generation,
+                            nodeRid.toString(),
+                            7,
+                            RoutingId.from("jvm-m6b-colocated-session"),
+                            5);
+            target.installRelocatingActorBoundSession(route, session).toCompletableFuture().join();
+
+            try (Message push = Message.from("join completed")) {
+                byte[] expectedPayload =
+                        ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(push)).payload();
+                var deliveries = new AtomicInteger();
+                node.setBoundSessionSendHandler(
+                        (source, sourceGeneration, command, payload, traceDrops) -> {
+                            assertEquals(nodeRid, source);
+                            assertEquals(generation, sourceGeneration);
+                            assertEquals(new ZLinkBoundSessionPushCodec.Header(route, 5), command);
+                            assertArrayEquals(expectedPayload, payload.payload());
+                            deliveries.incrementAndGet();
+                            return CompletableFuture.completedFuture(true);
+                        });
+
+                target.sendRemoteActorBoundSession(actor, List.of(push))
+                        .toCompletableFuture()
+                        .join();
+                assertEquals(1, deliveries.get());
+
+                // The local Session owner refusing a stale binding ends Unavailable.
+                node.setBoundSessionSendHandler(
+                        (source, sourceGeneration, command, payload, traceDrops) ->
+                                CompletableFuture.completedFuture(false));
+                var refused =
+                        assertThrows(
+                                java.util.concurrent.CompletionException.class,
+                                () ->
+                                        target.sendRemoteActorBoundSession(actor, List.of(push))
+                                                .toCompletableFuture()
+                                                .join());
+                assertEquals(
+                        SubmitResult.NOT_CONNECTED,
+                        ((ZlinkSubmitException) refused.getCause()).getResult());
+            }
+        }
+    }
+
+    @Test
     void command44TargetBindAcceptsPreinstalledFenceIdempotently() throws Exception {
         try (var context = Zlink.createContext();
                 var node = new ZLinkJavaRawMeshNode(context, "mesh")) {
@@ -3672,13 +3753,12 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             true,
                             ZLinkStreamCodec.RAW);
             sessionNode.setBoundSessionSendHandler(
-                    (sourceNodeRid, sourceNodeGeneration, command, payload) -> {
+                    (sourceNodeRid, sourceNodeGeneration, command, payload, traceDrops) -> {
                         boolean accepted =
-                                sessionOwner.matchesBoundSessionSend(command)
-                                        && sessionOwner
-                                                .acceptBoundSessionSendAsync(command, payload)
-                                                .toCompletableFuture()
-                                                .join();
+                                sessionOwner
+                                        .acceptBoundSessionSendAsync(command, payload)
+                                        .toCompletableFuture()
+                                        .join();
                         return boundPushCalls.incrementAndGet() == 1
                                 ? firstBoundPushSettlement
                                 : CompletableFuture.completedFuture(accepted);
@@ -3754,62 +3834,10 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                     actor.actorId(), actor.generation(), "mesh", actor.nodeRid()))
                     .toCompletableFuture()
                     .get(1, TimeUnit.SECONDS);
-            ZLinkJavaRawSpotNode source = (ZLinkJavaRawSpotNode) sessionNode.spotNode();
             ZLinkJavaRawSpotNode target = (ZLinkJavaRawSpotNode) actorNode.spotNode();
             var currentRoute =
                     new ZLinkServiceM6BWireCodec.ActorRouteFence(
                             actor, actorNode.lifecycleGeneration(), 73, 1);
-            try (Message packet =
-                    Message.from(
-                            ZLinkStreamFrameCodec.encode(
-                                    ZLinkStreamMessageKind.SEND,
-                                    ZLinkStreamCodec.RAW,
-                                    Optional.empty(),
-                                    "Push",
-                                    "current".getBytes(StandardCharsets.UTF_8)))) {
-                assertTrue(
-                        source.acceptBoundSessionPush(
-                                actorNodeRid,
-                                actorNode.lifecycleGeneration(),
-                                new ZLinkServiceM6BWireCodec.BoundSessionSend(
-                                        currentRoute, firstBindingGeneration),
-                                List.of(packet)));
-                assertFalse(
-                        source.acceptBoundSessionPush(
-                                actorNodeRid,
-                                actorNode.lifecycleGeneration() + 1,
-                                new ZLinkServiceM6BWireCodec.BoundSessionSend(
-                                        currentRoute, firstBindingGeneration + 1),
-                                List.of(packet)));
-                assertFalse(
-                        source.acceptBoundSessionPush(
-                                actorNodeRid,
-                                actorNode.lifecycleGeneration(),
-                                new ZLinkServiceM6BWireCodec.BoundSessionSend(
-                                        new ZLinkServiceM6BWireCodec.ActorRouteFence(
-                                                new systems.zlink.framework.runtime.internal.backend
-                                                        .ZLinkBackendActorRef(
-                                                        actorNodeRid,
-                                                        actor.actorId(),
-                                                        actor.generation() + 1),
-                                                actorNode.lifecycleGeneration(),
-                                                73,
-                                                1),
-                                        firstBindingGeneration + 1),
-                                List.of(packet)));
-                assertFalse(
-                        source.acceptBoundSessionPush(
-                                actorNodeRid,
-                                actorNode.lifecycleGeneration(),
-                                new ZLinkServiceM6BWireCodec.BoundSessionSend(
-                                        new ZLinkServiceM6BWireCodec.ActorRouteFence(
-                                                actor, actorNode.lifecycleGeneration(), 74, 1),
-                                        firstBindingGeneration + 1),
-                                List.of(packet)));
-            }
-            assertEquals(List.of("push-one", "push-after-unsettled", "current"), pushed);
-            assertEquals(List.of(1, 1, 1), pushedSlots);
-
             int boundFlags =
                     systems.zlink.framework.runtime.protocol.ServiceWireConstants.FLAG_BOUND_SESSION
                             | systems.zlink.framework.runtime.protocol.ServiceWireConstants
@@ -3866,12 +3894,11 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                         .toCompletableFuture()
                         .get(1, TimeUnit.SECONDS);
             }
-            while (pushed.size() < 4 && System.nanoTime() < deadline) {
+            while (pushed.size() < 3 && System.nanoTime() < deadline) {
                 Thread.sleep(1);
             }
-            assertEquals(
-                    List.of("push-one", "push-after-unsettled", "current", "push-two"), pushed);
-            assertEquals(List.of(1, 1, 1, 1), pushedSlots);
+            assertEquals(List.of("push-one", "push-after-unsettled", "push-two"), pushed);
+            assertEquals(List.of(1, 1, 1), pushedSlots);
 
             stream.unbindActor(sessionRid, actor.actorId())
                     .submit(Duration.ofSeconds(1))
@@ -3891,7 +3918,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                         SubmitResult.NOT_FOUND,
                         ((ZlinkSubmitException) lateFailure.getCause()).getResult());
             }
-            assertEquals(4, pushed.size());
+            assertEquals(3, pushed.size());
         }
     }
 

@@ -310,9 +310,9 @@ class stream_host_ingress_t
         }
         runtime.set_session_codec (stream, header.codec ());
         return runtime.dispatch_packet_async (
-          session, stream, header, payload, std::move (completion), std::move (started),
-          std::move (cancelled), std::move (lease), std::move (global_permit), std::move (used),
-          authentication);
+          flow_context_t::current (), session, stream, header, payload, std::move (completion),
+          std::move (started), std::move (cancelled), std::move (lease), std::move (global_permit),
+          std::move (used), authentication);
     }
 
     std::shared_ptr<void> try_enter () const

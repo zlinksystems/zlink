@@ -311,6 +311,7 @@ jobs:
 
       - name: Install build dependencies
         run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
@@ -489,6 +490,7 @@ jobs:
 
       - name: Install build dependencies
         run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
@@ -553,9 +555,14 @@ jobs:
           path: core/dist/linux-arm64/
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
-  build-macos-arm64:
-    name: Build macOS ARM64 (Apple Silicon)
-    runs-on: macos-15
+  # GitHub-hosted arm64 macOS runners have not picked up jobs since 2026-12-10 ("not acquired"); the Intel label
+  # (macos-15-intel, x86_64, Xcode 16.4) is assigned and cannot execute arm64 binaries. So the macOS code paths
+  # are tested here on x86_64, and the arm64 package is cross built on the Intel runner (build-macos-arm64
+  # below) and only checked by architecture and symbols. arm64 execution tests (memory ordering etc.) stay with
+  # build-linux-arm64 (Linux ARM64). Return both jobs to macos-15 (arm64 build + tests) once it is assigned again.
+  test-macos-x86_64:
+    name: Test macOS x86_64 (Intel runner)
+    runs-on: macos-15-intel
     needs: read-versions
     steps:
       - name: Checkout repository
@@ -569,19 +576,100 @@ jobs:
             openssl@3
 
       - name: Build libzlink and the UDP client, then test libzlink
+        # MACOS_INTEL_BUILD_TEST_TIMEOUT: bounds build + ctest only, not the Homebrew install before
+        # it (83 min on a slow day, run 49138777834). Normal build + test is about 18 min (run
+        # 49116722160) and the slow day took 52 min, so 75 min ends a stalled test without failing
+        # a slow runner.
+        timeout-minutes: 75
         run: |
-          # Use ARM64 Homebrew for Apple Silicon
-          export OPENSSL_ROOT_DIR=$(/opt/homebrew/bin/brew --prefix openssl@3)
+          # Intel Homebrew (x86_64) lives under /usr/local
+          export OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)
           echo "Using OpenSSL from $OPENSSL_ROOT_DIR"
           export CMAKE_PREFIX_PATH=$OPENSSL_ROOT_DIR
           export LDFLAGS="-L$OPENSSL_ROOT_DIR/lib"
           export CPPFLAGS="-I$OPENSSL_ROOT_DIR/include"
           export PKG_CONFIG_PATH="$OPENSSL_ROOT_DIR/lib/pkgconfig"
-          export ZLINK_CTEST_EXCLUDE_REGEX='^(test_multi_dealer_dealer_benchmark_process|test_multi_pubsub_benchmark_process|test_multi_spot_benchmark_process|test_multi_stream_benchmark_process|test_single_pair_benchmark_process|test_single_spot_benchmark_process|test_reconnect_options|test_zmp_request_reply|test_stream_send_blocking_wakeup|test_stream_socket_recv_multiclient_ready_regression|test_stream_threadsafe_callback_queue_load|test_stream_threadsafe_recv_queue_load|test_stream_threadsafe_recv_queue_timed_window)$'
+          # test_stream_packet_progress: known defect on macOS x86_64 since 1.30.0 (#29). Case 9
+          # test_shutdown_during_drain hangs at core/v1.30.0, 2cbd4d3f3a^ and 2cbd4d3f3a (runs
+          # 49130501162, 49130504077, 49130506764; 5/5 each). Linux x64 and ARM64 still run all cases.
+          # Remove it from this list in the PR that fixes the hang.
+          export ZLINK_CTEST_EXCLUDE_REGEX='^(test_multi_dealer_dealer_benchmark_process|test_multi_pubsub_benchmark_process|test_multi_spot_benchmark_process|test_multi_stream_benchmark_process|test_single_pair_benchmark_process|test_single_spot_benchmark_process|test_reconnect_options|test_zmp_request_reply|test_stream_send_blocking_wakeup|test_stream_socket_recv_multiclient_ready_regression|test_stream_threadsafe_callback_queue_load|test_stream_threadsafe_recv_queue_load|test_stream_threadsafe_recv_queue_timed_window|test_stream_packet_progress)$'
+          chmod +x ./core/builds/macos/build.sh
+          ./core/builds/macos/build.sh \
+            x86_64 \
+            "ON"
+
+  build-macos-arm64:
+    name: Build macOS ARM64 (Apple Silicon, cross build on the Intel runner)
+    # See test-macos-x86_64 above for why this runs on macos-15-intel; return to macos-15 once it is assigned again.
+    runs-on: macos-15-intel
+    needs: read-versions
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install build dependencies
+        run: |
+          brew install \
+            cmake \
+            pkg-config
+
+      # The arm64 package links and bundles OpenSSL, which must be arm64; the
+      # Intel Homebrew OpenSSL (/usr/local) is x86_64 and cannot be linked into it.
+      # Build the pinned OpenSSL release from source for arm64. build.sh copies
+      # both libraries into lib/ and rewrites their install names to @loader_path.
+      - name: Build arm64 OpenSSL 3
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/openssl-arm64"
+          rm -rf "$root"
+          mkdir -p "$root"
+          archive="$root/openssl-3.5.10.tar.gz"
+          checksum="$archive.sha256"
+          source_url="https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz"
+          curl -fsSL "$source_url" -o "$archive"
+          curl -fsSL "$source_url.sha256" -o "$checksum"
+          expected="$(awk '{print $1}' "$checksum")"
+          printf '%s  %s\n' "$expected" "$archive" | shasum -a 256 -c -
+          tar -xzf "$archive" -C "$root"
+          cd "$root/openssl-3.5.10"
+          prefix="$root/install"
+          ./Configure darwin64-arm64-cc shared no-tests no-docs --prefix="$prefix" --libdir=lib
+          make -j"$(sysctl -n hw.ncpu)"
+          make install_sw
+          test -f "$prefix/lib/libssl.3.dylib"
+          test -f "$prefix/lib/libcrypto.3.dylib"
+          test "$(lipo -archs "$prefix/lib/libssl.3.dylib")" = "arm64"
+          test "$(lipo -archs "$prefix/lib/libcrypto.3.dylib")" = "arm64"
+          echo "ZLINK_ARM64_OPENSSL_ROOT=$prefix" >> "$GITHUB_ENV"
+
+      - name: Cross build libzlink and the UDP client for arm64 (not run)
+        run: |
+          # build.sh refuses an OpenSSL whose arch is not arm64, and skips the
+          # tests and the clean-consumer run (an Intel host cannot execute arm64).
+          export OPENSSL_ROOT_DIR="$ZLINK_ARM64_OPENSSL_ROOT"
+          echo "Using arm64 OpenSSL from $OPENSSL_ROOT_DIR"
+          export CMAKE_PREFIX_PATH=$OPENSSL_ROOT_DIR
           chmod +x ./core/builds/macos/build.sh
           ./core/builds/macos/build.sh \
             arm64 \
-            "ON"
+            "OFF"
+
+      - name: Verify the packaged libraries are arm64
+        run: |
+          set -euo pipefail
+          test -f core/dist/macos-arm64/lib/libzlink.a
+          test -f core/dist/macos-arm64/lib/libzlink_udp_client.dylib
+          count=0
+          while IFS= read -r lib; do
+            archs="$(lipo -archs "$lib")"
+            echo "$lib: $archs"
+            [ "$archs" = "arm64" ] || { echo "::error::$lib is '$archs', expected arm64" >&2; exit 1; }
+            count=$((count + 1))
+          done < <(find core/dist/macos-arm64/lib -type f \( -name '*.dylib' -o -name 'libzlink.a' \))
+          # libzlink, libzlink_udp_client, libssl, libcrypto, libzlink.a
+          [ "$count" -ge 5 ] || { echo "::error::expected at least 5 arm64 libraries, found $count" >&2; exit 1; }
+          lipo -info core/dist/macos-arm64/libzlink.dylib
 
       # Same class of problem as build-linux's check, and the same lesson
       # from CI run 34967905036: check for bytecode being present at all,
@@ -653,7 +741,9 @@ jobs:
 
   build-ios:
     name: Build iOS ARM64 UDP client
-    runs-on: macos-15
+    # GitHub-hosted arm64 macOS runners have not picked up jobs since 2026-12-10 ("not acquired"); the Intel
+    # label is assigned and builds the same arm64 iOS output with Xcode 16.4. Return to macos-15 once it is assigned again.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v5
 
@@ -707,10 +797,14 @@ jobs:
       - build-windows
       - build-linux
       - build-linux-arm64
+      - test-macos-x86_64
       - build-macos-arm64
       - build-ios
       - build-android
     steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts/ci
       - name: Download all artifacts
         uses: actions/download-artifact@v7
         with:
@@ -789,6 +883,7 @@ jobs:
       # satisfy that, same as the build-linux job.
       - name: Install verification dependencies
         run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install -y build-essential cmake libssl-dev
 
@@ -1073,7 +1168,6 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/core/v')
     permissions:
       contents: write
-      pull-requests: write
     steps:
       - name: Checkout main
         uses: actions/checkout@v5
@@ -1088,14 +1182,15 @@ jobs:
         run: |
           bash scripts/dev/release-check.sh --write core "${{ needs.read-versions.outputs.libzlink_version }}"
 
-      - name: Open a PR to main if anything changed
+      # Repository settings do not let Actions open pull requests, and no App secret is kept for it
+      # (PM decision, 12-14). The job pushes the branch and leaves the PR to the release bot.
+      - name: Push the recipe branch for a PR to main
         env:
-          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.read-versions.outputs.libzlink_version }}
         run: |
           set -euo pipefail
           if git diff --quiet -- vcpkg/ports/zlink core/packaging/conan; then
-            echo "No recipe changes for core ${VERSION}; nothing to open a PR for."
+            echo "No recipe changes for core ${VERSION}; nothing to push."
             exit 0
           fi
           branch="release-recipes/core-v${VERSION}"
@@ -1106,12 +1201,4 @@ jobs:
           git add vcpkg/ports/zlink core/packaging/conan
           git commit -m "${title}"
           git push --force origin "HEAD:${branch}"
-          if gh pr view "${branch}" --json state -q .state >/dev/null 2>&1; then
-            echo "A PR for ${branch} already exists; the branch was updated instead."
-          else
-            gh pr create \
-              --base main \
-              --head "${branch}" \
-              --title "${title}" \
-              --body "core/v${VERSION} 릴리스 태그·자산에 맞춰 vcpkg port와 Conan recipe(버전·SHA512·sha256)를 scripts/dev/release-check.sh --write로 갱신했다."
-          fi
+          echo "Open ${branch} as a PR to main (recipe update for core/v${VERSION})." >> "${GITHUB_STEP_SUMMARY}"

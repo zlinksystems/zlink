@@ -186,12 +186,13 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
                 snapshot = new Snapshot(
                     _entries
                         .Where(pair => pair.Key.Value.StartsWith(prefix, StringComparison.Ordinal))
-                        .OrderBy(static pair => pair.Key.Value, StringComparer.Ordinal)
+                        .OrderBy(static pair => pair.Key.Value, ZLinkUtf8ByteComparer.Instance)
                         .Select(pair => new KeyValuePair<ZLinkStoreKey, ZLinkStoreValue>(
                             pair.Key,
                             ToValue(pair.Value, now)
                         ))
                         .ToArray(),
+                    now,
                     now + ScanRetention
                 );
                 _snapshots[id] = snapshot;
@@ -225,7 +226,7 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
                 );
             }
             return new ZLinkStoreScanResult.Page(
-                new ZLinkStoreScanPage(items.ToArray(), next, now)
+                new ZLinkStoreScanPage(items.ToArray(), next, snapshot.StoreNow)
             );
         });
     }
@@ -308,11 +309,9 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
         }
         foreach (var put in request.Mutations.OfType<ZLinkStoreMutation.Put>())
         {
-            // Mirrors ZLinkRedisLocationStore.Opaque.cs's MaximumValueBytes:
-            // the collapsed authority row (checklist C-2b) embeds its
-            // base64 payload inline, so the per-key bound must exceed the
-            // old 1 MiB to still admit a maximum-size (1 MiB, spec §6)
-            // creation/authority payload once base64-inflated.
+            // Mirrors ZLinkRedisLocationStore.Opaque.cs's MaximumValueBytes (1 MiB, Store spec
+            // section 3). The authority record embeds its base64 payload, so the repository
+            // checks the whole encoded record against this same limit before it writes.
             if (
                 put.Bytes.Length > ZLinkLocationStoreLimits.MaximumValueBytes
                 || put.Retention is { } retention && retention <= TimeSpan.Zero
@@ -352,6 +351,7 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
 
     private sealed record Snapshot(
         IReadOnlyList<KeyValuePair<ZLinkStoreKey, ZLinkStoreValue>> Items,
+        DateTimeOffset StoreNow,
         DateTimeOffset ExpiresAt
     );
 }

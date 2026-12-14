@@ -4,7 +4,6 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 
-import systems.zlink.framework.codecs.protobuf.ZLinkProtobufCodec;
 import systems.zlink.framework.configuration.ZLinkMeshNodeBuilder;
 import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime;
@@ -36,11 +35,6 @@ public final class ApiServerApplication {
         return options -> {
             options.addLocationStore(locations);
             options.configureDispatch().messageFlow(topology.diagnosticsLevel());
-            // --8<-- [start:doc-codec-register]
-            // Every payload this process sends is encoded with Protobuf instead of the default
-            // codec.
-            options.codecs().use(ZLinkProtobufCodec.defaultCodec());
-            // --8<-- [end:doc-codec-register]
             options.configureLocations();
             options.addHandlersFromPackageOf(ApiServerApplication.class);
             ZLinkMeshNodeBuilder api =

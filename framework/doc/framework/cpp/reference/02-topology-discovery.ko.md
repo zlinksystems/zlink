@@ -324,7 +324,7 @@ options.handler_coroutine_workers(8);
 | `.set_application_version(version)` / `.set_maintenance_wave(wave)` | `0` / 없음(exclusion 없음) | 모든 local MeshNode가 게시하는 배포 버전과 maintenance wave |
 | `.set_default_request_timeout(timeout)` | Framework 기본값 | host 전체 request 기본 timeout |
 | `.handler_coroutine_workers(count)` | Framework 기본값 | handler coroutine 실행 worker 수 |
-| `.codecs()` | JSON만 등록 | `options.codecs().use(extension)`. messaging-execution category의 Codec 등록 항목을 참고 |
+| `.codecs()` | JSON과 Protobuf 내장 | MessagePack 또는 사용자 serializer는 `options.codecs().use(extension)`으로 등록한다. |
 
 **완료 결과.** 대부분 반환값 없이 동기로 실행되며, `.services()`/`.configure_network()`/
 `.worker()`/`.configure_dispatch()`는 해당 builder나 options

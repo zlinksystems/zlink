@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <new>
-#include <thread>
 #include <chrono>
 #ifndef ZLINK_HAVE_WINDOWS
 #include <unistd.h>
@@ -427,45 +426,24 @@ void zlink::asio_poller_t::loop ()
 {
     ASIO_DBG ("loop: started, this=%p", (void *) this);
 
+    static const uint64_t max_poll_timeout_ms = 100;
     while (!_stopping) {
-        //  Execute any due timers.
-        uint64_t timeout = execute_timers ();
+        //  Alternate timer and Asio handlers so a ready queue or an
+        //  immediately re-registered timer cannot prevent the other from running.
+        execute_one_timer ();
 
-        //  Reset the io_context if it's stopped (e.g., after previous run completion)
-        if (_io_context.stopped ()) {
-            ASIO_DBG ("loop: restarting io_context");
-            _io_context.restart ();
-        }
+        if (!_stopping && _io_context.poll_one () == 0) {
+            if (_io_context.stopped ())
+                _io_context.restart ();
 
-        //  Batch queued events before returning to the reactor.
-        //  Instead of always blocking with run_for(), we first try to process
-        //  all ready events non-blocking with poll(). Only if no events are
-        //  ready do we block with run_for(). This batches multiple ready events
-        //  together, reducing per-event overhead significantly.
-        //
-        //  This optimization provides 15-25% improvement in high-throughput
-        //  scenarios like ROUTER patterns where multiple messages arrive rapidly.
-
-        //  Step 1: Process all ready events non-blocking
-        std::size_t events_processed = _io_context.poll ();
-        ASIO_DBG ("loop: poll() processed %zu events", events_processed);
-
-        //  Step 2: Only wait if no events were ready
-        if (events_processed == 0) {
-            static const int max_poll_timeout_ms = 100;
-            int poll_timeout_ms;
-            if (timeout > 0) {
-                poll_timeout_ms = static_cast<int> (
-                  std::min (timeout, static_cast<uint64_t> (max_poll_timeout_ms)));
-            } else {
-                poll_timeout_ms = max_poll_timeout_ms;
+            //  The timer callback may have changed the next deadline.
+            const uint64_t timeout = std::min (next_timer_delay_ms (), max_poll_timeout_ms);
+            if (timeout != 0) {
+                ASIO_DBG ("loop: run_one_for %d ms", static_cast<int> (timeout));
+                _io_context.run_one_for (std::chrono::milliseconds (timeout));
             }
-
-            ASIO_DBG ("loop: run_for %d ms (no ready events)", poll_timeout_ms);
-            _io_context.run_for (std::chrono::milliseconds (poll_timeout_ms));
         }
-        //  else: Events were processed, continue loop immediately to check
-        //  for more ready events (batching effect)
+
         //  Clean up retired entries that have no pending operations
         for (retired_t::iterator it = _retired.begin (); it != _retired.end ();) {
             poll_entry_t *pe = *it;

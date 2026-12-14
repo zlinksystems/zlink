@@ -109,16 +109,12 @@ internal sealed class ZLinkSessionSerialExecutor : IAsyncDisposable
 
     internal ZLinkSerialPostAdmission ExecuteApplication(
         Func<CancellationToken, ValueTask> work,
-        long payloadBytes,
-        long metadataBytes,
         bool transferred,
         IZLinkSerialTerminalRelease? terminalRelease = null
     )
     {
         return _queue.TryPostApplicationWithAdmission(
             work,
-            payloadBytes,
-            metadataBytes,
             transferred,
             out _,
             terminalRelease: terminalRelease
@@ -128,22 +124,6 @@ internal sealed class ZLinkSessionSerialExecutor : IAsyncDisposable
     public ZLinkSerialPostAdmission ExecuteControl(Func<CancellationToken, ValueTask> work)
     {
         return _queue.TryPostNextWithAdmission(work, out _);
-    }
-
-    internal ZLinkSerialPostAdmission ExecuteControl(
-        Func<CancellationToken, ValueTask> work,
-        long payloadBytes,
-        long metadataBytes,
-        bool transferred
-    )
-    {
-        return _queue.TryPostNextWithAdmission(
-            work,
-            payloadBytes,
-            metadataBytes,
-            transferred,
-            out _
-        );
     }
 
     public bool ExecuteFinal(Func<ValueTask> work)

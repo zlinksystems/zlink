@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { RoutingId } = require('@zlink-systems/zlink');
 const internal = require('../../packages/framework/dist/internal');
+const { ReceiveKind } = internal;
+const { ZLinkRuntimeAdmissionGate } = require('../../packages/framework/dist/runtime/admission');
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
@@ -140,7 +142,8 @@ async function fixture(t, provider, kind = 'actor', capacity = 10, onDiscard, re
       owner: originalOwner,
       spotId: String(rid),
       spotGeneration: 1n,
-      spotKind: internal.ZLinkSpotKind.Entry
+      spotKind: internal.ZLinkSpotKind.Entry,
+      requestBytes: Buffer.from('creation request')
     });
   } else {
     const spotId = id;
@@ -156,9 +159,13 @@ async function fixture(t, provider, kind = 'actor', capacity = 10, onDiscard, re
       key: { kind, globalId: id },
       intent: {
         stableType: 'game',
-        requestContentReference: 'recovery-test',
-        requestSha256: Buffer.alloc(32, 1),
-        requestEncodedSize: 1n
+        ...(kind === 'instance_spot'
+          ? {
+              requestContentReference: 'recovery-test',
+              requestSha256: Buffer.alloc(32, 1),
+              requestEncodedSize: 1n
+            }
+          : { requestBytes: Buffer.alloc(1, 1) })
       },
       target,
       capacity: { actors: 0, spots: 1 },
@@ -268,7 +275,8 @@ async function fixture(t, provider, kind = 'actor', capacity = 10, onDiscard, re
         owner: runtime.currentOwnerToken,
         spotId: String(rid),
         spotGeneration: 1n,
-        spotKind: internal.ZLinkSpotKind.Entry
+        spotKind: internal.ZLinkSpotKind.Entry,
+        requestBytes: Buffer.from('creation request')
       });
       const actorKey = encodeAuthorityKey('actor', actorId);
       lifecycle.confirmAuthority?.(actorKey, snapshot);
@@ -1023,9 +1031,13 @@ async function addScaleSpot(s, index, kind) {
     key: { kind, globalId: id },
     intent: {
       stableType: 'game',
-      requestContentReference: 'scale-test',
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 1n
+      ...(kind === 'instance_spot'
+        ? {
+            requestContentReference: 'scale-test',
+            requestSha256: Buffer.alloc(32, 1),
+            requestEncodedSize: 1n
+          }
+        : { requestBytes: Buffer.alloc(1, 1) })
     },
     target,
     capacity: { actors: 0, spots: 1 },
@@ -1671,4 +1683,25 @@ test('a Spot claim resolved during a deadline latch is checked before dequeue', 
   assert.equal(await s.runtime.renewOwnerLeaseOnce(), true);
   await accepted;
   assert.equal(calls, 1);
+});
+
+test('a discarded Store outage does not block a new Instance Spot request', async (t) => {
+  const scenario = await fixture(t, false, 'instance_spot');
+  const { runtime, execution } = scenario;
+  const admission = new ZLinkRuntimeAdmissionGate(() => runtime.ownerAdmissionOpen);
+  admission.setExecutionRuntime(() => runtime);
+  admission.register('play');
+
+  await scenario.outage();
+  assert.equal(await scenario.renew(false, 600), true);
+  assert.equal(admission.accepts('play', ReceiveKind.SpotRequest), false);
+  scenario.tick(1300);
+
+  assert.equal(runtime.ownerLeaseUsable, true);
+  assert.equal(runtime.ownerAdmissionOpen, true);
+  assert.equal(runtime.executionDecision(execution), 'lost');
+  admission.claim('play', 'Instance Spot ingress', ReceiveKind.InstanceSpotActivation).close();
+  admission.claim('play', 'Spot route dispatch', ReceiveKind.SpotRequest).close();
+  assert.equal(runtime.executionDecision(execution), 'lost');
+  assert.equal(admission.pending('play'), 0);
 });

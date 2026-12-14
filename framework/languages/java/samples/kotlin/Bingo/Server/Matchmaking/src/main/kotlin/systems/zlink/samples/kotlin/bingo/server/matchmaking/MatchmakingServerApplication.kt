@@ -7,7 +7,6 @@ import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.core.env.StandardEnvironment
-import systems.zlink.framework.codecs.protobuf.ZLinkProtobufCodec
 import systems.zlink.framework.kotlin.*
 import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions
 import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore
@@ -28,7 +27,6 @@ class MatchmakingServerApplication {
     fun framework(topology: SampleTopology): ZLinkFrameworkConfigurer =
         ZLinkFrameworkConfigurer { options ->
             options.configureDispatch { messageFlow(topology.diagnosticsLevel) }
-            options.codecs().use(ZLinkProtobufCodec.defaultCodec())
             options.configureLocations()
             options.addLocationStore(SampleLocationStore.create(topology))
             options.addRelocationStore(

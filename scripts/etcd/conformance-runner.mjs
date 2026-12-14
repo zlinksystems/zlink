@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   checkCoverage,
   checkExecutors,
+  selectEtcdFixture,
 } from "./check-conformance-coverage.mjs";
 import { args, main } from "./common.mjs";
 const require = createRequire(import.meta.url);
@@ -76,7 +77,10 @@ export async function runConformance({
         );
     }
     const { Harness, logRoot } = require("./conformance-harness.cjs");
-    const { cases, inventory } = require("./conformance-cases.cjs");
+    const { cases, inventory: providerInventory } = require(
+      "./conformance-cases.cjs",
+    );
+    const inventory = selectEtcdFixture(providerInventory);
     require("./conformance-oracle.cjs").verifyGolden();
     const languages = Object.keys(adapters);
     const mutationLanguages = languages;

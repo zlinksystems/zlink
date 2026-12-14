@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import { startOutsideStateLane, ZLinkStateLane } from '../execution/state-lane';
 
 export type ServiceMaintenanceKind = 'retire' | 'shutdown';
@@ -111,7 +112,7 @@ export class ServiceMaintenanceRuntime {
     abortSignal?: AbortSignal
   ): Promise<ServiceMaintenanceSnapshot> {
     const controller = new AbortController();
-    const timer = setTimeout(
+    const timer = scheduleDeadline(
       () => controller.abort(new Error('Maintenance deadline exceeded.')),
       deadlineMs
     );
@@ -146,7 +147,7 @@ export class ServiceMaintenanceRuntime {
         return await this.transitionAsync('forceStopped');
       }
     } finally {
-      clearTimeout(timer);
+      timer.cancel();
       abortSignal?.removeEventListener('abort', abort);
     }
   }

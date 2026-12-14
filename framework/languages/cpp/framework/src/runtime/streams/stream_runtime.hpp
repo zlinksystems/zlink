@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "runtime/diagnostics/flow_context.hpp"
+
 #include <nlohmann/json_fwd.hpp>
 
 #include <zlink/framework/contracts/dispatch/execution.hpp>
@@ -18,6 +20,11 @@
 #include <string_view>
 #include <vector>
 
+namespace zlink::framework
+{
+enum class message_flow_reason_t;
+}
+
 namespace zlink::framework::runtime
 {
 class offload_executor_t;
@@ -31,6 +38,10 @@ class stream_allocation_test_access_t;
 namespace zlink::framework::runtime
 {
 class session_serial_executor_t;
+namespace stateful
+{
+class stream_session_registry_t;
+}
 }
 
 namespace zlink::framework::detail
@@ -57,6 +68,7 @@ class stream_builder_state_t
 
 class connect_token_verification_t;
 class session_connect_tokens_t;
+enum class bound_session_stop_reason_t;
 
 class stream_state_t
 {
@@ -64,13 +76,16 @@ class stream_state_t
     using transport_writer_t =
       std::function<task_t<void> (const stream_header_t &,
                                   const zlink::message_t &,
-                                  const std::shared_ptr<stream_reply_submission_t> &)>;
+                                  const std::shared_ptr<stream_reply_submission_t> &,
+                                  std::optional<message_flow_reason_t> *)>;
 
     std::string session_id;
     std::optional<zlink::routing_id_t> routing_id;
     std::optional<std::string> local_address;
     std::optional<std::string> remote_address;
     std::stop_source closed;
+    std::atomic<boundary_error_t> close_reason{boundary_error_t::none};
+    void request_close (boundary_error_t reason = boundary_error_t::disconnected) noexcept;
     std::shared_ptr<session_connect_tokens_t> connect_tokens;
     bool udp = false;
     std::function<void ()> count_stale_unreliable;
@@ -84,6 +99,7 @@ class stream_state_t
     mutable std::mutex state_mutex;
     mutable std::mutex dispatch_mutex;
     std::shared_ptr<zlink::framework::runtime::session_serial_executor_t> session_serial_executor;
+    std::weak_ptr<runtime::stateful::stream_session_registry_t> session_registry;
     std::mutex transport_writer_mutex;
     std::shared_ptr<transport_writer_t> transport_writer;
     serializer_registry_t *serializers = nullptr;
@@ -140,10 +156,13 @@ class stream_runtime_t
     std::vector<stream_snapshot_t> snapshots () const;
     std::map<std::string, std::optional<std::string>> advertise_hosts () const;
 
-    result_t<std::vector<std::uint8_t>> encode_header (const stream_header_t &header) const;
-    result_t<stream_header_t> decode_header (const std::vector<std::uint8_t> &bytes) const;
-    static result_t<stream_header_t> decode_header (const std::vector<std::uint8_t> &bytes,
-                                                    bool capture_flow);
+    result_t<std::vector<std::uint8_t>> encode_header (const stream_header_t &header,
+                                                       bool byte_stream_unreliable = false) const;
+    result_t<stream_header_t> decode_header (const std::vector<std::uint8_t> &bytes,
+                                             bool *forbidden_datagram_kind = nullptr) const;
+    static result_t<stream_header_t> decode_header (std::span<const std::uint8_t> bytes,
+                                                    bool capture_flow,
+                                                    bool *forbidden_datagram_kind = nullptr);
     std::pair<stream_header_t, zlink::message_t>
     decode_frame (const std::vector<zlink::message_t> &parts) const;
     static std::pair<stream_header_t, zlink::message_t>
@@ -155,10 +174,29 @@ class stream_runtime_t
     static constexpr std::size_t frame_prefix_size = 6;
     static std::uint16_t frame_header_length (std::span<const std::uint8_t> frame) noexcept;
     result_t<std::vector<std::uint8_t>> encode_frame (const stream_header_t &header,
-                                                      const zlink::message_t &payload) const;
+                                                      const zlink::message_t &payload,
+                                                      bool byte_stream_unreliable = false) const;
+    static result_t<zlink::message_t> encode_frame_message (const stream_header_t &header,
+                                                            const zlink::message_t &payload);
+    static std::pair<stream_header_t, zlink::message_t>
+    decode_frame (std::span<const std::uint8_t> bytes, bool capture_flow);
+    static std::pair<stream_header_t, std::span<const std::uint8_t>>
+    decode_frame_view (std::span<const std::uint8_t> bytes, bool capture_flow);
     static std::function<task_t<void> (const stream_header_t &, const zlink::message_t &)>
     stream_submitter (std::shared_ptr<stream_state_t> state,
                       std::shared_ptr<stream_reply_submission_t> admission_reply = {});
+    static task_t<void>
+    submit_stream_write (const stream_t &stream,
+                         const stream_header_t &header,
+                         const zlink::message_t &payload,
+                         const std::shared_ptr<stream_reply_submission_t> &admission_reply,
+                         std::optional<message_flow_reason_t> *drop_reason);
+    // The awaiting caller owns the optional outcome until the writer settles.
+    static task_t<void>
+    submit_bound_session_push (const stream_t &stream,
+                               stream_header_t header,
+                               const zlink::message_t &payload,
+                               std::optional<message_flow_reason_t> *drop_reason);
     static stream_header_t make_terminal_header (stream_message_kind_t kind,
                                                  const stream_header_t &request_header,
                                                  stream_metadata_t admission_metadata = {});
@@ -192,6 +230,10 @@ class stream_runtime_t
                                std::optional<zlink::routing_id_t> routing_id,
                                std::optional<std::string> local_address = std::nullopt,
                                std::optional<std::string> remote_address = std::nullopt) const;
+    void set_session_addresses (stream_t &stream,
+                                std::optional<std::string> local_address,
+                                std::optional<std::string> remote_address) const;
+
     void set_session_codec (stream_t &stream, stream_codec_t codec) const;
     result_t<void> dispatch_connected (packet_stream_session_t &session, stream_t &stream) const;
     result_t<void> dispatch_packet (packet_stream_session_t &session,
@@ -200,6 +242,7 @@ class stream_runtime_t
                                     const zlink::message_t &payload) const;
     result_t<void> dispatch_disconnected (packet_stream_session_t &session, stream_t &stream) const;
     void mark_disconnected (stream_t &stream) const;
+    void mark_disconnected (stream_t &stream, bound_session_stop_reason_t reason) const;
     result_t<void> dispatch_error (packet_stream_session_t &session,
                                    stream_t &stream,
                                    const stream_error_t &error) const;
@@ -214,6 +257,23 @@ class stream_runtime_t
     result_t<void> dispatch_connected_async (packet_stream_session_t &session,
                                              stream_t &stream,
                                              async_dispatch_completion_t completion = {}) const;
+    runtime::flow_context_t::scope_t
+    receive_packet (const stream_header_t &header,
+                    const std::optional<zlink::routing_id_t> &rid) const;
+    // The Core reader has already validated and observed this packet.
+    result_t<void> dispatch_packet_async (std::optional<runtime::flow_value_t> flow,
+                                          packet_stream_session_t &session,
+                                          stream_t &stream,
+                                          const stream_header_t &header,
+                                          const zlink::message_t &payload,
+                                          async_dispatch_completion_t completion,
+                                          async_dispatch_started_t started,
+                                          async_dispatch_cancel_t cancelled,
+                                          std::shared_ptr<void> admission_lease,
+                                          std::shared_ptr<void> global_permit,
+                                          async_dispatch_started_t ticket_used,
+                                          bool authentication) const;
+    // Direct dispatch callers supply a constructed header instead of using the Core reader.
     result_t<void> dispatch_packet_async (packet_stream_session_t &session,
                                           stream_t &stream,
                                           const stream_header_t &header,
@@ -234,7 +294,12 @@ class stream_runtime_t
                                            actor_binding_replaced_dispatch_t dispatch,
                                            async_dispatch_completion_t completion = {}) const;
     void drain_async_dispatch (stream_t &stream) const;
-    void attach_udp_transport (stream_t &stream, std::function<void ()> count_stale) const;
+    // Runs a host-owned job in the session lane: the lane starts the next job only after this
+    // callback's task settles, so a job that awaits (e.g. the Core route) holds later packets.
+    result_t<void> dispatch_infrastructure_async (stream_t &stream,
+                                                  std::function<task_t<void> ()> callback,
+                                                  async_dispatch_completion_t completion) const;
+    void attach_unreliable_receive (stream_t &stream, std::function<void ()> count_stale) const;
     void attach_transport_writer (
       stream_t &stream,
       std::function<task_t<void> (const stream_header_t &, const zlink::message_t &)> writer) const;
@@ -263,9 +328,6 @@ class stream_runtime_t
                                            async_dispatch_completion_t completion) const;
     result_t<void> dispatch_infrastructure (stream_t &stream,
                                             std::function<task_t<void> ()> callback) const;
-    result_t<void> dispatch_infrastructure_async (stream_t &stream,
-                                                  std::function<task_t<void> ()> callback,
-                                                  async_dispatch_completion_t completion) const;
     result_t<void> dispatch_final (stream_t &stream, std::function<task_t<void> ()> callback) const;
     result_t<void> dispatch_final_async (stream_t &stream,
                                          std::function<task_t<void> ()> callback,

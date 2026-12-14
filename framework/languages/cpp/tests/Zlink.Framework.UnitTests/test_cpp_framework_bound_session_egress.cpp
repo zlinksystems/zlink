@@ -75,44 +75,36 @@ int close_follows_session_delivery_submission ()
             return task_t<host::bound_session_bind_operation_result_t> (
               result_t<host::bound_session_bind_operation_result_t>::success ({}));
         };
-        operations.send = [] (const auto &, auto) {
-            return runtime::stateful::stateful_error_t::conflict;
-        };
         operations.replaced = [] (const auto &) {};
         operations.commit_relocation_route = [] (const auto &, const auto &, const auto &) {
             return false;
         };
         operations.prepare_relocation_target_route = [] (const auto &, auto) { return false; };
-        operations.capture_send = [&] (const runtime::protocol::bound_session_send_t &)
-          -> std::optional<host::bound_session_operations_t::delivery_capability_t> {
-            return [&] (std::vector<zlink::message_t>) {
-                // Register close while delivery has begun but Core submission has not.
-                std::thread register_close (
-                  [&] { pending_close.emplace (sessions.close_current (close, fence)); });
-                register_close.join ();
-                overtaken = overtaken || closes != 0;
-                ++submissions;
-                return task_t<runtime::stateful::stateful_error_t> (
-                  result_t<runtime::stateful::stateful_error_t>::success (
-                    runtime::stateful::stateful_error_t::none));
-            };
+        operations.send = [&] (const auto &, const auto &, auto, auto *) {
+            // Register close while delivery has begun but Core submission has not.
+            std::thread register_close (
+              [&] { pending_close.emplace (sessions.close_current (close, fence)); });
+            register_close.join ();
+            overtaken = overtaken || closes != 0;
+            ++submissions;
+            return task_t<void> (result_t<void>::success ());
         };
         owner->configure_bound_session_operations (std::move (operations));
         const runtime::protocol::bound_session_send_t send{{actor.key, actor.object_generation,
                                                             actor_rid.to_bytes (), 17,
                                                             actor.authority_owner_generation, 19},
                                                            binding.binding_generation};
-        const runtime::protocol::application_payload_t application{
-          std::string (runtime::protocol::framework_multipart_packet_name),
-          std::string (runtime::protocol::framework_multipart_content_type),
-          {0, 0, 0, 1, 0, 0, 0, 2, 0x7b, 0x7d}};
-        if (!owner->transport ().mailbox ().try_enqueue (
-              runtime::mesh::service_mailbox_record_t::from_parts (
-                "bound-session:" + actor.key, runtime::mesh::service_mailbox_domain_t::application,
-                backend::materialize_binding_parts (
-                  {runtime::protocol::encode_bound_session_send (send),
-                   runtime::protocol::encode_application_payload (application)}),
-                actor_rid.to_bytes (), std::nullopt, 17)))
+        const stream_header_t header (stream_message_kind_t::send, stream_codec_t::raw,
+                                      stream_header_flags_t::none, std::nullopt, "push");
+        const auto application = runtime::protocol::encode_application_frame (
+          stream_runtime_t::encode_frame_message (header, zlink::message_t::from ("{}")).value ());
+        auto push = runtime::mesh::service_mailbox_record_t::from_parts (
+          "bound-session:" + actor.key, runtime::mesh::service_mailbox_domain_t::application,
+          backend::materialize_binding_parts (
+            {runtime::protocol::encode_bound_session_send (send), application.to_bytes ()}),
+          actor_rid.to_bytes (), std::nullopt, 17);
+        if (!push.decode_bound_session_push (push.source_node_generation, false)
+            || !owner->transport ().mailbox ().try_enqueue (std::move (push)))
             return 2;
         const auto dispatched =
           owner
@@ -139,12 +131,14 @@ int close_follows_session_delivery_submission ()
     return failures ? 1 : 0;
 }
 
-int close_waits_for_bound_session_push (bool local = false)
+int reliable_bound_session_push_waits_for_source_admission (
+  bool local, std::optional<zlink::framework::framework_error_kind_t> error = {})
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
     unsigned failures = 0;
-    for (unsigned iteration = 0; iteration != 40; ++iteration) {
+    const unsigned iterations = error ? 1 : 40;
+    for (unsigned iteration = 0; iteration != iterations; ++iteration) {
         auto state = std::make_shared<actor_gateway_state_t> ();
         serializer_registry_t serializers;
         state->serializers = &serializers;
@@ -154,12 +148,15 @@ int close_waits_for_bound_session_push (bool local = false)
         auto submitted = std::make_shared<std::promise<void>> ();
         auto started = submitted->get_future ();
         auto admission = std::make_shared<task_completion_source_t<void>> ();
+        auto submissions = std::make_shared<std::atomic_uint> (0);
         auto closes = std::make_shared<std::atomic_uint> (0);
-        if (!gateway.bind_session_sink (actor, [submitted, admission] (std::string, stream_codec_t,
-                                                                       const zlink::message_t &) {
-                submitted->set_value ();
-                return admission->task ();
-            }))
+        if (!gateway.bind_session_sink (
+              actor, [submitted, admission, submissions] (std::string, stream_codec_t,
+                                                          const zlink::message_t &) {
+                  if (++*submissions == 1)
+                      submitted->set_value ();
+                  return admission->task ();
+              }))
             return 1;
         if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("local-node"),
                                                  zlink::routing_id_t::from ("client"), 11, 13, 17,
@@ -190,21 +187,108 @@ int close_waits_for_bound_session_push (bool local = false)
               return task;
           });
         auto session = gateway.actor_context (actor).bound_session ();
-        auto sent = session.send (std::string ("push")).async ().result ();
-        if (!sent || started.wait_for (std::chrono::seconds (2)) != std::future_status::ready) {
+        auto sent = session.send (std::string ("push")).async ();
+        if (started.wait_for (std::chrono::seconds (2)) != std::future_status::ready) {
             admission->complete (result_t<void>::success ());
             return 3;
         }
+        const bool completed_before_admission = sent.await_ready ();
         auto closed = session.disconnect ();
         const bool overtaken = closes->load () != 0 || closed.await_ready ();
-        admission->complete (result_t<void>::success ());
-        const auto terminal = closed.result ();
-        if (overtaken || !terminal || closes->load () != 1)
+        admission->complete (error ? result_t<void>::failure (*error, "admission failed")
+                                   : result_t<void>::success ());
+        const auto sent_terminal = sent.result_for (std::chrono::seconds (2));
+        const auto close_terminal = closed.result_for (std::chrono::seconds (2));
+        const bool matching_terminal =
+          sent_terminal
+          && (error ? !*sent_terminal && sent_terminal->error_kind () == *error
+                    : static_cast<bool> (*sent_terminal));
+        if (completed_before_admission || overtaken || !matching_terminal || !close_terminal
+            || !*close_terminal || closes->load () != 1 || submissions->load () != 1)
             ++failures;
     }
-    std::cerr << (local ? "local" : "detached") << " push admission -> close: " << failures
-              << "/40 ordering failures\n";
+    std::cerr << (local ? "local" : "detached") << " push admission -> close ("
+              << (error ? static_cast<int> (*error) : -1) << "): " << failures << "/" << iterations
+              << " failures\n";
     return failures ? 1 : 0;
+}
+
+int reliable_bound_session_push_retires_only_unclaimed_work ()
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+    using namespace std::chrono_literals;
+
+    for (const bool shutdown : {true, false}) {
+        serializer_registry_t serializers;
+        actor_gateway_runtime_t gateway;
+        gateway.bind_serializers (serializers);
+        const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("actor-owner"),
+                                                     "player", "queued-push", 7);
+        auto entered = std::make_shared<std::promise<void>> ();
+        auto started = entered->get_future ();
+        std::promise<void> release;
+        auto gate = release.get_future ().share ();
+        auto admission = std::make_shared<task_completion_source_t<void>> ();
+        auto submissions = std::make_shared<std::atomic_uint> (0);
+        if (!gateway.bind_session_sink (
+              actor, [entered, gate, admission, submissions] (std::string, stream_codec_t,
+                                                              const zlink::message_t &) {
+                  if (++*submissions == 1) {
+                      entered->set_value ();
+                      gate.wait ();
+                  }
+                  return admission->task ();
+              }))
+            return 1;
+        if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-owner"),
+                                                 zlink::routing_id_t::from ("client"), 11, 13, 17,
+                                                 19))
+            return 2;
+
+        auto session = gateway.actor_context (actor).bound_session ();
+        auto first = session.send (std::string ("claimed")).async ();
+        if (started.wait_for (2s) != std::future_status::ready) {
+            release.set_value ();
+            admission->complete (result_t<void>::success ());
+            return 3;
+        }
+        auto second = session.send (std::string ("queued")).async ();
+        auto stale_call = session.send (std::string ("late"));
+        const bool both_pending = !first.await_ready () && !second.await_ready ();
+        if (shutdown)
+            gateway.stop_bound_session_sends ();
+        else
+            gateway.unbind_session_stream (std::string (actor.actor_id ().value ()));
+        const auto retired = second.result_for (2s);
+        auto rejected = stale_call.async ();
+        const bool rejected_immediately = rejected.await_ready ();
+        const auto rejection = rejected.result_for (2s);
+        const bool first_still_pending = !first.await_ready ();
+        release.set_value ();
+        admission->complete (result_t<void>::success ());
+        const auto admitted = first.result_for (2s);
+        const auto expected =
+          shutdown ? framework_error_kind_t::shutting_down : framework_error_kind_t::unavailable;
+        if (!both_pending || !first_still_pending || !admitted || !*admitted || !retired || *retired
+            || retired->error_kind () != expected || submissions->load () != 1
+            || !rejected_immediately || !rejection || *rejection
+            || rejection->error_kind () != expected)
+            return 4;
+    }
+    return 0;
+}
+
+int reliable_bound_session_push_failure_rows ()
+{
+    using zlink::framework::framework_error_kind_t;
+    for (const bool local : {true, false})
+        for (const auto error :
+             {framework_error_kind_t::shutting_down, framework_error_kind_t::unavailable})
+            if (const auto result =
+                  reliable_bound_session_push_waits_for_source_admission (local, error))
+                return result;
+    return reliable_bound_session_push_retires_only_unclaimed_work ();
 }
 
 int client_observes_push_before_eof (bool ordered = true)
@@ -294,14 +378,14 @@ int client_observes_push_before_eof (bool ordered = true)
               return completion->task ();
           });
         auto session = gateway.actor_context (actor).bound_session ();
-        if (!session.send (std::string ("push")).async ().result ())
-            return 4;
+        auto sent = session.send (std::string ("push")).async ();
         if (started.wait_for (std::chrono::seconds (2)) != std::future_status::ready) {
             release->complete (result_t<void>::success ());
             return 5;
         }
         auto closed = session.disconnect ();
         release->complete (result_t<void>::success ());
+        const auto send_terminal = sent.result ();
         const auto close_terminal = closed.result ();
         const auto write_terminal = delivered->task ().result ();
         client.non_blocking (true);
@@ -319,7 +403,7 @@ int client_observes_push_before_eof (bool ordered = true)
                 break;
             }
         }
-        if (!close_terminal || !write_terminal || error != asio::error::eof
+        if (!send_terminal || !close_terminal || !write_terminal || error != asio::error::eof
             || received != encoded) {
             if (failures == 0)
                 std::cerr << "client push failure: received=" << received.size ()
@@ -565,18 +649,24 @@ int captured_delivery_owns_pending_sink ()
     auto admitted = std::make_shared<task_completion_source_t<void>> ();
     auto alive = std::make_shared<std::atomic_bool> (true);
     auto resource = std::make_shared<sink_resource_t> (alive);
-    if (!gateway.bind_session_sink (actor, [resource, admitted, alive] (std::string, stream_codec_t,
-                                                                        const zlink::message_t &) {
-            return finish_captured_delivery (admitted->task (), alive);
-        }))
-        return 1;
+    auto builder = test::runtime_failure_builder ();
+    builder.stream ("lifetime").bind ("tcp://127.0.0.1:0");
+    auto streams = stream_runtime_t::from (builder);
+    auto stream = streams.open_session ("lifetime");
+    streams.attach_transport_writer (
+      stream, [resource, admitted, alive] (const stream_header_t &, const zlink::message_t &) {
+          return finish_captured_delivery (admitted->task (), alive);
+      });
+    gateway.bind_session_stream ("lifetime-actor", stream, stream_codec_t::raw,
+                                 stream.session_id (), 1, actor);
     resource.reset ();
-    auto delivery = gateway.admit_bound_session_delivery (actor, 0);
-    if (!delivery)
-        return 2;
-    auto pending = (*delivery) ("push", stream_codec_t::raw, zlink::message_t::from ("payload"));
+    const runtime::stateful::stream_binding_t binding{
+      .binding_generation = 1,
+      .actor = {runtime::stateful::object_kind_t::actor, "lifetime-actor", 7}};
+    auto pending = gateway.submit_session_owner_push (
+      binding, "push", stream_codec_t::raw, zlink::message_t::from ("payload"), std::nullopt);
     gateway.unbind_session_stream ("lifetime-actor");
-    delivery.reset ();
+    streams.attach_transport_writer (stream, stream_state_t::transport_writer_t{});
     admitted->complete (result_t<void>::success ());
     const auto terminal = pending.result ();
     std::cerr << "captured sink lifetime: " << (terminal ? "pass" : terminal.error ()->what ())
@@ -661,9 +751,11 @@ int main (int argc, char **argv)
         if (test == "--client-reply-eof")
             return client_observes_reply_before_eof ();
         if (test == "--close-push-order")
-            return close_waits_for_bound_session_push ();
+            return reliable_bound_session_push_waits_for_source_admission (false);
         if (test == "--close-local-push-order")
-            return close_waits_for_bound_session_push (true);
+            return reliable_bound_session_push_waits_for_source_admission (true);
+        if (test == "--reliable-source-admission-failures")
+            return reliable_bound_session_push_failure_rows ();
         if (test == "--close-session-order")
             return close_follows_session_delivery_submission ();
         if (test == "--close-deadline")
@@ -678,12 +770,15 @@ int main (int argc, char **argv)
     const auto reply = client_observes_reply_before_eof ();
     if (reply)
         return reply;
-    const auto local = close_waits_for_bound_session_push (true);
+    const auto local = reliable_bound_session_push_waits_for_source_admission (true);
     if (local)
         return local;
-    const auto push = close_waits_for_bound_session_push ();
+    const auto push = reliable_bound_session_push_waits_for_source_admission (false);
+    const auto failures = reliable_bound_session_push_failure_rows ();
     const auto session = close_follows_session_delivery_submission ();
     const auto deadline = queued_close_keeps_original_deadline ();
     const auto lifetime = captured_delivery_owns_pending_sink ();
-    return push ? push : session ? session : deadline ? deadline : lifetime;
+    if (push || failures)
+        return push ? push : failures;
+    return session ? session : deadline ? deadline : lifetime;
 }

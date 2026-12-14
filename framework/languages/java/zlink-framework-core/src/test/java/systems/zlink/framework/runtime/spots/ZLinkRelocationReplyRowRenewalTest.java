@@ -79,9 +79,9 @@ final class ZLinkRelocationReplyRowRenewalTest {
 
             assertTrue(location.isOwnerAdmissionOpen());
             var leaseRenewed = location.renewOwnerLeaseOnce().toCompletableFuture().get();
+            assertTrue(leaseRenewed, "owner lease renewal failed");
             firstAttempt.get(5, TimeUnit.SECONDS);
             assertTrue(location.isOwnerAdmissionOpen(), "reply row failure closed owner admission");
-            assertTrue(leaseRenewed);
             assertEquals(1, attempts.get());
 
             assertTrue(location.renewOwnerLeaseOnce().toCompletableFuture().get());

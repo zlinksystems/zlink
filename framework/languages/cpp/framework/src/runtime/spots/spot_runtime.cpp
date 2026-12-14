@@ -410,7 +410,8 @@ bool spot_context_state_t::idle_quiescent () const
       owner->lane
         .run ([this] {
             return snapshot_t{actor_count == 0 && !relocation_boundary_active
-                                && !relocation_ready_deferred && queued_routed_packets.empty (),
+                                && relocation_ready.phase == relocation_ready_phase_t::unregistered
+                                && queued_routed_packets.empty (),
                               serial_queue, timers};
         })
         .get ();
@@ -704,7 +705,8 @@ void spot_context_state_t::request_close (service::spot_close_begin_t begin,
               (*report) (std::move (result));
               finished ();
           },
-          std::move (resume), reason, std::move (operation), deadline, cleanup_cancellation);
+          std::move (resume), reason, std::move (operation), deadline, cleanup_cancellation,
+          framework_error_kind_t::not_found);
     };
     const auto queue = serial_queue;
     if (!queue) {
@@ -764,6 +766,12 @@ service::spot_close_begin_t spot_context_state_t::local_close_step ()
 
 namespace zlink::framework::detail
 {
+
+bool spot_node_builder_state_t::actor_disposed (const std::string &key) const
+{
+    const auto found = actor_cleanups.find (key);
+    return found != actor_cleanups.end () && found->second.disposal.has_value ();
+}
 
 std::optional<framework_error_kind_t>
 spot_node_builder_state_t::actor_destroy_rejection (const std::string &key) const
@@ -1638,6 +1646,19 @@ void spot_context_state_t::close_application_then_release_location (
       .get ();
 }
 
+task_t<void> spot_node_runtime_t::track_reserved_actor (actor_ref_t actor)
+{
+    auto state = _state;
+    return state->lane.run_task ([state, actor = std::move (actor)] {
+        const auto key = actor_key (actor);
+        // A failed creation can be discarded before Entry Spot membership is published.
+        record_actor_generation_unlocked (*state, key, actor.object_generation ());
+        state->actor_cleanups.erase (key);
+        state->core_actor_membership_epochs.try_emplace (std::string (actor.actor_id ().value ()),
+                                                         1);
+    });
+}
+
 std::shared_ptr<void> spot_node_runtime_t::install_actor_instance (const actor_ref_t &actor_ref,
                                                                    const std::string &key,
                                                                    std::shared_ptr<void> instance,
@@ -1645,12 +1666,15 @@ std::shared_ptr<void> spot_node_runtime_t::install_actor_instance (const actor_r
 {
     return _state->lane
       .run ([&] {
+          if (refuse_destroyed) {
+              const auto generation = _state->actor_generations.find (key);
+              if (_state->actor_disposed (key)
+                  || (generation != _state->actor_generations.end ()
+                      && generation->second != actor_ref.object_generation ()))
+                  return std::shared_ptr<void>{};
+          }
           auto &slot = _state->actor_instances[key];
           if (!slot) {
-              if (refuse_destroyed && _state->destroyed_actor_keys.contains (key)) {
-                  _state->actor_instances.erase (key);
-                  return std::shared_ptr<void>{};
-              }
               /* A concurrent creator that won the race keeps its instance; the
                  * loser's copy is released when this frame ends. */
               slot = std::move (instance);

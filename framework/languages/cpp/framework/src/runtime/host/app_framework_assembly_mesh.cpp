@@ -175,10 +175,12 @@ void app_state_t::framework_assembly_t::start_mesh_assembly (
     auto &mesh_node_registrations = assembly.mesh_node_registrations;
     if (!mesh_node_registrations.empty ()) {
         bind_mesh_membership (assembly);
+        // Copy, not move: configure_instance_spot later binds the Instance Spot
+        // target selector through these registrations.
         auto mesh_service = std::make_unique<runtime::mesh_node_host_service_t> (
-          _state->monitoring->runtime_failures, std::move (mesh_node_registrations),
-          _state->serializers, _state->handlers, options.dispatch_options (),
-          _state->listener_statuses, _state->application_job_queue);
+          _state->monitoring->runtime_failures, mesh_node_registrations, _state->serializers,
+          _state->handlers, options.dispatch_options (), _state->listener_statuses,
+          _state->application_job_queue);
         mesh_node_service = mesh_service.get ();
         mesh_nodes = mesh_service->nodes ();
         _state->route_mesh_nodes = mesh_nodes;
@@ -276,12 +278,17 @@ void app_state_t::framework_assembly_t::bind_mesh_membership (const mesh_assembl
 {
     auto &actor_gateway_runtime = assembly.actor_gateway_runtime;
     const auto &application_mesh_registration = assembly.application_mesh_registration;
-    actor_gateway_runtime.on_membership (
-      [node = std::weak_ptr<detail::spot_node_builder_state_t> (
-         (*application_mesh_registration)->spot_state)] (const actor_ref_t &actor) {
-          const auto owner = node.lock ();
-          return owner ? detail::spot_node_runtime_t (owner).actor_spot (actor) : std::nullopt;
-      });
+    const auto node = std::weak_ptr<detail::spot_node_builder_state_t> (
+      (*application_mesh_registration)->spot_state);
+    actor_gateway_runtime.on_membership ([node] (const actor_ref_t &actor) {
+        const auto owner = node.lock ();
+        return owner ? detail::spot_node_runtime_t (owner).actor_spot (actor) : std::nullopt;
+    });
+    actor_gateway_runtime.bind_bound_session_cleanup_query ([node] (const actor_ref_t &actor) {
+        const auto owner = node.lock ();
+        return owner ? detail::spot_node_runtime_t (owner).bound_session_cleanup_failure (actor)
+                     : std::nullopt;
+    });
 }
 
 void app_state_t::framework_assembly_t::register_mesh_host_services (

@@ -1,7 +1,11 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/locations/location_runtime.hpp"
+#include "runtime/diagnostics/diagnostic_event_sink.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
+#include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
+#include "runtime/locations/relocation_completion_store.hpp"
 
 namespace zlink::framework::runtime
 {
@@ -121,7 +125,7 @@ task_t<void> location_runtime_t::heartbeat_accept (std::shared_ptr<heartbeat_att
             co_await finishing;
     }
     runtime->wake_owner_lease_observers ();
-    co_await lease_lane (attempt, [runtime, token, renewal, recovering, publishing] {
+    co_await lease_lane (attempt, [runtime, token, store_now, renewal, recovering, publishing] {
         for (const auto &operation : *runtime->_repository_operations) {
             if (const auto failure = operation->failure ())
                 runtime->_last_error = *failure;
@@ -130,6 +134,39 @@ task_t<void> location_runtime_t::heartbeat_accept (std::shared_ptr<heartbeat_att
         if (renewal && !recovering && !publishing && !runtime->_draining
             && runtime->_descriptor_renewal)
             runtime->_descriptor_renewal ();
+        auto *replies = runtime->_store->relocation_replies ();
+        if (!replies || runtime->_draining || runtime->_reply_renewal
+            || (runtime->_next_reply_scan && store_now < *runtime->_next_reply_scan))
+            return;
+        auto operation = std::make_shared<repository_operation_t> ();
+        runtime->_reply_renewal = operation;
+        register_repository_operation (runtime->_repository_operations, operation);
+        operation->submitted.complete (result_t<void>::success ());
+        auto finish = [runtime, lane = runtime->_lane,
+                       operation] (const result_t<std::chrono::system_clock::time_point> &result) {
+            if (!result)
+                detail::format_diagnostic_stderr ([&] (std::ostream &line) {
+                    line << "zlink relocation reply renewal failed: "
+                         << (result.error () ? result.error ()->what () : "unknown error");
+                });
+            if (!lane->try_post (
+                  [runtime, operation,
+                   next_scan = result ? std::optional{result.value ()} : std::nullopt] {
+                      if (next_scan)
+                          runtime->_next_reply_scan = *next_scan;
+                      runtime->_reply_renewal.reset ();
+                      operation->drained.complete (result_t<void>::success ());
+                  }))
+                operation->drained.complete (result_t<void>::success ());
+        };
+        if (!infrastructure_executor ()->try_submit_internal ([replies, token, finish] {
+                auto retained = std::make_shared<task_t<std::chrono::system_clock::time_point>> (
+                  replies->renew_active (token));
+                detail::observe_task_terminal (
+                  *retained, [retained, finish] (const auto &result) { finish (result); });
+            }))
+            finish (result_t<std::chrono::system_clock::time_point>::failure (
+              framework_error_kind_t::shutting_down, "Relocation reply renewal executor stopped"));
     });
 }
 
@@ -245,18 +282,25 @@ location_runtime_t::heartbeat_renew_once_async (std::weak_ptr<heartbeat_attempt_
                     if (const char *trace = std::getenv ("ZLINK_CPP_AUTO_CONNECT_TRACE");
                         trace != nullptr && *trace != '\0') {
                         const auto completed_at = std::chrono::steady_clock::now ();
-                        std::cerr << "zlink owner-lease renew" << " monotonicMs="
-                                  << std::chrono::duration_cast<std::chrono::milliseconds> (
-                                       completed_at.time_since_epoch ())
-                                       .count ()
-                                  << " durationMs="
-                                  << std::chrono::duration_cast<std::chrono::milliseconds> (
-                                       completed_at - started_at)
-                                       .count ()
-                                  << " renewIntervalMs="
-                                  << runtime->_options.owner_lease_renew_interval.count ()
-                                  << " ttlMs=" << runtime->_options.owner_lease_ttl.count ()
-                                  << '\n';
+                        const auto registration =
+                          runtime->_monitoring ? detail::diagnostic_event_sink_t::log_registration (
+                                                   runtime->_monitoring->diagnostics_logger)
+                                               : 0;
+                        detail::format_diagnostic_stderr (
+                          [&] (std::ostream &line) {
+                              line << "zlink owner-lease renew monotonicMs="
+                                   << std::chrono::duration_cast<std::chrono::milliseconds> (
+                                        completed_at.time_since_epoch ())
+                                        .count ()
+                                   << " durationMs="
+                                   << std::chrono::duration_cast<std::chrono::milliseconds> (
+                                        completed_at - started_at)
+                                        .count ()
+                                   << " renewIntervalMs="
+                                   << runtime->_options.owner_lease_renew_interval.count ()
+                                   << " ttlMs=" << runtime->_options.owner_lease_ttl.count ();
+                          },
+                          registration);
                     }
                     co_await heartbeat_accept (attempt, *owner_token, renewed->lease_expires_at,
                                                renewed->store_now, started_at, true);
@@ -1369,8 +1413,13 @@ void location_runtime_t::heartbeat_loop (
 task_t<void> location_runtime_t::drain_repository_operations () const
 {
     for (;;) {
-        auto operations =
-          co_await _lane->run_task ([this] { return std::exchange (*_repository_operations, {}); });
+        auto collect = [this] { return std::exchange (*_repository_operations, {}); };
+        // GCC-COAWAIT-01: keep the suspension out of a conditional operand.
+        decltype (collect ()) operations;
+        if (_lane->is_on_lane ())
+            operations = collect ();
+        else
+            operations = co_await _lane->run_task (collect);
         if (operations.empty ())
             co_return;
         for (const auto &operation : operations)

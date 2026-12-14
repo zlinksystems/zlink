@@ -2,6 +2,7 @@
 #include <zlink/locations/etcd.hpp>
 #include "client.hpp"
 #include "cursor.hpp"
+#include "runtime/locations/location_store_limits.hpp"
 #include "runtime/locations/location_store_write.hpp"
 #include <algorithm>
 #include <map>
@@ -550,10 +551,8 @@ task_t<store_scan_result_t> etcd_location_store_t::scan (store_scan_request_t re
     detail::validate_key (request.prefix, true);
     if (request.limit == 0 || request.limit > 1000)
         throw std::invalid_argument ("Store scan limit must be 1..1000.");
-    if (request.cursor
-        && (request.cursor->value.empty () || request.cursor->value.size () > 4096
-            || !detail::is_valid_utf8 (request.cursor->value)))
-        throw std::invalid_argument ("Invalid Store cursor length.");
+    if (request.cursor)
+        runtime::location_store_limits::validate_scan_cursor (request.cursor->value);
     return impl_t::run<store_scan_result_t> (_impl, [&] (detail::operation_t operation) {
         return _impl->scan (std::move (request), operation);
     });

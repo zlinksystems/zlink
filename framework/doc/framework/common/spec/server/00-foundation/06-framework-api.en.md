@@ -449,7 +449,8 @@ A per-operation call object provides only the settings valid for that capability
   [Submit and completion §4](../01-execution/01-submit-and-completion.en.md#4-one-way-submit--the-admission-boundary).
 - request provides metadata, reply timeout, cancellation, and a typed reply.
 - Logical Multicast publish uses metadata, ChannelName,
-  [topic](02-glossary.en.md#topic), and a single async submit.
+  [topic](02-glossary.en.md#topic); its terminators are those of any one-way call
+  ([Submit and completion §4](../01-execution/01-submit-and-completion.en.md#4-one-way-submit--the-admission-boundary)).
 - Spot and Actor message calls preserve the global ID and resolve the current Ready
   [authority](02-glossary.en.md#authority) internally in the framework.
 - the ref returned by Create/lookup is used to change that specific incarnation or bind to a
@@ -657,9 +658,18 @@ in the application execution area.
 
 ## 12. Codec
 
-JSON is the default codec for typed messages. An application using only JSON doesn't
-register a codec per message type. Protobuf, MessagePack, and custom codecs are registered
-in the root codec registry as optional extension packages.
+**Framework has the JSON and Protobuf codecs built in.** Both are registered in the root codec registry from the
+start, and an application adds no package and registers no codec for them. The Protobuf codec matches the language's
+protobuf-generated message types (types implementing .NET `Google.Protobuf.IMessage`, Java
+`com.google.protobuf.MessageLite`, Node.js protobufjs-generated message classes, or C++ `google::protobuf::MessageLite`) and records the
+content-type `application/x-protobuf`. Every other typed message uses the JSON codec. A value that isn't of a generated type, such as a Node.js plain
+object, is sent as JSON, not Protobuf. A dynamic-value format that writes protobuf by tagging each value with its kind instead of using a generated type (the
+former Node.js `framework-codec-protobuf` dynamic value wire) isn't used, because generated types in other languages can't read it.
+The protobuf runtime dependency that the built-in codec brings differs by language. .NET and Node.js add none, because
+the Framework already uses that runtime for its header codec. Java and C++ export the protobuf runtime as a public
+dependency, because the built-in codec must see the same runtime types as the user's generated messages (see each language's interface document). MessagePack and custom codecs are
+registered in the root codec registry as optional extension packages and, under the ordering rule below, count as
+registered after the built-in ones.
 
 A codec extension registers its content type as an ASCII media type in the form
 `type/subtype`, without parameters. The `type` and `subtype` may contain only the media-type
@@ -714,6 +724,12 @@ the instance's runtime subtype, the second argument to
 `ZLinkMessage.from(value, declaredType)` supplies the base-class constructor. A TypeScript
 interface has no runtime constructor, so representing an interface contract requires an
 explicit constructor token for an application-defined class compatible with that interface.
+
+Node.js treats a constructor as a protobufjs-generated message class if it is either a constructor linked with a
+protobufjs Reflection Type (`ctor` and `$type`), or a constructor with its own static `encode` and `decode` whose
+`encode`, run once on an empty instance made without calling the constructor, returns a Writer with `finish`, `uint32`,
+`fork` and `ldelim`. The check runs once per constructor and its result is stored. If the check fails or throws, JSON is
+selected, and a constructor that has static `encode` and `decode` but fails the check logs one warning per type.
 
 C++ uses the compile-time `TPayload` in
 `codec_registration_context_t::add_serializer<TPayload>(...)` as the declared payload

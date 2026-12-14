@@ -114,6 +114,9 @@ public readonly struct ZLinkEncodedPayload : IEquatable<ZLinkEncodedPayload>
 The official codec package's `Default` is a shared instance with no
 separate state. The two classes together implement the Framework
 server's codec extension and the Stream Connector's typed payload codec.
+The Framework server has the Protobuf codec built in, so a server doesn't
+register `ZLinkProtobufCodec`; this class is used as the Stream Connector's
+`PayloadCodec`.
 
 ```csharp
 public sealed class ZLinkMessagePackCodec :

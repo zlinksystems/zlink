@@ -398,7 +398,7 @@ generation isn't created for a nonexistent record.
 ### 3.4 How Different Languages Read and Write the Same Redis Record
 
 MeshNode descriptor, owner lease, ClientServer server descriptor, fanout publisher
-descriptor, authority record (§4, §3.2, §3.3), and creation terminal (§7) must be written to
+descriptor, authority record (§4, §3.2, §3.3), creation terminal (§7), and creation request record (§7) must be written to
 Redis through the same storage scheme regardless of language, so a runtime in one language can read a
 record another language wrote. This storage scheme is defined by the
 [Location Store provider's official Redis implementation](02-location-store-redis.en.md#8-official-redis-provider--counter-issuance),
@@ -418,6 +418,7 @@ descriptor's and fanout publisher descriptor's key, is called a
 | Fanout publisher descriptor | `fanout-publisher\0{ChannelName}\0{hex(RoutingId)}` |
 | Authority | `authority\0{actor \| spot}\0{Id}` |
 | Creation terminal | `creation-terminal\0{hex(SourceNodeRid)}\0{SourceHostGeneration}\0{hex(OperationId)}` |
+| Creation request | `creation-request\0{reservationId}` |
 
 `{hex(RoutingId)}` and `{hex(SourceNodeRid)}` are the lowercase hex representation of each
 identifier's raw bytes. `{SourceHostGeneration}` is a decimal with no sign and no leading
@@ -528,6 +529,13 @@ monotonic sequence, which also guarantees per-identity monotonicity; this sequen
 counter keys and issuance contract are defined by
 [02 §8](02-location-store-redis.en.md#8-official-redis-provider--counter-issuance).
 
+The encoded size of the whole authority record value (the canonical JSON below, including the base64 `payload`) must
+not exceed the Location Store value limit ([02 §3](02-location-store-redis.en.md#3-key-value-version-and-clock), 1 MiB).
+Framework decides this in one place from the encoded size before writing the record; if it is over, it writes nothing
+to the Store and rejects that create or save request as a caller error (the language's standard argument error,
+[error model §3](../00-foundation/07-framework-error-model.en.md#3-errors-checkable-before-the-call)). There is no
+separate payload size limit.
+
 The authority record's canonical JSON includes at least the following fields. Except for
 `payload`, integer fields are written as JSON strings rather than JSON numbers, the same
 as the generation fields on the other records (because 64-bit values can exceed JSON
@@ -541,15 +549,17 @@ number precision).
 | `authorityOwnerGeneration` | The value distinguishing owner changes (§3.2). |
 | `ownerId`, `ownerLeaseGeneration` | The current owner's `(OwnerId, LeaseGeneration)` (§3.1). |
 | `allocation` | Placement information (§3.3), derived from dotnet's internal `ZLinkPlacementAllocation`. Includes `state` (`reserved \| active`), `objectKind` (`actor \| userSpot \| instanceSpot` — no Entry Spot; an Entry Spot's Actor is counted as `actor`, §4), `stableType`, `descriptor` (`{meshName, routingIdHex}`, the same shape as a MeshNode descriptor key), `descriptorLifecycleGeneration` (the target MeshNode's `lifecycleGeneration`, CAS-checked against it), and `capacity`. `capacity` is `{actors, spots, spotType}`: `actors`/`spots` are the integer slot counts this allocation secured, and `spotType` is `null` unless the object is a Spot, in which case it's `{objectKind, stableType, count}` (§3.3's "1 Spot slot plus 1 slot of that Spot kind/stable type" — a single flat counter can't express which `(spotKind, stableType)` pair was secured). |
-| `pendingCreation` | Creation-in-progress state (§7). `null` when absent; when present, includes `reservationId`, `requestContentReference`, `requestSha256` (hex, 64 characters), and `requestEncodedSize` (integer). `requestContentReference` has the form `inline-v1:{base64url}`, where `{base64url}` encodes the creation request bytes over the alphabet `A-Z a-z 0-9 - _` with no `=` padding. No other form is recognized. |
+| `pendingCreation` | Creation-in-progress state (§7). `null` when absent; when present, includes `reservationId`, `requestContentReference`, `requestSha256` (hex, 64 characters), and `requestEncodedSize` (integer). For Actor and User Spot creation, `requestContentReference` has the single value `record-v1`, meaning the creation request bytes are in the creation request record (§7). For Instance Spot cold activation the field is the reference of the Relocation Store cold activation record, stored and verified by the Relocation Store payload rules (§10) — no creation request record is used. No other value is recognized. |
 | `aggregate` | Progress of the aggregate change this record takes part in (§8.1). The field is omitted when absent. When present, it includes `aggregateId` (lowercase canonical UUID), `aggregateGeneration` (integer as a string), `index` (JSON number, position in the participant list), `expectedStoreVersion`, `ownerTransition` (`preserve \| newOwner`), `targetAuthorityOwnerGeneration` (integer as a string), and `authorityPayloadSha256`·`membershipMutationSha256` (64 hex characters). |
 | `visibleStoreVersion` | The public `StoreVersion` from before aggregate preparation. The change that materializes the aggregate marker writes it, and preparation does not change it when it rewrites this record. The value the framework exposes as the public `StoreVersion` is decided by the `state` of the aggregate record the marker points to ([§8.3](#83-storage-format-of-aggregate-records-and-the-participant-inventory)). In `preparing` and `prepared` the framework exposes this value; in `committed` and `aborted` it exposes this record's physical `StoreVersion`. In `aborted` it ignores the marker and reads the record as an authority without a marker. Which stage this record's relocation is read as is decided by [§8.2](#82-which-node-is-owner-at-each-stage). The field is omitted when `aggregate` is absent. |
 | `aggregate.relocation` | Relocation progress of this authority record (§9.1). Includes `relocationId` (lowercase canonical UUID), `phase` (`preparing \| captured \| prepared \| committed \| activating \| activated \| cleaning \| completed \| aborted`), `source`, `target`, `coordinator`, `sourceInventorySha256` (64 hex characters), and `applicationVersion` (integer as a string). `source` and `target` hold `nodeRid`, `nodeGeneration`, `ownerId`, and `ownerLeaseGeneration`; `target` also holds `attemptGeneration`. `target` is `null` in `preparing` and `captured` and complete from `prepared` on. `aborted` keeps the `target` of the phase it aborted from, so it is `null` after an abort from `preparing` or `captured` and complete after an abort from `prepared` or later. 64-bit integers are strings. This list is the complete set of fields; a record with a field outside it (including the earlier `completion`) isn't read and is treated as `DataLost`. |
 | `aggregate.relocation.coordinator.expectedStoreVersion` | The original authority StoreVersion the coordinator that started the move read. An opaque string compared only for equality. Distinct from the current expected StoreVersion of a phase CAS. |
 
-The node that runs the creation decodes `requestContentReference` and verifies that the
-decoded bytes have the length `requestEncodedSize` and the SHA-256 `requestSha256`. If
-either differs, it doesn't run the factory and records the creation as failed. Those two
+The node that runs the creation reads the creation request record (§7) and verifies that its
+bytes have the length `requestEncodedSize` and the SHA-256 `requestSha256`. If the record is
+absent, either value differs, or the request content (application envelope) cannot be interpreted, it doesn't run the
+factory and records the creation as failed.
+An absent record is a failure of that creation, not a Store inconsistency (Corrupt). Those two
 values decide the request content's integrity, so the reference string carries no separate
 checksum segment.
 
@@ -1296,8 +1306,19 @@ location lookup through `Ready` confirmation. Specifying the same option twice, 
 resubmitting the same call, is `InvalidOperation`.
 
 The creation request's stored size is at most 1 MiB. Actor and User Spot requests are
-stored in the Location Store's in-progress creation record. They aren't stored in the
-Relocation Store.
+stored in the Location Store's creation request record. They aren't stored in the
+Relocation Store. The creation request record stores the request bytes as they are, not JSON
+(the same way as the §8.3 participant mutation bytes). Its key follows the opaque record rule of
+[§3.4](#34-how-different-languages-read-and-write-the-same-redis-record) with the logical key preimage
+`creation-request\0{reservationId}` (`{reservationId}` is the `pendingCreation.reservationId` string as is); this is a
+different rule from the `{prefix}` notation of the §8.3 aggregate keys. The reservation batch writes the creation request
+record under a `Missing` condition: if the key already exists, the whole batch is a `Conflict` and nothing is written.
+The reservation batch writes
+it together with the authority record's `pendingCreation`, and the batch that removes
+`pendingCreation` (commit, reject, abort, stale reclaim, owner removal) deletes it together. Its
+lifetime is therefore that of `pendingCreation`, with no separate retention period.
+For an Actor or User Spot it is deleted together with `pendingCreation` whatever the `requestContentReference` value is (even
+unreadable or damaged).
 
 ```mermaid
 sequenceDiagram
@@ -1333,10 +1354,16 @@ record, and `StoreVersion` all match.
 
 | Callback result | Result also recorded in the Location Store |
 |---|---|
-| Approved | `Creating → Ready`, converts secured space to in-use, and records `Created`. |
+| Approved | `Creating → Ready` and converts secured space to in-use. An Actor records `Created`. For a User Spot the `Ready` authority itself is the success record — a repeated creation request is answered `Created` when the authority is `Ready` and its ObjectGeneration equals the reserved one. |
 | Application decline | Deletes `Creating`, returns the space, and records `Rejected`. |
 | Exception | Deletes `Creating`, returns the space, and records a typed `Failed`. |
 | Framework processing failure before the callback | Cancels the same creation record and returns the space. Doesn't create a final application result. |
+| Cancellation while the callback runs (operation deadline, shutdown) | Same as the row above. Cancellation is not a creation result, so `Failed` is not recorded. |
+
+If the reservation a creation request points to doesn't match the target's authority record (`pendingCreation` is absent or
+`reservationId` differs), the factory doesn't run and the request ends with `Unavailable` — code `actorLocationStale` for an Actor,
+`spotMoving` for a User Spot ([Framework error model §2](../00-foundation/07-framework-error-model.en.md#2-the-shared-errorkind)).
+The reservation has already changed, which is a transient state.
 
 Actor creation is decided by the Entry Spot callback; User Spot creation by that User
 Spot's callback. An application-returned `Rejected` and a callback exception are
@@ -2423,10 +2450,10 @@ store record golden fixture. Each item maps to one test.
 - The same request can re-read the stored final result for 5 minutes from the original
   deadline.
 - A target in one language can complete or abort a reservation secured in another, and no
-  reservation record other than the authority record and the final-result record appears in
-  the Store meanwhile.
-- A `requestContentReference` outside the specified form, or decoded bytes whose length or
-  SHA-256 differs from the record's values, doesn't run the factory and records the creation
+  reservation record other than the authority record, the creation request record and the
+  final-result record appears in the Store meanwhile.
+- A `requestContentReference` other than `record-v1`, an absent creation request record, or
+  record bytes whose length or SHA-256 differs from the authority record's values, doesn't run the factory and records the creation
   as failed; matching values run it.
 - Commands 47/48 verify source and target run generation, `OperationId`, the creation
   record, `StoreVersion`, and object generation, and command 20's result is returned

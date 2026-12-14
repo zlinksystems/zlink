@@ -1,7 +1,6 @@
 @PACKAGE_INIT@
 include(CMakeFindDependencyMacro)
 find_dependency(zlink CONFIG)
-@ZLINK_FRAMEWORK_CONFIG_IMPLEMENTATION_DEPENDENCIES@
 find_dependency(zlink_framework_cpp CONFIG)
 find_dependency(zlink_http_client_cpp CONFIG)
 find_dependency(zlink_stream_connector_cpp CONFIG)

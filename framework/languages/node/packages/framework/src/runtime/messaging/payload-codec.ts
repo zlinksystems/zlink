@@ -1,3 +1,7 @@
+import {
+  ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException
+} from '../../contracts/Errors/ZLinkFrameworkException';
 import { ZlinkStreamContentType } from '@zlink-systems/stream-wire';
 import {
   ZLinkFrameworkInternalErrorKind,
@@ -28,6 +32,11 @@ import {
   codecSerializerSelectionsOf,
   matchEveryDeclaredMessageType
 } from '../../contracts/Configuration/CodecSerializerSelection';
+import {
+  FRAMEWORK_PROTOBUF_CONTENT_TYPE,
+  frameworkProtobufMessageSerializer,
+  isProtobufjsGeneratedMessageType
+} from './protobuf-payload-codec';
 
 const MAX_DECLARED_TYPE_SELECTIONS = 1024;
 
@@ -50,11 +59,18 @@ interface ZLinkSerializerSelectionPlan {
 
 const noSerializer = Symbol('noSerializer');
 const JSON_CONTENT_TYPE = ZlinkStreamContentType.Json;
+export const CHANNEL_JSON_PARSE_OPTIONS = Object.freeze({
+  rejectPropertyName: (key: string) =>
+    key === '__proto__' || key === 'constructor' || key === 'prototype'
+});
 const frameworkJsonReceiveCodec = Symbol('frameworkJsonReceiveCodec');
-const defaultReceiveCodecs: ReadonlyMap<string, typeof frameworkJsonReceiveCodec> = new Map<
+const defaultReceiveCodecs: ReadonlyMap<
   string,
-  typeof frameworkJsonReceiveCodec
->([[JSON_CONTENT_TYPE, frameworkJsonReceiveCodec]]);
+  typeof frameworkJsonReceiveCodec | ZLinkMessageSerializer
+> = new Map<string, typeof frameworkJsonReceiveCodec | ZLinkMessageSerializer>([
+  [JSON_CONTENT_TYPE, frameworkJsonReceiveCodec],
+  [FRAMEWORK_PROTOBUF_CONTENT_TYPE, frameworkProtobufMessageSerializer]
+]);
 
 // Registration maps are created during host configuration and are immutable
 // for the runtime lifetime. Compile the candidate list and reverse content
@@ -147,51 +163,65 @@ export function frameworkPayloadContentType(message: Message): string {
 }
 
 export function decodeFrameworkPayloadMessage<T>(
-  message: Message,
+  message: Message | ZLinkEncodedPayload | Buffer | undefined,
   registry?: ZLinkSerializerRegistryLike | ReadonlyMap<string, ZLinkMessageSerializer>,
   type?: Type<T>,
   contentType: string = JSON_CONTENT_TYPE,
   packetName?: string,
-  contractPart: 'payload' | 'reply' = 'payload'
+  contractPart: 'payload' | 'reply' = 'payload',
+  replySource?: 'channel' | 'actor'
 ): T {
-  return decodeFrameworkPayload(message, registry, type, contentType, packetName, contractPart);
-}
+  const channelReply = replySource === 'channel';
+  if (channelReply && contentType === ZlinkStreamContentType.Raw) {
+    const body = message as Buffer | undefined;
+    return ((body?.length ?? 0) === 0 ? undefined : body) as T;
+  }
+  const codec = receiveCodecFor(
+    contentType,
+    registry,
+    channelReply ? unsupportedChannelContentType : unsupportedContentType
+  );
+  const protobufPayload = contentType === FRAMEWORK_PROTOBUF_CONTENT_TYPE;
+  const protobufReply = replySource !== undefined && protobufPayload;
+  if (protobufReply && (type === undefined || !isProtobufjsGeneratedMessageType(type))) {
+    throw new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.TypeMismatch,
+      'A protobuf reply needs submit(ReplyClass) or yield(ReplyClass) with a generated protobuf class.'
+    );
+  }
+  if (
+    (message === undefined && !protobufReply) ||
+    (message !== undefined &&
+      !protobufPayload &&
+      (Buffer.isBuffer(message) ? message.length === 0 : message.isEmpty()))
+  ) {
+    return undefined as T;
+  }
 
-export function decodeFrameworkTypedPayloadMessage<T>(
-  message: Message,
-  registry?: ZLinkSerializerRegistryLike | ReadonlyMap<string, ZLinkMessageSerializer>,
-  type?: Type<T>,
-  contentType: string = JSON_CONTENT_TYPE,
-  packetName?: string,
-  contractPart: 'payload' | 'reply' = 'payload'
-): T {
-  return decodeFrameworkPayload(message, registry, type, contentType, packetName, contractPart);
-}
-
-function decodeFrameworkPayload<T>(
-  message: Message,
-  registry: ZLinkSerializerRegistryLike | ReadonlyMap<string, ZLinkMessageSerializer> | undefined,
-  type: Type<T> | undefined,
-  contentType: string,
-  packetName: string | undefined,
-  contractPart: 'payload' | 'reply'
-): T {
-  const codec = receiveCodecFor(contentType, registry);
+  message ??= Buffer.alloc(0);
+  const decodeType = replySource === undefined || protobufReply ? type : undefined;
   if (codec !== frameworkJsonReceiveCodec) {
-    if (message.isEmpty()) return undefined as T;
-    return codec.deserialize(encodedPayloadFromOwned(message.data()), (type ?? Object) as Type<T>);
+    const payload =
+      message instanceof ZLinkEncodedPayload
+        ? message
+        : encodedPayloadFromOwned(Buffer.isBuffer(message) ? message : message.data());
+    return codec.deserialize(payload, (decodeType ?? Object) as Type<T>);
   }
 
-  if (message.isEmpty()) return undefined as T;
-
-  const schema = schemaForDecode(type, packetName, contractPart);
-  let value: unknown;
+  const schema = schemaForDecode(decodeType, packetName, contractPart);
   try {
-    value = parseFrameworkJsonV1(message.getString('utf8'), undefined, schema);
+    const text = Buffer.isBuffer(message) ? message.toString() : message.getString('utf8');
+    return materializeZLinkMessageValue(
+      parseFrameworkJsonV1(
+        text,
+        channelReply ? CHANNEL_JSON_PARSE_OPTIONS : undefined,
+        schema
+      ) as T,
+      decodeType
+    );
   } catch (error) {
-    throw frameworkJsonDecodeError(type?.name ?? packetName, error);
+    throw frameworkJsonDecodeError(decodeType?.name ?? packetName, error);
   }
-  return materializeZLinkMessageValue(value as T, type);
 }
 
 export function wrapFrameworkPayloadMessage(
@@ -203,33 +233,8 @@ export function wrapFrameworkPayloadMessage(
 ): ZLinkMessage {
   const payload = encodedPayloadFromOwned(message.data());
   return createZLinkMessageFromEncoded(payload, <T>(type?: Type<T>) =>
-    decodeFrameworkEncodedPayload(payload, registry, type, contentType, packetName, contractPart)
+    decodeFrameworkPayloadMessage(payload, registry, type, contentType, packetName, contractPart)
   );
-}
-
-function decodeFrameworkEncodedPayload<T>(
-  payload: ZLinkEncodedPayload,
-  registry: ZLinkSerializerRegistryLike | ReadonlyMap<string, ZLinkMessageSerializer> | undefined,
-  type: Type<T> | undefined,
-  contentType: string,
-  packetName: string | undefined,
-  contractPart: 'payload' | 'reply'
-): T {
-  const codec = receiveCodecFor(contentType, registry);
-  if (codec !== frameworkJsonReceiveCodec) {
-    if (payload.isEmpty()) return undefined as T;
-    return codec.deserialize(payload, (type ?? Object) as Type<T>);
-  }
-  if (payload.isEmpty()) return undefined as T;
-  const text = payload.getString('utf8');
-  try {
-    return materializeZLinkMessageValue(
-      parseFrameworkJsonV1(text, undefined, schemaForDecode(type, packetName, contractPart)) as T,
-      type
-    );
-  } catch (error) {
-    throw frameworkJsonDecodeError(type?.name ?? packetName, error);
-  }
 }
 
 function frameworkJsonDecodeError(messageName: string | undefined, error: unknown): Error {
@@ -260,16 +265,17 @@ function describeFrameworkJsonError(messageName: string | undefined, error: Erro
 
 function receiveCodecFor(
   contentType: string,
-  registry: ZLinkSerializerRegistryLike | ReadonlyMap<string, ZLinkMessageSerializer> | undefined
+  registry: ZLinkSerializerRegistryLike | ReadonlyMap<string, ZLinkMessageSerializer> | undefined,
+  onUnsupported: (contentType: string) => Error
 ): ZLinkMessageSerializer | typeof frameworkJsonReceiveCodec {
   if (!isCanonicalCodecContentType(contentType)) {
-    throw unsupportedContentType(contentType);
+    throw onUnsupported(contentType);
   }
   const registeredCodec = serializerMapOf(registry)?.get(contentType);
   if (registeredCodec !== undefined) return registeredCodec;
   const defaultCodec = defaultReceiveCodecs.get(contentType);
   if (defaultCodec !== undefined) return defaultCodec;
-  throw unsupportedContentType(contentType);
+  throw onUnsupported(contentType);
 }
 
 function schemaForDecode(
@@ -401,6 +407,13 @@ function selectDefaultSerializerFromEntries(
     if (entry.fallback) return entry;
   }
   return undefined;
+}
+
+export function unsupportedChannelContentType(contentType: string): ZLinkFrameworkException {
+  return createInternalFrameworkException(
+    ZLinkFrameworkInternalErrorKind.PayloadDecodeFailed,
+    `ProtocolError: unsupported channel content type '${contentType}'.`
+  );
 }
 
 function unsupportedContentType(contentType: string): Error {

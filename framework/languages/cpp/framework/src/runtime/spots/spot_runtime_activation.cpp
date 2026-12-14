@@ -683,7 +683,8 @@ void spot_node_runtime_t::evict_idle_spots () noexcept
                       found != _state->spot_contexts_by_id.end () && found->second._state == state
                       && !state->closed && state->is_instance_spot () && state->spot_instance
                       && state->actor_count == 0 && !state->relocation_boundary_active
-                      && !state->relocation_ready_deferred && state->queued_routed_packets.empty ()
+                      && state->relocation_ready.phase == relocation_ready_phase_t::unregistered
+                      && state->queued_routed_packets.empty ()
                       && state->authority_owner_generation != 0
                       && !_state->pending_spot_creations_by_id.contains (
                         std::string (state->spot_id))

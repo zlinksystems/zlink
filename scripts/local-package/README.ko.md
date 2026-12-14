@@ -63,6 +63,8 @@ manifest나 tarball이 없는 registry package는 원래 dependency 선언 전�
 언어마다 `framework/languages/<language>/templates/TEMPLATE_VERSIONS`가 소유한다
 (`ZLINK_TEMPLATE_FRAMEWORK_VERSION`, binding을 고정하는 .NET·Java·Node는
 `ZLINK_TEMPLATE_BINDING_VERSION`. Java 파일이 Java·Kotlin 템플릿을 함께 소유한다).
+.NET 파일은 fps-entry-lobby의 opt-in Network Sync package 고정값도 소유한다
+(`ZLINK_TEMPLATE_NETWORK_SYNC_VERSION`, `ZLINK_TEMPLATE_NETWORK_SYNC_BINDING_VERSION`).
 `--sync-versions`가 이 값을 템플릿의 package 설정과 README·AGENTS의 version 문장에 쓰고,
 `--verify-versions`가 어긋난 템플릿을 찾는다. 이 검사는 git tag를 읽지 않는다.
 

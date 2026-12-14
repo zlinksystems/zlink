@@ -24,6 +24,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         IZLinkBackendMessageFollowNotifications,
         IZLinkBackendBoundSessionReplacementNotifications,
         IZLinkBackendBoundSessionClose,
+        IZLinkBackendBoundSessionSend,
         IZLinkBackendBoundSessionBind
 {
     private readonly ZLinkManagedMeshNode _node;
@@ -84,6 +85,24 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         TimeSpan timeout,
         CancellationToken cancellationToken
     ) => _node.CloseBoundSessionAsync(request, timeout, cancellationToken);
+
+    public void SetBoundSessionSendHandler(
+        Func<RoutingId, ServiceWireCodec.BoundSessionSend36, byte[], ValueTask> handler
+    ) => _node.SetBoundSessionSendHandler(handler);
+
+    public SubmitResult SendBoundSession(
+        RoutingId sessionNodeRid,
+        ServiceWireCodec.BoundSessionSend36 record,
+        byte[] frame,
+        CancellationToken cancellationToken
+    ) => _node.SendBoundSession(sessionNodeRid, record, frame, cancellationToken);
+
+    public ValueTask SendBoundSessionAsync(
+        RoutingId sessionNodeRid,
+        ServiceWireCodec.BoundSessionSend36 record,
+        byte[] frame,
+        CancellationToken cancellationToken
+    ) => _node.SendBoundSessionDirectAsync(sessionNodeRid, record, frame, cancellationToken);
 
     internal ZLinkManagedMeshNode NativeNode => _node;
     public ZLinkManagedMeshNode RequestOperations => _node;
@@ -1328,7 +1347,14 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         return true;
     }
 
-    public ValueTask<TReply> RequestToNodeAsync<TReply>(
+    public ValueTask<ZLinkBackendRouteReceived> RequestToOwnerNodeAsync(
+        RoutingId targetNodeRid,
+        IReadOnlyList<Message> parts,
+        TimeSpan timeout,
+        CancellationToken cancellationToken
+    ) => _node.RequestToOwnerNodeAsync(targetNodeRid, parts, timeout, cancellationToken);
+
+    public ValueTask<TReply> RequestToNodeDirectAsync<TReply>(
         RoutingId targetNodeRid,
         IReadOnlyList<Message> parts,
         SendFlags flags,

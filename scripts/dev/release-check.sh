@@ -244,6 +244,7 @@ def validate_npm():
             "framework-codec-msgpack",
             "framework-locations-etcd",
             "framework-locations-redis",
+            "framework-locations-postgresql",
             "http-client",
             "nestjs",
         ):
@@ -254,7 +255,7 @@ def validate_npm():
             license = json_file(f"framework/languages/node/packages/{package}/package.json").get("license")
             expected_license = "Elastic-2.0" if package in {
                 "framework", "framework-codec-protobuf", "framework-codec-msgpack",
-                "framework-locations-etcd", "framework-locations-redis", "nestjs",
+                "framework-locations-etcd", "framework-locations-redis", "framework-locations-postgresql", "nestjs",
             } else "Apache-2.0"
             if license != expected_license:
                 error(f"framework/languages/node/packages/{package}/package.json: license={license!r}, 기대={expected_license!r}")
@@ -298,6 +299,8 @@ def validate_nuget():
         "Zlink.Framework.Contracts",
         "Zlink.Framework.Locations.Redis",
         "Zlink.Framework.Locations.Etcd",
+        "Zlink.Framework.Locations.Postgresql",
+        "Zlink.Framework.Locations.Postgresql.Admin",
         "Zlink.Framework.Provider.Abstractions",
         "Zlink.Framework",
         "Zlink.HttpClient",
@@ -321,7 +324,7 @@ def validate_nuget():
             error(f"{path.relative_to(root)}: Description 누락")
         package_id = re.search(r"<PackageId>([^<]+)</PackageId>", source)
         effective_id = package_id.group(1) if package_id else path.stem
-        if not (effective_id == "Zlink" or effective_id.startswith("Zlink.")):
+        if not (effective_id == "Zlink" or effective_id.startswith("Zlink.") or effective_id == "zlink-location-postgresql-admin"):
             error(f"{path.relative_to(root)}: 공개 PackageId가 Zlink.*가 아님: {effective_id}")
         if path.parent.name == "Systems.Zlink.Stream.Connector" or effective_id == "Zlink.HttpClient":
             if "<PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>" not in source:
@@ -434,6 +437,7 @@ def validate_maven():
             "zlink-framework-codec-msgpack",
             "zlink-framework-locations-redis",
             "zlink-framework-locations-etcd",
+            "zlink-framework-locations-postgresql",
             "zlink-http-client",
             "zlink-framework-spring-boot-starter",
             "zlink-stream-connector",

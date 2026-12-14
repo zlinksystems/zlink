@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <TargetFrameworks>$(ZLinkFrameworkTargetFrameworks)</TargetFrameworks>
+    <Description>Official PostgreSQL Location and Relocation Store provider.</Description>
+    <CentralPackageTransitivePinningEnabled>false</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Npgsql" />
+    <ProjectReference Include="../Zlink.Framework.Provider.Abstractions/Zlink.Framework.Provider.Abstractions.csproj" />
+    <Compile Include="../Shared/ZLinkStoreBatchKeys.cs" Link="Internal/ZLinkStoreBatchKeys.cs" />
+    <Compile Include="../Shared/ZLinkStoreCounter.cs" Link="Internal/ZLinkStoreCounter.cs" />
+    <Compile Include="../Shared/ZLinkStoreRetention.cs" Link="Internal/ZLinkStoreRetention.cs" />
+  </ItemGroup>
+  <Target Name="PinProviderAbstractionsPackageDependency" AfterTargets="_GetProjectReferenceVersions">
+    <ItemGroup>
+      <_ProjectReferencesWithVersions Update="@(_ProjectReferencesWithVersions)" Condition="'%(_ProjectReferencesWithVersions.Filename)' == 'Zlink.Framework.Provider.Abstractions'">
+        <ProjectVersion>[%(_ProjectReferencesWithVersions.ProjectVersion)]</ProjectVersion>
+      </_ProjectReferencesWithVersions>
+    </ItemGroup>
+  </Target>
+</Project>

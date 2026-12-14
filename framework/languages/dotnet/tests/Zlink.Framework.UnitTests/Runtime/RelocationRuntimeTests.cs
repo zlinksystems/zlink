@@ -2452,6 +2452,30 @@ public sealed partial class RelocationRuntimeTests
     }
 
     [Fact]
+    public async Task SpotMessageFollowExpiryBeyondTimerLimitWaitsUntilCancelled()
+    {
+        var owner = new ZLinkLocationOwnerToken("source-owner", 3);
+        var messageFollow = new ZLinkSpotMessageFollow(
+            RoutingId.From("target-node"),
+            5,
+            11,
+            12,
+            7,
+            8,
+            owner,
+            new ZLinkLocationOwnerToken("target-owner", 4),
+            System.Diagnostics.Stopwatch.GetElapsedTime(0) + TimeSpan.FromDays(60)
+        );
+        using var cancellation = new CancellationTokenSource();
+
+        var drained = messageFollow.WaitForExpiryAndDrainAsync(cancellation.Token).AsTask();
+
+        Assert.False(drained.IsCompleted);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => drained);
+    }
+
+    [Fact]
     public void SpotMessageFollowCountsWireBytesAtConfiguredAdmissionBoundary()
     {
         const long byteCapacity = 16L * 1024 * 1024;
@@ -2878,9 +2902,7 @@ public sealed partial class RelocationRuntimeTests
                     ZLinkPlacementObjectKind.Actor,
                     key,
                     "Game.Actor",
-                    "intent-1",
-                    SHA256.HashData("intent-1"u8),
-                    8,
+                    "intent-1"u8.ToArray(),
                     new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.From("source")),
                     1,
                     source.Token,
@@ -4440,9 +4462,7 @@ public sealed partial class RelocationRuntimeTests
             ZLinkPlacementObjectKind.Actor,
             new ZLinkAuthorityKey(authorityKey),
             stableType,
-            $"intent:{authorityKey}",
-            SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(authorityKey)),
-            System.Text.Encoding.UTF8.GetByteCount(authorityKey),
+            System.Text.Encoding.UTF8.GetBytes(authorityKey),
             descriptor,
             lifecycleGeneration,
             owner,

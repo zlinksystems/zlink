@@ -317,10 +317,9 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
             }
             if (_shutdownOperation is null)
             {
-                var absoluteDeadline = DateTimeOffset.UtcNow + timeout;
-                _deadline = absoluteDeadline;
-                TransitionUnderLock(ZLinkFrameworkRuntimeState.Draining);
                 _lifecycle.RequestShutdown(timeout);
+                _deadline = _lifecycle.ShutdownDeadline ?? DateTimeOffset.UtcNow + timeout;
+                TransitionUnderLock(ZLinkFrameworkRuntimeState.Draining);
                 relocationCancellation = _relocationCancellation;
                 _relocationCancellation = null;
                 using (ExecutionContext.SuppressFlow())
@@ -533,7 +532,11 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
         using var lease = _telemetrySubmission.Current;
         await Task.Yield();
         var metricStarted = ZLinkRuntimeMetrics.StartHostShutdown();
-        using var deadline = CreateDeadline(absoluteDeadline);
+        var shutdownToken = _lifecycle.ShutdownCancellationToken;
+        using var fallbackDeadline = shutdownToken.CanBeCanceled
+            ? null
+            : CreateDeadline(absoluteDeadline);
+        var deadlineToken = fallbackDeadline?.Token ?? shutdownToken;
 
         var relocation = RunState(() => _relocationOperation);
         ZLinkDrainResult drained;
@@ -548,10 +551,13 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
             else
             {
                 if (relocation is not null)
-                    await relocation.WaitAsync(deadline.Token).ConfigureAwait(false);
-                var remaining = absoluteDeadline - Stopwatch.GetElapsedTime(0);
+                    await relocation.WaitAsync(deadlineToken).ConfigureAwait(false);
+                deadlineToken.ThrowIfCancellationRequested();
+                var remaining = fallbackDeadline is null
+                    ? teardownBound
+                    : absoluteDeadline - Stopwatch.GetElapsedTime(0);
                 if (remaining <= TimeSpan.Zero)
-                    throw new OperationCanceledException(deadline.Token);
+                    throw new OperationCanceledException(deadlineToken);
                 drained = await _lifecycle
                     .DrainAsync(
                         ZLinkFrameworkLifecycleIntent.Shutdown,
@@ -562,7 +568,7 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
             }
         }
         catch (OperationCanceledException exception)
-            when (exception.CancellationToken == deadline.Token)
+            when (exception.CancellationToken == deadlineToken)
         {
             drained = await _lifecycle
                 .ForceStopAsync(ZLinkDrainForceReason.DeadlineExceeded, teardownBound)

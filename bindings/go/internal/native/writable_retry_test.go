@@ -128,8 +128,8 @@ func TestManagedSendRetriesExactPacketAfterWritable(t *testing.T) {
 	if n != 1 || events[0].Slot != pollSlot || events[0].Revents&PollOut == 0 {
 		t.Fatalf("Wait() after peer drain = (%d, %+v), want one POLLOUT event", n, events[0])
 	}
-	if events[0].Revents&PollCompletion != 0 {
-		t.Fatalf("WRITABLE-only wake leaked as successful SEND completion: %+v", events[0])
+	if events[0].Revents&PollCompletion == 0 {
+		t.Fatalf("WRITABLE-only drain did not report PollCompletion: %+v", events[0])
 	}
 	entry.waitSettled()
 	entry.mu.Lock()
@@ -206,4 +206,61 @@ func partData(part *Message) []byte {
 		return nil
 	}
 	return part.Data()
+}
+
+func TestBytesShimStagesOneMultipartRecordAfterBackpressure(t *testing.T) {
+	router, dealer, rid, poller := newBackpressuredRoute(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	head, tail := []byte("multipart-head"), bytes.Repeat([]byte{'t'}, 64)
+	wantHead, wantTail := bytes.Clone(head), bytes.Clone(tail)
+	op := router.SendTo(rid).Bytes(head).Bytes(tail)
+	stage := stageSendRetry
+	var stagingCalls int64
+	stageSendRetry = func(core *socketCore, target *RoutingID, parts []sendBuilderPart) (sendRetryState, error) {
+		before := runtime.NumCgoCall()
+		retry, err := stage(core, target, parts)
+		stagingCalls += runtime.NumCgoCall() - before
+		return retry, err
+	}
+	t.Cleanup(func() { stageSendRetry = stage })
+	before := runtime.NumCgoCall()
+	submission, err := op.Submit(ctx)
+	calls := runtime.NumCgoCall() - before
+	if err != nil || submission.Result() != SubmitBackpressured {
+		t.Fatalf("Submit = (%v, %v), want a WRITABLE wait token", submission, err)
+	}
+	// Exclude retry staging's measured delta; assert only the initial shim call.
+	if initial := calls - stagingCalls; initial != 1 {
+		t.Fatalf("initial managed send used %d cgo calls, want one shim call", initial)
+	}
+	entry, _ := waitForManagedSendToken(t, router.socketCore.completion)
+	staged := entry.send.payload.owned
+	if len(staged) != 2 || !bytes.Equal(staged[0].Data(), wantHead) || !bytes.Equal(staged[1].Data(), wantTail) {
+		t.Fatal("retry staging did not retain one complete record")
+	}
+	clear(head)
+	clear(tail)
+
+	var out Received
+	defer out.Close()
+	if ok, err := dealer.Recv(&out, RecvFlagsDontWait); !ok || err != nil ||
+		len(out.Parts()) != 1 || !bytes.Equal(out.Parts()[0].Data(), bytes.Repeat([]byte{'f'}, 64)) {
+		t.Fatalf("filler Recv = (%v, %v), want only the HWM filler", ok, err)
+	}
+	events := make([]PollEvent, 1)
+	if n, err := poller.Wait(events, 5*time.Second); n != 1 || err != nil || events[0].Revents&PollCompletion == 0 {
+		t.Fatalf("poll = (%d, %v), want WRITABLE completion progress", n, err)
+	}
+	if err := submission.Admitted(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := dealer.Recv(&out, RecvFlagsDontWait); !ok || err != nil ||
+		len(out.Parts()) != 2 || !bytes.Equal(out.Parts()[0].Data(), wantHead) || !bytes.Equal(out.Parts()[1].Data(), wantTail) {
+		t.Fatalf("retry Recv = (%v, %v), want one exact two-part record", ok, err)
+	}
+	if ok, err := dealer.Recv(&out, RecvFlagsDontWait); ok || err != nil {
+		t.Fatalf("Recv after retry = (%v, %v), want no duplicate", ok, err)
+	}
 }

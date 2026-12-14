@@ -152,9 +152,10 @@ void verify_infrastructure_claim_across_suspension (std::size_t bind_count)
                bind_result_t{stateful::stateful_error_t::none, std::nullopt}));
          },
        .send =
-         [] (const auto &, auto) {
+         [] (const auto &, const auto &, auto, auto *) {
              ADD_FAILURE () << "unexpected bound Session send";
-             return stateful::stateful_error_t::conflict;
+             return fw::task_t<void> (fw::result_t<void>::failure (
+               fw::framework_error_kind_t::unavailable, "unexpected bound Session send"));
          },
        .replaced = [] (const auto &) { ADD_FAILURE () << "unexpected Session replacement"; },
        .commit_relocation_route =

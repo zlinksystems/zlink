@@ -58,6 +58,27 @@ namespace service = zlink::framework::runtime::host;
 
 class actor_dispatch_admission_token_t;
 class spot_context_state_t;
+
+// Application-signaled readiness state of one Spot context. Only the node state lane
+// reads or changes it, and every transition happens in one lane turn, so the host poll,
+// the source capture and the completion owner decide from the same value.
+enum class relocation_ready_phase_t
+{
+    unregistered,      // no readiness registered
+    source_registered, // registered before the boundary; the barrier may carry the capture
+    completing,        // completion owned; the callback has not run yet
+    target_pending     // target Spot waits for its commit to complete readiness
+};
+
+struct relocation_ready_state_t
+{
+    relocation_ready_phase_t phase = relocation_ready_phase_t::unregistered;
+    // Set only in source_registered.
+    std::shared_ptr<deferred_barrier_t> barrier;
+    // The serial turn that registered the deferral; only that turn rejects
+    // later Framework operations (Spot model §5.1).
+    std::weak_ptr<serial_turn_t> turn;
+};
 class spot_node_builder_state_t;
 
 extern thread_local constinit const spot_context_state_t *current_callback_context;
@@ -139,6 +160,7 @@ class spot_node_builder_state_t
         std::string spot_name;
         std::shared_ptr<task_completion_source_t<void>> completion;
         std::uint64_t reservation = 0;
+        std::uint64_t object_generation = 0;
         // Queue resource only; the existing preparation operation owns application admission.
         std::weak_ptr<spot_context_state_t> context;
     };
@@ -218,7 +240,14 @@ class spot_node_builder_state_t
      * leaves the Actor Ready, so a request in that window is retryable. After
      * it succeeds the incarnation is gone. Lane only. */
     std::optional<framework_error_kind_t> actor_destroy_rejection (const std::string &key) const;
-    std::set<std::string> destroyed_actor_keys;
+    struct actor_cleanup_t
+    {
+        std::uint64_t generation;
+        // A rolled-back transfer never installed authority and must leave ingress retryable.
+        std::optional<framework_error_kind_t> disposal;
+    };
+    std::map<std::string, actor_cleanup_t> actor_cleanups;
+    bool actor_disposed (const std::string &key) const;
     // A request id is reserved before dispatch and receives one terminal
     // reply. The table owns both states so replay and retry use the same
     // exactly-once transition.
@@ -894,10 +923,10 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
                     service::spot_close_done_t done,
                     detail::task_scheduler_t resume,
                     spot_close_reason_t reason,
-                    std::shared_ptr<spot_serial_executor_t::preparation_t> operation = {},
-                    std::chrono::system_clock::time_point deadline =
-                      std::chrono::system_clock::time_point::max (),
-                    std::stop_token cleanup_cancellation = {});
+                    std::shared_ptr<spot_serial_executor_t::preparation_t> operation,
+                    std::chrono::system_clock::time_point deadline,
+                    std::stop_token cleanup_cancellation,
+                    framework_error_kind_t member_disposal);
 
     /* Runs a Close on this Spot's lifecycle lane after the lifecycle work
      * accepted before it (Spot address messaging §7). */
@@ -968,6 +997,9 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     void defer_relocation_ready ();
     void ensure_relocation_turn_open () const;
     void complete_relocation_ready (spot_relocation_ready_outcome_t outcome);
+    // Runs the completion that the caller owns (phase completing), outside the lane.
+    void run_relocation_ready_completion (std::shared_ptr<deferred_barrier_t> barrier,
+                                          spot_relocation_ready_outcome_t outcome);
     void drain_serial ();
     void cancel_timers () noexcept;
 
@@ -987,11 +1019,7 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
       spot_relocation_coordination_mode_t::framework_managed;
     spot_lifecycle_domain_t lifecycle_domain = spot_lifecycle_domain_t::user ();
     bool relocation_boundary_active = false;
-    bool relocation_ready_deferred = false;
-    std::shared_ptr<deferred_barrier_t> relocation_ready_barrier;
-    // The serial turn that registered the deferral; only that turn rejects
-    // later Framework operations (Spot model §5.1).
-    std::weak_ptr<serial_turn_t> relocation_ready_turn;
+    relocation_ready_state_t relocation_ready;
     std::vector<spot_packet_descriptor_t> packets;
     std::vector<spot_handler_descriptor_t> handlers;
     std::vector<spot_handler_registry_t::invoker_t> handler_invokers;
@@ -1076,6 +1104,15 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
         return true;
     }
 
+    // Spots whose capture waits for the application's readiness registration.
+    bool uses_application_readiness () const noexcept
+    {
+        return !is_entry_spot () && !is_instance_spot ()
+               && execution_mode == user_spot_execution_mode_t::spot_wide
+               && relocation_coordination_mode
+                    == spot_relocation_coordination_mode_t::application_signaled;
+    }
+
     bool is_entry_spot () const noexcept { return lifecycle_domain.is_entry (); }
 
     bool is_instance_spot () const noexcept { return lifecycle_domain.is_instance (); }
@@ -1127,7 +1164,8 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
       spot_close_reason_t reason,
       std::shared_ptr<spot_serial_executor_t::preparation_t> operation,
       std::chrono::system_clock::time_point deadline,
-      std::stop_token cleanup_cancellation);
+      std::stop_token cleanup_cancellation,
+      framework_error_kind_t member_disposal);
 
     struct application_detach_work_t
     {
@@ -1323,6 +1361,8 @@ class spot_node_runtime_t
     std::optional<std::string> spot_name_for (spot_id_t spot_id) const;
     std::optional<spot_route_t> resolve_spot (spot_id_t spot_id) const;
     std::optional<spot_id_t> actor_spot (const actor_ref_t &actor_ref) const;
+    std::optional<result_t<void>>
+    bound_session_cleanup_failure (const actor_ref_t &actor_ref) const;
     task_t<result_t<bool>>
     run_actor_turn (actor_ref_t actor_ref,
                     std::function<task_t<result_t<bool>> (actor_t &, std::stop_token)> work,
@@ -1381,8 +1421,8 @@ class spot_node_runtime_t
                                      std::string expected_owner);
     task_t<result_t<bool>>
     discard_local_actor_async (actor_ref_t actor,
-                               runtime::serial_execution_queue_t::execution_status_t status =
-                                 runtime::serial_execution_queue_t::execution_status_t::stopped);
+                               runtime::serial_execution_queue_t::execution_status_t status,
+                               framework_error_kind_t disposal);
     task_t<runtime::serial_execution_queue_t::ready_confirmation_t>
     prepare_store_ready (runtime::stateful::object_ref_t object);
     void bind_spot_location_resolver (std::shared_ptr<runtime::spot_address_resolver_t> resolver);
@@ -1659,6 +1699,7 @@ class spot_node_runtime_t
                                    std::function<void ()> seal = {}) const;
     task_t<result_t<void>> open_local_actor_handoff (actor_ref_t actor_ref,
                                                      std::string expected_source_transfer = {});
+    task_t<void> track_reserved_actor (actor_ref_t actor);
     void cancel_local_actor_handoff (const actor_ref_t &actor_ref);
     // In-flight handoff (spot-actor §10): drains the packets preserved while the
     // actor was moving, in arrival order. The commit path calls this once to fill
@@ -1817,7 +1858,8 @@ class spot_node_runtime_t
       std::shared_ptr<actor_dispatch_admission_token_t> admission_token = {},
       std::shared_ptr<runtime::serial_application_record_t> application_record = {},
       spot_handler_registry_t::actor_queue_dispatch_t actor_queue_dispatch =
-        spot_handler_registry_t::actor_queue_dispatch_t::acquire);
+        spot_handler_registry_t::actor_queue_dispatch_t::acquire,
+      std::optional<handoff_identity_t> accepted_handoff = std::nullopt);
     task_t<zlink::message_t> notify_actor_disconnected_erased (void *instance,
                                                                std::type_index actor_type,
                                                                actor_gateway_runtime_t gateway,
@@ -1847,11 +1889,14 @@ class spot_node_runtime_t
       std::shared_ptr<spot_node_builder_state_t> state,
       std::optional<std::chrono::steady_clock::time_point> next);
     friend struct spot_node_runtime_test_access_t;
+
+    template <typename Work> auto read_on_lane (Work work) const;
     std::shared_ptr<runtime::serial_execution_queue_t>
     execution_queue_on_lane (const runtime::stateful::object_ref_t &object);
     result_t<bool> validate_local_actor_release_on_lane (const actor_ref_t &actor_ref) const;
-    result_t<bool> release_local_actor_on_lane (const actor_ref_t &actor_ref);
-    void erase_local_actor_on_lane (const actor_ref_t &actor_ref);
+    result_t<bool> release_local_actor_on_lane (const actor_ref_t &actor_ref,
+                                                framework_error_kind_t disposal);
+    void erase_local_actor_on_lane (const actor_ref_t &actor_ref, framework_error_kind_t disposal);
     task_t<void>
     finish_actor_destroy (actor_ref_t actor,
                           std::shared_ptr<spot_node_builder_state_t::actor_destroy_t> operation);
@@ -1904,11 +1949,11 @@ class spot_node_runtime_t
         return std::string (actor_type) + ":" + std::string (actor_id);
     }
 
-    /* `refuse_destroyed` re-checks the destroy tombstone in the same lane turn
-     * that installs, so a destroy landing inside the factory window cannot be
-     * resurrected by a late install; the caller then reports the actor as
-     * destroyed. Join paths pass false: a join legitimately recreates a
-     * destroyed actor in a new generation and clears the tombstone on commit. */
+    /* `refuse_destroyed` checks the generation and destroy tombstone in the
+     * install turn. A cancelled initial Entry join cannot publish its late
+     * factory result after the pending Actor was discarded. Relocation may
+     * recreate an Actor for an accepted transfer and clears its tombstone
+     * when the membership is committed. */
     std::shared_ptr<void> install_actor_instance (const actor_ref_t &actor_ref,
                                                   const std::string &key,
                                                   std::shared_ptr<void> instance,

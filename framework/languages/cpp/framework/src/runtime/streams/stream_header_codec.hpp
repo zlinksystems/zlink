@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include <zlink/detail/stream_unreliable_header.hpp>
+
 #include <zlink/Contracts/Messaging/message.hpp>
 #include <zlink/framework/contracts/errors/result.hpp>
 #include <zlink/framework/contracts/streams/stream.hpp>
@@ -27,6 +29,7 @@ struct stream_header_fields_t
     std::optional<std::string_view> flow_id;
     std::optional<flow_origin_t> flow_origin;
     std::optional<std::uint16_t> actor_slot;
+    std::optional<zlink::detail::stream_wire::unreliable_fields_t> unreliable = std::nullopt;
 };
 
 // Borrows sender fields only for the synchronous measure/write call.
@@ -40,7 +43,8 @@ struct stream_header_view_t : stream_header_fields_t
 result_t<stream_header_fields_t> decode_stream_header_view (
   std::span<const std::byte> bytes,
   bool capture_flow,
-  const std::function<void (std::string_view, std::string_view)> &on_metadata);
+  const std::function<void (std::string_view, std::string_view)> &on_metadata,
+  bool *forbidden_datagram_kind = nullptr);
 
 void propagate_stream_header_flow (stream_header_view_t &header);
 result_t<zlink::message_t> encode_stream_header_message (const stream_header_view_t &header);

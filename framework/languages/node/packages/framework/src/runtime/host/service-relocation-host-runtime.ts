@@ -1,4 +1,4 @@
-import { ZLINK_MAX_SEND_TIMEOUT_MS } from '../../contracts/Configuration/SendTimeoutValidation';
+import { scheduleDeadline } from '../execution/deadline-timer';
 import { logDiagnostic, type ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import {
   relocationReplyDataLost,
@@ -205,7 +205,7 @@ import {
   compareInventoryAuthorityKeys,
   encodeMembershipMutation,
   standaloneActorInventoryDigest,
-  ZLinkAggregateInventoryError,
+  isAggregateInventoryFailure,
   type StoredAggregateInventoryEntry
 } from '../locations/aggregate-inventory-store';
 import { decodeAuthorityKey, encodeAuthorityKey } from '../locations/authority-key-codec';
@@ -376,7 +376,7 @@ interface LocalStage {
   cutoverReceived: boolean;
   /** Boundary relay records buffered until cutover (or fallback) applies them. */
   readonly boundaryRelay: ServiceMaintenanceRelocationData[];
-  fallback?: ReturnType<typeof setTimeout>;
+  fallback?: ReturnType<typeof scheduleDeadline>;
   finalize?: Promise<void>;
   terminal?: Promise<void>;
   /** The Restore's activation admission (MeshNode §5.1); held until target commit or abort. */
@@ -405,7 +405,7 @@ interface SourceCutoverWindow {
   /** The ready route used to submit the retained batch. */
   submittedRouteGeneration?: bigint;
   readonly cutoverSubmittedAtMs: number;
-  followTimer?: ReturnType<typeof setTimeout>;
+  followTimer?: ReturnType<typeof scheduleDeadline>;
   windowClosed: boolean;
   followExpired: boolean;
 }
@@ -493,7 +493,7 @@ interface PendingSessionRelocation {
   readonly promise: Promise<ServiceSessionRelocationSealed>;
   readonly resolve: (response: ServiceSessionRelocationSealed) => void;
   readonly reject: (error: unknown) => void;
-  deadlineTimer?: ReturnType<typeof setTimeout>;
+  deadlineTimer?: ReturnType<typeof scheduleDeadline>;
 }
 
 interface TerminalSessionRelocationControl {
@@ -756,7 +756,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     this.targetReadyFailures.clear();
     this.targetReadyResponses.clear();
     for (const window of this.sourceCutoverWindows.values()) {
-      if (window.followTimer !== undefined) clearTimeout(window.followTimer);
+      if (window.followTimer !== undefined) window.followTimer.cancel();
     }
     const hadSourceWindows = this.sourceCutoverWindows.size !== 0;
     this.sourceCutoverWindows.clear();
@@ -769,7 +769,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
     this.pendingReplyRelays.clear();
     for (const pending of this.pendingSessionRelocations.values()) {
-      if (pending.deadlineTimer !== undefined) clearTimeout(pending.deadlineTimer);
+      if (pending.deadlineTimer !== undefined) pending.deadlineTimer.cancel();
       pending.reject(stopped);
     }
     this.pendingSessionRelocations.clear();
@@ -809,7 +809,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     );
     const results = await Promise.allSettled(
       [...this.targetStages.entries()].map(([stagingId, stage]) => {
-        if (stage.fallback !== undefined) clearTimeout(stage.fallback);
+        if (stage.fallback !== undefined) stage.fallback.cancel();
         return stage.lane.finally(() => {
           if (stage.phase === 'failed') return stage.finalize;
           if (this.targetStageSealed(stage)) {
@@ -1564,7 +1564,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       settled = true;
       const current = this.pendingSessionRelocations.get(key);
       if (current === pending) {
-        if (current.deadlineTimer !== undefined) clearTimeout(current.deadlineTimer);
+        if (current.deadlineTimer !== undefined) current.deadlineTimer.cancel();
         this.pendingSessionRelocations.delete(key);
       }
       if (abortListener !== undefined) {
@@ -1637,7 +1637,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       reject: (error) => finish(() => rejectPromise(error))
     };
     this.pendingSessionRelocations.set(key, pending);
-    pending.deadlineTimer = setTimeout(
+    pending.deadlineTimer = scheduleDeadline(
       () =>
         pending.reject(
           createInternalFrameworkException(
@@ -2154,6 +2154,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         undefined,
         undefined,
         relocationMetric,
+        {
+          startedAt: interruptionStartedAt,
+          executionMode: kind === 'user_spot' ? 'spot_wide' : undefined
+        },
         freezeIngress
       );
     } catch (error) {
@@ -2170,14 +2174,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     } finally {
       this.completeSourceRelocationMetric(relocationMetric);
       this.sourceRelocationIds.delete(aggregateId);
-      if (interruptionStartedAt !== undefined) {
-        this.recordRelocationInterruption(
-          meshName,
-          kind,
-          kind === 'user_spot' ? 'spot_wide' : undefined,
-          interruptionStartedAt
-        );
-      }
     }
   }
 
@@ -2313,14 +2309,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         sessions,
         advertisedReceiveChunkLimitBytes,
         deadlineAtMs,
-        relocationMetric
+        relocationMetric,
+        { startedAt: interruptionStartedAt }
       );
     } finally {
       this.completeSourceRelocationMetric(relocationMetric);
       if (aggregateIdOverride === undefined) this.sourceRelocationIds.delete(aggregateId);
-      if (interruptionStartedAt !== undefined) {
-        this.recordRelocationInterruption(meshName, 'actor', undefined, interruptionStartedAt);
-      }
     }
   }
 
@@ -2461,19 +2455,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         [],
         undefined,
         undefined,
-        relocationMetric
+        relocationMetric,
+        { startedAt: interruptionStartedAt, executionMode: 'per_actor' }
       );
     } finally {
       this.completeSourceRelocationMetric(relocationMetric);
       this.sourceRelocationIds.delete(aggregateId);
-      if (interruptionStartedAt !== undefined) {
-        this.recordRelocationInterruption(
-          meshName,
-          'user_spot',
-          'per_actor',
-          interruptionStartedAt
-        );
-      }
     }
   }
 
@@ -2861,6 +2848,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     advertisedReceiveChunkLimitBytes?: number,
     controlDeadlineAtMs = performance.now() + RELOCATION_OPERATION_TIMEOUT_MS,
     relocationMetric?: ZLinkRelocationMetricOperation,
+    interruption?: {
+      readonly startedAt: number | undefined;
+      readonly executionMode?: 'spot_wide' | 'per_actor';
+    },
     freezeSpotRelay?: () => Promise<readonly ServiceWireFrozenRecord[]>
   ): Promise<void> {
     if (isRelocationDebugEnabled()) {
@@ -3072,7 +3063,19 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           for (const record of boundaryBatch) {
             await this.submitControlFrame(meshName, target.rid, record.frame, 'relay');
           }
-          await this.submitControlFrame(meshName, target.rid, cutoverFrame, 'cutover');
+          try {
+            await this.submitControlFrame(meshName, target.rid, cutoverFrame, 'cutover');
+          } finally {
+            // S1 is the one-way submit terminal (host relocation §8).
+            if (interruption?.startedAt !== undefined) {
+              this.recordRelocationInterruption(
+                meshName,
+                primary.allocation.objectKind,
+                interruption.executionMode,
+                interruption.startedAt
+              );
+            }
+          }
         } catch (error) {
           if (!durableRequestCanReplay(error)) throw error;
           this.diagnostic('warn', '[zlink.runtime.relocation.cutover_submit_failed]', {
@@ -3367,7 +3370,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const wasQuiescent = this.isSafeToShutdown();
     this.sourceCutoverWindows.set(relocationKey, window);
     if (wasQuiescent) this.options.sourceQuiescenceChanged?.();
-    window.followTimer = setTimeout(() => {
+    window.followTimer = scheduleDeadline(() => {
       window.followExpired = true;
       // S1→S4 route convergence: the span the source must keep its Message
       // Follow route (spec 30 §7.1).
@@ -3846,7 +3849,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           handoffId,
           receivedAtMs,
           {
-            remainingMs: Math.max(1, Math.min(ZLINK_MAX_SEND_TIMEOUT_MS, remainingMs)),
+            remainingMs: Math.max(1, remainingMs),
             expire: () => pendingAssembly.assembly.fail(assemblyDeadline())
           }
         );
@@ -3998,7 +4001,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   private armTargetCutoverFallback(meshName: string, stagingId: string): void {
     const stage = this.targetStages.get(stagingId);
     if (stage === undefined || stage.fallback !== undefined || stage.finalize !== undefined) return;
-    stage.fallback = setTimeout(() => {
+    stage.fallback = scheduleDeadline(() => {
       if (stage.finalize !== undefined) return;
       this.diagnostic('warn', '[zlink.runtime.relocation.cutover_timeout]', {
         detail: { stagingId }
@@ -4059,7 +4062,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     // A settlement started by the cutover wait Warning is still reading the
     // Store; it submits the CAS on its next round now that cutover verified.
     if (stage.finalize !== undefined) return;
-    if (stage.fallback !== undefined) clearTimeout(stage.fallback);
+    if (stage.fallback !== undefined) stage.fallback.cancel();
     // A one-way cutover starts the existing attempt; the control receiver must
     // remain available for the request-result ACKs that complete that attempt.
     void this.beginTargetFinalize(meshName, stagingId, stage, signal).catch((error) =>
@@ -5296,7 +5299,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   }
 
   private async abortTargetStage(stage: LocalStage, signal?: AbortSignal): Promise<void> {
-    if (stage.fallback !== undefined) clearTimeout(stage.fallback);
+    if (stage.fallback !== undefined) stage.fallback.cancel();
     stage.releaseActivation();
     const failures: unknown[] = [];
     try {
@@ -5713,7 +5716,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           signal
         );
       } catch (error) {
-        if (!(error instanceof ZLinkAggregateInventoryError)) throw error;
+        if (!isAggregateInventoryFailure(error)) throw error;
         throw new ServiceRelocationDataLostError(error.message);
       }
     }

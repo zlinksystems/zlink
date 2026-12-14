@@ -165,11 +165,7 @@ async function startTarget() {
     clearRemoteActorPacketTarget() {}
   });
   const session = new ZLinkNativeFallbackBoundSession({
-    runtime: {
-      async submitLocalBoundSession() {
-        return { status: ZLinkSubmitStatus.TargetNotFound };
-      }
-    },
+    runtime: new framework.ZLinkStreamBindingRuntime(),
     routedTransport: {
       async submitInfrastructure(_channel, _rid, _packetName, payload) {
         const response = await sendBoundSession(port, payload);

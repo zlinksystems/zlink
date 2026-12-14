@@ -243,7 +243,7 @@ export class ZLinkChannelOutboundOperations {
         (raw) => {
           const replyParts = raw as readonly Message[];
           try {
-            return decodeChannelReply<TReply>(replyParts, this.codecs);
+            return decodeChannelReply<TReply>(replyParts, this.codecs, operation.replyType);
           } finally {
             closeMessages(replyParts);
           }
@@ -518,7 +518,7 @@ export class ZLinkChannelOutboundOperations {
         (raw) => {
           const replyParts = raw as readonly Message[];
           try {
-            return decodeChannelReply<TReply>(replyParts, this.codecs);
+            return decodeChannelReply<TReply>(replyParts, this.codecs, operation.replyType);
           } finally {
             closeMessages(replyParts);
           }

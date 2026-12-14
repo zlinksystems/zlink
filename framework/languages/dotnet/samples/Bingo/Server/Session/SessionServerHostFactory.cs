@@ -4,7 +4,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Zlink.Framework.AspNetCore;
-using Zlink.Framework.Codecs.Protobuf;
 using Zlink.Framework.Contracts.Dispatch;
 using Zlink.Framework.Locations.Redis;
 using Zlink.Samples.Logging;
@@ -37,7 +36,6 @@ public static class SessionServerHostFactory
             );
             options.ConfigureDispatch().Diagnostics.SetLevel(configuration.DiagnosticsLevel);
             options.AddHandlersFromAssemblyOf(typeof(SessionServerHostFactory));
-            options.Codecs.Use(ZLinkProtobufCodec.Default);
             // --8<-- [start:doc-bingo-session-register]
             options
                 .AddRouteMesh(SampleNames.PlayMeshName)

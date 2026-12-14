@@ -342,7 +342,6 @@ final class ZLinkDefaultSpotContextTest {
         AtomicReference<CompletionStage<Boolean>> requested = new AtomicReference<>();
         context.enqueueActorDispatch(
                         "first",
-                        0,
                         () -> {
                             requested.set(context.close());
                             return CompletableFuture.completedFuture(null);
@@ -415,11 +414,11 @@ final class ZLinkDefaultSpotContextTest {
                     .toCompletableFuture()
                     .join();
             host.userContext(ZLinkUserSpotExecutionMode.PER_ACTOR)
-                    .enqueueActorDispatch("actor", 0, callback, null, null, null)
+                    .enqueueActorDispatch("actor", callback, null, null, null)
                     .toCompletableFuture()
                     .join();
             host.entryContext()
-                    .enqueueActorDispatch("actor", 0, callback, null, null, null)
+                    .enqueueActorDispatch("actor", callback, null, null, null)
                     .toCompletableFuture()
                     .join();
             host.instanceContext(workers)
@@ -471,7 +470,6 @@ final class ZLinkDefaultSpotContextTest {
         CompletionStage<Void> first =
                 context.enqueueActorDispatch(
                         "actor-a",
-                        17,
                         () -> {
                             var execution =
                                     ZLinkSuspendInvocationContext.currentApplicationExecution();
@@ -488,7 +486,6 @@ final class ZLinkDefaultSpotContextTest {
         CompletionStage<Void> second =
                 context.enqueueActorDispatch(
                         "actor-a",
-                        19,
                         () -> {
                             secondStarted.complete(null);
                             return CompletableFuture.completedFuture(null);
@@ -514,7 +511,6 @@ final class ZLinkDefaultSpotContextTest {
         CompletionStage<Void> first =
                 context.enqueueActorDispatch(
                         "actor-a",
-                        23,
                         () -> {
                             assertEquals(
                                     "actor-a",
@@ -533,7 +529,6 @@ final class ZLinkDefaultSpotContextTest {
         CompletionStage<Void> second =
                 context.enqueueActorDispatch(
                         "actor-b",
-                        29,
                         () -> {
                             secondStarted.complete(null);
                             return CompletableFuture.completedFuture(null);
@@ -559,7 +554,6 @@ final class ZLinkDefaultSpotContextTest {
                         () ->
                                 context.enqueueActorDispatch(
                                         "actor-a",
-                                        31,
                                         () -> {
                                             var execution =
                                                     ZLinkSuspendInvocationContext
@@ -592,7 +586,6 @@ final class ZLinkDefaultSpotContextTest {
             CompletionStage<Void> first =
                     context.enqueueActorDispatch(
                             "actor-a",
-                            0,
                             () -> {
                                 int active = activeCallbacks.incrementAndGet();
                                 maximumActiveCallbacks.accumulateAndGet(active, Math::max);
@@ -608,7 +601,6 @@ final class ZLinkDefaultSpotContextTest {
             CompletionStage<Void> second =
                     context.enqueueActorDispatch(
                             "actor-b",
-                            0,
                             () -> {
                                 int active = activeCallbacks.incrementAndGet();
                                 maximumActiveCallbacks.accumulateAndGet(active, Math::max);
@@ -967,7 +959,6 @@ final class ZLinkDefaultSpotContextTest {
                             () ->
                                     context.enqueueActorDispatch(
                                             "actor-a",
-                                            37,
                                             () -> {
                                                 var execution =
                                                         ZLinkSuspendInvocationContext
@@ -986,7 +977,6 @@ final class ZLinkDefaultSpotContextTest {
             CompletionStage<Void> second =
                     context.enqueueActorDispatch(
                             "actor-b",
-                            41,
                             () -> {
                                 secondStarted.complete(null);
                                 return CompletableFuture.completedFuture(null);
@@ -1019,7 +1009,6 @@ final class ZLinkDefaultSpotContextTest {
             CompletionStage<Void> active =
                     context.enqueueActorDispatch(
                             "actor-a",
-                            0,
                             () -> {
                                 handle.set(
                                         ZLinkSerialExecutionQueue
@@ -1072,7 +1061,6 @@ final class ZLinkDefaultSpotContextTest {
         CompletionStage<Void> first =
                 context.enqueueActorDispatch(
                         "actor-entry",
-                        11,
                         () -> {
                             var execution =
                                     ZLinkSuspendInvocationContext.currentApplicationExecution();
@@ -1088,7 +1076,6 @@ final class ZLinkDefaultSpotContextTest {
         CompletionStage<Void> second =
                 context.enqueueActorDispatch(
                         "actor-entry",
-                        13,
                         () -> {
                             secondStarted.complete(null);
                             return CompletableFuture.completedFuture(null);
@@ -1303,14 +1290,13 @@ final class ZLinkDefaultSpotContextTest {
         CompletionStage<Void> enqueueActorDispatch(
                 ZLinkActorDispatchTarget target,
                 String actorId,
-                long payloadBytes,
                 Supplier<CompletionStage<Void>> operation,
                 Runnable release,
                 CompletableFuture<Void> admission,
                 systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived header,
                 Message payload) {
             actorDispatchSubmissions.incrementAndGet();
-            return target.executeActor(actorId, payloadBytes, operation, admission);
+            return target.executeActor(actorId, operation, admission);
         }
 
         @Override

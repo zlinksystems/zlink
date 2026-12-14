@@ -284,6 +284,7 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
                                 fixture("actor-join-request-v1.json")
                                         .at("/valid/1/framesHex/1")
                                         .asText());
+        int fixturesExercised = 0;
         int canonicalCount = 0;
         int malformedCount = 0;
         for (JsonNode indexed : fixtures) {
@@ -356,7 +357,9 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
                             file + ":" + malformed.path("name").asText());
                 }
             }
+            fixturesExercised++;
         }
+        assertEquals(fixtures.size(), fixturesExercised);
         assertEquals(14, canonicalCount);
         assertEquals(19, malformedCount);
         JsonNode operationCases = fixtureIndex().path("operationCases");
@@ -403,6 +406,9 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
         for (Map.Entry<String, Set<String>> pair : boundaryPairs.entrySet()) {
             assertEquals(Set.of("accept", "reject"), pair.getValue(), pair.getKey());
         }
+        System.out.printf(
+                "Service-wire conformance exercised %d indexed fixtures (command 36 head and payload)%n",
+                fixturesExercised);
     }
 
     private static void assertOperationCaseAccepted(

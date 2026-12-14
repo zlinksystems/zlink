@@ -177,6 +177,10 @@ class mailbox_callback_t
     mailbox_callback_t (std::shared_ptr<std::atomic_bool> retained) : _value (std::move (retained))
     {
     }
+    mailbox_callback_t (std::shared_ptr<serial_application_record_t> accepted) :
+        _value (std::move (accepted))
+    {
+    }
     template <typename Callback>
         requires (!std::same_as<std::remove_cvref_t<Callback>, mailbox_callback_t>
                   && std::invocable<Callback &>)
@@ -197,6 +201,9 @@ class mailbox_callback_t
               if constexpr (std::same_as<std::decay_t<decltype (value)>,
                                          std::shared_ptr<std::atomic_bool>>)
                   value->store (true, std::memory_order_release);
+              else if constexpr (std::same_as<std::decay_t<decltype (value)>,
+                                              std::shared_ptr<serial_application_record_t>>)
+                  release_native_claim (*value);
               else
                   (void) value ();
           },
@@ -205,9 +212,11 @@ class mailbox_callback_t
 
   private:
     friend struct public_host_runtime_test_access_t;
+    static void release_native_claim (serial_application_record_t &accepted);
     std::variant<std::function<void ()>,
                  mesh::service_mailbox_settlement_t,
-                 std::shared_ptr<std::atomic_bool>>
+                 std::shared_ptr<std::atomic_bool>,
+                 std::shared_ptr<serial_application_record_t>>
       _value;
 };
 

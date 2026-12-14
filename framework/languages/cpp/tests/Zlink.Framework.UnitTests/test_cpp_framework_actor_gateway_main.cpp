@@ -84,6 +84,8 @@ int main (int argc, char **argv)
           const auto run :
           {relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_atomically,
            bound_session_push_detaches_before_direct_sink_entry,
+           reliable_remote_bound_session_push_waits_for_local_transport,
+           reliable_native_bound_session_push_waits_for_stream_writer,
            admitted_bound_session_delivery_keeps_original_session_after_rebind,
            common_session_disconnect_uses_actor_packet_route,
            join_completion_callback_failure_is_reported}) {
@@ -105,8 +107,8 @@ int main (int argc, char **argv)
                         return result;
         for (const auto cause :
              {"disconnect_stale_target", "disconnect_no_handler", "application_not_found",
-              "request_no_handler", "follow", "park", "replay_stale_target", "replay_no_handler",
-              "replay_invalid_context", "replay_invalid_header"})
+              "request_no_handler", "private_queue_stop", "follow", "park", "replay_stale_target",
+              "replay_no_handler", "replay_invalid_context", "replay_invalid_header"})
             if (const auto result =
                   actor_native_terminal_cause (cause, message_flow_log_mode_t::normal, true);
                 result != 0)
@@ -230,6 +232,12 @@ int main (int argc, char **argv)
             std::cerr << test << " result=" << result << '\n';
             return result;
         }
+        if (test == "--handoff-bytes")
+            return local_relay_preserves_handoff_request_route (true, false, true);
+        if (test == "--handoff-races")
+            return native_handoff_terminal_races ();
+        if (test == "--handoff-alloc")
+            return stable_actor_dispatch_skips_handoff_metadata_allocations ();
         if (test == "--native-relay-route")
             return local_relay_preserves_handoff_request_route (true);
         if (test == "--native-relay-operation")
@@ -371,9 +379,21 @@ int main (int argc, char **argv)
         reconnect != 0) {
         return 240 + reconnect;
     }
+    if (const auto slotless = slotless_terminal_reply_is_submitted_without_slot_lookup ();
+        slotless != 0) {
+        return 230 + slotless;
+    }
     if (const auto detached = bound_session_push_detaches_before_direct_sink_entry ();
         detached != 0) {
         return 220 + detached;
+    }
+    if (const auto remote = reliable_remote_bound_session_push_waits_for_local_transport ();
+        remote != 0) {
+        return 220 + remote;
+    }
+    if (const auto native = reliable_native_bound_session_push_waits_for_stream_writer ();
+        native != 0) {
+        return 225 + native;
     }
     if (const auto admitted =
           admitted_bound_session_delivery_keeps_original_session_after_rebind ();

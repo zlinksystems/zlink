@@ -299,7 +299,6 @@ internal sealed class CompletionOwner
     private CompletionDrainResult DrainCore()
     {
         var processed = 0;
-        var requests = 0;
         while (true)
         {
             ZlinkCompletion completion = default;
@@ -323,7 +322,7 @@ internal sealed class CompletionOwner
                         _retries.Clear();
                     }
                 }
-                return new CompletionDrainResult(processed, requests);
+                return new CompletionDrainResult(processed);
             }
             if ((RecvResult)rc != RecvResult.Ok)
             {
@@ -334,8 +333,7 @@ internal sealed class CompletionOwner
 
             try
             {
-                if (Capture(ref completion))
-                    requests++;
+                Capture(ref completion);
             }
             finally
             {
@@ -360,13 +358,12 @@ internal sealed class CompletionOwner
         }
     }
 
-    private bool Capture(ref ZlinkCompletion completion)
+    private void Capture(ref ZlinkCompletion completion)
     {
         CompletionEntry? entry;
         lock (_sync)
             _entries.TryGetValue(completion.UserContext, out entry);
         entry?.Capture(ref completion);
-        return completion.Kind == CompletionKind.Request;
     }
 
     // Core close is fail-fast: it returns EBUSY while another call is in
@@ -1400,5 +1397,4 @@ internal sealed class CompletionOwner
     }
 }
 
-internal readonly record struct CompletionDrainResult(
-    int TotalCount, int RequestCount);
+internal readonly record struct CompletionDrainResult(int TotalCount);

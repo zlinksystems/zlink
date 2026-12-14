@@ -16,10 +16,7 @@ import type {
   ZLinkMessageContext
 } from '@zlink-systems/framework';
 import type { PlayerActor as PlayerActorType } from '../../../Actors/player-actor';
-import type {
-  MatchBingoApiRes,
-  MatchBingoReq
-} from '../../../../../../../Shared/Contracts/messages';
+import { MatchBingoApiRes, MatchBingoReq } from '../../../../../../../Shared/Contracts/messages';
 
 @zlinkEntrySpotActorRequestHandler({
   actor: () => PlayerActor,
@@ -32,6 +29,8 @@ class MatchBingoActorHandler implements ZLinkEntrySpotActorRequestHandler<
   MatchBingoReq,
   MatchBingoRes
 > {
+  static readonly messageType = () => MatchBingoReq;
+
   constructor(@Inject(ZLINK_CHANNEL_CLIENT) private readonly channels: ZLinkChannelClient) {}
 
   async handle(
@@ -52,7 +51,7 @@ class MatchBingoActorHandler implements ZLinkEntrySpotActorRequestHandler<
         })
       )
       .timeout(SampleTimings.requestTimeout)
-      .submit<MatchBingoApiRes>();
+      .submit(MatchBingoApiRes);
     actor.context
       .joinSpot(
         matched.roomId,

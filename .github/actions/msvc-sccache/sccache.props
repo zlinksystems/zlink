@@ -9,9 +9,14 @@
     <MultiProcMaxCount>2</MultiProcMaxCount>
     <TrackFileAccess>false</TrackFileAccess>
   </PropertyGroup>
+  <!-- sccache cannot cache /Zi (shared PDB), so debug information stays in
+       each object (/Z7). Release carries none: with /Z7 every object repeats
+       the debug types and zlink_framework.lib passed the 4 GiB archive limit
+       (LNK1248, #110). -->
   <ItemDefinitionGroup>
     <ClCompile>
       <DebugInformationFormat>OldStyle</DebugInformationFormat>
+      <DebugInformationFormat Condition="'$(Configuration)' == 'Release'">None</DebugInformationFormat>
       <MultiProcessorCompilation>false</MultiProcessorCompilation>
     </ClCompile>
   </ItemDefinitionGroup>

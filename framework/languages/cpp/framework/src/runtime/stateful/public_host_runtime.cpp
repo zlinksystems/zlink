@@ -5,6 +5,7 @@
 
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/dispatch/receive_batch_budget.hpp"
 #include "runtime/execution/serial_application_record.hpp"
@@ -22,7 +23,6 @@
 #include <cassert>
 #include <exception>
 #include <functional>
-#include <iostream>
 #include <runtime/locations/location_repository.hpp>
 #include <service_wire_codec_application.hpp>
 #include <service_wire_constants.hpp>
@@ -36,6 +36,11 @@
 
 namespace zlink::framework::runtime::host
 {
+
+void mailbox_callback_t::release_native_claim (serial_application_record_t &accepted)
+{
+    accepted.release_native_claim ();
+}
 
 namespace public_host_runtime_detail
 {
@@ -86,7 +91,8 @@ std::pair<std::uint32_t, std::uint32_t> stateful_failure_pair (stateful::statefu
 
 void trace_mesh_host_enabled (std::string_view stage, std::string_view detail)
 {
-    std::cerr << "zlink mesh-host stage=" << stage << " " << detail << '\n';
+    ::zlink::framework::detail::format_diagnostic_stderr (
+      [&] (std::ostream &line) { line << "zlink mesh-host stage=" << stage << " " << detail; });
 }
 
 bool is_actor_application (record_kind_t kind)
@@ -303,7 +309,7 @@ struct application_claim_batch_t
     std::size_t handed_off = 0;
 
     void handoff (const ready_record_t &ready,
-                  const receive_record_t &record,
+                  receive_record_t &record,
                   std::vector<zlink::message_t> parts,
                   application_job_queue_t::permit_t permit)
     {
@@ -567,7 +573,8 @@ void public_host_runtime_t::configure_bound_session_operations (
     _lifecycle_configuration_lane.run_sync ([&] {
         if (_started)
             throw std::logic_error ("bound Session operations must be configured before start");
-        _bound_session_operations = std::move (operations);
+        _bound_session_operations =
+          std::make_shared<const bound_session_operations_t> (std::move (operations));
     });
 }
 
@@ -780,47 +787,30 @@ stateful::stream_session_registry_t &public_host_runtime_t::sessions () noexcept
     return _sessions;
 }
 
-task_t<bool> public_host_runtime_t::dispatch_bound_session_send (
-  const mesh::service_mailbox_record_t &mailbox_record)
+task_t<bool>
+public_host_runtime_t::dispatch_bound_session_send (mesh::service_mailbox_record_t &mailbox_record)
 {
-    if (mailbox_record.parts ().size () != 2)
+    handler_entry_t entry (std::exchange (mailbox_record.before_application_handler, {}),
+                           mailbox_record.application_permit
+                             ? std::move (*mailbox_record.application_permit)
+                             : application_job_queue_t::permit_t{});
+    auto *push = mailbox_record.application.bound_session_push ();
+    if (!push)
         co_return false;
-    const auto record = protocol::decode_bound_session_send (
-      protocol::message_bytes (mailbox_record.parts ().front ()));
-    if (mailbox_record.source_routing_id != record.actor.target_node_routing_id
-        || mailbox_record.source_node_generation == 0
-        || mailbox_record.source_node_generation != record.actor.target_node_generation)
-        co_return false;
-    bound_session_operations_t operations;
-    _lifecycle_configuration_lane.run_sync ([&] { operations = _bound_session_operations; });
-    if (!operations.capture_send && !operations.send)
-        co_return false;
-    const auto application = protocol::decode_application_payload (
-      protocol::message_bytes (mailbox_record.parts ().back ()), capture_flow ());
-    auto parts = protocol::decode_application_parts (application);
-    bound_session_operations_t::delivery_capability_t delivery;
-    std::optional<task_t<stateful::stateful_error_t>> submitted;
-    const auto admitted = _sessions.capture_outbound (
+    const auto &record = push->head;
+    auto operations =
+      _lifecycle_configuration_lane.run_sync ([&] { return _bound_session_operations; });
+    const auto submitted = co_await _sessions.submit_outbound (
       record.actor.actor_id, record.actor.object_generation, record.expected_binding_generation,
-      [&] {
-          if (operations.capture_send) {
-              auto capability = operations.capture_send (record);
-              if (!capability)
-                  return false;
-              delivery = std::move (*capability);
-          } else {
-              delivery = [operations, record] (std::vector<zlink::message_t> payload) {
-                  return task_t<stateful::stateful_error_t> (
-                    result_t<stateful::stateful_error_t>::success (
-                      operations.send (record, std::move (payload))));
-              };
-          }
-          submitted.emplace (delivery (std::move (parts)));
-          return true;
+      _options.mesh.dispatch, [&] (const stateful::stream_binding_t &binding, auto *reason) {
+          entry ();
+          if (operations)
+              return operations->send (record, binding, mailbox_record.take_bound_session_frame (),
+                                       reason);
+          return task_t<void> (detail::boundary_failure<void> (
+            detail::boundary_error_t::disconnected, "Session writer is not configured"));
       });
-    if (admitted != stateful::stateful_error_t::none)
-        co_return false;
-    co_return (co_await *submitted) == stateful::stateful_error_t::none;
+    co_return static_cast<bool> (submitted);
 }
 
 task_t<std::size_t>
@@ -1103,6 +1093,7 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
 {
     auto delivery = std::optional<stateful::stateful_delivery_t>{std::move (claimed)};
     receive_record_t record;
+    std::shared_ptr<serial_application_record_t> application_record;
     try {
         const auto &frozen = delivery->frozen;
         ready_record_t owner;
@@ -1150,25 +1141,26 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
         } else {
             owner.spot_id = object.key;
         }
-        auto application_record = delivery->application_record;
         const auto sequence = delivery->turn.sequence;
         const auto adopt = [&] (auto &&decode_parts, auto &&assign_payload) {
             auto parts = decode_parts ();
-            if (application_record && application_record->admission.durable ()) {
-                auto previous = std::move (application_record);
-                application_record = std::make_shared<runtime::serial_application_record_t> ();
-                application_record->admission = std::move (previous->admission);
-                application_record->native_reply = std::move (previous->native_reply);
+            auto accepted = delivery->application_record;
+            if (accepted && accepted->admission.durable ()) {
+                auto previous = std::move (accepted);
+                accepted = std::make_shared<runtime::serial_application_record_t> ();
+                accepted->admission = std::move (previous->admission);
+                accepted->native_reply = std::move (previous->native_reply);
+                accepted->actor_handoff_identity = std::move (previous->actor_handoff_identity);
                 previous->admission.reservation
                   .emplace<serial_application_admission_t::initial_t> ();
-            } else if (!application_record) {
-                application_record = std::make_shared<runtime::serial_application_record_t> ();
+            } else if (!accepted) {
+                accepted = std::make_shared<runtime::serial_application_record_t> ();
             }
-            application_record->admission.jobs = _options.mesh.application_jobs;
-            assign_payload (*application_record, parts);
-            if (!application_record->transferred) {
-                application_record->transferred = [weak = weak_from_this (),
-                                                   owner = delivery->owner, sequence] {
+            accepted->admission.jobs = _options.mesh.application_jobs;
+            assign_payload (*accepted, parts);
+            if (!accepted->transferred) {
+                accepted->transferred = [weak = weak_from_this (), owner = delivery->owner,
+                                         sequence] {
                     if (const auto host = weak.lock ()) {
                         if (owner.kind == stateful::object_kind_t::actor) {
                             (void) host->_stateful_dispatch->transfer_application_claim (owner,
@@ -1190,7 +1182,8 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
                     }
                 };
             }
-            record.application_record = application_record;
+            record.application_record = accepted;
+            application_record = std::move (accepted);
             return parts;
         };
         auto parts = with_accepted_application (
@@ -1270,48 +1263,44 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
                 return false;
             }
         };
-        if (application_record)
-            application_record->native_reply = finish;
-        record.complete_stateful_dispatch = [finish, application_record] {
-            // A transferred payload keeps its native terminal until the FIFO
-            // that owns the accepted record settles it, including after abort.
-            if (application_record && !application_record->transferred)
-                return;
-            (void) finish (std::nullopt);
-        };
+
         if (delivery->request) {
+            application_record->native_reply = finish;
             record.reply_token.host = weak_from_this ();
-            record.reply_token.local_reply =
-              [finish, application_record] (const std::vector<zlink::message_t> &parts) {
-                  // Retain the accepted payload until its original token settles.
-                  std::optional<protocol::application_payload_t> reply;
-                  try {
-                      reply = protocol::application_payload_t::from_parts (parts);
-                  }
-                  catch (...) {
-                      (void) finish (std::nullopt, std::current_exception ());
-                      return false;
-                  }
-                  return finish (std::move (reply));
-              };
+            record.reply_token.local_reply = [finish = std::move (finish), application_record] (
+                                               const std::vector<zlink::message_t> &parts) {
+                // Retain the accepted payload until its original token settles.
+                std::optional<protocol::application_payload_t> reply;
+                try {
+                    reply = protocol::application_payload_t::from_parts (parts);
+                }
+                catch (...) {
+                    (void) finish (std::nullopt, std::current_exception ());
+                    return false;
+                }
+                return finish (std::move (reply));
+            };
+        } else {
+            application_record->native_reply = std::move (finish);
         }
+        record.complete_stateful_dispatch = [application_record] {
+            application_record->settle_native_dispatch ();
+        };
         dispatch (owner, record, std::move (parts), {});
         return true;
     }
     catch (...) {
         report_stateful_dispatch_error (_options.mesh.dispatch, *delivery,
-                                        std::current_exception (),
-                                        record.application_record.get ());
+                                        std::current_exception (), application_record.get ());
         try {
-            if (record.application_record && record.application_record->native_reply)
-                (void) record.application_record->native_reply (std::nullopt);
+            if (application_record && application_record->native_reply)
+                (void) application_record->native_reply (std::nullopt);
             else
                 (void) _stateful_dispatch->complete (*delivery, std::nullopt);
         }
         catch (...) {
             report_stateful_dispatch_error (_options.mesh.dispatch, *delivery,
-                                            std::current_exception (),
-                                            record.application_record.get ());
+                                            std::current_exception (), application_record.get ());
         }
     }
     return false;
@@ -1468,7 +1457,7 @@ task_t<bool> public_host_runtime_t::dispatch_native_spot (
                                      parts.front ().copy ());
         record.retain_mailbox_reservation = [] {};
         accepted->transferred = std::exchange (credit, {});
-        record.release_mailbox_reservation = [accepted] { accepted->release_native_claim (); };
+        record.release_mailbox_reservation = accepted;
         try {
             dispatch (owner, record, std::move (parts), std::move (application_permit));
         }
@@ -1717,7 +1706,7 @@ public_host_runtime_t::dispatch_application_claim (
                                                 kept_local_t local) -> task_t<void> {
                     const mesh::service_mailbox_t::claim_handle_t slot{batch->claim, batch->index};
                     auto &entry = batch->entries[batch->index];
-                    const dispatch_t dispatch = [batch] (const auto &ready, const auto &record,
+                    const dispatch_t dispatch = [batch] (const auto &ready, auto &record,
                                                          auto parts, auto permit) {
                         batch->handoff (ready, record, std::move (parts), std::move (permit));
                     };
@@ -1740,9 +1729,8 @@ public_host_runtime_t::dispatch_application_claim (
                         if (!is_actor_application (local.application->record.kind)) {
                             const mesh::service_mailbox_t::claim_handle_t slot{batch->claim,
                                                                                batch->index};
-                            const dispatch_t dispatch = [batch] (const auto &ready,
-                                                                 const auto &record, auto parts,
-                                                                 auto permit) {
+                            const dispatch_t dispatch = [batch] (const auto &ready, auto &record,
+                                                                 auto parts, auto permit) {
                                 batch->handoff (ready, record, std::move (parts),
                                                 std::move (permit));
                             };
@@ -1783,7 +1771,7 @@ public_host_runtime_t::dispatch_application_claim (
                         const auto index = batch->index;
                         const mesh::service_mailbox_t::claim_handle_t slot{claim, index};
                         auto &entry = batch->entries[index];
-                        const dispatch_t dispatch = [batch] (const auto &ready, const auto &record,
+                        const dispatch_t dispatch = [batch] (const auto &ready, auto &record,
                                                              auto parts, auto permit) {
                             batch->handoff (ready, record, std::move (parts), std::move (permit));
                         };
@@ -1906,9 +1894,6 @@ public_host_runtime_t::dispatch_application_claim (
             if (mailbox_record.parts ().size () != 2)
                 throw protocol::service_wire_error_t ("application wire requires two parts");
             if (wire.kind == protocol::command::boundSessionSend) {
-                // The outbound stream delivery is a transport handoff, not an application handler.
-                mailbox_record.before_application_handler = {};
-                mailbox_record.application_permit.reset ();
                 const auto deliver =
                   [] (std::shared_ptr<public_host_runtime_t> self,
                       std::shared_ptr<application_claim_batch_t> batch, task_t<bool> delivery,
@@ -1939,6 +1924,7 @@ public_host_runtime_t::dispatch_application_claim (
             ready_record_t owner;
             owner.domain = ready_domain_t::application;
             receive_record_t record;
+            // A reply token can retain this mailbox original past dispatch.
             record.before_application_handler = mailbox_record.before_application_handler;
             record.kind = kind;
             record.domain = ready_domain_t::application;

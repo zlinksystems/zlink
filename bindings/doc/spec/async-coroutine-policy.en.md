@@ -184,7 +184,9 @@ Go:     PublishOp -> PublishSubmitOp.Flags(SendFlags).Submit(context.Context) (b
 Python: PublishOp.flags(flags).submit() -> None
 ```
 
-The other high-level bindings use separate publish operation types and publish terminals.
+The other high-level bindings use separate publish operation types and publish terminals. .NET also
+has `TryPublishOperation` (`TryPublish(topic)` → `bool Submit()`), which returns immediate backpressure as `false`
+without an exception ([.NET binding spec](dotnet/README.en.md)). No other binding has this nonblocking surface.
 
 ## 7. Implementation and contract-test verification requirements
 

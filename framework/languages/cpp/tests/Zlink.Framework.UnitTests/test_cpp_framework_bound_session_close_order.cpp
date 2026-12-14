@@ -123,16 +123,19 @@ int push_admission_precedes_close ()
           });
 
         auto session = gateway.actor_context (actor).bound_session ();
-        const auto sent = session.send (std::string ("push")).async ().result ();
-        if (!sent || started.wait_for (std::chrono::seconds (2)) != std::future_status::ready) {
+        auto sent = session.send (std::string ("push")).async ();
+        if (started.wait_for (std::chrono::seconds (2)) != std::future_status::ready) {
             admission->complete (result_t<void>::success ());
             return 3;
         }
+        const bool admitted_early = sent.await_ready ();
         auto pending_close = session.disconnect ();
         const bool overtaken = closes->load () != 0 || pending_close.await_ready ();
         admission->complete (result_t<void>::success ());
+        const auto admission_terminal = sent.result_for (std::chrono::seconds (2));
         const auto terminal = pending_close.result ();
-        if (overtaken || !terminal || closes->load () != 1)
+        if (admitted_early || !admission_terminal || !*admission_terminal || overtaken || !terminal
+            || closes->load () != 1)
             ++failures;
     }
     std::cerr << "push admission -> close: " << failures << "/40 ordering failures\n";

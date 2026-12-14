@@ -3,7 +3,7 @@ using Google.Protobuf;
 using Google.Protobuf.Reflection;
 using Google.Protobuf.WellKnownTypes;
 using Systems.Zlink.Framework.Runtime.Protocol;
-using Zlink.Framework.Codecs.Protobuf;
+using Zlink.Framework.Codecs;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
@@ -626,7 +626,6 @@ public sealed class ProtobufNativePayloadTests
     private static ZLinkCodecRegistryBuilder Codecs()
     {
         var codecs = new ZLinkCodecRegistryBuilder();
-        codecs.Use(ZLinkProtobufCodec.Default);
         return codecs;
     }
 

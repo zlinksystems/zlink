@@ -10,8 +10,6 @@
   "homepage": "https://zlink.systems/",
   "files": [
     "dist/browser",
-    "dist/server",
-    "dist/framework.d.ts",
     "dist/index.d.ts",
     "LICENSE"
   ],
@@ -19,23 +17,12 @@
     ".": {
       "types": "./dist/browser/index.d.ts",
       "import": "./dist/browser/index.mjs"
-    },
-    "./framework": {
-      "types": "./dist/framework.d.ts",
-      "require": "./dist/server/framework.cjs",
-      "default": "./dist/server/framework.cjs"
     }
   },
   "dependencies": {
     "@zlink-systems/stream-wire": "0.36.0"
   },
   "peerDependencies": {
-    "@zlink-systems/framework": "0.36.0",
     "@zlink-systems/stream-connector": "0.36.0"
-  },
-  "peerDependenciesMeta": {
-    "@zlink-systems/framework": {
-      "optional": true
-    }
   }
 }

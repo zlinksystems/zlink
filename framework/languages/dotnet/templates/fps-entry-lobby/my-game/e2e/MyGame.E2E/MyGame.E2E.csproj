@@ -5,4 +5,8 @@
     <ProjectReference Include="../../server/MyGame.Match/MyGame.Match.csproj" />
     <PackageReference Include="Zlink.Stream.Connector" />
   </ItemGroup>
+  <ItemGroup Condition="'$(EnableNetworkSync)' == 'true'">
+    <ProjectReference Include="$(NetworkSyncClientProject)" Condition="Exists('$(NetworkSyncClientProject)')" />
+    <PackageReference Include="Zlink.NetworkSync" Condition="!Exists('$(NetworkSyncClientProject)')" />
+  </ItemGroup>
 </Project>

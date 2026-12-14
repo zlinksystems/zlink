@@ -43,11 +43,12 @@ bindings/dotnet/_site/index.html
   WRITABLE records surface as typed submit failures.
 - `PENDING_MAX_MSGS` and `PENDING_MAX_BYTES` keep their ABI values and storage
   but are ignored. Core owns no SEND or REQUEST payload before admission.
-- `Send().Message(...).TrySubmit()` returns `false` for
-  `BACKPRESSURED`/`EAGAIN` and leaves its messages with the caller.
+- Send terminals are `Submit()` (blocking local admission) and `Async()`; there
+  is no synchronous try-send. `TryPublish(topic).Message(...).Submit()` returns
+  `false` on immediate publish backpressure.
 - External loops register `POLLOUT | POLLCOMPLETION`; the latter transfers sole
-  queue-drain ownership, while WRITABLE-only wakes remain caller-visible as
-  `POLLOUT` rather than `POLLCOMPLETION`.
+  queue-drain ownership and is reported whenever the drain takes at least one
+  record, WRITABLE-only wakes included.
 - `POLLCOMPLETION` wakes for REQUEST completions and WRITABLE records. The
   binding consumes WRITABLE internally; successful SEND admission produces no
   completion.

@@ -5,6 +5,8 @@
 #include <runtime/locations/location_repository.hpp>
 #include "runtime/channels/channel_runtime_manager.hpp"
 #include "runtime/client_server/client_server_location_runtime.hpp"
+#include "runtime/diagnostics/diagnostic_event_sink.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/fanout/fanout_location_runtime.hpp"
 #include "runtime/handlers/handler_registry_runtime.hpp"
 #include "runtime/locations/location_runtime.hpp"
@@ -22,7 +24,6 @@
 #include <cstdlib>
 #include <exception>
 #include <functional>
-#include <iostream>
 #include <map>
 #include <memory>
 #include <set>
@@ -73,7 +74,8 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
       std::shared_ptr<client_server::client_server_location_runtime_t> client_server_runtime =
         nullptr,
       std::shared_ptr<fanout::fanout_location_runtime_t> fanout_runtime = nullptr,
-      std::shared_ptr<listener_status_registry_t> listener_statuses = nullptr) :
+      std::shared_ptr<listener_status_registry_t> listener_statuses = nullptr,
+      std::shared_ptr<client_server::server_owner_registry_t> server_owners = {}) :
         hosted_service_lifecycle_t (std::move (failures)),
         _bus (std::move (bus)),
         _channels (std::move (channels)),
@@ -87,6 +89,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         _client_server (std::move (client_server_runtime)),
         _fanout (std::move (fanout_runtime)),
         _listener_statuses (std::move (listener_statuses)),
+        _server_owners (std::move (server_owners)),
         _republish_after_store_recovery (std::move (republish_after_store_recovery))
     {
     }
@@ -116,11 +119,6 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
 
     // Teardown completes this with false if initial publication has not finished.
     task_t<bool> descriptors_published () const { return _startup_publication.task (); }
-
-    bool serves_client_server (const channel_snapshot_t &channel) const noexcept
-    {
-        return _client_server && _client_server->serves (channel);
-    }
 
     bool participates_in_drain_propagation () const noexcept override { return true; }
 
@@ -176,7 +174,8 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         if (!_client_server)
             _client_server = std::make_shared<client_server::client_server_location_runtime_t> (
               _bus, _channels, _runtime, _store, _store, services, *_serializers, *_handlers,
-              _framework_state, _client_server_advertise_hosts, _listener_statuses);
+              _framework_state, _client_server_advertise_hosts, _listener_statuses,
+              std::shared_ptr<application_job_queue_t>{}, _server_owners);
         _client_server->start ();
         _client_server_started = !_client_server->empty ();
 
@@ -363,23 +362,28 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         }
     }
 
-    static void trace_failure (std::string_view stage,
-                               std::string_view mesh_name,
-                               std::string_view endpoint,
-                               std::string_view error) noexcept
+    void trace_failure (std::string_view stage,
+                        std::string_view mesh_name,
+                        std::string_view endpoint,
+                        std::string_view error) const noexcept
     {
-        try {
-            const auto *trace = std::getenv ("ZLINK_CPP_AUTO_CONNECT_TRACE");
-            if (trace == nullptr || std::string_view (trace) == "0"
-                || std::string_view (trace).empty ())
-                return;
-            std::cerr << "zlink-cpp-auto-connect-trace stage=" << stage << " mesh=" << mesh_name;
-            if (!endpoint.empty ())
-                std::cerr << " endpoint=" << endpoint;
-            std::cerr << " error=" << error << std::endl;
-        }
-        catch (...) {
-        }
+        const auto *trace = std::getenv ("ZLINK_CPP_AUTO_CONNECT_TRACE");
+        if (trace == nullptr || std::string_view (trace) == "0"
+            || std::string_view (trace).empty ())
+            return;
+        const auto &monitoring = _runtime->monitoring ();
+        const auto registration =
+          monitoring
+            ? detail::diagnostic_event_sink_t::log_registration (monitoring->diagnostics_logger)
+            : 0;
+        detail::format_diagnostic_stderr (
+          [&] (std::ostream &line) {
+              line << "zlink-cpp-auto-connect-trace stage=" << stage << " mesh=" << mesh_name;
+              if (!endpoint.empty ())
+                  line << " endpoint=" << endpoint;
+              line << " error=" << error;
+          },
+          registration);
     }
 
     void add_loop (std::string mesh_name,
@@ -905,6 +909,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
     bool _client_server_started = false;
     std::shared_ptr<fanout::fanout_location_runtime_t> _fanout;
     std::shared_ptr<listener_status_registry_t> _listener_statuses;
+    std::shared_ptr<client_server::server_owner_registry_t> _server_owners;
     std::function<task_t<bool> (
       location_write_intent_t, std::stop_token, std::chrono::steady_clock::time_point)>
       _republish_after_store_recovery;

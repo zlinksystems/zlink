@@ -16,6 +16,8 @@ data class SampleTopology(
     val faultTickZone: String? = null,
     val meshAdvertiseHost: String? = null,
     val zoneCapacity: Int? = null,
+    val testZoneClaim: String? = null,
+    val testD1SourceLeaveFile: String? = null,
 ) {
     fun zoneCapacityValue(): Int =
         requireNotNull(zoneCapacity) { "sample.zone-capacity is required" }

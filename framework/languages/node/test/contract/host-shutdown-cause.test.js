@@ -4,6 +4,65 @@ const test = require('node:test');
 const framework = require('../../packages/framework/dist/internal');
 const SHUTDOWN_DEADLINE_MS = 1000;
 
+test('host shutdown aborts only when the wall-clock deadline is reached', async (t) => {
+  const host = new framework.ZLinkFrameworkRuntimeHost({
+    registration: framework.createFrameworkRegistration()
+  });
+  const coordinator = framework.ZLinkRouteMeshRuntimeCoordinator.prototype;
+  const shutdownHost = coordinator.shutdownHost;
+  let releaseDrain;
+  const pendingDrain = new Promise((resolve) => {
+    releaseDrain = resolve;
+  });
+  const drain = t.mock.method(coordinator, 'shutdownHost', async function (deadline, signal) {
+    const result = await shutdownHost.call(this, deadline, signal);
+    await pendingDrain;
+    return result;
+  });
+
+  let now = 100;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const scheduled = t.mock.method(globalThis, 'setTimeout');
+
+  const shutdown = host.shutdown({ deadlineMs: 50 });
+  let result;
+  try {
+    assert.equal(drain.mock.callCount(), 1);
+    const [deadline, signal] = drain.mock.calls[0].arguments;
+    assert.equal(deadline.getTime(), 150);
+    assert.deepEqual(
+      scheduled.mock.calls.map(({ arguments: [, delay] }) => delay),
+      [50]
+    );
+    const onAbort = t.mock.fn();
+    signal.addEventListener('abort', onAbort);
+
+    now = 120;
+    t.mock.timers.tick(50);
+    assert.equal(signal.aborted, false, 'shutdown aborted before the wall-clock deadline');
+    assert.equal(onAbort.mock.callCount(), 0);
+    assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Draining);
+    assert.deepEqual(
+      scheduled.mock.calls.map(({ arguments: [, delay] }) => delay),
+      [50, 30]
+    );
+
+    now = 150;
+    t.mock.timers.tick(30);
+    assert.equal(signal.aborted, true);
+    assert.equal(onAbort.mock.callCount(), 1);
+    assert.equal(signal.reason.name, 'DeadlineExceededError');
+  } finally {
+    releaseDrain();
+    result = await shutdown;
+  }
+  assert.deepEqual(result, {
+    outcome: framework.ZLinkFrameworkTerminationOutcome.ForceStopped,
+    reason: framework.ZLinkFrameworkTerminationReason.DeadlineExceeded
+  });
+});
+
 test('host queries and observation reuse one published status and sequence', async () => {
   const host = new framework.ZLinkFrameworkRuntimeHost({
     registration: framework.createFrameworkRegistration()
@@ -51,19 +110,26 @@ test('host shutdown retains the original teardown exception for its owner', asyn
 
 test('host state publication before channel construction preserves the startup failure', async () => {
   const failure = new Error('channel adapter creation failed');
-  const host = new framework.ZLinkFrameworkRuntimeHost({
-    registration: framework.createFrameworkRegistration()
-  }, {
-    backendAdapterFactory: {
-      createChannelAdapter() { throw failure; }
+  const host = new framework.ZLinkFrameworkRuntimeHost(
+    {
+      registration: framework.createFrameworkRegistration()
+    },
+    {
+      backendAdapterFactory: {
+        createChannelAdapter() {
+          throw failure;
+        }
+      }
     }
-  });
+  );
   try {
-    await assert.rejects(host.start(), error => error === failure);
+    await assert.rejects(host.start(), (error) => error === failure);
     assert.equal(host[inspectRuntime]().channelRuntimeStarted, false);
     assert.equal(host.isStarted, false);
     let shutdown;
-    assert.doesNotThrow(() => { shutdown = host.shutdown({ deadlineMs: SHUTDOWN_DEADLINE_MS }); });
+    assert.doesNotThrow(() => {
+      shutdown = host.shutdown({ deadlineMs: SHUTDOWN_DEADLINE_MS });
+    });
     assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Draining);
     const result = await shutdown;
     assert.equal(result.outcome, framework.ZLinkFrameworkTerminationOutcome.Stopped);

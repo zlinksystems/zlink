@@ -229,11 +229,14 @@ EOF
     for project in Systems.Zlink.Stream.Connector Zlink.Framework.AspNetCore \
         Zlink.Framework.Codecs.MessagePack Zlink.Framework.Codecs.Protobuf \
         Zlink.Framework.Contracts Zlink.Framework.Locations.Etcd Zlink.Framework.Locations.Redis \
+        Zlink.Framework.Locations.Postgresql Zlink.Framework.Locations.Postgresql.Admin \
         Zlink.Framework.Provider.Abstractions Zlink.Framework Zlink.HttpClient; do
         mkdir -p "$TEST_ROOT/repo/framework/languages/dotnet/src/$project"
         package_id=""
         [[ "$project" != Systems.Zlink.Stream.Connector ]] \
             || package_id='<PackageId>Zlink.Stream.Connector</PackageId>'
+        [[ "$project" != Zlink.Framework.Locations.Postgresql.Admin ]] \
+            || package_id='<PackageId>zlink-location-postgresql-admin</PackageId>'
         license=""
         [[ "$project" != Systems.Zlink.Stream.Connector && "$project" != Zlink.HttpClient ]] \
             || license='<PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>'
@@ -287,7 +290,7 @@ bundle="zlink-framework-java-$version-central-bundle.zip"
 EOF
     for package in zlink-framework-binding-internal zlink-framework-codec-msgpack \
         zlink-framework-codec-protobuf zlink-framework-core zlink-framework-json-internal \
-        zlink-framework-kotlin zlink-framework-locations-redis zlink-framework-locations-etcd \
+        zlink-framework-kotlin zlink-framework-locations-redis zlink-framework-locations-etcd zlink-framework-locations-postgresql \
         zlink-framework-provider-abstractions zlink-framework-spring-boot-starter \
         zlink-framework-testkit zlink-http-client zlink-http-client-kotlin \
         zlink-stream-connector; do

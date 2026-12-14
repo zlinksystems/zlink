@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Runtime.Locations;
@@ -1225,9 +1224,7 @@ public sealed class LocationResolverTests
                     ZLinkPlacementObjectKind.Actor,
                     key,
                     actor.ActorType,
-                    "inline:actor-1",
-                    SHA256.HashData(intent),
-                    intent.Length,
+                    intent,
                     new ZLinkMeshNodeDescriptorKey(actor.MeshName, actor.OwnerNodeRid),
                     actor.OwnerNodeGeneration,
                     owner,

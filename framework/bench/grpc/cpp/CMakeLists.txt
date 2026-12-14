@@ -140,15 +140,12 @@ bench_grpc_target(bench_cpp_client)
 
 add_executable(bench_cpp_framework_server framework/bench_framework_cpp_server.cpp ${BENCH_PROTO_CC})
 target_include_directories(bench_cpp_framework_server PRIVATE ${BENCH_PROTO_GEN_DIR})
-target_link_libraries(bench_cpp_framework_server PRIVATE zlink::framework_codec_protobuf)
 bench_target(bench_cpp_framework_server)
 target_link_libraries(bench_cpp_framework_server PRIVATE opentelemetry-cpp::metrics)
-target_link_libraries(bench_cpp_client PRIVATE zlink::framework_codec_protobuf)
 
 enable_testing()
 add_executable(bench_cpp_server_metrics_test tests/server_metrics_test.cpp ${BENCH_PROTO_CC})
 target_include_directories(bench_cpp_server_metrics_test PRIVATE ${BENCH_PROTO_GEN_DIR})
-target_link_libraries(bench_cpp_server_metrics_test PRIVATE zlink::framework_codec_protobuf)
 bench_target(bench_cpp_server_metrics_test)
 target_link_libraries(bench_cpp_server_metrics_test PRIVATE opentelemetry-cpp::metrics)
 add_test(NAME bench_cpp_server_rejections COMMAND bench_cpp_server_metrics_test)
@@ -179,7 +176,6 @@ add_test(NAME bench_cpp_framework_completion COMMAND bench_cpp_framework_complet
 add_executable(bench_cpp_submit_threads_test tests/submit_threads_test.cpp ${BENCH_PROTO_CC} ${BENCH_GRPC_CC})
 bench_target(bench_cpp_submit_threads_test)
 bench_grpc_target(bench_cpp_submit_threads_test)
-target_link_libraries(bench_cpp_submit_threads_test PRIVATE zlink::framework_codec_protobuf)
 add_test(NAME bench_cpp_submit_threads COMMAND bench_cpp_submit_threads_test)
 
 add_executable(bench_cpp_game_json_test tests/game_json_test.cpp ${BENCH_PROTO_CC})

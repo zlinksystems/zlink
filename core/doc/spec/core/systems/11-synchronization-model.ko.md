@@ -187,7 +187,7 @@ socket mailbox의 소유자는 공개 API를 쥔 thread와 비동기 실행자 �
 **깨어남.** 소비자를 깨우는 원인은 하나가 아니다. queue가 "잠듦→깸"으로 전이할 때, 처리한
 command가 public readiness를 바꿔 poller를 다시 깨워야 할 때, 그리고 command 없이 상태만
 바꾼 뒤 명시적으로 신호할 때다. 규칙은 원인마다 같다 — **깨울 이유가 생긴 그 전이에서 한 번
-알리고, 이미 깨어 있는 소비자에게는 알리지 않는다.** 소비자는 mailbox를 다 비운 뒤에야 잠들고,
+알리고, 이미 깨어 있는 소비자에게는 알리지 않는다.** command 없이 receive 진행(읽을 수 있게 된 pipe, 돌려받은 reply slot 등)을 발행하는 경우는 진행을 발행하는 한 지점이 mailbox에 잠든 command 대기자를 함께 깨운다. 대기자가 없으면 lock 없이 지나간다. 발행 쪽은 진행 epoch를 올린 뒤 대기자 수를 읽고, 대기자는 등록한 뒤 epoch를 다시 읽으므로 둘 중 하나는 반드시 상대의 변경을 본다. 소비자는 mailbox를 다 비운 뒤에야 잠들고,
 잠들기 직전에 queue를 한 번 더 확인해 그 사이의 command를 놓치지 않는다. Public poller의
 notification descriptor를 누가 소비하는지는 [Polling](../05-polling.ko.md#3-source-종류와-readiness)이
 소유한다.
@@ -196,6 +196,11 @@ notification descriptor를 누가 소비하는지는 [Polling](../05-polling.ko.
 [§3.1](#31-socket-turn)의 socket turn 안에서 적용하고, connection의 engine 상태를 바꾸는 command는
 그 connection의 I/O thread가 적용한다([I/O thread](03-io-thread.ko.md)). 각 mailbox의 command는
 목적지 상태의 소유자에서 적용한다.
+
+**진행.** I/O thread에서 transport 완료가 쉬지 않고 계속 준비돼 있어도, 만료된 Core poller timer와
+그 thread가 처리할 mailbox command는 각각 유한한 수의 transport 완료 처리 뒤에 실행을 시작한다. 이 보장은
+완료 처리 경계를 소유하는 I/O thread의 poller가 지킨다. 횟수 상한 상수나 이를 위한 별도 timer는 두지 않으며,
+transport 쪽 양보(예: 같은 reader의 연속 처리 제한)로 대신하지 않는다. (#29)
 
 내부 확인 조건: 대기 등록과 알림 발행 사이에서 깨어남을 잃지 않는다 — 등록 뒤 잠들기 전에
 queue를 재확인하고, 알림은 등록을 본 뒤 발행한다.

@@ -57,11 +57,11 @@ export class ZLinkSpotLocationClaim {
     return this.options.lifecycle !== undefined;
   }
 
-  async release(meshName: string, spotId: RoutingId): Promise<void> {
+  async release(meshName: string, spotId: RoutingId, hostShutdown = false): Promise<void> {
     if (this.options.lifecycle === undefined) {
       return;
     }
-    await this.options.lifecycle.releaseSpot(meshName, spotId);
+    await this.options.lifecycle.releaseSpot(meshName, spotId, undefined, hostShutdown);
   }
 
   private requireNodeRid(meshName: string): RoutingId {

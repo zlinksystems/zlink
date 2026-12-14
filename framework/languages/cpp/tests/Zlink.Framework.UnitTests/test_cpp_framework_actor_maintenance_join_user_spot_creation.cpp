@@ -10,6 +10,7 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
+#include "runtime/execution/actor_execution_context.hpp"
 #include <zlink/framework.hpp>
 #include <gtest/gtest.h>
 #include <algorithm>
@@ -24,6 +25,7 @@
 #include <string>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace zlink::framework::test::actor_maintenance_join
 {
@@ -432,5 +434,148 @@ TEST (UserSpotCreation, CapacityRaceObservesSameIdWinner)
 TEST (UserSpotCreation, CandidateExhaustionRechecksSameIdWinner)
 {
     same_id_capacity_race (true);
+}
+class BlockingObjectSubmit : public testing::Test
+{
+  protected:
+    void SetUp () override
+    {
+        configure (host, evidence, first_rid,
+                   std::make_shared<fw::runtime::in_memory_location_store_t> (),
+                   std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+        host.start ();
+        ASSERT_TRUE (ready (host));
+        services.emplace (host.app.advanced ().services ().build_provider ());
+    }
+
+    template <typename Submit> void expect_runtime_rejection (Submit submit)
+    {
+        fw::runtime::actor_execution_scope_t scope ("actor", "spot");
+        try {
+            submit ();
+            FAIL () << "blocking submit must reject the runtime context";
+        }
+        catch (const fw::framework_exception_t &error) {
+            EXPECT_EQ (fw::framework_error_kind_t::invalid_operation, error.kind ());
+        }
+    }
+
+    std::shared_ptr<observations_t> evidence = std::make_shared<observations_t> ();
+    host_t host;
+    std::optional<fw::service_provider_t> services;
+};
+
+TEST_F (BlockingObjectSubmit, ActorRequestMatchesAsyncAfterRuntimeRejection)
+{
+    ASSERT_TRUE (services->get_required<fw::actor_manager_t> ()
+                   .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                   .async ()
+                   .result ());
+    auto &client = services->get_required<fw::actor_client_t> ();
+    const auto request = [&] {
+        auto call = client.request (fw::actor_id_t (actor_id), probe_t{17});
+        call.timeout (wait_budget);
+        return call;
+    };
+    auto call = request ();
+    expect_runtime_rejection ([&] { (void) call.submit<probe_t> (); });
+    const auto submitted = call.submit<probe_t> ();
+    const auto async = request ().async<probe_t> ().result ();
+    ASSERT_TRUE (async);
+    EXPECT_EQ (17, submitted.value);
+    EXPECT_EQ (async.value ().value, submitted.value);
+    std::lock_guard lock (evidence->mutex);
+    EXPECT_EQ (evidence->intake_probe_values, (std::vector<int>{17, 17}));
+}
+
+TEST_F (BlockingObjectSubmit, ActorSendMatchesAsyncAfterRuntimeRejection)
+{
+    ASSERT_TRUE (services->get_required<fw::actor_manager_t> ()
+                   .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                   .async ()
+                   .result ());
+    auto &client = services->get_required<fw::actor_client_t> ();
+    const auto send = [&] { return client.send (fw::actor_id_t (actor_id), record_t{17}); };
+    auto call = send ();
+    expect_runtime_rejection ([&] { call.submit (); });
+    EXPECT_NO_THROW (call.submit ());
+    ASSERT_TRUE (send ().async ().result ());
+    std::unique_lock lock (evidence->mutex);
+    ASSERT_TRUE (evidence->changed.wait_for (lock, wait_budget,
+                                             [&] { return evidence->recorded.size () >= 2; }));
+    EXPECT_EQ (evidence->recorded, (std::vector<int>{17, 17}));
+}
+
+TEST_F (BlockingObjectSubmit, ActorCreateMatchesAsyncAfterRuntimeRejection)
+{
+    auto &actors = services->get_required<fw::actor_manager_t> ();
+    const auto create = [&] (const fw::actor_id_t &id) {
+        auto call = actors.create (id, actor_type);
+        call.in_mesh (mesh_name).timeout (wait_budget);
+        return call;
+    };
+    const fw::actor_id_t submit_id (actor_id);
+    const fw::actor_id_t async_id ("async-actor");
+    auto call = create (submit_id);
+    expect_runtime_rejection ([&] { (void) call.submit (); });
+    const auto submitted = call.submit ();
+    const auto async = create (async_id).async ().result ();
+    ASSERT_TRUE (async);
+    const auto *submitted_created = std::get_if<fw::actor_create_created_t> (&submitted);
+    const auto *async_created = std::get_if<fw::actor_create_created_t> (&async.value ());
+    ASSERT_NE (nullptr, submitted_created);
+    ASSERT_NE (nullptr, async_created);
+    EXPECT_EQ (submit_id, submitted_created->actor.actor_id ());
+    EXPECT_EQ (async_id, async_created->actor.actor_id ());
+    EXPECT_EQ (async_created->actor.mesh_name (), submitted_created->actor.mesh_name ());
+    EXPECT_EQ (async_created->actor.node_rid ().value (),
+               submitted_created->actor.node_rid ().value ());
+    EXPECT_EQ (async_created->reply.has_value (), submitted_created->reply.has_value ());
+}
+
+TEST_F (BlockingObjectSubmit, SpotCreateMatchesAsyncAfterRuntimeRejection)
+{
+    auto &spots = services->get_required<fw::spot_manager_t> ();
+    const auto create = [&] {
+        auto call = spots.create (room_type);
+        call.in_mesh (mesh_name).timeout (wait_budget);
+        return call;
+    };
+    auto call = create ();
+    expect_runtime_rejection ([&] { (void) call.submit (); });
+    const auto submitted = call.submit ();
+    const auto async = create ().async ().result ();
+    ASSERT_TRUE (async);
+    EXPECT_EQ (fw::spot_create_state_t::created, submitted.state);
+    EXPECT_EQ (async.value ().state, submitted.state);
+    EXPECT_EQ (async.value ().spot.mesh_name (), submitted.spot.mesh_name ());
+    EXPECT_EQ (async.value ().spot.node_rid ().value (), submitted.spot.node_rid ().value ());
+    EXPECT_NE (std::string (async.value ().spot.spot_id ()),
+               std::string (submitted.spot.spot_id ()));
+    EXPECT_EQ (async.value ().reply.has_value (), submitted.reply.has_value ());
+    std::lock_guard lock (evidence->mutex);
+    EXPECT_EQ (2, evidence->room_factories);
+}
+
+TEST_F (BlockingObjectSubmit, SpotRequestMatchesAsyncAfterRuntimeRejection)
+{
+    ASSERT_TRUE (services->get_required<fw::spot_manager_t> ()
+                   .get_or_create (fw::spot_id_t (local_spot), room_type)
+                   .async ()
+                   .result ());
+    auto client = host.app.advanced ().zlink ().route_client (
+      services->get_required<fw::serializer_registry_t> ());
+    const auto request = [&] {
+        auto call = client.request_to_spot (fw::spot_id_t (local_spot), probe_t{17});
+        call.timeout (wait_budget);
+        return call;
+    };
+    auto call = request ();
+    expect_runtime_rejection ([&] { (void) call.submit<probe_t> (); });
+    const auto submitted = call.submit<probe_t> ();
+    const auto async = request ().async<probe_t> ().result ();
+    ASSERT_TRUE (async);
+    EXPECT_EQ (17, submitted.value);
+    EXPECT_EQ (async.value ().value, submitted.value);
 }
 } // namespace zlink::framework::test::actor_maintenance_join

@@ -415,29 +415,20 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     ) =>
         PostAsync(
             callback,
-            payloadBytes: 0,
-            metadataBytes: 0,
             ZLinkApplicationJobQueueInvocation.HasTransferableOwnerReservation(),
             cancellationToken
         );
 
     internal ValueTask<ZLinkSerialWorkItem> PostAsync(
         Func<CancellationToken, ValueTask> callback,
-        long payloadBytes,
-        long metadataBytes,
         bool transferred,
         CancellationToken cancellationToken,
         Func<bool>? ready = null
-    ) =>
-        ValueTask.FromResult(
-            Post(callback, payloadBytes, metadataBytes, transferred, cancellationToken, ready)
-        );
+    ) => ValueTask.FromResult(Post(callback, transferred, cancellationToken, ready));
 
     // Admission is synchronous: the item is accepted, or this throws the admission failure.
     internal ZLinkSerialWorkItem Post(
         Func<CancellationToken, ValueTask> callback,
-        long payloadBytes,
-        long metadataBytes,
         bool transferred,
         CancellationToken cancellationToken,
         Func<bool>? ready = null,
@@ -449,8 +440,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
 
         var admission = TryPostApplicationWithAdmission(
             callback,
-            payloadBytes,
-            metadataBytes,
             transferred,
             out var item,
             ready,
@@ -479,8 +468,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     ) =>
         TryPostApplicationWithAdmission(
             callback,
-            payloadBytes: 0,
-            metadataBytes: 0,
             ZLinkApplicationJobQueueInvocation.HasTransferableOwnerReservation(),
             out item,
             initialize: initialize
@@ -488,8 +475,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
 
     internal ZLinkSerialPostAdmission TryPostApplicationWithAdmission(
         Func<CancellationToken, ValueTask> callback,
-        long payloadBytes,
-        long metadataBytes,
         bool transferred,
         out ZLinkSerialWorkItem item,
         Func<bool>? ready = null,
@@ -500,8 +485,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     {
         var admission = TryPostApplicationWithAdmission(
             callback,
-            payloadBytes,
-            metadataBytes,
             transferred,
             out item,
             out var drain,
@@ -516,8 +499,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
 
     private ZLinkSerialPostAdmission TryPostApplicationWithAdmission(
         Func<CancellationToken, ValueTask> callback,
-        long payloadBytes,
-        long metadataBytes,
         bool transferred,
         out ZLinkSerialWorkItem item,
         out Func<CancellationToken, ValueTask>? drain,
@@ -529,10 +510,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     {
         drain = null;
         ArgumentNullException.ThrowIfNull(callback);
-        if (payloadBytes < 0)
-            throw new ArgumentOutOfRangeException(nameof(payloadBytes));
-        if (metadataBytes < 0)
-            throw new ArgumentOutOfRangeException(nameof(metadataBytes));
         var candidate = new ZLinkSerialWorkItem(
             callback,
             lane: ZLinkSerialWorkLane.Application,
@@ -585,8 +562,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     ) =>
         TryPostNextWithAdmission(
             callback,
-            payloadBytes: 0,
-            metadataBytes: 0,
             ZLinkApplicationJobQueueInvocation.HasTransferableOwnerReservation(),
             out item,
             initialize: initialize
@@ -594,8 +569,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
 
     internal ZLinkSerialPostAdmission TryPostNextWithAdmission(
         Func<CancellationToken, ValueTask> callback,
-        long payloadBytes,
-        long metadataBytes,
         bool transferred,
         out ZLinkSerialWorkItem item,
         Action<ZLinkSerialWorkItem>? initialize = null
@@ -603,8 +576,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     {
         var admission = TryPostNextWithAdmission(
             callback,
-            payloadBytes,
-            metadataBytes,
             transferred,
             out item,
             out var drain,
@@ -616,8 +587,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
 
     private ZLinkSerialPostAdmission TryPostNextWithAdmission(
         Func<CancellationToken, ValueTask> callback,
-        long payloadBytes,
-        long metadataBytes,
         bool transferred,
         out ZLinkSerialWorkItem item,
         out Func<CancellationToken, ValueTask>? drain,
@@ -626,10 +595,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     {
         drain = null;
         ArgumentNullException.ThrowIfNull(callback);
-        if (payloadBytes < 0)
-            throw new ArgumentOutOfRangeException(nameof(payloadBytes));
-        if (metadataBytes < 0)
-            throw new ArgumentOutOfRangeException(nameof(metadataBytes));
         var candidate = new ZLinkSerialWorkItem(callback, lane: ZLinkSerialWorkLane.Lifecycle);
         lock (_admissionGate)
         {
@@ -1336,8 +1301,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         cancellationToken.ThrowIfCancellationRequested();
         var admission = TryPostApplicationWithAdmission(
             callback,
-            0,
-            0,
             ZLinkApplicationJobQueueInvocation.HasTransferableOwnerReservation(),
             out var item,
             out drain
@@ -1368,8 +1331,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         cancellationToken.ThrowIfCancellationRequested();
         var admission = TryPostNextWithAdmission(
             callback,
-            0,
-            0,
             ZLinkApplicationJobQueueInvocation.HasTransferableOwnerReservation(),
             out var item,
             out drain,
@@ -2463,8 +2424,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     {
         return TryPostApplicationWithAdmission(
                 callback,
-                0,
-                0,
                 ZLinkApplicationJobQueueInvocation.HasTransferableOwnerReservation(),
                 out _,
                 executionState: ZLinkSerialTurn.Current?.Item.AcceptedState

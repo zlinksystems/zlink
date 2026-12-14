@@ -406,8 +406,6 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             encoded.ContentType,
             encoded.Payload.Bytes.Span
         );
-        var applicationHash = System.Security.Cryptography.SHA256.HashData(applicationPayload);
-        var contentReference = ZLinkInlineCreationIntentCodec.Encode(applicationPayload);
         var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
         var resolver =
             runtime.Services.GetService<ZLinkStoreLocationResolvers>()
@@ -478,9 +476,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                         ZLinkPlacementObjectKind.Actor,
                         key,
                         actorType,
-                        contentReference,
-                        applicationHash,
-                        applicationPayload.Length,
+                        applicationPayload,
                         new ZLinkMeshNodeDescriptorKey(selectedMesh, target.Rid),
                         target.LifecycleGeneration,
                         owner,
@@ -747,15 +743,16 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                     ZLinkFrameworkErrorKind.TypeMismatch,
                     $"Actor '{actorId}' does not use type '{actorType}'."
                 );
-            if (createOnly)
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.AlreadyExists,
-                    $"Actor '{actorId}' already exists."
-                );
             if (
                 current.Allocation.State == ZLinkPlacementAllocationState.Active
                 && authority.State == ZLinkActorAuthorityState.Ready
             )
+            {
+                if (createOnly)
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.AlreadyExists,
+                        $"Actor '{actorId}' already exists."
+                    );
                 return new ZLinkActorCreateResult.Existing(
                     new ActorRef(
                         actorId,
@@ -764,6 +761,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                         authority.NodeRid
                     )
                 );
+            }
             if (
                 authority.State
                 is not (ZLinkActorAuthorityState.Creating or ZLinkActorAuthorityState.Closing)

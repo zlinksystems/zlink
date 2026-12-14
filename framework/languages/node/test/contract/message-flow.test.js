@@ -1758,8 +1758,7 @@ test('MFLOW-WIRE relay JSON writes the spec lowercase flow_origin and decodes it
   // capitalized value is only the internal TypeScript union.
   const payload = boundSessionWire.encodeRemoteBoundSessionSendPayload({
     actorId: 'actor-1',
-    message: { v: 1 },
-    metadata: new Map(),
+    frame: Buffer.from([0x01]),
     flowId: '01890000-0000-7000-8000-000000000001',
     flowOrigin: 'Application'
   });
@@ -1768,6 +1767,7 @@ test('MFLOW-WIRE relay JSON writes the spec lowercase flow_origin and decodes it
   const decoded = boundSessionWire.decodeRemoteBoundSessionSendPayload(
     JSON.parse(JSON.stringify(payload))
   );
+  assert.deepEqual(decoded.frame, Buffer.from([0x01]));
   assert.equal(decoded.flowOrigin, 'Application');
   assert.equal(decoded.flowId, '01890000-0000-7000-8000-000000000001');
 

@@ -1,5 +1,6 @@
 using System.Reflection;
 using Zlink.Framework.AspNetCore;
+using Zlink.Framework.Codecs;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -156,6 +157,8 @@ public sealed class ScaffoldSmokeTests
             .ToArray();
 
         Assert.Empty(violations);
+        Assert.False(typeof(ZLinkProtobufCodec).IsPublic);
+        Assert.Same(typeof(IZLinkActor).Assembly, typeof(ZLinkProtobufCodec).Assembly);
         Assert.Same(typeof(IZLinkActor).Assembly, typeof(ActorRef).Assembly);
         Assert.Equal("Systems.Zlink.ActorRef", typeof(ActorRef).FullName);
     }
