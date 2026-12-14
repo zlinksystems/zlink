@@ -149,13 +149,10 @@ public sealed partial class BoundSessionReplacementLifecycleTests
     }
 
     [Theory]
-    [InlineData("send", ZLinkFrameworkErrorKind.Unavailable)]
-    [InlineData("unreliable", ZLinkFrameworkErrorKind.Unavailable)]
-    [InlineData("disconnect", ZLinkFrameworkErrorKind.Unavailable)]
-    public async Task Retained_BoundSession_After_Relocation_Source_Dispose(
-        string operation,
-        ZLinkFrameworkErrorKind expected
-    )
+    [InlineData("send")]
+    [InlineData("unreliable")]
+    [InlineData("disconnect")]
+    public async Task Retained_BoundSession_After_Relocation_Source_Retires(string operation)
     {
         const string actorId = "relocated-actor";
         await using var owner = await HostedReplacementFixture.CreateAsync(
@@ -222,18 +219,10 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         Assert.True(state.TryGetBoundSessionForInbound(out _));
         Assert.False(state.TryGetBoundSessionForOutbound(out _));
 
-        var failure = await Record.ExceptionAsync(() =>
-            operation switch
-            {
-                "send" => retained.Send("push").Async().AsTask(),
-                "unreliable" => retained.Send("push").Unreliable(7).Async().AsTask(),
-                "disconnect" => retained.DisconnectAsync().AsTask(),
-                _ => throw new ArgumentOutOfRangeException(nameof(operation)),
-            }
-        );
-        Assert.True(
-            failure is ZLinkFrameworkException error && error.Kind == expected,
-            $"Expected {expected}; actual {((failure as ZLinkFrameworkException)?.Kind.ToString() ?? failure?.ToString() ?? "Success")}."
+        await Zlink.Framework.UnitTests.Runtime.EntrySpotActorDispatchTests.AssertBoundPushKindAsync(
+            retained,
+            operation,
+            ZLinkFrameworkErrorKind.Unavailable
         );
         Assert.Equal(0, owner.Socket.SendCount);
         Assert.Equal(0, owner.Socket.DisconnectCount);

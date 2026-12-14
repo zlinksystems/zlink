@@ -8,11 +8,11 @@ namespace Zlink.Framework.Runtime.Streams;
 internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
     : IZLinkBoundSessionService
 {
-    public IZLinkBoundSession Create(ZLinkActorRuntimeState? state) =>
+    public IZLinkBoundSession Create(ZLinkActorRuntimeState state) =>
         new ZLinkBoundSession(this, state);
 
     public async ValueTask DisconnectAsync(
-        ZLinkActorRuntimeState? retainedState,
+        ZLinkActorRuntimeState retainedState,
         CancellationToken cancellationToken = default
     )
     {
@@ -25,7 +25,7 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
     }
 
     internal async ValueTask<ZLinkOneWaySubmitResult> SubmitBoundSessionAsync<TMessage>(
-        ZLinkActorRuntimeState? retainedState,
+        ZLinkActorRuntimeState retainedState,
         string? packetName,
         IReadOnlyDictionary<string, string> metadata,
         TMessage message,
@@ -131,16 +131,14 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
     public ValueTask ResetAsync() => ValueTask.CompletedTask;
 
     private static (string ActorId, ZLinkActorBoundSession Route) ResolveSessionRoute(
-        ZLinkActorRuntimeState? retainedState,
+        ZLinkActorRuntimeState retainedState,
         bool close
     )
     {
         // The state retained by the handle identifies its Actor incarnation.
-        var actorId = retainedState?.ActorId;
-        var (route, failure) =
-            retainedState?.ResolveBoundSessionPush(close)
-            ?? (null, ZLinkFrameworkErrorKind.NotFound);
-        if (actorId is not null && route is { } binding)
+        var actorId = retainedState.ActorId;
+        var (route, failure) = retainedState.ResolveBoundSessionPush(close);
+        if (route is { } binding)
         {
             if (binding.SessionRid.IsEmpty || binding.BindingGeneration == 0)
                 throw new ZLinkFrameworkException(
@@ -154,7 +152,7 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
         {
             ZLinkFrameworkErrorKind.NotFound => new ZLinkFrameworkException(
                 failure,
-                actorId is null ? "Actor was not found." : $"Actor '{actorId}' was not found.",
+                $"Actor '{actorId}' was not found.",
                 ZLinkRetryAdvice.DoNotRetry
             ),
             ZLinkFrameworkErrorKind.Unavailable => new ZLinkFrameworkException(
@@ -220,7 +218,7 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
 
 internal sealed class ZLinkBoundSession(
     ZLinkBoundSessionService service,
-    ZLinkActorRuntimeState? retainedState
+    ZLinkActorRuntimeState retainedState
 ) : IZLinkBoundSession
 {
     public IZLinkBoundSessionSendCall Send<TMessage>(TMessage message)
@@ -236,7 +234,7 @@ internal sealed class ZLinkBoundSession(
 
 internal sealed class ZLinkBoundSessionSendCall<TMessage>(
     ZLinkBoundSessionService service,
-    ZLinkActorRuntimeState? retainedState,
+    ZLinkActorRuntimeState retainedState,
     TMessage message
 ) : IZLinkBoundSessionSendCall
 {

@@ -4,7 +4,7 @@ namespace Zlink.Framework.Runtime.Streams;
 
 internal interface IZLinkBoundSessionService
 {
-    IZLinkBoundSession Create(ZLinkActorRuntimeState? state);
+    IZLinkBoundSession Create(ZLinkActorRuntimeState state);
 
     ValueTask ResetAsync();
 }

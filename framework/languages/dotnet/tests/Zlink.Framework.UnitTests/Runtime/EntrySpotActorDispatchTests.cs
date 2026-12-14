@@ -9592,29 +9592,6 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
-    public async Task BoundSession_Submit_Rejects_Missing_Actor_On_The_Caller()
-    {
-        var node = new CapturingSpotNode();
-        var (runtime, _) = await CreateStartedRuntimeAsync(node);
-        try
-        {
-            Assert.False(runtime.TryGetActorState("missing-actor", out var state));
-            var boundSession = new ZLinkBoundSessionService(runtime).Create(state);
-
-            var exception = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-                await boundSession.Send(new ProbeRouteMessage("push")).Async()
-            );
-
-            Assert.Equal(ZLinkFrameworkErrorKind.NotFound, exception.Kind);
-            Assert.Empty(node.BoundSessionReplies);
-        }
-        finally
-        {
-            await runtime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [Fact]
     public async Task Actor_Send_TokenlessBackpressure_IsUnavailableWithoutRetry()
     {
         var node = new CapturingSpotNode();
@@ -10850,9 +10827,9 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Theory]
-    [InlineData("rollback", "send", ZLinkFrameworkErrorKind.NotFound)]
-    [InlineData("rollback", "unreliable", ZLinkFrameworkErrorKind.NotFound)]
-    [InlineData("rollback", "disconnect", ZLinkFrameworkErrorKind.NotFound)]
+    [InlineData("discard-reserved", "send", ZLinkFrameworkErrorKind.NotFound)]
+    [InlineData("discard-reserved", "unreliable", ZLinkFrameworkErrorKind.NotFound)]
+    [InlineData("discard-reserved", "disconnect", ZLinkFrameworkErrorKind.NotFound)]
     [InlineData("ownership-loss", "send", ZLinkFrameworkErrorKind.Unavailable)]
     [InlineData("ownership-loss", "unreliable", ZLinkFrameworkErrorKind.Unavailable)]
     [InlineData("ownership-loss", "disconnect", ZLinkFrameworkErrorKind.Unavailable)]
@@ -10880,10 +10857,8 @@ public sealed partial class EntrySpotActorDispatchTests
 
             switch (cleanup)
             {
-                case "rollback":
-                    await runtime._actorSessionManager.RollbackTransferredActorAsync(
-                        actorRef.ActorId
-                    );
+                case "discard-reserved":
+                    await runtime.DiscardReservedActorAsync(actorRef.ActorId);
                     break;
                 case "ownership-loss":
                     await runtime.DeactivateActorOnOwnershipLossAsync(state);
@@ -10908,7 +10883,7 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
-    private static async Task AssertBoundPushKindAsync(
+    internal static async Task AssertBoundPushKindAsync(
         IZLinkBoundSession session,
         string operation,
         ZLinkFrameworkErrorKind expected

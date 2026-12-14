@@ -24,12 +24,7 @@ public sealed partial class EntrySpotActorDispatchTests
     public async Task Retained_BoundSession_Cannot_Push_To_A_Recreated_Actor(string operation)
     {
         var node = new CapturingBoundSessionCloseNode();
-        using var observer = new CapturingMessageFlowObserver();
-        var (runtime, originalRef) = await CreateStartedRuntimeAsync(
-            node,
-            observer,
-            ZLinkDiagnosticsLevel.Normal
-        );
+        var (runtime, originalRef) = await CreateStartedRuntimeAsync(node);
         try
         {
             var actorId = originalRef.ActorId;
