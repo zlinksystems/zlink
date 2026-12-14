@@ -3,12 +3,13 @@
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_stream_fixture.hpp"
+#include "../support/host_lifecycle_wait.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/stateful/stream_session_registry.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
-#include "runtime/spots/spot_runtime.hpp"
+#include "runtime/spots/spot_runtime_internal.hpp"
 #include <zlink/framework.hpp>
 #include <gtest/gtest.h>
 #include <algorithm>
@@ -86,6 +87,216 @@ class sealed_gap_session_t final : public fw::packet_stream_session_t
   private:
     std::shared_ptr<sealed_gap_binding_t> _binding;
 };
+
+TEST (BoundSessionPush, DistinguishesUnboundActorFromCompletedDestroy)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto binding = std::make_shared<sealed_gap_binding_t> ();
+    sealed_gap_session_t::binding = binding;
+    struct binding_reset_t
+    {
+        ~binding_reset_t () { sealed_gap_session_t::binding.reset (); }
+    } binding_reset;
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    host_t owner;
+    configure (owner, evidence, first_rid, store, relocations);
+    owner.app.add_zlink_framework ()
+      .add_stream_node (stream_name)
+      .bind ("tcp://127.0.0.1:0")
+      .register_session<sealed_gap_session_t> ();
+    owner.start ();
+    ASSERT_TRUE (ready (owner));
+    auto services = owner.app.advanced ().services ().build_provider ();
+    auto &actors = services.get_required<fw::actor_manager_t> ();
+    const auto created =
+      actors.get_or_create (fw::actor_id_t (actor_id), actor_type).async ().result ();
+    ASSERT_TRUE (created);
+    ASSERT_TRUE (std::holds_alternative<fw::actor_create_created_t> (created.value ()));
+    const auto actor = std::get<fw::actor_create_created_t> (created.value ()).actor;
+    auto &gateway = services.get_required<fw::detail::actor_gateway_runtime_t> ();
+    auto unbound_session = gateway.actor_context (actor).bound_session ();
+    const auto unbound = unbound_session.send (view_t{1}).async ().result ();
+    ASSERT_FALSE (unbound);
+    EXPECT_EQ (unbound.error_kind (), fw::framework_error_kind_t::invalid_operation);
+    EXPECT_EQ (unbound_session.disconnect ().result ().error_kind (),
+               fw::framework_error_kind_t::invalid_operation);
+
+    {
+        std::lock_guard lock (binding->mutex);
+        binding->actor = actor;
+    }
+    view_client_t connection (services.get_required<fw::framework_runtime_t> ()
+                                .listener_status (fw::listener_kind_t::stream, stream_name)
+                                .endpoint);
+    ASSERT_TRUE (connection.connect ());
+    {
+        std::unique_lock lock (binding->mutex);
+        ASSERT_TRUE (binding->changed.wait_for (lock, wait_budget,
+                                                [&] { return binding->bound.has_value (); }));
+        binding->bound.reset ();
+    }
+    auto session = gateway.actor_context (actor).bound_session ();
+    ASSERT_TRUE (session.send (view_t{2}).async ().result ());
+    ASSERT_EQ (connection.wait_view (0), std::optional<int>{2});
+
+    const auto destroyed = actors.destroy (actor).result ();
+    ASSERT_TRUE (destroyed);
+    ASSERT_TRUE (destroyed.value ());
+    const auto after_destroy = session.send (view_t{3}).async ().result ();
+    ASSERT_FALSE (after_destroy);
+    EXPECT_EQ (after_destroy.error_kind (), fw::framework_error_kind_t::not_found);
+    EXPECT_EQ (session.disconnect ().result ().error_kind (),
+               fw::framework_error_kind_t::not_found);
+}
+
+namespace
+{
+struct cleanup_push_host_t
+{
+    fw::runtime::stateful::object_ref_t object () const
+    {
+        return {fw::runtime::stateful::object_kind_t::actor, actor_id, 1, 1, mesh_name, first_rid};
+    }
+
+    void start ()
+    {
+        configure (owner, std::make_shared<observations_t> (), first_rid,
+                   std::make_shared<fw::runtime::in_memory_location_store_t> (),
+                   std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+        owner.start ();
+    }
+
+    std::shared_ptr<fw::detail::mesh_node_builder_state_t> registration ()
+    {
+        return fw::detail::mesh_node_runtime_t::registrations (owner.app.advanced ().zlink ())
+          .front ();
+    }
+
+    fw::detail::actor_gateway_runtime_t &gateway ()
+    {
+        return services->get_required<fw::detail::actor_gateway_runtime_t> ();
+    }
+
+    fw::bound_session_t session () { return gateway ().actor_context (actor).bound_session (); }
+
+    fw::result_t<void> bind_route ()
+    {
+        return gateway ().record_bound_session_route (actor, zlink::routing_id_t::from (first_rid),
+                                                      zlink::routing_id_t::from ("session"), 1, 1,
+                                                      1, 1);
+    }
+
+    bool has_route ()
+    {
+        return gateway ().bound_session_route_async (actor).result ().value ().has_value ();
+    }
+
+    void prepare_actor ()
+    {
+        services = owner.app.advanced ().services ().build_provider ();
+        const auto state = registration ()->spot_state;
+        fw::detail::spot_node_runtime_t (state).track_reserved_actor (actor).result ().value ();
+        state->lane.run_sync ([&] { state->actor_types_by_id.emplace (actor_id, actor_type); });
+    }
+
+    bool wait_for_cleanup ()
+    {
+        const auto state = registration ()->spot_state;
+        const auto key = std::string (actor_type) + ":" + actor_id;
+        return host_lifecycle::wait_until (
+          [&] {
+              return state->lane.run_sync (
+                [&] { return !state->actor_generations.contains (key); });
+          },
+          wait_budget);
+    }
+
+    host_t owner;
+    std::optional<fw::service_provider_t> services;
+    const fw::actor_ref_t actor = fw::detail::actor_ref_access_t::make (
+      fw::node_rid_t::from_string (first_rid), actor_type, actor_id, 1);
+};
+} // namespace
+
+TEST (BoundSessionPush, CreationRejectReturnsNotFound)
+{
+    cleanup_push_host_t host;
+    host.start ();
+    ASSERT_TRUE (ready (host.owner));
+    host.prepare_actor ();
+    auto session = host.session ();
+
+    fw::detail::mesh_node_runtime_t (host.registration ())
+      .settle_application_actor_creation (host.actor, false);
+    ASSERT_TRUE (host.wait_for_cleanup ());
+
+    EXPECT_EQ (session.send (view_t{1}).async ().result ().error_kind (),
+               fw::framework_error_kind_t::not_found);
+    EXPECT_EQ (session.disconnect ().result ().error_kind (),
+               fw::framework_error_kind_t::not_found);
+}
+
+TEST (BoundSessionPush, TransferredActorRollbackReturnsNotFound)
+{
+    cleanup_push_host_t host;
+    host.start ();
+    ASSERT_TRUE (ready (host.owner));
+    host.prepare_actor ();
+    auto session = host.session ();
+
+    ASSERT_TRUE (fw::detail::spot_node_runtime_t (host.registration ()->spot_state)
+                   .abort_relocation_materialization_async ({host.object ()})
+                   .result ());
+
+    EXPECT_EQ (session.send (view_t{1}).async ().result ().error_kind (),
+               fw::framework_error_kind_t::not_found);
+    EXPECT_EQ (session.disconnect ().result ().error_kind (),
+               fw::framework_error_kind_t::not_found);
+}
+
+TEST (BoundSessionPush, OwnershipLossReturnsUnavailable)
+{
+    cleanup_push_host_t host;
+    host.start ();
+    ASSERT_TRUE (ready (host.owner));
+    host.prepare_actor ();
+    ASSERT_TRUE (host.bind_route ());
+    ASSERT_TRUE (host.has_route ());
+    auto session = host.session ();
+
+    fw::detail::deactivate_actor_location (host.registration ()->spot_state,
+                                           fw::actor_location_t{.actor_ref = host.actor});
+    ASSERT_TRUE (host_lifecycle::wait_until ([&] { return !host.has_route (); }, wait_budget));
+
+    EXPECT_EQ (session.send (view_t{1}).async ().result ().error_kind (),
+               fw::framework_error_kind_t::unavailable);
+    EXPECT_EQ (session.disconnect ().result ().error_kind (),
+               fw::framework_error_kind_t::unavailable);
+}
+
+TEST (BoundSessionPush, RelocationSourceDisposeReturnsUnavailable)
+{
+    cleanup_push_host_t host;
+    host.start ();
+    ASSERT_TRUE (ready (host.owner));
+    host.prepare_actor ();
+    ASSERT_TRUE (host.bind_route ());
+    ASSERT_TRUE (host.has_route ());
+    auto session = host.session ();
+
+    ASSERT_TRUE (fw::detail::spot_node_runtime_t (host.registration ()->spot_state)
+                   .retire_relocation_source ({host.object ()})
+                   .result ());
+    ASSERT_FALSE (host.has_route ());
+
+    EXPECT_EQ (session.send (view_t{1}).async ().result ().error_kind (),
+               fw::framework_error_kind_t::unavailable);
+    EXPECT_EQ (session.send (view_t{1}).unreliable (7).async ().result ().error_kind (),
+               fw::framework_error_kind_t::unavailable);
+    EXPECT_EQ (session.disconnect ().result ().error_kind (),
+               fw::framework_error_kind_t::unavailable);
+}
 
 void expired_sealed_request_preserves_next_live_actor_relay (bool remote)
 {

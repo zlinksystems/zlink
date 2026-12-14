@@ -84,6 +84,8 @@ int main (int argc, char **argv)
           const auto run :
           {relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_atomically,
            bound_session_push_detaches_before_direct_sink_entry,
+           reliable_remote_bound_session_push_waits_for_local_transport,
+           reliable_native_bound_session_push_waits_for_stream_writer,
            admitted_bound_session_delivery_keeps_original_session_after_rebind,
            common_session_disconnect_uses_actor_packet_route,
            join_completion_callback_failure_is_reported}) {
@@ -384,6 +386,14 @@ int main (int argc, char **argv)
     if (const auto detached = bound_session_push_detaches_before_direct_sink_entry ();
         detached != 0) {
         return 220 + detached;
+    }
+    if (const auto remote = reliable_remote_bound_session_push_waits_for_local_transport ();
+        remote != 0) {
+        return 220 + remote;
+    }
+    if (const auto native = reliable_native_bound_session_push_waits_for_stream_writer ();
+        native != 0) {
+        return 225 + native;
     }
     if (const auto admitted =
           admitted_bound_session_delivery_keeps_original_session_after_rebind ();

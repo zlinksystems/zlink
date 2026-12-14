@@ -305,7 +305,11 @@ TEST (ActorMaintenanceJoin, RemoteAcceptedCompletionFailureRejectsLateRequest)
     const auto key = std::string (actor_type) + ":" + actor_id;
     EXPECT_FALSE (state->actor_transfer_coordinator->blocks_dispatch (key));
     const auto discarded =
-      fw::detail::spot_node_runtime_t (state).discard_local_actor_async (accepted->actor).result ();
+      fw::detail::spot_node_runtime_t (state)
+        .discard_local_actor_async (
+          accepted->actor, fw::runtime::serial_execution_queue_t::execution_status_t::stopped,
+          fw::framework_error_kind_t::not_found)
+        .result ();
     ASSERT_TRUE (discarded && discarded.value () && discarded.value ().value ());
     EXPECT_FALSE (state->actor_transfer_coordinator->phase (key));
 }
