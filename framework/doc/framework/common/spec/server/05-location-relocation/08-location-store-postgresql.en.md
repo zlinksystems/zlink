@@ -116,8 +116,8 @@ byte order of Framework keys.
 ### 3.2 Time values
 
 `now_ms` and `expires_ms` are Unix epoch milliseconds. A stored time is at most 9,223,372,036,854 (for the reason in
-[etcd provider §3.2](07-location-store-etcd.en.md#32-metadata-format)). If a `Put` expiry exceeds this, the provider
-rejects the batch as a caller input error and writes nothing. If a value it reads exceeds this or is negative, it
+[etcd provider §3.2](07-location-store-etcd.en.md#32-metadata-format)). If the expiry a `Put` or a Relocation Store `Renew` (§9) would write
+exceeds this, the provider rejects the request (the whole batch for the Location Store) as a caller input error and writes nothing. If a value it reads exceeds this or is negative, it
 treats the storage format as corrupt and returns a Store failure.
 
 ### 3.3 `StoreVersion` format

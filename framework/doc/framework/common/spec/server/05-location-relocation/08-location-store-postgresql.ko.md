@@ -110,8 +110,8 @@ byte 순서를 그대로 따른다.
 ### 3.2 시각 값
 
 `now_ms`와 `expires_ms`는 Unix epoch 밀리초다. 저장하는 시각은 9,223,372,036,854 이하다(근거는
-[etcd provider §3.2](07-location-store-etcd.ko.md#32-metadata-형식)와 같다). `Put`의 만료 시각이 이 값을 넘으면
-provider는 그 batch를 caller 입력 오류로 거부하고 아무것도 쓰지 않는다. 읽은 값이 이 값을 넘거나 음수면 저장
+[etcd provider §3.2](07-location-store-etcd.ko.md#32-metadata-형식)와 같다). `Put`이나 Relocation Store `Renew`(§9)가 쓸 만료 시각이 이 값을
+넘으면 provider는 그 요청(Location Store는 batch 전체)을 caller 입력 오류로 거부하고 아무것도 쓰지 않는다. 읽은 값이 이 값을 넘거나 음수면 저장
 형식 손상으로 보고 Store failure를 반환한다.
 
 ### 3.3 `StoreVersion` 형식
