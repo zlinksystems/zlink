@@ -10,6 +10,7 @@
 #include "../support/location_runtime_test_access.hpp"
 
 #include <fstream>
+#include <atomic>
 
 namespace
 {
@@ -22,6 +23,10 @@ class observed_store_t final : public location_store_t
     bool lose_next_write = false;
     unsigned reply_writes = 0;
     unsigned reply_reads = 0;
+    std::atomic_uint reply_scans{0};
+    std::atomic_bool expire_next_scan{false};
+    bool hold_scan = false;
+    task_completion_source_t<void> scan_release;
     std::chrono::system_clock::time_point clock{};
 
     task_t<store_read_result_t> read (store_key_t key) override
@@ -58,6 +63,13 @@ class observed_store_t final : public location_store_t
 
     task_t<store_scan_result_t> scan (store_scan_request_t request) override
     {
+        if (request.prefix.starts_with ("$zlink/relocation-reply/")) {
+            ++reply_scans;
+            if (expire_next_scan.exchange (false))
+                co_return store_scan_expired_t{};
+            if (hold_scan)
+                co_await scan_release.task ();
+        }
         if (request.prefix.starts_with ("$zlink/relocation-reply/") && _expires <= clock)
             co_return store_scan_page_t{{}, {}, clock};
         auto result = co_await _store.scan (std::move (request));
@@ -312,10 +324,12 @@ TEST_F (RelocationReplyRow, AcceptedSurvivesLeaseRenewalUntilResultCAS)
     zlink::framework::runtime::location_runtime_t runtime (locations, {}, row.writer.owner_id);
     zlink::framework::runtime::location_runtime_test_access_t::accept (
       runtime, row.writer, store.clock + 30s, store.clock, std::chrono::steady_clock::now (), true);
+    zlink::framework::runtime::location_runtime_test_access_t::wait_reply_renewal (runtime);
     EXPECT_EQ (store.reply_writes, 1u);
     store.clock += 1ms;
     zlink::framework::runtime::location_runtime_test_access_t::accept (
       runtime, row.writer, store.clock + 30s, store.clock, std::chrono::steady_clock::now (), true);
+    zlink::framework::runtime::location_runtime_test_access_t::wait_reply_renewal (runtime);
     EXPECT_EQ (store.reply_writes, 2u);
     EXPECT_EQ (read ().bytes, original);
     EXPECT_EQ (*read ().expires_at - store.clock, 24h);
@@ -334,6 +348,7 @@ TEST_F (RelocationReplyRow, PendingRenewsOnWriterLeaseSuccessWithSameValue)
     zlink::framework::runtime::location_runtime_t runtime (locations, {}, row.writer.owner_id);
     zlink::framework::runtime::location_runtime_test_access_t::accept (
       runtime, row.writer, store.clock + 30s, store.clock, std::chrono::steady_clock::now (), true);
+    zlink::framework::runtime::location_runtime_test_access_t::wait_reply_renewal (runtime);
     EXPECT_EQ (store.reply_writes, 3u);
     EXPECT_EQ (read ().bytes, original);
     EXPECT_EQ (*read ().expires_at - store.clock, 24h);
@@ -341,6 +356,66 @@ TEST_F (RelocationReplyRow, PendingRenewsOnWriterLeaseSuccessWithSameValue)
     EXPECT_TRUE (replies.confirm (row, delivery_t::terminal_received).result ().value ());
     EXPECT_EQ (store.reply_writes, 4u);
     EXPECT_EQ (*read ().expires_at - store.clock, 5min);
+}
+
+TEST_F (RelocationReplyRow, SlowReplyScanDoesNotDelayLeaseSuccessOrStartAnotherScan)
+{
+    store.clock += 12h;
+    store.hold_scan = true;
+    zlink::framework::runtime::location_runtime_t runtime (locations, {}, row.writer.owner_id);
+    const auto accepted_at = std::chrono::steady_clock::now ();
+    zlink::framework::runtime::location_runtime_test_access_t::accept (
+      runtime, row.writer, store.clock + 30s, store.clock, accepted_at, true);
+    const auto scan_deadline = std::chrono::steady_clock::now () + 1s;
+    while (store.reply_scans.load () == 0 && std::chrono::steady_clock::now () < scan_deadline)
+        std::this_thread::yield ();
+    EXPECT_EQ (store.reply_scans.load (), 1u);
+    EXPECT_EQ (
+      zlink::framework::runtime::location_runtime_test_access_t::snapshot (runtime)->renewed_at,
+      store.clock);
+    zlink::framework::runtime::location_runtime_test_access_t::accept (
+      runtime, row.writer, store.clock + 30s, store.clock, accepted_at, true);
+    EXPECT_EQ (store.reply_scans.load (), 1u);
+    store.scan_release.complete (result_t<void>::success ());
+    zlink::framework::runtime::location_runtime_test_access_t::wait_reply_renewal (runtime);
+    EXPECT_EQ (store.reply_writes, 2u);
+}
+
+TEST_F (RelocationReplyRow, ExpiredScanCursorDoesNotFailLeaseAndRetriesOnNextSuccess)
+{
+    store.clock += 12h;
+    store.expire_next_scan = true;
+    zlink::framework::runtime::location_runtime_t runtime (locations, {}, row.writer.owner_id);
+    zlink::framework::runtime::location_runtime_test_access_t::accept (
+      runtime, row.writer, store.clock + 30s, store.clock, std::chrono::steady_clock::now (), true);
+    zlink::framework::runtime::location_runtime_test_access_t::wait_reply_renewal (runtime);
+    EXPECT_EQ (store.reply_scans.load (), 1u);
+    EXPECT_EQ (store.reply_writes, 1u);
+    EXPECT_TRUE (runtime.observation_status_task ().result ().value ().owner_lease_healthy);
+    zlink::framework::runtime::location_runtime_test_access_t::accept (
+      runtime, row.writer, store.clock + 30s, store.clock, std::chrono::steady_clock::now (), true);
+    zlink::framework::runtime::location_runtime_test_access_t::wait_reply_renewal (runtime);
+    EXPECT_EQ (store.reply_scans.load (), 2u);
+    EXPECT_EQ (store.reply_writes, 2u);
+}
+
+TEST_F (RelocationReplyRow, LeaseSuccessBeforeNextDueDoesNotScan)
+{
+    zlink::framework::runtime::location_runtime_t runtime (locations, {}, row.writer.owner_id);
+    zlink::framework::runtime::location_runtime_test_access_t::accept (
+      runtime, row.writer, store.clock + 30s, store.clock, std::chrono::steady_clock::now (), true);
+    zlink::framework::runtime::location_runtime_test_access_t::wait_reply_renewal (runtime);
+    EXPECT_EQ (store.reply_scans.load (), 1u);
+    store.clock += 12h - 1ms;
+    zlink::framework::runtime::location_runtime_test_access_t::accept (
+      runtime, row.writer, store.clock + 30s, store.clock, std::chrono::steady_clock::now (), true);
+    EXPECT_EQ (store.reply_scans.load (), 1u);
+    store.clock += 1ms;
+    zlink::framework::runtime::location_runtime_test_access_t::accept (
+      runtime, row.writer, store.clock + 30s, store.clock, std::chrono::steady_clock::now (), true);
+    zlink::framework::runtime::location_runtime_test_access_t::wait_reply_renewal (runtime);
+    EXPECT_EQ (store.reply_scans.load (), 2u);
+    EXPECT_EQ (store.reply_writes, 2u);
 }
 
 TEST_F (RelocationReplyRow, EndedWriterLeaseDoesNotRenewActiveRow)

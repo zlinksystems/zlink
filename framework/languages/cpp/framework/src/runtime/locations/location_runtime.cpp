@@ -124,10 +124,8 @@ task_t<void> location_runtime_t::heartbeat_accept (std::shared_ptr<heartbeat_att
         if (recovery->await_ready () && detail::task_result_access_t::read (*recovery))
             co_await finishing;
     }
-    if (auto *replies = runtime->_store->relocation_replies ())
-        co_await replies->renew_active (token);
     runtime->wake_owner_lease_observers ();
-    co_await lease_lane (attempt, [runtime, token, renewal, recovering, publishing] {
+    co_await lease_lane (attempt, [runtime, token, store_now, renewal, recovering, publishing] {
         for (const auto &operation : *runtime->_repository_operations) {
             if (const auto failure = operation->failure ())
                 runtime->_last_error = *failure;
@@ -136,6 +134,39 @@ task_t<void> location_runtime_t::heartbeat_accept (std::shared_ptr<heartbeat_att
         if (renewal && !recovering && !publishing && !runtime->_draining
             && runtime->_descriptor_renewal)
             runtime->_descriptor_renewal ();
+        auto *replies = runtime->_store->relocation_replies ();
+        if (!replies || runtime->_reply_renewal
+            || (runtime->_next_reply_scan && store_now < *runtime->_next_reply_scan))
+            return;
+        auto operation = std::make_shared<repository_operation_t> ();
+        runtime->_reply_renewal = operation;
+        register_repository_operation (runtime->_repository_operations, operation);
+        operation->submitted.complete (result_t<void>::success ());
+        auto finish = [runtime, lane = runtime->_lane,
+                       operation] (const result_t<std::chrono::system_clock::time_point> &result) {
+            if (!result)
+                detail::format_diagnostic_stderr ([&] (std::ostream &line) {
+                    line << "zlink relocation reply renewal failed: "
+                         << (result.error () ? result.error ()->what () : "unknown error");
+                });
+            if (!lane->try_post (
+                  [runtime, operation,
+                   next_scan = result ? std::optional{result.value ()} : std::nullopt] {
+                      if (next_scan)
+                          runtime->_next_reply_scan = *next_scan;
+                      runtime->_reply_renewal.reset ();
+                      operation->drained.complete (result_t<void>::success ());
+                  }))
+                operation->drained.complete (result_t<void>::success ());
+        };
+        if (!infrastructure_executor ()->try_submit_internal ([replies, token, finish] {
+                auto retained = std::make_shared<task_t<std::chrono::system_clock::time_point>> (
+                  replies->renew_active (token));
+                detail::observe_task_terminal (
+                  *retained, [retained, finish] (const auto &result) { finish (result); });
+            }))
+            finish (result_t<std::chrono::system_clock::time_point>::failure (
+              framework_error_kind_t::shutting_down, "Relocation reply renewal executor stopped"));
     });
 }
 

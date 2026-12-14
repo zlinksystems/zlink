@@ -9,6 +9,8 @@
 #include "runtime/locations/location_store_write.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 
+#include <algorithm>
+
 namespace zlink::framework::runtime::relocation_completion
 {
 namespace
@@ -16,10 +18,6 @@ namespace
 namespace authority = authority_aggregate_codec;
 using json_t = authority::json_t;
 
-constexpr std::chrono::hours active_retention{24};
-// Match the half-retention threshold in .NET ZLinkRelocationReplyRow.cs:58-75,
-// Java ZLinkRelocationReplyRow.java:228-260, and Node relocation-reply-store.ts:136-169.
-constexpr auto active_renew_threshold = active_retention / 2;
 constexpr std::chrono::minutes terminal_retention{5};
 constexpr std::array<std::string_view, 5> states{"accepted", "pending", "terminalReceived",
                                                  "alreadyTerminal", "sourceLeaseExpired"};
@@ -181,9 +179,11 @@ task_t<bool> repository_t::source_lease_live (const source_t &source)
       {source.owner_id, static_cast<std::int64_t> (source.lease_generation)});
 }
 
-task_t<void> repository_t::renew_active (location_owner_token_t writer)
+task_t<std::chrono::system_clock::time_point>
+repository_t::renew_active (location_owner_token_t writer)
 {
     std::optional<store_scan_cursor_t> cursor;
+    auto next_scan = std::chrono::system_clock::time_point::max ();
     do {
         auto result = co_await _locations._store.scan (
           {std::string (key_prefix), cursor, location_page_item_limit});
@@ -191,11 +191,16 @@ task_t<void> repository_t::renew_active (location_owner_token_t writer)
         if (!page)
             throw framework_exception_t (framework_error_kind_t::internal_failure,
                                          "Relocation reply row scan cursor expired");
+        next_scan = std::min (next_scan, page->store_now + active_renew_threshold);
         for (const auto &item : page->items) {
             auto value = item.value;
             value.store_now = page->store_now;
-            if (!active_renew_due (value))
+            if (!value.expires_at)
+                data_lost ("Invalid relocation reply row metadata");
+            if (!active_renew_due (value)) {
+                next_scan = std::min (next_scan, *value.expires_at - active_renew_threshold);
                 continue;
+            }
             auto row = decode (item.key, value);
             if (row.state <= delivery_t::pending && row.writer.owner_id == writer.owner_id
                 && row.writer.lease_generation == writer.lease_generation) {
@@ -205,6 +210,7 @@ task_t<void> repository_t::renew_active (location_owner_token_t writer)
         }
         cursor = page->next_cursor;
     } while (cursor);
+    co_return next_scan;
 }
 
 task_t<std::optional<row_t>> repository_t::update (row_t identity,
