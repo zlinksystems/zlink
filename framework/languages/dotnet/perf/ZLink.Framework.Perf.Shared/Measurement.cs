@@ -49,6 +49,7 @@ public sealed class Measurement : IDisposable
     {
         public ulong Sent;
         public ulong Completed;
+        public long InflightArea;
         public Histogram? Latency;
         public readonly Dictionary<string, ulong> Directional = [];
 
@@ -56,6 +57,7 @@ public sealed class Measurement : IDisposable
         {
             Sent = 0;
             Completed = 0;
+            InflightArea = 0;
             Latency = null;
             Directional.Clear();
         }
@@ -461,6 +463,8 @@ public sealed class Measurement : IDisposable
             shard.Sent = checked(shard.Sent + 1);
             Interlocked.Increment(ref liveWork);
             var pending = Interlocked.Increment(ref inflight);
+            // A start contributes to the end of the window until a terminal shortens it.
+            shard.InflightArea += window.End - started;
             var peak = Volatile.Read(ref maxInflight);
             while (pending > peak)
             {
@@ -492,6 +496,7 @@ public sealed class Measurement : IDisposable
             {
                 if (completed >= window.End)
                     return false;
+                shard.InflightArea -= window.End - completed;
                 if (error is null)
                 {
                     shard.Completed = checked(shard.Completed + 1);
@@ -612,10 +617,12 @@ public sealed class Measurement : IDisposable
             var latency = new Histogram();
             var counts = new Dictionary<string, ulong>(errorOutcomes);
             Dictionary<string, ulong> directional = [];
+            long inflightArea = 0;
             foreach (var shard in shards)
             {
                 Add(counts, "sent", shard.Sent);
                 Add(counts, "completed", shard.Completed);
+                inflightArea += shard.InflightArea;
                 if (shard.Latency is { } samples)
                     latency.Merge(samples);
                 foreach (var (direction, count) in shard.Directional)
@@ -728,6 +735,19 @@ public sealed class Measurement : IDisposable
                 );
             }
             var seconds = start == 0 ? (double?)null : (end - start) / 1e9;
+            if (primary && end > start && PerfClock.Now >= end)
+                metrics["load.inflight.mean"] = (double)inflightArea / (end - start);
+            else
+                MetricCatalog.Null(
+                    metrics,
+                    reasons,
+                    "metrics",
+                    "load.inflight.mean",
+                    primary ? "PHASE_NOT_STARTED" : "NOT_APPLICABLE",
+                    primary
+                        ? "No completed measurement window is available."
+                        : "This process has no applicable source load observation."
+                );
             var applicationCount = directional.Values.Aggregate(0UL, (a, b) => checked(a + b));
             metrics["throughput.kops"] =
                 primary && seconds > 0

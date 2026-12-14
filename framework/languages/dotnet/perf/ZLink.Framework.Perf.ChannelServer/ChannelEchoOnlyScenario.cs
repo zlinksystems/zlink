@@ -17,8 +17,6 @@ public sealed class ChannelEchoOnlyScenario(
 {
     private readonly RoleConfig config = measurement.Config;
     private long[] sequences = [];
-    private long inflightArea;
-    private long comparisonEnd;
 
     public async Task PrepareAsync(CancellationToken stopping)
     {
@@ -56,17 +54,6 @@ public sealed class ChannelEchoOnlyScenario(
                 await Task.Yield();
             }
             sequences = new long[config.workload.logicalStreams!.Value];
-            if (config.scenario == "stream-clientserver-comparison")
-            {
-                measurement.OnReset = () => Interlocked.Exchange(ref inflightArea, 0);
-                measurement.EnrichSnapshot = snapshot =>
-                {
-                    if (PerfClock.Now >= comparisonEnd
-                        && snapshot.window.measuredSeconds is > 0 and var seconds)
-                        snapshot.metrics["load.inflight.mean"] =
-                            Interlocked.Read(ref inflightArea) / (seconds * 1e9);
-                };
-            }
             var request = measurement.Request(
                 0,
                 (ulong)Interlocked.Increment(ref sequences[0]),
@@ -116,24 +103,13 @@ public sealed class ChannelEchoOnlyScenario(
         }
     }
 
-    public Task RunAsync()
-    {
-        if (config.scenario == "stream-clientserver-comparison")
-            comparisonEnd = measurement.EndTicks;
-        return ServerDrivenStreams.RunRequestsAsync(
-            measurement,
-            config.workload.logicalStreams!.Value,
-            Issue,
-            waitForCompletion: config.scenario == "stream-clientserver-comparison" && config.mode == "request"
-        );
-    }
+    public Task RunAsync() =>
+        ServerDrivenStreams.RunRequestsAsync(measurement, config.workload.logicalStreams!.Value, Issue);
 
     private (ValueTask Admitted, Task Completed) Issue(int stream)
     {
         if (!measurement.BeginOperation(out var started, config.mode == "send" ? "send" : "request"))
             return (ValueTask.CompletedTask, Task.CompletedTask);
-        if (comparisonEnd != 0)
-            Interlocked.Add(ref inflightArea, comparisonEnd - started);
         var request = measurement.Request(
             stream,
             checked((ulong)Interlocked.Increment(ref sequences[stream]))
@@ -153,7 +129,7 @@ public sealed class ChannelEchoOnlyScenario(
         }
         catch (Exception error)
         {
-            CompleteOperation(started, error);
+            measurement.CompleteOperation(started, error);
             return (ValueTask.CompletedTask, Task.CompletedTask);
         }
     }
@@ -163,11 +139,11 @@ public sealed class ChannelEchoOnlyScenario(
         try
         {
             await client.SendToChannel(config.channelName!, request).Async();
-            CompleteOperation(started);
+            measurement.CompleteOperation(started);
         }
         catch (Exception error)
         {
-            CompleteOperation(started, error);
+            measurement.CompleteOperation(started, error);
         }
     }
 
@@ -182,20 +158,12 @@ public sealed class ChannelEchoOnlyScenario(
             var reply = await pending.ConfigureAwait(false);
             PayloadPattern.ValidateIdentity(request, reply);
             measurement.Pattern.Validate(reply.payload);
-            CompleteOperation(started);
+            measurement.CompleteOperation(started);
         }
         catch (Exception error)
         {
-            CompleteOperation(started, error);
+            measurement.CompleteOperation(started, error);
         }
-    }
-    private void CompleteOperation(long started, Exception? error = null)
-    {
-        var terminal = PerfClock.Now;
-        // Subtract the part of the window after this terminal, leaving the operation's occupancy.
-        if (terminal < comparisonEnd)
-            Interlocked.Add(ref inflightArea, terminal - comparisonEnd);
-        measurement.CompleteOperation(started, error, terminal);
     }
 }
 

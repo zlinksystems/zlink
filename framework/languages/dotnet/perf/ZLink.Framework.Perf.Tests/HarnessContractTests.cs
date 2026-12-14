@@ -160,7 +160,8 @@ public sealed class HarnessContractTests
     [Fact]
     public async Task RequestSlotWaitsForValidatedEcho()
     {
-        using var measurement = new Measurement(Config(.5), true);
+        using var measurement = new Measurement(
+            Config(.5) with { scenario = "stream-clientserver-comparison" }, true);
         var firstIssued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondIssued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -190,7 +191,7 @@ public sealed class HarnessContractTests
 
         Assert.True(
             measurement.Start(Trigger(measurement, "warmup", "0"),
-                () => ServerDrivenStreams.RunRequestsAsync(measurement, 1, Issue, waitForCompletion: true)).accepted
+                () => ServerDrivenStreams.RunRequestsAsync(measurement, 1, Issue)).accepted
         );
         await firstIssued.Task.WaitAsync(TimeSpan.FromSeconds(2));
         await Task.WhenAny(secondIssued.Task, Task.Delay(80));
@@ -448,6 +449,15 @@ public sealed class HarnessContractTests
         Assert.Equal(DecimalText.Of((ulong)count), snapshot.metrics["messages.completed"]);
         Assert.Equal("1", snapshot.metrics["messages.timeout"]);
         Assert.Equal("0", snapshot.metrics["messages.failed"]);
+        Assert.Equal(DecimalText.Of((ulong)started.Length), snapshot.metrics["load.inflight.max"]);
+        var end = measurement.EndTicks;
+        var area = 2L + (end - started[^1]);
+        for (var i = 0; i < racers; i++)
+            area += accepted[i] == 0 ? end - started[i + 2] : accepted[i];
+        Assert.Equal(
+            (double)area / (end - measurement.StartTicks),
+            Assert.IsType<double>(snapshot.metrics["load.inflight.mean"])
+        );
         Assert.Equal(DecimalText.Of((ulong)(started.Length - count - 1)),
             snapshot.metrics["messages.inflightAtEnd"]);
         Assert.Single(measurement.ErrorEvidence);
