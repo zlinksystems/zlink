@@ -496,7 +496,7 @@ jobs:
           if-no-files-found: warn
 
   windows-quic-v8-asan:
-    name: Windows QUIC V8 (${{ matrix.variant }})
+    name: Windows QUIC V8 (${{ matrix.variant }}${{ matrix.etw_suffix }})
     if: github.event_name == 'workflow_dispatch' && inputs.windows_quic_v8_asan
     runs-on: windows-2025
     timeout-minutes: 60
@@ -506,11 +506,18 @@ jobs:
         include:
           - variant: asan
             asan: 'ON'
+            etw: 'ON'
+          - variant: asan
+            asan: 'ON'
+            etw: 'OFF'
+            etw_suffix: '-etw-off'
           - variant: no-asan
             asan: 'OFF'
+            etw: 'ON'
     env:
-      V8_VARIANT: ${{ matrix.variant }}
+      V8_VARIANT: ${{ matrix.variant }}${{ matrix.etw_suffix }}
       V8_ASAN: ${{ matrix.asan }}
+      V8_ETW: ${{ matrix.etw }}
     defaults:
       run:
         shell: pwsh
@@ -585,7 +592,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Warning 'Lifetime diagnostics ended before all snapshots were collected' }
       - name: Run and check the four V8 bench scenarios
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: ./core/tests/perf/run-quic-v8-windows.ps1 -Bench "$env:V8_CORE_BUILD/bin/stream_quic_bench.exe" -Artifact $env:V8_ARTIFACT
+        run: |
+          ./core/tests/perf/run-quic-v8-windows.ps1 -Bench "$env:V8_CORE_BUILD/bin/stream_quic_bench.exe" `
+            -Artifact $env:V8_ARTIFACT -NoEtw:($env:V8_ETW -eq 'OFF')
       - name: Require zero ASan reports
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.variant == 'asan' }}
         run: |
@@ -599,6 +608,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-quic-v8-${{ matrix.variant }}
-          path: ${{ runner.temp }}/windows-quic-v8-${{ matrix.variant }}
+          name: windows-quic-v8-${{ matrix.variant }}${{ matrix.etw_suffix }}
+          path: ${{ runner.temp }}/windows-quic-v8-${{ matrix.variant }}${{ matrix.etw_suffix }}
           if-no-files-found: warn

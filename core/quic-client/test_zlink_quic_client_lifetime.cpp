@@ -265,13 +265,24 @@ struct core_listener_t
 {
     tls_test_files_t certificates;
     void *context = nullptr, *server = nullptr, *monitor = nullptr;
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+    bool handle_diagnostics = false;
+#endif
 
     uint16_t open ()
     {
         certificates = make_tls_test_files ();
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        if (handle_diagnostics)
+            print_windows_handle_types ("cert_created", test_process_handle_count ());
+#endif
         open_stream_quic_test_listener (context, server, monitor, certificates, wait_ms);
         char endpoint[MAX_SOCKET_STRING];
         test_bind (server, "udp://127.0.0.1:*", endpoint, sizeof endpoint);
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        if (handle_diagnostics)
+            print_windows_handle_types ("listener_open", test_process_handle_count ());
+#endif
         return static_cast<uint16_t> (atoi (strrchr (endpoint, ':') + 1));
     }
 
@@ -301,6 +312,10 @@ struct core_listener_t
         TEST_ASSERT_SUCCESS_ERRNO (zlink_monitor_close (&monitor));
         TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (server));
         TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_ctx_term (context));
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        if (handle_diagnostics)
+            print_windows_handle_types ("listener_closed", test_process_handle_count ());
+#endif
         cleanup_tls_test_files (certificates);
     }
 };
@@ -445,6 +460,9 @@ void test_connected_lifetime ()
     const auto initial_tasks = directory_entries ("/proc/self/task");
 #endif
     core_listener_t listener;
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+    listener.handle_diagnostics = handle_diagnostics;
+#endif
     const auto port = external_port ? external_port : listener.open ();
     const auto *ca = external_ca ? external_ca : listener.certificates.ca_cert.c_str ();
 #ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
@@ -453,11 +471,14 @@ void test_connected_lifetime ()
     if (handle_diagnostics) {
         auto *warmup = zlink_quic_client_create (&config);
         require (warmup, "warmup client create");
+        print_windows_handle_types ("client_created", test_process_handle_count ());
         const int connected = zlink_quic_client_connect (warmup);
         require (connected == 0, "warmup client connect", connected);
         wait_connected (warmup);
+        print_windows_handle_types ("client_connected", test_process_handle_count ());
         std::mt19937 warmup_schedule (seed);
         race (warmup, warmup_schedule);
+        print_windows_handle_types ("client_destroyed", test_process_handle_count ());
         listener.shutdown ();
         previous_fixture =
           print_windows_handle_types ("first_fixture_closed", test_process_handle_count ());
@@ -483,10 +504,18 @@ void test_connected_lifetime ()
             fprintf (stderr, "seed=%#x round=%u connection=%u\n", seed, round, trial);
             auto *handle = zlink_quic_client_create (&config);
             require (handle && retired.insert (handle).second, "reused handle");
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+            if (handle_diagnostics && trial == 0)
+                print_windows_handle_types ("client_created", test_process_handle_count ());
+#endif
             if (previous)
                 check_stale (previous);
             TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_connect (handle));
             wait_connected (handle);
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+            if (handle_diagnostics && trial == 0)
+                print_windows_handle_types ("client_connected", test_process_handle_count ());
+#endif
             uint8_t auth[6 + 2048] = {0, 0, 0, 0, 8, 0};
             const uint64_t attempt = static_cast<uint64_t> (round) * 100 + trial;
             memcpy (auth + 6, &attempt, sizeof attempt);
@@ -494,6 +523,10 @@ void test_connected_lifetime ()
             if (previous)
                 check_stale (previous);
             close_first += race (handle, schedule);
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+            if (handle_diagnostics && trial == 0)
+                print_windows_handle_types ("client_destroyed", test_process_handle_count ());
+#endif
             previous = handle;
 
             if (!external_port)

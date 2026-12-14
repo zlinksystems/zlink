@@ -2,7 +2,8 @@
 
 param(
     [Parameter(Mandatory)][string]$Bench,
-    [Parameter(Mandatory)][string]$Artifact
+    [Parameter(Mandatory)][string]$Artifact,
+    [switch]$NoEtw
 )
 
 $ErrorActionPreference = 'Stop'
@@ -57,30 +58,31 @@ function Test-BenchSamples($Path, [switch]$CheckLimit) {
 }
 
 function Start-MsQuicTrace($Session, $Path) {
-    $PSNativeCommandUseErrorActionPreference = $false
-    $provider = '{ff15e657-4f26-570e-88ab-0796b258d11c}'
-    # Listener, worker queue delay, binding drops, connection, API, and STOP_COMPLETE logs.
-    $result = & logman start $Session -ets -p $provider 0x183c 5 -ct perf -bs 64 -nb 16 128 -f bincirc -max 128 -o $Path 2>&1
-    $started = $LASTEXITCODE -eq 0
-    $result | Add-Content -LiteralPath "$Path.log"
-    return $started
+    if (!('QuicV8Etw' -as [type])) {
+        Add-Type -Path "$PSScriptRoot/quic-v8-etw.cs"
+    }
+    # API enter/exit/wait, worker start/queue delay, listener lifecycle/errors,
+    # connection operation execution, worker assignment, and connection errors.
+    $eventIds = [short[]]@(11, 12, 13, 14, 2048, 2049, 2052, 4096, 4097, 4098, 4099, 4101, 4102,
+        5124, 5125, 5126, 5131, 5135, 5156, 5157)
+    "level=5 keywords=0x082c event_ids=$($eventIds -join ',') mode=newfile" |
+        Add-Content -LiteralPath "$Path.log"
+    [QuicV8Etw]::Start($Session, "$Path-%d.etl", $eventIds)
 }
 
-function Stop-MsQuicTrace($Session, $Path) {
-    $PSNativeCommandUseErrorActionPreference = $false
-    $result = & logman stop $Session -ets 2>&1
-    $stopped = $LASTEXITCODE -eq 0
-    $result | Add-Content -LiteralPath "$Path.log"
-    if ($stopped -and (Test-Path -LiteralPath $Path)) {
-        $bytes = (Get-Item -LiteralPath $Path).Length
-        "trace_bytes=$bytes cap_mib=128 at_cap=$($bytes -ge 128MB)" | Add-Content -LiteralPath "$Path.log"
-    }
-    return $stopped
+function Stop-MsQuicTrace($Handle, $Path) {
+    [QuicV8Etw]::Stop($Handle) | Add-Content -LiteralPath "$Path.log"
+    $prefix = Split-Path -Leaf $Path
+    $files = @(Get-ChildItem -File -LiteralPath (Split-Path -Parent $Path) -Filter "$prefix-*.etl")
+    $bytes = ($files | Measure-Object -Property Length -Sum).Sum
+    "trace_bytes=$bytes segments=$($files.Count) cap_mib=128 at_cap=$($files.Count -gt 1 -or $bytes -ge 128MB)" |
+        Add-Content -LiteralPath "$Path.log"
+    $files | ForEach-Object FullName
 }
 
 function Write-ListenerEvidence($Scenario, $Path, $ServerPid, $ServerCsv) {
     # IDs and API types are from the vendored manifest and quic_trace.h.
-    $filter = "*[System[Execution[@ProcessID=$ServerPid] and (EventID=11 or EventID=4097 or EventID=4098 or EventID=4099 or EventID=4102 or EventID=10243)]]"
+    $filter = "*[System[Execution[@ProcessID=$ServerPid] and (EventID=11 or EventID=4097 or EventID=4098 or EventID=4099 or EventID=4102)]]"
     $openUtc = $null
     $clock, $open = @(Get-Content -LiteralPath $ServerCsv | Where-Object {
         $_ -match '^v8_clock,server,|^v8_event,\d+,1,\d+,open_sent,'
@@ -101,18 +103,17 @@ function Write-ListenerEvidence($Scenario, $Path, $ServerPid, $ServerCsv) {
             4098 { 'listener_started' }
             4099 { 'listener_stopped' }
             4102 { if ($fields[2].Value -eq 'NEW_CONNECTION callback') { 'callback_reject' } }
-            10243 { if ($fields[0].Value -like '*Indicating STOP_COMPLETE*') { 'listener_stop_complete' } }
         }
         if ($event) {
             [pscustomobject]@{
                 pid = $_.ProcessId
                 utc_filetime = $_.TimeCreated.ToFileTimeUtc()
                 event = $event
-                listener = if ($_.Id -eq 11) { $fields[1].Value } elseif ($_.Id -ne 10243) { $fields[0].Value }
+                listener = if ($_.Id -eq 11) { $fields[1].Value } else { $fields[0].Value }
                 callback_status = if ($_.Id -eq 4102) { '0x{0:x8}' -f $fields[1].Value }
             }
         }
-    })
+    } | Sort-Object utc_filetime)
     "$Scenario listener_etw_events=$($events.Count)" | Add-Content -LiteralPath "$Artifact/bench-summary.txt"
     $events | Export-Csv -LiteralPath "$Artifact/$Scenario-listener-etw.csv" -NoTypeInformation
     $firstStop = $events | Where-Object event -eq 'listener_stop' | Select-Object -First 1
@@ -127,6 +128,69 @@ function Write-ListenerEvidence($Scenario, $Path, $ServerPid, $ServerCsv) {
     } | ForEach-Object {
         "$Scenario callback_reject_observed=$($_.Count) reason=$($_.Name)"
     } | Add-Content -LiteralPath "$Artifact/bench-summary.txt"
+}
+
+function Convert-QpcToFileTime($Tick, $Anchor) {
+    [long]$Anchor[5] + [long](([long]$Tick - [long]$Anchor[3]) * 1e7 / [long]$Anchor[4])
+}
+
+function Write-WorkerAssignments($Scenario, $Path, $ClientPid) {
+    $filter = "*[System[Execution[@ProcessID=$ClientPid] and EventID=5131]]"
+    Get-WinEvent -Path $Path -Oldest -FilterXPath $filter | ForEach-Object {
+        $fields = $_.Properties
+        [pscustomobject]@{
+            pid = $_.ProcessId
+            utc_filetime = $_.TimeCreated.ToFileTimeUtc()
+            connection = '{0:x16}' -f [uint64]$fields[0].Value
+            worker = '{0:x16}' -f [uint64]$fields[1].Value
+        }
+    } | Export-Csv -LiteralPath "$Artifact/$Scenario-worker-etw.csv" -NoTypeInformation
+}
+
+function Write-SetParamWindows($Scenario, $ClientCsv) {
+    if (!(Test-Path -LiteralPath $ClientCsv)) { return }
+    $rows = Get-Content -LiteralPath $ClientCsv
+    $anchor = ($rows | Where-Object { $_ -like 'v8_clock,client,*' } | Select-Object -First 1) -split ','
+    if ($anchor.Count -lt 6) { return }
+    $frequency = [long]$anchor[4]
+    $begins = @($rows | Where-Object { $_ -like 'v8_setparam_begin,*' } | ConvertFrom-Csv)
+    $calls = @($rows | Where-Object { $_ -like 'v8_setparam,*' } | ConvertFrom-Csv)
+    $windows = @(foreach ($call in $calls) {
+        $ticks = [long]$call.end_qpc - [long]$call.start_qpc
+        if ($ticks -gt $frequency) {
+            [pscustomobject]@{
+                pid = $call.pid
+                tid = $call.tid
+                cycle = $call.cycle
+                peer_index = $call.peer_index
+                connection = $call.connection
+                start_utc_filetime = Convert-QpcToFileTime $call.start_qpc $anchor
+                end_utc_filetime = Convert-QpcToFileTime $call.end_qpc $anchor
+                elapsed_ms = 1000.0 * $ticks / $frequency
+            }
+        }
+    })
+    if ($begins.Count -gt $calls.Count) {
+        $pending = $begins[-1]
+        $failed = $rows | Where-Object {
+            $_ -match '^v8_event,\d+,0,\d+,stop opening keep-alive,'
+        } | Select-Object -Last 1
+        $windows += [pscustomobject]@{
+            pid = $pending.pid
+            tid = $pending.tid
+            cycle = $pending.cycle
+            peer_index = $pending.peer_index
+            connection = $pending.connection
+            start_utc_filetime = Convert-QpcToFileTime $pending.marker_qpc $anchor
+            end_utc_filetime = if ($failed) { Convert-QpcToFileTime ($failed -split ',')[3] $anchor }
+            elapsed_ms = $null
+        }
+    }
+    if ($windows.Count -gt 0) {
+        $windows | Export-Csv -LiteralPath "$Artifact/$Scenario-setparam-windows.csv" -NoTypeInformation
+    }
+    "$Scenario setparam_completed=$($calls.Count) setparam_windows=$($windows.Count)" |
+        Add-Content -LiteralPath "$Artifact/bench-summary.txt"
 }
 
 function Write-BenchFailureEvidence($Scenario, $ServerCsv, $ClientCsv, $Server, $Client) {
@@ -181,6 +245,7 @@ function Write-BenchFailureEvidence($Scenario, $ServerCsv, $ClientCsv, $Server, 
 $connections = 10000
 $port = 13512
 $failures = @()
+"etw_enabled=$(!$NoEtw)" | Add-Content -LiteralPath "$Artifact/bench-summary.txt"
 foreach ($scenario in @('handshake', 'term', 'limit', 'churn')) {
     $controlPort = $port + 1
     $common = @($scenario, '--host', '127.0.0.1', '--connections', "$connections", '--seed', '85',
@@ -194,16 +259,19 @@ foreach ($scenario in @('handshake', 'term', 'limit', 'churn')) {
     $previousFailures = $failures.Count
     $passed = $false
     $traceSession = "zlink-quic-v8-$PID-$scenario"
-    $tracePath = "$Artifact/$scenario-msquic.etl"
-    $traceStarted = $false
+    $tracePath = [IO.Path]::GetFullPath("$Artifact/$scenario-msquic")
+    $traceHandle = $null
     $server = $null
     $client = $null
     try {
-        try {
-            $traceStarted = Start-MsQuicTrace $traceSession $tracePath
-            if (!$traceStarted) { Write-Warning "$scenario MsQuic ETW session did not start" }
-        } catch {
-            Write-Warning "$scenario MsQuic ETW start evidence is unavailable: $($_.Exception.Message)"
+        if (!$NoEtw) {
+            try {
+                $traceHandle = Start-MsQuicTrace $traceSession $tracePath
+            } catch {
+                "$scenario etw_start_unavailable=$($_.Exception.Message)" |
+                    Add-Content -LiteralPath "$tracePath.log"
+                Write-Warning "$scenario MsQuic ETW start evidence is unavailable: $($_.Exception.Message)"
+            }
         }
         $server = Start-Process -FilePath $Bench -ArgumentList $serverArgs -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $serverCsv -RedirectStandardError $serverLog
@@ -237,14 +305,29 @@ foreach ($scenario in @('handshake', 'term', 'limit', 'churn')) {
         }
         $passed = $failures.Count -eq $previousFailures
     } finally {
-        if ($traceStarted) {
+        $traceFiles = @()
+        if ($null -ne $traceHandle) {
             try {
-                if ((Stop-MsQuicTrace $traceSession $tracePath) -and $server) {
-                    Write-ListenerEvidence $scenario $tracePath $server.Id $serverCsv
+                $traceFiles = @(Stop-MsQuicTrace $traceHandle $tracePath)
+                if ($traceFiles.Count -gt 0 -and $server) {
+                    Write-ListenerEvidence $scenario $traceFiles $server.Id $serverCsv
                 }
             } catch {
                 "$scenario etw_summary_unavailable=$($_.Exception.Message)" | Add-Content -LiteralPath "$Artifact/bench-summary.txt"
             }
+        }
+        if ($traceFiles.Count -gt 0 -and $client) {
+            try {
+                Write-WorkerAssignments $scenario $traceFiles $client.Id
+            } catch {
+                "$scenario worker_etw_unavailable=$($_.Exception.Message)" |
+                    Add-Content -LiteralPath "$Artifact/bench-summary.txt"
+            }
+        }
+        try {
+            Write-SetParamWindows $scenario $clientCsv
+        } catch {
+            Write-Warning "$scenario SetParam evidence could not be summarized: $($_.Exception.Message)"
         }
         if (!$passed) {
             try {

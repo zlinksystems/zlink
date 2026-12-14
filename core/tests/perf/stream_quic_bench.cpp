@@ -721,6 +721,9 @@ struct quic_client
     explicit quic_client (const options &o)
     {
         quic_check (MsQuicOpen2 (&api), "MsQuicOpen2");
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        print_windows_handle_types ("api_open", test_process_handle_count ());
+#endif
         const QUIC_REGISTRATION_CONFIG name = {"stream-quic-bench", QUIC_EXECUTION_PROFILE_LOW_LATENCY};
         quic_check (api->RegistrationOpen (&name, &registration), "RegistrationOpen");
         QUIC_SETTINGS settings = {};
@@ -757,7 +760,13 @@ struct quic_client
                                             nullptr, &config), "ConfigurationOpen");
         QUIC_CREDENTIAL_CONFIG credentials = {};
         credentials.Flags = QUIC_CREDENTIAL_FLAG_CLIENT | QUIC_CREDENTIAL_FLAG_NO_CERTIFICATE_VALIDATION;
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        print_windows_handle_types ("client_before_credentials", test_process_handle_count ());
+#endif
         quic_check (api->ConfigurationLoadCredential (config, &credentials), "ConfigurationLoadCredential");
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        print_windows_handle_types ("client_credentials_loaded", test_process_handle_count ());
+#endif
     }
 
     ~quic_client ()
@@ -1003,9 +1012,13 @@ void run_server (const options &o, const control &ctl, sampler &samples)
 {
     void *ctx = context_for (o);
     core_socket server (ctx, o);
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+    print_windows_handle_types ("server_before_bind", test_process_handle_count ());
+#endif
     check (zlink_bind (server.socket, o.endpoint ().c_str ()) == ZLINK_BIND_OK, "zlink_bind");
 #ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
     v8_event (0, "bind_complete", o.port);
+    print_windows_handle_types ("listener_open", test_process_handle_count ());
 #endif
     const auto frame = packet (o.frame);
     const bool handshake = o.scenario == "handshake";
@@ -1353,6 +1366,11 @@ void run_quic_client (const options &o, const control &ctl)
                 }
                 return true;
             });
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+            v8_event (cycle, "batch_connected", end);
+            if (first == 0)
+                print_windows_handle_types ("first_batch_connected", test_process_handle_count ());
+#endif
             for (size_t i = first; i < end; ++i)
                 client.open_stream (peers[i]);
             until (o, "QUIC stream start timed out", [&] {
@@ -1370,6 +1388,9 @@ void run_quic_client (const options &o, const control &ctl)
             });
             for (size_t i = first; i < end; ++i)
                 client.send_frame (peers[i], boot[i], 1, stats);
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+            v8_event (cycle, "batch_bootstrap_submitted", end);
+#endif
             samples.tick ("opening", cycle, end);
         }
         ctl.expect ("open");
@@ -1379,6 +1400,8 @@ void run_quic_client (const options &o, const control &ctl)
         auto next_progress = clock_type::now () + 1s;
         size_t previous_completed = 0;
         long long previous_qpc = qpc (), max_setparam_ticks = 0;
+        const auto pid = GetCurrentProcessId ();
+        const auto tid = GetCurrentThreadId ();
         const auto report_keepalive = [&] (const char *phase, size_t completed, long long now) {
             std::printf ("v8_keepalive,%lu,%d,%lld,%s,%zu,%zu,%lld,%lld\n", GetCurrentProcessId (),
                          cycle, now, phase, completed, completed - previous_completed,
@@ -1395,13 +1418,20 @@ void run_quic_client (const options &o, const control &ctl)
         for (size_t i = 0; i < count; ++i)
 #ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
         {
-            const auto before = trace_keepalive ? qpc () : 0;
+            const auto connection = static_cast<void *> (peers[i].connection);
+            std::printf ("v8_setparam_begin,%lu,%lu,%d,%zu,%p,%lld\n", pid, tid, cycle, i,
+                         connection, qpc ());
+            // Keep the target available even if the call never returns.
+            std::fflush (stdout);
+            const auto before = qpc ();
 #endif
             quic_check (client.api->SetParam (peers[i].connection, QUIC_PARAM_CONN_SETTINGS,
                                               sizeof settings, &settings), "stop opening keep-alive");
 #ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+            const auto after = qpc ();
+            std::printf ("v8_setparam,%lu,%lu,%d,%zu,%p,%lld,%lld\n", pid, tid, cycle, i,
+                         connection, before, after);
             if (trace_keepalive) {
-                const auto after = qpc ();
                 max_setparam_ticks = std::max (max_setparam_ticks, after - before);
                 if (clock_type::now () >= next_progress) {
                     report_keepalive ("progress", i + 1, after);
@@ -1838,6 +1868,8 @@ int main (int argc, char **argv)
                  o.host.c_str (), o.port, o.control_port);
     std::puts ("v8_event,pid,cycle,qpc,event,value");
     std::puts ("v8_batch,pid,cycle,qpc,batch_first,batch_end_exclusive");
+    std::puts ("v8_setparam_begin,pid,tid,cycle,peer_index,connection,marker_qpc");
+    std::puts ("v8_setparam,pid,tid,cycle,peer_index,connection,start_qpc,end_qpc");
     std::puts ("v8_failure_peer,pid,cycle,qpc,peer_index,batch_first,batch_end_exclusive,local,"
                "remote,reason");
     std::puts (
@@ -1902,6 +1934,10 @@ int main (int argc, char **argv)
         const QUIC_API_TABLE *api = nullptr;
         if (!o.tls)
             quic_check (MsQuicOpen2 (&api), "MsQuicOpen2 counters");
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+        if (api)
+            print_windows_handle_types ("api_open", test_process_handle_count ());
+#endif
         sampler samples{api, o};
         run_server (o, ctl, samples);
         if (api)
