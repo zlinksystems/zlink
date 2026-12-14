@@ -312,7 +312,7 @@ async function startRedis() {
         continue;
       }
       const endpoint = `127.0.0.1:${port}`;
-      await waitTcp(`tcp://${endpoint}`);
+      await waitRedisReady(created, port);
       return endpoint;
     } catch (error) {
       releasePortLease(port);
@@ -324,6 +324,66 @@ async function startRedis() {
     }
   }
   throw new Error('Unable to reserve and bind a Redis loopback port.');
+}
+
+async function waitRedisReady(containerId, port) {
+  await new Promise((resolve, reject) => {
+    const logs = spawn('docker', ['logs', '--follow', containerId], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
+    });
+    let output = '';
+    let settled = false;
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      if (error) reject(error);
+      else resolve();
+    };
+    const inspectReadiness = (chunk) => {
+      output += chunk.toString();
+      if (/ \* Ready to accept connections(?: tcp)?\r?\n/.test(output)) {
+        logs.kill('SIGTERM');
+        finish();
+      }
+    };
+    logs.stdout.on('data', inspectReadiness);
+    logs.stderr.on('data', inspectReadiness);
+    logs.once('error', finish);
+    logs.once('exit', (code, signal) => {
+      if (!settled) finish(new Error(
+        `Redis container ${containerId} did not report TCP readiness (exit ${code ?? signal}).`
+      ));
+    });
+    const deadline = setTimeout(() => {
+      logs.kill('SIGTERM');
+      finish(new Error(`Redis container ${containerId} did not report TCP readiness.`));
+    }, dockerCommandTimeoutMs);
+  });
+
+  await new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1');
+    let reply = '';
+    const deadline = setTimeout(() => {
+      socket.destroy();
+      reject(new Error(`Redis container ${containerId} did not answer PING on 127.0.0.1:${port}.`));
+    }, dockerCommandTimeoutMs);
+    socket.once('connect', () => socket.write('PING\r\n'));
+    socket.on('data', (chunk) => {
+      reply += chunk.toString();
+      if (reply.includes('\r\n')) {
+        clearTimeout(deadline);
+        socket.destroy();
+        if (reply === '+PONG\r\n') resolve();
+        else reject(new Error(`Redis container ${containerId} returned an invalid PING response.`));
+      }
+    });
+    socket.once('error', (error) => {
+      clearTimeout(deadline);
+      reject(error);
+    });
+  });
 }
 
 function removeRedisAttempt(containerId, name) {

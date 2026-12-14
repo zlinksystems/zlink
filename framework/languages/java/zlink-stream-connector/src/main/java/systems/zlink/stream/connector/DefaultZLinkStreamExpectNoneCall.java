@@ -11,17 +11,12 @@ import java.util.concurrent.TimeoutException;
 final class DefaultZLinkStreamExpectNoneCall implements ZLinkStreamExpectNoneCall {
     private final ZLinkStreamConnector connector;
     private final String name;
-    private final Duration window;
+    private final ZLinkStreamCallSubmission submission = new ZLinkStreamCallSubmission();
+    private Duration window;
 
     DefaultZLinkStreamExpectNoneCall(ZLinkStreamConnector connector, String name) {
-        this(connector, name, null);
-    }
-
-    private DefaultZLinkStreamExpectNoneCall(
-            ZLinkStreamConnector connector, String name, Duration window) {
         this.connector = Objects.requireNonNull(connector, "connector");
         this.name = Objects.requireNonNull(name, "name");
-        this.window = window;
     }
 
     @Override
@@ -32,11 +27,16 @@ final class DefaultZLinkStreamExpectNoneCall implements ZLinkStreamExpectNoneCal
         if (window.isNegative()) {
             throw ZLinkStreamException.validationFailed("window must not be negative");
         }
-        return new DefaultZLinkStreamExpectNoneCall(connector, name, window);
+        this.window = window;
+        return this;
     }
 
     @Override
     public CompletionStage<Void> submit() {
+        if (!submission.tryClaim()) {
+            return ZLinkStreamCallSubmission.duplicate();
+        }
+        Duration window = this.window;
         if (window == null) {
             throw ZLinkStreamException.validationFailed("expectNone requires within(window)");
         }

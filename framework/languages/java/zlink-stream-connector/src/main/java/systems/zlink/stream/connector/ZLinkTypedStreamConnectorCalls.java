@@ -6,37 +6,45 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletionStage;
 
-record ZLinkTypedStreamConnectorSendCall(
-        ZLinkStreamConnector connector,
-        ZLinkStreamActor actor,
-        Object payload,
-        String name,
-        Map<String, String> metadata,
-        boolean compressed)
-        implements ZLinkTypedStreamSendCall {
-    ZLinkTypedStreamConnectorSendCall(
-            ZLinkStreamConnector connector, ZLinkStreamActor actor, Object payload, String name) {
-        this(connector, actor, payload, name, Map.of(), false);
-    }
+final class ZLinkTypedStreamConnectorSendCall implements ZLinkTypedStreamSendCall {
+    private final ZLinkStreamConnector connector;
+    private final ZLinkStreamActor actor;
+    private final Object payload;
+    private String name;
+    private Map<String, String> metadata;
+    private boolean compressed;
+    private final ZLinkStreamCallSubmission submission = new ZLinkStreamCallSubmission();
 
-    ZLinkTypedStreamConnectorSendCall {
+    ZLinkTypedStreamConnectorSendCall(
+            ZLinkStreamConnector connector,
+            ZLinkStreamActor actor,
+            Object payload,
+            String name,
+            Map<String, String> metadata,
+            boolean compressed) {
         Objects.requireNonNull(connector, "connector");
         Objects.requireNonNull(payload, "payload");
         if (payload instanceof ZLinkStreamEncodedPayload) {
             throw ZLinkStreamException.validationFailed(
                     "raw encoded payload must use the ZLinkStreamEncodedPayload overload");
         }
+        this.connector = connector;
+        this.actor = actor;
+        this.payload = payload;
+        this.name = name;
+        this.metadata = metadata;
+        this.compressed = compressed;
+    }
+
+    ZLinkTypedStreamConnectorSendCall(
+            ZLinkStreamConnector connector, ZLinkStreamActor actor, Object payload, String name) {
+        this(connector, actor, payload, name, Map.of(), false);
     }
 
     @Override
     public ZLinkTypedStreamSendCall packetName(String name) {
-        return new ZLinkTypedStreamConnectorSendCall(
-                connector,
-                actor,
-                payload,
-                DefaultZLinkStreamConnector.validatePacketName(name),
-                metadata,
-                compressed);
+        this.name = DefaultZLinkStreamConnector.validatePacketName(name);
+        return this;
     }
 
     @Override
@@ -48,18 +56,21 @@ record ZLinkTypedStreamConnectorSendCall(
 
     @Override
     public ZLinkTypedStreamSendCall metadata(Map<String, String> metadata) {
-        return new ZLinkTypedStreamConnectorSendCall(
-                connector, actor, payload, name, Map.copyOf(metadata), compressed);
+        this.metadata = Map.copyOf(metadata);
+        return this;
     }
 
     @Override
     public ZLinkTypedStreamSendCall compress() {
-        return new ZLinkTypedStreamConnectorSendCall(
-                connector, actor, payload, name, metadata, true);
+        compressed = true;
+        return this;
     }
 
     @Override
     public CompletionStage<Void> submit() {
+        if (!submission.tryClaim()) {
+            return ZLinkStreamCallSubmission.duplicate();
+        }
         ZLinkStreamEncodedPayload encoded =
                 ZLinkStreamCallPayload.encodeTyped(connector, payload, name);
         ZLinkStreamSendCall call = actor == null ? connector.send(encoded) : actor.send(encoded);
@@ -70,39 +81,48 @@ record ZLinkTypedStreamConnectorSendCall(
     }
 }
 
-record ZLinkTypedStreamConnectorRequestCall(
-        ZLinkStreamConnector connector,
-        ZLinkStreamActor actor,
-        Object payload,
-        String name,
-        Map<String, String> metadata,
-        boolean compressed,
-        Duration timeout)
-        implements ZLinkTypedStreamRequestCall {
-    ZLinkTypedStreamConnectorRequestCall(
-            ZLinkStreamConnector connector, ZLinkStreamActor actor, Object payload, String name) {
-        this(connector, actor, payload, name, Map.of(), false, null);
-    }
+final class ZLinkTypedStreamConnectorRequestCall implements ZLinkTypedStreamRequestCall {
+    private final ZLinkStreamConnector connector;
+    private final ZLinkStreamActor actor;
+    private final Object payload;
+    private String name;
+    private Map<String, String> metadata;
+    private boolean compressed;
+    private Duration timeout;
+    private final ZLinkStreamCallSubmission submission = new ZLinkStreamCallSubmission();
 
-    ZLinkTypedStreamConnectorRequestCall {
+    ZLinkTypedStreamConnectorRequestCall(
+            ZLinkStreamConnector connector,
+            ZLinkStreamActor actor,
+            Object payload,
+            String name,
+            Map<String, String> metadata,
+            boolean compressed,
+            Duration timeout) {
         Objects.requireNonNull(connector, "connector");
         Objects.requireNonNull(payload, "payload");
         if (payload instanceof ZLinkStreamEncodedPayload) {
             throw ZLinkStreamException.validationFailed(
                     "raw encoded payload must use the ZLinkStreamEncodedPayload overload");
         }
+        this.connector = connector;
+        this.actor = actor;
+        this.payload = payload;
+        this.name = name;
+        this.metadata = metadata;
+        this.compressed = compressed;
+        this.timeout = timeout;
+    }
+
+    ZLinkTypedStreamConnectorRequestCall(
+            ZLinkStreamConnector connector, ZLinkStreamActor actor, Object payload, String name) {
+        this(connector, actor, payload, name, Map.of(), false, null);
     }
 
     @Override
     public ZLinkTypedStreamRequestCall packetName(String name) {
-        return new ZLinkTypedStreamConnectorRequestCall(
-                connector,
-                actor,
-                payload,
-                DefaultZLinkStreamConnector.validatePacketName(name),
-                metadata,
-                compressed,
-                timeout);
+        this.name = DefaultZLinkStreamConnector.validatePacketName(name);
+        return this;
     }
 
     @Override
@@ -114,8 +134,8 @@ record ZLinkTypedStreamConnectorRequestCall(
 
     @Override
     public ZLinkTypedStreamRequestCall metadata(Map<String, String> metadata) {
-        return new ZLinkTypedStreamConnectorRequestCall(
-                connector, actor, payload, name, Map.copyOf(metadata), compressed, timeout);
+        this.metadata = Map.copyOf(metadata);
+        return this;
     }
 
     @Override
@@ -123,18 +143,21 @@ record ZLinkTypedStreamConnectorRequestCall(
         if (timeout == null || timeout.isZero() || timeout.isNegative()) {
             throw ZLinkStreamException.validationFailed("timeout must be positive");
         }
-        return new ZLinkTypedStreamConnectorRequestCall(
-                connector, actor, payload, name, metadata, compressed, timeout);
+        this.timeout = timeout;
+        return this;
     }
 
     @Override
     public ZLinkTypedStreamRequestCall compress() {
-        return new ZLinkTypedStreamConnectorRequestCall(
-                connector, actor, payload, name, metadata, true, timeout);
+        compressed = true;
+        return this;
     }
 
     @Override
     public <TReply> CompletionStage<TReply> submit(Class<TReply> replyType) {
+        if (!submission.tryClaim()) {
+            return ZLinkStreamCallSubmission.duplicate();
+        }
         ZLinkStreamEncodedPayload encoded =
                 ZLinkStreamCallPayload.encodeTyped(connector, payload, name);
         ZLinkStreamRequestCall call =
