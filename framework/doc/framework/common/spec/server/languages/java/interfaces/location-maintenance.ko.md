@@ -398,6 +398,39 @@ class 하나의 최소 constructor와 위 options로 제한하며 Relocation Sto
 전에 `IllegalArgumentException`을 던진다. Kotlin은 같은 class를 사용한다. 나머지 동작은
 [공식 etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.ko.md)가 소유한다.
 
+## PostgreSQL extension
+
+```java
+public final class ZLinkPostgresqlLocationOptions {
+ public String connectionString();                // JDBC URL(jdbc:postgresql:), 설정하지 않으면 null
+ public ZLinkPostgresqlLocationOptions setConnectionString(String value);
+ public String schema();                          // 기본 "zlink"
+ public ZLinkPostgresqlLocationOptions setSchema(String value);
+ public String namespace();                       // 설정하지 않으면 null
+ public ZLinkPostgresqlLocationOptions setNamespace(String value);
+ public Duration operationTimeout();              // 기본 5초
+ public ZLinkPostgresqlLocationOptions setOperationTimeout(Duration value);
+}
+
+public final class ZLinkPostgresqlLocationStore
+ implements ZLinkLocationStore, AutoCloseable {
+ public ZLinkPostgresqlLocationStore(ZLinkPostgresqlLocationOptions options);
+}
+
+public final class ZLinkPostgresqlRelocationStore
+ implements ZLinkRelocationStore, AutoCloseable {
+ public ZLinkPostgresqlRelocationStore(ZLinkPostgresqlLocationOptions options);
+}
+```
+
+이 class들은 module `zlink-framework-locations-postgresql`의 `systems.zlink.framework.locations.postgresql`
+package에 있다. PostgreSQL public surface는 위 options와 Location Store·Relocation Store class 하나씩의
+constructor로 제한한다. 두 Store는 같은 options를 받으며 각각 등록한다. 각 option의 뜻과 조건은
+[공통 option](../../../05-location-relocation/08-location-store-postgresql.ko.md#12-공개-option)이 정하며, `connectionString`은 PostgreSQL JDBC driver가 받는
+`jdbc:postgresql:` URL이다. `null`은 option 객체의 초기값이며 유효한 설정값이 아니다. constructor는 그 조건에
+어긋나면 database에 접속하기 전에 `IllegalArgumentException`을 던진다. Kotlin은 같은 class를 사용한다.
+나머지 동작은 [공식 PostgreSQL provider](../../../05-location-relocation/08-location-store-postgresql.ko.md)가 소유한다.
+
 ## 공개하지 않는 계약
 
 다음 항목은 provider나 application이 구현하거나 호출하는 interface가 아니다.

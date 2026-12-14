@@ -352,7 +352,36 @@ tool command, whose form is defined by
 isn't exported from the package root. The
 [official etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.en.md) owns the rest of the behavior.
 
-## 6. Types Not Made Public
+## 6. PostgreSQL Extension
+
+```ts
+export interface ZLinkPostgresqlLocationOptions {
+ readonly connectionString: string;       // pg connection string (postgresql:// URI or keyword/value)
+ readonly schema?: string;                // default "zlink"
+ readonly namespace: string;
+ readonly operationTimeoutMs?: number;    // default 5000
+}
+
+export class ZLinkPostgresqlLocationStore implements ZLinkLocationStore {
+ constructor(options: ZLinkPostgresqlLocationOptions);
+ dispose(): Promise<void>;
+}
+
+export class ZLinkPostgresqlRelocationStore implements ZLinkRelocationStore {
+ constructor(options: ZLinkPostgresqlLocationOptions);
+ dispose(): Promise<void>;
+}
+```
+
+The `@zlink-systems/framework-locations-postgresql` package root exports these declarations. The provider
+surface is the options and one Location Store and one Relocation Store implementation class; both Stores take the
+same options and are registered separately. The meaning and conditions of each option are defined by the
+[common options](../../../05-location-relocation/08-location-store-postgresql.en.md#12-public-options); `connectionString` is a connection string the `pg` driver parses, and
+`operationTimeoutMs` is the common `operationTimeout` option in milliseconds. The constructor throws `TypeError`
+or `RangeError` before it connects to the database when an option violates those conditions. The
+[official PostgreSQL provider](../../../05-location-relocation/08-location-store-postgresql.en.md) owns the remaining behavior.
+
+## 7. Types Not Made Public
 
 The following types and operations are Framework-private records or
 Redis implementation details.

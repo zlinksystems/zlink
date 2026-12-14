@@ -359,7 +359,7 @@ aren't exposed in the application public API.
 
 ## 12. Public options
 
-Both Store classes take the same options. Each language interface document sets the language-specific names.
+Both Store classes take the same options. Each language interface document sets the language-specific names and the syntax of `connectionString` (the form that language's PostgreSQL driver accepts).
 
 ```text
 connectionString  // PostgreSQL connection string (required). May contain the password

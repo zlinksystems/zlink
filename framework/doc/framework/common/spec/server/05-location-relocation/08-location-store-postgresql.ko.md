@@ -342,7 +342,7 @@ application 공개 API에 노출하지 않는다.
 
 ## 12. 공개 option
 
-두 Store class는 같은 option을 받는다. 언어별 이름은 각 언어 interface 문서가 정한다.
+두 Store class는 같은 option을 받는다. 언어별 이름과 `connectionString`의 문법(각 언어 PostgreSQL driver가 받는 형식)은 각 언어 interface 문서가 정한다.
 
 ```text
 connectionString  // PostgreSQL connection string (필수). 비밀번호를 담을 수 있다

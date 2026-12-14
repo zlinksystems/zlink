@@ -319,7 +319,35 @@ options와 Location Store 구현 class 하나이며 Relocation Store는 제공�
 [공통 스펙 §4.4](../../../05-location-relocation/07-location-store-etcd.ko.md#44-store-관리-도구-명령)가 정한다. 관리 도구의 갱신 engine은 package
 root에서 내보내지 않는다. 나머지 동작은 [공식 etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.ko.md)가 소유한다.
 
-## 6. 공개하지 않는 타입
+## 6. PostgreSQL extension
+
+```ts
+export interface ZLinkPostgresqlLocationOptions {
+ readonly connectionString: string;       // pg connection string(postgresql:// URI 또는 keyword/value)
+ readonly schema?: string;                // 기본 "zlink"
+ readonly namespace: string;
+ readonly operationTimeoutMs?: number;    // 기본 5000
+}
+
+export class ZLinkPostgresqlLocationStore implements ZLinkLocationStore {
+ constructor(options: ZLinkPostgresqlLocationOptions);
+ dispose(): Promise<void>;
+}
+
+export class ZLinkPostgresqlRelocationStore implements ZLinkRelocationStore {
+ constructor(options: ZLinkPostgresqlLocationOptions);
+ dispose(): Promise<void>;
+}
+```
+
+이 선언은 `@zlink-systems/framework-locations-postgresql` package root가 내보낸다. 공개하는 provider 표면은
+options와 Location Store·Relocation Store 구현 class 하나씩이며, 두 Store는 같은 options를 받아 각각 등록한다.
+각 option의 뜻과 조건은 [공통 option](../../../05-location-relocation/08-location-store-postgresql.ko.md#12-공개-option)이 정하고, `connectionString`은 `pg` driver가
+해석하는 connection string, `operationTimeoutMs`는 공통 option `operationTimeout`의 millisecond 값이다.
+constructor는 그 조건에 어긋나면 database에 접속하기 전에 `TypeError` 또는 `RangeError`를 던진다. 나머지
+동작은 [공식 PostgreSQL provider](../../../05-location-relocation/08-location-store-postgresql.ko.md)가 소유한다.
+
+## 7. 공개하지 않는 타입
 
 다음 타입과 operation은 Framework private record 또는 Redis implementation detail이다.
 
