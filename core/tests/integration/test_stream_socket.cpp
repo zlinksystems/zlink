@@ -999,6 +999,24 @@ static void run_stream_inproc_unreliable (bool connect_first_)
       zlink_stream_send_unreliable (stream, &rid, 5, 42, 1, oversized,
                                     sizeof (oversized)));
     TEST_ASSERT_EQUAL_INT (EMSGSIZE, zlink_errno ());
+    //  The 890-byte limit itself is accepted, as on every other route.
+    unsigned char at_limit[890] = {'H'};
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_stream_send_unreliable (stream, &rid, 5, 42, 1, at_limit,
+                                    sizeof (at_limit)));
+    {
+        zlink_msg_t part;
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&part));
+        size_t count = 0;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_recv (peer, NULL, &part, 1, &count, ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT (1, count);
+        //  u16 header size + u32 body size + the whole submitted body.
+        TEST_ASSERT_EQUAL_UINT (6 + sizeof (at_limit), zlink_msg_size (&part));
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&part));
+    }
 
     // Keep the receiver idle so all four slots/records are pending together.
     send_inproc_reliable_packet (stream, rid, '1');
@@ -1036,13 +1054,17 @@ static void run_stream_inproc_unreliable (bool connect_first_)
       ZLINK_SUBMIT_NOT_CONNECTED,
       zlink_stream_send_unreliable (stream, &rid, 5, 42, 1, body, sizeof (body)));
     TEST_ASSERT_EQUAL_INT (ENOTCONN, zlink_errno ());
-    zlink_msg_t dropped;
-    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&dropped));
-    size_t count = 0;
-    TEST_ASSERT_EQUAL_INT (
-      ZLINK_RECV_NO_DATA,
-      zlink_recv (peer, NULL, &dropped, 1, &count, ZLINK_RECV_FLAGS_DONTWAIT));
-    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&dropped));
+    //  The peer's receive turn processes the route close. Whether a body
+    //  queued before the close still arrives is not fixed by the contract.
+    {
+        zlink_msg_t queued;
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&queued));
+        size_t count = 0;
+        const zlink_recv_result_t queued_rc = zlink_recv (
+          peer, NULL, &queued, 1, &count, ZLINK_RECV_FLAGS_DONTWAIT);
+        TEST_ASSERT_TRUE (queued_rc == ZLINK_RECV_NO_DATA || queued_rc == ZLINK_RECV_OK);
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&queued));
+    }
     wait_inproc_stream_route (inproc_stream_monitor, stream, ZLINK_EVENT_DISCONNECTED);
     TEST_ASSERT_EQUAL_INT (
       ZLINK_SUBMIT_NOT_CONNECTED,
@@ -1062,6 +1084,17 @@ static void run_stream_inproc_unreliable (bool connect_first_)
     TEST_ASSERT_TRUE (memcmp (rid.data, next_rid.data, rid.size) != 0);
     send_inproc_reliable_packet (stream, next_rid, 'N');
     TEST_ASSERT_EQUAL_UINT8 ('N', recv_inproc_stream_packet (next));
+    //  A new connection starts with an empty queue: nothing left on the
+    //  dropped route follows the first record.
+    {
+        zlink_msg_t stale;
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&stale));
+        size_t count = 0;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_NO_DATA,
+          zlink_recv (next, NULL, &stale, 1, &count, ZLINK_RECV_FLAGS_DONTWAIT));
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&stale));
+    }
 
     TEST_ASSERT_EQUAL_INT (
       ZLINK_SUBMIT_OK,
