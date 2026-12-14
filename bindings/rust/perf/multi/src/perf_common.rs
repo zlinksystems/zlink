@@ -429,7 +429,7 @@ impl RoutedReplySender {
         self.reservation_full.is_none()
     }
 
-    fn poll_interest(&self) -> i16 {
+    pub(crate) fn poll_interest(&self) -> i16 {
         POLLCOMPLETION | if self.can_receive() { POLLIN } else { 0 }
     }
 

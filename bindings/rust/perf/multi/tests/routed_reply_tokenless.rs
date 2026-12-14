@@ -212,3 +212,21 @@ fn admission_retry_without_a_token_retains_the_reply() {
     assert_eq!(*calls.lock().unwrap(), 2);
     assert!(sender.can_receive());
 }
+
+#[test]
+fn poll_interest_drops_receive_while_a_reply_is_retained() {
+    let calls = Arc::new(Mutex::new(0));
+    let mut sender = sender(
+        vec![ResultStep::Tokenless, ResultStep::Admitted],
+        Arc::clone(&calls),
+    );
+    assert_eq!(sender.poll_interest(), POLLCOMPLETION | POLLIN);
+
+    sender.enqueue(Received::empty());
+    // Same as the C relay: no receive interest while the reply is held.
+    assert_eq!(sender.poll_interest(), POLLCOMPLETION);
+
+    sender.process_poll(POLLCOMPLETION, || None);
+    assert_eq!(*calls.lock().unwrap(), 2, "held reply was retried");
+    assert_eq!(sender.poll_interest(), POLLCOMPLETION | POLLIN);
+}
