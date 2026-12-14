@@ -862,11 +862,13 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             if (absentSealRecords.containsKey(absentKey)) {
                                 return null;
                             }
-                            return sessionStates()
-                                    .filter(
-                                            state ->
-                                                    state.routingId()
-                                                            .equals(command.session().sessionRid()))
+                            return sessions.values().stream()
+                                    .map(
+                                            streamSessions ->
+                                                    streamSessions.get(
+                                                            command.session().sessionRid()))
+                                    .filter(Objects::nonNull)
+                                    .filter(state -> !state.serials().admissionSealed())
                                     .toList();
                         });
         if (matches == null) {
