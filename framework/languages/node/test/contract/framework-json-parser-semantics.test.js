@@ -84,11 +84,16 @@ test('native parsing preserves Unicode, negative zero, and reviver behavior', ()
   assert.deepEqual(reviverCalls, ['text', 'negativeZero', 'value', 'nested', '']);
 });
 
+// The additional-property rejection, not any other error (for example a wrong module path).
+function notAllowed(name) {
+  return { name: 'TypeError', message: new RegExp(`property '[^']*\\.${name}' is not allowed\\.$`) };
+}
+
 test('additionalProperties false rejects inherited Object.prototype names', () => {
   const schema = { type: 'object', properties: {}, required: [], additionalProperties: false };
 
-  assert.throws(() => frameworkJson.parseFrameworkJsonV1('{"constructor":1}', {}, schema));
-  assert.throws(() => frameworkJson.parseFrameworkJsonV1('{"__proto__":{}}', {}, schema));
+  assert.throws(() => frameworkJson.parseFrameworkJsonV1('{"constructor":1}', {}, schema), notAllowed('constructor'));
+  assert.throws(() => frameworkJson.parseFrameworkJsonV1('{"__proto__":{}}', {}, schema), notAllowed('__proto__'));
 });
 
 test('additionalProperties false rejects inherited Object.prototype names when stringifying', () => {
@@ -96,5 +101,8 @@ test('additionalProperties false rejects inherited Object.prototype names when s
 
   // The Framework stringifier supplies Node primitive brands and takes the schema-walking path.
   const frameworkStringifier = require('../../packages/framework/dist/runtime/messaging/framework-json-v1');
-  assert.throws(() => frameworkStringifier.stringifyFrameworkJsonV1({ constructor: 1 }, schema));
+  assert.throws(
+    () => frameworkStringifier.stringifyFrameworkJsonV1({ constructor: 1 }, schema),
+    notAllowed('constructor')
+  );
 });
