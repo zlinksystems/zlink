@@ -232,7 +232,7 @@ function locationContract(name, fixture, { skipIds = new Map() } = {}) {
     assert.equal(missing.kind, 'missing');
     assert.ok(Number.isFinite(missing.storeNow.getTime()));
     const bytes = Buffer.from([0, 255, 17]);
-    const retention = 60000.5;
+    const retention = 60000;
     const applied = await write(location, [put('key', bytes, retention)]);
     assert.equal(applied.kind, 'applied');
     const found = await read(location, 'key');

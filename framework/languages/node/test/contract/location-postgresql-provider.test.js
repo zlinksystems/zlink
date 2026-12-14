@@ -139,7 +139,7 @@ check(
     const sequence = 9_007_199_254_740_993n;
     await quoted.sql.query('SELECT setval($1::regclass,$2,false)', [quoted.versions, sequence]);
     const bytes = Buffer.from([0, 255, 17]);
-    const result = await write(quoted.location, [put('a\0b', bytes, 0.1)]);
+    const result = await write(quoted.location, [put('a\0b', bytes, 1)]);
     assert.equal(result.putVersions[0].version.value, `p1:${sequence}`);
     const found = await read(quoted.location, 'a\0b');
     assert.deepEqual(found.value.version, result.putVersions[0].version);

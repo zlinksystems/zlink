@@ -24,6 +24,7 @@ export function defaultWorkerMaxThreads(): number {
 }
 
 export const ZLINK_RELOCATION_MAX_BLOB_REFERENCE_BYTES = 4096;
+export const ZLINK_RELOCATION_MAX_ENCODED_BLOB_BYTES = RELOCATION_STATE_CHUNK_DATA_MAX_BYTES + 23;
 
 // Both values are stored as one Location Store value (spec 01-location-runtime §3.4, 02 §3).
 export const AUTHORITY_ENVELOPE_MAX_BYTES = ZLINK_PROVIDER_MAX_VALUE_BYTES;
