@@ -11,6 +11,8 @@
 #include <cerrno>
 #include <cstdio>
 #include <memory>
+#include <optional>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -116,6 +118,162 @@ inline bool read_message_binary (const std::shared_ptr<connection_t> &connection
     return !connection_ || connection_->read_message_state.is_binary ();
 }
 
+// Bound consecutive WS read deliveries before posting to the owning context
+// so queued work can run between groups. The first delivery counts toward it.
+// The WS/WSS transport owns this bound. In #29's macOS Intel kqueue trials,
+// q=8, 32 and 128 all passed case 9. q=32 yields less often than q=8 and
+// delayed the peer read by 63 WS completions compared with 255 at q=128.
+// On main with #319, q=32 passed case 9 in 5/5 runs (build.yml 49317373353).
+constexpr std::size_t read_completion_quantum = 32;
+
+struct read_result_t
+{
+    i_asio_transport::completion_handler_t handler;
+    boost::system::error_code error;
+    std::size_t bytes;
+};
+
+struct read_completion_turn_t
+{
+    static read_completion_turn_t *&current () noexcept
+    {
+        static thread_local read_completion_turn_t *turn = nullptr;
+        return turn;
+    }
+
+    explicit read_completion_turn_t (const void *owner_) :
+        owner (owner_),
+        remaining (read_completion_quantum - 1),
+        capturing (false),
+        previous (std::exchange (current (), this))
+    {
+    }
+
+    ~read_completion_turn_t () { current () = previous; }
+
+    const void *const owner;
+    std::size_t remaining;
+    bool capturing;
+    std::optional<read_result_t> next;
+    read_completion_turn_t *const previous;
+};
+
+template <typename Connection> struct read_handler_t;
+template <typename Handler, typename Default> struct associated_read_result;
+
+template <typename Handler, typename Default, typename = void>
+struct associated_read_result_impl
+{
+    using type = std::false_type;
+    static type get (const Handler &, const Default & = Default ()) noexcept
+    {
+        return {};
+    }
+};
+
+template <typename Handler, typename Default>
+struct associated_read_result_impl<
+  Handler, Default,
+  std::void_t<typename boost::asio::associator<
+    associated_read_result, Handler, Default>::type> > :
+    boost::asio::associator<associated_read_result, Handler, Default>
+{
+};
+
+template <typename Handler, typename Default>
+struct associated_read_result : associated_read_result_impl<Handler, Default>
+{
+};
+
+template <typename Connection, typename Default>
+struct associated_read_result<read_handler_t<Connection>, Default>
+{
+    using type = std::true_type;
+    static type get (const read_handler_t<Connection> &,
+                     const Default & = Default ()) noexcept
+    {
+        return {};
+    }
+};
+
+struct read_immediate_executor_t
+{
+    boost::asio::io_context::executor_type executor;
+    const void *owner;
+
+    bool operator== (const read_immediate_executor_t &other_) const noexcept
+    {
+        return executor == other_.executor && owner == other_.owner;
+    }
+
+    bool operator!= (const read_immediate_executor_t &other_) const noexcept
+    {
+        return !(*this == other_);
+    }
+
+    template <typename Function>
+    void execute (Function &&function_) const
+    {
+        // Asio's binders forward the association of the final handler.
+        // Beast's read coroutine and lower I/O handlers may also use this
+        // executor, but carry no final-result association.
+        if constexpr (associated_read_result<std::decay_t<Function>,
+                                             std::false_type>::type::value) {
+            auto *const turn = read_completion_turn_t::current ();
+            if (turn && turn->owner == owner && turn->remaining) {
+                --turn->remaining;
+                turn->capturing = true;
+                std::forward<Function> (function_) ();
+                turn->capturing = false;
+                return;
+            }
+        }
+        boost::asio::post (executor, std::forward<Function> (function_));
+    }
+};
+
+template <typename Connection>
+struct read_handler_t
+{
+    using immediate_executor_type = read_immediate_executor_t;
+
+    std::shared_ptr<Connection> connection;
+    i_asio_transport::completion_handler_t handler;
+    const char *debug_category;
+
+    immediate_executor_type get_immediate_executor () const noexcept
+    {
+        return {connection->stream.get_executor (), connection.get ()};
+    }
+
+    void operator() (const boost::system::error_code &ec_, std::size_t bytes_)
+    {
+        read_result_t result = {std::move (handler), ec_, bytes_};
+        auto *const current = read_completion_turn_t::current ();
+        if (current && current->capturing) {
+            current->next.emplace (std::move (result));
+            return;
+        }
+
+        // Only the delivered callback may submit the next read. Capture a
+        // ready result in this turn, then deliver it after submission returns.
+        // A pending Beast operation owns its handler and no turn reference.
+        read_completion_turn_t turn (connection.get ());
+        for (;;) {
+            connection->read_message_state.finish (
+              !result.error ? connection->stream.got_binary () : true);
+            if (result.error)
+                debug_read_failure (debug_category, result.error);
+            if (result.handler)
+                result.handler (result.error, result.bytes);
+            if (!turn.next)
+                return;
+            result = std::move (*turn.next);
+            turn.next.reset ();
+        }
+    }
+};
+
 template <typename connection_t>
 void async_read_some (std::shared_ptr<connection_t> connection_,
                       bool ready_,
@@ -143,16 +301,8 @@ void async_read_some (std::shared_ptr<connection_t> connection_,
 
     connection_->stream.async_read_some (
       boost::asio::buffer (buffer_, buffer_size_),
-      [connection = std::move (connection_), handler = std::move (handler_),
-       debug_category_] (const boost::system::error_code &ec,
-                         std::size_t bytes_transferred) {
-          connection->read_message_state.finish (
-            !ec ? connection->stream.got_binary () : true);
-          if (ec)
-              debug_read_failure (debug_category_, ec);
-          if (handler)
-              handler (ec, bytes_transferred);
-      });
+      read_handler_t<connection_t>{std::move (connection_), std::move (handler_),
+                                   debug_category_});
 }
 
 template <typename connection_t>
