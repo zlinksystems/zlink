@@ -8,31 +8,23 @@ namespace Zlink.Framework.Runtime.Streams;
 internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
     : IZLinkBoundSessionService
 {
-    public IZLinkBoundSession Create(ZLinkActorRuntimeState state) =>
-        new ZLinkBoundSession(this, state.ActorId, state);
-
-    internal IZLinkBoundSession Create(string actorId)
-    {
-        runtime.TryGetActorState(actorId, out var state);
-        return new ZLinkBoundSession(this, actorId, state);
-    }
+    public IZLinkBoundSession Create(ZLinkActorRuntimeState? state) =>
+        new ZLinkBoundSession(this, state);
 
     public async ValueTask DisconnectAsync(
-        string actorId,
         ZLinkActorRuntimeState? retainedState,
         CancellationToken cancellationToken = default
     )
     {
         using var operation = (await runtime.AdmitOperationAsync().ConfigureAwait(false)).Enter();
         cancellationToken.ThrowIfCancellationRequested();
-        var route = ResolveSessionRoute(actorId, retainedState, close: true);
+        var (actorId, route) = ResolveSessionRoute(retainedState, close: true);
         await runtime
             .CloseActorBoundSessionAsync(actorId, route, cancellationToken)
             .ConfigureAwait(false);
     }
 
     internal async ValueTask<ZLinkOneWaySubmitResult> SubmitBoundSessionAsync<TMessage>(
-        string actorId,
         ZLinkActorRuntimeState? retainedState,
         string? packetName,
         IReadOnlyDictionary<string, string> metadata,
@@ -43,13 +35,7 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
     {
         using var operation = (await runtime.AdmitOperationAsync().ConfigureAwait(false)).Enter();
         cancellationToken.ThrowIfCancellationRequested();
-        var route = ResolveSessionRoute(actorId, retainedState, close: false);
-        if (route.SessionRid.IsEmpty || route.BindingGeneration == 0)
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.Unavailable,
-                $"No Session route is ready for actor '{actorId}'.",
-                ZLinkRetryAdvice.RetryAfterBackoff
-            );
+        var (actorId, route) = ResolveSessionRoute(retainedState, close: false);
         // A native binding can outlive its Framework delivery path. Remember a
         // selected local entry before invoking application serialization.
         var selectedLocalBinding =
@@ -144,24 +130,31 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
 
     public ValueTask ResetAsync() => ValueTask.CompletedTask;
 
-    private ZLinkActorBoundSession ResolveSessionRoute(
-        string actorId,
+    private static (string ActorId, ZLinkActorBoundSession Route) ResolveSessionRoute(
         ZLinkActorRuntimeState? retainedState,
         bool close
     )
     {
-        // Teardown removes the registry entry. A retained handle can still
-        // read the completed lifecycle from the Actor state it came from.
-        var state = runtime.TryGetActorState(actorId, out var current) ? current : retainedState;
+        // The state retained by the handle identifies its Actor incarnation.
+        var actorId = retainedState?.ActorId;
         var (route, failure) =
-            state?.ResolveBoundSessionPush(close) ?? (null, ZLinkFrameworkErrorKind.NotFound);
-        if (route is { } binding)
-            return binding;
+            retainedState?.ResolveBoundSessionPush(close)
+            ?? (null, ZLinkFrameworkErrorKind.NotFound);
+        if (actorId is not null && route is { } binding)
+        {
+            if (binding.SessionRid.IsEmpty || binding.BindingGeneration == 0)
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    $"No Session route is ready for actor '{actorId}'.",
+                    ZLinkRetryAdvice.RetryAfterBackoff
+                );
+            return (actorId, binding);
+        }
         throw failure switch
         {
             ZLinkFrameworkErrorKind.NotFound => new ZLinkFrameworkException(
                 failure,
-                $"Actor '{actorId}' was not found.",
+                actorId is null ? "Actor was not found." : $"Actor '{actorId}' was not found.",
                 ZLinkRetryAdvice.DoNotRetry
             ),
             ZLinkFrameworkErrorKind.Unavailable => new ZLinkFrameworkException(
@@ -227,24 +220,22 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
 
 internal sealed class ZLinkBoundSession(
     ZLinkBoundSessionService service,
-    string actorId,
     ZLinkActorRuntimeState? retainedState
 ) : IZLinkBoundSession
 {
     public IZLinkBoundSessionSendCall Send<TMessage>(TMessage message)
     {
-        return new ZLinkBoundSessionSendCall<TMessage>(service, actorId, retainedState, message);
+        return new ZLinkBoundSessionSendCall<TMessage>(service, retainedState, message);
     }
 
     public ValueTask DisconnectAsync(CancellationToken cancellationToken = default)
     {
-        return service.DisconnectAsync(actorId, retainedState, cancellationToken);
+        return service.DisconnectAsync(retainedState, cancellationToken);
     }
 }
 
 internal sealed class ZLinkBoundSessionSendCall<TMessage>(
     ZLinkBoundSessionService service,
-    string actorId,
     ZLinkActorRuntimeState? retainedState,
     TMessage message
 ) : IZLinkBoundSessionSendCall
@@ -279,7 +270,6 @@ internal sealed class ZLinkBoundSessionSendCall<TMessage>(
         _submission.Claim();
         return service
             .SubmitBoundSessionAsync(
-                actorId,
                 retainedState,
                 ZLinkMessageNameResolver.ResolveFromMessage(message),
                 _metadata,

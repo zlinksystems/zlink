@@ -9598,7 +9598,8 @@ public sealed partial class EntrySpotActorDispatchTests
         var (runtime, _) = await CreateStartedRuntimeAsync(node);
         try
         {
-            var boundSession = new ZLinkBoundSessionService(runtime).Create("missing-actor");
+            Assert.False(runtime.TryGetActorState("missing-actor", out var state));
+            var boundSession = new ZLinkBoundSessionService(runtime).Create(state);
 
             var exception = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await boundSession.Send(new ProbeRouteMessage("push")).Async()
@@ -10460,7 +10461,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 ownerLeaseGeneration: 1,
                 sessionOwnerNodeGeneration: 1
             );
-            var retained = new ZLinkBoundSessionService(runtime).Create(actor.ActorId);
+            Assert.True(runtime.TryGetActorState(actor.ActorId, out var state));
+            var retained = new ZLinkBoundSessionService(runtime).Create(state);
             Assert.Null(ZLinkFlowContext.Current);
 
             await retained.Send(new ProbeRouteMessage("push")).Async();
@@ -10513,7 +10515,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 ownerLeaseGeneration: 1,
                 sessionOwnerNodeGeneration: 1
             );
-            var retained = new ZLinkBoundSessionService(runtime).Create(actor.ActorId);
+            Assert.True(runtime.TryGetActorState(actor.ActorId, out var state));
+            var retained = new ZLinkBoundSessionService(runtime).Create(state);
             using var lifecycle = ZLinkFlowContext.Enter(
                 flowId: null,
                 origin: null,
@@ -10561,7 +10564,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 ownerLeaseGeneration: 1,
                 sessionOwnerNodeGeneration: 1
             );
-            var retained = new ZLinkBoundSessionService(runtime).Create(actor.ActorId);
+            Assert.True(runtime.TryGetActorState(actor.ActorId, out var state));
+            var retained = new ZLinkBoundSessionService(runtime).Create(state);
 
             var pending = retained.Send(new ProbeRouteMessage("queued")).Async().AsTask();
             Assert.Empty(node.BoundSessionReplies);
@@ -10948,7 +10952,8 @@ public sealed partial class EntrySpotActorDispatchTests
             ownerLeaseGeneration: 1,
             sessionOwnerNodeGeneration: 1
         );
-        return new ZLinkBoundSessionService(runtime).Create(actor.ActorId);
+        Assert.True(runtime.TryGetActorState(actor.ActorId, out var state));
+        return new ZLinkBoundSessionService(runtime).Create(state);
     }
 
     [Fact]

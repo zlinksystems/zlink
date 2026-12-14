@@ -101,10 +101,10 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         var initial = Assert.Single(sessions.Bindings(sessionRid));
         var nodeGeneration = mesh.Status().LifecycleGeneration;
         var bindingToken = ZLinkActorBoundSessionBindingToken.Native(sessionRid);
-        host.Runtime.GetOrCreateActorState(actor.ActorId)
-            .BindNativeActorRef(
-                new ZLinkBackendActorRef(actor.NodeRid, actor.ActorId, actor.ObjectGeneration)
-            );
+        var state = host.Runtime.GetOrCreateActorState(actor.ActorId);
+        state.BindNativeActorRef(
+            new ZLinkBackendActorRef(actor.NodeRid, actor.ActorId, actor.ObjectGeneration)
+        );
         host.Runtime.BindActorSession(
             actor.ActorId,
             nodeRid,
@@ -140,7 +140,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         Assert.Null(await host.Runtime.GetSessionActorBindingAsync(actor.ActorId, bindingToken));
         var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
             new ZLinkBoundSessionService(host.Runtime)
-                .Create(actor.ActorId)
+                .Create(state)
                 .Send("native-binding-fence")
                 .Async()
                 .AsTask()
@@ -202,7 +202,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
             sessionOwnerId: owner.SessionOwnerId,
             sessionOwnerLeaseGeneration: owner.SessionOwnerLeaseGeneration
         );
-        var retained = new ZLinkBoundSessionService(runtime).Create(actorId);
+        var retained = new ZLinkBoundSessionService(runtime).Create(state);
         state.Handoff.BeginCapture();
         _ = state.Handoff.CutoverCaptureToMessageFollow(
             0,
@@ -339,13 +339,16 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         Assert.True(source.Runtime.IsStarted);
         Assert.Equal(writes, target.Socket.SendCount);
 
-        Task SendPush() =>
-            new ZLinkBoundSessionService(source.Runtime)
-                .Create(actorId)
+        Task SendPush()
+        {
+            Assert.True(source.Runtime.TryGetActorState(actorId, out var state));
+            return new ZLinkBoundSessionService(source.Runtime)
+                .Create(state)
                 .Send("pending-remote-push")
                 .Unreliable(7)
                 .Async()
                 .AsTask();
+        }
     }
 
     [Theory]
