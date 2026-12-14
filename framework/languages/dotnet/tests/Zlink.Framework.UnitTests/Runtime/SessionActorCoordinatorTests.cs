@@ -16,6 +16,50 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed partial class SessionActorCoordinatorTests
 {
+    [Fact]
+    public void StreamDispatchMetadataExcludesReservedKeys()
+    {
+        var context = CreateSessionContext(CreateRuntime(), "metadata-session");
+        var header = new ZlinkStreamHeader(
+            ZlinkStreamMessageKind.Send,
+            ZlinkStreamCodec.Raw,
+            ZlinkStreamHeaderFlags.HasMetadata,
+            null,
+            "Metadata",
+            ZlinkStreamMetadata
+                .Empty.With("__zlink.a", "internal")
+                .With("$zlink.b", "control")
+                .With("zlink.x", "application")
+                .With("__zlinkx", "application")
+        );
+
+        var dispatch = Assert.IsType<ZLinkSessionDispatchContext>(context.EnterDispatch(header));
+        Assert.Null(dispatch.Metadata.Find("__zlink.a"));
+        Assert.Null(dispatch.Metadata.Find("$zlink.b"));
+        Assert.Equal("application", dispatch.Metadata.Find("zlink.x"));
+        Assert.Equal("application", dispatch.Metadata.Find("__zlinkx"));
+        Assert.Equal("internal", header.Metadata.Get("__zlink.a"));
+        context.ExitDispatch();
+    }
+
+    [Fact]
+    public void StreamRelayPolicyExcludesReservedKeysEvenWhenAllowed()
+    {
+        var registration = new ZLinkFrameworkRegistration();
+        registration.MetadataPolicy.SessionToActorKeys.UnionWith([
+            "__zlink.a",
+            "$zlink.b",
+            "zlink.x",
+            "__zlinkx",
+        ]);
+        var policy = new ZLinkMessageMetadataPolicy(registration);
+
+        Assert.False(policy.CanForward("__zlink.a"));
+        Assert.False(policy.CanForward("$zlink.b"));
+        Assert.True(policy.CanForward("zlink.x"));
+        Assert.True(policy.CanForward("__zlinkx"));
+    }
+
     [Theory]
     [InlineData(false, 0)]
     [InlineData(true, 0)]
