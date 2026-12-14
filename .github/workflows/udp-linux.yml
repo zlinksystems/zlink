@@ -425,8 +425,11 @@ jobs:
             foreach ($path in @("$artifact/$scenario-server.csv", "$artifact/$scenario-client.csv")) {
               $rows = Get-Content $path
               # Data rows only; the CSV header is also prefixed "traffic,".
+              # The handshake scenario sends no traffic, so it prints the header only.
               $traffic = @($rows | Where-Object { $_ -match '^traffic,\d' })
-              if ($traffic.Count -eq 0) { throw "$scenario has no traffic rows: $path" }
+              if ($scenario -ne 'handshake' -and $traffic.Count -eq 0) {
+                throw "$scenario has no traffic rows: $path"
+              }
               foreach ($row in $traffic) {
                 if (($row -split ',')[11] -ne '0') { throw "$scenario send errors were nonzero: $row" }
               }
