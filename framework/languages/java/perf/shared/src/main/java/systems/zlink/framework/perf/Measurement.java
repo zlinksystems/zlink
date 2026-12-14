@@ -57,7 +57,10 @@ public final class Measurement {
     private final List<Object> errors = new ArrayList<>();
     private final List<Object> publicStateSamples = new ArrayList<>();
     private final Map<String, Long> directional = new HashMap<>();
+    private final boolean trackInflightMean;
     private long maxInflight;
+    private double inflightArea;
+    private long lastInflightChange;
     private long outstandingOperations;
     private int activeHandlers;
     private volatile long start;
@@ -91,6 +94,7 @@ public final class Measurement {
 
     public Measurement(RoleConfig config, boolean primary) {
         this.config = config;
+        trackInflightMean = "stream-clientserver-comparison".equals(config.scenario());
         this.primary = primary;
         this.pattern = new PayloadPattern(config.workload().payloadSize());
     }
@@ -492,6 +496,8 @@ public final class Measurement {
             publicStateSamples.clear();
             latency = new Histogram();
             maxInflight = 0;
+            inflightArea = 0;
+            lastInflightChange = 0;
             start = 0;
             end = 0;
             startUnix = null;
@@ -537,6 +543,7 @@ public final class Measurement {
             if (sealedResults || !containsWindowTicks(started)) {
                 return -1;
             }
+            advanceInflightArea(started);
             outstandingOperations++;
             increment(counts, "sent");
             maxInflight = Math.max(maxInflight, outstandingOperations);
@@ -563,6 +570,9 @@ public final class Measurement {
         CompletableFuture<Void> drained = null;
         boolean counted = false;
         synchronized (gate) {
+            if (trackInflightMean) {
+                advanceInflightArea(PerfClock.now());
+            }
             outstandingOperations--;
             if (isDrained()) {
                 drained = operationsDrained;
@@ -582,6 +592,13 @@ public final class Measurement {
             drained.complete(null);
         }
         return counted;
+    }
+
+    private void advanceInflightArea(long now) {
+        if (!trackInflightMean) return;
+        long until = Math.min(now, end);
+        inflightArea += (double) outstandingOperations * (until - Math.max(start, lastInflightChange));
+        lastInflightChange = until;
     }
 
     private long settledCount() {
@@ -801,6 +818,14 @@ public final class Measurement {
                             "No server logical streams are owned here; CS slots are connector"
                                     + " based.");
                 }
+            }
+            if (primary && trackInflightMean && end > start) {
+                long until = Math.max(start, Math.min(PerfClock.now(), end));
+                double area =
+                        inflightArea
+                                + (double) outstandingOperations
+                                        * (until - Math.max(start, lastInflightChange));
+                metrics.put("load.inflight.mean", area / (end - start));
             }
             for (String direction : List.of("request", "send", "reply", "event")) {
                 long count = get(directional, direction);

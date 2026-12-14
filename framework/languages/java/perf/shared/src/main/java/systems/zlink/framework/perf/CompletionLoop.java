@@ -50,17 +50,33 @@ public final class CompletionLoop {
         advance(done, executor, next);
     }
 
-    /**
-     * Continuously submits request calls across logical streams and completes after every submitted
-     * call settles.
-     */
+    /** Runs comparison slots or admission rotation and drains the submitted replies. */
     public static <T> void runRequests(
-            CompletableFuture<Void> done, int streams, IntFunction<Optional<Iteration<T>>> next) {
+            CompletableFuture<Void> done,
+            int streams,
+            IntFunction<Optional<Iteration<T>>> next,
+            boolean waitForCompletion) {
         Objects.requireNonNull(done);
         Objects.requireNonNull(next);
         if (streams <= 0) {
             throw new IllegalArgumentException(
                     "A request loop must have at least one logical stream.");
+        }
+        if (waitForCompletion) {
+            var executor = ForkJoinPool.commonPool();
+            var slots = new CompletableFuture<?>[streams];
+            for (int stream = 0; stream < streams; stream++) {
+                int slot = stream;
+                var finished = new CompletableFuture<Void>();
+                slots[slot] = finished;
+                executor.execute(() -> advance(finished, executor, () -> next.apply(slot)));
+            }
+            CompletableFuture.allOf(slots)
+                    .whenComplete((ignored, error) -> {
+                        if (error == null) done.complete(null);
+                        else done.completeExceptionally(error);
+                    });
+            return;
         }
         AtomicLong outstanding = new AtomicLong(1);
         try {
