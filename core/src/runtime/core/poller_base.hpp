@@ -32,9 +32,10 @@ class poller_base_t
     //  Called by individual poller implementations to manage the load.
     void adjust_load (int amount_);
 
-    //  Executes any timers that are due. Returns number of milliseconds
-    //  to wait to match the next timer or 0 meaning "no timers".
-    uint64_t execute_timers ();
+    void execute_one_timer ();
+
+    //  Returns zero for a due timer, or UINT64_MAX when no timer is registered.
+    uint64_t next_timer_delay_ms ();
 
   private:
     //  Clock instance private to this I/O thread.
