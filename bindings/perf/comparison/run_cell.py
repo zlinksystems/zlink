@@ -137,7 +137,12 @@ def run(args):
                                     stderr=subprocess.PIPE, text=True)
         raw, error = client.communicate(timeout=args.warmup_seconds + args.duration_seconds + 30)
         if client.returncode:
-            raise RuntimeError(f"client exit={client.returncode}: {error}")
+            try:
+                _, peer_error = peer.communicate(timeout=2)
+            except subprocess.TimeoutExpired:
+                peer_error = "peer still running"
+            raise RuntimeError(f"client exit={client.returncode}: {error}; "
+                               f"peer exit={peer.returncode}: {peer_error}")
         try:
             _, peer_error = peer.communicate(timeout=12)
         except subprocess.TimeoutExpired as exc:

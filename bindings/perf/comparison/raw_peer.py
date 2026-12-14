@@ -15,27 +15,30 @@ def canonical(size):
     )).decode()
 
 
-def validate(body, language, mode, size):
+def validate(body, language, mode, size, expected_payload=None):
     if body == {"stop": True} and language == "cpp":
         return None
     keys = ("runId", "cellId", "resetSeq", "phase", "clientId",
             "sequence", "correlationId", "payload")
     if not isinstance(body, dict) or any(key not in body for key in keys):
         raise ValueError("missing request field")
+    expected_payload = canonical(size) if expected_payload is None else expected_payload
     if (type(body["clientId"]) is not int or body["clientId"] < 0
             or any(type(body[key]) is not str or not body[key]
                    for key in keys if key != "clientId")
-            or body["cellId"] != f"{mode}-{size}"
-            or body["resetSeq"] != "1"
+            or body["cellId"] != f"{mode}-{len(expected_payload) if language == 'cpp' else size}"
+            or body["resetSeq"] != ("0" if language == "java" else "1")
             or body["phase"] not in ("warmup", "measure")
             or body["correlationId"] != f'{body["clientId"]}:{body["sequence"]}'
-            or body["payload"] != canonical(size)):
+            or body["payload"] != expected_payload):
         raise ValueError("invalid canonical request")
     if language in ("cpp", "dotnet", "node"):
         expected = "binding-cpp" if language == "cpp" else "binding-comparison"
         if body["runId"] != expected:
             raise ValueError("invalid run identity")
-    elif not body["runId"].startswith(f"binding-{language}-"):
+    elif language == "java" and not body["runId"].startswith("binding-java-"):
+        raise ValueError("invalid run identity")
+    elif language == "kotlin" and body["runId"] != "binding-kotlin":
         raise ValueError("invalid run identity")
     if language == "cpp" and body.get("clockDomainId") != "binding-cpp-steady":
         raise ValueError("invalid clock domain")
@@ -44,6 +47,7 @@ def validate(body, language, mode, size):
 
 def serve(language, mode, port, size, lifetime_seconds):
     deadline = time.monotonic() + lifetime_seconds
+    expected_payload = canonical(size)
     with socket.socket() as peer:
         peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         while True:
@@ -76,7 +80,7 @@ def serve(language, mode, port, size, lifetime_seconds):
                     break
                 body = json.loads(incoming[6:6 + length])
                 del incoming[:6 + length]
-                request = validate(body, language, mode, size)
+                request = validate(body, language, mode, size, expected_payload)
                 if request is None:
                     if incoming or outgoing or seen == 0:
                         raise ValueError("invalid stop boundary")

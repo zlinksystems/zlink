@@ -114,6 +114,27 @@ class BindingComparisonTests(unittest.TestCase):
                 finally:
                     sender.join()
 
+    def test_peer_accepts_each_client_identity_and_rejects_changed_payload(self):
+        for language in driver.LANGUAGES:
+            with self.subTest(language=language):
+                payload = raw_peer.canonical(1024)
+                body = {
+                    "runId": {
+                        "cpp": "binding-cpp", "dotnet": "binding-comparison",
+                        "node": "binding-comparison", "java": "binding-java-123",
+                        "kotlin": "binding-kotlin",
+                    }[language],
+                    "cellId": f"send-{len(payload) if language == 'cpp' else 1024}",
+                    "resetSeq": "0" if language == "java" else "1",
+                    "phase": "measure", "clientId": 2, "sequence": "3",
+                    "correlationId": "2:3", "payload": payload,
+                    "clockDomainId": "binding-cpp-steady",
+                }
+                self.assertEqual(raw_peer.validate(body, language, "send", 1024), body)
+                with self.assertRaisesRegex(ValueError, "invalid canonical request"):
+                    raw_peer.validate({**body, "payload": payload[:-1] + "A"},
+                                      language, "send", 1024)
+
 
 if __name__ == "__main__":
     unittest.main()
