@@ -220,8 +220,18 @@ fw::authority_snapshot_t seed_settlement_source (test_context_t &test,
     request.target = {descriptor.mesh_name, fw::node_rid_t::from_string ("source"), 1, owner};
     if (actor)
         request.capacity_bundle.actor_slots = 1;
-    else
+    else {
         request.capacity_bundle = {0, 1, fw::spot_type_capacity_delta_t{kind, stable_type, 1}};
+        request.creating_payload = rt::encode_instance_spot_authority_payload (
+          {.state = rt::instance_spot_authority_state_t::cold_activating,
+           .stable_type = stable_type,
+           .spot_id = key,
+           .owner_id = owner.owner_id,
+           .owner_lease_generation = static_cast<std::uint64_t> (owner.lease_generation),
+           .mesh_name = descriptor.mesh_name,
+           .node_rid = request.target.node_rid,
+           .node_generation = 1});
+    }
     const auto reserved =
       std::get<fw::object_reserved_t> (await_task (repository.reserve (request)));
     const auto lease = static_cast<std::uint64_t> (owner.lease_generation);

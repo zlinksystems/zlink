@@ -1330,7 +1330,7 @@ int main ()
     gate.require (
       codec_has ("std::vector<std::uint8_t> encode_service_binding_reply (",
                  "validate_application_reply (record, service_command_t::kBoundSessionBind,")
-        && codec_has ("operation_reply_t complete_service_infrastructure_reply (",
+        && codec_has ("operation_reply_t\ncomplete_service_infrastructure_reply (",
                       "validate_application_reply (\n      record, request,")
         && codec_has ("void validate_application_reply (",
                       "service_wire::validate (record, context)")

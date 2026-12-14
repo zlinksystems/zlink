@@ -83,14 +83,6 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
             co_return;
         }
     }
-    const auto pending = co_await read_actor_creation_reservation (*store, request);
-    if (!pending) {
-        completion (actor_create_failure (request.correlation,
-                                          terminal::REQUEST_TERMINAL_RESULT_CONFLICT,
-                                          code::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE));
-        co_return;
-    }
-
     mesh_node_descriptor_t target;
     target.mesh_name = node->mesh_name ();
     target.rid = status.routing_id ();
@@ -136,6 +128,19 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
         }(*store, key, fence, finish, request.correlation,
                  failure_mapper.target_failure_reply (failure).value ());
     };
+    const auto reservation =
+      co_await await_result (read_actor_creation_reservation (*store, request));
+    if (!reservation) {
+        co_await abort (reservation.exception ());
+        co_return;
+    }
+    const auto &pending = reservation.value ();
+    if (!pending) {
+        completion (actor_create_failure (request.correlation,
+                                          terminal::REQUEST_TERMINAL_RESULT_CONFLICT,
+                                          code::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE));
+        co_return;
+    }
     const auto fail_creation = [&] {
         return [] (location_repository_t &store, const object_creation_key_t &key,
                    const object_reservation_fence_t &fence,
@@ -307,7 +312,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
         co_return;
     }
     host::actor_create_operation_result_t result;
-    result.reply.header = {request.correlation, 0u, 0u};
+    result.reply.header = {request.correlation, terminal::REQUEST_TERMINAL_RESULT_OK, 0u};
     result.reply.result = accepted ? protocol::actor_create_result_t::created
                                    : protocol::actor_create_result_t::rejected;
     result.reply.node_routing_id =
