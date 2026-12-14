@@ -230,7 +230,36 @@ struct read_immediate_executor_t
         }
         boost::asio::post (executor, std::forward<Function> (function_));
     }
+
+    // Asio disables executor trait deduction in MSVC C++17 and uses the TS
+    // executor interface for dispatch.
+    boost::asio::io_context &context () const noexcept
+    {
+        return executor.context ();
+    }
+
+    void on_work_started () const noexcept { executor.on_work_started (); }
+    void on_work_finished () const noexcept { executor.on_work_finished (); }
+
+    template <typename Function, typename Allocator>
+    void dispatch (Function &&function_, const Allocator &) const
+    {
+        execute (std::forward<Function> (function_));
+    }
+
+    template <typename Function, typename Allocator>
+    void post (Function &&function_, const Allocator &allocator_) const
+    {
+        executor.post (std::forward<Function> (function_), allocator_);
+    }
+
+    template <typename Function, typename Allocator>
+    void defer (Function &&function_, const Allocator &allocator_) const
+    {
+        executor.defer (std::forward<Function> (function_), allocator_);
+    }
 };
+static_assert (boost::asio::is_executor<read_immediate_executor_t>::value);
 
 template <typename Connection>
 struct read_handler_t
