@@ -83,3 +83,18 @@ test('native parsing preserves Unicode, negative zero, and reviver behavior', ()
   assert.ok(Object.is(result.negativeZero, -0));
   assert.deepEqual(reviverCalls, ['text', 'negativeZero', 'value', 'nested', '']);
 });
+
+test('additionalProperties false rejects inherited Object.prototype names', () => {
+  const schema = { type: 'object', properties: {}, required: [], additionalProperties: false };
+
+  assert.throws(() => frameworkJson.parseFrameworkJsonV1('{"constructor":1}', {}, schema));
+  assert.throws(() => frameworkJson.parseFrameworkJsonV1('{"__proto__":{}}', {}, schema));
+});
+
+test('additionalProperties false rejects inherited Object.prototype names when stringifying', () => {
+  const schema = { type: 'object', properties: {}, required: [], additionalProperties: false };
+
+  // The Framework stringifier supplies Node primitive brands and takes the schema-walking path.
+  const frameworkStringifier = require('../../packages/framework/dist/runtime/messaging/framework-json-v1');
+  assert.throws(() => frameworkStringifier.stringifyFrameworkJsonV1({ constructor: 1 }, schema));
+});
