@@ -23,8 +23,6 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
 final class ZLinkPlacementDiscoveryTest {
-    private static final long WAIT_TIMEOUT_SECONDS = 5;
-
     @RepeatedTest(20)
     void sharedDiscoveryTransitions() throws Exception {
         var fixture =
@@ -165,7 +163,7 @@ final class ZLinkPlacementDiscoveryTest {
                                 return selected;
                             },
                             ignored -> {});
-            var selected = started.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            var selected = started.get(5, TimeUnit.SECONDS);
 
             // The former resolver deadline falls before the operation deadline.
             clock.set(Duration.ofMillis(25).toNanos());
@@ -176,9 +174,7 @@ final class ZLinkPlacementDiscoveryTest {
             clock.set(Duration.ofMillis(100).toNanos());
             assertSame(
                     timeout,
-                    assertThrows(
-                                    ExecutionException.class,
-                                    () -> caller.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                    assertThrows(ExecutionException.class, () -> caller.get(5, TimeUnit.SECONDS))
                             .getCause());
         }
     }
@@ -208,15 +204,13 @@ final class ZLinkPlacementDiscoveryTest {
                                 return selected;
                             },
                             ignored -> {});
-            var selected = started.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            var selected = started.get(5, TimeUnit.SECONDS);
             assertFalse(caller.isDone());
 
             clock.set(Duration.ofMillis(10).toNanos());
             assertSame(
                     timeout,
-                    assertThrows(
-                                    ExecutionException.class,
-                                    () -> caller.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                    assertThrows(ExecutionException.class, () -> caller.get(5, TimeUnit.SECONDS))
                             .getCause());
 
             fixture.refresh();
@@ -225,11 +219,11 @@ final class ZLinkPlacementDiscoveryTest {
             // selected is a dependent of operation.completion(): the completion turn publishes
             // its result after caller.get has observed the deadline, so wait for it here.
             assertAll(
-                    () -> {
-                        selected.handle((value, failure) -> null)
-                                .get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-                        assertTrue(selected.isCompletedExceptionally(), "placement kept waiting");
-                    },
+                    () ->
+                            assertThrows(
+                                    ExecutionException.class,
+                                    () -> selected.get(5, TimeUnit.SECONDS),
+                                    "placement kept waiting"),
                     () -> assertEquals(3, fixture.lists.get(), "terminal request started a scan"));
         }
     }
@@ -561,16 +555,14 @@ final class ZLinkPlacementDiscoveryTest {
                                 return selected;
                             },
                             ignored -> {});
-            var selected = started.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            var selected = started.get(5, TimeUnit.SECONDS);
             assertFalse(selected.isDone());
             assertFalse(caller.isDone());
             assertEquals(expectedScans, fixture.lists.get());
 
             clock.set(timeout.toNanos());
             var failure =
-                    assertThrows(
-                            ExecutionException.class,
-                            () -> caller.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                    assertThrows(ExecutionException.class, () -> caller.get(5, TimeUnit.SECONDS));
             assertEquals(
                     ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                     assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
