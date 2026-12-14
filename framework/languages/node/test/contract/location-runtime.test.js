@@ -4,6 +4,7 @@ const { liveUserSpotAuthority } = require('../helpers/live-user-spot-authority')
 const { ownerLeaseClaimMutation } = require('./helpers/owner-lease-claim-mutation');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const { getEventListeners } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
@@ -12,6 +13,10 @@ const deferred = require('./helpers/deferred.cjs');
 const zlink = require('@zlink-systems/zlink');
 const framework = require('../../packages/framework/dist');
 const internal = require('../../packages/framework/dist/internal');
+const {
+  createAbortError,
+  createDeadlineExceededError
+} = require('../../packages/framework/dist/runtime/abort');
 const {
   DEFAULT_HOST_CONTROL_TIMEOUT_MS
 } = require('../../packages/framework/dist/contracts/Configuration/InternalDefaults');
@@ -690,7 +695,7 @@ test('location runtime records a stop-race claim release failure', async () => {
   assert.match(runtime.lastError, /release transport unavailable/u);
 });
 
-test('late startup claim release uses the stop shutdown signal', async () => {
+test('late startup claim release observes the stop shutdown deadline', async () => {
   const store = testInMemoryLocationStore();
   const shutdown = new AbortController();
   let claimStarted;
@@ -733,10 +738,12 @@ test('late startup claim release uses the stop shutdown signal', async () => {
   completeClaim(await store.claimOwnerLease('late-startup-stop', 15_000));
   try {
     await releasing;
-    assert.equal(releaseSignal, shutdown.signal);
+    assert.equal(releaseSignal.aborted, false);
     await starting;
     assert.equal(runtime.isStarted, false);
-    shutdown.abort(new Error('Host shutdown deadline exceeded.'));
+    const deadline = createDeadlineExceededError('Host shutdown deadline exceeded.');
+    shutdown.abort(deadline);
+    assert.equal(releaseSignal.reason, deadline);
     let settled = false;
     observedStop.then(() => {
       settled = true;
@@ -1688,6 +1695,96 @@ test('location stop joins the pending owner cleanup and a later call can retry f
   await runtime.stop();
   await runtime.cleanupOwner();
   assert.equal(removeAllByOwner.mock.callCount(), 2);
+  assert.equal((await store.readOwnerLease(runtime.ownerId)).kind, 'missing');
+});
+
+for (const fails of [false, true]) {
+  test(`location owner cleanup removes caller listeners after ${fails ? 'failure' : 'success'}`, async () => {
+    const entered = deferred();
+    const settle = deferred();
+    const failure = new Error('owner sweep failed');
+    const runtime = runtimeFor(testInMemoryLocationStore(), {
+      locationStore: {
+        async removeAllByOwner(_owner, signal) {
+          entered.resolve(signal);
+          await settle.promise;
+          if (fails) throw failure;
+        }
+      }
+    });
+    await runtime.start(rid('node-a'));
+    const starter = new AbortController();
+    const joining = new AbortController();
+    const cancelled = new AbortController();
+    const alreadyCancelled = AbortSignal.abort(createAbortError());
+    const cleanup = runtime.cleanupOwner(starter.signal);
+    const terminal = Promise.allSettled([cleanup]);
+    const storeSignal = await entered.promise;
+    let pending;
+    try {
+      assert.equal(runtime.cleanupOwner(joining.signal), cleanup);
+      assert.equal(runtime.cleanupOwner(joining.signal), cleanup);
+      assert.equal(runtime.cleanupOwner(cancelled.signal), cleanup);
+      assert.equal(runtime.cleanupOwner(alreadyCancelled), cleanup);
+      cancelled.abort(createAbortError());
+      assert.equal(storeSignal.aborted, false);
+      pending = [starter.signal, joining.signal, alreadyCancelled].map(
+        signal => getEventListeners(signal, 'abort').length
+      );
+    } finally {
+      settle.resolve();
+      await terminal;
+    }
+    const [result] = await terminal;
+    if (fails) assert.equal(result.reason.cause, failure);
+    else {
+      assert.equal(result.status, 'fulfilled');
+      assert.equal(runtime.cleanupOwner(joining.signal), cleanup);
+    }
+    for (const signal of [starter.signal, joining.signal, cancelled.signal, alreadyCancelled]) {
+      assert.equal(getEventListeners(signal, 'abort').length, 0);
+    }
+    joining.abort(createDeadlineExceededError());
+    assert.equal(storeSignal.aborted, false);
+    assert.deepEqual(pending, [1, 1, 0], 'one abort listener per live caller');
+  });
+}
+
+test('location owner cleanup rejects an expired deadline and lets a live caller start the next attempt', async (t) => {
+  const store = testInMemoryLocationStore();
+  const entered = deferred();
+  const settle = deferred();
+  const removeAllByOwner = t.mock.fn(async () => {});
+  removeAllByOwner.mock.mockImplementationOnce(async (_owner, signal) => {
+    entered.resolve(signal);
+    await settle.promise;
+    signal.throwIfAborted();
+  });
+  const releaseOwnerLease = t.mock.method(store, 'releaseOwnerLease');
+  const runtime = runtimeFor(store, { locationStore: { removeAllByOwner } });
+  await runtime.start(rid('node-a'));
+  const live = new AbortController();
+  const deadline = createDeadlineExceededError('Shutdown deadline exceeded.');
+  const expired = AbortSignal.abort(deadline);
+  const cleanup = runtime.cleanupOwner(live.signal);
+  const storeSignal = await entered.promise;
+  const stopping = runtime.stop(expired);
+  const terminals = Promise.allSettled([cleanup, stopping]);
+  const storeAbortReason = storeSignal.reason;
+  settle.resolve();
+  const [cleaned, stopped] = await terminals;
+  assert.equal(storeAbortReason, deadline, 'an already expired stop joins and cancels the active Store call');
+  assert.equal(cleaned.reason.cause, deadline);
+  assert.equal(stopped.reason, cleaned.reason);
+  assert.equal(getEventListeners(expired, 'abort').length, 0);
+
+  await assert.rejects(runtime.cleanupOwner(expired), error => error.cause === deadline);
+  assert.equal(removeAllByOwner.mock.callCount(), 1);
+  assert.equal(releaseOwnerLease.mock.callCount(), 0);
+  assert.equal(live.signal.aborted, false);
+  await runtime.cleanupOwner(live.signal);
+  assert.equal(removeAllByOwner.mock.callCount(), 2);
+  assert.equal(releaseOwnerLease.mock.callCount(), 1);
   assert.equal((await store.readOwnerLease(runtime.ownerId)).kind, 'missing');
 });
 
@@ -4834,7 +4931,7 @@ test('#2646 owner sweep preserves publisher descriptors in both stores', async (
   }
 });
 
-test('#2646 stop observes an in-flight cleanup and starts no release after cancellation', async () => {
+test('#2646 stop observes an in-flight cleanup and starts no release after deadline', async () => {
   let finish;
   let entered;
   const started = new Promise((resolve) => {
@@ -4860,9 +4957,10 @@ test('#2646 stop observes an in-flight cleanup and starts no release after cance
   const stop = runtime.stop(controller.signal).finally(() => {
     settled = true;
   });
-  const failure = assert.rejects(stop);
+  const deadline = createDeadlineExceededError('Stop deadline exceeded.');
+  const failure = assert.rejects(stop, { cause: deadline });
   await started;
-  controller.abort(new DOMException('deadline', 'AbortError'));
+  controller.abort(deadline);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(settled, false);
   finish();
@@ -4887,8 +4985,9 @@ test('#2646 stop preserves replacement leases before and after deadline', async 
   await store.releaseOwnerLease(old);
   const replacement = await store.claimOwnerLease(old.ownerId, 30_000);
   const controller = new AbortController();
-  controller.abort(new DOMException('deadline', 'AbortError'));
-  await assert.rejects(runtime.stop(controller.signal));
+  const deadline = createDeadlineExceededError('Stop deadline exceeded.');
+  controller.abort(deadline);
+  await assert.rejects(runtime.stop(controller.signal), { cause: deadline });
   assert.equal(sweeps, 0);
   assert.deepEqual((await store.readOwnerLease(old.ownerId)).token, replacement.token);
 
