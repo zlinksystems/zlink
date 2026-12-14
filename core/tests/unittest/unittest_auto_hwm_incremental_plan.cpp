@@ -1,12 +1,14 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "../testutil_unity.hpp"
+#include "core/ctx_physical_queue_registry.hpp"
 
 #include <atomic>
 #include <chrono>
 #include <future>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 SETUP_TEARDOWN_TESTCONTEXT
@@ -237,9 +239,7 @@ void test_unlimited_manual_falls_back_to_full_recalculation ()
     test_context_socket_close_zero_linger (unlimited);
 }
 
-//  ROUTER and DEALER directions resolve to different roles, so the automatic
-//  directions no longer share one water level and the extension must refuse.
-void test_mixed_roles_fall_back_to_full_recalculation ()
+void test_mixed_roles_extend_through_attach ()
 {
     void *ctx = get_test_context ();
     configure (ctx, 3ull * 1024ull * 1024ull + 13ull, 3000);
@@ -247,8 +247,242 @@ void test_mixed_roles_fall_back_to_full_recalculation ()
     TEST_ASSERT_EQUAL_INT (
       ZLINK_CONNECT_OK,
       zlink_connect (router, "inproc://auto-hwm-extension-role-anchor"));
-    compare_settled_attach_steps (ctx, ZLINK_SOCKET_DEALER,
-                                  "auto-hwm-extension-role", 4, false);
+    std::vector<void *> dealers;
+    for (size_t i = 0; i != 4; ++i) {
+        void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+        settle (ctx);
+        const zlink_auto_hwm_budget_snapshot_t attached =
+          attach_pending_connect (ctx, dealer,
+                                  endpoint_for ("auto-hwm-extension-role", i));
+        settle (ctx);
+        assert_plan_equal (attached, read_auto_hwm_budget_snapshot (ctx), true,
+                           "mixed-role attach");
+        TEST_ASSERT_GREATER_THAN_UINT64 (attached.total_planned_hwm_bytes,
+                                         attached.total_applied_hwm_bytes);
+        dealers.push_back (dealer);
+    }
+    for (size_t i = 0; i != dealers.size (); ++i)
+        test_context_socket_close_zero_linger (dealers[i]);
+    test_context_socket_close_zero_linger (router);
+}
+
+namespace
+{
+using namespace zlink;
+const uint64_t kib = 1024;
+
+struct registry_plan_fixture_t
+{
+    registry_plan_fixture_t (zlink_auto_hwm_profile_t profile_, uint64_t budget_)
+    {
+        input.enabled = true;
+        input.profile = profile_;
+        input.configured_core_budget_bytes = budget_;
+        input.configured_memory_limit_bytes = 64 * 1024 * kib;
+        auto_hwm_context_plan_make (input, &plan);
+    }
+
+    ~registry_plan_fixture_t ()
+    {
+        for (size_t i = 0; i != queues.size (); ++i) {
+            physical_queue_handle_t peer = queues[i];
+            registry.release_endpoint (&queues[i]);
+            registry.release_endpoint (&peer);
+        }
+    }
+
+    void create_pair (physical_queue_endpoint_policy_t (&pair_)[2],
+                      auto_hwm_role_t first_, auto_hwm_role_t second_)
+    {
+        TEST_ASSERT_SUCCESS_ERRNO (registry.create_pipepair_queues (
+          kib, kib, physical_queue_class_application, first_, true, plan,
+          &pair_[0].queue, &pair_[1].queue));
+        pair_[0].role = first_;
+        pair_[1].role = second_;
+        pair_[0].planning_enabled = pair_[1].planning_enabled = true;
+        pair_[0].writer = true;
+        pair_[1].writer = false;
+        queues.push_back (pair_[0].queue);
+        queues.push_back (pair_[1].queue);
+    }
+
+    void full_recalculation (const physical_queue_endpoint_policy_t (&pair_)[2])
+    {
+        auto_hwm_context_plan_make (input, &plan);
+        const std::vector<physical_queue_endpoint_policy_t> policies (pair_,
+                                                                     pair_ + 2);
+        registry.plan_application_queues (&plan, policies);
+    }
+
+    void compare_extension (const physical_queue_endpoint_policy_t (&pair_)[2],
+                            uint64_t first_hwm_, uint64_t second_hwm_,
+                            uint64_t total_)
+    {
+        const uint64_t old_hwm = registry.planned_hwm (queues.front ());
+        TEST_ASSERT_TRUE (registry.extend_application_plan (&plan, pair_, 2));
+        TEST_ASSERT_EQUAL_UINT64 (old_hwm,
+                                  registry.planned_hwm (queues.front ()));
+        const auto_hwm_context_plan_t extended = plan;
+        const uint64_t targets[] = {registry.planned_hwm (pair_[0].queue),
+                                    registry.planned_hwm (pair_[1].queue)};
+        TEST_ASSERT_EQUAL_UINT64 (targets[0], registry.applied_hwm (pair_[0].queue));
+        TEST_ASSERT_EQUAL_UINT64 (targets[1], registry.applied_hwm (pair_[1].queue));
+        full_recalculation (pair_);
+        TEST_ASSERT_EQUAL_UINT64 (plan.total_planned_hwm_bytes,
+                                  extended.total_planned_hwm_bytes);
+        TEST_ASSERT_EQUAL_UINT64 (plan.active_directional_queue_count,
+                                  extended.active_directional_queue_count);
+        TEST_ASSERT_EQUAL_UINT64 (plan.active_send_queue_count,
+                                  extended.active_send_queue_count);
+        TEST_ASSERT_EQUAL_UINT64 (plan.active_receive_queue_count,
+                                  extended.active_receive_queue_count);
+        TEST_ASSERT_EQUAL_UINT64 (plan.manual_reserved_hwm_bytes,
+                                  extended.manual_reserved_hwm_bytes);
+        TEST_ASSERT_EQUAL_UINT64 (plan.effective_core_budget_bytes,
+                                  extended.effective_core_budget_bytes);
+        TEST_ASSERT_EQUAL_UINT64 (targets[0], registry.planned_hwm (pair_[0].queue));
+        TEST_ASSERT_EQUAL_UINT64 (targets[1], registry.planned_hwm (pair_[1].queue));
+        TEST_ASSERT_EQUAL_UINT64 (first_hwm_, targets[0]);
+        TEST_ASSERT_EQUAL_UINT64 (second_hwm_, targets[1]);
+        TEST_ASSERT_EQUAL_UINT64 (total_, plan.total_planned_hwm_bytes);
+    }
+
+    ctx_physical_queue_registry_t registry;
+    auto_hwm_budget_input_t input;
+    auto_hwm_context_plan_t plan;
+    std::vector<physical_queue_handle_t> queues;
+};
+}
+
+void test_mixed_extension_crosses_stream_saturation_boundary ()
+{
+    for (uint64_t delta = 0; delta <= 4; delta += 4) {
+        const uint64_t budget = 200 * kib - delta;
+        registry_plan_fixture_t fixture (ZLINK_AUTO_HWM_PROFILE_COMPACT, budget);
+        physical_queue_endpoint_policy_t existing[2];
+        fixture.create_pair (existing, auto_hwm_role_stream, auto_hwm_role_routed);
+        fixture.full_recalculation (existing);
+        TEST_ASSERT_EQUAL_UINT64 (32 * kib,
+                                  fixture.registry.planned_hwm (existing[0].queue));
+
+        physical_queue_endpoint_policy_t added[2];
+        fixture.create_pair (added, auto_hwm_role_routed, auto_hwm_role_routed);
+        fixture.compare_extension (added, 56 * kib - delta / 4,
+                                   56 * kib - delta / 4, budget);
+        TEST_ASSERT_EQUAL_UINT64 (
+          32 * kib - delta / 4, fixture.registry.planned_hwm (existing[0].queue));
+    }
+}
+
+void test_mixed_extension_leaves_unused_budget_when_all_saturated ()
+{
+    registry_plan_fixture_t fixture (ZLINK_AUTO_HWM_PROFILE_BALANCED, 512 * 1024 * kib);
+    physical_queue_endpoint_policy_t pair[2];
+    fixture.create_pair (pair, auto_hwm_role_routed, auto_hwm_role_stream);
+    fixture.full_recalculation (pair);
+
+    fixture.create_pair (pair, auto_hwm_role_stream, auto_hwm_role_stream);
+    fixture.compare_extension (pair, 128 * kib, 128 * kib, (1024 + 3 * 128) * kib);
+}
+
+void test_mixed_extension_uses_balanced_ingress_maximum ()
+{
+    const uint64_t budget = (4096 + 128) * kib;
+    registry_plan_fixture_t fixture (ZLINK_AUTO_HWM_PROFILE_BALANCED, budget);
+    physical_queue_endpoint_policy_t pair[2];
+    fixture.create_pair (pair, auto_hwm_role_routed, auto_hwm_role_stream);
+    fixture.full_recalculation (pair);
+
+    fixture.create_pair (pair, auto_hwm_role_recv_ingress, auto_hwm_role_recv_ingress);
+    fixture.compare_extension (pair, 1536 * kib, 1536 * kib, budget);
+}
+
+void test_single_role_remainder_reaches_first_new_id ()
+{
+    const uint64_t manual = 64 * kib;
+    const uint64_t budget = manual + 3 * 56 * kib + 2;
+    registry_plan_fixture_t fixture (ZLINK_AUTO_HWM_PROFILE_COMPACT, budget);
+    physical_queue_endpoint_policy_t existing[2];
+    fixture.create_pair (existing, auto_hwm_role_routed, auto_hwm_role_routed);
+    existing[0].manual = true;
+    existing[0].hwm = manual;
+    fixture.full_recalculation (existing);
+    TEST_ASSERT_EQUAL_UINT64 (manual, fixture.plan.manual_reserved_hwm_bytes);
+
+    physical_queue_endpoint_policy_t added[2];
+    fixture.create_pair (added, auto_hwm_role_routed, auto_hwm_role_routed);
+    fixture.compare_extension (added, 56 * kib + 1, 56 * kib, budget);
+}
+
+void test_mixed_remainder_reaches_first_new_id_in_reverse_policy_order ()
+{
+    const uint64_t budget = 200 * kib + 2;
+    registry_plan_fixture_t fixture (ZLINK_AUTO_HWM_PROFILE_COMPACT, budget);
+    physical_queue_endpoint_policy_t pair[2];
+    fixture.create_pair (pair, auto_hwm_role_stream, auto_hwm_role_routed);
+    fixture.full_recalculation (pair);
+
+    fixture.create_pair (pair, auto_hwm_role_routed, auto_hwm_role_routed);
+    std::swap (pair[0], pair[1]);
+    fixture.compare_extension (pair, 56 * kib, 56 * kib + 1, budget);
+}
+
+void test_unplanned_older_id_falls_back ()
+{
+    registry_plan_fixture_t fixture (ZLINK_AUTO_HWM_PROFILE_COMPACT, 200 * kib);
+    physical_queue_endpoint_policy_t older[2];
+    fixture.create_pair (older, auto_hwm_role_stream, auto_hwm_role_stream);
+    physical_queue_endpoint_policy_t newer[2];
+    fixture.create_pair (newer, auto_hwm_role_routed, auto_hwm_role_routed);
+    fixture.full_recalculation (newer);
+    TEST_ASSERT_EQUAL_UINT64 (2, fixture.plan.active_directional_queue_count);
+    TEST_ASSERT_FALSE (fixture.registry.extend_application_plan (&fixture.plan, older, 2));
+
+    fixture.full_recalculation (older);
+    TEST_ASSERT_EQUAL_UINT64 (4, fixture.plan.active_directional_queue_count);
+    TEST_ASSERT_EQUAL_UINT64 (200 * kib, fixture.plan.total_planned_hwm_bytes);
+}
+
+void test_weighted_remainder_skips_entry_that_cannot_take_one_byte_per_queue ()
+{
+    auto_hwm_budget_input_t input;
+    input.enabled = true;
+    input.configured_core_budget_bytes = 3 * 64 * kib + 1;
+    auto_hwm_context_plan_t context;
+    auto_hwm_context_plan_make (input, &context);
+    auto_hwm_socket_plan_t plans[2];
+    auto_hwm_socket_plan_prepare (auto_hwm_role_routed, 2, 0, false, 0,
+                                  false, 0, true, &plans[0]);
+    auto_hwm_socket_plan_prepare (auto_hwm_role_routed, 1, 0, false, 0,
+                                  false, 0, true, &plans[1]);
+    auto_hwm_context_finalize (&context, plans, 2);
+    TEST_ASSERT_EQUAL_UINT64 (64 * kib, plans[0].sndhwm);
+    TEST_ASSERT_EQUAL_UINT64 (64 * kib + 1, plans[1].sndhwm);
+    TEST_ASSERT_EQUAL_UINT64 (input.configured_core_budget_bytes,
+                              context.total_planned_hwm_bytes);
+
+}
+
+void test_mixed_attach_with_zero_debounce_converges_immediately ()
+{
+    void *ctx = get_test_context ();
+    configure (ctx, 1024 * kib + 3, 0);
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONNECT_OK, zlink_connect (router, "inproc://auto-hwm-zero-router"));
+    settle (ctx);
+    const uint64_t before =
+      read_auto_hwm_budget_snapshot (ctx).budget_generation;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONNECT_OK, zlink_connect (dealer, "inproc://auto-hwm-zero-dealer"));
+    const zlink_auto_hwm_budget_snapshot_t attached = read_auto_hwm_budget_snapshot (ctx);
+    TEST_ASSERT_EQUAL_UINT64 (before + 2, attached.budget_generation);
+    TEST_ASSERT_EQUAL_UINT64 (4, attached.active_directional_queue_count);
+    settle (ctx);
+    assert_plan_equal (attached, read_auto_hwm_budget_snapshot (ctx), false,
+                       "zero debounce");
+    test_context_socket_close_zero_linger (dealer);
     test_context_socket_close_zero_linger (router);
 }
 
@@ -519,7 +753,15 @@ int main ()
     RUN_TEST (test_extension_matches_full_recalculation_across_saturation);
     RUN_TEST (test_extension_matches_full_recalculation_with_finite_manual);
     RUN_TEST (test_unlimited_manual_falls_back_to_full_recalculation);
-    RUN_TEST (test_mixed_roles_fall_back_to_full_recalculation);
+    RUN_TEST (test_mixed_roles_extend_through_attach);
+    RUN_TEST (test_mixed_extension_crosses_stream_saturation_boundary);
+    RUN_TEST (test_mixed_extension_leaves_unused_budget_when_all_saturated);
+    RUN_TEST (test_mixed_extension_uses_balanced_ingress_maximum);
+    RUN_TEST (test_single_role_remainder_reaches_first_new_id);
+    RUN_TEST (test_mixed_remainder_reaches_first_new_id_in_reverse_policy_order);
+    RUN_TEST (test_unplanned_older_id_falls_back);
+    RUN_TEST (test_weighted_remainder_skips_entry_that_cannot_take_one_byte_per_queue);
+    RUN_TEST (test_mixed_attach_with_zero_debounce_converges_immediately);
     RUN_TEST (test_completed_inproc_pair_falls_back_to_full_recalculation);
     RUN_TEST (test_extension_converges_on_the_debounce_without_further_calls);
     RUN_TEST (test_deferred_shrink_does_not_keep_replanning);
