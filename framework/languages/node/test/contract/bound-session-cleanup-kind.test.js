@@ -184,6 +184,8 @@ async function fixture({ reject = false, routePresent = false } = {}) {
   };
 }
 
+const transferState = () => ZLinkMessage.fromEncoded(ZLinkEncodedPayload.from(Buffer.alloc(0)));
+
 const cases = {
   'creation-reject': {
     expected: 'NotFound',
@@ -200,6 +202,18 @@ const cases = {
     async finish({ manager }) {
       await manager.prepareRelocationActor(actorId, actorType, 1n, 2n, undefined, 0n, 1n);
       await manager.abortRelocationActor(actorId);
+    }
+  },
+  'relocation-transfer-restore-failure': {
+    expected: 'NotFound',
+    async finish({ manager, restoreError }) {
+      await assert.rejects(
+        manager.prepareRelocationActor(actorId, actorType, 1n, 2n, undefined, 0n, 1n, undefined, {
+          adapterKey: 'adapter',
+          state: transferState()
+        }),
+        (error) => error === restoreError
+      );
     }
   },
   'ownership-loss': {
@@ -296,8 +310,6 @@ async function publicKind(result) {
     }
   );
 }
-
-const transferState = () => ZLinkMessage.fromEncoded(ZLinkEncodedPayload.from(Buffer.alloc(0)));
 
 for (const [operation, invoke] of Object.entries(operations)) {
   test(`failed materialization followed by ActorId reuse / ${operation}`, async (t) => {
