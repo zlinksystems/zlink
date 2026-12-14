@@ -95,11 +95,7 @@ final class RidEgress {
             registration = register(rid, pushSlot, List.of(task));
         } catch (RuntimeException | Error failure) {
             discardAfterFailure(discard, failure);
-            if (failure instanceof ZlinkSubmitException submitFailure
-                    && submitFailure.getResult() == SubmitResult.TERMINATED) {
-                return CompletableFuture.failedFuture(failure);
-            }
-            throw failure;
+            return failedIfClosing(failure);
         }
         return registration
                 .handle(
@@ -126,7 +122,7 @@ final class RidEgress {
             ZLinkCompletionBridge.await(register(rid, null, List.of(head, tail)));
         } catch (RuntimeException | Error failure) {
             discardAfterFailure(discardBoth, failure);
-            throw failure;
+            return failedIfClosing(failure);
         }
         return start(head, discardFirst, null)
                 .handle((ignored, failure) -> failure)
@@ -333,6 +329,19 @@ final class RidEgress {
             started.completeExceptionally(failure);
         }
         return started;
+    }
+
+    /**
+     * A close in progress is a terminal of the returned stage (§4 ShuttingDown); every other
+     * registration failure, including a closed handle (§3 invalid-operation), is thrown.
+     */
+    private static <T> CompletionStage<T> failedIfClosing(Throwable failure) {
+        if (failure instanceof ZlinkSubmitException submitFailure
+                && submitFailure.getResult() == SubmitResult.TERMINATED) {
+            return CompletableFuture.failedFuture(failure);
+        }
+        if (failure instanceof RuntimeException runtime) throw runtime;
+        throw (Error) failure;
     }
 
     private static void discardAfterFailure(Runnable discard, Throwable failure) {
