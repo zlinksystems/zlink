@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.actors;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -47,6 +48,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 final class ZLinkBoundSessionSendCallContractTest {
@@ -654,6 +656,86 @@ final class ZLinkBoundSessionSendCallContractTest {
         } finally {
             actors.close();
         }
+    }
+
+    @Test
+    void recreatedActorDoesNotRestoreAnEarlierBoundSessionHandle() throws Exception {
+        var sends = new AtomicInteger();
+        var closeRequests = new AtomicInteger();
+        var node =
+                spotNode(
+                        sends,
+                        sends,
+                        CompletableFuture.completedFuture(null),
+                        new AtomicBoolean(true),
+                        closeRequests,
+                        new CompletableFuture<>(),
+                        CompletableFuture.completedFuture(null));
+        var actors =
+                new ZLinkActorRuntime(
+                        node,
+                        Map.of("probe", ProbeFactory.class),
+                        Map.of(),
+                        Duration.ofSeconds(1),
+                        Duration.ofSeconds(1),
+                        new ZLinkJsonMessageSerializer(),
+                        ZLinkHandlerActivator.reflection(),
+                        ZLinkStreamCodec.RAW,
+                        unusedAdmission());
+        String actorId = "recreated-bound-actor";
+        try {
+            var original = createAndBindActor(actors, node, actorId);
+            var originalRef = actors.currentRef(original);
+            var oldHandle = original.context().boundSession();
+            actors.destroyFromEntrySpot(originalRef.nodeRid(), original)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+
+            var replacement = createAndBindActor(actors, node, actorId);
+            var replacementRef = actors.currentRef(replacement);
+            var newHandle = replacement.context().boundSession();
+            assertEquals(originalRef.actorId(), replacementRef.actorId());
+            assertNotEquals(originalRef.generation(), replacementRef.generation());
+            assertEquals(1, closeRequests.get(), "destroy closes the original binding");
+
+            assertAll(
+                    () -> assertPushFailure(ZLinkFrameworkErrorKind.NOT_FOUND, oldHandle, -1),
+                    () -> assertPushFailure(ZLinkFrameworkErrorKind.NOT_FOUND, oldHandle, 7),
+                    () -> assertDisconnectNotFound(oldHandle),
+                    () -> assertEquals(0, sends.get(), "old handle must not submit a push"),
+                    () ->
+                            assertEquals(
+                                    1, closeRequests.get(), "old handle must not submit a close"));
+
+            newHandle.send("reliable").submit().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertEquals(1, sends.get());
+            newHandle
+                    .send("unreliable")
+                    .unreliable(7)
+                    .submit()
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            assertEquals(2, sends.get());
+            newHandle.disconnect().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertEquals(2, closeRequests.get());
+        } finally {
+            actors.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    private static ZLinkActor createAndBindActor(
+            ZLinkActorRuntime actors, ZLinkInternalSpotNode node, String actorId) {
+        var actor =
+                actors.getOrCreateLocalActor(actorId, ZLinkActor.class)
+                        .toCompletableFuture()
+                        .join()
+                        .orElseThrow();
+        var ref = actors.currentRef(actor);
+        var route = node.boundSessionRoute(ref).orElseThrow();
+        actors.bindNativeSession(actor, node, ref, route.sessionOwnerNodeRid(), route.sessionRid())
+                .toCompletableFuture()
+                .join();
+        return actor;
     }
 
     @ParameterizedTest
@@ -1330,6 +1412,7 @@ final class ZLinkBoundSessionSendCallContractTest {
             CompletableFuture<Void> closeStarted,
             CompletionStage<Void> closeTerminal,
             CompletableFuture<Void> destroyStarted) {
+        var nextGeneration = new AtomicLong(7);
         return (ZLinkInternalSpotNode)
                 Proxy.newProxyInstance(
                         ZLinkInternalSpotNode.class.getClassLoader(),
@@ -1343,7 +1426,9 @@ final class ZLinkBoundSessionSendCallContractTest {
                                             request.close();
                                         }
                                         yield new ZLinkBackendActorRef(
-                                                RoutingId.from("node-a"), (String) arguments[0], 7);
+                                                RoutingId.from("node-a"),
+                                                (String) arguments[0],
+                                                nextGeneration.getAndIncrement());
                                     }
                                     case "sendActorBoundSession" -> {
                                         synchronousSends.incrementAndGet();
