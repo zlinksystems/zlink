@@ -13,7 +13,9 @@ const streamDrainLimitMs = Number(readFileSync(path.join(
 const readyTimeoutMs = Number(process.env.PERF_MULTI_CONNECT_READY_TIMEOUT_MS
   || process.env.PERF_CONNECT_READY_TIMEOUT_MS || 10000);
 const drainTimeoutMs = streamDrainLimitMs;
-const tick = () => new Promise((resolve) => setImmediate(resolve));
+// bindings/cpp/perf/multi/common/perf_stream_frame.hpp:14 (stream_poll_interval).
+const STREAM_POLL_INTERVAL_MS = 10;
+const tick = () => new Promise((resolve) => setTimeout(resolve, STREAM_POLL_INTERVAL_MS));
 
 function payloadPattern(size) {
   const bytes = Buffer.allocUnsafe(size);

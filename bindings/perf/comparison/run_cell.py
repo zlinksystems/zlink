@@ -10,10 +10,15 @@ import shlex
 import socket
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
 PEER = Path(__file__).with_name("raw_peer.py")
 LANGUAGES = ("cpp", "dotnet", "node", "java", "kotlin")
+# At 0.90 CPU cores, small scheduling and accounting errors can conceal one-core saturation.
+PEER_CPU_SATURATION_CORES = 0.90
+PEER_METRIC_FIELDS = ("peerMeasurementSeconds", "peerCpuCores", "peerFramesReceived",
+                      "peerBytesReceived", "peerFramesPerSecond", "peerBytesPerSecond")
 
 
 def sha256(path):
@@ -76,6 +81,12 @@ def result_from_artifact(args, command, artifact, build):
         raise ValueError("artifact peakInFlight differs from concurrency")
     if args.language == "node" and Path(observation["loadedAddonFile"]).resolve() != args.binary.resolve():
         raise ValueError("Node loaded addon differs from build provenance")
+    for key in PEER_METRIC_FIELDS:
+        value = observation.get(key)
+        if type(value) not in (int, float) or not 0 < value < float("inf"):
+            raise ValueError(f"artifact {key} must be finite and positive")
+    if observation["peerCpuCores"] >= PEER_CPU_SATURATION_CORES:
+        raise ValueError("peer CPU saturated; comparison cell invalid")
     provenance = {
         "command": shlex.join(command), "sourceFile": str(artifact.resolve()),
         "artifactSha256": hashlib.sha256(raw).hexdigest(),
@@ -92,12 +103,14 @@ def result_from_artifact(args, command, artifact, build):
         "operationsPerSecond": observation["completed"] / args.duration_seconds,
         "provenance": provenance,
     }
+    for key in PEER_METRIC_FIELDS:
+        result[key] = observation[key]
     if args.language == "cpp":
         result["sendHwmBytes"] = observation["sendHwmBytes"]
     return result
 
 
-def run(args):
+def run(args, peer_metrics_path):
     workload = [args.mode, str(args.payload_size), str(args.concurrency),
                 str(args.warmup_seconds), str(args.duration_seconds)]
     command = [str(args.launcher.resolve())]
@@ -110,7 +123,8 @@ def run(args):
             port = probe.getsockname()[1]
     command += workload + ([str(port)] if port is not None else [])
     if args.language == "cpp":
-        environment = {**os.environ, "ZLINK_COMPARISON_PEER": str(PEER)}
+        environment = {**os.environ, "ZLINK_COMPARISON_PEER": str(PEER),
+                       "ZLINK_COMPARISON_PEER_METRICS": str(peer_metrics_path)}
         client = subprocess.run(command, capture_output=True, text=True, env=environment,
                                 timeout=args.warmup_seconds + args.duration_seconds + 30)
         if client.returncode:
@@ -120,7 +134,8 @@ def run(args):
     if port is not None:
         peer = subprocess.Popen([sys.executable, str(PEER), args.language, args.mode,
                                  str(port), str(args.payload_size),
-                                 str(args.warmup_seconds + args.duration_seconds + 20)],
+                                 str(args.warmup_seconds + args.duration_seconds + 20),
+                                 str(args.duration_seconds), str(peer_metrics_path)],
                                 stderr=subprocess.PIPE, text=True)
     client = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
@@ -133,7 +148,8 @@ def run(args):
             port = int(endpoint.rsplit(":", 1)[1])
             peer = subprocess.Popen([sys.executable, str(PEER), args.language, args.mode,
                                      str(port), str(args.payload_size),
-                                     str(args.warmup_seconds + args.duration_seconds + 20)],
+                                     str(args.warmup_seconds + args.duration_seconds + 20),
+                                     str(args.duration_seconds), str(peer_metrics_path)],
                                     stderr=subprocess.PIPE, text=True)
         raw, error = client.communicate(timeout=args.warmup_seconds + args.duration_seconds + 30)
         if client.returncode:
@@ -166,7 +182,12 @@ def main(argv=None):
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if args.output.exists() or artifact.exists():
         raise FileExistsError("comparison output or original artifact already exists")
-    raw, command = run(args)
+    with tempfile.TemporaryDirectory() as temporary:
+        peer_metrics_path = Path(temporary) / "peer-metrics.json"
+        raw, command = run(args, peer_metrics_path)
+        observation = json.loads(raw)
+        observation.update(json.loads(peer_metrics_path.read_text()))
+        raw = json.dumps(observation, indent=2) + "\n"
     with artifact.open("x", encoding="utf-8") as target:
         target.write(raw)
     result = result_from_artifact(args, command, artifact, build)

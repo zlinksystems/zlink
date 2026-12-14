@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "framework/perf/runner"))
@@ -24,6 +25,12 @@ spec.loader.exec_module(driver)
 
 
 class BindingComparisonTests(unittest.TestCase):
+    PEER_METRICS = {
+        "peerMeasurementSeconds": 1.0, "peerCpuCores": 0.2,
+        "peerFramesReceived": 10, "peerBytesReceived": 10240,
+        "peerFramesPerSecond": 10.0, "peerBytesPerSecond": 10240.0,
+    }
+
     def args(self, language, mode, folder):
         base = Path(folder)
         binary = base / "client.bin"
@@ -63,6 +70,7 @@ class BindingComparisonTests(unittest.TestCase):
                         "completionBoundary": "send-admission" if mode == "send" else "typed-echo",
                         "peakInFlight": 2, "loadedAddonFile": str(args.binary),
                         "sendHwmBytes": 65536,
+                        **self.PEER_METRICS,
                     }
                     artifact.write_text(json.dumps(observation))
                     verified = driver.read_build_provenance(args)
@@ -80,6 +88,38 @@ class BindingComparisonTests(unittest.TestCase):
                     args.build_provenance.write_text(json.dumps(build))
                     with self.assertRaisesRegex(ValueError, "binary SHA"):
                         driver.read_build_provenance(args)
+
+    def test_saturated_peer_marks_cell_invalid_without_result(self):
+        with tempfile.TemporaryDirectory() as folder:
+            args, _ = self.args("cpp", "send", folder)
+            observation = {
+                "mode": "send", "payloadSize": 1024, "concurrency": 2,
+                "warmupSeconds": 2, "durationSeconds": 5,
+                "completed": 25, "errors": 0, "completionBoundary": "send-admission",
+                "sendHwmBytes": 65536,
+            }
+
+            def saturated_run(_args, metrics_path):
+                metrics_path.write_text(json.dumps({
+                    **self.PEER_METRICS,
+                    "peerCpuCores": driver.PEER_CPU_SATURATION_CORES,
+                }))
+                return json.dumps(observation), ["comparison"]
+
+            with patch.object(driver, "run", side_effect=saturated_run):
+                with self.assertRaisesRegex(ValueError, "peer CPU saturated"):
+                    driver.main([
+                        "--language", "cpp", "--launcher", str(args.launcher),
+                        "--binary", str(args.binary),
+                        "--build-provenance", str(args.build_provenance),
+                        "--mode", "send", "--payload-size", "1024", "--concurrency", "2",
+                        "--warmup-seconds", "2", "--duration-seconds", "5",
+                        "--output", str(args.output),
+                    ])
+            self.assertFalse(args.output.exists())
+            artifact = args.output.with_name(args.output.name + ".artifact.json")
+            self.assertEqual(json.loads(artifact.read_text())["peerCpuCores"],
+                             driver.PEER_CPU_SATURATION_CORES)
 
     def test_existing_output_is_preserved(self):
         with tempfile.TemporaryDirectory() as folder:

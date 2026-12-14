@@ -31,6 +31,8 @@ import systems.zlink.perf.PerfStreamTimeout
 private val mapper = jacksonObjectMapper()
 private const val NANOS_PER_SECOND = 1_000_000_000L
 private const val READY_TIMEOUT_MS = 10_000L // PerfArgs multi connect-ready default.
+// bindings/cpp/perf/multi/common/perf_stream_frame.hpp:14 (stream_poll_interval).
+private const val STREAM_POLL_INTERVAL_MS = 10
 
 private data class Cell(
     val mode: String,
@@ -201,7 +203,8 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                                         while (receiving || pending.isNotEmpty()) {
                                             if (System.nanoTime() >= drainDeadline)
                                                 error("STREAM completion drain timeout")
-                                            val readyCount = poller.poll(if (workedLast) 0 else 1)
+                                            val readyCount =
+                                                poller.poll(if (workedLast) 0 else STREAM_POLL_INTERVAL_MS)
                                             var didWork = readyCount > 0
                                             if (
                                                 cell.mode == "request" &&

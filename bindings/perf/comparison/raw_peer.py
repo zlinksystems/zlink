@@ -3,6 +3,7 @@
 import argparse
 import base64
 import json
+from pathlib import Path
 import select
 import socket
 import struct
@@ -45,9 +46,32 @@ def validate(body, language, mode, size, expected_payload=None):
     return body
 
 
-def serve(language, mode, port, size, lifetime_seconds):
+def serve(language, mode, port, size, lifetime_seconds, duration_seconds=None, metrics_path=None):
     deadline = time.monotonic() + lifetime_seconds
     expected_payload = canonical(size)
+    measure_start = None
+    cpu_start = None
+    measured_frames = 0
+    measured_bytes = 0
+    measurement = None
+
+    def finish_measurement():
+        nonlocal measurement
+        if metrics_path is None or measurement is not None:
+            return
+        if measure_start is None:
+            raise ValueError("peer received no measurement frames")
+        wall = time.monotonic() - measure_start
+        measurement = {
+            "peerMeasurementSeconds": wall,
+            "peerCpuCores": (time.process_time() - cpu_start) / wall,
+            "peerFramesReceived": measured_frames,
+            "peerBytesReceived": measured_bytes,
+            "peerFramesPerSecond": measured_frames / wall,
+            "peerBytesPerSecond": measured_bytes / wall,
+        }
+        Path(metrics_path).write_text(json.dumps(measurement) + "\n")
+
     with socket.socket() as peer:
         peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         while True:
@@ -70,6 +94,7 @@ def serve(language, mode, port, size, lifetime_seconds):
                 if not chunk:
                     if incoming or outgoing or seen == 0:
                         raise ValueError("peer closed with incomplete or absent frames")
+                    finish_measurement()
                     return
                 incoming.extend(chunk)
             while len(incoming) >= 6:
@@ -84,8 +109,17 @@ def serve(language, mode, port, size, lifetime_seconds):
                 if request is None:
                     if incoming or outgoing or seen == 0:
                         raise ValueError("invalid stop boundary")
+                    finish_measurement()
                     return
                 seen += 1
+                if (metrics_path is not None and request["phase"] == "measure"
+                        and measurement is None):
+                    if measure_start is None:
+                        measure_start = time.monotonic()
+                        cpu_start = time.process_time()
+                    if time.monotonic() - measure_start < duration_seconds:
+                        measured_frames += 1
+                        measured_bytes += 6 + length
                 if mode == "request":
                     reply = {key: request[key] for key in (
                         "runId", "cellId", "resetSeq", "phase", "clientId",
@@ -98,6 +132,9 @@ def serve(language, mode, port, size, lifetime_seconds):
                     outgoing.extend(struct.pack("!HI", 0, len(encoded)) + encoded)
             if writable:
                 del outgoing[:peer.send(outgoing)]
+            if (measure_start is not None and measurement is None
+                    and time.monotonic() - measure_start >= duration_seconds):
+                finish_measurement()
         raise TimeoutError("raw peer lifetime exceeded")
 
 
@@ -108,8 +145,11 @@ def main():
     parser.add_argument("port", type=int)
     parser.add_argument("size", type=int, choices=(1024, 4096))
     parser.add_argument("lifetime_seconds", type=float)
+    parser.add_argument("duration_seconds", type=float)
+    parser.add_argument("metrics_path", type=Path)
     args = parser.parse_args()
-    serve(args.language, args.mode, args.port, args.size, args.lifetime_seconds)
+    serve(args.language, args.mode, args.port, args.size, args.lifetime_seconds,
+          args.duration_seconds, args.metrics_path)
 
 
 if __name__ == "__main__":

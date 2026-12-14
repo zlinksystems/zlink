@@ -27,6 +27,8 @@ import java.util.concurrent.TimeUnit;
 public final class JavaComparison {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final int READY_TIMEOUT_MS = 10000; // PerfArgs multi default.
+    // bindings/cpp/perf/multi/common/perf_stream_frame.hpp:14 (stream_poll_interval).
+    private static final int STREAM_POLL_INTERVAL_MS = 10;
 
     private JavaComparison() {}
 
@@ -205,7 +207,7 @@ public final class JavaComparison {
                         if (now >= drainEnd)
                             throw new IllegalStateException("comparison drain timeout");
                     }
-                    if (!worked) poller.poll(1);
+                    if (!worked) poller.poll(STREAM_POLL_INTERVAL_MS);
                 }
             }
         }

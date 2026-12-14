@@ -194,10 +194,14 @@ int run (const std::string &mode, int payload_size, int concurrency, int warmup,
     const char *peer_script = std::getenv ("ZLINK_COMPARISON_PEER");
     if (!peer_script || !*peer_script)
         throw std::runtime_error ("ZLINK_COMPARISON_PEER is required");
+    const char *peer_metrics = std::getenv ("ZLINK_COMPARISON_PEER_METRICS");
+    if (!peer_metrics || !*peer_metrics)
+        throw std::runtime_error ("ZLINK_COMPARISON_PEER_METRICS is required");
     const std::string lifetime = std::to_string (
       warmup + duration
       + (settings.connect_ready_timeout_ms + settings.send_drain_timeout_ms) / 1000 + 1);
     const std::string peer_payload_size = std::to_string (payload_size);
+    const std::string peer_duration = std::to_string (duration);
     char *const peer_args[] = {const_cast<char *> ("python3"),
                                const_cast<char *> (peer_script),
                                const_cast<char *> ("cpp"),
@@ -205,6 +209,8 @@ int run (const std::string &mode, int payload_size, int concurrency, int warmup,
                                const_cast<char *> (port.c_str ()),
                                const_cast<char *> (peer_payload_size.c_str ()),
                                const_cast<char *> (lifetime.c_str ()),
+                               const_cast<char *> (peer_duration.c_str ()),
+                               const_cast<char *> (peer_metrics),
                                nullptr};
     pid_t peer_pid = 0;
     if (posix_spawnp (&peer_pid, "python3", nullptr, nullptr, peer_args, environ) != 0)

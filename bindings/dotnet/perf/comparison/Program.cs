@@ -25,6 +25,8 @@ string payload = Convert.ToBase64String(
 string cellId = $"{mode}-{size}";
 const long Nanoseconds = 1_000_000_000;
 const int ReadyTimeoutMs = 10000;
+// bindings/cpp/perf/multi/common/perf_stream_frame.hpp:14 (stream_poll_interval).
+const int STREAM_POLL_INTERVAL_MS = 10;
 using var drainLimit = new StreamReader(
     typeof(Program).Assembly.GetManifestResourceStream("stream_drain_timeout_ms.txt")!
 );
@@ -213,7 +215,7 @@ try
             }
         }
         if (!progressed)
-            await Task.Delay(1);
+            await Task.Delay(STREAM_POLL_INTERVAL_MS);
     }
 }
 finally
