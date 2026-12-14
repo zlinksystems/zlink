@@ -200,30 +200,6 @@ internal static class PerfMultiStreamServer
         return true;
     }
 
-    private static Message BuildStreamPacket(Message header, Message payload)
-    {
-        ReadOnlySpan<byte> headerBytes = header.AsReadOnlySpan();
-        ReadOnlySpan<byte> payloadBytes = payload.AsReadOnlySpan();
-        if (headerBytes.Length > ushort.MaxValue
-            || payloadBytes.Length > MaxStreamFrameBytes)
-        {
-            throw new InvalidOperationException("stream packet is too large");
-        }
-
-        Message packet = Message.Allocate(
-            6 + headerBytes.Length + payloadBytes.Length);
-        Span<byte> packetBytes = packet.AsSpan();
-        packetBytes[0] = (byte)((headerBytes.Length >> 8) & 0xFF);
-        packetBytes[1] = (byte)(headerBytes.Length & 0xFF);
-        packetBytes[2] = (byte)((payloadBytes.Length >> 24) & 0xFF);
-        packetBytes[3] = (byte)((payloadBytes.Length >> 16) & 0xFF);
-        packetBytes[4] = (byte)((payloadBytes.Length >> 8) & 0xFF);
-        packetBytes[5] = (byte)(payloadBytes.Length & 0xFF);
-        headerBytes.CopyTo(packetBytes.Slice(6));
-        payloadBytes.CopyTo(packetBytes.Slice(6 + headerBytes.Length));
-        return packet;
-    }
-
     private static async Task DispatchAsync(IStreamSocket server, int capacity,
         ControlState control, CancellationToken cancellationToken)
     {
@@ -307,7 +283,7 @@ internal static class PerfMultiStreamServer
                     break;
                 }
                 packets.Enqueue((received.RoutingId!.Value,
-                    BuildStreamPacket(header, body)));
+                    PerfStreamFraming.BuildPacket(header, body)));
             }
         }
     }

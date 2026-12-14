@@ -21,7 +21,8 @@ class stream_socket_t : public routed_message_socket_t
     // Returns 0 on success, a recv_result_t value on receive failure or no data, and -1 only for binding-local failure with errno set.
     int recv (received_t &out_, recv_flags_t flags_ = recv_flags_t::none);
 
-    /// Returns false if the peer does not support unreliable sends.
+    /// Returns true when queued, false when Core reports NOT_SUPPORTED, and throws
+    /// submit_error_t for other failures such as NOT_CONNECTED (Core STREAM spec §4.1).
     bool send_unreliable (const routing_id_t &target_rid_,
                           uint8_t channel_,
                           uint16_t binding_generation_,

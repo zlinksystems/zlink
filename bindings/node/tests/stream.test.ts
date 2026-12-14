@@ -158,7 +158,7 @@ test('STREAM packet target can be captured for managed send', async () => {
   }
 });
 
-test('STREAM UDP options and TCP reliable fallback use the same packet socket', async () => {
+test('STREAM packet socket with UDP configured accepts unreliable TCP submissions', async () => {
   const ctx = zlink.createContext();
   const stream = zlink.createStreamSocket(ctx);
   const packet = new zlink.StreamPacket();
@@ -181,18 +181,33 @@ test('STREAM UDP options and TCP reliable fallback use the same packet socket', 
 
     client = net.createConnection({ host: '127.0.0.1', port: tcpPort });
     await once(client, 'connect');
-    client.write(packetFrame(Buffer.from('header'), Buffer.from('body')));
+    const header = Buffer.from('header');
+    const body = Buffer.from('body');
+    const frame = packetFrame(header, body);
+    const unreliableBody = Buffer.concat([header, body]);
+    client.write(frame);
     await receivePacket(stream, packet);
     assert.equal(packet.unreliable, undefined);
     assert.equal(
-      stream.sendUnreliable(packet.routingId, 0, 0, 6, Buffer.from('headerbody')),
-      false
+      stream.sendUnreliable(packet.routingId, 0, 0, header.length, unreliableBody),
+      true
     );
+
+    const chunks: Buffer[] = [];
+    let receivedLength = 0;
+    for await (const chunk of client.iterator({ destroyOnReturn: false })) {
+      chunks.push(chunk);
+      receivedLength += chunk.length;
+      if (receivedLength >= frame.length) break;
+    }
+    assert.deepEqual(Buffer.concat(chunks), frame);
+
     const disconnected = once(client, 'close');
+    client.resume();
     stream.disconnectRid(packet.routingId);
     await disconnected;
     assert.throws(
-      () => stream.sendUnreliable(packet.routingId, 0, 0, 6, Buffer.from('headerbody')),
+      () => stream.sendUnreliable(packet.routingId, 0, 0, header.length, unreliableBody),
       (error: { result?: number }) => error.result === zlink.SubmitResult.NotConnected
     );
   } finally {

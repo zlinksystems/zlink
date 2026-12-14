@@ -12,10 +12,13 @@ import type {
 import {
   ZLINK_PROVIDER_MAX_KEY_BYTES,
   ZLINK_PROVIDER_MAX_ENCODED_PAGE_BYTES,
-  ZLINK_PROVIDER_MAX_PAGE_SIZE,
   ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES
 } from '../../contracts/Locations/Stores';
-import { roundStoreRetentionMs, validateStoreWriteRequest } from './provider-store-input';
+import {
+  roundStoreRetentionMs,
+  validateStoreScanLimit,
+  validateStoreWriteRequest
+} from './provider-store-input';
 import { addStoreCounter, readStoreCounter, sumStoreCounters } from './provider-write-request';
 
 export const PROVIDER_STORAGE_NAMESPACE_PREFIX = 'zlink:v11:';
@@ -135,10 +138,12 @@ export class ZLinkInMemoryProviderLocationStore implements ZLinkLocationStore {
       snapshot = {
         storeNow: storeNow.getTime(),
         items: [...this.values.entries()]
-          .filter(([key]) => key.startsWith(request.prefix))
-          .map(([key, value]) => ({ key: storeKey(key), value }))
-          .filter((item) => this.liveValue(item.key.value, storeNow) !== undefined)
-          .sort((left, right) => left.key.value.localeCompare(right.key.value))
+          .filter(
+            ([key]) => key.startsWith(request.prefix) && this.liveValue(key, storeNow) !== undefined
+          )
+          .map(([key, value]) => ({ key, value, keyBytes: Buffer.from(key, 'utf8') }))
+          .sort((left, right) => Buffer.compare(left.keyBytes, right.keyBytes))
+          .map(({ key, value }) => ({ key: storeKey(key), value }))
       };
       this.scans.set(snapshotId, snapshot);
     } else {
@@ -231,13 +236,5 @@ function requireScanRequest(request: ZLinkStoreScanRequest): void {
       `Location Store scan prefix exceeds ${ZLINK_PROVIDER_MAX_KEY_BYTES.toLocaleString('en-US')} UTF-8 bytes.`
     );
   }
-  if (
-    !Number.isSafeInteger(request.limit) ||
-    request.limit < 1 ||
-    request.limit > ZLINK_PROVIDER_MAX_PAGE_SIZE
-  ) {
-    throw new RangeError(
-      `Location Store scan limit must be in 1..${ZLINK_PROVIDER_MAX_PAGE_SIZE}.`
-    );
-  }
+  validateStoreScanLimit(request.limit);
 }

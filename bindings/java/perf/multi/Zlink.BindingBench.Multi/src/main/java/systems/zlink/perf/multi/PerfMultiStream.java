@@ -2,8 +2,6 @@
 
 package systems.zlink.perf.multi;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.List;
@@ -34,6 +32,7 @@ import systems.zlink.perf.PerfControl;
 import systems.zlink.perf.PerfErrno;
 import systems.zlink.perf.PerfSocketPollSet;
 import systems.zlink.perf.PerfStopToken;
+import systems.zlink.perf.PerfStreamTimeout;
 import systems.zlink.perf.PerfUtil;
 
 final class PerfMultiStream {
@@ -91,38 +90,9 @@ final class PerfMultiStream {
                  echo -> server.send(echo.routingId()).message(echo.frame()).submit());
              var executor = Executors.newSingleThreadExecutor(
                  Thread.ofPlatform().daemon().name("stream-echo").factory())) {
-            new EchoTurn(executor, poller, dispatcher, stopRequested, drainTimeoutMs())
+            new EchoTurn(executor, poller, dispatcher, stopRequested, PerfStreamTimeout.drainTimeoutMs())
                 .start().join();
         }
-    }
-
-    private static int drainTimeoutMs() {
-        int defaultMs;
-        try (var resource = PerfMultiStream.class.getResourceAsStream(
-                "/stream_drain_timeout_ms.txt")) {
-            if (resource == null) {
-                throw new IllegalStateException("missing STREAM drain timeout resource");
-            }
-            defaultMs = Integer.parseInt(new String(resource.readAllBytes(),
-                StandardCharsets.US_ASCII).strip());
-        } catch (IOException failure) {
-            throw new IllegalStateException("cannot read STREAM drain timeout resource", failure);
-        }
-        String override = System.getenv("PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS");
-        if (override == null || override.isEmpty()) {
-            override = System.getenv("PERF_SERVER_SHUTDOWN_TIMEOUT_MS");
-        }
-        if (override != null) {
-            try {
-                int configuredMs = Integer.parseInt(override);
-                if (configuredMs >= 0) {
-                    return Math.min(defaultMs, configuredMs);
-                }
-            } catch (NumberFormatException ignored) {
-                // A direct invocation with an invalid override uses the policy limit.
-            }
-        }
-        return defaultMs;
     }
 
     private static PendingEcho readEcho(StreamSocket server, StreamPacket packet,

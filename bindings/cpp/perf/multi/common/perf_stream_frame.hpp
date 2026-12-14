@@ -10,7 +10,8 @@
 
 namespace perf::multi
 {
-inline constexpr auto stream_poll_interval = std::chrono::milliseconds (10);
+inline constexpr int STREAM_POLL_INTERVAL_MS = 10;
+inline constexpr auto stream_poll_interval = std::chrono::milliseconds (STREAM_POLL_INTERVAL_MS);
 inline constexpr uint32_t stream_max_frame_body_size = 65536;
 
 inline void write_stream_frame_header (unsigned char *frame, size_t header_size, size_t body_size)
