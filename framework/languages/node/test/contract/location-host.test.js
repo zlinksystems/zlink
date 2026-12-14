@@ -7,6 +7,7 @@ const { createSpotNodeLocationAutoConnectContext } = require('../../packages/fra
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { performance } = require('node:perf_hooks');
+const { setImmediate: nextEventLoopTurn } = require('node:timers/promises');
 const { ZLinkInternalMeshNodeWriteIntent } = require('../../packages/framework/dist/runtime/locations/domain-store-contract');
 const { resolveModuleProviders } = require('./helpers/nestjs-test-utils');
 const {
@@ -28,6 +29,144 @@ const detachedTaskRunner = new ZLinkRuntimeTaskRunner(
   new AbortController().signal
 );
 const nestjs = require('../../packages/nestjs/dist');
+
+for (const scenario of ['before deadline', 'after deadline with cancellation', 'after deadline with success']) {
+  test(`Host shutdown waits for owner cleanup ${scenario}`, { timeout: 5000 }, async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    const deadlineMs = 10_000;
+    const timedOut = scenario !== 'before deadline';
+    let enterScan;
+    const scanEntered = new Promise((resolve) => { enterScan = resolve; });
+    let settleScan;
+    const scanSettlement = new Promise((resolve) => { settleScan = resolve; });
+    const provider = new framework.ZLinkInMemoryProviderLocationStore();
+    const runtimeEvents = [];
+    const spiAfterDeadline = [];
+    const publicTerminals = [];
+    let shutdownReturnIndex;
+    let cleanupTerminalIndex;
+    let disposalCount = 0;
+    let scanSignal;
+    let scanPending = false;
+    let shuttingDown = false;
+    const recordSpi = (method) => {
+      runtimeEvents.push(`store.${method}`);
+      if (scanSignal?.aborted) spiAfterDeadline.push(method);
+    };
+    const store = {
+      read(key, signal) {
+        recordSpi('read');
+        return provider.read(key, signal);
+      },
+      write(request, signal) {
+        recordSpi('write');
+        return provider.write(request, signal);
+      },
+      async scan(request, signal) {
+        recordSpi('scan');
+        if (!shuttingDown || scanSignal !== undefined) return provider.scan(request, signal);
+        signal.throwIfAborted();
+        scanSignal = signal;
+        scanPending = true;
+        signal.addEventListener('abort', () => runtimeEvents.push('store.scan.abort'), { once: true });
+        const acceptedPage = { kind: 'page', value: { items: [], storeNow: new Date() } };
+        enterScan(request);
+        try {
+          await scanSettlement;
+          if (scenario === 'after deadline with cancellation') signal.throwIfAborted();
+          return acceptedPage;
+        } finally {
+          scanPending = false;
+          runtimeEvents.push('store.scan.terminal');
+        }
+      },
+      dispose() {
+        disposalCount += 1;
+        runtimeEvents.push('store.dispose');
+      }
+    };
+    const publisher = new framework.DefaultZLinkRuntimeEventPublisher();
+    publisher.register({
+      handle({ identifier, event, outcome, reason }) {
+        if (identifier === 'zlink.runtime.host.termination_changed') {
+          publicTerminals.push({ outcome, reason });
+          runtimeEvents.push('host.terminal');
+        } else {
+          runtimeEvents.push(identifier ?? event);
+        }
+      }
+    });
+    const host = new framework.ZLinkFrameworkRuntimeHost({
+      registration: framework.createFrameworkRegistration({ locations: { storeInstance: store } }),
+      runtimeEventPublisher: publisher
+    });
+    await host.start();
+    const runtime = host.locationOwner.currentRuntime;
+    assert.ok(runtime.currentOwnerToken);
+
+    const cleanups = [];
+    const cleanupOwner = runtime.cleanupOwner;
+    t.mock.method(runtime, 'cleanupOwner', function (signal) {
+      const first = cleanups.length === 0;
+      const operation = cleanupOwner.call(this, signal);
+      const onTerminal = () => {
+        if (first) cleanupTerminalIndex = runtimeEvents.length;
+        runtimeEvents.push('owner cleanup continuation');
+      };
+      cleanups.push(operation.then(onTerminal, onTerminal));
+      return operation;
+    });
+    shuttingDown = true;
+    const shutdown = host.shutdown({ deadlineMs });
+    const returned = shutdown.then(() => { shutdownReturnIndex = runtimeEvents.length; });
+    const secondShutdown = host.shutdown({ deadlineMs });
+    const stop = host.stop();
+    let beforeScanSettlement;
+    try {
+      const request = await scanEntered;
+      assert.ok(request.prefix.includes('authority'));
+      t.mock.timers.tick(deadlineMs - 1);
+      assert.equal(scanSignal.aborted, false);
+      if (timedOut) t.mock.timers.tick(1);
+      await nextEventLoopTurn();
+      assert.equal(scanSignal.aborted, timedOut);
+      assert.equal(scanPending, true);
+      beforeScanSettlement = { disposalCount, terminals: publicTerminals.length, shutdownReturnIndex };
+    } finally {
+      settleScan();
+    }
+
+    const [result, sameResult] = await Promise.all([shutdown, secondShutdown, stop, returned]);
+    await Promise.all(cleanups);
+    await nextEventLoopTurn();
+    const expected = {
+      outcome: timedOut
+        ? framework.ZLinkFrameworkTerminationOutcome.ForceStopped
+        : framework.ZLinkFrameworkTerminationOutcome.Stopped,
+      reason: timedOut
+        ? framework.ZLinkFrameworkTerminationReason.DeadlineExceeded
+        : framework.ZLinkFrameworkTerminationReason.None
+    };
+    assert.deepEqual(result, expected);
+    assert.deepEqual(sameResult, expected);
+    assert.deepEqual(host.status.terminationResult, expected);
+    assert.deepEqual(publicTerminals, [expected]);
+    assert.equal(disposalCount, 1);
+    assert.deepEqual({
+      beforeScanSettlement,
+      cleanupBeforeDisposal: cleanupTerminalIndex < runtimeEvents.indexOf('store.dispose'),
+      cleanupBeforePublication: cleanupTerminalIndex < runtimeEvents.indexOf('host.terminal'),
+      spiAfterDeadline,
+      callbacksAfterReturn: runtimeEvents.slice(shutdownReturnIndex)
+    }, {
+      beforeScanSettlement: { disposalCount: 0, terminals: 0, shutdownReturnIndex: undefined },
+      cleanupBeforeDisposal: true,
+      cleanupBeforePublication: true,
+      spiAfterDeadline: [],
+      callbacksAfterReturn: []
+    });
+  });
+}
 
 for (const emptyFirstPage of [true, false]) {
   test(`Actor discovery consumes continuation after ${emptyFirstPage ? 'empty page' : 'candidate and preserves Store failure'}`, async () => {

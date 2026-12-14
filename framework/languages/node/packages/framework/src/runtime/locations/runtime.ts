@@ -183,7 +183,8 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   private startupStop?: AbortController;
   private nodeRidValue?: RoutingId;
   private started = false;
-  private ownerCleanupComplete = true;
+  private ownerCleanupRequired = false;
+  private ownerCleanupOperation?: Promise<void>;
   private readonly metrics?: import('../diagnostics').ZLinkRuntimeMetrics;
   private readonly meshNames: readonly string[];
   private readonly leaseScopes: readonly {
@@ -670,7 +671,8 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     }
 
     this.started = true;
-    this.ownerCleanupComplete = false;
+    this.ownerCleanupRequired = true;
+    this.ownerCleanupOperation = undefined;
     this.nodeRidValue = nodeRid;
     const startupStop =
       signal !== undefined && shutdownSignal === undefined ? new AbortController() : undefined;
@@ -688,7 +690,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
         this.heartbeatRenewal = undefined;
       }
       this.started = false;
-      this.ownerCleanupComplete = true;
+      this.ownerCleanupRequired = false;
       throw signal?.aborted === true ? signal.reason : error;
     } finally {
       if (this.startupStop === startupStop) this.startupStop = undefined;
@@ -718,11 +720,12 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       if (stopSignal.aborted) forwardStopDeadline();
     }
     this.endLeaseLifecycle();
+    const cleanup = this.ownerCleanupOperation;
     try {
       const pending = await Promise.allSettled(
         [...this.discardedAuthorities.values()].map((record) => record.pending)
       );
-      await this.cleanupOwner(stopSignal);
+      await (cleanup ?? this.getOrStartOwnerCleanup(stopSignal));
       const failures = pending.flatMap((result) =>
         result.status === 'rejected' ? [result.reason] : []
       );
@@ -756,7 +759,22 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     this.ownerLeaseDeadlineMs = undefined;
   }
 
-  async cleanupOwner(signal?: AbortSignal): Promise<void> {
+  cleanupOwner(signal?: AbortSignal): Promise<void> {
+    return this.getOrStartOwnerCleanup(signal);
+  }
+
+  private getOrStartOwnerCleanup(signal?: AbortSignal): Promise<void> {
+    if (this.ownerCleanupOperation !== undefined) return this.ownerCleanupOperation;
+    const operation = this.performOwnerCleanup(signal).catch((error: unknown) => {
+      // Current callers keep this terminal. A later call can retry the failed attempt.
+      if (this.ownerCleanupOperation === operation) this.ownerCleanupOperation = undefined;
+      throw error;
+    });
+    this.ownerCleanupOperation = operation;
+    return operation;
+  }
+
+  private async performOwnerCleanup(signal?: AbortSignal): Promise<void> {
     this.endLeaseLifecycle();
     const pending = this.heartbeatRenewal;
     try {
@@ -766,7 +784,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     } finally {
       if (this.heartbeatRenewal === pending) this.heartbeatRenewal = undefined;
     }
-    if (this.ownerCleanupComplete) {
+    if (!this.ownerCleanupRequired) {
       return;
     }
     try {
@@ -780,7 +798,6 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       }
       this.ownerToken = undefined;
       this.lastOwnerToken = undefined;
-      this.ownerCleanupComplete = true;
     } catch (error) {
       this.recordFailure(errorMessage(error));
       throw new ZLinkOwnerCleanupError(error);

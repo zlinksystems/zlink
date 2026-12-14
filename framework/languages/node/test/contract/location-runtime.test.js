@@ -1662,6 +1662,35 @@ test('location runtime exposes owner cleanup failure instead of completing stop 
   assert.match(runtime.lastError, /owner rows unavailable/);
 });
 
+test('location stop joins the pending owner cleanup and a later call can retry failure', async (t) => {
+  const store = testInMemoryLocationStore();
+  const failure = new Error('owner sweep failed');
+  let failSweep;
+  const sweep = new Promise((_resolve, reject) => { failSweep = reject; });
+  const removeAllByOwner = t.mock.fn(async () => {});
+  removeAllByOwner.mock.mockImplementationOnce(() => sweep);
+  const runtime = runtimeFor(store, { locationStore: { removeAllByOwner } });
+  await runtime.start(rid('node-a'));
+
+  const cleanup = runtime.cleanupOwner();
+  const stopSignal = AbortSignal.abort(new Error('stop deadline expired'));
+  assert.equal(runtime.cleanupOwner(stopSignal), cleanup);
+  const stopping = runtime.stop(stopSignal);
+  const terminals = Promise.allSettled([cleanup, stopping]);
+  failSweep(failure);
+  const [cleaned, stopped] = await terminals;
+  assert.equal(cleaned.status, 'rejected');
+  assert.equal(cleaned.reason.cause, failure);
+  assert.equal(stopped.status, 'rejected');
+  assert.equal(stopped.reason, cleaned.reason);
+  assert.equal(removeAllByOwner.mock.callCount(), 1);
+
+  await runtime.stop();
+  await runtime.cleanupOwner();
+  assert.equal(removeAllByOwner.mock.callCount(), 2);
+  assert.equal((await store.readOwnerLease(runtime.ownerId)).kind, 'missing');
+});
+
 test('location runtime emits row events and resolvers emit resolve misses', async () => {
   const store = testInMemoryLocationStore(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
   const events = [];
