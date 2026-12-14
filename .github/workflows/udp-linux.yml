@@ -550,11 +550,13 @@ jobs:
             Add-Content $env:GITHUB_PATH $msvcBin
           }
           cmake -S core/quic-client -B $env:V8_CLIENT_BUILD -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DENABLE_ASAN=$env:V8_ASAN" `
+            "-DCMAKE_PDB_OUTPUT_DIRECTORY=$env:V8_CLIENT_BUILD/symbols" `
             "-DZLINK_CLIENT_OPENSSL_ROOT=$env:QUIC_OPENSSL_PREFIX" `
             "-DZLINK_CLIENT_OPENSSL_VERSION=$env:QUIC_OPENSSL_VERSION"
           cmake --build $env:V8_CLIENT_BUILD --parallel 4 --target zlink_quic_client_native zlink_quic_client_test
           $env:PATH = "$env:V8_CLIENT_BUILD;$env:PATH"
           cmake -S core -B $env:V8_CORE_BUILD -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DENABLE_ASAN=$env:V8_ASAN" `
+            "-DCMAKE_PDB_OUTPUT_DIRECTORY=$env:V8_CORE_BUILD/symbols" `
             -DBUILD_SHARED=ON -DBUILD_STATIC=ON -DENABLE_LTO=OFF -DBUILD_TESTS=ON -DZLINK_BUILD_TESTS=ON `
             -DWITH_DOCS=OFF -DWITH_UDP=OFF -DZLINK_WITH_QUIC_SERVER=ON -DZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS=ON `
             "-DZLINK_QUIC_OPENSSL_ROOT=$env:QUIC_OPENSSL_PREFIX" `
@@ -590,6 +592,15 @@ jobs:
           ctest --test-dir $env:V8_CORE_BUILD --no-tests=error -V `
             -R '^test_zlink_quic_client_lifetime$' -O "$env:V8_ARTIFACT/handle-lifetime.log"
           if ($LASTEXITCODE -ne 0) { Write-Warning 'Lifetime diagnostics ended before all snapshots were collected' }
+      - name: Resolve retained Semaphore creation frames
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          try {
+            ./core/tests/perf/resolve-quic-v8-semaphores.ps1 -CoreBuild $env:V8_CORE_BUILD `
+              -ClientBuild $env:V8_CLIENT_BUILD -Artifact $env:V8_ARTIFACT
+          } catch {
+            Write-Warning "Semaphore symbol evidence is unavailable: $($_.Exception.Message)"
+          }
       - name: Run and check the four V8 bench scenarios
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |

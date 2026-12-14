@@ -250,6 +250,7 @@ foreach ($scenario in @('handshake', 'term', 'limit', 'churn')) {
     $controlPort = $port + 1
     $common = @($scenario, '--host', '127.0.0.1', '--connections', "$connections", '--seed', '85',
         '--port', "$port", '--control-port', "$controlPort")
+    $port += 2
     $serverArgs = @('server') + $common + @('--cert', 'core/tests/certs/gen/server.crt',
         '--key', 'core/tests/certs/gen/server.key')
     $clientArgs = @('client') + $common + @('--cert', 'core/tests/certs/gen/ca.crt')
@@ -281,7 +282,6 @@ foreach ($scenario in @('handshake', 'term', 'limit', 'churn')) {
             if ($startup.Elapsed.TotalSeconds -ge 30) { throw "$scenario server did not listen within 30 seconds" }
             Start-Sleep -Milliseconds 100
         }
-        $port += 2
         if ($server.HasExited) {
             $failures += "$scenario server exited before listening ($($server.ExitCode))"
             continue
@@ -304,7 +304,19 @@ foreach ($scenario in @('handshake', 'term', 'limit', 'churn')) {
             }
         }
         $passed = $failures.Count -eq $previousFailures
+    } catch {
+        $failures += "$scenario execution failed: $($_.Exception.Message)"
     } finally {
+        foreach ($process in @($server, $client)) {
+            if ($process -and !$process.HasExited) {
+                try {
+                    $process.Kill($true)
+                    $process.WaitForExit()
+                } catch {
+                    $failures += "$scenario could not clean up bench pid=$($process.Id): $($_.Exception.Message)"
+                }
+            }
+        }
         $traceFiles = @()
         if ($null -ne $traceHandle) {
             try {
@@ -336,9 +348,10 @@ foreach ($scenario in @('handshake', 'term', 'limit', 'churn')) {
                 Write-Warning "$scenario failure evidence could not be summarized: $($_.Exception.Message)"
             }
         }
+        $failures | Select-Object -Skip $previousFailures |
+            Tee-Object -FilePath "$Artifact/bench-summary.txt" -Append
     }
 }
 if ($failures.Count -gt 0) {
-    $failures | Tee-Object -FilePath "$Artifact/bench-summary.txt" -Append
     throw 'QUIC V8 bench failed'
 }

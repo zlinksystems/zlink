@@ -1928,6 +1928,8 @@ int main (int argc, char **argv)
     sampler process{nullptr, o};
     process.sample ("process_start", 0, 0);
 #ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+    std::printf ("v8_image_base,%lu,zlinkquic.dll,%p\n", GetCurrentProcessId (),
+                 static_cast<void *> (GetModuleHandleW (L"zlinkquic.dll")));
     print_windows_handle_types ("process_start", test_process_handle_count ());
 #endif
     if (o.server) {

@@ -8,8 +8,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <map>
+#include <sstream>
 #include <string>
-#include <tuple>
+#include <unordered_map>
 #include <utility>
 
 struct windows_handle_snapshot
@@ -17,6 +18,13 @@ struct windows_handle_snapshot
     size_t total;
     size_t events;
     bool complete;
+};
+
+enum class windows_handle_detail
+{
+    none,
+    baseline,
+    retained
 };
 
 inline std::wstring windows_handle_text (const wchar_t *text_, size_t bytes_)
@@ -76,7 +84,23 @@ inline bool enable_windows_handle_tracing ()
     return status >= 0;
 }
 
-inline void print_windows_handle_stack (size_t snapshot_, HANDLE handle_)
+inline uintptr_t windows_handle_module_base (const void *frame_)
+{
+    // The diagnostic fixtures keep their image modules loaded throughout the run.
+    static std::unordered_map<const void *, uintptr_t> bases;
+    const auto found = bases.find (frame_);
+    if (found != bases.end ())
+        return found->second;
+    MEMORY_BASIC_INFORMATION memory = {};
+    const auto base = VirtualQuery (frame_, &memory, sizeof memory) && memory.Type == MEM_IMAGE
+                        ? reinterpret_cast<uintptr_t> (memory.AllocationBase)
+                        : 0;
+    bases.emplace (frame_, base);
+    return base;
+}
+
+inline void write_windows_handle_stack (
+  std::ostringstream &out_, DWORD pid_, size_t snapshot_, HANDLE handle_, bool detailed_)
 {
     struct trace_entry
     {
@@ -98,9 +122,8 @@ inline void print_windows_handle_stack (size_t snapshot_, HANDLE handle_)
     const auto status = query ? query (GetCurrentProcess (), windows_handle_tracing_class, &traces,
                                        sizeof traces, nullptr)
                               : static_cast<NTSTATUS> (0xc0000002);
-    const auto pid = GetCurrentProcessId ();
-    std::printf ("handle_trace,%lu,%zu,%p,0x%08lx,%lu\n", pid, snapshot_, handle_,
-                 static_cast<unsigned long> (status), traces.count);
+    out_ << "handle_trace," << pid_ << ',' << snapshot_ << ',' << handle_ << ",0x" << std::hex
+         << static_cast<unsigned long> (status) << std::dec << ',' << traces.count << '\n';
     if (status < 0 || traces.count > sizeof traces.entries / sizeof traces.entries[0])
         return;
 
@@ -109,47 +132,69 @@ inline void print_windows_handle_stack (size_t snapshot_, HANDLE handle_)
         size_t frame_count = 0;
         for (const auto frame : record.frames)
             frame_count += frame != nullptr;
-        std::printf ("handle_trace_record,%lu,%zu,%p,%lu,%lu,%p,%zu\n", pid, snapshot_, handle_, i,
-                     record.type, record.tid, frame_count);
-        if (record.type != 1) // Open; record close/reuse separately above.
+        out_ << "handle_trace_record," << pid_ << ',' << snapshot_ << ',' << handle_ << ',' << i
+             << ',' << record.type << ',' << record.tid << ',' << frame_count;
+        if (record.type != 1) { // Keep close/reuse metadata without their stacks.
+            out_ << '\n';
             continue;
+        }
         size_t index = 0;
         for (const auto frame : record.frames) {
             if (!frame)
                 continue;
-            MEMORY_BASIC_INFORMATION memory = {};
-            wchar_t module[MAX_PATH] = {};
-            uintptr_t offset = 0;
-            if (VirtualQuery (frame, &memory, sizeof memory) && memory.Type == MEM_IMAGE) {
-                GetModuleFileNameW (static_cast<HMODULE> (memory.AllocationBase), module, MAX_PATH);
-                offset = reinterpret_cast<uintptr_t> (frame)
-                         - reinterpret_cast<uintptr_t> (memory.AllocationBase);
+            const auto base = windows_handle_module_base (frame);
+            const auto offset = reinterpret_cast<uintptr_t> (frame) - base;
+            out_ << ",0x" << std::hex << base << "+0x" << offset << std::dec;
+        }
+        out_ << '\n';
+        if (!detailed_)
+            continue;
+        for (const auto frame : record.frames) {
+            if (!frame)
+                continue;
+            const auto base = windows_handle_module_base (frame);
+            const auto offset = reinterpret_cast<uintptr_t> (frame) - base;
+            static std::map<uintptr_t, std::string> modules;
+            auto module = modules.find (base);
+            if (module == modules.end ()) {
+                wchar_t path[MAX_PATH] = {};
+                const auto length =
+                  base ? GetModuleFileNameW (reinterpret_cast<HMODULE> (base), path, MAX_PATH) : 0;
+                module =
+                  modules.emplace (base, windows_handle_csv_text (std::wstring (path, length)))
+                    .first;
             }
-            std::printf ("handle_stack,%lu,%zu,%p,%lu,%zu,%p,%ls,0x%llx\n", pid, snapshot_, handle_,
-                         i, index++, frame, module, static_cast<unsigned long long> (offset));
+            out_ << "handle_stack," << pid_ << ',' << snapshot_ << ',' << handle_ << ',' << i << ','
+                 << index++ << ',' << frame << ',' << module->second << ",0x" << std::hex << offset
+                 << std::dec << '\n';
         }
     }
 }
 
-inline windows_handle_snapshot print_windows_handle_types (const char *phase_, size_t total_)
+inline windows_handle_snapshot print_windows_handle_types (
+  const char *phase_, size_t total_, windows_handle_detail detail_ = windows_handle_detail::none)
 {
+    LARGE_INTEGER start = {};
+    QueryPerformanceCounter (&start);
     // Creation time is available for some object types. Where it is absent,
     // identical unnamed objects reusing a handle can only be seen in its trace.
-    using handle_details = std::tuple<std::wstring, std::wstring, uint64_t>;
-    static std::map<HANDLE, handle_details> previous;
+    using handle_map = std::map<HANDLE, std::pair<std::wstring, uint64_t>>;
+    static handle_map previous, baseline;
     static size_t sequence = 0;
     const auto capture = ++sequence;
+    const auto pid = GetCurrentProcessId ();
+    std::printf ("handle_boundary_begin,%s,%lu,%zu,%lld\n", phase_, pid, capture, start.QuadPart);
     static const bool trace_enabled = enable_windows_handle_tracing ();
     HPSS snapshot = nullptr;
     const auto process = GetCurrentProcess ();
+    // Querying every object name can stall on a File handle such as a pipe.
     const auto flags =
-      static_cast<PSS_CAPTURE_FLAGS> (PSS_CAPTURE_HANDLES | PSS_CAPTURE_HANDLE_NAME_INFORMATION
-                                      | PSS_CAPTURE_HANDLE_BASIC_INFORMATION);
+      static_cast<PSS_CAPTURE_FLAGS> (PSS_CAPTURE_HANDLES | PSS_CAPTURE_HANDLE_BASIC_INFORMATION);
     DWORD status = PssCaptureSnapshot (process, flags, 0, &snapshot);
     if (status != ERROR_SUCCESS)
         status = PssCaptureSnapshot (process, PSS_CAPTURE_HANDLES, 0, &snapshot);
     std::map<std::wstring, size_t> types;
-    std::map<HANDLE, handle_details> handles;
+    handle_map handles;
     size_t captured = 0;
     if (status == ERROR_SUCCESS) {
         HPSSWALK marker = nullptr;
@@ -164,18 +209,12 @@ inline windows_handle_snapshot print_windows_handle_types (const char *phase_, s
                     type = windows_query_handle_text (entry.Handle, ObjectTypeInformation);
                 if (type.empty ())
                     type = L"<unknown>";
-                auto name = windows_handle_text (entry.ObjectName, entry.ObjectNameLength);
-                // Do not directly query unclassified handles or File (which can be a pipe).
-                if (name.empty () && type == L"Key")
-                    name = windows_query_handle_text (entry.Handle,
-                                                      static_cast<OBJECT_INFORMATION_CLASS> (1));
                 const auto created = (entry.Flags & PSS_HANDLE_HAVE_BASIC_INFORMATION)
                                        ? (uint64_t (entry.CreationTime.dwHighDateTime) << 32)
                                            | entry.CreationTime.dwLowDateTime
                                        : 0;
                 ++types[type];
-                handles.emplace (entry.Handle,
-                                 handle_details{std::move (type), std::move (name), created});
+                handles.emplace (entry.Handle, std::make_pair (std::move (type), created));
                 ++captured;
             }
             PssWalkMarkerFree (marker);
@@ -184,39 +223,63 @@ inline windows_handle_snapshot print_windows_handle_types (const char *phase_, s
         }
         PssFreeSnapshot (process, snapshot);
     }
-    std::printf ("handle_snapshot,%s,%lu,%zu,%zu,%lu\n", phase_, GetCurrentProcessId (), total_,
-                 captured, status);
+    LARGE_INTEGER capture_end = {};
+    QueryPerformanceCounter (&capture_end);
+    std::ostringstream out;
+    out << "handle_snapshot," << phase_ << ',' << pid << ',' << total_ << ',' << captured << ','
+        << status << '\n';
     for (const auto &type : types)
-        std::printf ("handle_type,%s,%lu,%ls,%zu\n", phase_, GetCurrentProcessId (),
-                     type.first.c_str (), type.second);
-    LARGE_INTEGER timestamp = {};
-    QueryPerformanceCounter (&timestamp);
-    const auto pid = GetCurrentProcessId ();
-    std::printf ("handle_boundary,%s,%lu,%zu,%lld,%lu\n", phase_, pid, capture, timestamp.QuadPart,
-                 status);
+        out << "handle_type," << phase_ << ',' << pid << ',' << windows_handle_csv_text (type.first)
+            << ',' << type.second << '\n';
     if (status == ERROR_SUCCESS) {
+        if (detail_ == windows_handle_detail::baseline && captured == total_)
+            baseline = handles;
         for (const auto &handle : handles) {
             const auto old = previous.find (handle.first);
-            if (old == previous.end () || old->second != handle.second) {
-                std::printf ("handle_added,%lu,%zu,%p,%ls,%llu,%s\n", pid, capture, handle.first,
-                             std::get<0> (handle.second).c_str (),
-                             static_cast<unsigned long long> (std::get<2> (handle.second)),
-                             windows_handle_csv_text (std::get<1> (handle.second)).c_str ());
-                if (trace_enabled)
-                    print_windows_handle_stack (capture, handle.first);
+            const bool added = old == previous.end () || old->second != handle.second;
+            const auto &type = handle.second.first;
+            if (added) {
+                out << "handle_added," << pid << ',' << capture << ',' << handle.first << ','
+                    << windows_handle_csv_text (type) << '\n';
             }
+            bool retained = false;
+            if (detail_ == windows_handle_detail::retained && !baseline.empty ()
+                && captured == total_) {
+                const auto cold = baseline.find (handle.first);
+                retained = cold == baseline.end () || cold->second != handle.second;
+                if (retained) {
+                    std::wstring name;
+                    // Object name queries on File and unknown types may block.
+                    if (type == L"Key" || type == L"Semaphore" || type == L"Event")
+                        name = windows_query_handle_text (
+                          handle.first, static_cast<OBJECT_INFORMATION_CLASS> (1));
+                    out << "handle_retained," << pid << ',' << capture << ',' << handle.first << ','
+                        << windows_handle_csv_text (type) << ',' << windows_handle_csv_text (name)
+                        << '\n';
+                }
+            }
+            if (trace_enabled && (added || retained))
+                write_windows_handle_stack (out, pid, capture, handle.first, retained);
         }
         for (const auto &handle : previous) {
             const auto current = handles.find (handle.first);
             if (current == handles.end () || current->second != handle.second)
-                std::printf ("handle_removed,%lu,%zu,%p,%ls,%llu,%s\n", pid, capture, handle.first,
-                             std::get<0> (handle.second).c_str (),
-                             static_cast<unsigned long long> (std::get<2> (handle.second)),
-                             windows_handle_csv_text (std::get<1> (handle.second)).c_str ());
+                out << "handle_removed," << pid << ',' << capture << ',' << handle.first << ','
+                    << windows_handle_csv_text (handle.second.first) << '\n';
         }
         previous.swap (handles);
     }
-    std::fflush (stdout);
+    const auto rows = out.str ();
+    LARGE_INTEGER collect_end = {};
+    QueryPerformanceCounter (&collect_end);
+    std::fwrite (rows.data (), 1, rows.size (), stdout);
+    LARGE_INTEGER end = {};
+    QueryPerformanceCounter (&end);
+    LARGE_INTEGER frequency = {};
+    QueryPerformanceFrequency (&frequency);
+    std::printf ("handle_boundary,%s,%lu,%zu,%lld,%lu,%lld,%lld,%lld,%lld,%lld\n", phase_, pid,
+                 capture, end.QuadPart, status, start.QuadPart, end.QuadPart - start.QuadPart,
+                 capture_end.QuadPart, collect_end.QuadPart, frequency.QuadPart);
     const auto events = types.find (L"Event");
     return {total_, events == types.end () ? 0 : events->second,
             status == ERROR_SUCCESS && captured == total_};

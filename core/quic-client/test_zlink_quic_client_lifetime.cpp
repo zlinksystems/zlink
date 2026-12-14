@@ -454,7 +454,7 @@ void test_connected_lifetime ()
     const bool handle_diagnostics =
       !external_port && std::getenv ("ZLINK_QUIC_LIFETIME_HANDLE_DIAGNOSTICS");
     if (handle_diagnostics)
-        print_windows_handle_types ("cold", initial_handles);
+        print_windows_handle_types ("cold", initial_handles, windows_handle_detail::baseline);
 #endif
 #ifndef _WIN32
     const auto initial_tasks = directory_entries ("/proc/self/task");
@@ -480,8 +480,8 @@ void test_connected_lifetime ()
         race (warmup, warmup_schedule);
         print_windows_handle_types ("client_destroyed", test_process_handle_count ());
         listener.shutdown ();
-        previous_fixture =
-          print_windows_handle_types ("first_fixture_closed", test_process_handle_count ());
+        previous_fixture = print_windows_handle_types (
+          "first_fixture_closed", test_process_handle_count (), windows_handle_detail::retained);
     }
 #else
     const zlink_quic_client_config config = {sizeof config, "127.0.0.1", port, nullptr, ca};
