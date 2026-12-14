@@ -16,7 +16,6 @@
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/spots/activation_admission.hpp"
-#include "runtime/streams/stream_runtime.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 
@@ -803,12 +802,10 @@ public_host_runtime_t::dispatch_bound_session_send (mesh::service_mailbox_record
     if (!mailbox_record.service_control)
         co_return false;
     const auto &wire = mailbox_record.service_control->record.bound_session_send ();
-    const auto &descriptor = wire.payload_descriptor ();
-    auto application = protocol::application_payload_t::from_service_frame (
-      descriptor.packet_name (), descriptor.content_type (),
-      std::move (mailbox_record.body_parts ().front ()));
-    std::array<std::span<const std::byte>, 2> views{};
-    if (protocol::decode_application_part_views (application, views) != 1)
+    // Direct mailbox records bypass RouteMesh ingress.
+    if (!mailbox_record.application.bound_session_push ()
+        && !mailbox_record.decode_bound_session_push (
+          wire, detail::message_flow_tracer_t (_options.mesh.dispatch).flow_tracing ()))
         co_return false;
     const auto record = protocol::read_bound_session_send (wire);
     if (mailbox_record.source_routing_id != record.actor.target_node_routing_id
@@ -817,32 +814,13 @@ public_host_runtime_t::dispatch_bound_session_send (mesh::service_mailbox_record
         co_return false;
     auto operations =
       _lifecycle_configuration_lane.run_sync ([&] { return _bound_session_operations; });
-    const auto frame_bytes = std::span (
-      reinterpret_cast<const std::uint8_t *> (views.front ().data ()), views.front ().size ());
-    auto [header, payload] = detail::stream_runtime_t::decode_frame_view (
-      frame_bytes, detail::message_flow_tracer_t (_options.mesh.dispatch).flow_tracing ());
-    if (record.channel
-        && (header.flags () & detail::stream_header_flags_t::payload_compressed)
-             != detail::stream_header_flags_t::none)
-        co_return false;
-    zlink::message_t retained;
-    if (!payload.empty ()) {
-        auto owner = std::make_unique<protocol::application_payload_t> (std::move (application));
-        retained = zlink::advanced::external_message_t::from (
-          std::span<std::uint8_t> (const_cast<std::uint8_t *> (payload.data ()), payload.size ()),
-          [] (void *, void *hint) { delete static_cast<protocol::application_payload_t *> (hint); },
-          owner.get ());
-        if (!retained.valid ())
-            throw std::bad_alloc ();
-        owner.release ();
-    }
-    auto frame = std::pair{std::move (header), std::move (retained)};
     const auto submitted = co_await _sessions.submit_outbound (
       record.actor.actor_id, record.actor.object_generation, record.expected_binding_generation,
       _options.mesh.dispatch, [&] (const stateful::stream_binding_t &binding, auto *reason) {
           entry ();
           if (operations)
-              return operations->send (record, binding, std::move (frame), reason);
+              return operations->send (record, binding, mailbox_record.take_bound_session_frame (),
+                                       reason);
           return task_t<void> (detail::boundary_failure<void> (
             detail::boundary_error_t::disconnected, "Session writer is not configured"));
       });

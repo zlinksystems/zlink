@@ -424,8 +424,10 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
             const auto dispatched = await_task (target->dispatch_ready (discard));
             acknowledge_delivery (clock::now () + 5s);
             const auto drops = observed->snapshot ().size ();
-            assert (ingress == mesh::raw_mesh_pump_result_t::application);
-            assert (dispatched == 1);
+            assert (ingress
+                    == (unreliable ? mesh::raw_mesh_pump_result_t::protocol_error
+                                   : mesh::raw_mesh_pump_result_t::application));
+            assert (dispatched == (unreliable ? 0u : 1u));
             assert (delivered.has_value () == !unreliable);
             assert (drops == 0);
         }
@@ -434,9 +436,8 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     if (fixture_name == "frameCount") {
         const auto reject_frame = [&] (const nlohmann::json &sample) {
             const auto ingress = send_frame (canonical_head (sample));
-            assert (ingress == mesh::raw_mesh_pump_result_t::application);
-            const auto dispatched = await_task (target->dispatch_ready (discard));
-            assert (dispatched == (expected_frame_count == 2 ? 1u : 0u));
+            assert (ingress == mesh::raw_mesh_pump_result_t::protocol_error);
+            assert (await_task (target->dispatch_ready (discard)) == 0);
             assert (!delivered);
         };
         expected_frame_count = 2;

@@ -879,6 +879,20 @@ std::size_t decode_application_part_views (const application_payload_t &payload,
     return written;
 }
 
+std::optional<std::span<const std::uint8_t>> decode_application_frame (
+  std::string_view packet, std::string_view content, std::span<const std::uint8_t> body)
+{
+    if (!framework_multipart_profile (packet, content))
+        throw service_wire_error_t ("framework application payload profile is unsupported");
+    std::span<const std::uint8_t> frame;
+    const bool accepted = read_application_parts_bytes (
+      body, [] (auto) {}, [&] (auto part) { frame = part; },
+      [] (auto count) { return count == 1; });
+    if (!accepted)
+        return std::nullopt;
+    return frame;
+}
+
 zlink::message_t decode_application_header (const application_payload_t &payload)
 {
     auto parts = retained_application_parts (payload, true);

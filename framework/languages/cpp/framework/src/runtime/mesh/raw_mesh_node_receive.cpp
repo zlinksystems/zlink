@@ -289,6 +289,10 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
             if (send.actor.target_node_routing_id != received->source_routing_id
                 || send.actor.target_node_generation != admitted->descriptor.lifecycle_generation)
                 return reject ();
+            if (!received->decode_bound_session_push (
+                  control.bound_session_send (),
+                  detail::message_flow_tracer_t (_options.dispatch).flow_tracing ()))
+                return reject ();
             received->classify (header);
             received->service_control = std::make_shared<const protocol::service_control_record_t> (
               std::move (service_ingress.record));

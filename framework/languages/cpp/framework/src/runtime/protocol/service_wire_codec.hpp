@@ -886,6 +886,9 @@ struct client_server_server_admission_t
                             const client_server_server_admission_t &) = default;
 };
 
+std::optional<std::span<const std::uint8_t>> decode_application_frame (
+  std::string_view packet, std::string_view content, std::span<const std::uint8_t> body);
+
 std::vector<std::uint8_t> encode_raw_application_payload (const application_payload_t &payload);
 zlink::message_t encode_service_payload_frame (const application_payload_t &payload);
 application_payload_t::multipart_t decode_service_multipart (zlink::message_t &&bytes);

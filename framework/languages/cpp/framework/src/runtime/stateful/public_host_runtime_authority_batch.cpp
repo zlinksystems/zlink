@@ -1097,14 +1097,6 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       (void) _transport->reply_user_spot_create (mailbox_record, reply,
                                                                  std::move (application_reply));
                   };
-                if (!store) {
-                    terminal (static_cast<std::uint32_t> (
-                                protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
-                              static_cast<std::uint32_t> (
-                                protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
-                              protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
-                    continue;
-                }
                 const auto &global_id = request.spot_id;
                 const auto read = co_await store->read_authority (spot_authority_key (global_id));
                 const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
