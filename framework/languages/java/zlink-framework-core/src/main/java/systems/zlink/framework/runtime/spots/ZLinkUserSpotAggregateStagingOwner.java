@@ -7,13 +7,14 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.ZLinkRelocationCancellation;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTurn;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.drain.AsyncDrainProbe;
 import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
@@ -528,7 +529,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
                     int relayedIndex = 0;
                     for (PendingIngress ingress : backlog.relayed) {
                         var record =
-                                new ZLinkSerialExecutionQueue.QueuedRecord(
+                                new ZLinkQueuedWireRecord(
                                         1, ingress.bindRecord().apply(staged.spot).get());
                         CompletionStage<Void> admitted =
                                 enqueueAcceptedBacklogTurn(
@@ -577,7 +578,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
             DurableBacklog backlog,
             List<QueuedTurn> dispatches,
             String laneId,
-            ZLinkSerialExecutionQueue.QueuedRecord record) {
+            ZLinkQueuedWireRecord record) {
         var frozen = record.payload();
         return enqueueBacklogTurn(
                 backlog.staged,
@@ -724,11 +725,10 @@ final class ZLinkUserSpotAggregateStagingOwner {
     }
 
     private static boolean journalIsPrefix(
-            Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> initial,
-            Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> finalJournal) {
+            Map<String, List<ZLinkQueuedWireRecord>> initial,
+            Map<String, List<ZLinkQueuedWireRecord>> finalJournal) {
         for (var lane : initial.entrySet()) {
-            List<ZLinkSerialExecutionQueue.QueuedRecord> completed =
-                    finalJournal.get(lane.getKey());
+            List<ZLinkQueuedWireRecord> completed = finalJournal.get(lane.getKey());
             if (completed == null || completed.size() < lane.getValue().size()) {
                 return false;
             }
@@ -741,9 +741,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
         return true;
     }
 
-    private static boolean sameRecord(
-            ZLinkSerialExecutionQueue.QueuedRecord left,
-            ZLinkSerialExecutionQueue.QueuedRecord right) {
+    private static boolean sameRecord(ZLinkQueuedWireRecord left, ZLinkQueuedWireRecord right) {
         return left.sequence() == right.sequence()
                 && Objects.equals(left.payload(), right.payload());
     }
@@ -834,15 +832,13 @@ final class ZLinkUserSpotAggregateStagingOwner {
         return staged.stateLane.awaitResult(work);
     }
 
-    private static void validateJournal(
-            Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journal) {
-        for (Map.Entry<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> lane :
-                journal.entrySet()) {
+    private static void validateJournal(Map<String, List<ZLinkQueuedWireRecord>> journal) {
+        for (Map.Entry<String, List<ZLinkQueuedWireRecord>> lane : journal.entrySet()) {
             if (lane.getKey() == null || lane.getKey().isBlank()) {
                 throw new IllegalArgumentException("accepted journal lane id is required");
             }
             long previous = 0;
-            for (ZLinkSerialExecutionQueue.QueuedRecord record : lane.getValue()) {
+            for (ZLinkQueuedWireRecord record : lane.getValue()) {
                 if (record.sequence() <= previous) {
                     throw new IllegalArgumentException(
                             "accepted journal sequence must be strictly increasing");
@@ -854,11 +850,11 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
     @FunctionalInterface
     interface JournalReplayer {
-        CompletionStage<Void> replay(String laneId, ZLinkSerialExecutionQueue.QueuedRecord record);
+        CompletionStage<Void> replay(String laneId, ZLinkQueuedWireRecord record);
 
         default java.util.function.Supplier<CompletionStage<Void>> prepareReplay(
                 String laneId,
-                ZLinkSerialExecutionQueue.QueuedRecord record,
+                ZLinkQueuedWireRecord record,
                 CompletionStage<Void> terminal,
                 java.util.function.Consumer<CompletionStage<Void>> observe) {
             observe.accept(terminal);
@@ -1061,7 +1057,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
             boolean restoreSpotSnapshot,
             byte[] timerEnvelope,
             List<ActorParticipant> actors,
-            Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> acceptedJournal) {
+            Map<String, List<ZLinkQueuedWireRecord>> acceptedJournal) {
         Request(
                 Class<?> spotType,
                 String spotStableType,
@@ -1071,7 +1067,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
                 boolean restoreSpotSnapshot,
                 byte[] timerEnvelope,
                 List<ActorParticipant> actors,
-                Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> acceptedJournal) {
+                Map<String, List<ZLinkQueuedWireRecord>> acceptedJournal) {
             this(
                     ZLinkPlacementObjectKind.USER_SPOT,
                     spotType,
@@ -1104,8 +1100,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
             spotState = Objects.requireNonNull(spotState, "spotState").clone();
             timerEnvelope = Objects.requireNonNull(timerEnvelope, "timerEnvelope").clone();
             actors = List.copyOf(Objects.requireNonNull(actors, "actors"));
-            LinkedHashMap<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journalCopy =
-                    new LinkedHashMap<>();
+            LinkedHashMap<String, List<ZLinkQueuedWireRecord>> journalCopy = new LinkedHashMap<>();
             Objects.requireNonNull(acceptedJournal, "acceptedJournal")
                     .forEach((lane, records) -> journalCopy.put(lane, List.copyOf(records)));
             acceptedJournal = Collections.unmodifiableMap(journalCopy);
@@ -1467,12 +1462,12 @@ final class ZLinkUserSpotAggregateStagingOwner {
             @Override
             public CompletionStage<Supplier<CompletionStage<Void>>> beginIngressHold() {
                 var queue = activation.context.ownerQueue();
-                return queue.relocationPreparationSeal()
+                return ZLinkSpotCloseCallAccess.relocationPreparationSeal(queue)
                         .thenApply(
                                 seal -> {
                                     var held = seal.orElseThrow();
                                     return () ->
-                                            queue.abortRelocation(held)
+                                            ZLinkSpotCloseCallAccess.abortRelocation(queue, held)
                                                     .thenAccept(
                                                             resumed -> {
                                                                 if (!resumed) {
@@ -1489,11 +1484,13 @@ final class ZLinkUserSpotAggregateStagingOwner {
                     long recordSizeHint,
                     Supplier<CompletionStage<Void>> turn,
                     CompletableFuture<Void> admission) {
-                return activation
-                        .context
-                        .ownerQueue()
-                        .enqueueRelocatableLazyRecord(
-                                record, recordSizeHint, turn, () -> {}, admission);
+                return ZLinkSpotCloseCallAccess.enqueueRelocatableLazyRecord(
+                        activation.context.ownerQueue(),
+                        record,
+                        recordSizeHint,
+                        turn,
+                        () -> {},
+                        admission);
             }
 
             @Override

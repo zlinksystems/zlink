@@ -52,6 +52,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEven
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -4215,9 +4216,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     public CompletionStage<java.util.List<CompletableFuture<Void>>> admitRelocationPrefix(
             PreparedTransferredActor prepared,
             ZLinkActorDispatchTarget target,
-            List<ZLinkSerialExecutionQueue.QueuedRecord> records,
+            List<ZLinkQueuedWireRecord> records,
             java.util.function.BiFunction<
-                            ZLinkSerialExecutionQueue.QueuedRecord,
+                            ZLinkQueuedWireRecord,
                             CompletableFuture<Void>,
                             java.util.function.Supplier<CompletionStage<Void>>>
                     replay,
@@ -4247,7 +4248,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     }
 
     public CompletionStage<Boolean> abortActorRelocationAsync(
-            String actorId, ZLinkSerialExecutionQueue.RelocationSeal seal) {
+            String actorId, ZLinkQueuedWireRecord.Seal seal) {
         return dispatches.abortAsync(actorId, seal);
     }
 
@@ -4255,8 +4256,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                     Optional<
                             systems.zlink.framework.runtime.internal.relocation
                                     .ZLinkRetainedSerialQueueCommit.Commit>>
-            retainActorRelocationCommitAsync(
-                    String actorId, ZLinkSerialExecutionQueue.RelocationSeal seal) {
+            retainActorRelocationCommitAsync(String actorId, ZLinkQueuedWireRecord.Seal seal) {
         return dispatches.retainCommitAsync(actorId, seal);
     }
 

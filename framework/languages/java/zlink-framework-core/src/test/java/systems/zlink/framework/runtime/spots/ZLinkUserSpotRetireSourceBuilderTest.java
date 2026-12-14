@@ -14,7 +14,6 @@ import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
@@ -25,6 +24,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLaneTestAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.*;
@@ -824,11 +824,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
         }
         if (check != AbortReplyCheck.OLD_RELAY) {
             runtime.bindRelocationRepliesAsync(
-                            Map.of(
-                                    "spot",
-                                    List.of(
-                                            new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                    1, accepted))),
+                            Map.of("spot", List.of(new ZLinkQueuedWireRecord(1, accepted))),
                             RoutingId.from("replacement-target"),
                             9,
                             attempt + 1)

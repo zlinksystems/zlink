@@ -19,7 +19,6 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.*;
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime.LocalActorReply;
@@ -33,6 +32,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendContext;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.*;
@@ -468,7 +468,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                 7,
                                 false,
                                 new byte[0],
-                                List.of(new ZLinkSerialExecutionQueue.QueuedRecord(1, saved))));
+                                List.of(new ZLinkQueuedWireRecord(1, saved))));
         var request =
                 new ZLinkStandaloneActorRelocationStagingOwner.Request(
                         relocationId, "actor-a", "player", 4, 7, false, "room-a");
@@ -584,7 +584,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                 7,
                                 false,
                                 new byte[0],
-                                List.of(new ZLinkSerialExecutionQueue.QueuedRecord(1, saved))));
+                                List.of(new ZLinkQueuedWireRecord(1, saved))));
         var request =
                 new ZLinkStandaloneActorRelocationStagingOwner.Request(
                         relocationId, "actor-a", "player", 4, 7, false, "room-a");
@@ -685,7 +685,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         Map.of(
                                 "actor:" + actorId,
                                 List.of(
-                                        new ZLinkSerialExecutionQueue.QueuedRecord(
+                                        new ZLinkQueuedWireRecord(
                                                 1,
                                                 ZLinkAcceptedJournalTestRecords.actor(
                                                         actorId,
@@ -695,11 +695,9 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                                         new byte[] {1}))),
                                 "spot",
                                 List.of(
-                                        new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                1, acceptedSpotRecord(spotId, 1)),
-                                        new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                2, acceptedSpotRecord(spotId, 2)),
-                                        new ZLinkSerialExecutionQueue.QueuedRecord(
+                                        new ZLinkQueuedWireRecord(1, acceptedSpotRecord(spotId, 1)),
+                                        new ZLinkQueuedWireRecord(2, acceptedSpotRecord(spotId, 2)),
+                                        new ZLinkQueuedWireRecord(
                                                 3, acceptedSpotRecord(spotId, 3)))));
         UUID aggregateId = UUID.randomUUID();
         var participants =
@@ -1076,7 +1074,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         Map.of(
                                 "spot",
                                 List.of(
-                                        new ZLinkSerialExecutionQueue.QueuedRecord(
+                                        new ZLinkQueuedWireRecord(
                                                 1, acceptedSpotRequest(spotId, 2)))));
         var storeParticipants =
                 List.of(
@@ -1256,9 +1254,9 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
         public CompletionStage<List<CompletableFuture<Void>>> admitBacklogPrefix(
                 Object actor,
                 ZLinkStandaloneActorRelocationStagingOwner.Request request,
-                List<ZLinkSerialExecutionQueue.QueuedRecord> records,
+                List<ZLinkQueuedWireRecord> records,
                 BiFunction<
-                                ZLinkSerialExecutionQueue.QueuedRecord,
+                                ZLinkQueuedWireRecord,
                                 CompletableFuture<Void>,
                                 Supplier<CompletionStage<Void>>>
                         replay) {

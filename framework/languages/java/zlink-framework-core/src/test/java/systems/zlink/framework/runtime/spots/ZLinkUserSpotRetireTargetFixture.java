@@ -20,6 +20,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
@@ -585,7 +586,8 @@ final class ZLinkUserSpotRetireTargetFixture {
                                 admission);
             }
             var terminal =
-                    fifo.enqueueRelocatableLazyRecord(
+                    ZLinkSpotCloseCallAccess.enqueueRelocatableLazyRecord(
+                            fifo,
                             record,
                             recordSizeHint,
                             ZLinkConfirmedReplay.wrap(

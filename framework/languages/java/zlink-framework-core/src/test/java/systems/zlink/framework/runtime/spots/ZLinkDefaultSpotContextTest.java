@@ -29,6 +29,8 @@ import systems.zlink.framework.execution.ZLinkWorkerPool;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget;
 import systems.zlink.framework.runtime.handlers.ZLinkScannedHandlerCatalog;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
@@ -1036,15 +1038,18 @@ final class ZLinkDefaultSpotContextTest {
                             null);
 
             ZLinkSerialExecutionQueue queue = context.actorRelocationLane("actor-a");
-            ZLinkSerialExecutionQueue.RelocationSeal seal =
-                    queue.trySealRelocation(handle.get())
+            ZLinkQueuedWireRecord.Seal seal =
+                    ZLinkSpotCloseCallAccess.trySealActiveRelocation(queue, handle.get())
                             .toCompletableFuture()
                             .join()
                             .orElseThrow();
             assertEquals(1, seal.captured().size());
             assertArrayEquals(acceptedBytes, seal.captured().getFirst().payload().payload());
 
-            assertTrue(queue.abortRelocation(seal).toCompletableFuture().join());
+            assertTrue(
+                    ZLinkSpotCloseCallAccess.abortRelocation(queue, seal)
+                            .toCompletableFuture()
+                            .join());
             activeRelease.complete(null);
             CompletableFuture.allOf(active.toCompletableFuture(), pending.toCompletableFuture())
                     .get(2, TimeUnit.SECONDS);

@@ -7,10 +7,10 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue.QueuedRecord;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
@@ -246,7 +246,7 @@ final class ZLinkSpotRelocationReplyRoutes {
     }
 
     CompletionStage<Void> bindCommittedAsync(
-            Map<String, List<QueuedRecord>> journal, TargetFence target) {
+            Map<String, List<ZLinkQueuedWireRecord>> journal, TargetFence target) {
         return stateLane.runNowOrQueue(
                 () -> {
                     List<Route> selected = new ArrayList<>();

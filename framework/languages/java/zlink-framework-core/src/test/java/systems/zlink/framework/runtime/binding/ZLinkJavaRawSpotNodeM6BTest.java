@@ -51,6 +51,7 @@ import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerEntry;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
@@ -4631,7 +4632,8 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                         @Override
                         public CompletionStage<Void> handleRoute(
                                 ZLinkBackendReceived received, CompletableFuture<Void> admission) {
-                            return queue.enqueueRelocatableLazyRecord(
+                            return ZLinkSpotCloseCallAccess.enqueueRelocatableLazyRecord(
+                                    queue,
                                     () -> ZLinkJavaRawMeshNodeTesting.journal(new byte[] {1}),
                                     1L,
                                     () -> {

@@ -1,7 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 
@@ -27,7 +27,7 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
             long expectedAuthorityOwnerGeneration,
             boolean restoreSnapshot,
             byte[] state,
-            List<ZLinkSerialExecutionQueue.QueuedRecord> journal) {
+            List<ZLinkQueuedWireRecord> journal) {
         return encode(
                 relocationId,
                 actorId,
@@ -47,7 +47,7 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
             long expectedAuthorityOwnerGeneration,
             boolean restoreSnapshot,
             byte[] state,
-            List<ZLinkSerialExecutionQueue.QueuedRecord> journal,
+            List<ZLinkQueuedWireRecord> journal,
             byte[] timerEnvelope) {
         return encode(
                 relocationId,
@@ -68,7 +68,7 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
             long expectedAuthorityOwnerGeneration,
             boolean restoreSnapshot,
             byte[] state,
-            List<ZLinkSerialExecutionQueue.QueuedRecord> journal,
+            List<ZLinkQueuedWireRecord> journal,
             byte[] timerEnvelope,
             ZLinkServiceFrozenRecordCodec.WireRecord actorJoinRecovery) {
         return encode(
@@ -92,7 +92,7 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
             long applicationVersion,
             boolean restoreSnapshot,
             byte[] state,
-            List<ZLinkSerialExecutionQueue.QueuedRecord> journal,
+            List<ZLinkQueuedWireRecord> journal,
             byte[] timerEnvelope,
             ZLinkServiceFrozenRecordCodec.WireRecord actorJoinRecovery) {
         return encodePayload(
@@ -118,16 +118,16 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
             long applicationVersion,
             boolean restoreSnapshot,
             byte[] state,
-            List<ZLinkSerialExecutionQueue.QueuedRecord> journal,
+            List<ZLinkQueuedWireRecord> journal,
             byte[] timerEnvelope,
             ZLinkServiceFrozenRecordCodec.WireRecord actorJoinRecovery,
             List<ServiceWireV1.RelocationSessionBinding> bindings) {
         Objects.requireNonNull(relocationId, "relocationId");
         Objects.requireNonNull(actorId, "actorId");
         byte[] applicationState = Objects.requireNonNull(state, "state").clone();
-        List<ZLinkSerialExecutionQueue.QueuedRecord> records =
+        List<ZLinkQueuedWireRecord> records =
                 new ArrayList<>(Objects.requireNonNull(journal, "journal"));
-        records.sort(Comparator.comparingLong(ZLinkSerialExecutionQueue.QueuedRecord::sequence));
+        records.sort(Comparator.comparingLong(ZLinkQueuedWireRecord::sequence));
         long previous = 0;
         for (var record : records) {
             if (Long.compareUnsigned(record.sequence(), previous) <= 0) {
@@ -206,7 +206,7 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
         if (state.participantId() != PARTICIPANT_ID || state.hasState() != restoreSnapshot) {
             throw new IllegalArgumentException("canonical Actor relocation state policy differs");
         }
-        List<ZLinkSerialExecutionQueue.QueuedRecord> journal =
+        List<ZLinkQueuedWireRecord> journal =
                 root.journal()
                         .map(
                                 value -> {
@@ -214,7 +214,7 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
                                         throw new IllegalArgumentException(
                                                 "Actor journal references another participant");
                                     }
-                                    return new ZLinkSerialExecutionQueue.QueuedRecord(
+                                    return new ZLinkQueuedWireRecord(
                                             value.sequence(), value.frozenRecord());
                                 })
                         .toList();
@@ -271,7 +271,7 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
             long objectGeneration,
             long expectedAuthorityOwnerGeneration,
             byte[] state,
-            List<ZLinkSerialExecutionQueue.QueuedRecord> journal,
+            List<ZLinkQueuedWireRecord> journal,
             byte[] timerEnvelope) {
         Decoded {
             state = state.clone();

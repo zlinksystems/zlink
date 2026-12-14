@@ -55,6 +55,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkSpotBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkStreamBackendAdapter;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
@@ -1185,10 +1186,11 @@ final class EntrySpotActorDispatchTests {
             //  admission is rejected with RelocatedOwnerException, which is the
             //  exact post-cut window the ingress used to swallow.
             var seal =
-                    actors.actorRelocationLaneAsync("actor-a")
-                            .toCompletableFuture()
-                            .join()
-                            .trySealRelocation()
+                    ZLinkSpotCloseCallAccess.trySealRelocation(
+                                    actors.actorRelocationLaneAsync("actor-a")
+                                            .toCompletableFuture()
+                                            .join(),
+                                    null)
                             .toCompletableFuture()
                             .join()
                             .orElseThrow();
@@ -1242,10 +1244,11 @@ final class EntrySpotActorDispatchTests {
             awaitActorCreationTurn(actors);
 
             var seal =
-                    actors.actorRelocationLaneAsync("actor-a")
-                            .toCompletableFuture()
-                            .join()
-                            .trySealRelocation()
+                    ZLinkSpotCloseCallAccess.trySealRelocation(
+                                    actors.actorRelocationLaneAsync("actor-a")
+                                            .toCompletableFuture()
+                                            .join(),
+                                    null)
                             .toCompletableFuture()
                             .join()
                             .orElseThrow();
@@ -1294,10 +1297,11 @@ final class EntrySpotActorDispatchTests {
             awaitActorCreationTurn(actors);
 
             var seal =
-                    actors.actorRelocationLaneAsync("actor-a")
-                            .toCompletableFuture()
-                            .join()
-                            .trySealRelocation()
+                    ZLinkSpotCloseCallAccess.trySealRelocation(
+                                    actors.actorRelocationLaneAsync("actor-a")
+                                            .toCompletableFuture()
+                                            .join(),
+                                    null)
                             .toCompletableFuture()
                             .join()
                             .orElseThrow();

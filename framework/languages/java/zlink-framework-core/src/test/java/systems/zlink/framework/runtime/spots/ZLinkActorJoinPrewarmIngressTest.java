@@ -25,6 +25,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
@@ -620,9 +621,9 @@ final class ZLinkActorJoinPrewarmIngressTest {
         public CompletionStage<List<CompletableFuture<Void>>> admitBacklogPrefix(
                 Object actor,
                 ZLinkStandaloneActorRelocationStagingOwner.Request request,
-                List<ZLinkSerialExecutionQueue.QueuedRecord> records,
+                List<ZLinkQueuedWireRecord> records,
                 java.util.function.BiFunction<
-                                ZLinkSerialExecutionQueue.QueuedRecord,
+                                ZLinkQueuedWireRecord,
                                 CompletableFuture<Void>,
                                 java.util.function.Supplier<CompletionStage<Void>>>
                         replay) {

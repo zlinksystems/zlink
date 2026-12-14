@@ -13,6 +13,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.*;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
@@ -73,7 +74,7 @@ final class ZLinkLocalActorCutoverAdmissionTest {
                             .toCompletableFuture()
                             .get(WAIT_SECONDS, TimeUnit.SECONDS);
             var seal =
-                    queue.trySealRelocation()
+                    ZLinkSpotCloseCallAccess.trySealRelocation(queue, null)
                             .toCompletableFuture()
                             .get(WAIT_SECONDS, TimeUnit.SECONDS)
                             .orElseThrow();

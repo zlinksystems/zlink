@@ -10,8 +10,8 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
@@ -34,16 +34,15 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
     void canonicalEnvelopeRoundTripsParticipantsTimersAndJournal() {
         RoutingId source = RoutingId.from("source-node");
         RoutingId target = RoutingId.from("target-node");
-        LinkedHashMap<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journal =
-                new LinkedHashMap<>();
+        LinkedHashMap<String, List<ZLinkQueuedWireRecord>> journal = new LinkedHashMap<>();
         journal.put(
                 "spot",
                 List.of(
-                        new ZLinkSerialExecutionQueue.QueuedRecord(
+                        new ZLinkQueuedWireRecord(
                                 3,
                                 ZLinkAcceptedJournalTestRecords.spot(
                                         "source", "room-a", 0, "first", Map.of(), new byte[] {3})),
-                        new ZLinkSerialExecutionQueue.QueuedRecord(
+                        new ZLinkQueuedWireRecord(
                                 4,
                                 ZLinkAcceptedJournalTestRecords.spot(
                                         "source",
@@ -55,7 +54,7 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
         journal.put(
                 "actor:actor-a",
                 List.of(
-                        new ZLinkSerialExecutionQueue.QueuedRecord(
+                        new ZLinkQueuedWireRecord(
                                 7,
                                 ZLinkAcceptedJournalTestRecords.actor(
                                         "actor-a", 0, "actor", Map.of(), new byte[] {7}))));

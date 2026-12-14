@@ -57,6 +57,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutc
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -2364,7 +2365,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     CompletionStage<Void> bindRelocationRepliesAsync(
-            Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journal,
+            Map<String, List<ZLinkQueuedWireRecord>> journal,
             RoutingId targetNodeRid,
             long targetNodeGeneration,
             long targetAttemptGeneration) {
@@ -2375,7 +2376,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     CompletionStage<Void> bindRelocationRepliesAsync(
-            Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journal,
+            Map<String, List<ZLinkQueuedWireRecord>> journal,
             ZLinkSpotRelocationReplyRoutes.TargetFence target) {
         return relocationReplyRoutes.bindCommittedAsync(journal, target);
     }
@@ -5681,9 +5682,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             ZLinkActorSessionCoordinator actors,
             ZLinkActorRuntime.PreparedTransferredActor prepared,
             String targetSpotId,
-            List<ZLinkSerialExecutionQueue.QueuedRecord> records,
+            List<ZLinkQueuedWireRecord> records,
             java.util.function.BiFunction<
-                            ZLinkSerialExecutionQueue.QueuedRecord,
+                            ZLinkQueuedWireRecord,
                             CompletableFuture<Void>,
                             java.util.function.Supplier<CompletionStage<Void>>>
                     replay) {

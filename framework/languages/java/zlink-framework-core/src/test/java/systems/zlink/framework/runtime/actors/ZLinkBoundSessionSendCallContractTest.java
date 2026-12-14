@@ -34,6 +34,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
@@ -954,7 +955,11 @@ final class ZLinkBoundSessionSendCallContractTest {
             var session = actor.context().boundSession();
             var lane = actors.actorRelocationLaneAsync(actorId).toCompletableFuture().join();
 
-            var abortedSeal = lane.trySealRelocation().toCompletableFuture().join().orElseThrow();
+            var abortedSeal =
+                    ZLinkSpotCloseCallAccess.trySealRelocation(lane, null)
+                            .toCompletableFuture()
+                            .join()
+                            .orElseThrow();
             assertTrue(
                     actors.abortActorRelocationAsync(actorId, abortedSeal)
                             .toCompletableFuture()
@@ -962,7 +967,11 @@ final class ZLinkBoundSessionSendCallContractTest {
             session.send("after-abort").submit().toCompletableFuture().get(5, TimeUnit.SECONDS);
             assertEquals(1, sends.get());
 
-            var committedSeal = lane.trySealRelocation().toCompletableFuture().join().orElseThrow();
+            var committedSeal =
+                    ZLinkSpotCloseCallAccess.trySealRelocation(lane, null)
+                            .toCompletableFuture()
+                            .join()
+                            .orElseThrow();
             var commit =
                     actors.retainActorRelocationCommitAsync(actorId, committedSeal)
                             .toCompletableFuture()

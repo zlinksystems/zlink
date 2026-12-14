@@ -9,6 +9,7 @@ import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTur
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
 import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit;
@@ -840,14 +841,13 @@ final class ZLinkActorDispatchSerials {
                         });
     }
 
-    CompletionStage<Boolean> abortAsync(
-            String actorId, ZLinkSerialExecutionQueue.RelocationSeal seal) {
+    CompletionStage<Boolean> abortAsync(String actorId, ZLinkQueuedWireRecord.Seal seal) {
         return trackedTurnAsync(actorId)
                 .thenCompose(turn -> turn.activation().abortRelocation(seal));
     }
 
     CompletionStage<Optional<ZLinkRetainedSerialQueueCommit.Commit>> retainCommitAsync(
-            String actorId, ZLinkSerialExecutionQueue.RelocationSeal seal) {
+            String actorId, ZLinkQueuedWireRecord.Seal seal) {
         return trackedTurnAsync(actorId)
                 .thenCompose(turn -> turn.activation().retainRelocationCommit(seal));
     }

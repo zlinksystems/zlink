@@ -10,8 +10,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
@@ -74,7 +74,7 @@ final class ZLinkAcceptedJournalReplayerTest {
         var terminal =
                 replayer.replay(
                                 lane.equals("spot") ? "spot" : "actor:actor-a",
-                                new ZLinkSerialExecutionQueue.QueuedRecord(1, record))
+                                new ZLinkQueuedWireRecord(1, record))
                         .toCompletableFuture();
         assertFalse(terminal.isDone());
         if (lane.equals("spot")) spotHandler.completeExceptionally(original);
@@ -140,9 +140,7 @@ final class ZLinkAcceptedJournalReplayerTest {
                             }
                         });
 
-        replayer.replay("spot", new ZLinkSerialExecutionQueue.QueuedRecord(1, encoded))
-                .toCompletableFuture()
-                .join();
+        replayer.replay("spot", new ZLinkQueuedWireRecord(1, encoded)).toCompletableFuture().join();
 
         assertEquals(List.of("dispatch", "reply:17"), order);
     }
@@ -202,16 +200,13 @@ final class ZLinkAcceptedJournalReplayerTest {
                 assertThrows(
                         CompletionException.class,
                         () ->
-                                replayer.replay(
-                                                "actor-a",
-                                                new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                        1, encoded))
+                                replayer.replay("actor-a", new ZLinkQueuedWireRecord(1, encoded))
                                         .toCompletableFuture()
                                         .join());
         assertInstanceOf(IllegalArgumentException.class, bareLane.getCause());
         assertEquals("unknown accepted journal lane: actor-a", bareLane.getCause().getMessage());
 
-        replayer.replay("actor:actor-a", new ZLinkSerialExecutionQueue.QueuedRecord(1, encoded))
+        replayer.replay("actor:actor-a", new ZLinkQueuedWireRecord(1, encoded))
                 .toCompletableFuture()
                 .join();
 
@@ -220,16 +215,14 @@ final class ZLinkAcceptedJournalReplayerTest {
                 () ->
                         replayer.prepareReplay(
                                 "actor:actor-b",
-                                new ZLinkSerialExecutionQueue.QueuedRecord(1, encoded),
+                                new ZLinkQueuedWireRecord(1, encoded),
                                 new CompletableFuture<>(),
                                 observed -> fail("mismatched record must not attach an observer")));
 
         assertThrows(
                 CompletionException.class,
                 () ->
-                        replayer.replay(
-                                        "actor:actor-b",
-                                        new ZLinkSerialExecutionQueue.QueuedRecord(1, encoded))
+                        replayer.replay("actor:actor-b", new ZLinkQueuedWireRecord(1, encoded))
                                 .toCompletableFuture()
                                 .join());
     }
@@ -274,7 +267,7 @@ final class ZLinkAcceptedJournalReplayerTest {
                             }
                         });
         var queued =
-                new ZLinkSerialExecutionQueue.QueuedRecord(
+                new ZLinkQueuedWireRecord(
                         11,
                         ZLinkAcceptedJournalTestRecords.actor(
                                 "actor-a", 41, "probe", Map.of(), new byte[] {3}));

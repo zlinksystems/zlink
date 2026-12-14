@@ -1,9 +1,9 @@
 package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 
@@ -203,17 +203,14 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
         if (spotState == null) {
             throw invalid("canonical Spot participant is missing");
         }
-        LinkedHashMap<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journal =
-                new LinkedHashMap<>();
+        LinkedHashMap<String, List<ZLinkQueuedWireRecord>> journal = new LinkedHashMap<>();
         for (var entry : root.savedWork()) {
             String lane = lanes.get(entry.participantId());
             if (lane == null) {
                 throw invalid("canonical journal participant is unknown");
             }
             journal.computeIfAbsent(lane, ignored -> new ArrayList<>())
-                    .add(
-                            new ZLinkSerialExecutionQueue.QueuedRecord(
-                                    entry.sequence(), entry.frozenRecord()));
+                    .add(new ZLinkQueuedWireRecord(entry.sequence(), entry.frozenRecord()));
         }
         Map<TimerKey, ZLinkServiceRelocationEnvelopeCodec.PendingTimerTick> pendingByName =
                 new HashMap<>();
@@ -279,8 +276,7 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
         if (spotType == null) {
             throw invalid("target does not register Spot stable type");
         }
-        LinkedHashMap<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> frozen =
-                new LinkedHashMap<>();
+        LinkedHashMap<String, List<ZLinkQueuedWireRecord>> frozen = new LinkedHashMap<>();
         journal.forEach((lane, records) -> frozen.put(lane, List.copyOf(records)));
         return new ZLinkUserSpotAggregateStagingOwner.Request(
                 kind,

@@ -392,7 +392,8 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
             Supplier<WireRecord> acceptedRecord,
             Supplier<CompletionStage<Void>> operation,
             CompletableFuture<Void> admission) {
-        return dispatchQueue.enqueueMessage(
+        return ZLinkSpotCloseCallAccess.enqueueMessage(
+                dispatchQueue,
                 received,
                 DefaultInstanceSpotContext::hasInstanceIntent,
                 acceptedRecord,
