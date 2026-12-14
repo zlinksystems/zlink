@@ -35,7 +35,7 @@ static_assert (zlink::detail::stream_wire::max_unreliable_body_bytes
                  == zlink::unreliable::MaxUnreliableBodyBytes,
                "The STREAM wire body limit must match Core");
 
-void write_frame (tcp::socket &socket,
+void write_frame (auto &stream,
                   std::uint8_t kind,
                   std::string_view name,
                   std::vector<std::uint8_t> payload,
@@ -55,7 +55,10 @@ void write_frame (tcp::socket &socket,
     frame.insert (frame.end (), header.begin (), header.end ());
     frame.insert (frame.end (), payload.begin (), payload.end ());
     boost::system::error_code error;
-    boost::asio::write (socket, boost::asio::buffer (frame), error);
+    if constexpr (requires { stream.write (boost::asio::buffer (frame), error); })
+        stream.write (boost::asio::buffer (frame), error);
+    else
+        boost::asio::write (stream, boost::asio::buffer (frame), error);
 }
 using bytes_t = std::vector<std::uint8_t>;
 
@@ -109,6 +112,7 @@ template <typename Stream> void accept_peer (tcp::acceptor &acceptor, Stream &st
     if constexpr (requires { stream.accept (); }) {
         accept_peer (acceptor, stream.next_layer ());
         stream.accept ();
+        stream.binary (true);
 #ifdef ZLINK_CONNECTOR_UNRELIABLE_TLS
     } else if constexpr (requires { stream.handshake (boost::asio::ssl::stream_base::server); }) {
         acceptor.accept (stream.next_layer ());
@@ -119,7 +123,7 @@ template <typename Stream> void accept_peer (tcp::acceptor &acceptor, Stream &st
     }
 }
 
-bool test_wire (std::string_view scheme, tcp::acceptor &acceptor, auto &stream)
+bool test_wire (std::string_view scheme, tcp::acceptor &acceptor, auto &stream, bool actor_bound)
 {
     std::mutex mutex;
     std::condition_variable ready;
@@ -134,6 +138,10 @@ bool test_wire (std::string_view scheme, tcp::acceptor &acceptor, auto &stream)
     options.heartbeat.enabled = false;
     options.reconnect.enabled = false;
     auto connector = sc::connector_factory_t::create (options);
+    auto barrier = connector.on<sc::packet_t> ("barrier", [&] (const auto &) {
+        if (const auto actor = connector.actor ("a"))
+            actor->send (sc::packet_t{.name = "u", .payload = {'p'}}).unreliable (7).submit ();
+    });
     auto failure = connector.on_error ([&] (const auto &error) {
         const std::lock_guard lock (mutex);
         errors.push_back (error.code);
@@ -145,6 +153,11 @@ bool test_wire (std::string_view scheme, tcp::acceptor &acceptor, auto &stream)
     std::jthread peer ([&] {
         try {
             accept_peer (acceptor, stream);
+            if (actor_bound) {
+                write_frame (stream, 5, "$zlink.actor.bound", {1, 0x01, 0x02, 1, 'a'});
+                write_frame (stream, 5, "$zlink.actor.generation", {1, 0x01, 0x02, 0, 1});
+                write_frame (stream, 1, "barrier", {});
+            }
             for (;;) {
                 boost::system::error_code error;
                 auto frame = read_frame (stream, error);
@@ -165,7 +178,7 @@ bool test_wire (std::string_view scheme, tcp::acceptor &acceptor, auto &stream)
 
     const auto connected = connector.connect ();
     const bytes_t payload (881, 'p'); // 9-byte kind 6 header + 881-byte payload.
-    if (connected) {
+    if (connected && !actor_bound) {
         connector.send (sc::packet_t{.name = "u", .payload = {'c'}})
           .unreliable (7)
           .compress ()
@@ -174,6 +187,8 @@ bool test_wire (std::string_view scheme, tcp::acceptor &acceptor, auto &stream)
           .unreliable (7)
           .submit ();
         connector.send (sc::packet_t{.name = "u", .payload = payload}).unreliable (7).submit ();
+    }
+    if (connected) {
         std::unique_lock lock (mutex);
         ready.wait_for (lock, 2s, [&] {
             return !frames.empty () || peer_finished
@@ -183,6 +198,17 @@ bool test_wire (std::string_view scheme, tcp::acceptor &acceptor, auto &stream)
     }
     connector.close ();
     peer.join ();
+    if (actor_bound) {
+        // Prefix, kind 6 with actor flag and generation 1, name, slot 0x0102, payload.
+        const bytes_t expected{0,    11, 0, 0, 0, 1,   0xf2, 6,    0,
+                               0x20, 7,  0, 1, 1, 'u', 0x01, 0x02, 'p'};
+        const bool passed =
+          connected && errors.empty () && frames == std::vector<bytes_t>{expected};
+        std::cout << scheme << ": kind 6, actor flag 0x20, slot 0x0102, generation 1: "
+                  << (passed ? "PASS" : "FAIL") << " (errors=" << errors.size ()
+                  << ", frames=" << frames.size () << ")\n";
+        return passed;
+    }
     const auto validations =
       std::count (errors.begin (), errors.end (), sc::error_code_t::validation_failed);
     const bool passed =
@@ -280,6 +306,39 @@ bool test_replacement ()
     return passed;
 }
 
+bool test_wire_transport (std::string_view scheme, bool actor_bound, int argc, char **argv)
+{
+    boost::asio::io_context io;
+    tcp::acceptor acceptor (io, {boost::asio::ip::address_v4::loopback (), 0});
+    if (scheme == "tcp") {
+        tcp::socket stream (io);
+        return test_wire (scheme, acceptor, stream, actor_bound);
+    }
+#ifdef ZLINK_CONNECTOR_UNRELIABLE_WS
+    if (scheme == "ws") {
+        boost::beast::websocket::stream<tcp::socket> stream (io);
+        return test_wire (scheme, acceptor, stream, actor_bound);
+    }
+#endif
+#ifdef ZLINK_CONNECTOR_UNRELIABLE_TLS
+    if ((scheme == "tls" || scheme == "wss") && argc == 4) {
+        namespace ssl = boost::asio::ssl;
+        ssl::context context (ssl::context::tls_server);
+        context.use_certificate_chain_file (argv[2]);
+        context.use_private_key_file (argv[3], ssl::context::pem);
+        if (scheme == "tls") {
+            ssl::stream<tcp::socket> stream (io, context);
+            return test_wire (scheme, acceptor, stream, actor_bound);
+        }
+#ifdef ZLINK_CONNECTOR_UNRELIABLE_WS
+        boost::beast::websocket::stream<ssl::stream<tcp::socket>> stream (io, context);
+        return test_wire (scheme, acceptor, stream, actor_bound);
+#endif
+    }
+#endif
+    return false;
+}
+
 } // namespace
 
 int main (int argc, char **argv)
@@ -287,37 +346,24 @@ int main (int argc, char **argv)
     const std::string_view mode = argc > 1 ? argv[1] : "one-way";
     if (mode == "queue")
         return test_replacement () ? 0 : 1;
-    const bool actor = mode == "actor";
-    boost::asio::io_context io;
-    tcp::acceptor acceptor (io, {boost::asio::ip::address_v4::loopback (), 0});
-    if (mode == "tcp") {
-        tcp::socket stream (io);
-        return test_wire (mode, acceptor, stream) ? 0 : 1;
-    }
+    if (mode == "actor-wire") {
+        bool passed = test_wire_transport ("tcp", true, argc, argv);
 #ifdef ZLINK_CONNECTOR_UNRELIABLE_WS
-    if (mode == "ws") {
-        boost::beast::websocket::stream<tcp::socket> stream (io);
-        return test_wire (mode, acceptor, stream) ? 0 : 1;
-    }
+        passed = test_wire_transport ("ws", true, argc, argv) && passed;
 #endif
 #ifdef ZLINK_CONNECTOR_UNRELIABLE_TLS
-    if ((mode == "tls" || mode == "wss") && argc == 4) {
-        namespace ssl = boost::asio::ssl;
-        ssl::context context (ssl::context::tls_server);
-        context.use_certificate_chain_file (argv[2]);
-        context.use_private_key_file (argv[3], ssl::context::pem);
-        if (mode == "tls") {
-            ssl::stream<tcp::socket> stream (io, context);
-            return test_wire (mode, acceptor, stream) ? 0 : 1;
-        }
+        passed = test_wire_transport ("tls", true, argc, argv) && passed;
 #ifdef ZLINK_CONNECTOR_UNRELIABLE_WS
-        boost::beast::websocket::stream<ssl::stream<tcp::socket>> stream (io, context);
-        return test_wire (mode, acceptor, stream) ? 0 : 1;
+        passed = test_wire_transport ("wss", true, argc, argv) && passed;
 #endif
+#endif
+        return passed ? 0 : 1;
     }
-#endif
+    const bool actor = mode == "actor";
     if (!actor && mode != "one-way")
-        return 1;
+        return test_wire_transport (mode, false, argc, argv) ? 0 : 1;
+    boost::asio::io_context io;
+    tcp::acceptor acceptor (io, {boost::asio::ip::address_v4::loopback (), 0});
     std::jthread peer ([&] {
         tcp::socket socket (io);
         acceptor.accept (socket);
