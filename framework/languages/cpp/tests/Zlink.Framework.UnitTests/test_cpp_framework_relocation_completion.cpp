@@ -9,6 +9,7 @@
 #include "../support/cpp_source_root.hpp"
 #include "../support/location_runtime_test_access.hpp"
 #include "../support/fd_capture.hpp"
+#include "../support/telemetry_observation.hpp"
 
 #include <fstream>
 #include <atomic>
@@ -418,6 +419,7 @@ TEST_F (RelocationReplyRow, ExpiredScanCursorDoesNotFailLeaseAndRetriesOnNextSuc
     EXPECT_EQ (store.reply_scans.load (), 1u);
     EXPECT_EQ (store.reply_writes, 1u);
     EXPECT_FALSE (runtime.last_error ());
+    zlink::framework::test::acknowledge_delivery ();
     stderr_capture.close ();
     EXPECT_NE (stderr_capture.text ().find ("zlink relocation reply renewal failed"),
                std::string::npos);
