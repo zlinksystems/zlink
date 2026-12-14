@@ -58,10 +58,9 @@ fw::task_t<void> request_slot (role_t &role, TOperation operation, int stream)
 
 // §11.4 uses independent slots. Other remote request cells retain §4.3 admission rotation.
 template <typename TOperation>
-void spawn_request_streams (const loops_t &loops, role_t &role, TOperation operation,
-                            bool wait_for_completion = false)
+void spawn_request_streams (const loops_t &loops, role_t &role, TOperation operation)
 {
-    if (wait_for_completion) {
+    if (role.config.scenario == "stream-clientserver-comparison" && role.config.mode == "request") {
         for (int stream = 0; stream < *role.config.workload.logical_streams; ++stream)
             loops->spawn (request_slot (role, operation, stream), [&role] (std::exception_ptr error) {
                 role.measurement.record_diagnostic (std::move (error));

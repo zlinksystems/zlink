@@ -44,6 +44,7 @@ trigger_request_t trigger (const std::string &phase, const std::string &reset_se
 void test_request_stream_boundary (bool wait_for_completion)
 {
     auto cfg = config ();
+    cfg.scenario = wait_for_completion ? "stream-clientserver-comparison" : "channel-echo-only";
     cfg.workload.logical_streams = 1;
     cfg.workload.warmup_seconds = 0.4;
     role_t role (cfg, false);
@@ -61,7 +62,7 @@ void test_request_stream_boundary (bool wait_for_completion)
                                              return request_iteration_t{
                                                number == 1 ? admission->task () : fw::task_t<void> (fw::result_t<void>::success ()),
                                                number == 1 ? first_reply->task () : second_reply->task ()};
-                                         }, wait_for_completion);
+                                         });
                                      }).accepted,
              "request stream warmup did not start");
     auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
@@ -167,10 +168,10 @@ void test_phase_deadlines ()
     measurement.wait_phase ();
 }
 
-void test_terminal_window_and_inflight_accounting ()
+void test_terminal_window_and_inflight_accounting (const char *scenario)
 {
     auto cfg = config ();
-    cfg.scenario = "stream-clientserver-comparison";
+    cfg.scenario = scenario;
     measurement_t measurement (cfg, true);
     require (!measured_snapshot (measurement).at ("metrics").contains ("load.inflightPerStream"),
              "the removed load window must not appear in the result schema");
@@ -564,7 +565,8 @@ int main ()
 {
     zlink::framework::completion_owner_t completion_owner;
     try {
-        test_terminal_window_and_inflight_accounting ();
+        test_terminal_window_and_inflight_accounting ("stream-clientserver-comparison");
+        test_terminal_window_and_inflight_accounting ("channel-echo-only");
         test_request_stream_boundary (false);
         test_request_stream_boundary (true);
         test_warmup_waits_for_operations_and_handlers ();

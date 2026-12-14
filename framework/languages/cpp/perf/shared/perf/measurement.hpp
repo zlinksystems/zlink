@@ -527,8 +527,7 @@ class measurement_t
         std::lock_guard lock (_gate);
         if (_sealed)
             return false;
-        if (_config.scenario == "stream-clientserver-comparison")
-            advance_inflight_area (now_ticks ());
+        advance_inflight_area (now_ticks ());
         --_inflight;
         if (is_drained ())
             _phase_done.notify_all ();
@@ -651,12 +650,15 @@ class measurement_t
         }
         const std::optional<double> seconds =
           _start == 0 ? std::nullopt : std::optional (static_cast<double> (_end - _start) / 1e9);
-        if (_primary && _config.scenario == "stream-clientserver-comparison" && seconds && *seconds > 0) {
+        if (_primary && seconds && *seconds > 0) {
             const auto until = std::max (_start, std::min (now_ticks (), _end));
             const auto remaining = until - std::max (_start, _last_inflight_change);
             metrics["load.inflight.mean"] =
               (_inflight_area + static_cast<double> (_inflight) * remaining) / (_end - _start);
-        }
+        } else
+            null_metric ("load.inflight.mean", _primary ? "PHASE_NOT_STARTED" : "NOT_APPLICABLE",
+                         _primary ? "No positive measurement window is available."
+                                  : "This process has no applicable source load observation.");
         metrics["throughput.kops"] =
           _primary && seconds && *seconds > 0
             ? json (static_cast<double> (count ("completed")) / *seconds / 1000)
@@ -839,8 +841,6 @@ class measurement_t
 
     void advance_inflight_area (std::int64_t now)
     {
-        if (_config.scenario != "stream-clientserver-comparison")
-            return;
         const auto until = std::min (now, _end);
         _inflight_area += static_cast<double> (_inflight) * (until - std::max (_start, _last_inflight_change));
         _last_inflight_change = until;

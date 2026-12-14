@@ -144,9 +144,7 @@ class channel_echo_only_scenario_t
         if (_role.config.mode == "send")
             spawn_stream_loops (loops, _role, [this] (int stream) { return send (stream); });
         else
-            spawn_request_streams (
-              loops, _role, [this] (int stream) { return request (stream); },
-              _role.config.scenario == "stream-clientserver-comparison");
+            spawn_request_streams (loops, _role, [this] (int stream) { return request (stream); });
     }
 
   private:
