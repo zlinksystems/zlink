@@ -1208,6 +1208,11 @@ class CompletionOwner:
                     target, payload, parts, snapshots, loop, context, submitted
                 )
             finally:
+                # Outside the owner lock: the outcome is already decided, and the
+                # drain only fills this slot under the lock, so retiring it cannot
+                # drop a record. Relies on dict.pop being atomic, which holds on
+                # GIL builds and on free-threaded CPython (per-object locking,
+                # PEP 703); this package ships and tests GIL builds only.
                 self._early_writable.pop(context, None)
         finally:
             if snapshots:
