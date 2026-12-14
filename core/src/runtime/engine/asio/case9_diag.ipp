@@ -26,7 +26,10 @@ constexpr std::array<const char *, event_count> names = {{
   "attach", "detach", "ws_arm", "ws_done", "tcp_arm", "tcp_recv", "tcp_done",
   "evfilt_read", "input_stop", "input_restart", "input_resumed", "poller_turn",
   "fionread", "long_write", "blocked_write", "ping_begin", "ping_end", "pong",
-  "fence_read_done"
+  "fence_read_done", "scheduler_post_private", "scheduler_post_global",
+  "scheduler_interrupt", "reactor_task_poll", "reactor_task_timed",
+  "reactor_task_run", "reactor_wait", "kevent_change", "reactor_interrupt",
+  "reactor_reset", "poller_wait"
 }};
 
 struct event_summary_t
@@ -157,10 +160,19 @@ void reactor_read (uintptr_t registration_, unsigned events_)
         record (active_fd.load (), event_t::kevent_read, events_);
 }
 
-void poller_turn (const void *owner_)
+void record_owner (const void *owner_, event_t event_, uint64_t value_,
+                   int64_t detail_)
 {
-    if (active_owner.load () == owner_)
-        record (active_fd.load (), event_t::poller_turn);
+    if (active_owner.load () != owner_)
+        return;
+
+    const int saved_errno = errno;
+    {
+        const std::lock_guard<std::mutex> lock (ring_mutex);
+        if (active_fd.load () >= 0 && active_owner.load () == owner_)
+            append (event_, value_, detail_);
+    }
+    errno = saved_errno;
 }
 
 void client_event (event_t event_, uint64_t value_, int64_t detail_,

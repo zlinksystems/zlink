@@ -24,6 +24,10 @@
 #include <boost/asio/detail/scheduler_thread_info.hpp>
 #include <boost/asio/detail/signal_blocker.hpp>
 
+#if defined(ZLINK_CASE9_DIAG)
+# include <boost/asio/detail/handler_tracking.hpp>
+#endif
+
 #if defined(BOOST_ASIO_HAS_IO_URING_AS_DEFAULT)
 # include <boost/asio/detail/io_uring_service.hpp>
 #else // defined(BOOST_ASIO_HAS_IO_URING_AS_DEFAULT)
@@ -353,6 +357,9 @@ void scheduler::post_immediate_completion(
     {
       ++static_cast<thread_info*>(this_thread)->private_outstanding_work;
       static_cast<thread_info*>(this_thread)->private_op_queue.push(op);
+#if defined(ZLINK_CASE9_DIAG)
+      ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::scheduler_post_private);
+#endif
       return;
     }
   }
@@ -360,6 +367,9 @@ void scheduler::post_immediate_completion(
   (void)is_continuation;
 #endif // defined(BOOST_ASIO_HAS_THREADS)
 
+#if defined(ZLINK_CASE9_DIAG)
+  ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::scheduler_post_global);
+#endif
   work_started();
   mutex::scoped_lock lock(mutex_);
   op_queue_.push(op);
@@ -474,6 +484,10 @@ std::size_t scheduler::do_run_one(mutex::scoped_lock& lock,
         // Run the task. May throw an exception. Only block if the operation
         // queue is empty and we're not polling, otherwise we want to return
         // as soon as possible.
+#if defined(ZLINK_CASE9_DIAG)
+        ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::reactor_task_run,
+            !more_handlers);
+#endif
         task_->run(more_handlers ? 0 : -1, this_thread.private_op_queue);
       }
       else
@@ -541,6 +555,10 @@ std::size_t scheduler::do_wait_one(mutex::scoped_lock& lock,
       // Run the task. May throw an exception. Only block if the operation
       // queue is empty and we're not polling, otherwise we want to return
       // as soon as possible.
+#if defined(ZLINK_CASE9_DIAG)
+      ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::reactor_task_timed,
+          !more_handlers && usec > 0);
+#endif
       task_->run(more_handlers ? 0 : usec, this_thread.private_op_queue);
     }
 
@@ -597,6 +615,9 @@ std::size_t scheduler::do_poll_one(mutex::scoped_lock& lock,
       // Run the task. May throw an exception. Only block if the operation
       // queue is empty and we're not polling, otherwise we want to return
       // as soon as possible.
+#if defined(ZLINK_CASE9_DIAG)
+      ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::reactor_task_poll);
+#endif
       task_->run(0, this_thread.private_op_queue);
     }
 
@@ -641,6 +662,9 @@ void scheduler::stop_all_threads(
   if (!task_interrupted_ && task_)
   {
     task_interrupted_ = true;
+#if defined(ZLINK_CASE9_DIAG)
+    ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::scheduler_interrupt);
+#endif
     task_->interrupt();
   }
 }
@@ -653,6 +677,9 @@ void scheduler::wake_one_thread_and_unlock(
     if (!task_interrupted_ && task_)
     {
       task_interrupted_ = true;
+#if defined(ZLINK_CASE9_DIAG)
+      ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::scheduler_interrupt);
+#endif
       task_->interrupt();
     }
     lock.unlock();

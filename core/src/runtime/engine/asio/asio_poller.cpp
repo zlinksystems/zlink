@@ -469,11 +469,17 @@ void zlink::asio_poller_t::loop ()
             }
 
             ASIO_DBG ("loop: run_for %d ms (no ready events)", poll_timeout_ms);
+#ifdef ZLINK_CASE9_DIAG
+            case9_diag::record_owner (
+              static_cast<boost::asio::execution_context *> (&_io_context),
+              case9_diag::event_t::poller_wait);
+#endif
             _io_context.run_for (std::chrono::milliseconds (poll_timeout_ms));
         }
 #ifdef ZLINK_CASE9_DIAG
-        case9_diag::poller_turn (
-          static_cast<boost::asio::execution_context *> (&_io_context));
+        case9_diag::record_owner (
+          static_cast<boost::asio::execution_context *> (&_io_context),
+          case9_diag::event_t::poller_turn);
 #endif
         //  else: Events were processed, continue loop immediately to check
         //  for more ready events (batching effect)
