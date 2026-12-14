@@ -14,7 +14,9 @@
 #include <string>
 #include <thread>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <tlhelp32.h>
+#else
 #include <dirent.h>
 #include <poll.h>
 #include <sys/syscall.h>
@@ -324,6 +326,66 @@ unsigned rounds = 1;
 uint16_t external_port = 0;
 const char *external_ca = nullptr;
 
+#ifdef _WIN32
+struct process_snapshot
+{
+    unsigned threads = 0;
+    std::set<std::wstring> modules;
+    DWORD thread_error = ERROR_SUCCESS;
+    DWORD module_error = ERROR_SUCCESS;
+};
+
+process_snapshot snapshot_process ()
+{
+    process_snapshot result;
+    const DWORD pid = GetCurrentProcessId ();
+    const HANDLE snapshot = CreateToolhelp32Snapshot (TH32CS_SNAPTHREAD | TH32CS_SNAPMODULE, pid);
+    if (snapshot == INVALID_HANDLE_VALUE) {
+        result.thread_error = result.module_error = GetLastError ();
+        return result;
+    }
+
+    THREADENTRY32 thread = {};
+    thread.dwSize = sizeof thread;
+    for (BOOL more = Thread32First (snapshot, &thread); more; more = Thread32Next (snapshot, &thread))
+        result.threads += thread.th32OwnerProcessID == pid;
+    const DWORD thread_end = GetLastError ();
+    if (thread_end != ERROR_NO_MORE_FILES)
+        result.thread_error = thread_end;
+
+    MODULEENTRY32W module = {};
+    module.dwSize = sizeof module;
+    for (BOOL more = Module32FirstW (snapshot, &module); more; more = Module32NextW (snapshot, &module))
+        result.modules.emplace (module.szExePath);
+    const DWORD module_end = GetLastError ();
+    if (module_end != ERROR_NO_MORE_FILES)
+        result.module_error = module_end;
+
+    CloseHandle (snapshot);
+    return result;
+}
+
+void print_process_changes (const process_snapshot &before, const process_snapshot &after)
+{
+    if (before.thread_error || after.thread_error)
+        printf ("thread snapshot errors before=%lu after=%lu\n", before.thread_error, after.thread_error);
+    else
+        printf ("threads=%u->%u\n", before.threads, after.threads);
+
+    if (before.module_error || after.module_error) {
+        printf ("module snapshot errors before=%lu after=%lu\n", before.module_error, after.module_error);
+        return;
+    }
+    printf ("modules=%zu->%zu\n", before.modules.size (), after.modules.size ());
+    for (const auto &module : after.modules)
+        if (before.modules.count (module) == 0)
+            printf ("module added: %ls\n", module.c_str ());
+    for (const auto &module : before.modules)
+        if (after.modules.count (module) == 0)
+            printf ("module removed: %ls\n", module.c_str ());
+}
+#endif
+
 void warm_thread_runtime ()
 {
 #ifdef _WIN32
@@ -344,6 +406,9 @@ void warm_thread_runtime ()
 void test_connected_lifetime ()
 {
     warm_thread_runtime ();
+#ifdef _WIN32
+    const auto initial_process = snapshot_process ();
+#endif
     const auto initial_handles = test_process_handle_count ();
 #ifndef _WIN32
     const auto initial_tasks = directory_entries ("/proc/self/task");
@@ -398,6 +463,10 @@ void test_connected_lifetime ()
     printf (" tasks=%u->%u", initial_tasks, final_tasks);
 #endif
     puts ("");
+#ifdef _WIN32
+    if (final_handles != initial_handles)
+        print_process_changes (initial_process, snapshot_process ());
+#endif
     TEST_ASSERT_EQUAL_UINT64 (initial_handles, final_handles);
 #ifndef _WIN32
     TEST_ASSERT_EQUAL_UINT (initial_tasks, final_tasks);

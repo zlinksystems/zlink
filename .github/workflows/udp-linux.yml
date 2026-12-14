@@ -33,7 +33,7 @@ on:
         type: boolean
         default: false
       windows_quic_v8_asan:
-        description: Run the QUIC V8 lifetime tests under Windows AddressSanitizer
+        description: Compare Windows QUIC V8 with and without AddressSanitizer
         required: false
         type: boolean
         default: false
@@ -496,10 +496,21 @@ jobs:
           if-no-files-found: warn
 
   windows-quic-v8-asan:
-    name: Windows QUIC V8 ASan
+    name: Windows QUIC V8 (${{ matrix.variant }})
     if: github.event_name == 'workflow_dispatch' && inputs.windows_quic_v8_asan
     runs-on: windows-2025
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: asan
+            asan: 'ON'
+          - variant: no-asan
+            asan: 'OFF'
+    env:
+      V8_VARIANT: ${{ matrix.variant }}
+      V8_ASAN: ${{ matrix.asan }}
     defaults:
       run:
         shell: pwsh
@@ -514,26 +525,29 @@ jobs:
       - name: Build Windows static OpenSSL
         if: steps.quic-openssl.outputs.cache-hit != 'true'
         run: ./core/quic-client/run-v2-windows.ps1 -Step OpenSSL
-      - name: Build Core, zlinkquic, native client and V8 tests with ASan
+      - name: Build Core, zlinkquic, native client and V8 tests
         id: build
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $env:V8_ARTIFACT = "$env:RUNNER_TEMP/windows-quic-v8-asan"
+          $env:V8_ARTIFACT = "$env:RUNNER_TEMP/windows-quic-v8-$env:V8_VARIANT"
           $env:V8_CORE_BUILD = "$env:RUNNER_TEMP/quic-v8-core"
           $env:V8_CLIENT_BUILD = "$env:RUNNER_TEMP/quic-v8-client"
           @("V8_ARTIFACT=$env:V8_ARTIFACT", "V8_CORE_BUILD=$env:V8_CORE_BUILD",
             "V8_CLIENT_BUILD=$env:V8_CLIENT_BUILD") | Add-Content $env:GITHUB_ENV
           New-Item -ItemType Directory -Force $env:V8_ARTIFACT | Out-Null
-          $msvcBin = Split-Path -Parent (Get-Command cl.exe).Source
           $asanDll = 'clang_rt.asan_dynamic-x86_64.dll'
-          if (!(Test-Path "$msvcBin/$asanDll")) { throw 'MSVC x64 ASan runtime DLL is missing' }
-          Add-Content $env:GITHUB_PATH $msvcBin
-          cmake -S core/quic-client -B $env:V8_CLIENT_BUILD -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DENABLE_ASAN=ON `
+          $withAsan = $env:V8_ASAN -eq 'ON'
+          if ($withAsan) {
+            $msvcBin = Split-Path -Parent (Get-Command cl.exe).Source
+            if (!(Test-Path "$msvcBin/$asanDll")) { throw 'MSVC x64 ASan runtime DLL is missing' }
+            Add-Content $env:GITHUB_PATH $msvcBin
+          }
+          cmake -S core/quic-client -B $env:V8_CLIENT_BUILD -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DENABLE_ASAN=$env:V8_ASAN" `
             "-DZLINK_CLIENT_OPENSSL_ROOT=$env:QUIC_OPENSSL_PREFIX" `
             "-DZLINK_CLIENT_OPENSSL_VERSION=$env:QUIC_OPENSSL_VERSION"
           cmake --build $env:V8_CLIENT_BUILD --parallel 4 --target zlink_quic_client_native zlink_quic_client_test
           $env:PATH = "$env:V8_CLIENT_BUILD;$env:PATH"
-          cmake -S core -B $env:V8_CORE_BUILD -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DENABLE_ASAN=ON `
+          cmake -S core -B $env:V8_CORE_BUILD -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DENABLE_ASAN=$env:V8_ASAN" `
             -DBUILD_SHARED=ON -DBUILD_STATIC=ON -DENABLE_LTO=OFF -DBUILD_TESTS=ON -DZLINK_BUILD_TESTS=ON `
             -DWITH_DOCS=OFF -DWITH_UDP=OFF -DZLINK_WITH_QUIC_SERVER=ON `
             "-DZLINK_QUIC_OPENSSL_ROOT=$env:QUIC_OPENSSL_PREFIX" `
@@ -545,7 +559,9 @@ jobs:
             'test_zlink_quic_client_lifetime.exe') | ForEach-Object { "$env:V8_CORE_BUILD/bin/$_" }
           foreach ($binary in $binaries) {
             $imports = dumpbin /dependents $binary
-            if ($imports.Trim() -notcontains $asanDll) { throw "ASan runtime dependency missing from $binary" }
+            if (($imports.Trim() -contains $asanDll) -ne $withAsan) {
+              throw "Unexpected ASan runtime dependency for $binary (ENABLE_ASAN=$env:V8_ASAN)"
+            }
           }
           & "$env:V8_CORE_BUILD/bin/stream_quic_bench.exe" --build-info
       - name: Run Core and native client lifetime tests
@@ -561,7 +577,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ./core/tests/perf/run-quic-v8-windows.ps1 -Bench "$env:V8_CORE_BUILD/bin/stream_quic_bench.exe" -Artifact $env:V8_ARTIFACT
       - name: Require zero ASan reports
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.variant == 'asan' }}
         run: |
           $reports = @(Get-ChildItem -LiteralPath $env:V8_ARTIFACT -Filter '*.log' -File | Select-String `
             -Pattern 'ERROR: (AddressSanitizer|LeakSanitizer)|AddressSanitizer:(DEADLYSIGNAL| CHECK failed)|AddressSanitizer CHECK failed')
@@ -570,6 +586,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-quic-v8-asan
-          path: ${{ runner.temp }}/windows-quic-v8-asan
+          name: windows-quic-v8-${{ matrix.variant }}
+          path: ${{ runner.temp }}/windows-quic-v8-${{ matrix.variant }}
           if-no-files-found: warn

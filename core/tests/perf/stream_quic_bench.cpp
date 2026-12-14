@@ -519,6 +519,12 @@ std::vector<uint8_t> packet (int size, uint32_t index = 0)
     return data;
 }
 
+struct quic_shutdown_trace
+{
+    int cycle;
+    clock_type::time_point start;
+};
+
 struct quic_peer
 {
     HQUIC connection = nullptr, stream = nullptr;
@@ -528,14 +534,49 @@ struct quic_peer
     std::atomic<uint64_t> received{0}, canceled{0};
     bool blocked = false;
     uint64_t flow_blocked_us = 0;
+    const quic_shutdown_trace *shutdown_trace = nullptr;
+    size_t peer_index = 0;
+
+    void record_shutdown (const QUIC_CONNECTION_EVENT &event)
+    {
+        if (!shutdown_trace)
+            return;
+
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds> (
+          clock_type::now () - shutdown_trace->start).count ();
+        const char *reason = "complete";
+        char status[11] = {}, error_code[19] = {};
+        if (event.Type == QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_TRANSPORT) {
+            reason = "transport";
+            std::snprintf (status, sizeof status, "0x%08x",
+                           unsigned (event.SHUTDOWN_INITIATED_BY_TRANSPORT.Status));
+            std::snprintf (error_code, sizeof error_code, "0x%llx",
+                           ull (event.SHUTDOWN_INITIATED_BY_TRANSPORT.ErrorCode));
+        } else if (event.Type == QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_PEER) {
+            reason = "peer";
+            std::snprintf (error_code, sizeof error_code, "0x%llx",
+                           ull (event.SHUTDOWN_INITIATED_BY_PEER.ErrorCode));
+        }
+
+        std::printf ("quic_shutdown,%d,%zu,%llu,%d,%s,%s,%s\n",
+                     shutdown_trace->cycle, peer_index, ull (us), int (connected.load ()),
+                     reason, status, error_code);
+        // Subsequent callbacks on this connection must preserve its first reason.
+        shutdown_trace = nullptr;
+    }
 
     static QUIC_STATUS QUIC_API on_connection (HQUIC, void *context, QUIC_CONNECTION_EVENT *e)
     {
         auto &p = *static_cast<quic_peer *> (context);
         if (e->Type == QUIC_CONNECTION_EVENT_CONNECTED)
             p.connected = true;
-        else if (e->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE)
+        else if (e->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE) {
+            p.record_shutdown (*e);
             p.stopped = true;
+        } else if (e->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_TRANSPORT
+                   || e->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_PEER) {
+            p.record_shutdown (*e);
+        }
         return QUIC_STATUS_SUCCESS;
     }
 
@@ -615,8 +656,11 @@ struct quic_client
         MsQuicClose (api);
     }
 
-    void open (quic_peer &p, const std::string &host, int port)
+    void open (quic_peer &p, const std::string &host, int port,
+               const quic_shutdown_trace *trace, size_t index)
     {
+        p.shutdown_trace = trace;
+        p.peer_index = index;
         quic_check (api->ConnectionOpen (registration, quic_peer::on_connection, &p, &p.connection),
                     "ConnectionOpen");
         quic_check (api->ConnectionStart (p.connection, config, QUIC_ADDRESS_FAMILY_INET,
@@ -703,14 +747,14 @@ struct sampler
     const clock_type::time_point start = clock_type::now ();
     clock_type::time_point next = start;
 
-    void sample (const char *phase, int cycle, size_t in_use)
+    void sample (const char *phase, int cycle, size_t in_use, uint64_t opening_ready = 0)
     {
         const auto c = quic_counters (api);
         const uint64_t proposed = uint64_t (o.connections) * (65536 + 65536 + 21 * 1024);
         const uint64_t configured = uint64_t (o.connections)
           * (server_receive_window_copy + server_retired_receive_chunk_bytes
              + o.rcvhwm + o.sndhwm + quic_fixed_bytes);
-        std::printf ("sample,%d,%s,%llu,%zu,%zu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
+        std::printf ("sample,%d,%s,%llu,%zu,%zu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
                      cycle, phase, ull (elapsed_ms (start)), in_use, test_process_handle_count (),
                      ull (test_process_resident_kib ()),
                      ull (test_process_peak_resident_kib ()),
@@ -718,14 +762,14 @@ struct sampler
                      ull (c[QUIC_PERF_COUNTER_STRM_ACTIVE]), ull (c[QUIC_PERF_COUNTER_CONN_APP_REJECT]),
                      ull (c[QUIC_PERF_COUNTER_CONN_HANDSHAKE_FAIL]),
                      ull (o.pressure () && !o.tls ? proposed : 0),
-                     ull (o.server && o.pressure () && !o.tls ? configured : 0));
+                     ull (o.server && o.pressure () && !o.tls ? configured : 0), ull (opening_ready));
         next = clock_type::now () + 1s;
     }
 
-    void tick (const char *phase, int cycle, size_t in_use)
+    void tick (const char *phase, int cycle, size_t in_use, uint64_t opening_ready = 0)
     {
         if (clock_type::now () >= next)
-            sample (phase, cycle, in_use);
+            sample (phase, cycle, in_use, opening_ready);
     }
 
 };
@@ -847,13 +891,13 @@ void run_server (const options &o, const control &ctl, sampler &samples)
         const bool opened = wait_until (o, [&] {
             server.events ();
             server.drain (true);
-            samples.tick ("opening", cycle, server.by_rid.size ());
+            samples.tick ("opening", cycle, server.by_rid.size (), server.ready);
             return server.bootstrap.size () == count && server.by_rid.size () == count;
         });
         server.events ();
         if (!opened || server.accepted != count || server.ready != count
             || server.unmatched != 0) {
-            samples.sample ("open_failed", cycle, server.by_rid.size ());
+            samples.sample ("open_failed", cycle, server.by_rid.size (), server.ready);
             server.print_monitor_counts (cycle, count, 0);
             std::fprintf (stderr, "opening evidence incomplete: bootstrap=%zu expected=%zu\n",
                           server.bootstrap.size (), count);
@@ -867,7 +911,7 @@ void run_server (const options &o, const control &ctl, sampler &samples)
             by_index[it->second] = i;
         }
         server.stats = {};
-        samples.sample ("open", cycle, count);
+        samples.sample ("open", cycle, count, server.ready);
         const auto rejects = quic_counters (samples.api)[QUIC_PERF_COUNTER_CONN_APP_REJECT];
         ctl.write ("open");
         auto close_start = clock_type::now ();
@@ -1050,7 +1094,8 @@ void run_server (const options &o, const control &ctl, sampler &samples)
     ctl.write ("done");
 }
 
-void handshake_client (const options &o, const control &ctl, quic_client &client)
+void handshake_client (const options &o, const control &ctl, quic_client &client,
+                       const quic_shutdown_trace *trace, size_t peer_index)
 {
     // Forward client datagrams and hold all server replies. A ClientHello
     // split across Initial datagrams has to reach the listener in full.
@@ -1060,7 +1105,7 @@ void handshake_client (const options &o, const control &ctl, quic_client &client
     bench_socklen_t size = sizeof local_addr;
     check (getsockname (local, reinterpret_cast<sockaddr *> (&local_addr), &size) == 0, "getsockname relay");
     quic_peer peer;
-    client.open (peer, "127.0.0.1", ntohs (local_addr.sin_port));
+    client.open (peer, "127.0.0.1", ntohs (local_addr.sin_port), trace, peer_index);
     char buffer[65536];
     size_t forwarded = 0, held = 0;
     std::array<std::ptrdiff_t, 2> initial_sizes = {};
@@ -1095,12 +1140,17 @@ void run_quic_client (const options &o, const control &ctl)
 {
     quic_client client (o);
     sampler samples{client.api, o};
+    const bool trace_shutdown = std::getenv ("ZLINK_QUIC_BENCH_SHUTDOWN_TRACE") != nullptr;
+    if (trace_shutdown)
+        std::puts ("quic_shutdown,cycle,peer_index,elapsed_us,connected,reason,status,error_code");
     const bool handshake = o.scenario == "handshake";
     auto data = packet (o.frame);
     QUIC_BUFFER buffer = {static_cast<uint32_t> (data.size ()), data.data ()};
     const size_t count = o.connections - handshake;
     for (int cycle = 1; cycle <= o.cycles; ++cycle) {
         ctl.expect ("go");
+        const quic_shutdown_trace trace{cycle, samples.start};
+        const auto *shutdown_trace = trace_shutdown ? &trace : nullptr;
         std::unique_ptr<quic_peer[]> peers (new quic_peer[count]);
         // Bootstrap buffers stay alive until the stream releases them.
         std::vector<std::vector<uint8_t>> packets;
@@ -1114,7 +1164,7 @@ void run_quic_client (const options &o, const control &ctl)
         for (size_t first = 0; first < count; first += o.batch) {
             const size_t end = std::min (first + o.batch, count);
             for (size_t i = first; i < end; ++i)
-                client.open (peers[i], o.host, o.port);
+                client.open (peers[i], o.host, o.port, shutdown_trace, i);
             until (o, "QUIC connect batch timed out", [&] {
                 for (size_t i = first; i < end; ++i) {
                     check (!peers[i].stopped, "QUIC connection stopped during open");
@@ -1149,10 +1199,10 @@ void run_quic_client (const options &o, const control &ctl)
         samples.sample ("open", cycle, count);
         const auto start = clock_type::now ();
         if (handshake) {
-            handshake_client (o, ctl, client);
+            handshake_client (o, ctl, client, shutdown_trace, count);
         } else if (o.scenario == "limit") {
             quic_peer rejected;
-            client.open (rejected, o.host, o.port);
+            client.open (rejected, o.host, o.port, shutdown_trace, count);
             until (o, "expected cap rejection", [&] {
                 check (!rejected.connected, "overflow connection became connected");
                 return rejected.stopped.load ();
@@ -1558,7 +1608,7 @@ int main (int argc, char **argv)
     std::puts ("server_receive_queue,cycle,aggregate_pending_bytes,applied_rcvhwm,route_observation");
     std::puts ("tls_buffers,role,socket_index,kernel_sndbuf_bytes,kernel_rcvbuf_bytes");
     std::puts ("monitor_counts,cycle,hwm_bytes,expected_accepted_ready,expected_disconnected,accepted,ready,disconnected,mismatches");
-    std::printf ("sample,cycle,phase,elapsed_ms,ready_routes,%s,%s,%s,quic_conn_active,quic_conn_connected,quic_stream_active,quic_app_reject,quic_handshake_fail,proposed_budget_bytes,configured_budget_bytes\n",
+    std::printf ("sample,cycle,phase,elapsed_ms,ready_routes,%s,%s,%s,quic_conn_active,quic_conn_connected,quic_stream_active,quic_app_reject,quic_handshake_fail,proposed_budget_bytes,configured_budget_bytes,opening_ready_events\n",
                  test_process_handle_metric (), test_process_resident_metric (),
                  test_process_peak_resident_metric ());
     std::puts ("traffic,cycle,sender,accepted_tx_bytes,rx_before_resume,rx_after_resume,eagain,writable,client_cap_stalls,flow_blocked_us,blocked_routes,send_errors,canceled_sends");

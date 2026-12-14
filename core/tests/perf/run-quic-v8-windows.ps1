@@ -56,6 +56,37 @@ function Test-BenchSamples($Path, [switch]$CheckLimit) {
     return $result
 }
 
+function Write-BenchFailureEvidence($Scenario, $ServerCsv, $ClientCsv) {
+    $summary = "$Artifact/bench-summary.txt"
+    if (Test-Path -LiteralPath $ServerCsv) {
+        $opening = @(Get-Content -LiteralPath $ServerCsv | Where-Object {
+            $_ -match '^sample,(cycle,phase,|\d+,(idle|opening|open|open_failed),)'
+        })
+        if ($opening.Count -gt 1) {
+            $openingPath = "$Scenario-server-opening.csv"
+            $opening | Set-Content -LiteralPath "$Artifact/$openingPath"
+            "$Scenario server_opening=$openingPath" | Add-Content -LiteralPath $summary
+        }
+    }
+
+    $shutdowns = @(if (Test-Path -LiteralPath $ClientCsv) {
+        Get-Content -LiteralPath $ClientCsv | Where-Object { $_ -like 'quic_shutdown,*' } |
+            ConvertFrom-Csv | Sort-Object { [long]$_.elapsed_us } -Stable
+    })
+    if ($shutdowns.Count -eq 0) {
+        "$Scenario client_shutdowns=0 observed" | Add-Content -LiteralPath $summary
+        return
+    }
+
+    $first = $shutdowns[0]
+    "$Scenario first_client_shutdown cycle=$($first.cycle) peer_index=$($first.peer_index) elapsed_us=$($first.elapsed_us) connected=$($first.connected) reason=$($first.reason) status=$($first.status) error_code=$($first.error_code)" |
+        Add-Content -LiteralPath $summary
+    $shutdowns | Group-Object -Property reason, status, error_code | ForEach-Object {
+        $event = $_.Group[0]
+        "$Scenario client_shutdown_count=$($_.Count) reason=$($event.reason) status=$($event.status) error_code=$($event.error_code)"
+    } | Add-Content -LiteralPath $summary
+}
+
 $connections = 10000
 $port = 13512
 $failures = @()
@@ -69,33 +100,47 @@ foreach ($scenario in @('handshake', 'term', 'limit', 'churn')) {
     $serverCsv = "$Artifact/$scenario-server.csv"
     $clientCsv = "$Artifact/$scenario-client.csv"
     $serverLog = "$Artifact/$scenario-server.log"
-    $server = Start-Process -FilePath $Bench -ArgumentList $serverArgs -PassThru -WindowStyle Hidden `
-        -RedirectStandardOutput $serverCsv -RedirectStandardError $serverLog
-    $startup = [Diagnostics.Stopwatch]::StartNew()
-    $readyLine = "waiting for client on 127.0.0.1:$controlPort"
-    while (!$server.HasExited -and (Get-Content -LiteralPath $serverLog) -notcontains $readyLine) {
-        if ($startup.Elapsed.TotalSeconds -ge 30) { throw "$scenario server did not listen within 30 seconds" }
-        Start-Sleep -Milliseconds 100
-    }
-    $port += 2
-    if ($server.HasExited) {
-        $failures += "$scenario server exited before listening ($($server.ExitCode))"
-        continue
-    }
-    $client = Start-Process -FilePath $Bench -ArgumentList $clientArgs -PassThru -WindowStyle Hidden `
-        -RedirectStandardOutput $clientCsv -RedirectStandardError "$Artifact/$scenario-client.log"
-    if (!$server.WaitForExit(480000) -or !$client.WaitForExit(480000)) { throw "$scenario timed out" }
-    if ($server.ExitCode -ne 0 -or $client.ExitCode -ne 0) {
-        $failures += "$scenario exited with server=$($server.ExitCode) client=$($client.ExitCode)"
-        continue
-    }
+    $previousFailures = $failures.Count
+    $passed = $false
+    try {
+        $server = Start-Process -FilePath $Bench -ArgumentList $serverArgs -PassThru -WindowStyle Hidden `
+            -RedirectStandardOutput $serverCsv -RedirectStandardError $serverLog
+        $startup = [Diagnostics.Stopwatch]::StartNew()
+        $readyLine = "waiting for client on 127.0.0.1:$controlPort"
+        while (!$server.HasExited -and (Get-Content -LiteralPath $serverLog) -notcontains $readyLine) {
+            if ($startup.Elapsed.TotalSeconds -ge 30) { throw "$scenario server did not listen within 30 seconds" }
+            Start-Sleep -Milliseconds 100
+        }
+        $port += 2
+        if ($server.HasExited) {
+            $failures += "$scenario server exited before listening ($($server.ExitCode))"
+            continue
+        }
+        $client = Start-Process -FilePath $Bench -ArgumentList $clientArgs -PassThru -WindowStyle Hidden `
+            -Environment @{ ZLINK_QUIC_BENCH_SHUTDOWN_TRACE = '1' } `
+            -RedirectStandardOutput $clientCsv -RedirectStandardError "$Artifact/$scenario-client.log"
+        if (!$server.WaitForExit(480000) -or !$client.WaitForExit(480000)) { throw "$scenario timed out" }
+        if ($server.ExitCode -ne 0 -or $client.ExitCode -ne 0) {
+            $failures += "$scenario exited with server=$($server.ExitCode) client=$($client.ExitCode)"
+            continue
+        }
 
-    foreach ($path in @($serverCsv, $clientCsv)) {
-        try {
-            Test-BenchSamples $path -CheckLimit:($scenario -eq 'limit' -and $path -eq $serverCsv) |
-                Tee-Object -FilePath "$Artifact/bench-summary.txt" -Append
-        } catch {
-            $failures += "$path $($_.Exception.Message)"
+        foreach ($path in @($serverCsv, $clientCsv)) {
+            try {
+                Test-BenchSamples $path -CheckLimit:($scenario -eq 'limit' -and $path -eq $serverCsv) |
+                    Tee-Object -FilePath "$Artifact/bench-summary.txt" -Append
+            } catch {
+                $failures += "$path $($_.Exception.Message)"
+            }
+        }
+        $passed = $failures.Count -eq $previousFailures
+    } finally {
+        if (!$passed) {
+            try {
+                Write-BenchFailureEvidence $scenario $serverCsv $clientCsv
+            } catch {
+                Write-Warning "$scenario failure evidence could not be summarized: $($_.Exception.Message)"
+            }
         }
     }
 }
