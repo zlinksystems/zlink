@@ -688,36 +688,25 @@ public sealed partial class StreamSessionForcedCleanupTests
         try
         {
             await runtime.StartAsync(cancellation);
-            const ulong protocolId = 42;
-            const ulong clientId = 7;
-            var key = new byte[32];
+            var certs = Path.Combine(
+                Zlink.Framework.Tests.Common.FrameworkTestEnvironment.GetRepoRoot(),
+                "bindings",
+                "dotnet",
+                "tests",
+                "certs"
+            );
             int port;
             using (var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
                 port = ((IPEndPoint)probe.Client.LocalEndPoint!).Port;
-            var bindAddress = $"udp://0.0.0.0:{port}";
-            var spotAddress = new IPEndPoint(IPAddress.Loopback, port).ToString();
-            using (var unconfigured = native.CreateStreamSocket())
-            {
-                unconfigured.Options.ReceiveMode = StreamReceiveMode.Packet;
-                unconfigured.Options.ConfigureUdp(key, [], protocolId);
-                var error = Assert.Throws<ZlinkBindException>(() => unconfigured.Bind(bindAddress));
-                Assert.Equal(ZlinkBindException.ErrorCode.InvalidArgument, error.Result);
-            }
-
-            backend.ConfigureUdp(
-                new ZLinkConnectTokenVerificationOptions(true, key, null, protocolId, spotAddress)
+            var bindAddress = $"udp://127.0.0.1:{port}";
+            backend.SetTlsServer(
+                Path.Combine(certs, "server.crt"),
+                Path.Combine(certs, "server.key"),
+                requireClientCert: false
             );
             backend.Bind(bindAddress);
-            var endpoint = new Uri($"udp://{spotAddress}");
+            var endpoint = new Uri(bindAddress);
             node.Start();
-            var token = ZLinkUdpConnectTokenIssuer.Issue(
-                new ZLinkUdpConnectTokenKeys(key),
-                protocolId,
-                clientId,
-                endpoint.Authority,
-                [],
-                10
-            );
             await using var connector = ZlinkStreamConnectorFactory.Create(
                 new ZlinkStreamConnectorOptions
                 {
@@ -727,11 +716,9 @@ public sealed partial class StreamSessionForcedCleanupTests
                     Reconnect = new ZlinkStreamReconnectOptions { Enabled = false },
                     Udp = new ZlinkStreamUdpOptions
                     {
-                        ProtocolId = protocolId,
-                        ClientId = clientId,
                         FallbackEndpoint = new Uri("tls://127.0.0.1:1"),
-                        ConnectTokenProvider = _ =>
-                            ValueTask.FromResult<ReadOnlyMemory<byte>>(token),
+                        CaCertificatePath = Path.Combine(certs, "ca.crt"),
+                        ServerName = "localhost",
                     },
                 }
             );
@@ -846,7 +833,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         {
             if (Environment.GetEnvironmentVariable("ZLINK_TEST_NATIVE_UDP") != "1")
                 Skip =
-                    "Set ZLINK_TEST_NATIVE_UDP=1 with UDP-enabled Core, client and issuer libraries.";
+                    "Set ZLINK_TEST_NATIVE_UDP=1 with QUIC-enabled Core and a QUIC client library.";
         }
     }
 

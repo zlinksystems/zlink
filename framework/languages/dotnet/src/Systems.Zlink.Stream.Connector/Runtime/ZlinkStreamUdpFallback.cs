@@ -5,33 +5,16 @@ namespace Systems.Zlink.Stream.Connector.Runtime;
 internal static class ZlinkStreamUdpFallback
 {
     public static async ValueTask<IZlinkStreamConnection> ConnectAsync(
-        ZlinkStreamUdpOptions options,
-        Func<ulong, ulong, IZlinkUdpClient> createClient,
+        Func<IZlinkUdpClient> createClient,
         Func<CancellationToken, ValueTask<IZlinkStreamConnection>> connectSecure,
         TimeSpan fallbackDelay,
         CancellationToken cancellationToken
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var token = await options
-            .ConnectTokenProvider(cancellationToken)
-            .AsTask()
-            .WaitAsync(cancellationToken)
-            .ConfigureAwait(false);
-        if (token.Length != ZlinkUdpNativeClient.TokenSize)
-            throw ZlinkStreamConnector.Error(
-                ZlinkStreamErrorCode.ValidationFailed,
-                "The UDP connect token must contain 2048 bytes."
-            );
-
         using var attempts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var udpToken = token.ToArray();
         var udp = CaptureAsync(() =>
-            UdpStreamConnection.ConnectAsync(
-                createClient(options.ProtocolId, options.ClientId),
-                udpToken,
-                attempts.Token
-            )
+            UdpStreamConnection.ConnectAsync(createClient(), attempts.Token)
         );
         Task<Attempt>? secure = null;
         IZlinkStreamConnection? winner = null;
@@ -103,14 +86,30 @@ internal static class ZlinkStreamUdpFallback
 
     private static IZlinkStreamConnection? GetUdpWinner(Attempt attempt)
     {
-        if (
-            attempt.Error?.SourceException
-            is IOException
-                or DllNotFoundException
-                or EntryPointNotFoundException
-                or BadImageFormatException
-        )
-            return null;
+        var error = attempt.Error?.SourceException;
+        if (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+            throw ZlinkStreamConnector.Error(
+                ZlinkStreamErrorCode.ConfigurationError,
+                "The current environment does not support the UDP transport.",
+                error
+            );
+
+        if (error is ZlinkQuicDisconnect failure)
+        {
+            // UDP transport spec §5.1 (6). This path sees disconnects before transport readiness.
+            if (
+                failure.Reason
+                is not (
+                    ZlinkQuicDisconnectReason.CertVerifyFailed
+                    or ZlinkQuicDisconnectReason.AlpnMismatch
+                    or ZlinkQuicDisconnectReason.NoDatagram
+                    or ZlinkQuicDisconnectReason.Refused
+                )
+            )
+                return null;
+
+            throw failure.ToStreamException();
+        }
         return attempt.GetConnection();
     }
 
