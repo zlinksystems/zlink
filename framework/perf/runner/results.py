@@ -381,6 +381,7 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
                        "publicStatusFile": name,
                        **({"nodeRuntime": value["provenance"]["nodeRuntime"]}
                           if "nodeRuntime" in value["provenance"] else {}),
+                       **({"provenance": {"gc": value["provenance"]["gc"]}} if "gc" in value["provenance"] else {}),
                        **({"fanoutDelivery": delivery[name]} if name in delivery else {})}
                       for name, value in originals.items()],
     }

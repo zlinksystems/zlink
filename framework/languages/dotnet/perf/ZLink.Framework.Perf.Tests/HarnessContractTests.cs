@@ -286,6 +286,61 @@ public sealed class HarnessContractTests
     }
 
     [Fact]
+    public async Task DrainWaitTracksEachBusyPeriodWhenOperationsAndHandlersExitTogether()
+    {
+        using var measurement = new Measurement(Config(1), true);
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.True(measurement.Start(Trigger(measurement, "warmup", "0"), () => pending.Task).accepted);
+        try
+        {
+            for (var round = 0; round < 2; round++)
+            {
+                const int workers = 16;
+                var started = new long[workers];
+                for (var i = 0; i < workers; i++)
+                {
+                    Assert.True(measurement.BeginOperation(out started[i]));
+                    measurement.HandlerEnter();
+                }
+
+                var drained = measurement.WaitForOperationsAsync();
+                Assert.False(drained.IsCompleted);
+                var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var exits = started.SelectMany(ticks => new[]
+                {
+                    CompleteAsync(ticks, release.Task),
+                    ExitAsync(release.Task),
+                }).ToArray();
+                release.SetResult();
+                await drained.WaitAsync(TimeSpan.FromSeconds(2));
+                var expected = ((round + 1) * workers).ToString(CultureInfo.InvariantCulture);
+                var snapshot = measurement.Snapshot(null);
+                Assert.Equal(expected, snapshot.metrics["messages.completed"]);
+                Assert.Equal(expected, Assert.IsType<HistogramSnapshot>(snapshot.histograms["latencyMs"]).count);
+                Assert.Equal("0", snapshot.metrics["messages.inflightAtEnd"]);
+                await Task.WhenAll(exits);
+            }
+        }
+        finally
+        {
+            pending.SetResult();
+            await measurement.PhaseTask.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+
+        async Task CompleteAsync(long ticks, Task release)
+        {
+            await release;
+            Assert.True(measurement.CompleteOperation(ticks, completedTicks: ticks + 1));
+        }
+
+        async Task ExitAsync(Task release)
+        {
+            await release;
+            measurement.HandlerExit();
+        }
+    }
+
+    [Fact]
     public async Task MeasuredPhaseSealsAtWindowEndWithAnOutstandingOperation()
     {
         var config = Config(.01) with
@@ -334,6 +389,88 @@ public sealed class HarnessContractTests
         {
             release.TrySetResult();
             await producerFinished.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+    }
+
+    [Fact]
+    public async Task ConcurrentCompletionsAtSealMatchTheAcceptedLatencySamples()
+    {
+        using var measurement = new Measurement(Config(.15), true);
+        Assert.True(measurement.Start(Trigger(measurement, "warmup", "0"), null).accepted);
+        await measurement.PhaseTask.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(measurement.Reset(Reset(measurement), null).ok);
+
+        var issued = new TaskCompletionSource<long[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sealing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseSeal = new ManualResetEventSlim();
+        measurement.SamplePublicState = () =>
+        {
+            sealing.TrySetResult();
+            if (!releaseSeal.Wait(TimeSpan.FromSeconds(5)))
+                throw new TimeoutException("The test did not release the window seal.");
+            return new { };
+        };
+
+        const int racers = 32;
+        Assert.True(measurement.Start(Trigger(measurement, "measured", "1"), () =>
+        {
+            var started = new long[racers + 3];
+            for (var i = 0; i < started.Length; i++)
+                Assert.True(measurement.BeginOperation(out started[i]));
+            Assert.True(measurement.CompleteOperation(started[0], completedTicks: started[0] + 1));
+            Assert.False(measurement.CompleteOperation(started[1], new TimeoutException(),
+                started[1] + 1));
+            issued.SetResult(started);
+            return Task.CompletedTask;
+        }).accepted);
+
+        var started = await issued.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completions = Enumerable.Range(0, racers).Select(CompleteAsync).ToArray();
+        try
+        {
+            await sealing.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            while (PerfClock.Now < measurement.EndTicks)
+                await Task.Delay(TimeSpan.FromTicks(Math.Max(1, (measurement.EndTicks - PerfClock.Now) / 100)));
+        }
+        finally
+        {
+            release.SetResult();
+            releaseSeal.Set();
+        }
+        await measurement.PhaseTask.WaitAsync(TimeSpan.FromSeconds(2));
+        var accepted = await Task.WhenAll(completions).WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.False(measurement.CompleteOperation(started[^1], new InvalidOperationException(),
+            started[^1] + 1));
+
+        var snapshot = measurement.Snapshot(null);
+        var count = 1 + accepted.Count(value => value != 0);
+        Assert.Equal(DecimalText.Of((ulong)count), snapshot.metrics["messages.completed"]);
+        Assert.Equal("1", snapshot.metrics["messages.timeout"]);
+        Assert.Equal("0", snapshot.metrics["messages.failed"]);
+        Assert.Equal(DecimalText.Of((ulong)(started.Length - count - 1)),
+            snapshot.metrics["messages.inflightAtEnd"]);
+        Assert.Single(measurement.ErrorEvidence);
+        var latency = Assert.IsType<HistogramSnapshot>(snapshot.histograms["latencyMs"]);
+        Assert.Equal(DecimalText.Of((ulong)count), latency.count);
+        Assert.Equal(DecimalText.Of((ulong)(1 + accepted.Sum())), latency.sumNs);
+        var expected = new Histogram();
+        expected.Record(1);
+        foreach (var elapsed in accepted.Where(value => value != 0))
+            expected.Record(elapsed);
+        Assert.Equal(expected.Snapshot().counts, latency.counts);
+        Assert.Equal(expected.Snapshot().overflow, latency.overflow);
+        Assert.Equal(expected.Snapshot().maxNs, latency.maxNs);
+
+        async Task<long> CompleteAsync(int i)
+        {
+            await release.Task;
+            var begin = started[i + 2];
+            var elapsed = 1L << i;
+            return measurement.CompleteOperation(begin, completedTicks:
+                Math.Min(begin + elapsed, measurement.EndTicks - 1))
+                ? Math.Min(elapsed, measurement.EndTicks - 1 - begin)
+                : 0;
         }
     }
 
