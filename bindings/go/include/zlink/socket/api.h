@@ -244,8 +244,10 @@ ZLINK_EXPORT zlink_submit_result_t zlink_send_rid (
   void *s_, const zlink_routing_id_t *target_rid_,
   zlink_msg_t *parts_, size_t part_count_, zlink_send_flags_t flags_,
   void *user_context_, zlink_completion_id_t *completion_id_out_);
-/* Copy header | payload into the UDP peer's latest-only channel queue.
- * Success means queued. Oversize returns INVALID_ARGUMENT with EMSGSIZE. */
+/* Queue header | payload in the target connection's per-channel latest-only queue.
+ * UDP uses the unreliable prefix; TCP, TLS, WS, WSS, and IPC send an ordinary
+ * length-prefixed packet. Returns OK when queued, NOT_CONNECTED if unavailable,
+ * or INVALID_ARGUMENT with EMSGSIZE when oversized (Core STREAM spec §4.1). */
 ZLINK_EXPORT zlink_submit_result_t zlink_stream_send_unreliable (
   void *stream_, const zlink_routing_id_t *target_rid_, uint8_t channel_,
   uint16_t binding_generation_, uint16_t header_length_,
