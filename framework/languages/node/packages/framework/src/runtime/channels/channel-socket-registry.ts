@@ -921,11 +921,11 @@ export class ZLinkChannelSocketRegistry {
     const peer = peers.get(routingId);
     peer?.liveness.recordReceived();
     if (received.parts.length === 0) return false;
-    const first = received.parts[0];
-    if (!isClientServerControlFrame(first.data())) return false;
+    const first = received.parts[0].data();
+    if (!isClientServerControlFrame(first)) return false;
     let reply: Buffer;
     try {
-      const record = decodeClientServerControl(first.data());
+      const record = decodeClientServerControl(first);
       if (
         record.kind === 'livenessProbe' &&
         received.parts.length === 1 &&
@@ -972,7 +972,7 @@ export class ZLinkChannelSocketRegistry {
       reply = encodeClientServerReject(1);
     }
     if (received.replyToken !== null) {
-      const message = RuntimeMessage.from(reply);
+      const message = RuntimeMessage.fromOwned(reply);
       try {
         router.reply(routingId, received.replyToken, message);
       } finally {

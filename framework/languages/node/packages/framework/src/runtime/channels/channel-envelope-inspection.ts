@@ -13,7 +13,7 @@ export function tryDecodeChannelHeader(
   parts: readonly Message[],
   flowEnabled = true
 ): ZLinkChannelEnvelopeHeader | undefined {
-  if (parts.length < 2 || parts[0].data().length === 0) {
+  if (parts.length < 2) {
     return undefined;
   }
   try {

@@ -164,7 +164,10 @@ export class ZLinkChannelRequestDispatcher {
       await appendParts(received.send(), received.parts).submit().admitted;
       return true;
     }
-    if (received.parts.length === 0 || received.parts[0].data().length === 0) {
+    if (
+      decodedHeader === undefined &&
+      (received.parts.length === 0 || received.parts[0].data().length === 0)
+    ) {
       return;
     }
     let envelope: ReturnType<typeof decodeChannelEnvelope>;
