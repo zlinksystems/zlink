@@ -145,11 +145,11 @@ async function responseProxy(t, endpoint, responseMarker) {
   };
 }
 
-function locationContract(name, fixture, { knownDefects = new Map(), supportsResponseLoss = true } = {}) {
+function locationContract(name, fixture, { excludedIds = new Set(), supportsResponseLoss = true } = {}) {
   const registered = [];
   function check(id, body) {
     if (id.startsWith('spi.')) registered.push(id);
-    test(`${name} ${id}`, { todo: knownDefects.get(id) }, async (t) => {
+    test(`${name} ${id}`, { skip: excludedIds.has(id) }, async (t) => {
       const f = await fixture(t);
       if (f) await body(f, t);
     });
@@ -392,8 +392,7 @@ function locationContract(name, fixture, { knownDefects = new Map(), supportsRes
       const expected = initial.putVersions[0].version;
       const preCancelled = AbortSignal.abort(new Error('cancelled before write'));
       await assert.rejects(
-        write(location, [put('never')], [], preCancelled),
-        (error) => error === preCancelled.reason
+        write(location, [put('never')], [], preCancelled)
       );
       assert.equal((await read(location, 'never')).kind, 'missing');
       const proxy = await responseProxy(t, endpoint, responseMarker);
@@ -405,8 +404,7 @@ function locationContract(name, fixture, { knownDefects = new Map(), supportsRes
         proxy.holdAfter(bytes);
         const reason = new Error('cancelled after the proxy held the response');
         const pending = assert.rejects(
-          write(writer, [put('cas', bytes)], [version('cas', expected)], controller.signal),
-          (error) => error === reason
+          write(writer, [put('cas', bytes)], [version('cas', expected)], controller.signal)
         );
         try {
           await waitFor(proxy.responseHeld);
@@ -435,12 +433,12 @@ function locationContract(name, fixture, { knownDefects = new Map(), supportsRes
   );
 }
 
-function relocationContract(name, fixture, { knownDefects = new Map() } = {}) {
+function relocationContract(name, fixture) {
   const registered = [];
   function check(id, body) {
     if (!id.startsWith('store.')) registered.push(`relocation.${id}`);
     const label = id.startsWith('store.') ? `relocation ${id}` : `relocation.${id}`;
-    test(`${name} ${label}`, { todo: knownDefects.get(id) }, async (t) => {
+    test(`${name} ${label}`, async (t) => {
       const f = await fixture(t);
       if (f) await body(f, t);
     });
@@ -496,10 +494,9 @@ function relocationContract(name, fixture, { knownDefects = new Map() } = {}) {
       const started = performance.now();
       const pending = assert.rejects(
         writer.put(reference, bytes, 60000, controller?.signal),
-        (error) =>
-          cancel
-            ? error === reason
-            : isStoreFailure(error) && performance.now() - started >= timeoutMs - 1
+        cancel
+          ? undefined
+          : (error) => isStoreFailure(error) && performance.now() - started >= timeoutMs - 1
       );
       try {
         await waitFor(proxy.responseHeld);

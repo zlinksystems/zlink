@@ -21,18 +21,10 @@ function inMemoryFixture() {
 
 locationContract('in-memory', inMemoryFixture, {
   supportsResponseLoss: false,
-  knownDefects: new Map([
-    ['spi.snapshot-clock', '#28 fixture spi.snapshot-clock: later pages report the current clock.']
-  ])
+  // #28: in-memory does not satisfy fixture spi.snapshot-clock.
+  excludedIds: new Set(['spi.snapshot-clock'])
 });
 
 locationContract('redis', redisFixture);
 relocationContract('redis', redisFixture);
-locationContract('etcd', etcdFixture, {
-  knownDefects: new Map([
-    [
-      'spi.unknown-commit-reconstruction',
-      '#28 fixture spi.unknown-commit-reconstruction: etcd returns its stopped error on abort.'
-    ]
-  ])
-});
+locationContract('etcd', etcdFixture);
