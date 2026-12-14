@@ -19,6 +19,7 @@ set(unittests
     unittest_zmp_engine_controls
     unittest_pubsub_raw_hwm
     unittest_ws_transport_config
+    unittest_poller_progress_under_ready_input
     unittest_single_lane_accounting
     unittest_submit_errors
     unittest_submit_retry

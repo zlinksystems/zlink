@@ -40,54 +40,29 @@ void zlink::poller_base_t::cancel_timer (i_poll_events *sink_, int id_)
             return;
         }
 
-    //  We should generally never get here. Calling 'cancel_timer ()' on
-    //  an already expired or canceled timer (or even worse - on a timer which
-    //  never existed, supplying bad sink_ and/or id_ values) does not make any
-    //  sense.
-    //  But in some edge cases this might happen. As described in issue #3645
-    //  `timer_event ()` call from `execute_timers ()` might call `cancel_timer ()`
-    //  on already canceled (deleted) timer.
-    //  As soon as that is resolved an 'assert (false)' should be put here.
+    //  A timer callback can cancel an entry that was already removed (#3645).
 }
 
-uint64_t zlink::poller_base_t::execute_timers ()
+void zlink::poller_base_t::execute_one_timer ()
 {
-    //  Fast track.
+    if (next_timer_delay_ms () != 0)
+        return;
+
+    const timers_t::iterator it = _timers.begin ();
+    const timer_info_t timer = it->second;
+    //  The callback can cancel or register timers, including this timer.
+    _timers.erase (it);
+    timer.sink->timer_event (timer.id);
+}
+
+uint64_t zlink::poller_base_t::next_timer_delay_ms ()
+{
     if (_timers.empty ())
-        return 0;
+        return UINT64_MAX;
 
-    //  Get the current time.
-    const uint64_t current = _clock.now_ms ();
-
-    //  Execute the timers that are already due.
-    uint64_t res = 0;
-    timer_info_t timer_temp;
-    timers_t::iterator it;
-
-    do {
-        it = _timers.begin ();
-
-        //  If we have to wait to execute the item, same will be true for
-        //  all the following items because multimap is sorted. Thus we can
-        //  stop checking the subsequent timers.
-        if (it->first > current) {
-            res = it->first - current;
-            break;
-        }
-
-        //  Save and remove the timer because timer_event() call might delete
-        //  exactly this timer and then the iterator will be invalid.
-        timer_temp = it->second;
-        _timers.erase (it);
-
-        //  Trigger the timer.
-        timer_temp.sink->timer_event (timer_temp.id);
-
-    } while (!_timers.empty ());
-
-    //  Return the time to wait for the next timer (at least 1ms), or 0, if
-    //  there are no more timers.
-    return res;
+    const uint64_t expiration = _timers.begin ()->first;
+    const uint64_t now = _clock.now_ms ();
+    return expiration > now ? expiration - now : 0;
 }
 
 zlink::worker_poller_base_t::worker_poller_base_t (const thread_ctx_t &ctx_) : _ctx (ctx_)

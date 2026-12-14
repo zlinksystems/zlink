@@ -67,15 +67,20 @@ slot registry에 등록되어 command routing에 쓰인다.
 
 ### 3.1 이벤트 루프
 
-각 I/O thread는 Boost ASIO 기반 poller(`asio_poller.cpp`)를 소유한다. `poller_t::loop()`의
-메인 루프는 다음 사이클을 반복한다.
+각 I/O thread는 Boost.Asio 기반 poller(`asio_poller.cpp`)를 소유한다. `asio_poller_t::loop()`는
+다음 순서로 실행한다.
 
-1. 만료된 timer를 실행한다.
-2. non-blocking `io_context.poll()`로 준비된 I/O 이벤트를 한 번에 배치 처리한다 —
-   throughput을 높이기 위해서다.
-3. 준비된 이벤트가 없으면 `io_context.run_for(≤100ms)`로 최대 100ms blocking한다 —
-   busy-wait CPU 소비를 방지하기 위해서다.
-4. 폐기된 poll entry를 정리하고 1로 돌아간다.
+1. Core poller timer 중 만료 시각이 가장 이른 항목이 만료됐으면, 저장소에서 꺼내 실행한다.
+2. `io_context.poll_one()`으로 준비된 Asio handler를 최대 하나 실행한다. I/O 완료와 mailbox
+   command를 처리하는 handler가 같은 `io_context`에서 실행된다.
+3. 준비된 handler가 없으면 timer 저장소의 첫 항목을 다시 확인한다. 이미 만료된 항목이 있으면
+   대기 없이 다음 회전을 시작한다. 그 외에는 `io_context.run_one_for()`로 다음 timer가 만료될
+   때까지 최대 100 ms 대기한다. 등록된 timer가 없으면 최대 100 ms 대기한다. Handler 하나가
+   실행되면 대기를 마친다.
+4. 진행 중인 callback이 없는 폐기된 poll entry를 정리하고 1로 돌아간다.
+
+Core timer 또는 Asio handler에서 poller를 중지하면 새 회전을 시작하지 않는다. 회전을 마친 뒤
+`io_context.restart()`와 `io_context.poll()`로 남은 Asio handler를 실행한다.
 
 ### 3.2 Socket I/O 처리
 
