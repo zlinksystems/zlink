@@ -125,15 +125,25 @@ TEST (ActorHeaderAllocations, MeshBoundSessionPushDoesNotCopyOrRetainSubmission)
     };
     (void) submit (false);
     auto state = gateway.weak_state ().lock ();
-    // The gateway lane returns the retained sink through a future. Count that
-    // lookup separately so the expected C++ allocation count follows the STL.
+    // The lane returns the sink through a future. The sink builds and moves an
+    // empty-metadata STREAM header into the writer. Both costs follow the STL.
     const auto lane_allocations = count_allocations ([&] {
         const auto sink = state->sync ([&] { return state->bound_session_sinks.at (actor_id); });
         EXPECT_TRUE (sink);
     });
-    std::cout << "bound Session gateway lane allocations: " << lane_allocations << '\n';
+    std::string packet_name (120, 'p');
+    std::optional<detail::stream_header_t> writer_header;
+    const auto header_allocations = count_allocations ([&] {
+        detail::stream_header_t header (
+          detail::stream_message_kind_t::send, fw::stream_codec_t::json,
+          detail::stream_header_flags_t::none, std::nullopt, std::move (packet_name));
+        writer_header.emplace (std::move (header));
+    });
+    ASSERT_EQ (writer_header->packet_name (), std::string (120, 'p'));
+    std::cout << "bound Session gateway lane allocations: " << lane_allocations
+              << " STREAM header allocations: " << header_allocations << '\n';
     for (int repeat = 0; repeat != 16; ++repeat) {
-        EXPECT_EQ (submit (true), lane_allocations);
+        EXPECT_EQ (submit (true), lane_allocations + header_allocations);
         auto call = gateway.actor_context (actor).bound_session ().send (std::string ("push"));
         call.unreliable (17).async ().result ().value ();
     }
@@ -250,14 +260,23 @@ TEST (ActorHeaderAllocations, BoundSessionIngressRejectsPartCountWithoutCppAlloc
       "bound-session:actor", mesh::service_mailbox_domain_t::application,
       {head.copy (), protocol::encode_application_payload_message (application)}, source,
       std::nullopt, 2);
-    std::optional<protocol::bound_session_send_t> decoded;
-    const auto head_allocations = count_allocations ([&] {
-        decoded.emplace (protocol::decode_bound_session_send (protocol::message_bytes (head)));
+    // Owning the two decoded headers can allocate even with empty STREAM
+    // metadata. Measure that cost with a borrowed body and inline storage.
+    const auto wire = protocol::message_bytes (record.parts ().back ());
+    const auto frame_view = protocol::decode_application_frame (wire);
+    ASSERT_TRUE (frame_view);
+    std::optional<mesh::service_mailbox_application_t::bound_session_push_t> decoded;
+    const auto header_allocations = count_allocations ([&] {
+        auto send = protocol::decode_bound_session_send (protocol::message_bytes (head));
+        auto [header, payload] = detail::stream_runtime_t::decode_frame_view (*frame_view, false);
+        decoded.emplace (mesh::service_mailbox_application_t::bound_session_push_t{
+          std::move (send), std::move (header),
+          static_cast<std::size_t> (payload.data () - wire.data ()), payload.size ()});
     });
-    ASSERT_TRUE (decoded);
+    ASSERT_EQ (decoded->payload_size, body.size ());
     bool accepted = false;
     EXPECT_EQ (count_allocations ([&] { accepted = record.decode_bound_session_push (2, false); }),
-               head_allocations);
+               header_allocations);
     ASSERT_TRUE (accepted);
     EXPECT_TRUE (record.application.bound_session_push ());
 }
