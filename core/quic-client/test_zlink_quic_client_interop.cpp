@@ -62,8 +62,8 @@ constexpr size_t packet_prefix = 6;
 constexpr int silent_stream_observation_ms = 100;
 constexpr size_t mib = 1024 * 1024;
 constexpr size_t receive_window = 8192000;
-// Expected queue cost on the Linux test ABI: 48-byte node plus 42 bytes
-// for the two allocation headers and size-class padding.
+// Expected receive cost on the Linux test ABI: 48-byte node plus a
+// 42-byte allowance for allocator overhead and size-class padding.
 constexpr size_t reliable_frame_overhead = 90;
 
 tls_test_files_t certificates;
@@ -768,8 +768,7 @@ void test_receive_window_rss ()
             static_cast<unsigned long long> (drops));
     report_rss ("both-full", baseline, reliable_wire + slots * (packet_prefix + body.size ()));
 
-    // One poll drains the existing FIFO under the client mutex. Anything
-    // enabled by its credit update can only arrive after this snapshot.
+    // One poll snapshots the existing FIFO. Release returns the reliable credit.
     std::vector<zlink_quic_packet_event> queued (slots + 16);
     const auto count = zlink_quic_client_poll_packet (client, queued.data (), queued.size ());
     TEST_ASSERT_EQUAL_UINT64 (slots + reliable_frames, count);
@@ -829,18 +828,26 @@ void test_empty_frame_rss ()
     // the admitted probe. Give the probe time to advance on loopback.
     msleep (50);
     report_rss ("empty-full", baseline, window_bytes);
-    // Allocate the output after sampling. One call snapshots the exact
-    // number that fit before returning any credit.
+    // Allocate the output after sampling. The polled window stays charged
+    // while the application holds the events.
     std::unique_ptr<zlink_quic_packet_event[]> events (
       new zlink_quic_packet_event[frame_count + 1]);
     const auto count = zlink_quic_client_poll_packet (client, events.get (), frame_count + 1);
     TEST_ASSERT_EQUAL_UINT64 (frame_count, count);
+    // The admitted probe can arrive only if poll returned credit prematurely.
+    TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_wait (client, wait_ms));
     for (size_t i = 0; i < count; ++i) {
         TEST_ASSERT_EQUAL_INT (ZLINK_QUIC_MESSAGE, events[i].event.type);
         TEST_ASSERT_EQUAL_UINT64 (packet_prefix, events[i].event.len);
         zlink_quic_event_release (&events[i].event);
     }
     events.reset ();
+    TEST_ASSERT_EQUAL_INT (1, zlink_quic_client_wait (client, wait_ms));
+    zlink_quic_packet_event resumed;
+    TEST_ASSERT_EQUAL_UINT64 (1, zlink_quic_client_poll_packet (client, &resumed, 1));
+    TEST_ASSERT_EQUAL_INT (ZLINK_QUIC_MESSAGE, resumed.event.type);
+    TEST_ASSERT_EQUAL_UINT64 (packet_prefix, resumed.event.len);
+    zlink_quic_event_release (&resumed.event);
     printf ("V9 empty frames at window=%zu\n", count);
     wait_server_writable (rid, id);
     report_rss ("empty-drained", baseline, 0);
