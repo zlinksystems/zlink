@@ -8,7 +8,7 @@ mod send_phase;
 pub use measurement::*;
 pub use send_phase::*;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::future::Future;
 use std::io;
 use std::marker::PhantomData;
@@ -339,43 +339,31 @@ macro_rules! perf_submit_measurement_async {
     }};
 }
 
-type RoutedReplyFuture = Pin<Box<dyn Future<Output = (Vec<u8>, Result<(), SubmitError>)>>>;
+type RoutedReplyFuture = Pin<Box<dyn Future<Output = Result<(), SubmitError>> + Send>>;
 
-/// A blocked route retains its replies in receive order while other routes
-/// continue submitting through the same completion poller.
+/// Submits every received reply immediately and tracks backpressured
+/// admissions independently through the shared completion poller.
 pub struct RoutedReplySender {
-    waiting: HashMap<Vec<u8>, VecDeque<Received>>,
     active: ConcurrentTasks<RoutedReplyFuture>,
 }
 
 impl RoutedReplySender {
     pub fn new() -> Self {
         Self {
-            waiting: HashMap::new(),
             active: ConcurrentTasks::new(0),
         }
     }
 
     pub fn enqueue(&mut self, received: Received) {
         self.advance();
-        let route = *received.routing_id().expect("routed reply source");
-        if let Some(queue) = self.waiting.get_mut(route.as_bytes()) {
-            queue.push_back(received);
-        } else if let Some(admitted) = Self::submit(received) {
-            self.wait_on_route(route.as_bytes().to_vec(), VecDeque::new(), admitted);
+        if let Some(admitted) = Self::submit(received) {
+            self.active.push(admitted);
         }
     }
 
     pub fn advance(&mut self) {
-        for (_, (route, result)) in self.active.poll_ready() {
+        for (_, result) in self.active.poll_ready() {
             Self::check_result(result);
-            let mut queue = self.waiting.remove(&route).expect("blocked route");
-            while let Some(received) = queue.pop_front() {
-                if let Some(admitted) = Self::submit(received) {
-                    self.wait_on_route(route, queue, admitted);
-                    break;
-                }
-            }
         }
     }
 
@@ -397,19 +385,6 @@ impl RoutedReplySender {
                 None
             }
         }
-    }
-
-    fn wait_on_route(
-        &mut self,
-        route: Vec<u8>,
-        queue: VecDeque<Received>,
-        admitted: Pin<Box<dyn Future<Output = Result<(), SubmitError>> + Send>>,
-    ) {
-        self.waiting.insert(route.clone(), queue);
-        self.active.push(Box::pin(async move {
-            let result = admitted.await;
-            (route, result)
-        }));
     }
 
     fn check_result(result: Result<(), SubmitError>) {
