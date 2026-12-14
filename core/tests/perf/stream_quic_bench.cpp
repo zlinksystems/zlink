@@ -140,6 +140,7 @@ struct options
     int port = 0x3508;
     int control_port = 0;
     int connections = 10000;
+    int server_cap = 0;
     int cycles = 1;
     int seed = 85;
     int timeout_ms = 0;
@@ -200,6 +201,7 @@ options parse (int argc, char **argv)
         } else if (name == "--port") o.port = positive (value);
         else if (name == "--control-port") o.control_port = positive (value);
         else if (name == "--connections") o.connections = positive (value);
+        else if (name == "--server-cap") o.server_cap = positive (value);
         else if (name == "--cycles") o.cycles = positive (value);
         else if (name == "--seed") o.seed = positive (value);
         else if (name == "--timeout-ms") o.timeout_ms = positive (value);
@@ -218,6 +220,11 @@ options parse (int argc, char **argv)
              && o.frame >= 10 && o.frame <= 65536 && o.frame <= o.sndhwm
              && o.frame <= o.rcvhwm && (o.scenario == "cycles" || o.cycles == 1),
            "invalid connection count, cycle count, or frame/HWM");
+    check (!o.server_cap || (o.server && !o.tls && o.accepts_refused ()
+                             && o.server_cap < o.connections),
+           "--server-cap requires a QUIC term/churn server and a cap below --connections");
+    if (!o.server_cap)
+        o.server_cap = o.connections;
     if (!o.timeout_ms)
         o.timeout_ms = phase_timeout_base_ms + o.connections * phase_timeout_ms_per_connection;
     check (!o.tls || o.pressure (), "TLS is available for V9");
@@ -401,7 +408,7 @@ struct core_socket
         set (ZLINK_OPT_TLS_KEY, o.key.data (), o.key.size ());
         if (!o.tls)
             check (zlink_set_stream_option (socket, ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS,
-                                            &o.connections, sizeof o.connections)
+                                            &o.server_cap, sizeof o.server_cap)
                      == ZLINK_CONFIG_OK, "UDP_MAX_CONNECTIONS");
         zlink_socket_monitor_open_options_t m = {};
         m.monitor_hwm_bytes = monitor_hwm_bytes;

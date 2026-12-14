@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$Bench,
     [Parameter(Mandatory)][string]$Artifact,
-    [switch]$NoEtw
+    [switch]$NoEtw,
+    [switch]$RefusalProbe
 )
 
 $ErrorActionPreference = 'Stop'
@@ -35,12 +36,15 @@ function Read-Counter($Sample, $Column) {
     return $value
 }
 
-function Test-OpeningOutcomes($Scenario, $Path, $Target, [switch]$RequireComplete) {
+function Test-OpeningOutcomes($Scenario, $Path, $Target, [switch]$RequireComplete, [int]$ExpectedConnected = 0) {
     $rows = @(Get-Content -LiteralPath $Path | Where-Object { $_ -like 'opening_outcomes,*' })
     if ($rows.Count -eq 1 -and $rows[0] -match '^opening_outcomes,1,(\d+),(\d+)$') {
         $connected = [long]$Matches[1]
         $refused = [long]$Matches[2]
         if ($connected + $refused -eq $Target) {
+            if ($ExpectedConnected -gt 0 -and $connected -ne $ExpectedConnected) {
+                throw "$Scenario connected=$connected refused=$refused, expected connected=$ExpectedConnected refused=$($Target - $ExpectedConnected)"
+            }
             return "$Scenario connected=$connected refused=$refused"
         }
     }
@@ -195,6 +199,14 @@ $port = 13512
 $failures = @()
 "etw_enabled=$(!$NoEtw)" | Add-Content -LiteralPath "$Artifact/bench-summary.txt"
 $scenarios = @('handshake', 'term', 'limit', 'churn')
+$serverCap = 0
+if ($RefusalProbe) {
+    # Keep 900 peers live for termination and churn. With no closes during opening,
+    # the other 100 attempts exceed the Core cap without relying on runner load.
+    $connections = 1000
+    $serverCap = 900
+    $scenarios = @('term', 'churn')
+}
 foreach ($scenario in $scenarios) {
     $controlPort = $port + 1
     $common = @($scenario, '--host', '127.0.0.1', '--connections', "$connections", '--seed', '85',
@@ -202,6 +214,7 @@ foreach ($scenario in $scenarios) {
     $port += 2
     $serverArgs = @('server') + $common + @('--cert', 'core/tests/certs/gen/server.crt',
         '--key', 'core/tests/certs/gen/server.key')
+    if ($RefusalProbe) { $serverArgs += @('--server-cap', "$serverCap") }
     $clientArgs = @('client') + $common + @('--cert', 'core/tests/certs/gen/ca.crt')
     $serverCsv = "$Artifact/$scenario-server.csv"
     $clientCsv = "$Artifact/$scenario-client.csv"
@@ -242,7 +255,8 @@ foreach ($scenario in $scenarios) {
         if ($scenario -in @('term', 'churn')) {
             try {
                 $cleanExit = $server.ExitCode -eq 0 -and $client.ExitCode -eq 0
-                Test-OpeningOutcomes $scenario $clientCsv $connections -RequireComplete:$cleanExit |
+                Test-OpeningOutcomes $scenario $clientCsv $connections -RequireComplete:$cleanExit `
+                    -ExpectedConnected $serverCap |
                     Tee-Object -FilePath "$Artifact/bench-summary.txt" -Append
             } catch {
                 $failures += "$scenario $($_.Exception.Message)"
