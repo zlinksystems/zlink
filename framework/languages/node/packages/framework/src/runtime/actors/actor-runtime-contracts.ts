@@ -1,3 +1,4 @@
+import type { DefaultZLinkActorContext } from './actor-context';
 import type { ZLinkProviderResolver } from '../../contracts/Common/ZLinkProviderResolver';
 import type {
   RoutingId,
@@ -102,7 +103,15 @@ export interface ZLinkActorRuntimeLocationLookup {
   resolveActorRef(actorId: string, signal?: AbortSignal): Promise<ActorRef | undefined>;
 }
 
-export type ZLinkActorBoundSessionFactory = (actorId: string) => ZLinkBoundSession;
+export interface ZLinkBoundSessionActorOwner {
+  readonly state: ZLinkActorRuntimeState;
+  readonly context: DefaultZLinkActorContext;
+}
+
+export type ZLinkActorBoundSessionFactory = (
+  actorId: string,
+  owner: ZLinkBoundSessionActorOwner
+) => ZLinkBoundSession;
 
 export interface ZLinkActorJoinCoordinator {
   /**
