@@ -830,6 +830,79 @@ final class ZLinkBoundSessionSendCallContractTest {
                                                                                         "relocation-source"))));
     }
 
+    @Test
+    void relocationAbortPreservesBoundPushAndCommittedRetirementRejectsSubmissions()
+            throws Exception {
+        var sends = new AtomicInteger();
+        var closeRequests = new AtomicInteger();
+        var node =
+                spotNode(
+                        sends,
+                        sends,
+                        CompletableFuture.completedFuture(null),
+                        new AtomicBoolean(true),
+                        closeRequests,
+                        new CompletableFuture<>(),
+                        CompletableFuture.completedFuture(null));
+        var actors =
+                new ZLinkActorRuntime(
+                        node,
+                        Map.of("probe", ProbeFactory.class),
+                        Map.of(),
+                        Duration.ofSeconds(1),
+                        Duration.ofSeconds(1),
+                        new ZLinkJsonMessageSerializer(),
+                        ZLinkHandlerActivator.reflection(),
+                        ZLinkStreamCodec.RAW,
+                        unusedAdmission());
+        String actorId = "committed-relocation-source";
+        try {
+            var actor =
+                    actors.getOrCreateLocalActor(actorId, ZLinkActor.class)
+                            .toCompletableFuture()
+                            .join()
+                            .orElseThrow();
+            var ref = actors.currentRef(actor);
+            var route = node.boundSessionRoute(ref).orElseThrow();
+            actors.bindNativeSession(
+                            actor, node, ref, route.sessionOwnerNodeRid(), route.sessionRid())
+                    .toCompletableFuture()
+                    .join();
+            var session = actor.context().boundSession();
+            var lane = actors.actorRelocationLaneAsync(actorId).toCompletableFuture().join();
+
+            var abortedSeal = lane.trySealRelocation().toCompletableFuture().join().orElseThrow();
+            assertTrue(
+                    actors.abortActorRelocationAsync(actorId, abortedSeal)
+                            .toCompletableFuture()
+                            .join());
+            session.send("after-abort").submit().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertEquals(1, sends.get());
+
+            var committedSeal = lane.trySealRelocation().toCompletableFuture().join().orElseThrow();
+            var commit =
+                    actors.retainActorRelocationCommitAsync(actorId, committedSeal)
+                            .toCompletableFuture()
+                            .join()
+                            .orElseThrow();
+            commit.capture().toCompletableFuture().join();
+            commit.complete().toCompletableFuture().join();
+            actors.retireCommittedRelocationSource(actorId)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            assertTrue(actors.localActor(actorId).isEmpty());
+
+            assertAll(
+                    () -> assertPushFailure(ZLinkFrameworkErrorKind.UNAVAILABLE, session, -1),
+                    () -> assertPushFailure(ZLinkFrameworkErrorKind.UNAVAILABLE, session, 7),
+                    () -> assertDisconnectFailure(ZLinkFrameworkErrorKind.UNAVAILABLE, session),
+                    () -> assertEquals(1, sends.get()),
+                    () -> assertEquals(0, closeRequests.get()));
+        } finally {
+            actors.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
     private static void verifyRetiredPushes(
             String actorId,
             ZLinkFrameworkErrorKind expected,
