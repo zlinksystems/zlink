@@ -24,7 +24,7 @@
     },
     {
       "path": "include/zlink/socket/api.h",
-      "sha256": "673bf07e5f5dd1a364e933cdd46e61aaf67afcea0ee64f1e1b870103ef36c67d"
+      "sha256": "96eeff02ed1f5eda9bc2c285e13772137bc7a2784f2dc97838aa05eaf4b1efe7"
     },
     {
       "path": "include/zlink_enum.h",
