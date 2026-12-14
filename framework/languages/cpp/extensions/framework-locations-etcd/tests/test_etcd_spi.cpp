@@ -62,8 +62,7 @@ location_spi_fixture_t etcd_location ()
 }
 
 INSTANTIATE_TEST_SUITE_P (Etcd, LocationSpiContract, testing::Values (&etcd_location));
-// #28 spi.cursor-page-bounds: the base etcd provider throws for malformed cursors (test-etcd-spi.log).
-GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST (LocationCursorPageBoundsContract);
+INSTANTIATE_TEST_SUITE_P (Etcd, LocationCursorPageBoundsContract, testing::Values (&etcd_location));
 INSTANTIATE_TEST_SUITE_P (Etcd, LocationSnapshotClockContract, testing::Values (&etcd_location));
 INSTANTIATE_TEST_SUITE_P (Etcd, LocationUnknownCommitContract, testing::Values (&etcd_location));
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST (RelocationSpiContract);

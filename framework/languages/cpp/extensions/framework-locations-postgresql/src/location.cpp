@@ -511,9 +511,6 @@ task_t<store_scan_result_t> postgresql_location_store_t::scan (store_scan_reques
     validate_scan_request (request);
     const auto start = monotonic_t::now ();
     const auto deadline = deadline_after (start, _impl->db.timeout);
-    if (request.cursor && !valid_scan_cursor (request.cursor->value))
-        return _impl->submit<store_scan_result_t> (
-          deadline, [] { return store_scan_result_t{store_scan_expired_t{}}; });
     return _impl->submit<store_scan_result_t> (
       deadline, [self = _impl.get (), start, deadline, request = std::move (request)] {
           return self->scan (request, start, deadline);

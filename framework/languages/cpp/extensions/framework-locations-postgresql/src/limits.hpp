@@ -18,7 +18,6 @@ inline constexpr auto key_bytes = runtime::location_store_limits::key_bytes;
 inline constexpr auto value_bytes = runtime::location_store_limits::value_bytes;
 inline constexpr std::size_t scan_page_bytes = 4u * 1024u * 1024u;
 inline constexpr std::size_t scan_page_items = 1000;
-inline constexpr std::size_t scan_cursor_bytes = 4096;
 inline constexpr std::size_t scan_item_overhead = 128;
 inline constexpr std::size_t relocation_reference_bytes =
   runtime::protocol::relocationReferenceBytes;
@@ -50,12 +49,8 @@ inline void validate_scan_request (const store_scan_request_t &request)
         || !zlink::framework::detail::is_valid_utf8 (request.prefix) || request.limit == 0
         || request.limit > scan_page_items)
         throw std::invalid_argument ("Invalid Location Store scan request.");
-}
-
-inline bool valid_scan_cursor (std::string_view cursor)
-{
-    return !cursor.empty () && cursor.size () <= scan_cursor_bytes
-           && zlink::framework::detail::is_valid_utf8 (cursor);
+    if (request.cursor)
+        runtime::location_store_limits::validate_scan_cursor (request.cursor->value);
 }
 
 inline constexpr std::size_t encoded_scan_item_bytes (std::size_t key, std::size_t value)

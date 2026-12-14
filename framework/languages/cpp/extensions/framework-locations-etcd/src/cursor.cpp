@@ -138,8 +138,6 @@ cursor_t::encode (const snapshot_t &snapshot, std::string_view ns, std::string_v
 std::optional<snapshot_t>
 cursor_t::decode (std::string_view value, std::string_view ns, std::string_view prefix) const
 {
-    if (value.size () > 4096)
-        return std::nullopt;
     const auto decoded = unbase64 (value);
     if (!decoded || decoded->size () < 32)
         return std::nullopt;

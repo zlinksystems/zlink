@@ -309,16 +309,16 @@ class LocationCursorPageBoundsContract : public LocationSpiContract
 // spi.cursor-page-bounds — Location SPI §5:203-219, §10:422-437.
 TEST_P (LocationCursorPageBoundsContract, CursorPageBounds)
 {
-    EXPECT_TRUE (std::holds_alternative<store_scan_expired_t> (
-      store->scan ({.cursor = store_scan_cursor_t{}}).result ().value ()));
+    EXPECT_THROW (store->scan ({.cursor = store_scan_cursor_t{}}), std::invalid_argument);
+    EXPECT_THROW (
+      store->scan ({.cursor = store_scan_cursor_t{std::string (scan_cursor_bytes + 1, 'x')}}),
+      std::invalid_argument);
     EXPECT_TRUE (std::holds_alternative<store_scan_expired_t> (
       store->scan ({.cursor = store_scan_cursor_t{std::string (scan_cursor_bytes, 'x')}})
         .result ()
         .value ()));
     EXPECT_TRUE (std::holds_alternative<store_scan_expired_t> (
-      store->scan ({.cursor = store_scan_cursor_t{std::string (scan_cursor_bytes + 1, 'x')}})
-        .result ()
-        .value ()));
+      store->scan ({.cursor = store_scan_cursor_t{"invalid cursor"}}).result ().value ()));
 
     const auto verify_pages = [&] (std::string_view prefix, const scan_contents_t &expected) {
         scan_contents_t contents;
