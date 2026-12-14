@@ -110,6 +110,14 @@ add_cpp_multi_server_bench(cpp_comp_src_stream_server
   "${PERF_ROOT_DIR}/multi/src/perf_stream_server.cpp")
 configure_perf_target(cpp_comp_src_stream_server "multi")
 
+if(UNIX AND NOT APPLE)
+  add_executable(cpp_binding_stream_comparison
+    "${PERF_ROOT_DIR}/comparison/stream_comparison.cpp")
+  configure_perf_target(cpp_binding_stream_comparison "comparison")
+  set_target_properties(cpp_binding_stream_comparison PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+endif()
+
 # Multi client suite
 add_cpp_multi_client_bench(cpp_comp_src_dealer_dealer_client
   "${PERF_ROOT_DIR}/multi/src/perf_dealer_dealer_client.cpp")
