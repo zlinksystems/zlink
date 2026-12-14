@@ -153,6 +153,8 @@ int main (int argc, char **argv)
     if (descriptor_unavailable_replacement_records_drop () != 0)
         return 202;
     metric_test::provider_t metric_provider;
+    if (argc == 2 && std::string_view (argv[1]) == "--stream-send-after-listener-stop")
+        return stream_send_after_listener_stop_is_shutting_down ();
     if (argc == 2 && std::string_view (argv[1]) == "--stream-close-completion")
         return stream_close_completion (metric_provider, false, false);
     if (argc == 2 && std::string_view (argv[1]) == "--stream-close-from-connected")

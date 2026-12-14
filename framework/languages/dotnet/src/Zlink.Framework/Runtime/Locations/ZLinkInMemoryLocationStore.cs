@@ -538,7 +538,7 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
         descriptor with
         {
             ChannelWeights = descriptor
-                .ChannelWeights.OrderBy(static pair => pair.Key, Utf8StringComparer.Instance)
+                .ChannelWeights.OrderBy(static pair => pair.Key, ZLinkUtf8ByteComparer.Instance)
                 .ToDictionary(
                     static pair => pair.Key,
                     static pair => pair.Value,
@@ -546,7 +546,7 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
                 ),
             ObjectCapabilities = descriptor
                 .ObjectCapabilities.OrderBy(static capability => capability.ObjectKind)
-                .ThenBy(static capability => capability.StableType, Utf8StringComparer.Instance)
+                .ThenBy(static capability => capability.StableType, ZLinkUtf8ByteComparer.Instance)
                 .ToArray(),
         };
 
@@ -671,25 +671,6 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
                 $"{name} must be non-empty UTF-8 text of at most {byte.MaxValue} bytes without NUL.",
                 name
             );
-    }
-
-    private sealed class Utf8StringComparer : IComparer<string>
-    {
-        internal static Utf8StringComparer Instance { get; } = new();
-
-        public int Compare(string? left, string? right)
-        {
-            if (ReferenceEquals(left, right))
-                return 0;
-            if (left is null)
-                return -1;
-            if (right is null)
-                return 1;
-            return System
-                .Text.Encoding.UTF8.GetBytes(left)
-                .AsSpan()
-                .SequenceCompareTo(System.Text.Encoding.UTF8.GetBytes(right));
-        }
     }
 
     public ValueTask<ZLinkOwnerLeaseClaimResult> ClaimOwnerLeaseAsync(

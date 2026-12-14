@@ -1,4 +1,6 @@
+using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Tests;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -7,6 +9,55 @@ public sealed class InMemoryLocationStoreTests
     private const string OwnerA = "owner-a";
     private const string OwnerB = "owner-b";
     private static readonly TimeSpan LeaseTtl = TimeSpan.FromSeconds(15);
+
+    [Fact]
+    public Task ProviderScanReturnsKeysInUtf8ByteOrder() =>
+        ProviderSpiContract.VerifyScanKeyOrderAsync(new ZLinkInMemoryProviderLocationStore());
+
+    [Fact]
+    public async Task ScanPagesKeepTheSnapshotClockAndExpiredItems()
+    {
+        var time = new ManualTimeProvider();
+        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var prefix = "spi.snapshot-clock/" + Guid.NewGuid().ToString("N") + "/";
+        var first = new ZLinkStoreKey(prefix + "a");
+        var second = new ZLinkStoreKey(prefix + "b");
+        var third = new ZLinkStoreKey(prefix + "c");
+        await store.WriteAsync(
+            new(
+                [],
+                [
+                    new ZLinkStoreMutation.Put(first, "first"u8.ToArray(), null),
+                    new ZLinkStoreMutation.Put(second, "second"u8.ToArray(), null),
+                    new ZLinkStoreMutation.Put(third, "third"u8.ToArray(), TimeSpan.FromSeconds(1)),
+                ]
+            )
+        );
+
+        var page1 = Assert
+            .IsType<ZLinkStoreScanResult.Page>(await store.ScanAsync(new(prefix, null, 1)))
+            .Value;
+        Assert.Equal(first, Assert.Single(page1.Items).Key);
+        var snapshotNow = page1.StoreNow;
+
+        time.Advance(TimeSpan.FromSeconds(2));
+        Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(third));
+
+        var page2 = Assert
+            .IsType<ZLinkStoreScanResult.Page>(
+                await store.ScanAsync(new(prefix, page1.NextCursor, 1))
+            )
+            .Value;
+        var page3 = Assert
+            .IsType<ZLinkStoreScanResult.Page>(
+                await store.ScanAsync(new(prefix, page2.NextCursor, 1))
+            )
+            .Value;
+        Assert.Equal(second, Assert.Single(page2.Items).Key);
+        Assert.Equal(third, Assert.Single(page3.Items).Key);
+        Assert.Equal(snapshotNow, page2.StoreNow);
+        Assert.Equal(snapshotNow, page3.StoreNow);
+    }
 
     [Fact]
     public async Task EmptyCreationRequestExistsUntilAbort()

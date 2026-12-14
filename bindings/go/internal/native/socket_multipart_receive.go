@@ -4,28 +4,95 @@ package native
 
 /*
 #include <stdint.h>
-#include <stdlib.h>
+#include <stdbool.h>
 #include "zlink.h"
 
-#cgo nocallback go_adopt_received_slot
+enum { GO_RECV_SKIP_CLOSE, GO_RECV_CLOSE, GO_RECV_CLOSE_FAILED };
 
 typedef struct {
-    zlink_config_result_t result;
+    zlink_msg_t msg;
     void *data;
     size_t size;
+    size_t inline_offset;
+    int close_state;
 } go_received_slot_t;
 
-static inline go_received_slot_t go_adopt_received_slot(
-    zlink_msg_t *dest, zlink_msg_t *parts, size_t count, size_t index) {
-    go_received_slot_t slot = {zlink_msg_adopt(dest, &parts[index]), NULL, 0};
-    if (slot.result == ZLINK_CONFIG_OK) {
-        slot.size = zlink_msg_size(dest);
-        if (slot.size != 0)
-            slot.data = zlink_msg_data(dest);
-        if (index + 1 == count)
-            zlink_multipart_close(parts, count);
+typedef struct {
+    zlink_routing_id_t source;
+    zlink_reply_token_t token;
+    uint64_t generation;
+    size_t count;
+    size_t topic_size;
+    zlink_config_result_t adopt_result;
+    size_t adopt_failure_index;
+} go_recv_record_t;
+
+// All pointers are borrowed for the duration of one receive attempt.
+#cgo noescape go_recv_record
+#cgo nocallback go_recv_record
+static inline zlink_recv_result_t go_recv_record(
+    void *socket, bool routed, char *topic, size_t topic_capacity,
+    zlink_msg_t *parts, go_received_slot_t *slots, size_t capacity,
+    size_t previous, zlink_recv_flags_t flags, go_recv_record_t *record) {
+    for (size_t i = 0; i < previous; ++i) {
+        if (slots[i].close_state == GO_RECV_CLOSE &&
+            zlink_msg_close(&slots[i].msg) != ZLINK_CONFIG_OK)
+            slots[i].close_state = GO_RECV_CLOSE_FAILED;
     }
-    return slot;
+
+    const zlink_routing_id_t *source = NULL;
+    zlink_recv_result_t rc;
+    if (topic) {
+        record->topic_size = topic_capacity;
+        rc = zlink_subscribe(socket, &source, topic, topic_capacity,
+            &record->topic_size, parts, capacity, &record->count, flags);
+    } else if (routed) {
+        rc = zlink_router_recv(socket, &source, &record->token, parts,
+            capacity, &record->count, flags);
+        if (rc == ZLINK_RECV_OK)
+            record->generation = zlink_router_recv_route_generation(socket);
+    } else {
+        rc = zlink_recv(socket, &source, parts, capacity, &record->count, flags);
+    }
+    if (rc != ZLINK_RECV_OK)
+        return rc;
+
+    if (source)
+        record->source = *source;
+
+    const size_t count = record->count;
+    if (count == 0 || count > capacity)
+        return rc; // Go applies the receiver's protocol-error classification.
+
+    for (size_t i = 0; i < count; ++i) {
+        go_received_slot_t *slot = &slots[i];
+        record->adopt_result = zlink_msg_adopt(&slot->msg, &parts[i]);
+        if (record->adopt_result != ZLINK_CONFIG_OK) {
+            const int saved_errno = errno;
+            record->adopt_failure_index = i;
+            for (size_t j = 0; j < i; ++j)
+                zlink_msg_close(&slots[j].msg);
+            zlink_multipart_close(parts, count);
+            errno = saved_errno;
+            return rc;
+        }
+
+        slot->size = zlink_msg_size(&slot->msg);
+        slot->data = NULL;
+        slot->inline_offset = 0;
+        if (slot->size != 0) {
+            void *data = zlink_msg_data(&slot->msg);
+            const uintptr_t offset = (uintptr_t)data - (uintptr_t)&slot->msg;
+            // Go transfers the header into the final Message. Rebase inline
+            // payloads there so the view never points into reused scratch.
+            if (offset < sizeof(slot->msg))
+                slot->inline_offset = offset;
+            else
+                slot->data = data;
+        }
+    }
+    zlink_multipart_close(parts, count);
+    return rc;
 }
 */
 import "C"
@@ -34,63 +101,109 @@ import "unsafe"
 
 const nativeRecvInitialCapacity = 8
 
-func recvMultipart(nativeBuffer *[]C.zlink_msg_t, reuse []*Message, flags RecvFlags, recv multipartRecvFunc) ([]*Message, error) {
-	if len(*nativeBuffer) == 0 {
-		*nativeBuffer = make([]C.zlink_msg_t, nativeRecvInitialCapacity)
+type receiveBuffer struct {
+	native []C.zlink_msg_t
+	slots  []C.go_received_slot_t
+}
+
+func (b *receiveBuffer) grow(required int) {
+	b.native = make([]C.zlink_msg_t, required)
+	b.slots = make([]C.go_received_slot_t, required)
+}
+
+func (b *receiveBuffer) recv(
+	handle unsafe.Pointer, routed bool, topic *[]byte, reuse []*Message, flags RecvFlags,
+) (C.go_recv_record_t, []*Message, error) {
+	if len(b.native) == 0 {
+		b.grow(nativeRecvInitialCapacity)
 	}
-	native := *nativeBuffer
+
+	for i, part := range reuse {
+		slot := &b.slots[i]
+		slot.close_state = C.GO_RECV_SKIP_CLOSE
+		if part != nil && !part.closed {
+			slot.msg = part.msg
+			slot.close_state = C.GO_RECV_CLOSE
+			// Mark provisionally so aliasing entries close the same Message once.
+			part.closed = true
+		}
+	}
+	previous := len(reuse)
 	for {
-		partCount, result, cerr := recv(&native[0], C.size_t(len(native)), C.zlink_recv_flags_t(flags))
+		var topicData *C.char
+		var topicCapacity C.size_t
+		if topic != nil {
+			topicData = (*C.char)(unsafe.Pointer(unsafe.SliceData(*topic)))
+			topicCapacity = C.size_t(len(*topic))
+		}
+
+		var record C.go_recv_record_t
+		result, cerr := C.go_recv_record(handle, C.bool(routed),
+			topicData, topicCapacity, &b.native[0], &b.slots[0], C.size_t(len(b.native)),
+			C.size_t(previous), C.zlink_recv_flags_t(flags), &record)
+		for i, part := range reuse[:previous] {
+			switch b.slots[i].close_state {
+			case C.GO_RECV_CLOSE:
+				part.moved()
+			case C.GO_RECV_CLOSE_FAILED:
+				part.closed = false
+			}
+		}
+		previous = 0
+
 		if result == C.ZLINK_RECV_BUFFER_TOO_SMALL {
-			if partCount <= C.size_t(len(native)) {
-				return nil, newRecvError(RecvInternalError, int(C.EPROTO))
+			if topic != nil && record.topic_size > topicCapacity {
+				required := int(record.topic_size)
+				if required <= 0 {
+					return record, nil, newRecvError(RecvInternalError, int(C.EOVERFLOW))
+				}
+				*topic = make([]byte, required)
+				continue
 			}
-			required := int(partCount)
+			if record.count <= C.size_t(len(b.native)) {
+				return record, nil, newRecvError(RecvInternalError, int(C.EPROTO))
+			}
+			required := int(record.count)
 			if required <= 0 {
-				return nil, newRecvError(RecvInternalError, int(C.EOVERFLOW))
+				return record, nil, newRecvError(RecvInternalError, int(C.EOVERFLOW))
 			}
-			if cap(native) >= required {
-				native = native[:required]
-			} else {
-				native = make([]C.zlink_msg_t, required)
-			}
-			*nativeBuffer = native
+			b.grow(required)
 			continue
 		}
 		if err := recvErrorFromCall(result, cerr); err != nil {
-			return nil, err
+			return record, nil, err
 		}
-		if partCount == 0 || partCount > C.size_t(len(native)) {
-			return nil, newRecvError(RecvInternalError, int(C.EPROTO))
+		if record.count == 0 || record.count > C.size_t(len(b.native)) {
+			return record, nil, newRecvError(RecvInternalError, int(C.EPROTO))
 		}
-		return adoptReceivedParts(native, int(partCount), reuse)
-	}
-}
+		if err := configErrorFromCall(record.adopt_result, cerr); err != nil {
+			// Adopted parts up to this point have been closed by the shim.
+			return record, nil, err
+		}
 
-func adoptReceivedParts(native []C.zlink_msg_t, count int, reuse []*Message) ([]*Message, error) {
-	parts := reuse[:0]
-	for i := 0; i < count; i++ {
-		var msg *Message
-		if i < len(reuse) {
-			msg = reuse[i]
+		parts := reuse[:0]
+		for i := range int(record.count) {
+			var msg *Message
+			if i < len(reuse) {
+				msg = reuse[i]
+			}
+			if msg == nil {
+				msg = &Message{}
+			}
+			slot := &b.slots[i]
+			msg.msg = slot.msg
+			msg.closed = false
+			data := slot.data
+			if data == nil && slot.size != 0 {
+				data = unsafe.Add(unsafe.Pointer(&msg.msg), slot.inline_offset)
+			}
+			msg.cachedData = unsafe.Slice((*byte)(data), int(slot.size))
+			msg.hasCachedData = true
+			parts = append(parts, msg)
 		}
-		if msg == nil {
-			msg = &Message{}
+		if len(parts) < len(reuse) {
+			clear(reuse[len(parts):])
 		}
-		slot, cerr := C.go_adopt_received_slot(&msg.msg, &native[0], C.size_t(count), C.size_t(i))
-		if err := configErrorFromCall(slot.result, cerr); err != nil {
-			msg.moved()
-			closeMessageSlice(parts)
-			closeNativeMultipart(native, count)
-			return nil, err
-		}
-		msg.closed = false
-		msg.cachedData = unsafe.Slice((*byte)(slot.data), int(slot.size))
-		msg.hasCachedData = true
-		parts = append(parts, msg)
+		return record, parts, nil
 	}
-	for i := count; i < len(reuse); i++ {
-		reuse[i] = nil
-	}
-	return parts, nil
 }

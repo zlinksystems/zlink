@@ -3,6 +3,7 @@
 // Measurement role: echo incoming framed payloads back to the originating peer.
 
 #include "../common/perf_common.hpp"
+#include "../common/perf_stream_frame.hpp"
 #include "../common/perf_entry.hpp"
 
 #include <algorithm>
@@ -52,10 +53,7 @@ struct stream_dispatcher_t
     size_t sends_in_flight = 0;
     bool failed = false;
 
-    size_t pending_admissions () const
-    {
-        return pending_packets.size () + sends_in_flight;
-    }
+    size_t pending_admissions () const { return pending_packets.size () + sends_in_flight; }
 };
 
 std::chrono::milliseconds stream_drain_timeout ()
@@ -63,8 +61,8 @@ std::chrono::milliseconds stream_drain_timeout ()
     constexpr long default_ms =
 #include "../stream_drain_timeout_ms.txt"
       ;
-    for (const char *name : {"PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS",
-                             "PERF_SERVER_SHUTDOWN_TIMEOUT_MS"}) {
+    for (const char *name :
+         {"PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS", "PERF_SERVER_SHUTDOWN_TIMEOUT_MS"}) {
         const char *value = std::getenv (name);
         if (value && *value) {
             char *end = nullptr;
@@ -103,35 +101,6 @@ inline bool is_stop_payload (const zlink::message_t &body_)
            && std::memcmp (data, k_stop_token, size) == 0;
 }
 
-inline void store_u32_be (unsigned char *dst_, uint32_t value_)
-{
-    dst_[0] = static_cast<unsigned char> ((value_ >> 24) & 0xFF);
-    dst_[1] = static_cast<unsigned char> ((value_ >> 16) & 0xFF);
-    dst_[2] = static_cast<unsigned char> ((value_ >> 8) & 0xFF);
-    dst_[3] = static_cast<unsigned char> (value_ & 0xFF);
-}
-
-inline zlink::message_t build_packet_frame (const zlink::message_t &header_,
-                                            const zlink::message_t &body_)
-{
-    const size_t header_size = header_.size ();
-    const size_t body_size = body_.size ();
-    const size_t packet_size = 6 + header_size + body_size;
-    zlink::message_t packet (packet_size);
-    if (!packet.valid ())
-        return packet;
-
-    unsigned char *frame = reinterpret_cast<unsigned char *> (packet.data ());
-    frame[0] = static_cast<unsigned char> ((header_size >> 8) & 0xFF);
-    frame[1] = static_cast<unsigned char> (header_size & 0xFF);
-    store_u32_be (frame + 2, static_cast<uint32_t> (body_size));
-    if (header_size > 0)
-        std::memcpy (frame + 6, header_.data (), header_size);
-    if (body_size > 0)
-        std::memcpy (frame + 6 + header_size, body_.data (), body_size);
-    return packet;
-}
-
 inline bool stale_stream_route (const zlink::submit_error_t &error_)
 {
     return error_.result () == zlink::submit_result_t::not_connected
@@ -154,9 +123,9 @@ inline void debug_send_failure (int err_)
         std::cerr << k_pattern << " async echo failed errno=" << err_ << std::endl;
 }
 
-perf::detached_async_task_t send_packet_async (
-  std::shared_ptr<stream_dispatcher_t> ctx_,
-  zlink::routing_id_t source_rid_, zlink::message_t packet_)
+perf::detached_async_task_t send_packet_async (std::shared_ptr<stream_dispatcher_t> ctx_,
+                                               zlink::routing_id_t source_rid_,
+                                               zlink::message_t packet_)
 {
     try {
         zlink::send_submission_t submission =
@@ -195,7 +164,7 @@ void enqueue_packet (stream_dispatcher_t &ctx_, zlink::stream_packet_t &packet_)
         return;
     }
 
-    zlink::message_t frame = build_packet_frame (packet_.header (), packet_.body ());
+    zlink::message_t frame = perf::multi::stream_frame (packet_.header (), packet_.body ());
     if (!frame.valid ()) {
         ctx_.failed = true;
         return;
@@ -217,7 +186,8 @@ void wait_for_stop_stdin ()
 }
 
 bool run_server_pull_loop (const std::shared_ptr<stream_dispatcher_t> &ctx_,
-                           size_t capacity_, std::chrono::milliseconds drain_timeout_)
+                           size_t capacity_,
+                           std::chrono::milliseconds drain_timeout_)
 {
     using clock = std::chrono::steady_clock;
     using zlink::poll_event_flag_t;
@@ -263,15 +233,16 @@ bool run_server_pull_loop (const std::shared_ptr<stream_dispatcher_t> &ctx_,
         }
 
         const auto next_events = drain_deadline || ctx_->pending_admissions () == capacity_
-                                   ? poll_event_flag_t::pollcompletion : active_events;
+                                   ? poll_event_flag_t::pollcompletion
+                                   : active_events;
         if (events != next_events) {
             poller.modify (ctx_->server, next_events);
             events = next_events;
         }
-        const auto wait = drain_deadline
-                            ? std::min (idle_wait,
-                                        perf::multi::remaining_bounded_timeout (*drain_deadline))
-                            : idle_wait;
+        const auto wait =
+          drain_deadline
+            ? std::min (idle_wait, perf::multi::remaining_bounded_timeout (*drain_deadline))
+            : idle_wait;
         zlink::poll_event_t event;
         try {
             if (poller.wait (&event, 1, wait) == 0)
@@ -285,8 +256,8 @@ bool run_server_pull_loop (const std::shared_ptr<stream_dispatcher_t> &ctx_,
         }
 
         if (drain_deadline
-            || (static_cast<short> (event.revents)
-                & static_cast<short> (poll_event_flag_t::pollin)) == 0)
+            || (static_cast<short> (event.revents) & static_cast<short> (poll_event_flag_t::pollin))
+                 == 0)
             continue;
 
         // Queued and submitted-but-unadmitted echoes share the same capacity.
@@ -339,12 +310,10 @@ bool perf_stream_server (const std::string &lib_name, const std::string &transpo
 
         zlink::stream_socket_options_t options = server.options ();
         if (perf::multi::manual_socket_overrides_enabled ()) {
-            options.send_hwm (
-              zlink::byte_count_t::bytes (
-                static_cast<uint64_t> (settings.sndhwm > 0 ? settings.sndhwm : 1)));
-            options.recv_hwm (
-              zlink::byte_count_t::bytes (
-                static_cast<uint64_t> (settings.rcvhwm > 0 ? settings.rcvhwm : 1)));
+            options.send_hwm (zlink::byte_count_t::bytes (
+              static_cast<uint64_t> (settings.sndhwm > 0 ? settings.sndhwm : 1)));
+            options.recv_hwm (zlink::byte_count_t::bytes (
+              static_cast<uint64_t> (settings.rcvhwm > 0 ? settings.rcvhwm : 1)));
         }
         const int io_timeout_ms = perf::multi::parse_positive_env (
           "PERF_STREAM_TIMEOUT_MS", std::max (settings.sndtimeo_ms, settings.rcvtimeo_ms));
@@ -360,8 +329,7 @@ bool perf_stream_server (const std::string &lib_name, const std::string &transpo
             return false;
 
         perf::multi::connect_monitor_t connect_monitor;
-        if (!perf::multi::open_connect_monitor (server, settings.monitor_hwm,
-                                                connect_monitor))
+        if (!perf::multi::open_connect_monitor (server, settings.monitor_hwm, connect_monitor))
             return false;
 
         const std::string bind_endpoint =
@@ -384,8 +352,7 @@ bool perf_stream_server (const std::string &lib_name, const std::string &transpo
         // while waiting for START, then verify all routes and recalculate
         // on the server owner path before active traffic.
         zlink::poller_t ready_poller;
-        ready_poller.add (*connect_monitor.monitor,
-                          zlink::poll_event_flag_t::pollin, 0);
+        ready_poller.add (*connect_monitor.monitor, zlink::poll_event_flag_t::pollin, 0);
         std::atomic<bool> start_received (false);
         bool start_ok = false;
         std::thread start_reader ([&] {
@@ -395,8 +362,8 @@ bool perf_stream_server (const std::string &lib_name, const std::string &transpo
         int observed_ready = 0;
         bool monitor_ok = true;
         while (!start_received.load (std::memory_order_acquire)) {
-            observed_ready = perf::multi::poll_connect_ready_count (
-              connect_monitor, observed_ready);
+            observed_ready =
+              perf::multi::poll_connect_ready_count (connect_monitor, observed_ready);
             if (observed_ready >= static_cast<int> (settings.clients))
                 break;
             zlink::poll_event_t event;
@@ -412,17 +379,17 @@ bool perf_stream_server (const std::string &lib_name, const std::string &transpo
         ready_poller.close ();
         if (!start_ok || !monitor_ok)
             return false;
-        if (!perf::multi::wait_connect_ready_count (
-              connect_monitor, settings.clients, settings.connect_ready_timeout_ms,
-              observed_ready)) {
+        if (!perf::multi::wait_connect_ready_count (connect_monitor, settings.clients,
+                                                    settings.connect_ready_timeout_ms,
+                                                    observed_ready)) {
             perf::multi::close_connect_monitor (connect_monitor);
             return false;
         }
         perf::multi::close_connect_monitor (connect_monitor);
         if (!perf::multi::recalculate_auto_hwm (ctx))
             return false;
-        perf::multi::emit_auto_hwm_detail (server, "server", "server-connected",
-                                           transport, effective_msg_size, "stream");
+        perf::multi::emit_auto_hwm_detail (server, "server", "server-connected", transport,
+                                           effective_msg_size, "stream");
         std::cout << "SERVER_START_READY," << effective_msg_size << std::endl;
 
         std::thread stdin_watcher (&wait_for_stop_stdin);

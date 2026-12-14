@@ -59,6 +59,35 @@ import java.util.function.BiConsumer;
 
 final class ZLinkJavaStreamSocketAsyncTerminalTest {
     @Test
+    void unreliableBoundPushWithoutCoreRouteIsUnavailable() {
+        try (var context = Zlink.createContext();
+                var stream = new ZLinkJavaStreamSocket(context.createStreamSocket(), null);
+                var frame =
+                        Message.from(
+                                ZLinkStreamFrameCodec.encode(
+                                        ZLinkStreamMessageKind.SEND,
+                                        ZLinkStreamCodec.RAW,
+                                        Optional.empty(),
+                                        "Push",
+                                        new byte[] {1}))) {
+            var rid = RoutingId.from("missing-peer");
+            var terminal =
+                    systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls
+                            .adaptBoundSession(
+                                    stream.sendBoundSessionPushAsync(rid, 1, List.of(frame), 7, 1),
+                                    7);
+            var failure =
+                    assertThrows(
+                            java.util.concurrent.CompletionException.class,
+                            terminal.toCompletableFuture()::join);
+            assertEquals(
+                    systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    ((systems.zlink.framework.errors.ZLinkFrameworkException) failure.getCause())
+                            .kind());
+        }
+    }
+
+    @Test
     void unreliableOnAByteStreamRouteNeverLowersToReliable() throws Exception {
         var unreliableSubmissions = new AtomicInteger();
         var reliableSubmissions = new AtomicInteger();

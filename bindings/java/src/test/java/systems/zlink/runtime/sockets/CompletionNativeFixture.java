@@ -18,6 +18,8 @@ import systems.zlink.runtime.nativeapi.*;
 
 /** Installs scripted Core ABI outcomes only in a disposable probe JVM. */
 final class CompletionNativeFixture {
+    private static final int PROBE_OUTPUT_TAIL_LIMIT = 16 * 1024; // Keep JUnit diagnostics bounded while retaining the final assertion/stack trace.
+
     record Attempt(SubmitResult result, int errno, long id, boolean block) {
         Attempt(SubmitResult result, int errno, long id) {
             this(result, errno, id, false);
@@ -456,14 +458,52 @@ final class CompletionNativeFixture {
         Path java = Path.of(System.getProperty("java.home"), "bin", "java");
         Process process = new ProcessBuilder(java.toString(),
             "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
-            probe.getName()).redirectErrorStream(true).start();
+            probe.getName()).start();
+        CompletableFuture<byte[]> stdout = CompletableFuture.supplyAsync(() -> readOutput(process.getInputStream()));
+        CompletableFuture<byte[]> stderr = CompletableFuture.supplyAsync(() -> readOutput(process.getErrorStream()));
+        long started = System.nanoTime();
+        boolean timedOut = false;
         try {
-            assertTrue(process.waitFor(20, TimeUnit.SECONDS), "completion probe must exit");
-            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            assertEquals(0, process.exitValue(), output);
+            timedOut = !process.waitFor(20, TimeUnit.SECONDS);
+            if (timedOut) {
+                process.destroyForcibly();
+                process.waitFor(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            }
+            String out = outputTail(awaitOutput(stdout));
+            String err = outputTail(awaitOutput(stderr));
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            String diagnostic = "completion probe failed: exitCode="
+                + (process.isAlive() ? "unavailable" : process.exitValue())
+                + ", timedOut=" + timedOut + ", elapsed=" + elapsedMs + " ms"
+                + "\nstdout (tail):\n" + out + "\nstderr (tail):\n" + err;
+            assertFalse(timedOut, diagnostic);
+            assertEquals(0, process.exitValue(), diagnostic);
         } finally {
             process.destroyForcibly();
             process.waitFor(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         }
+    }
+
+    private static byte[] readOutput(java.io.InputStream stream) {
+        try (stream) {
+            return stream.readAllBytes();
+        } catch (java.io.IOException failure) {
+            return ("<failed to read subprocess output: " + failure + ">").getBytes(StandardCharsets.UTF_8);
+        }
+    }
+
+    // A child that survives destroyForcibly keeps its streams open; bound the read with the same test timeout.
+    private static byte[] awaitOutput(CompletableFuture<byte[]> output) throws InterruptedException {
+        try {
+            return output.get(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (ExecutionException | TimeoutException unavailable) {
+            return "<output unavailable>".getBytes(StandardCharsets.UTF_8);
+        }
+    }
+
+    private static String outputTail(byte[] output) {
+        int start = Math.max(0, output.length - PROBE_OUTPUT_TAIL_LIMIT);
+        String tail = new String(output, start, output.length - start, StandardCharsets.UTF_8);
+        return start == 0 ? tail : "<truncated; showing final " + PROBE_OUTPUT_TAIL_LIMIT + " bytes>\n" + tail;
     }
 }

@@ -9,6 +9,8 @@
 #include "runtime/locations/location_store_write.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 
+#include <algorithm>
+
 namespace zlink::framework::runtime::relocation_completion
 {
 namespace
@@ -16,7 +18,6 @@ namespace
 namespace authority = authority_aggregate_codec;
 using json_t = authority::json_t;
 
-constexpr std::chrono::hours active_retention{24};
 constexpr std::chrono::minutes terminal_retention{5};
 constexpr std::array<std::string_view, 5> states{"accepted", "pending", "terminalReceived",
                                                  "alreadyTerminal", "sourceLeaseExpired"};
@@ -109,6 +110,11 @@ row_t decode (const store_key_t &stored_key, const store_value_t &value)
         data_lost ("Malformed relocation reply row fields");
     }
 }
+
+bool active_renew_due (const store_value_t &value)
+{
+    return value.expires_at && *value.expires_at - value.store_now <= active_renew_threshold;
+}
 }
 
 std::string_view state_name (delivery_t state) noexcept
@@ -173,6 +179,40 @@ task_t<bool> repository_t::source_lease_live (const source_t &source)
       {source.owner_id, static_cast<std::int64_t> (source.lease_generation)});
 }
 
+task_t<std::chrono::system_clock::time_point>
+repository_t::renew_active (location_owner_token_t writer)
+{
+    std::optional<store_scan_cursor_t> cursor;
+    auto next_scan = std::chrono::system_clock::time_point::max ();
+    do {
+        auto result = co_await _locations._store.scan (
+          {std::string (key_prefix), cursor, location_page_item_limit});
+        const auto *page = std::get_if<store_scan_page_t> (&result);
+        if (!page)
+            throw framework_exception_t (framework_error_kind_t::internal_failure,
+                                         "Relocation reply row scan cursor expired");
+        next_scan = std::min (next_scan, page->store_now + active_renew_threshold);
+        for (const auto &item : page->items) {
+            auto value = item.value;
+            value.store_now = page->store_now;
+            if (!value.expires_at)
+                data_lost ("Invalid relocation reply row metadata");
+            if (!active_renew_due (value)) {
+                next_scan = std::min (next_scan, *value.expires_at - active_renew_threshold);
+                continue;
+            }
+            auto row = decode (item.key, value);
+            if (row.state <= delivery_t::pending && row.writer.owner_id == writer.owner_id
+                && row.writer.lease_generation == writer.lease_generation) {
+                const auto state = row.state;
+                (void) co_await update (std::move (row), state);
+            }
+        }
+        cursor = page->next_cursor;
+    } while (cursor);
+    co_return next_scan;
+}
+
 task_t<std::optional<row_t>> repository_t::update (row_t identity,
                                                    delivery_t state,
                                                    std::vector<std::byte> reply,
@@ -191,13 +231,14 @@ task_t<std::optional<row_t>> repository_t::update (row_t identity,
             || row.object_key != identity.object_key)
             data_lost ("Relocation reply row fence disagrees with request");
         if (row.state >= delivery_t::terminal_received
-            || (row.state == delivery_t::accepted && state != delivery_t::pending))
+            || (row.state == delivery_t::accepted && state > delivery_t::pending)
+            || (state == delivery_t::accepted && row.state != delivery_t::accepted))
             co_return std::move (row);
         if (!co_await _locations.owner_is_live_async (row.writer))
             co_return std::nullopt;
 
         const bool renew = row.state == state;
-        if (renew && *found->value.expires_at - found->value.store_now > active_retention / 2)
+        if (renew && !active_renew_due (found->value))
             co_return std::move (row);
         if (row.state == delivery_t::accepted)
             row.reply = reply;
@@ -215,7 +256,7 @@ task_t<std::optional<row_t>> repository_t::update (row_t identity,
         if (encoded.size () > runtime::location_store_limits::value_bytes)
             data_lost ("Relocation reply row exceeds the Location Store value limit");
         const std::chrono::milliseconds retention =
-          state == delivery_t::pending ? std::chrono::milliseconds (active_retention)
+          state <= delivery_t::pending ? std::chrono::milliseconds (active_retention)
                                        : std::chrono::milliseconds (terminal_retention);
         store_write_request_t write{{store_version_condition_t{row_key, found->value.version},
                                      _locations.owner_condition (row.writer)},

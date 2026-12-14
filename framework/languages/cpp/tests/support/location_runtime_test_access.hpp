@@ -27,6 +27,15 @@ struct location_runtime_test_access_t
         completion.task ().result ();
     }
 
+    static void wait_reply_renewal (location_runtime_t &runtime)
+    {
+        auto pending = runtime._lane->run_sync ([&] {
+            return runtime._reply_renewal ? runtime._reply_renewal->drained.task ()
+                                          : task_t<void> (result_t<void>::success ());
+        });
+        pending.result ().value ();
+    }
+
     using outage_t = location_runtime_t::store_outage_t;
     using time_point = std::chrono::steady_clock::time_point;
 

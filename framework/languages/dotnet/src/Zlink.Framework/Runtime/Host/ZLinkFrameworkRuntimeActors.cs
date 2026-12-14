@@ -4656,70 +4656,11 @@ internal sealed partial class ZLinkFrameworkRuntime
             );
     }
 
-    // 04-session/02-session-actor-binding §5: boundSessionSend(36) reaches this Session
-    // owner through its mesh node; the binding lane decides admission. This is the one
-    // place that records a record 36 the Session owner does not deliver, and it does so
-    // once: a push that matched no binding (no binding, stale generation) and one whose
-    // submission failed are both dropped with the flow vocabulary and the call returns
-    // normally, so the mesh node reports nothing more. stream_session_id is the session
-    // of the entry the push matched (03-message-flow-tracing.en.md:198) and is omitted
-    // when nothing matched. A record 36 has no packet name, so PacketName is omitted
-    // (03-message-flow-tracing.en.md:196).
-    internal async ValueTask AdmitBoundSessionSendAsync(
+    internal ValueTask AdmitBoundSessionSendAsync(
         RoutingId sourceNodeRid,
         ServiceWireCodec.BoundSessionSend36 record,
         byte[] frame
-    )
-    {
-        var admission = await _actorBoundSessionCoordinator
-            .AdmitBoundSessionSendAsync(record, frame)
-            .ConfigureAwait(false);
-        var actorId = record.Actor.Actor.ActorId.Value;
-        if (admission.Failure is { } failure)
-            TraceDroppedSessionPush(
-                actorId,
-                sourceNodeRid,
-                admission.SessionRid,
-                ZLinkDispatchErrorReporter.ReasonFrom(failure),
-                failure
-            );
-        else if (admission.Kind != ZLinkSessionOutboundAdmissionKind.Immediate)
-            TraceDroppedSessionPush(
-                actorId,
-                sourceNodeRid,
-                null,
-                ZLinkDispatchErrorReason.StaleTarget,
-                null
-            );
-        ZLinkFrameworkDebugLog.SpotDiscovery(
-            $"session_push_admission actor={actorId} result={admission.Kind} source_node={sourceNodeRid}"
-        );
-    }
-
-    private void TraceDroppedSessionPush(
-        string actorId,
-        RoutingId sourceNodeRid,
-        RoutingId? sessionRid,
-        ZLinkDispatchErrorReason reason,
-        Exception? failure
-    )
-    {
-        if (!Flow.DispatchErrorsEnabled)
-            return;
-        Flow.TraceDispatchError(
-            new ZLinkDispatchFailure(
-                ZLinkDispatchErrorSurface.StreamSession,
-                ZLinkDispatchMessageKind.Send,
-                reason,
-                ZLinkDispatchErrorAction.Drop,
-                null,
-                ActorId: actorId,
-                SourceRid: sourceNodeRid.ToHex(),
-                Exception: failure,
-                StreamSessionId: sessionRid?.ToHex()
-            )
-        );
-    }
+    ) => _actorBoundSessionCoordinator.AdmitBoundSessionSendAsync(sourceNodeRid, record, frame);
 
     /// <summary>Actor-node submission of a push whose bound session lives on
     /// another node: one boundSessionSend(36) to the Session owner, with the
@@ -5368,10 +5309,11 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     internal ValueTask CloseActorBoundSessionAsync(
         string actorId,
+        ZLinkActorBoundSession session,
         CancellationToken cancellationToken
     )
     {
-        return _actorBoundSessionCoordinator.CloseAsync(actorId, cancellationToken);
+        return _actorBoundSessionCoordinator.CloseAsync(actorId, session, cancellationToken);
     }
 }
 

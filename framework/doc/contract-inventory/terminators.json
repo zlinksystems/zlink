@@ -154,6 +154,7 @@
         "zlink-framework-json-internal",
         "zlink-framework-kotlin",
         "zlink-framework-locations-etcd",
+        "zlink-framework-locations-postgresql",
         "zlink-framework-locations-redis",
         "zlink-framework-provider-abstractions",
         "zlink-framework-spring-boot-starter",
@@ -356,6 +357,7 @@
         "framework-codec-msgpack",
         "framework-codec-protobuf",
         "framework-locations-etcd",
+        "framework-locations-postgresql",
         "framework-locations-redis",
         "http-client",
         "nestjs",
@@ -1159,7 +1161,7 @@
           "callTypeFilter": {
             "namePrefix": "ZLink",
             "nameSuffix": "Call",
-            "outputs": ["zlink-framework-codec-msgpack", "zlink-framework-codec-protobuf", "zlink-framework-locations-etcd", "zlink-framework-locations-redis", "zlink-framework-spring-boot-starter"]
+            "outputs": ["zlink-framework-codec-msgpack", "zlink-framework-codec-protobuf", "zlink-framework-locations-etcd", "zlink-framework-locations-postgresql", "zlink-framework-locations-redis", "zlink-framework-spring-boot-starter"]
           },
           "callTypes": []
         },
@@ -1178,6 +1180,7 @@
               "framework-codec-msgpack",
               "framework-codec-protobuf",
               "framework-locations-etcd",
+              "framework-locations-postgresql",
               "framework-locations-redis",
               "stream-wire"
             ],

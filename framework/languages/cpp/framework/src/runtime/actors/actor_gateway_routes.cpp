@@ -1574,6 +1574,14 @@ void actor_gateway_runtime_t::on_membership (actor_gateway_state_t::membership_q
     });
 }
 
+void actor_gateway_runtime_t::bind_bound_session_cleanup_query (
+  actor_gateway_state_t::bound_session_cleanup_query_t query)
+{
+    _state->sync ([this, query = std::move (query)] () mutable {
+        _state->bound_session_cleanup_query = std::move (query);
+    });
+}
+
 void actor_gateway_runtime_t::on_join_barrier (
   actor_gateway_state_t::join_barrier_reserver_t reserver)
 {

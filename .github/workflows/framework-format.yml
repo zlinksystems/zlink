@@ -52,7 +52,12 @@ jobs:
         run: bash scripts/dev/check-spdx-licenses.sh
 
       - name: Install clang-format 18
-        run: sudo apt-get update && sudo apt-get install -y clang-format-18
+        run: |
+          set -euo pipefail
+          bash scripts/ci/apt-drop-microsoft-source.sh
+          bash scripts/ci/apt-drop-microsoft-source.sh
+          sudo apt-get update
+          sudo apt-get install -y clang-format-18
 
       # format.sh downloads pinned formatter jars into .artifacts/format; reuse
       # them so queue batches do not hit the Maven Central rate limit (#4663).

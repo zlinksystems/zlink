@@ -82,6 +82,7 @@ jobs:
               bindings/python/*) python=true ;;
               bindings/dotnet/*) dotnet=true ;;
               bindings/cpp/*) cpp=true ;;
+              bindings/perf/*|framework/perf/tests/*) cpp=true ;;
               bindings/c/*) c=true ;;
               bindings/java/*) java=true ;;
               bindings/node/*) node=true ;;
@@ -218,6 +219,8 @@ jobs:
           if [[ "$BINDING_SCOPE" == cpp ]]; then
             packages+=(libboost-dev)
           fi
+          bash scripts/ci/apt-drop-microsoft-source.sh
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install -y "${packages[@]}"
 
@@ -279,6 +282,10 @@ jobs:
         env:
           ZLINK_BUILD_JOBS: '4'
         run: nice -n 10 bash bindings/cpp/tests/run_tests.sh
+
+      - name: Test binding comparison runner contract
+        if: matrix.scope == 'cpp' && needs.changes.outputs.cpp == 'true'
+        run: python3 -m unittest framework/perf/tests/test_binding_comparison.py
 
       - name: Test C binding and build native comparison benches
         if: matrix.scope == 'c' && needs.changes.outputs.c == 'true'

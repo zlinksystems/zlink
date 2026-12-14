@@ -9,6 +9,8 @@ internal static class ProviderSpiContract
 {
     internal static async Task LocationAsync(IZLinkLocationStore store)
     {
+        await VerifyScanKeyOrderAsync(store);
+
         var prefix = "spi/" + Guid.NewGuid().ToString("N") + "/";
         var first = new ZLinkStoreKey(prefix + "a");
         var second = new ZLinkStoreKey(prefix + "b");
@@ -191,14 +193,11 @@ internal static class ProviderSpiContract
         var batchPrefix = "spi-batch/" + Guid.NewGuid().ToString("N") + "/";
         var largeBatch = Enumerable
             .Range(0, 2048)
-            .Select(index =>
-                (ZLinkStoreMutation)
-                    new ZLinkStoreMutation.Put(
-                        new ZLinkStoreKey(batchPrefix + index.ToString("D4")),
-                        new byte[index < 3 ? 1024 * 1024 : 450],
-                        null
-                    )
-            )
+            .Select(index => new ZLinkStoreMutation.Put(
+                new ZLinkStoreKey(batchPrefix + index.ToString("D4")),
+                new byte[index < 3 ? 1024 * 1024 : 450],
+                null
+            ))
             .ToArray();
         var committed = Assert.IsType<ZLinkStoreWriteResult.Applied>(
             await store.WriteAsync(new([], largeBatch))
@@ -213,12 +212,43 @@ internal static class ProviderSpiContract
             .IsType<ZLinkStoreScanResult.Page>(await store.ScanAsync(new(batchPrefix, null, 1000)))
             .Value;
         Assert.InRange(largePage.Items.Count, 1, 1000);
+        Assert.Equal(
+            largeBatch.Take(largePage.Items.Count).Select(mutation => mutation.Key),
+            largePage.Items.Select(item => item.Key)
+        );
         Assert.NotNull(largePage.NextCursor);
         Assert.True(largePage.Items.Sum(item => item.Value.Bytes.Length) <= 4 * 1024 * 1024);
         Assert.IsType<ZLinkStoreScanResult.Expired>(
             await store.ScanAsync(new(batchPrefix, new ZLinkStoreScanCursor("invalid"), 1000))
         );
         await LocationStoreCounterContract.VerifyAsync(store);
+    }
+
+    internal static async Task VerifyScanKeyOrderAsync(IZLinkLocationStore store)
+    {
+        var prefix = "spi-order/" + Guid.NewGuid().ToString("N") + "/";
+        var bmp = new ZLinkStoreKey(prefix + "\uFFFD");
+        var supplementary = new ZLinkStoreKey(prefix + "\U0001F600");
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await store.WriteAsync(
+                new(
+                    [],
+                    [
+                        new ZLinkStoreMutation.Put(
+                            supplementary,
+                            "supplementary"u8.ToArray(),
+                            null
+                        ),
+                        new ZLinkStoreMutation.Put(bmp, "bmp"u8.ToArray(), null),
+                    ]
+                )
+            )
+        );
+        var page = Assert
+            .IsType<ZLinkStoreScanResult.Page>(await store.ScanAsync(new(prefix, null, 2)))
+            .Value;
+        Assert.Equal(new[] { bmp, supplementary }, page.Items.Select(item => item.Key));
+        Assert.Null(page.NextCursor);
     }
 
     internal static async Task RelocationAsync(IZLinkRelocationStore store)

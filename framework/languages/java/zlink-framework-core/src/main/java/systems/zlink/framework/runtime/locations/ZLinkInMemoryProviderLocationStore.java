@@ -133,6 +133,8 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
             throw new IllegalArgumentException(
                     "scan prefix exceeds " + MAXIMUM_KEY_BYTES + " UTF-8 bytes");
         }
+        if (request.cursor() != null)
+            ZLinkLocationStoreLimits.validateCursor(request.cursor().value());
         return stateLane.runNowOrQueue(
                 () -> {
                     Instant now = clock.instant();
@@ -140,12 +142,14 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
                     String snapshotId;
                     int offset;
                     List<ZLinkStoreScanItem> items;
+                    Instant storeNow;
                     if (request.cursor() == null) {
                         if (snapshots.size() >= MAXIMUM_ACTIVE_SCANS) {
                             throw new IllegalStateException("Location Store scan capacity is full");
                         }
                         snapshotId = UUID.randomUUID().toString();
                         offset = 0;
+                        storeNow = now;
                         rows.entrySet()
                                 .removeIf(
                                         entry ->
@@ -156,7 +160,10 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
                         items =
                                 rows.entrySet().stream()
                                         .filter(entry -> entry.getKey().startsWith(prefix))
-                                        .sorted(Map.Entry.comparingByKey())
+                                        .sorted(
+                                                Map.Entry.comparingByKey(
+                                                        ZLinkInMemoryProviderLocationStore
+                                                                ::compareUtf8))
                                         .map(
                                                 entry ->
                                                         new ZLinkStoreScanItem(
@@ -165,7 +172,8 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
                                         .toList();
                         snapshots.put(
                                 snapshotId,
-                                new ScanSnapshot(prefix, items, now.plus(SCAN_RETENTION)));
+                                new ScanSnapshot(
+                                        prefix, items, storeNow, now.plus(SCAN_RETENTION)));
                     } else {
                         String[] cursor = request.cursor().value().split(":", 2);
                         snapshotId = cursor[0];
@@ -182,6 +190,7 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
                                 snapshot == null || !snapshot.prefix().equals(prefix)
                                         ? null
                                         : snapshot.items();
+                        storeNow = snapshot == null ? now : snapshot.storeNow();
                     }
                     if (items == null || offset < 0 || offset > items.size()) {
                         snapshots.remove(snapshotId);
@@ -214,7 +223,8 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
                     if (next == null) {
                         snapshots.remove(snapshotId);
                     }
-                    return new ZLinkStoreScanPageResult(new ZLinkStoreScanPage(page, next, now));
+                    return new ZLinkStoreScanPageResult(
+                            new ZLinkStoreScanPage(page, next, storeNow));
                 });
     }
 
@@ -295,6 +305,19 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
         return value;
     }
 
+    private static int compareUtf8(String left, String right) {
+        byte[] leftBytes = left.getBytes(StandardCharsets.UTF_8);
+        byte[] rightBytes = right.getBytes(StandardCharsets.UTF_8);
+        int commonLength = Math.min(leftBytes.length, rightBytes.length);
+        for (int i = 0; i < commonLength; i++) {
+            int comparison =
+                    Integer.compare(
+                            Byte.toUnsignedInt(leftBytes[i]), Byte.toUnsignedInt(rightBytes[i]));
+            if (comparison != 0) return comparison;
+        }
+        return Integer.compare(leftBytes.length, rightBytes.length);
+    }
+
     private static byte[] requireBytes(byte[] bytes) {
         requireValueSize(bytes);
         return bytes.clone();
@@ -322,5 +345,6 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
         }
     }
 
-    private record ScanSnapshot(String prefix, List<ZLinkStoreScanItem> items, Instant expiresAt) {}
+    private record ScanSnapshot(
+            String prefix, List<ZLinkStoreScanItem> items, Instant storeNow, Instant expiresAt) {}
 }

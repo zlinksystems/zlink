@@ -4,10 +4,15 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec.Header;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.ApplicationPayload;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.BoundSessionSend;
+import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
+import systems.zlink.framework.streams.ZLinkStreamCodec;
+import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -28,7 +33,7 @@ public final class ZLinkNativeSessionRouteFixture implements AutoCloseable {
         sessionOwner.setRoutingId(RoutingId.from("session-owner"));
         sessionOwner.setBind("tcp://127.0.0.1:0");
         sessionOwner.setBoundSessionSendHandler(
-                (source, generation, header, payload) -> {
+                (source, generation, header, payload, traceDrops) -> {
                     received.complete(new Push(source, generation, header, payload));
                     return CompletableFuture.completedFuture(true);
                 });
@@ -54,12 +59,13 @@ public final class ZLinkNativeSessionRouteFixture implements AutoCloseable {
     }
 
     record Push(
-            RoutingId source,
-            long sourceGeneration,
-            BoundSessionSend header,
-            ApplicationPayload payload) {}
+            RoutingId source, long sourceGeneration, Header header, ApplicationPayload payload) {}
 
     public Push firstPush() throws Exception {
+        return firstPush(-1);
+    }
+
+    Push firstPush(int channel) throws Exception {
         var binding =
                 new ZLinkJavaRawSpotNode.ActorSessionBinding(
                         sessionOwner.routingId(),
@@ -73,8 +79,15 @@ public final class ZLinkNativeSessionRouteFixture implements AutoCloseable {
                         17,
                         11,
                         true);
-        try (var message = Message.from("first-push")) {
-            target.sendBoundSession(binding, List.of(message))
+        try (var message =
+                Message.from(
+                        ZLinkStreamFrameCodec.encode(
+                                ZLinkStreamMessageKind.SEND,
+                                ZLinkStreamCodec.RAW,
+                                Optional.empty(),
+                                "Push",
+                                "first-push".getBytes(StandardCharsets.UTF_8)))) {
+            target.sendBoundSession(binding, List.of(message), channel)
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
             return received.get(5, TimeUnit.SECONDS);

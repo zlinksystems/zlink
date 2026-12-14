@@ -41,29 +41,19 @@ func recvTopicWithRetry(
 
 func recvTopicMessageInto(
 	out *TopicMessage,
-	call func(**C.zlink_routing_id_t, *C.char, C.size_t, *C.size_t, *C.zlink_msg_t, C.size_t, *C.size_t, C.zlink_recv_flags_t) (C.zlink_recv_result_t, error),
+	handle unsafe.Pointer,
 	flags RecvFlags,
 ) error {
-	var sourceRID *C.zlink_routing_id_t
 	topicBuf := reusableTopicBuffer(out.topicBuf)
-	var topicLen C.size_t
 	reuse := out.parts
-	_ = out.Close()
-	parts, err := recvMultipart(&out.nativeParts, reuse, flags, func(native *C.zlink_msg_t, capacity C.size_t, recvFlags C.zlink_recv_flags_t) (C.size_t, C.zlink_recv_result_t, error) {
-		var count C.size_t
-		var result C.zlink_recv_result_t
-		var cerr error
-		topicLen, result, cerr = recvTopicWithRetry(&topicBuf, func(topic *C.char, topicCapacity C.size_t, required *C.size_t) (C.zlink_recv_result_t, error) {
-			return call(&sourceRID, topic, topicCapacity, required, native, capacity, &count, recvFlags)
-		})
-		return count, result, cerr
-	})
+	out.clearRecord()
+	record, parts, err := out.receive.recv(handle, false, &topicBuf, reuse, flags)
 	out.topicBuf = topicBuf
 	if err != nil {
 		return err
 	}
-	out.routingID = routingIDFromCPtr(sourceRID)
-	out.topic = string(topicBuf[:int(topicLen)])
+	out.routingID = routingIDFromC(record.source)
+	out.topic = string(topicBuf[:int(record.topic_size)])
 	out.parts = parts
 	return nil
 }
