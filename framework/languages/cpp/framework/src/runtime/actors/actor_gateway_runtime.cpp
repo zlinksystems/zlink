@@ -829,8 +829,9 @@ bound_session_send_call_t bound_session_t::send (const message_t &payload)
     try {
         const auto codec = detail::stream_codec_from_content_type (
           _state->serializers->content_type (payload._type));
-        return send_erased ("actor.push", codec,
-                            detail::message_to_raw (payload, *_state->serializers));
+        std::string packet_name = "actor.push";
+        auto raw_payload = detail::message_to_raw (payload, *_state->serializers, packet_name);
+        return send_erased (std::move (packet_name), codec, raw_payload);
     }
     catch (const framework_exception_t &error) {
         return bound_session_send_call_t (
