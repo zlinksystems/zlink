@@ -847,6 +847,10 @@ export class ZLinkStreamBindingRuntime {
     );
   }
 
+  async sendLocalBoundSessionFrame(actorId: string, frame: Buffer): Promise<boolean> {
+    return await this.boundSessions.sendLocalBoundSessionFrame(actorId, frame);
+  }
+
   async sendLocalBoundSessionError(
     actorId: string,
     packetName: string,
@@ -968,6 +972,10 @@ export class ZLinkStreamBindingRuntime {
     return simpleMessage(
       decompressStreamPayload(messageToBytes(payload), this.compressionCodec, maxMessageSize)
     ) as Message;
+  }
+
+  createJsonSendFrame(packetName: string, metadata: ReadonlyMap<string, string>, payload: unknown) {
+    return this.frameMessages.createJsonSendFrame(packetName, metadata, payload);
   }
 
   createJsonFrameMessage(

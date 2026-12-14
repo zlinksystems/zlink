@@ -112,8 +112,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             store.AfterActorAuthorityWriteAsync = (snapshot, _, _) =>
             {
                 if (
-                    snapshot.Relocation
-                        is { Phase: Pb.RelocationPhase.Committed } commit
+                    snapshot.Relocation is { Phase: Pb.RelocationPhase.Committed } commit
                     && RoutingId.FromHex(commit.Target.NodeRid) == trace.TargetNodeRid
                 )
                     Interlocked.Increment(ref targetCommits);

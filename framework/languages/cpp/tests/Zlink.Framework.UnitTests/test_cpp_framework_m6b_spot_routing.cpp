@@ -592,18 +592,18 @@ void verify_raw_spot_and_actor_routing ()
       std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>;
     std::promise<request_result_t> promise;
     auto future = promise.get_future ();
-    assert (source
-              .request_to_actor (
-                target_descriptor.node_routing_id, std::nullopt, actor_fence,
-                {"ActorPacket", "application/json", bytes ("request")}, 2s,
-                foundation::completion_sink_t::with_reply (
-                  [&promise] (foundation::operation_terminal_t terminal,
-                               foundation::completion_payload_t completion_payload) {
-                      promise.set_value ({terminal, std::move (completion_payload)});
-                  }),
-                protocol::wire_operation_id_t{77, 88})
-              .result ()
-              .value ());
+    assert (
+      source
+        .request_to_actor (target_descriptor.node_routing_id, std::nullopt, actor_fence,
+                           {"ActorPacket", "application/json", bytes ("request")}, 2s,
+                           foundation::completion_sink_t::with_reply (
+                             [&promise] (foundation::operation_terminal_t terminal,
+                                         foundation::completion_payload_t completion_payload) {
+                                 promise.set_value ({terminal, std::move (completion_payload)});
+                             }),
+                           protocol::wire_operation_id_t{77, 88})
+        .result ()
+        .value ());
     mesh::raw_mesh_pump_result_t actor_pump = mesh::raw_mesh_pump_result_t::no_data;
     while (actor_pump != mesh::raw_mesh_pump_result_t::application
            && mesh::service_liveness_registry_t::clock_t::now () < deadline) {
@@ -664,19 +664,18 @@ void verify_raw_spot_and_actor_routing ()
     const protocol::wire_operation_id_t bound_operation{0xa1, 0xa2};
     std::promise<request_result_t> bound_promise;
     auto bound_future = bound_promise.get_future ();
-    assert (
-      source
-        .request_to_actor (
-          target_descriptor.node_routing_id, std::nullopt, actor_fence,
-          {"ActorPacket", "application/json", bytes ("bound")}, 2s,
-          foundation::completion_sink_t::with_reply (
-            [&bound_promise] (foundation::operation_terminal_t terminal,
-                              foundation::completion_payload_t completion_payload) {
-                bound_promise.set_value ({terminal, std::move (completion_payload)});
-            }),
-          bound_operation, bound_session_tail, 91)
-        .result ()
-        .value ());
+    assert (source
+              .request_to_actor (
+                target_descriptor.node_routing_id, std::nullopt, actor_fence,
+                {"ActorPacket", "application/json", bytes ("bound")}, 2s,
+                foundation::completion_sink_t::with_reply (
+                  [&bound_promise] (foundation::operation_terminal_t terminal,
+                                    foundation::completion_payload_t completion_payload) {
+                      bound_promise.set_value ({terminal, std::move (completion_payload)});
+                  }),
+                bound_operation, bound_session_tail, 91)
+              .result ()
+              .value ());
     mesh::raw_mesh_pump_result_t bound_pump = mesh::raw_mesh_pump_result_t::no_data;
     while (bound_pump != mesh::raw_mesh_pump_result_t::application
            && mesh::service_liveness_registry_t::clock_t::now () < deadline) {
@@ -709,8 +708,8 @@ void verify_raw_spot_and_actor_routing ()
     // identity, so replay after relocation keeps the fence intact.
     {
         assert (bound_delivery->turn.application_record.has_value ());
-        const auto encoded_bound =
-          ::zlink::framework::tests::encode_saved_turn_fixture (*bound_delivery->turn.application_record);
+        const auto encoded_bound = ::zlink::framework::tests::encode_saved_turn_fixture (
+          *bound_delivery->turn.application_record);
         assert (!encoded_bound.empty ());
         const auto canonical = protocol::decode_frozen_record (encoded_bound);
         assert (canonical.source_kind == protocol::frozen_source_kind_t::bound_session);
@@ -836,18 +835,18 @@ void verify_raw_spot_and_actor_routing ()
     std::promise<request_result_t> stale_promise;
     auto stale_future = stale_promise.get_future ();
     std::size_t stale_terminal_count = 0;
-    assert (
-      source
-        .request_to_actor (target_descriptor.node_routing_id, std::nullopt, stale_fence,
-                           {"ActorPacket", "application/json", bytes ("stale")}, 2s,
-                           foundation::completion_sink_t::with_reply (
-                             [&] (foundation::operation_terminal_t terminal,
-                                  foundation::completion_payload_t completion_payload) {
-                                 ++stale_terminal_count;
-                                 stale_promise.set_value ({terminal, std::move (completion_payload)});
-                             }))
-        .result ()
-        .value ());
+    assert (source
+              .request_to_actor (target_descriptor.node_routing_id, std::nullopt, stale_fence,
+                                 {"ActorPacket", "application/json", bytes ("stale")}, 2s,
+                                 foundation::completion_sink_t::with_reply (
+                                   [&] (foundation::operation_terminal_t terminal,
+                                        foundation::completion_payload_t completion_payload) {
+                                       ++stale_terminal_count;
+                                       stale_promise.set_value (
+                                         {terminal, std::move (completion_payload)});
+                                   }))
+              .result ()
+              .value ());
     actor_pump = mesh::raw_mesh_pump_result_t::no_data;
     while (actor_pump != mesh::raw_mesh_pump_result_t::application
            && mesh::service_liveness_registry_t::clock_t::now () < deadline) {
@@ -918,7 +917,11 @@ void verify_dispatch_callbacks_survive_suspension (bool through_mesh, bool dispa
              using bind_result_t = host::bound_session_bind_operation_result_t;
              return task_t<bind_result_t> (result_t<bind_result_t>::success (bind_result_t{}));
          },
-       .send = [] (const auto &, auto) { return stateful::stateful_error_t::conflict; },
+       .send =
+         [] (const auto &, const auto &, auto, auto *) {
+             return task_t<void> (
+               result_t<void>::failure (framework_error_kind_t::unavailable, "no STREAM writer"));
+         },
        .replaced = [] (const auto &) {},
        .commit_relocation_route = [] (const auto &, const auto &, const auto &) { return false; },
        .prepare_relocation_target_route = [] (const auto &, std::uint64_t) { return false; }});

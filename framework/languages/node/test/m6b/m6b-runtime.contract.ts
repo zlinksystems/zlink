@@ -1,5 +1,6 @@
 import { ServiceWireFrameworkErrorCode as code } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import { admittedRouteMesh } from '../helpers/admitted-route-mesh';
+import { ZLinkStreamBindingRuntime } from '../../packages/framework/src/runtime/streams';
 import { goldenPath } from '../../scripts/wire-paths';
 import { ZLinkHostServiceRelocationRuntime } from '../../packages/framework/src/runtime/host/service-relocation-host-runtime';
 import { inspectRuntime } from '../../packages/framework/src/runtime/internal-observation';
@@ -9,8 +10,18 @@ import {
   identityRequestReply,
   type ZLinkRequestResult
 } from '../../packages/framework/src/runtime/messaging/request-result';
-import { decodeRouteMeshIngress, serviceRecordCommand } from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
-import { decodeServiceWireRecord, encodeServiceRecord, parseServiceWireMessage, ServiceWireParseError, ServiceWireValidationError, type ServiceWireValue } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
+import {
+  decodeRouteMeshIngress,
+  serviceRecordCommand
+} from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
+import {
+  decodeServiceWireRecord,
+  encodeServiceRecord,
+  parseServiceWireMessage,
+  ServiceWireParseError,
+  ServiceWireValidationError,
+  type ServiceWireValue
+} from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -29,9 +40,7 @@ import {
   type StreamSocket
 } from '@zlink-systems/zlink';
 import { DefaultZLinkActorContext } from '../../packages/framework/src/runtime/actors/actor-context';
-import {
-  ServiceWireCommand
-} from '../../../../runtime/wire/generated/node/service_wire_constants';
+import { ServiceWireCommand } from '../../../../runtime/wire/generated/node/service_wire_constants';
 import {
   OperationCancelledError,
   OperationRegistry,
@@ -97,7 +106,10 @@ import {
   encodeUserSpotCreateHeader,
   type ServiceInstanceRouteFence
 } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
-import { encodeApplicationPayload as encodeInternalApplicationPayload, type ServiceApplicationPayload } from '../../packages/framework/src/runtime/foundation/service-wire-m6a-codec';
+import {
+  encodeApplicationPayload as encodeInternalApplicationPayload,
+  type ServiceApplicationPayload
+} from '../../packages/framework/src/runtime/foundation/service-wire-m6a-codec';
 import { ServiceWireFrameworkErrorCode } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import type { ZLinkDispatchErrorReporter } from '../../packages/framework/src/runtime/channels/dispatch-error-reporter';
 import { crc32c } from '../../packages/framework/src/runtime/foundation/service-relocation-runtime';
@@ -174,7 +186,11 @@ import { ZLinkNativeFallbackBoundSession } from '../../packages/framework/src/ru
 
 type TestIngressRecord = Omit<RawServiceIngressRecord, 'wire'>;
 const fixturePayloads = new WeakMap<Uint8Array, ServiceApplicationPayload>();
-const emptyFixturePayload = { packetName: 'fixture', contentType: 'application/json', payload: Buffer.from('{}') };
+const emptyFixturePayload = {
+  packetName: 'fixture',
+  contentType: 'application/json',
+  payload: Buffer.from('{}')
+};
 
 function encodeApplicationPayload(value: ServiceApplicationPayload): Buffer {
   const frame = encodeInternalApplicationPayload(value);
@@ -188,16 +204,23 @@ function statefulFixtureParts(parts: readonly Buffer[], headOnly = false): reado
   const command = value.command as keyof typeof ServiceWireCommand;
   const body = value[command] as ServiceWireValue;
   if (
-    command !== 'spotSend' && command !== 'spotRequest' &&
-    command !== 'actorSend' && command !== 'actorRequest' &&
-    command !== 'instanceSpot' && command !== 'logicalMulticast' &&
+    command !== 'spotSend' &&
+    command !== 'spotRequest' &&
+    command !== 'actorSend' &&
+    command !== 'actorRequest' &&
+    command !== 'instanceSpot' &&
+    command !== 'logicalMulticast' &&
     command !== 'boundSessionSend'
-  ) return parts;
+  )
+    return parts;
   if (body.payloadDescriptor !== undefined) return headOnly ? [head, Buffer.alloc(0)] : parts;
   const fixture = parts.at(-1);
   const payload = fixture === undefined ? undefined : fixturePayloads.get(fixture);
   const { packetName, contentType, payload: bytes } = payload ?? emptyFixturePayload;
-  const frame = encodeServiceRecord(command, { ...body, payloadDescriptor: { packetName, contentType } });
+  const frame = encodeServiceRecord(command, {
+    ...body,
+    payloadDescriptor: { packetName, contentType }
+  });
   if (payload === undefined && !headOnly) return [frame, ...parts.slice(1)];
   return [frame, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)];
 }
@@ -222,7 +245,12 @@ function decodeStatefulReply(
   operation: Parameters<typeof decodeWireReply>[2],
   hasPayload = false
 ): ReturnType<typeof decodeWireReply> {
-  return decodeWireReply(hasPayload ? [head, Buffer.alloc(0)] : [head], correlation, operation, operation === 'actorCreate' ? 'target' : undefined);
+  return decodeWireReply(
+    hasPayload ? [head, Buffer.alloc(0)] : [head],
+    correlation,
+    operation,
+    operation === 'actorCreate' ? 'target' : undefined
+  );
 }
 
 function encodeBoundSessionCloseFixture(value: {
@@ -244,7 +272,6 @@ function encodeBoundSessionCloseFixture(value: {
     session: value.session
   });
 }
-
 
 const detachedTaskRunner = new ZLinkRuntimeTaskRunner(
   new ZLinkRuntimeTaskErrorSink(),
@@ -458,14 +485,7 @@ test('routed bound-session sends use infrastructure node routing after native bi
   let infrastructureSubmits = 0;
   let spotRoute: unknown;
   const session = new ZLinkNativeFallbackBoundSession({
-    runtime: {
-      async submitLocalBoundSession() {
-        return { status: ZLinkSubmitStatus.TargetNotFound };
-      },
-      async sendNativeBoundSession() {
-        return { status: ZLinkSubmitStatus.TargetNotFound };
-      }
-    } as never,
+    runtime: new ZLinkStreamBindingRuntime(),
     routedTransport: {
       async submit() {
         directSubmits += 1;
@@ -546,25 +566,23 @@ test('Message Follow command preserves route fences and rejects mismatched objec
   });
   assert.throws(
     () =>
-      decodeStatefulHeader(encodeMessageFollowHeader({
-        source,
-        target: { ...target, actor: { ...target.actor, actorId: 'other' } },
-        hopCount: 2,
-        queuedMessages: 3,
-        queuedBytes: 4096,
-        originalOperation: { high: 31n, low: 37n },
-        originalReplyRouteId: 41n
-      })),
+      decodeStatefulHeader(
+        encodeMessageFollowHeader({
+          source,
+          target: { ...target, actor: { ...target.actor, actorId: 'other' } },
+          hopCount: 2,
+          queuedMessages: 3,
+          queuedBytes: 4096,
+          originalOperation: { high: 31n, low: 37n },
+          originalReplyRouteId: 41n
+        })
+      ),
     /identities differ/
   );
 });
 
 test('Message Follow invalidates a Spot route only when every source fence still matches', async () => {
-  let ingress:
-    | ((
-        record: TestIngressRecord
-      ) => unknown)
-    | undefined;
+  let ingress: ((record: TestIngressRecord) => unknown) | undefined;
   const raw = {
     topology: {
       peer: (nodeRid: string) =>
@@ -644,11 +662,7 @@ test('Message Follow invalidates a Spot route only when every source fence still
 });
 
 test('Actor Message Follow reaches the owner cache invalidator only from the admitted source', async () => {
-  let ingress:
-    | ((
-        record: TestIngressRecord
-      ) => unknown)
-    | undefined;
+  let ingress: ((record: TestIngressRecord) => unknown) | undefined;
   const received: unknown[] = [];
   const raw = {
     topology: {
@@ -900,7 +914,8 @@ test('remote Actor command 49 preserves reservation fences and replays one termi
     },
     setServiceIngress: (handler: typeof ingress) => {
       ingress = (record) =>
-        invokeStatefulIngress(handler!,
+        invokeStatefulIngress(
+          handler!,
           withIngressOwner(
             record,
             raw.topology.peer(record.sourceRoutingId)?.descriptor.lifecycleGeneration
@@ -1028,7 +1043,8 @@ test('remote User Spot target executes once and rewrites correlation on terminal
     },
     setServiceIngress: (handler: typeof ingress) => {
       ingress = (record) =>
-        invokeStatefulIngress(handler!,
+        invokeStatefulIngress(
+          handler!,
           withIngressOwner(
             record,
             raw.topology.peer(record.sourceRoutingId)?.descriptor.lifecycleGeneration
@@ -1165,7 +1181,10 @@ test('remote User Spot target executes once and rewrites correlation on terminal
     'infrastructure'
   );
   assert.equal(executions, 1);
-  assert.equal(decodeStatefulReply(replies[4]![0]!, 36n, 'userSpotCreate').failureCode, code.spotMoving);
+  assert.equal(
+    decodeStatefulReply(replies[4]![0]!, 36n, 'userSpotCreate').failureCode,
+    code.spotMoving
+  );
   const terminalTable = (
     runtime as unknown as {
       admittedUserSpotOperations: Map<
@@ -1284,7 +1303,8 @@ test('remote User Spot command 48 close replays one terminal without closing twi
     },
     setServiceIngress: (handler: typeof ingress) => {
       ingress = (record) =>
-        invokeStatefulIngress(handler!,
+        invokeStatefulIngress(
+          handler!,
           withIngressOwner(
             record,
             raw.topology.peer(record.sourceRoutingId)?.descriptor.lifecycleGeneration
@@ -1510,13 +1530,18 @@ test('Instance activation recovery envelope matches the cross-language golden by
       payload: Buffer.from('{"x":1}')
     })
   });
-  const fixture = JSON.parse(readFileSync(goldenPath('instance-activation-recovery-v2.json'), 'utf8')) as {
+  const fixture = JSON.parse(
+    readFileSync(goldenPath('instance-activation-recovery-v2.json'), 'utf8')
+  ) as {
     canonical: readonly { hex: string }[];
     reject: readonly { hex: string }[];
   };
   assert.equal(encoded.toString('hex'), fixture.canonical[0]!.hex);
   for (const malformed of fixture.reject) {
-    assert.throws(() => decodeInstanceActivationRecoveryEnvelope(Buffer.from(malformed.hex, 'hex')), /envelope|CRC|magic|format|length/i);
+    assert.throws(
+      () => decodeInstanceActivationRecoveryEnvelope(Buffer.from(malformed.hex, 'hex')),
+      /envelope|CRC|magic|format|length/i
+    );
   }
 });
 
@@ -1630,7 +1655,13 @@ test('stateful reply decoder rejects a non-canonical terminal and failure pair',
   );
   const validFailure = encodeStatefulReply(21n, RequestResult.NotFound, code.actorLocationStale);
   assert.throws(() => decodeStatefulReply(validFailure, 21n, 'instanceSpotRequest', true));
-  const validSuccess = encodeStatefulReply(22n, RequestResult.Ok, 0, undefined, emptyFixturePayload);
+  const validSuccess = encodeStatefulReply(
+    22n,
+    RequestResult.Ok,
+    0,
+    undefined,
+    emptyFixturePayload
+  );
   assert.equal(
     decodeStatefulReply(validSuccess, 22n, 'instanceSpotRequest', true).terminalResult,
     RequestResult.Ok
@@ -1836,11 +1867,7 @@ test('general Actor messages resolve the current incarnation while exact control
 });
 
 test('remote Actor request is fenced as moving when the target mailbox rejects admission', async () => {
-  let ingress:
-    | ((
-        record: TestIngressRecord
-      ) => unknown)
-    | undefined;
+  let ingress: ((record: TestIngressRecord) => unknown) | undefined;
   const replies: Buffer[][] = [];
   const raw = {
     mailbox: { tryEnqueue: () => false },
@@ -1903,11 +1930,7 @@ test('remote Actor request is fenced as moving when the target mailbox rejects a
 });
 
 test('Actor owner admits only increasing relayed session sequences and reports stale terminals', async () => {
-  let ingress:
-    | ((
-        record: TestIngressRecord
-      ) => unknown)
-    | undefined;
+  let ingress: ((record: TestIngressRecord) => unknown) | undefined;
   const queued: unknown[] = [];
   const replies: Buffer[][] = [];
   const dispatchErrors: Array<{
@@ -2279,11 +2302,7 @@ test('Instance Close without an intent or generation leaves stateful cleanup emp
 });
 
 test('direct Spot ingress accepts a prior incarnation route for the current Ready object', async () => {
-  let ingress:
-    | ((
-        record: TestIngressRecord
-      ) => unknown)
-    | undefined;
+  let ingress: ((record: TestIngressRecord) => unknown) | undefined;
   const admitted: unknown[] = [];
   const raw = {
     mailbox: {
@@ -2340,11 +2359,7 @@ test('direct Spot ingress accepts a prior incarnation route for the current Read
 
 test('direct Spot application admission accepts a StoreVersion-only authority advance', async () => {
   for (const operationKind of ['send', 'request'] as const) {
-    let ingress:
-      | ((
-          record: TestIngressRecord
-        ) => unknown)
-      | undefined;
+    let ingress: ((record: TestIngressRecord) => unknown) | undefined;
     const admitted: unknown[] = [];
     const replies: Buffer[][] = [];
     const raw = {
@@ -2417,11 +2432,7 @@ test('direct Spot application admission accepts a StoreVersion-only authority ad
 });
 
 test('direct Spot request maps an owner fence mismatch to Unavailable', async () => {
-  let ingress:
-    | ((
-        record: TestIngressRecord
-      ) => unknown)
-    | undefined;
+  let ingress: ((record: TestIngressRecord) => unknown) | undefined;
   const replies: Buffer[][] = [];
   const raw = {
     mailbox: {
@@ -2909,11 +2920,7 @@ test('remote Entry Spot actor join derives the well-known node route fence', asy
 });
 
 test('Spot Message Follow holds ingress, relays with the committed fence, and restores on abort', async () => {
-  let ingress:
-    | ((
-        record: TestIngressRecord
-      ) => unknown)
-    | undefined;
+  let ingress: ((record: TestIngressRecord) => unknown) | undefined;
   const relayed: Array<{ readonly target: string; readonly parts: readonly Buffer[] }> = [];
   const restored: unknown[] = [];
   const replies: Buffer[][] = [];
@@ -3288,11 +3295,7 @@ test('confirmed Preserve publishes the affected Instance fence before local roll
 });
 
 test('Spot Message Follow does not impose a record-count or stored-byte admission bound', async () => {
-  let ingress:
-    | ((
-        record: TestIngressRecord
-      ) => unknown)
-    | undefined;
+  let ingress: ((record: TestIngressRecord) => unknown) | undefined;
   const raw = {
     observePeerRoute: () => ({ generation: 1n, ready: true }),
     observePeerRouteChanged: () => () => {},
@@ -3393,11 +3396,13 @@ test('Instance activation normalizes absent and explicitly empty metadata to abs
     assert.equal((record.wire.instanceSpot as ServiceWireValue).metadata, undefined);
     assert.deepEqual(record.payload, payload.payload);
     const presentEmpty = encodeServiceRecord('instanceSpot', {
-      ...(record.wire.instanceSpot as ServiceWireValue), metadata: { items: [] }
+      ...(record.wire.instanceSpot as ServiceWireValue),
+      metadata: { items: [] }
     });
     assert.throws(
       () => decodeRouteMeshIngress([presentEmpty, payload.payload], false),
-      (error: Error) => error instanceof ServiceWireValidationError && error.rule === 'metadata-entry-total'
+      (error: Error) =>
+        error instanceof ServiceWireValidationError && error.rule === 'metadata-entry-total'
     );
   }
   runtime.close();
@@ -3527,7 +3532,8 @@ test('target-owned Instance activation reserves before factory, commits before o
     },
     setServiceIngress: (handler: typeof ingress) => {
       ingress = (record) =>
-        invokeStatefulIngress(handler!,
+        invokeStatefulIngress(
+          handler!,
           withIngressOwner(
             record,
             raw.topology.peer(record.sourceRoutingId)?.descriptor.lifecycleGeneration
@@ -3650,7 +3656,8 @@ test('durable missing Instance authority discards a materialized orphan before r
     },
     setServiceIngress: (handler: typeof ingress) => {
       ingress = (record) =>
-        invokeStatefulIngress(handler!,
+        invokeStatefulIngress(
+          handler!,
           withIngressOwner(
             record,
             raw.topology.peer(record.sourceRoutingId)?.descriptor.lifecycleGeneration
@@ -3790,7 +3797,8 @@ test('Instance activation joins a Creating authority when local materialization 
     },
     setServiceIngress: (handler: typeof ingress) => {
       ingress = (record) =>
-        invokeStatefulIngress(handler!,
+        invokeStatefulIngress(
+          handler!,
           withIngressOwner(
             record,
             raw.topology.peer(record.sourceRoutingId)?.descriptor.lifecycleGeneration
@@ -3912,7 +3920,8 @@ test('Instance activation joins a Creating authority after local materialization
     },
     setServiceIngress: (handler: typeof ingress) => {
       ingress = (record) =>
-        invokeStatefulIngress(handler!,
+        invokeStatefulIngress(
+          handler!,
           withIngressOwner(
             record,
             raw.topology.peer(record.sourceRoutingId)?.descriptor.lifecycleGeneration
@@ -4036,7 +4045,8 @@ test('Ready Instance route rematerializes a missing application before admission
     },
     setServiceIngress: (handler: typeof ingress) => {
       ingress = (record) =>
-        invokeStatefulIngress(handler!,
+        invokeStatefulIngress(
+          handler!,
           withIngressOwner(
             record,
             raw.topology.peer(record.sourceRoutingId)?.descriptor.lifecycleGeneration
@@ -4594,7 +4604,8 @@ test('stale local Instance projection reconciles a newer same-node Ready authori
     },
     setServiceIngress: (handler: typeof ingress) => {
       ingress = (record) =>
-        invokeStatefulIngress(handler!,
+        invokeStatefulIngress(
+          handler!,
           withIngressOwner(
             record,
             raw.topology.peer(record.sourceRoutingId)?.descriptor.lifecycleGeneration
@@ -4706,7 +4717,8 @@ test('Promise authority resumes the retained activation envelope after Store com
     },
     setServiceIngress: (handler: typeof ingress) => {
       ingress = (record) =>
-        invokeStatefulIngress(handler!,
+        invokeStatefulIngress(
+          handler!,
           withIngressOwner(
             record,
             raw.topology.peer(record.sourceRoutingId)?.descriptor.lifecycleGeneration
@@ -5343,7 +5355,11 @@ test('boundSessionReplaced command 51 matches its golden and malformed fixtures'
     readFileSync(goldenPath('bound-session-replaced-v2.json'), 'utf8')
   ) as {
     readonly canonical: readonly { readonly framesHex: readonly string[] }[];
-    readonly reject: readonly { readonly framesHex: readonly string[]; readonly layer: string; readonly rule?: string }[];
+    readonly reject: readonly {
+      readonly framesHex: readonly string[];
+      readonly layer: string;
+      readonly rule?: string;
+    }[];
   };
   const actorAuthority = {
     actor: { nodeRid: 'actor-owner', actorId: 'actor-a', generation: 1n },
@@ -5369,9 +5385,10 @@ test('boundSessionReplaced command 51 matches its golden and malformed fixtures'
   for (const malformed of fixture.reject) {
     assert.throws(
       () => decodeStatefulHeader(Buffer.from(malformed.framesHex[0]!, 'hex')),
-      (error: Error) => malformed.layer === 'parse'
-        ? error instanceof ServiceWireParseError
-        : error instanceof ServiceWireValidationError && error.rule === malformed.rule
+      (error: Error) =>
+        malformed.layer === 'parse'
+          ? error instanceof ServiceWireParseError
+          : error instanceof ServiceWireValidationError && error.rule === malformed.rule
     );
   }
 });
@@ -5414,7 +5431,10 @@ test('a Node Actor owner stores the Session owner descriptor identity at bind an
       observePeerConnectionIntentRemoved: () => () => {},
       setServiceIngress(handler: (record: TestIngressRecord) => unknown) {
         ingresses.set(nodeRid, (record) =>
-          invokeStatefulIngress(handler, withIngressOwner(record, generations.get(record.sourceRoutingId)))
+          invokeStatefulIngress(
+            handler,
+            withIngressOwner(record, generations.get(record.sourceRoutingId))
+          )
         );
       },
       async sendService(target: string, parts: readonly Buffer[]) {
@@ -5427,7 +5447,11 @@ test('a Node Actor owner stores the Session owner descriptor identity at bind an
         return result === 'infrastructure' || result === 'application';
       },
       async requestService(target: string, parts: readonly Buffer[]) {
-        if (serviceRecordCommand(parseServiceWireMessage('ServiceRecord', parts[0]!)) === M6bServiceWireCommand.boundSessionClose) sent54.push(parts[0]!);
+        if (
+          serviceRecordCommand(parseServiceWireMessage('ServiceRecord', parts[0]!)) ===
+          M6bServiceWireCommand.boundSessionClose
+        )
+          sent54.push(parts[0]!);
         return await new Promise<readonly Buffer[]>((resolve) => {
           void ingresses.get(target)?.({
             command: serviceRecordCommand(parseServiceWireMessage('ServiceRecord', parts[0]!))!,
@@ -5518,20 +5542,18 @@ test('a Node Actor owner stores the Session owner descriptor identity at bind an
       requestSequence: 2n,
       parts: [
         Buffer.from(
-          encodeBoundSessionCloseFixture(
-            {
-              correlation: 77n,
-              actor: { actorId: actor.actorId, objectGeneration: actor.generation },
-              session: {
-                sessionOwnerNodeRid: Buffer.from('session-node'),
-                sessionOwnerNodeGeneration: 5n,
-                sessionOwnerId: 'session-host-7f3a',
-                sessionOwnerLeaseGeneration: 5n,
-                sessionRid: Buffer.from('session-a'),
-                retiredBindingGeneration: actorBinding.bindingGeneration
-              }
+          encodeBoundSessionCloseFixture({
+            correlation: 77n,
+            actor: { actorId: actor.actorId, objectGeneration: actor.generation },
+            session: {
+              sessionOwnerNodeRid: Buffer.from('session-node'),
+              sessionOwnerNodeGeneration: 5n,
+              sessionOwnerId: 'session-host-7f3a',
+              sessionOwnerLeaseGeneration: 5n,
+              sessionRid: Buffer.from('session-a'),
+              retiredBindingGeneration: actorBinding.bindingGeneration
             }
-          )
+          })
         )
       ],
       resolveReply: (parts: readonly Buffer[]) => staleReplies.push([...parts])
@@ -5607,7 +5629,10 @@ test('bound-session replacement is one-way, does not retry admission, and fences
       },
       setServiceIngress(handler: (record: TestIngressRecord) => unknown) {
         state.ingress = (record) =>
-          invokeStatefulIngress(handler!, withIngressOwner(record, nodes.has(record.sourceRoutingId) ? 3n : undefined));
+          invokeStatefulIngress(
+            handler!,
+            withIngressOwner(record, nodes.has(record.sourceRoutingId) ? 3n : undefined)
+          );
       },
       async sendService(targetNodeRid: string, parts: readonly Buffer[]) {
         if (rejectSendOnce.delete(`${nodeRid}->${targetNodeRid}`)) return false;
@@ -5838,7 +5863,8 @@ test('session bind target separates an ObjectGeneration mismatch from a stale lo
     },
     setServiceIngress(handler: typeof ingress) {
       ingress = (record) =>
-        invokeStatefulIngress(handler!,
+        invokeStatefulIngress(
+          handler!,
           withIngressOwner(
             record,
             raw.topology.peer(record.sourceRoutingId)?.descriptor.lifecycleGeneration
@@ -5911,7 +5937,8 @@ test('mailbox saturation reports dropped actor binding control records', async (
     },
     setServiceIngress(handler: typeof ingress) {
       ingress = (record) =>
-        invokeStatefulIngress(handler!,
+        invokeStatefulIngress(
+          handler!,
           withIngressOwner(
             record,
             raw.topology.peer(record.sourceRoutingId)?.descriptor.lifecycleGeneration
@@ -5983,7 +6010,8 @@ test('active session bind replies only after the Actor binding control turn', as
     },
     setServiceIngress(handler: typeof ingress) {
       ingress = (record) =>
-        invokeStatefulIngress(handler!,
+        invokeStatefulIngress(
+          handler!,
           withIngressOwner(
             record,
             raw.topology.peer(record.sourceRoutingId)?.descriptor.lifecycleGeneration
@@ -6613,7 +6641,10 @@ test('production Instance authority adapter writes schema ColdActivating then Re
   let recordedRequestReference: string | undefined;
   const reserve = store.reserve.bind(store);
   store.reserve = async (request, signal) => {
-    recordedRequestReference = request.intent.requestContentReference;
+    recordedRequestReference =
+      'requestContentReference' in request.intent
+        ? request.intent.requestContentReference
+        : undefined;
     return await reserve(request, signal);
   };
   let storedRequest: Uint8Array | undefined;
@@ -8252,7 +8283,11 @@ test('stateful request failure codes preserve typed Instance route errors', asyn
       ZLinkFrameworkInternalErrorKind.SpotGenerationStale,
       ZLinkFrameworkErrorKind.InvalidOperation
     ],
-    [code.spotMoving, ZLinkFrameworkInternalErrorKind.SpotMoving, ZLinkFrameworkErrorKind.Unavailable]
+    [
+      code.spotMoving,
+      ZLinkFrameworkInternalErrorKind.SpotMoving,
+      ZLinkFrameworkErrorKind.Unavailable
+    ]
   ] as const) {
     const node = {
       requestInstanceSpot() {
@@ -8343,7 +8378,8 @@ function readyInstanceIngressHarness(
     },
     setServiceIngress: (handler: typeof ingressHandler) => {
       ingressHandler = (record) =>
-        invokeStatefulIngress(handler!,
+        invokeStatefulIngress(
+          handler!,
           withIngressOwner(
             record,
             raw.topology.peer(record.sourceRoutingId)?.descriptor.lifecycleGeneration
@@ -8939,13 +8975,18 @@ for (const remote of [false, true]) {
       return statefulIngress(record);
     });
     const replies: Buffer[] = [];
-    assert.equal(await production.receive([
-      Buffer.from(encodeBoundSessionCloseFixture(request)), Buffer.from('forbidden')
-    ], request.correlation, (parts) => {
-      assert.equal(parts.length, 1);
-      assert.ok(Buffer.isBuffer(parts[0]));
-      replies.push(parts[0]);
-    }), 'protocolError');
+    assert.equal(
+      await production.receive(
+        [Buffer.from(encodeBoundSessionCloseFixture(request)), Buffer.from('forbidden')],
+        request.correlation,
+        (parts) => {
+          assert.equal(parts.length, 1);
+          assert.ok(Buffer.isBuffer(parts[0]));
+          replies.push(parts[0]);
+        }
+      ),
+      'protocolError'
+    );
     assert.equal(invocations, 0, 'malformed close must not reach the Session aggregate');
     assert.equal(replies.length, 1);
     const malformed = decodeStatefulReply(replies[0]!, request.correlation, 'streamUnbind');

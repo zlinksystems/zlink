@@ -1,5 +1,8 @@
 import { ServiceWireFrameworkErrorCode as code } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
-import { decodeServiceWireRecord, type ServiceWireValue } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
+import {
+  decodeServiceWireRecord,
+  type ServiceWireValue
+} from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import { goldenPath } from '../../scripts/wire-paths';
 import {
   ZLinkInMemoryProviderLocationStore,
@@ -137,8 +140,10 @@ import {
 } from '../../packages/framework/src/contracts/Errors/ZLinkFrameworkException';
 import { ZLINK_INTERNAL_RELOCATION_INTEGRITY_FAULT_GATE } from '../../packages/framework/src/runtime/host/relocation-integrity-fault-gate';
 
-const readSessionSealed = (bytes: Uint8Array) => projectSessionRelocationSealed(decodeServiceWireRecord([bytes]).value);
-const readSessionRoute = (bytes: Uint8Array) => projectSessionRelocationRoute(decodeServiceWireRecord([bytes]).value);
+const readSessionSealed = (bytes: Uint8Array) =>
+  projectSessionRelocationSealed(decodeServiceWireRecord([bytes]).value);
+const readSessionRoute = (bytes: Uint8Array) =>
+  projectSessionRelocationRoute(decodeServiceWireRecord([bytes]).value);
 function readRelocationControl(frame: Uint8Array | readonly Uint8Array[]) {
   const frames = frame instanceof Uint8Array ? [frame] : frame;
   const { value, payload } = decodeServiceWireRecord(frames);
@@ -789,7 +794,10 @@ for (const restoreOutcome of ['ready', 'failed'] as const) {
       await waitUntil(() => sent.length === 1);
       const conflict = decodeServiceRelocationControlResponse(sent[0]!);
       assert.equal(conflict.kind, 'failed');
-      assert.equal((conflict as ServiceMaintenanceRelocationFailed).failureCode, code.relocationDataLost);
+      assert.equal(
+        (conflict as ServiceMaintenanceRelocationFailed).failureCode,
+        code.relocationDataLost
+      );
       assert.equal(prepareCalls, 1, 'conflict must not restart the existing restore');
       release();
       await waitUntil(() => sent.length === 2);
@@ -860,7 +868,10 @@ test('the integrity fault gate fails the original Prepare with replayable DataLo
     await waitUntil(() => sent.length === 1);
     const terminal = decodeServiceRelocationControlResponse(sent[0]!);
     assert.equal(terminal.kind, 'failed');
-    assert.equal((terminal as ServiceMaintenanceRelocationFailed).failureCode, code.relocationDataLost);
+    assert.equal(
+      (terminal as ServiceMaintenanceRelocationFailed).failureCode,
+      code.relocationDataLost
+    );
     await dispatch();
     assert.equal(sent.length, 2);
     assert.deepEqual(sent[1], sent[0], 'fault terminal must replay without attempting Restore');
@@ -902,8 +913,14 @@ test('relocation failure codes use the shared error model fixture', () => {
       row.codeOnlyFailureCode ?? row.failureCode,
       row.kind
     );
-  assert.equal(relocationFailedFailureCode(new ServiceRelocationDataLostError('checksum')), code.relocationDataLost);
-  assert.equal(relocationFailedFailureCode(new Error('untyped restore failure')), code.requestFailed);
+  assert.equal(
+    relocationFailedFailureCode(new ServiceRelocationDataLostError('checksum')),
+    code.relocationDataLost
+  );
+  assert.equal(
+    relocationFailedFailureCode(new Error('untyped restore failure')),
+    code.requestFailed
+  );
 });
 
 test('cutover boundary reconciliation replaces a stale pre-reconnect span with the retransmitted whole batch', async () => {
@@ -939,20 +956,34 @@ test('cutover boundary reconciliation replaces a stale pre-reconnect span with t
     const fixture = require(goldenPath('relocation-control-v2.json')) as {
       canonical: { name: string; framesHex: string[] }[];
     };
-    const retransmitted = fixture.canonical.filter(({ name }) =>
-      name === 'relocationDataPostCaptureIngress' || name === 'relocationDataSecondBoundaryRecord'
-    ).map(({ framesHex }) => {
-      const control = decodeMaintenanceRelocationControl(framesHex.map((hex) => Buffer.from(hex, 'hex')));
-      if (control.kind !== 'data') return assert.fail('Expected Data.');
-      return control;
-    });
+    const retransmitted = fixture.canonical
+      .filter(
+        ({ name }) =>
+          name === 'relocationDataPostCaptureIngress' ||
+          name === 'relocationDataSecondBoundaryRecord'
+      )
+      .map(({ framesHex }) => {
+        const control = decodeMaintenanceRelocationControl(
+          framesHex.map((hex) => Buffer.from(hex, 'hex'))
+        );
+        if (control.kind !== 'data') return assert.fail('Expected Data.');
+        return control;
+      });
     const stage = { boundaryRelay: [...stale, ...retransmitted] };
     const boundary = require(goldenPath('canonical-wire-regressions-v2.json')).canonical.find(
       ({ name }: { name: string }) => name === 'H.boundaryChecksum'
     );
     const boundaryChecksumCrc32c = boundary.crc32c;
-    assert.equal(computeBoundaryChecksum(retransmitted.map(({ frozenRecord }) => frozenRecord.recordBytes!)), boundaryChecksumCrc32c);
-    assert.notEqual(computeBoundaryChecksum([...retransmitted].reverse().map(({ frozenRecord }) => frozenRecord.recordBytes!)), boundaryChecksumCrc32c);
+    assert.equal(
+      computeBoundaryChecksum(retransmitted.map(({ frozenRecord }) => frozenRecord.recordBytes!)),
+      boundaryChecksumCrc32c
+    );
+    assert.notEqual(
+      computeBoundaryChecksum(
+        [...retransmitted].reverse().map(({ frozenRecord }) => frozenRecord.recordBytes!)
+      ),
+      boundaryChecksumCrc32c
+    );
     const cutover: ServiceMaintenanceRelocationCutover = {
       kind: 'cutover',
       relocation: { high: 0n, low: 1n },
@@ -968,18 +999,35 @@ test('cutover boundary reconciliation replaces a stale pre-reconnect span with t
 
     assert.deepEqual(stage.boundaryRelay, retransmitted);
 
-    const entry = fixture.canonical.find(({ name }) => name === 'relocationDataPostCaptureIngress')!;
+    const entry = fixture.canonical.find(
+      ({ name }) => name === 'relocationDataPostCaptureIngress'
+    )!;
     const [head, payload] = entry.framesHex.map((hex) => Buffer.from(hex, 'hex'));
     const headReader = Reader.create(head!);
     const commandTag = headReader.uint32();
     const data = headReader.bytes();
     const original = Buffer.from(boundary.frozenRecordHex[0], 'hex');
-    const originalField = Writer.create().uint32(6 << 3 | 2).bytes(original).finish();
-    assert.deepEqual(Buffer.from(data.subarray(data.length - originalField.length)), Buffer.from(originalField));
-    const extended = Buffer.concat([original, Writer.create().uint32(127 << 3).uint32(1).finish()]);
+    const originalField = Writer.create()
+      .uint32((6 << 3) | 2)
+      .bytes(original)
+      .finish();
+    assert.deepEqual(
+      Buffer.from(data.subarray(data.length - originalField.length)),
+      Buffer.from(originalField)
+    );
+    const extended = Buffer.concat([
+      original,
+      Writer.create()
+        .uint32(127 << 3)
+        .uint32(1)
+        .finish()
+    ]);
     const extendedData = Buffer.concat([
       data.subarray(0, data.length - originalField.length),
-      Writer.create().uint32(6 << 3 | 2).bytes(extended).finish()
+      Writer.create()
+        .uint32((6 << 3) | 2)
+        .bytes(extended)
+        .finish()
     ]);
     const extendedHead = Writer.create().uint32(commandTag).bytes(extendedData).finish();
     const received = decodeMaintenanceRelocationControl([extendedHead, payload!]);
@@ -991,10 +1039,17 @@ test('cutover boundary reconciliation replaces a stale pre-reconnect span with t
       () => internals.reconcileBoundaryRelay(extendedStage, cutover, 'stage-extended'),
       /boundary confirmation mismatch/
     );
-    internals.reconcileBoundaryRelay(extendedStage, {
-      ...cutover,
-      boundaryChecksumCrc32c: computeBoundaryChecksum([extended, retransmitted[1]!.frozenRecord.recordBytes!])
-    }, 'stage-extended');
+    internals.reconcileBoundaryRelay(
+      extendedStage,
+      {
+        ...cutover,
+        boundaryChecksumCrc32c: computeBoundaryChecksum([
+          extended,
+          retransmitted[1]!.frozenRecord.recordBytes!
+        ])
+      },
+      'stage-extended'
+    );
   } finally {
     await runtime.dispose();
   }
@@ -1953,16 +2008,24 @@ test('target admission opens after one publication-clear conflict and a later cl
   let current = {
     kind: 'snapshot',
     storeVersion: { value: 'target-v2' } as never,
-    payload: codec.publish(encodeActorAuthorityIdentity({
-      actorType: 'Player',
-      actor: { actorId: 'actor-clear-retry', meshName: 'mesh-a', nodeRid: target.nodeRid, objectGeneration: 5n },
-      meshName: 'mesh-a',
-      ownerNodeGeneration: target.nodeGeneration,
-      owner: { ownerId: target.ownerId, leaseGeneration: target.ownerLeaseGeneration },
-      spotId: 'target-entry',
-      spotGeneration: target.nodeGeneration,
-      spotKind: ZLinkSpotKind.Entry
-    }), publication),
+    payload: codec.publish(
+      encodeActorAuthorityIdentity({
+        actorType: 'Player',
+        actor: {
+          actorId: 'actor-clear-retry',
+          meshName: 'mesh-a',
+          nodeRid: target.nodeRid,
+          objectGeneration: 5n
+        },
+        meshName: 'mesh-a',
+        ownerNodeGeneration: target.nodeGeneration,
+        owner: { ownerId: target.ownerId, leaseGeneration: target.ownerLeaseGeneration },
+        spotId: 'target-entry',
+        spotGeneration: target.nodeGeneration,
+        spotKind: ZLinkSpotKind.Entry
+      }),
+      publication
+    ),
     objectGeneration: 5n,
     authorityOwnerGeneration: 12n,
     ownerId: target.ownerId,
@@ -2390,7 +2453,11 @@ test('canonical ActorJoin recovery retains admission and typed reply until attem
       manager as never,
       withoutCompletion
     );
-    assert.equal(preparedContentType, undefined, 'operation identity alone does not request a callback');
+    assert.equal(
+      preparedContentType,
+      undefined,
+      'operation identity alone does not request a callback'
+    );
     await DefaultZLinkSpotManager.prototype.restoreCanonicalActorJoinRecovery.call(
       manager as never,
       recovery
@@ -2615,9 +2682,7 @@ test('canonical ActorJoin payload assembly fails DeadlineExceeded at the source 
       atFirstChunk,
       relocation.then(() => assert.fail('first state chunk was not gated'))
     ]);
-    const prepare = readRelocationControl(
-      Buffer.from(harness.prepareFingerprints[0]!, 'base64')
-    );
+    const prepare = readRelocationControl(Buffer.from(harness.prepareFingerprints[0]!, 'base64'));
     assert.equal(prepare?.kind, 'prepare');
     assert.equal(harness.targetAssemblyCount(), 1);
     const admissionBeforeDeadline = harness.canonicalAdmissionState();
@@ -4390,7 +4455,9 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
   const targetMailbox = new ZLinkActorSerialExecutor(actorId, 'entry-target');
   const targetTransfer = new ZLinkActorTransferRuntime({
     actorHandoff: new ZLinkActorHandoffCoordinator({
-      relayMessageFollow: async () => { throw new Error('Unexpected Message Follow relay.'); },
+      relayMessageFollow: async () => {
+        throw new Error('Unexpected Message Follow relay.');
+      },
       requestSource: () => ({
         meshName: 'mesh-a',
         objectGeneration: 5n,
@@ -4692,9 +4759,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       manifestConflict = false
     ) {
       const original = Buffer.from(prepareFingerprints[0]!, 'base64');
-      const prepare = readRelocationControl(
-        original
-      ) as ServiceMaintenanceRelocationPrepare;
+      const prepare = readRelocationControl(original) as ServiceMaintenanceRelocationPrepare;
       const part = Message.from(
         manifestConflict
           ? encodeServiceRelocationControlRequest({

@@ -116,17 +116,23 @@ final class ZLinkOwnerTokenReleaseWaitTest {
                                 ZLinkPlacementObjectKind.ACTOR,
                                 ZLinkAuthorityKeyCodec.actor(id),
                                 "player",
-                                "intent",
-                                new byte[32],
-                                1,
+                                new byte[1],
                                 new ZLinkMeshNodeDescriptorKey(target.meshName(), target.rid()),
                                 target.lifecycleGeneration(),
                                 token(target),
-                                new ZLinkActorAuthorityPayloadCodec().encode(
-                                        ZLinkActorAuthorityPayloadCodec.State.CREATING, "player", id,
-                                        target.entrySpotId().orElseThrow(), 1, 1, target.ownerId(),
-                                        target.leaseGeneration(), target.meshName(), target.rid(),
-                                        target.lifecycleGeneration()),
+                                new ZLinkActorAuthorityPayloadCodec()
+                                        .encode(
+                                                ZLinkActorAuthorityPayloadCodec.State.CREATING,
+                                                "player",
+                                                id,
+                                                target.entrySpotId().orElseThrow(),
+                                                1,
+                                                1,
+                                                target.ownerId(),
+                                                target.leaseGeneration(),
+                                                target.meshName(),
+                                                target.rid(),
+                                                target.lifecycleGeneration()),
                                 ZLinkPlacementCapacityBundle.actor(1)),
                         () -> false)
                 .toCompletableFuture()

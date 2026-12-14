@@ -28,10 +28,7 @@ export interface LegacyAggregate {
   readonly canonicalInventory?: boolean;
 }
 
-export function legacyDotnetParticipantKey(
-  root: ZLinkStoreKey,
-  index: number
-): ZLinkStoreKey {
+export function legacyDotnetParticipantKey(root: ZLinkStoreKey, index: number): ZLinkStoreKey {
   return storeKey(`${root.value}:participant:${index}:payload`);
 }
 

@@ -360,7 +360,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                                 + " null")
                                                                 .clone();
 
-                                                ZLinkServiceFrozenRecordCodec.WireRecord actorJoinRecovery = null;
+                                                ZLinkServiceFrozenRecordCodec.WireRecord
+                                                        actorJoinRecovery = null;
                                                 if (directJoin != null) {
                                                     String relocationContentType =
                                                             admission.owned().snapshotPolicy()
@@ -454,10 +455,12 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                                             .replyContentType(),
                                                                                     directJoin
                                                                                             .rawReply(),
-                                                                                    directJoin.completionRequested()));
+                                                                                    directJoin
+                                                                                            .completionRequested()));
                                                 }
-                                                final ZLinkServiceFrozenRecordCodec.WireRecord capturedActorJoinRecovery =
-                                                        actorJoinRecovery;
+                                                final ZLinkServiceFrozenRecordCodec.WireRecord
+                                                        capturedActorJoinRecovery =
+                                                                actorJoinRecovery;
                                                 Optional<ZLinkSpotRetireControl.SessionRouteFence>
                                                         capturedRoute =
                                                                 admission

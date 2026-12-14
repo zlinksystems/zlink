@@ -1,8 +1,8 @@
-using Google.Protobuf;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Text.Json;
+using Google.Protobuf;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -101,8 +101,12 @@ public sealed class SessionOwnerIdentityContractTests
         Assert.True(Identifies(local, ExactOwner.Close, replacement: false));
         Assert.False(Identifies(local, DifferentOwnerId.Replaced, replacement: true));
         Assert.False(Identifies(local, DifferentOwnerId.Close, replacement: false));
-        Assert.False(Identifies(local, LeaseGenerationEqualsNodeGeneration.Replaced, replacement: true));
-        Assert.False(Identifies(local, LeaseGenerationEqualsNodeGeneration.Close, replacement: false));
+        Assert.False(
+            Identifies(local, LeaseGenerationEqualsNodeGeneration.Replaced, replacement: true)
+        );
+        Assert.False(
+            Identifies(local, LeaseGenerationEqualsNodeGeneration.Close, replacement: false)
+        );
     }
 
     [Fact]
@@ -144,7 +148,9 @@ public sealed class SessionOwnerIdentityContractTests
         if (replacement)
         {
             Assert.NotNull(wire.BoundSessionReplaced);
-            var retired = ZLinkServiceWireCodec.ProjectBoundSessionReplaced(wire.BoundSessionReplaced).RetiredSession;
+            var retired = ZLinkServiceWireCodec
+                .ProjectBoundSessionReplaced(wire.BoundSessionReplaced)
+                .RetiredSession;
             return local.IdentifiesSessionOwner(
                 retired.SessionOwnerNodeRid,
                 retired.SessionOwnerNodeGeneration,

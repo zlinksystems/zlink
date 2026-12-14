@@ -99,7 +99,8 @@ void enqueue (mesh::service_mailbox_t &mailbox,
     if (raw_request) {
         protocol::application_payload_t::multipart_t payload_parts;
         payload_parts.push_back (zlink::message_t::from (std::vector<std::uint8_t>{'o', 'k'}));
-        const auto payload = protocol::application_payload_t::from_parts (std::move (payload_parts));
+        const auto payload =
+          protocol::application_payload_t::from_parts (std::move (payload_parts));
         auto frame = protocol::encode_service_payload_frame (payload);
         parts.push_back (protocol::encode_route_mesh_send (
           channel ? std::optional<std::string_view>{"c"} : std::nullopt, payload, frame.size (),
@@ -112,7 +113,9 @@ void enqueue (mesh::service_mailbox_t &mailbox,
       claim_owner (channel), domain, std::move (parts), std::move (source), correlation, 0, {}, {},
       std::move (before));
     if (raw_request) {
-        record.classify ({channel ? protocol::service_command_t::kChannelRequest : protocol::service_command_t::kNodeRequest, 0});
+        record.classify ({channel ? protocol::service_command_t::kChannelRequest
+                                  : protocol::service_command_t::kNodeRequest,
+                          0});
         if (channel)
             record.service_channel = "c";
     }
@@ -364,13 +367,12 @@ bool verify_cost (host::public_host_runtime_t &target, bool channel, bool owning
     // A real drain callback may own heap storage. Permit exactly the API's
     // input copy; moving that argument into the claim must not clone it again.
     const dispatch_t callback =
-      owning_callback
-        ? dispatch_t ([invoke, padding = std::array<std::uint64_t, 8>{}] (
-                        const auto &ready, const auto &record, auto parts, auto permit) {
-              require (padding.front () == 0, "callback capture changed");
-              invoke (ready, record, std::move (parts), std::move (permit));
-          })
-        : invoke;
+      owning_callback ? dispatch_t ([invoke, padding = std::array<std::uint64_t, 8>{}] (
+                                      const auto &ready, auto &record, auto parts, auto permit) {
+          require (padding.front () == 0, "callback capture changed");
+          invoke (ready, record, std::move (parts), std::move (permit));
+      })
+                      : invoke;
     const auto input_copy = tests::measure_allocations ([&] {
         const auto copy = callback;
         require (static_cast<bool> (copy), "callback copy calibration failed");

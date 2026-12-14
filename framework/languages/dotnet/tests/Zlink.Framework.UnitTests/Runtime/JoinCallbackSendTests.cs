@@ -481,7 +481,9 @@ public sealed class JoinCallbackSendTests
                         command.PreviousMembershipSpotObjectGeneration = 1;
                         break;
                     case "owner":
-                        command.CurrentAuthorityOwnerGeneration = original.Snapshot.AuthorityOwnerGeneration;
+                        command.CurrentAuthorityOwnerGeneration = original
+                            .Snapshot
+                            .AuthorityOwnerGeneration;
                         break;
                 }
                 if (notice != "lost")
@@ -813,7 +815,10 @@ public sealed class JoinCallbackSendTests
         finally
         {
             if (taskLog is not null)
+            {
                 Console.SetError(originalError);
+                global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
+            }
         }
     }
 }

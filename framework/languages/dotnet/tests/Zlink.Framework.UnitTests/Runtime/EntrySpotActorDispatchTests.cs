@@ -1,5 +1,3 @@
-using Google.Protobuf;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -8,9 +6,11 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
@@ -30,6 +30,7 @@ using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -437,12 +438,17 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             if (nativeEnvelope)
             {
-                var payload = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage([response]);
+                var payload = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage([
+                    response,
+                ]);
                 Message[] wire =
                 [
                     Message.From(
                         ZLinkServiceWireCodec.EncodeInstanceSpotReply(
-                            record.OperationId.Low, RequestResult.Ok, 0, payload.Size
+                            record.OperationId.Low,
+                            RequestResult.Ok,
+                            0,
+                            payload.Size
                         )
                     ),
                     payload,
@@ -1004,9 +1010,10 @@ public sealed partial class EntrySpotActorDispatchTests
             () => CancellationToken.None
         )
         {
-            RemotePushRelayAsync = (_, session, frame, _, _) =>
+            RemoteBoundSessionPushAsync = (_, session, frame, channel, _) =>
             {
                 Assert.Equal("join-notify", System.Text.Encoding.UTF8.GetString(frame));
+                Assert.Equal(unreliableChannel, channel);
                 relays++;
                 selected = session;
                 return ValueTask.FromResult(
@@ -1032,6 +1039,52 @@ public sealed partial class EntrySpotActorDispatchTests
         Assert.Equal((ulong)12, route.AuthorityOwnerGeneration);
         Assert.Equal((ulong)5, route.TargetNodeGeneration);
         Assert.Equal((ulong)9, route.OwnerLeaseGeneration);
+    }
+
+    [Fact]
+    public async Task NativeBoundSession_UnreliableSendWithoutLocalSession_IsRejected()
+    {
+        var node = new CapturingSpotNode();
+        node.SetRoutingId(RoutingId.From("native-bound-send-node"));
+        var state = new ZLinkActorRuntimeState("native-bound-send-actor");
+        var bindingToken = ZLinkActorBoundSessionBindingToken.Native(
+            RoutingId.From("native-bound-send-session")
+        );
+        state.BindSession(
+            node.RoutingId,
+            RoutingId.From("native-bound-send-session"),
+            bindingToken,
+            objectGeneration: 1,
+            authorityOwnerGeneration: 1,
+            meshName: ZLinkMeshName.FromBoundary("test", "mesh"),
+            ownerLeaseGeneration: 1
+        );
+        state.BindNativeActorRef(new ZLinkBackendActorRef(node.RoutingId, state.ActorId, 1));
+        var coordinator = new ZLinkActorBoundSessionCoordinator(
+            _ => state,
+            () => node,
+            _ => node,
+            new ZLinkFrameworkRegistration(),
+            () => CancellationToken.None
+        );
+        using var frame = Message.From("unreliable-payload");
+
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await coordinator.SendIfBoundToAsync(
+                state.ActorId,
+                bindingToken,
+                [frame],
+                CancellationToken.None,
+                unreliableChannel: 3
+            )
+        );
+
+        Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, failure.Kind);
+        Assert.Equal(
+            "A native Actor bound-session send does not support unreliable delivery.",
+            failure.Message
+        );
+        Assert.Equal(0, node.BoundSessionSendAttempts);
     }
 
     [Fact]
@@ -1245,7 +1298,7 @@ public sealed partial class EntrySpotActorDispatchTests
             var spotError = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await userSpotIngress!
             );
-            Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, spotError.Kind);
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, spotError.Kind);
             Assert.Equal("NODE", await nodeReply.Task.WaitAsync(TimeSpan.FromSeconds(5)));
             Assert.Equal("CHANNEL", await channelReply.Task.WaitAsync(TimeSpan.FromSeconds(5)));
         }
@@ -4065,18 +4118,47 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             Task Relay(string packetName, ulong operation) =>
                 DispatchActorPacketAsync(
-                    runtime, actorRef.ActorId, actorRef.Generation, actorRef.NodeRid,
-                    1, authorityGeneration, ownerLeaseGeneration, relayNode, relayNode,
-                    relayGeneration, relayNode, relayGeneration, default,
-                    source with { NodeRid = relayNode, NodeGeneration = relayGeneration },
-                    [], new MeshOperationId(91, operation), 1, 0, 0, null, 0,
-                    ZLinkStreamProtocolDefaults.EncodeHeader(new ZlinkStreamHeader(
-                        ZlinkStreamMessageKind.Send, ZlinkStreamCodec.Json, ZlinkStreamHeaderFlags.None,
-                        null, packetName, ZlinkStreamMetadata.Empty
-                    )).ToArray(),
-                    ZLinkEnvelopeCodec.EncodeJsonBytes(packetName, typeof(string)),
-                    CancellationToken.None
-                ).AsTask();
+                        runtime,
+                        actorRef.ActorId,
+                        actorRef.Generation,
+                        actorRef.NodeRid,
+                        1,
+                        authorityGeneration,
+                        ownerLeaseGeneration,
+                        relayNode,
+                        relayNode,
+                        relayGeneration,
+                        relayNode,
+                        relayGeneration,
+                        default,
+                        source with
+                        {
+                            NodeRid = relayNode,
+                            NodeGeneration = relayGeneration,
+                        },
+                        [],
+                        new MeshOperationId(91, operation),
+                        1,
+                        0,
+                        0,
+                        null,
+                        0,
+                        ZLinkStreamProtocolDefaults
+                            .EncodeHeader(
+                                new ZlinkStreamHeader(
+                                    ZlinkStreamMessageKind.Send,
+                                    ZlinkStreamCodec.Json,
+                                    ZlinkStreamHeaderFlags.None,
+                                    null,
+                                    packetName,
+                                    ZlinkStreamMetadata.Empty
+                                )
+                            )
+                            .ToArray(),
+                        ZLinkEnvelopeCodec.EncodeJsonBytes(packetName, typeof(string)),
+                        CancellationToken.None
+                    )
+                    .AsTask();
 
             if (ownerExpired)
             {
@@ -4156,7 +4238,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 ZlinkStreamMetadata.Empty
             );
 
-            await DispatchActorPacketAsync(runtime,
+            await DispatchActorPacketAsync(
+                runtime,
                 actorRef.ActorId,
                 actorRef.Generation + 1,
                 actorRef.NodeRid,
@@ -4417,7 +4500,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 DecodeReplyFrame<ZLinkStreamWireError>(invalidOperationReply).Payload.Code
             );
 
-            await DispatchActorPacketAsync(runtime,
+            await DispatchActorPacketAsync(
+                runtime,
                 actorRef.ActorId,
                 actorRef.Generation,
                 actorRef.NodeRid,
@@ -4454,7 +4538,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 "stale-bound-send",
                 ZlinkStreamMetadata.Empty
             );
-            await DispatchActorPacketAsync(runtime,
+            await DispatchActorPacketAsync(
+                runtime,
                 actorRef.ActorId,
                 actorRef.Generation,
                 actorRef.NodeRid,
@@ -4483,7 +4568,8 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.Empty(node.NoBindReplies);
             Assert.Empty(node.ActorSends);
 
-            await DispatchActorPacketAsync(runtime,
+            await DispatchActorPacketAsync(
+                runtime,
                 actorRef.ActorId,
                 actorRef.Generation,
                 actorRef.NodeRid,
@@ -4504,13 +4590,17 @@ public sealed partial class EntrySpotActorDispatchTests
                 replyFlags: 0,
                 replyCapability: null,
                 deadlineUnixMs: ulong.MaxValue,
-                ZLinkStreamProtocolDefaults.EncodeHeader(CreateHeader("followed-stale-bound-send")).ToArray(),
+                ZLinkStreamProtocolDefaults
+                    .EncodeHeader(CreateHeader("followed-stale-bound-send"))
+                    .ToArray(),
                 Encoding.UTF8.GetBytes("send-body"),
                 CancellationToken.None
             );
-            var followedDrop = Assert.Single(observer.Events.Where(flow =>
-                flow.PacketName == "followed-stale-bound-send" && flow.Outcome == "dropped"
-            ));
+            var followedDrop = Assert.Single(
+                observer.Events.Where(flow =>
+                    flow.PacketName == "followed-stale-bound-send" && flow.Outcome == "dropped"
+                )
+            );
             Assert.Equal(nameof(ZLinkFrameworkErrorKind.Unavailable), followedDrop.Detail);
             Assert.Empty(node.NoBindReplies);
             Assert.Empty(node.ActorSends);
@@ -4527,7 +4617,8 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             var requestFinalizers = await finalizerProbe.CountAsync(async () =>
             {
-                await DispatchActorPacketAsync(runtime,
+                await DispatchActorPacketAsync(
+                    runtime,
                     actorRef.ActorId,
                     actorRef.Generation,
                     actorRef.NodeRid,
@@ -4554,15 +4645,21 @@ public sealed partial class EntrySpotActorDispatchTests
                 );
             });
             Assert.Equal(0, requestFinalizers);
-            var requestErrors = observer.Events.Where(flow =>
-                flow.PacketName == "stale-bound-request"
-                && flow.Outcome == "failed"
-                && flow.Reason == "stale_target"
-                && flow.Action == "reply_error"
-            ).ToArray();
+            var requestErrors = observer
+                .Events.Where(flow =>
+                    flow.PacketName == "stale-bound-request"
+                    && flow.Outcome == "failed"
+                    && flow.Reason == "stale_target"
+                    && flow.Action == "reply_error"
+                )
+                .ToArray();
             Assert.Collection(
                 requestErrors,
-                flow => Assert.Contains("session relay authority identity is stale.", flow.ErrorMessage),
+                flow =>
+                    Assert.Contains(
+                        "session relay authority identity is stale.",
+                        flow.ErrorMessage
+                    ),
                 flow => Assert.Contains("session relay sequence is stale.", flow.ErrorMessage)
             );
             var sequenceRequestError = requestErrors[1];
@@ -4582,7 +4679,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 ZlinkStreamMetadata.Empty
             );
             var collisionReplies = new List<byte[]>();
-            await DispatchActorPacketAsync(runtime,
+            await DispatchActorPacketAsync(
+                runtime,
                 actorRef.ActorId,
                 actorRef.Generation,
                 actorRef.NodeRid,
@@ -4625,7 +4723,8 @@ public sealed partial class EntrySpotActorDispatchTests
 
             var sendFinalizers = await finalizerProbe.CountAsync(async () =>
             {
-                await DispatchActorPacketAsync(runtime,
+                await DispatchActorPacketAsync(
+                    runtime,
                     actorRef.ActorId,
                     actorRef.Generation,
                     actorRef.NodeRid,
@@ -4652,11 +4751,13 @@ public sealed partial class EntrySpotActorDispatchTests
                 );
             });
             Assert.Equal(0, sendFinalizers);
-            var sendDrops = observer.Events.Where(flow =>
-                flow.PacketName == "stale-bound-send"
-                && flow.Outcome == "dropped"
-                && flow.Reason == "stale_target"
-            ).ToArray();
+            var sendDrops = observer
+                .Events.Where(flow =>
+                    flow.PacketName == "stale-bound-send"
+                    && flow.Outcome == "dropped"
+                    && flow.Reason == "stale_target"
+                )
+                .ToArray();
             Assert.Collection(
                 sendDrops,
                 flow => Assert.Equal(nameof(ZLinkFrameworkErrorKind.Unavailable), flow.Detail),
@@ -4680,7 +4781,8 @@ public sealed partial class EntrySpotActorDispatchTests
                     SessionSequence: 2
                 )
             );
-            await DispatchActorPacketAsync(runtime,
+            await DispatchActorPacketAsync(
+                runtime,
                 actorRef.ActorId,
                 actorRef.Generation,
                 actorRef.NodeRid,
@@ -4707,8 +4809,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 goldenHead: Convert.FromHexString(
                     // Produced by the Java generated ServiceRecord builder.
                     "c20182010a0b0951000000000000001057100022240a076163746f722d6110011a0a656e7472792d6e6f6465"
-                    + "210100000000000000280330042a110a0b73657373696f6e2d726964100218023a380a175a4c696e6b467261"
-                    + "6d65776f726b4d756c746970617274121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274"
+                        + "210100000000000000280330042a110a0b73657373696f6e2d726964100218023a380a175a4c696e6b467261"
+                        + "6d65776f726b4d756c746970617274121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274"
                 )
             );
             Assert.True(
@@ -4944,11 +5046,13 @@ public sealed partial class EntrySpotActorDispatchTests
             );
 
             var sentRelay = ReadActorPacket(
-                Assert.Single(node.ActorPacketAttempts), Pb.ServiceRecord.CommandOneofCase.ActorSend
+                Assert.Single(node.ActorPacketAttempts),
+                Pb.ServiceRecord.CommandOneofCase.ActorSend
             );
             Assert.Equal(sendBody, sentRelay.Body);
             Assert.Equal(
-                ZLinkStreamProtocolDefaults.EncodeHeader(sendHeader).ToArray(), sentRelay.Header
+                ZLinkStreamProtocolDefaults.EncodeHeader(sendHeader).ToArray(),
+                sentRelay.Header
             );
             Assert.Equal(0UL, sentRelay.Record.Correlation);
             node.ActorPacketAttempts.Clear();
@@ -5015,19 +5119,29 @@ public sealed partial class EntrySpotActorDispatchTests
             await heldRequest;
 
             var requestRelay = ReadActorPacket(
-                Assert.Single(node.ActorPacketAttempts), Pb.ServiceRecord.CommandOneofCase.ActorRequest
+                Assert.Single(node.ActorPacketAttempts),
+                Pb.ServiceRecord.CommandOneofCase.ActorRequest
             );
             Assert.Equal(requestBody, requestRelay.Body);
             Assert.Equal(
-                ZLinkStreamProtocolDefaults.EncodeHeader(requestHeader).ToArray(), requestRelay.Header
+                ZLinkStreamProtocolDefaults.EncodeHeader(requestHeader).ToArray(),
+                requestRelay.Header
             );
             Assert.Equal(requestRelay.Record.OperationId.Low, requestRelay.Record.Correlation);
-            Assert.Equal(77UL, ZLinkStreamProtocolDefaults.DecodeHeader(requestRelay.Header)
-                .RequestSeq!.Value.Value);
+            Assert.Equal(
+                77UL,
+                ZLinkStreamProtocolDefaults
+                    .DecodeHeader(requestRelay.Header)
+                    .RequestSeq!.Value.Value
+            );
             Assert.NotNull(node.ActorPacketTerminal);
             Assert.Equal(0, rawReplyCalls);
-            Assert.Equal(2UL, Assert.IsType<Pb.BoundSessionTail>(requestRelay.Record.BoundSession)
-                .SourceSessionSequence);
+            Assert.Equal(
+                2UL,
+                Assert
+                    .IsType<Pb.BoundSessionTail>(requestRelay.Record.BoundSession)
+                    .SourceSessionSequence
+            );
             Assert.True(
                 await runtime.WaitForSessionActorRouteAvailableAsync(
                     actorId,
@@ -5181,7 +5295,9 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             runtime.ErrorSink.UnhandledCallbackException += exception =>
                 reportedError.TrySetResult(exception);
-            node.ActorPacketAsyncFailures.Enqueue(new InvalidOperationException("held relay failed"));
+            node.ActorPacketAsyncFailures.Enqueue(
+                new InvalidOperationException("held relay failed")
+            );
             node.ActorPacketAsyncFailures.Enqueue(
                 new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.InvalidOperation,
@@ -5809,7 +5925,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 .NotifyActorDisconnectedAsync(binding, CancellationToken.None)
                 .AsTask();
             var relay = ReadActorPacket(
-                await submitted.Task, Pb.ServiceRecord.CommandOneofCase.ActorRequest
+                await submitted.Task,
+                Pb.ServiceRecord.CommandOneofCase.ActorRequest
             );
             try
             {
@@ -5872,10 +5989,13 @@ public sealed partial class EntrySpotActorDispatchTests
             {
                 attempts++;
                 submittedTimeout = timeout;
-                var active =
-                    request.Binding.Case1;
+                var active = request.Binding.Case1;
                 return ValueTask.FromResult<Pb.RequestSpecificTail.Types.Case3?>(
-                    new() { BindingGeneration = active.BindingGeneration, AuthorityOwnerGeneration = request.Actor.ExpectedAuthorityOwnerGeneration }
+                    new()
+                    {
+                        BindingGeneration = active.BindingGeneration,
+                        AuthorityOwnerGeneration = request.Actor.ExpectedAuthorityOwnerGeneration,
+                    }
                 );
             },
         };
@@ -5941,9 +6061,7 @@ public sealed partial class EntrySpotActorDispatchTests
             CanonicalBindHandler = (_, _, _) =>
             {
                 attempts++;
-                return ValueTask.FromException<Pb.RequestSpecificTail.Types.Case3?>(
-                    failure
-                );
+                return ValueTask.FromException<Pb.RequestSpecificTail.Types.Case3?>(failure);
             },
         };
         var (runtime, actor) = await CreateStartedRuntimeAsync(
@@ -12616,15 +12734,25 @@ public sealed partial class EntrySpotActorDispatchTests
                 objectKind,
                 key,
                 stableType,
-                $"inline:{key.Value}",
-                System.Security.Cryptography.SHA256.HashData(intent),
-                intent.Length,
+                objectKind == ZLinkPlacementObjectKind.InstanceSpot
+                    ? ReadOnlyMemory<byte>.Empty
+                    : intent,
                 new ZLinkMeshNodeDescriptorKey("entry", nodeRid),
                 1,
                 owner,
                 payload,
                 capacity
             )
+            {
+                ActivationRecovery =
+                    objectKind == ZLinkPlacementObjectKind.InstanceSpot
+                        ? new(
+                            $"inline:{key.Value}",
+                            System.Security.Cryptography.SHA256.HashData(intent),
+                            intent.Length
+                        )
+                        : null,
+            }
         );
         if (reserve is not ZLinkObjectReserveResult.Reserved reserved)
         {
@@ -12809,8 +12937,11 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             Assert.Empty(completions);
             var terminal = new ZLinkActorReply(
-                ZlinkStreamMessageKind.Response, ZlinkStreamCodec.Raw, "reply"u8.ToArray(),
-                ZlinkStreamHeaderFlags.None, ZlinkStreamMetadata.Empty
+                ZlinkStreamMessageKind.Response,
+                ZlinkStreamCodec.Raw,
+                "reply"u8.ToArray(),
+                ZlinkStreamHeaderFlags.None,
+                ZlinkStreamMetadata.Empty
             ).ToFrame(frame.Header);
             await complete(terminal, null);
             await complete(terminal, null);
@@ -13374,81 +13505,157 @@ public sealed partial class EntrySpotActorDispatchTests
             .ConfigureAwait(false);
     }
 
-    private static (ZLinkServiceWireCodec.StatefulRecord Record, Pb.ServiceRecord Packet, byte[] Header, byte[] Body)
-        ReadActorPacket(IReadOnlyList<byte[]> parts, Pb.ServiceRecord.CommandOneofCase command)
+    private static (
+        ZLinkServiceWireCodec.StatefulRecord Record,
+        Pb.ServiceRecord Packet,
+        byte[] Header,
+        byte[] Body
+    ) ReadActorPacket(IReadOnlyList<byte[]> parts, Pb.ServiceRecord.CommandOneofCase command)
     {
         Assert.Equal(2, parts.Count);
-        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
-            parts[0], 2, out var wire, out var error, parts[1].Length
-        ), error.ToString());
+        Assert.True(
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                parts[0],
+                2,
+                out var wire,
+                out var error,
+                parts[1].Length
+            ),
+            error.ToString()
+        );
         Assert.Equal(command, wire.CommandCase);
-        Assert.True(ZLinkServiceWireCodec.IsFrameworkMultipartDescriptor(
-            (wire.ActorSend?.PayloadDescriptor ?? wire.ActorRequest?.PayloadDescriptor)!
-        ));
+        Assert.True(
+            ZLinkServiceWireCodec.IsFrameworkMultipartDescriptor(
+                (wire.ActorSend?.PayloadDescriptor ?? wire.ActorRequest?.PayloadDescriptor)!
+            )
+        );
         using var payload = Message.From(parts[1]);
-        Assert.True(ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(payload, out var view));
+        Assert.True(
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(payload, out var view)
+        );
         Assert.Equal(2, view.Count);
-        return (ZLinkServiceWireCodec.ProjectStateful(wire, "entry"), wire,
-            view.GetSpan(0).ToArray(), view.GetSpan(1).ToArray());
+        return (
+            ZLinkServiceWireCodec.ProjectStateful(wire, "entry"),
+            wire,
+            view.GetSpan(0).ToArray(),
+            view.GetSpan(1).ToArray()
+        );
     }
 
     private static async ValueTask DispatchActorPacketAsync(
         ZLinkFrameworkRuntime runtime,
-        string actorId, ulong actorGeneration, RoutingId targetNodeRid,
-        ulong targetNodeGeneration, ulong authorityOwnerGeneration, ulong ownerLeaseGeneration,
-        RoutingId authenticatedRelayNodeRid, RoutingId relayNodeRid, ulong relayNodeGeneration,
-        RoutingId sourceNodeRid, ulong sourceNodeGeneration, RoutingId sourceSessionRid,
-        ZLinkServiceWireCodec.RequestSourceFence requestSource, byte[] applicationMetadata,
-        MeshOperationId operationId, byte messageFollowHopCount, ulong replyRequestId,
-        uint replyFlags, string? replyCapability, ulong deadlineUnixMs, byte[] header, byte[] body,
-        CancellationToken cancellationToken, Action<byte[]>? onReply = null, byte[]? goldenHead = null
+        string actorId,
+        ulong actorGeneration,
+        RoutingId targetNodeRid,
+        ulong targetNodeGeneration,
+        ulong authorityOwnerGeneration,
+        ulong ownerLeaseGeneration,
+        RoutingId authenticatedRelayNodeRid,
+        RoutingId relayNodeRid,
+        ulong relayNodeGeneration,
+        RoutingId sourceNodeRid,
+        ulong sourceNodeGeneration,
+        RoutingId sourceSessionRid,
+        ZLinkServiceWireCodec.RequestSourceFence requestSource,
+        byte[] applicationMetadata,
+        MeshOperationId operationId,
+        byte messageFollowHopCount,
+        ulong replyRequestId,
+        uint replyFlags,
+        string? replyCapability,
+        ulong deadlineUnixMs,
+        byte[] header,
+        byte[] body,
+        CancellationToken cancellationToken,
+        Action<byte[]>? onReply = null,
+        byte[]? goldenHead = null
     )
     {
         var node = runtime.GetSpotNodeRuntime(targetNodeRid).Node;
         var target = new ActorRef(actorId, actorGeneration, "entry", targetNodeRid);
         var actor = target.ToBackend();
-        var bound = ZLinkActorBoundSessionHandoffMetadata.TryDecode(applicationMetadata, out var binding);
+        var bound = ZLinkActorBoundSessionHandoffMetadata.TryDecode(
+            applicationMetadata,
+            out var binding
+        );
         var request = replyRequestId != 0;
         using var headerPart = Message.From(header);
         using var bodyPart = Message.From(body);
-        var payload = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload([headerPart, bodyPart]);
-        var tail = bound ? new Pb.BoundSessionTail {
-            SourceSessionRid = ByteString.CopyFrom(sourceSessionRid.ToBytes()),
-            SourceBindingGeneration = binding.BindingGeneration,
-            SourceSessionSequence = binding.SessionSequence,
-        } : null;
-        var head = goldenHead ?? ZLinkServiceWireCodec.EncodeActorRecord(
-            request, replyRequestId, operationId, target, targetNodeGeneration,
-            authorityOwnerGeneration, ownerLeaseGeneration, payload.Length,
-            messageFollowHopCount, tail
-        );
+        var payload = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload([
+            headerPart,
+            bodyPart,
+        ]);
+        var tail = bound
+            ? new Pb.BoundSessionTail
+            {
+                SourceSessionRid = ByteString.CopyFrom(sourceSessionRid.ToBytes()),
+                SourceBindingGeneration = binding.BindingGeneration,
+                SourceSessionSequence = binding.SessionSequence,
+            }
+            : null;
+        var head =
+            goldenHead
+            ?? ZLinkServiceWireCodec.EncodeActorRecord(
+                request,
+                replyRequestId,
+                operationId,
+                target,
+                targetNodeGeneration,
+                authorityOwnerGeneration,
+                ownerLeaseGeneration,
+                payload.Length,
+                messageFollowHopCount,
+                tail
+            );
         var command = request
-            ? Pb.ServiceRecord.CommandOneofCase.ActorRequest : Pb.ServiceRecord.CommandOneofCase.ActorSend;
+            ? Pb.ServiceRecord.CommandOneofCase.ActorRequest
+            : Pb.ServiceRecord.CommandOneofCase.ActorSend;
         var wire = ReadActorPacket([head, payload], command);
         var record = wire.Record;
         Assert.Equal(relayNodeRid, authenticatedRelayNodeRid);
-        Assert.True(ZLinkFrameworkRuntime.MatchesAdmittedNodeLifecycle(
-            node.MeshStatus(), node.MeshPeers(), authenticatedRelayNodeRid, relayNodeGeneration
-        ));
+        Assert.True(
+            ZLinkFrameworkRuntime.MatchesAdmittedNodeLifecycle(
+                node.MeshStatus(),
+                node.MeshPeers(),
+                authenticatedRelayNodeRid,
+                relayNodeGeneration
+            )
+        );
 
-        Func<IReadOnlyList<Message>, SubmitResult>? reply = request ? parts =>
-        {
-            onReply?.Invoke(Assert.Single(parts).ToArray());
-            return SubmitResult.Ok;
-        } : null;
+        Func<IReadOnlyList<Message>, SubmitResult>? reply = request
+            ? parts =>
+            {
+                onReply?.Invoke(Assert.Single(parts).ToArray());
+                return SubmitResult.Ok;
+            }
+            : null;
 
         await DispatchDecodedActorPacketAsync(
-            runtime, wire, sourceNodeRid, sourceNodeGeneration, requestSource,
-            deadlineUnixMs, reply, cancellationToken
+            runtime,
+            wire,
+            sourceNodeRid,
+            sourceNodeGeneration,
+            requestSource,
+            deadlineUnixMs,
+            reply,
+            cancellationToken
         );
     }
 
     private static async ValueTask DispatchDecodedActorPacketAsync(
         ZLinkFrameworkRuntime runtime,
-        (ZLinkServiceWireCodec.StatefulRecord Record, Pb.ServiceRecord Packet, byte[] Header, byte[] Body) wire,
-        RoutingId sourceNodeRid, ulong sourceNodeGeneration,
-        ZLinkServiceWireCodec.RequestSourceFence requestSource, ulong deadlineUnixMs,
-        Func<IReadOnlyList<Message>, SubmitResult>? reply, CancellationToken cancellationToken
+        (
+            ZLinkServiceWireCodec.StatefulRecord Record,
+            Pb.ServiceRecord Packet,
+            byte[] Header,
+            byte[] Body
+        ) wire,
+        RoutingId sourceNodeRid,
+        ulong sourceNodeGeneration,
+        ZLinkServiceWireCodec.RequestSourceFence requestSource,
+        ulong deadlineUnixMs,
+        Func<IReadOnlyList<Message>, SubmitResult>? reply,
+        CancellationToken cancellationToken
     )
     {
         var record = wire.Record;
@@ -13456,18 +13663,39 @@ public sealed partial class EntrySpotActorDispatchTests
         using var batch = new MeshReceiveBatch();
         var incoming = new MeshReceiveRecord(
             request ? MeshRecordKind.ActorRequest : MeshRecordKind.ActorSend,
-            MeshReadyDomains.Application, sourceNodeRid, string.Empty, sourceNodeGeneration,
-            default, record.OperationId, MeshOperationKind.ActorRequest, null, null, null,
-            0, 2, 0, 0, null, reply, targetNodeGeneration: record.TargetNodeGeneration,
+            MeshReadyDomains.Application,
+            sourceNodeRid,
+            string.Empty,
+            sourceNodeGeneration,
+            default,
+            record.OperationId,
+            MeshOperationKind.ActorRequest,
+            null,
+            null,
+            null,
+            0,
+            2,
+            0,
+            0,
+            null,
+            reply,
+            targetNodeGeneration: record.TargetNodeGeneration,
             authorityOwnerGeneration: record.AuthorityOwnerGeneration,
             ownerLeaseGeneration: record.OwnerLeaseGeneration,
             messageFollowHopCount: record.MessageFollowHopCount,
-            replyRouteId: record.Correlation, deadlineUnixMs: deadlineUnixMs,
+            replyRouteId: record.Correlation,
+            deadlineUnixMs: deadlineUnixMs,
             actorPacket: ZLinkServiceWireCodec.ActorCommand(wire.Packet)
         );
         batch.Add(incoming, [Message.From(wire.Header), Message.From(wire.Body)]);
         var parts = ZLinkMeshRecordAdapters.ToActorParts(
-            batch, 0, incoming, record.TargetActor, record.Correlation, requestSource, reply
+            batch,
+            0,
+            incoming,
+            record.TargetActor,
+            record.Correlation,
+            requestSource,
+            reply
         );
         await DispatchEntryActorPartsAsync(runtime, parts, cancellationToken);
     }
@@ -14596,6 +14824,11 @@ public sealed partial class EntrySpotActorDispatchTests
             CancellationToken cancellationToken = default
         ) => inner.ListAuthoritiesAsync(prefix, cursor, limit, cancellationToken);
 
+        public override ValueTask<ReadOnlyMemory<byte>?> ReadCreationRequestAsync(
+            string reservationId,
+            CancellationToken cancellationToken = default
+        ) => inner.ReadCreationRequestAsync(reservationId, cancellationToken);
+
         public override ValueTask<ZLinkObjectReserveResult> ReserveAsync(
             ZLinkObjectReservationRequest request,
             CancellationToken cancellationToken = default
@@ -15038,8 +15271,9 @@ public sealed partial class EntrySpotActorDispatchTests
         )
         {
             _ = request;
-            _ = cancellationToken;
             probe.Started.TrySetResult();
+            if (probe.Create is { } create)
+                return await create(cancellationToken).ConfigureAwait(false);
             await probe.Release.Task.ConfigureAwait(false);
             return ZLinkSpotCreateResponse.Accept();
         }
@@ -15047,6 +15281,8 @@ public sealed partial class EntrySpotActorDispatchTests
 
     private sealed class BlockingSpotCreateProbe
     {
+        public Func<CancellationToken, ValueTask<ZLinkSpotCreateResponse>>? Create { get; init; }
+
         public TaskCompletionSource Started { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -15808,8 +16044,7 @@ public sealed partial class EntrySpotActorDispatchTests
             SendFlags flags,
             CancellationToken cancellationToken,
             Pb.MetadataFrame? metadata = default,
-            Pb.InstanceRouteV1.Types.Case1? readyRoute =
-                null
+            Pb.InstanceRouteV1.Types.Case1? readyRoute = null
         )
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -15838,8 +16073,7 @@ public sealed partial class EntrySpotActorDispatchTests
             TimeSpan timeout,
             CancellationToken cancellationToken,
             Pb.MetadataFrame? metadata = default,
-            Pb.InstanceRouteV1.Types.Case1? readyRoute =
-                null,
+            Pb.InstanceRouteV1.Types.Case1? readyRoute = null,
             Zlink.Framework.Runtime.Messaging.ZLinkRequestAdmission? requestAdmission = null
         )
         {
@@ -15963,8 +16197,23 @@ public sealed partial class EntrySpotActorDispatchTests
     private sealed class CountingStreamSocket : IZLinkBackendStreamSocket
     {
         private int _sendCount;
+        private int _unreliableSendCount;
 
         internal int SendCount => Volatile.Read(ref _sendCount);
+
+        internal int UnreliableSendCount => Volatile.Read(ref _unreliableSendCount);
+
+        public bool TrySendUnreliable(
+            RoutingId routingId,
+            byte channel,
+            ushort bindingGeneration,
+            ushort headerLength,
+            ReadOnlySpan<byte> body
+        )
+        {
+            Interlocked.Increment(ref _unreliableSendCount);
+            return true;
+        }
 
         public void Bind(string endpoint) { }
 
@@ -16162,8 +16411,50 @@ public sealed partial class EntrySpotActorDispatchTests
             IZLinkBackendAuthorityObserver,
             IZLinkBackendRequestSourceFenceObserver,
             IZLinkBackendLocalActorAuthorityReader,
+            IZLinkBackendBoundSessionSend,
             IZLinkBackendBoundSessionBind
     {
+        public List<(
+            RoutingId SessionNodeRid,
+            Pb.BoundSessionSend Record,
+            byte[] Frame
+        )> BoundSessionPushes { get; } = [];
+
+        // The handler the Spot node runtime registers: the production wiring of record 36.
+        public Func<RoutingId, Pb.BoundSessionSend, byte[], ValueTask>? BoundSessionSendHandler
+        {
+            get;
+            private set;
+        }
+
+        public void SetBoundSessionSendHandler(
+            Func<RoutingId, Pb.BoundSessionSend, byte[], ValueTask> handler
+        ) => BoundSessionSendHandler = handler;
+
+        public SubmitResult SendBoundSession(
+            RoutingId sessionNodeRid,
+            Pb.BoundSessionSend record,
+            byte[] frame,
+            CancellationToken cancellationToken
+        )
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return SubmitResult.Terminated;
+            BoundSessionPushes.Add((sessionNodeRid, record, frame));
+            return SubmitResult.Ok;
+        }
+
+        public ValueTask SendBoundSessionAsync(
+            RoutingId sessionNodeRid,
+            Pb.BoundSessionSend record,
+            byte[] frame,
+            CancellationToken cancellationToken
+        )
+        {
+            BoundSessionPushes.Add((sessionNodeRid, record, frame));
+            return ValueTask.CompletedTask;
+        }
+
         private IContext? actorRequestContext;
         private ZLinkBackendSpotNodeWrapper? actorRequestRegistryBackend;
         public ZLinkManagedMeshNode RequestOperations
@@ -16227,9 +16518,12 @@ public sealed partial class EntrySpotActorDispatchTests
                 static (_, _, _) => { },
                 cancellationToken
             );
-            return
-                request.Binding.Case1 is { } active
-                ? new() { BindingGeneration = active.BindingGeneration, AuthorityOwnerGeneration = request.Actor.ExpectedAuthorityOwnerGeneration }
+            return request.Binding.Case1 is { } active
+                ? new()
+                {
+                    BindingGeneration = active.BindingGeneration,
+                    AuthorityOwnerGeneration = request.Actor.ExpectedAuthorityOwnerGeneration,
+                }
                 : null;
         }
 
@@ -16322,6 +16616,10 @@ public sealed partial class EntrySpotActorDispatchTests
         public bool BoundSessionSendAccepted { get; set; } = true;
 
         public int BoundSessionSendAttempts { get; private set; }
+
+        public ZlinkSubmitException.ErrorCode? BoundSessionSubmitFailure { get; set; }
+
+        public Func<ValueTask>? BoundSessionSendBeforeResult { get; set; }
 
         public ulong LastBoundSessionBindingGeneration { get; private set; }
 
@@ -16562,6 +16860,8 @@ public sealed partial class EntrySpotActorDispatchTests
         public List<RoutingId> CreatedActorEntryRids { get; } = [];
 
         public Action<ZLinkBackendActorRef>? BeforeDestroy { get; set; }
+
+        public Action? BeforeCreateReservedActor { get; set; }
 
         public Action<ZLinkBackendActorRef>? BeforeNoBindReply { get; set; }
 
@@ -16970,6 +17270,7 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             _ = authorityOwnerGeneration;
             _ = createRequest;
+            BeforeCreateReservedActor?.Invoke();
             var actor = new ZLinkBackendActorRef(RoutingId, actorId, objectGeneration);
             lock (_createdActorsGate)
             {
@@ -17069,9 +17370,14 @@ public sealed partial class EntrySpotActorDispatchTests
         public Action<IReadOnlyList<byte[]>>? OnActorPacket { get; set; }
 
         public async ValueTask SubmitActorPacketAsync(
-            RoutingId targetNodeRid, ulong targetNodeGeneration, Pb.ServiceRecord wire,
-            IReadOnlyList<Message> parts, ulong correlation, TimeSpan timeout,
-            Func<byte[]?, Exception?, ValueTask>? complete, CancellationToken cancellationToken
+            RoutingId targetNodeRid,
+            ulong targetNodeGeneration,
+            Pb.ServiceRecord wire,
+            IReadOnlyList<Message> parts,
+            ulong correlation,
+            TimeSpan timeout,
+            Func<byte[]?, Exception?, ValueTask>? complete,
+            CancellationToken cancellationToken
         )
         {
             ActorPacketAsyncCalls++;
@@ -17099,8 +17405,10 @@ public sealed partial class EntrySpotActorDispatchTests
             }
             if (targetNodeRid == RoutingId && ActorPacketRuntime is { } runtime)
             {
-                var command = correlation == 0
-                    ? Pb.ServiceRecord.CommandOneofCase.ActorSend : Pb.ServiceRecord.CommandOneofCase.ActorRequest;
+                var command =
+                    correlation == 0
+                        ? Pb.ServiceRecord.CommandOneofCase.ActorSend
+                        : Pb.ServiceRecord.CommandOneofCase.ActorRequest;
                 var decoded = ReadActorPacket(snapshot, command);
                 var source = runtime.GetMeshNodeRuntime("entry").LocalRequestSource;
                 _ = DeliverLocalAsync();
@@ -17110,12 +17418,20 @@ public sealed partial class EntrySpotActorDispatchTests
                     try
                     {
                         await DispatchDecodedActorPacketAsync(
-                            runtime, decoded, RoutingId, source.NodeGeneration, source, 0,
-                            complete is null ? null : reply =>
-                            {
-                                _ = complete(Assert.Single(reply).ToArray(), null);
-                                return SubmitResult.Ok;
-                            }, cancellationToken
+                            runtime,
+                            decoded,
+                            RoutingId,
+                            source.NodeGeneration,
+                            source,
+                            0,
+                            complete is null
+                                ? null
+                                : reply =>
+                                {
+                                    _ = complete(Assert.Single(reply).ToArray(), null);
+                                    return SubmitResult.Ok;
+                                },
+                            cancellationToken
                         );
                     }
                     catch (Exception error) when (complete is not null)
@@ -17285,6 +17601,10 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             BoundSessionSendAttempts++;
             LastBoundSessionBindingGeneration = expectedBindingGeneration;
+            if (BoundSessionSendBeforeResult is { } beforeResult)
+                await beforeResult().ConfigureAwait(false);
+            if (BoundSessionSubmitFailure is { } failure)
+                throw new ZlinkSubmitException(failure);
             if (!BoundSessionSendAccepted)
             {
                 var admission = new TaskCompletionSource(

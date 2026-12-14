@@ -363,7 +363,8 @@ final class ZLinkLocationStoreFormatStartupTest {
 
         // 01-location-runtime.ko.md:521: every DataLost is logged with the Store key
         assertTrue(
-                logged.stream().anyMatch(message -> message.contains("storeKey=" + brokenKey.value())),
+                logged.stream()
+                        .anyMatch(message -> message.contains("storeKey=" + brokenKey.value())),
                 logged.toString());
         assertNull(value(store, healthyKey));
         assertArrayEquals(broken, bytes(store, brokenKey));

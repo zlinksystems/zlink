@@ -333,12 +333,7 @@ internal sealed class ZLinkRouteSendCall<TMessage>(
             );
             handedOff = true;
             var result = await nodeRuntime
-                .SendToNodeAsync(
-                    targetNodeRid,
-                    parts,
-                    cancellationToken,
-                    metadata
-                )
+                .SendToNodeAsync(targetNodeRid, parts, cancellationToken, metadata)
                 .ConfigureAwait(false);
             ZLinkOneWaySubmitOutcome.EnsureAccepted(result, "Node send");
             if (runtime.Flow.Enabled(ZLinkMessageFlowOutcome.Sent))

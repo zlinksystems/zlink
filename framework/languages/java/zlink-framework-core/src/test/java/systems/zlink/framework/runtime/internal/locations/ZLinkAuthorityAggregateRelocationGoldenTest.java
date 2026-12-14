@@ -1,8 +1,8 @@
 package systems.zlink.framework.runtime.internal.locations;
 
-import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
-
 import static org.junit.jupiter.api.Assertions.*;
+
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -117,10 +117,17 @@ final class ZLinkAuthorityAggregateRelocationGoldenTest {
                                                     || name.equals("relocation-only-captured")) {
                                                 var relocation = decoded.relocation();
                                                 assertNotNull(relocation);
-                                                assertEquals(c.path("aggregate").path("relocation")
-                                                        .path("phase").asText(), relocation.phase());
-                                                assertEquals(c.path("aggregate").path("relocation")
-                                                        .path("sourceInventorySha256").asText(),
+                                                assertEquals(
+                                                        c.path("aggregate")
+                                                                .path("relocation")
+                                                                .path("phase")
+                                                                .asText(),
+                                                        relocation.phase());
+                                                assertEquals(
+                                                        c.path("aggregate")
+                                                                .path("relocation")
+                                                                .path("sourceInventorySha256")
+                                                                .asText(),
                                                         relocation.sourceInventorySha256());
                                                 assertEquals(record, rewritten);
                                             }

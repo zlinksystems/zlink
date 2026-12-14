@@ -11,6 +11,7 @@ import java.util.concurrent.CompletionStage;
 /** Owns command 42/43 sealing and one-way command 44 submission. */
 public final class ZLinkSessionRelocationPeerClient {
     private final ZLinkInternalMeshNode node;
+
     public ZLinkSessionRelocationPeerClient(ZLinkInternalMeshNode node) {
         this.node = Objects.requireNonNull(node, "node");
     }
@@ -18,8 +19,7 @@ public final class ZLinkSessionRelocationPeerClient {
     public CompletionStage<Void> sendRoute(
             ZLinkServiceM6BWireCodec.SessionRelocationRoute command) {
         Objects.requireNonNull(command, "command");
-        return node.sendSessionRelocationRoute(
-                command.session().nodeRid(), command);
+        return node.sendSessionRelocationRoute(command.session().nodeRid(), command);
     }
 
     public CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed> sealRouteUntilAck(
@@ -31,7 +31,6 @@ public final class ZLinkSessionRelocationPeerClient {
                     new IllegalArgumentException(
                             "Session relocation seal deadline must be positive"));
         }
-        return node.sealSessionRelocation(
-                command.session().nodeRid(), command, deadline);
+        return node.sealSessionRelocation(command.session().nodeRid(), command, deadline);
     }
 }

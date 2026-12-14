@@ -12,6 +12,7 @@ import systems.zlink.framework.runtime.actors.ZLinkActorSpotRoutePackets;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
+
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.time.InstantSource;
@@ -155,8 +156,8 @@ final class ZLinkActorSpotAdmission {
                                                                             request
                                                                                     .actorGeneration(),
                                                                             RoutingId.from(
-                                                                                    actor
-                                                                                            .getTargetNodeRid().toByteArray()),
+                                                                                    actor.getTargetNodeRid()
+                                                                                            .toByteArray()),
                                                                             actor
                                                                                     .getTargetNodeGeneration(),
                                                                             actor
@@ -164,10 +165,11 @@ final class ZLinkActorSpotAdmission {
                                                                             actor
                                                                                     .getExpectedOwnerLeaseGeneration(),
                                                                             targetSpotId,
-                                                                            target.getSpotObjectGeneration(),
+                                                                            target
+                                                                                    .getSpotObjectGeneration(),
                                                                             RoutingId.from(
-                                                                                    target
-                                                                                            .getTargetNodeRid().toByteArray()),
+                                                                                    target.getTargetNodeRid()
+                                                                                            .toByteArray()),
                                                                             target
                                                                                     .getTargetNodeGeneration(),
                                                                             target
@@ -176,8 +178,11 @@ final class ZLinkActorSpotAdmission {
                                                                                     .getExpectedOwnerLeaseGeneration(),
                                                                             targetSpot,
                                                                             joinedCallback,
-                                                                            canonicalJoin.hasPayloadDescriptor()
-                                                                                    ? canonicalJoin.getPayloadDescriptor().getContentType()
+                                                                            canonicalJoin
+                                                                                            .hasPayloadDescriptor()
+                                                                                    ? canonicalJoin
+                                                                                            .getPayloadDescriptor()
+                                                                                            .getContentType()
                                                                                     : BINARY_CONTENT_TYPE,
                                                                             rawRequest,
                                                                             preparationDeadline));

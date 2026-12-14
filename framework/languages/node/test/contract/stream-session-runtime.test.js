@@ -72,7 +72,7 @@ test('session close records closed metric before its completion resolves', async
   });
   t.after(() => runtime.dispose());
   runtime.start();
-  runtime.markConnected('close-metric-session');
+  runtime.markConnected('close-metric-session', 'tcp://local', 'tcp://remote');
   await new Promise((resolve) => setImmediate(resolve));
 
   await runtime.findSession('close-metric-session').close();
@@ -108,7 +108,7 @@ test('handler turn close starts disconnect and returns before final cleanup', { 
   });
   t.after(() => runtime.dispose());
   runtime.start();
-  runtime.markConnected('handler-close-metric-session');
+  runtime.markConnected('handler-close-metric-session', 'tcp://local', 'tcp://remote');
   await new Promise((resolve) => setImmediate(resolve));
   socket.emitPacket('handler-close-metric-session', fakeHeader({ name: 'Close' }), fakeMessage('p'));
   await closedRecorded;
@@ -141,7 +141,7 @@ test('onConnected turn close returns before final cleanup', { timeout: 5000 }, a
   });
   t.after(() => runtime.dispose());
   runtime.start();
-  runtime.markConnected('connected-close-metric-session');
+  runtime.markConnected('connected-close-metric-session', 'tcp://local', 'tcp://remote');
   await closedRecorded;
   assert.equal(closeReturned, true);
   assert.equal(counts.some((x) => x.name === 'zlink.stream.connections.closed'), true);
@@ -177,7 +177,7 @@ test('onDisconnected close returns before final cleanup', { timeout: 5000 }, asy
   });
   t.after(() => runtime.dispose());
   runtime.start();
-  runtime.markConnected('disconnected-close-metric-session');
+  runtime.markConnected('disconnected-close-metric-session', 'tcp://local', 'tcp://remote');
   await new Promise((resolve) => setImmediate(resolve));
 
   runtime.findSession('disconnected-close-metric-session').enqueueDisconnected();
@@ -219,7 +219,7 @@ test('onError close returns before final cleanup', { timeout: 5000 }, async (t) 
   });
   t.after(() => runtime.dispose());
   runtime.start();
-  runtime.markConnected('error-close-metric-session');
+  runtime.markConnected('error-close-metric-session', 'tcp://local', 'tcp://remote');
   await new Promise((resolve) => setImmediate(resolve));
 
   runtime.findSession('error-close-metric-session').enqueueDisconnected(new Error('closed'));
@@ -267,7 +267,7 @@ test('outside async close waits while a handler turn is active', { timeout: 5000
   });
   t.after(() => runtime.dispose());
   runtime.start();
-  runtime.markConnected('outside-close-metric-session');
+  runtime.markConnected('outside-close-metric-session', 'tcp://local', 'tcp://remote');
   const externalClose = (async () => {
     await invokeClosePromise;
     const closing = context.close();
@@ -809,8 +809,8 @@ test('Actor binding replacement callback can send before close and does not bloc
     }
   });
   runtime.start();
-  runtime.markConnected('session-a');
-  runtime.markConnected('session-b');
+  runtime.markConnected('session-a', 'tcp://local', 'tcp://remote');
+  runtime.markConnected('session-b', 'tcp://local', 'tcp://remote');
   const sessionA = runtime.findSession('session-a');
   assert.ok(sessionA);
   const retired = {
@@ -885,7 +885,7 @@ test('Actor replacement retains the session turn until callback terminal', async
     }
   });
   runtime.start();
-  runtime.markConnected('replacement-turn');
+  runtime.markConnected('replacement-turn', 'tcp://local', 'tcp://remote');
   const session = runtime.findSession('replacement-turn');
   const retired = {
     sessionOwnerNodeRid: 'session-owner', sessionOwnerNodeGeneration: 1n,
@@ -968,8 +968,8 @@ test('stalled Actor binding replacement callback is force-closed at its lifecycl
     await runtime.dispose();
   });
   runtime.start();
-  runtime.markConnected('session-a');
-  runtime.markConnected('session-b');
+  runtime.markConnected('session-a', 'tcp://local', 'tcp://remote');
+  runtime.markConnected('session-b', 'tcp://local', 'tcp://remote');
   const sessionA = runtime.findSession('session-a');
   assert.ok(sessionA);
   sessionA.enqueueActorBindingReplaced(
@@ -1024,6 +1024,7 @@ test('STREAM application claim remains active through async handler terminal cle
   });
 
   runtime.start();
+  runtime.markConnected('session-a', 'tcp://local', 'tcp://remote');
   socket.emitPacket('session-a', fakeHeader({ name: 'Work' }), fakeJsonMessage('payload'));
   await didEnter;
   gate.seal('game');
@@ -1054,7 +1055,7 @@ test('stream session runtime sends heartbeat ping and consumes pong outside appl
   });
 
   runtime.start();
-  runtime.markConnected('heartbeat-session');
+  runtime.markConnected('heartbeat-session', 'tcp://local', 'tcp://remote');
   await clock.flush();
   await clock.advance(1000);
   assert.equal(controlHeader(socket.sent[0]).name, '$zlink.heartbeat.ping');
@@ -1103,7 +1104,7 @@ test('stream server ignores future controls without message-flow and logs them a
   });
   t.after(() => runtime.dispose());
   runtime.start();
-  runtime.markConnected('control-peer-rid');
+  runtime.markConnected('control-peer-rid', 'tcp://local', 'tcp://remote');
 
   const emitControl = (name, payload) =>
     socket.emitPacket(
@@ -1175,7 +1176,7 @@ test('stream server closes peers for unprefixed unknown controls and malformed c
   });
   t.after(() => runtime.dispose());
   runtime.start();
-  runtime.markConnected('control-name-peer');
+  runtime.markConnected('control-name-peer', 'tcp://local', 'tcp://remote');
   socket.emitPacket(
     'control-name-peer',
     fakeHeader({
@@ -1204,7 +1205,7 @@ test('stream server closes peers for unprefixed unknown controls and malformed c
   await waitForReceive(socket);
   assert.deepEqual(socket.disconnects, ['control-name-peer', 'control-header-peer']);
 
-  runtime.markConnected('known-control-peer');
+  runtime.markConnected('known-control-peer', 'tcp://local', 'tcp://remote');
   socket.emitPacket(
     'known-control-peer',
     fakeHeader({
@@ -1238,7 +1239,7 @@ test('inbound heartbeat control frames release their application job permits', a
   });
 
   runtime.start();
-  runtime.markConnected('heartbeat-permit-session');
+  runtime.markConnected('heartbeat-permit-session', 'tcp://local', 'tcp://remote');
   await clock.flush();
 
   for (let round = 0; round < 3; round += 1) {
@@ -1309,6 +1310,7 @@ test('stream ingress reuses packet storage after handler terminal cleanup', asyn
   });
 
   runtime.start();
+  runtime.markConnected('packet-pool', 'tcp://local', 'tcp://remote');
   socket.emitPacket('packet-pool', fakeHeader({ name: 'First' }), fakeJsonMessage('one'));
   await waitForCondition(() => dispatches === 1, 'first pooled packet dispatch');
   await new Promise((resolve) => setTimeout(resolve, 10));
@@ -1345,6 +1347,7 @@ test('stream request dispatch emits exactly one replied terminal record (spec 26
     }
   });
   runtime.start();
+  runtime.markConnected('replied-session', 'tcp://local', 'tcp://remote');
   socket.emitPacket('replied-session', fakeHeader({
     kind: connector.ZlinkStreamMessageKind.Request,
     requestSeq: 1n,
@@ -1379,6 +1382,7 @@ for (const [controlName, controlPayload] of [
       }
     });
     runtime.start();
+    runtime.markConnected('blocked-control', 'tcp://local', 'tcp://remote');
     socket.emitPacket('blocked-control', fakeHeader({ name: 'SlowWork' }), fakeMessage(''));
     await started;
     try {
@@ -1421,7 +1425,7 @@ test('scheduled heartbeat and transport timeout progress before handler terminal
     }
   });
   runtime.start();
-  runtime.markConnected('blocked-liveness');
+  runtime.markConnected('blocked-liveness', 'tcp://local', 'tcp://remote');
   await clock.flush();
   socket.emitPacket('blocked-liveness', fakeHeader({ name: 'SlowWork' }), fakeMessage(''));
   await started;
@@ -1459,7 +1463,7 @@ for (const state of ['absent', 'pre-ready', 'closing']) {
       try {
         runtime.start();
         if (state !== 'absent') {
-          runtime.markConnected('state-control');
+          runtime.markConnected('state-control', 'tcp://local', 'tcp://remote');
           await clock.flush();
           if (state === 'closing') {
             runtime.markDisconnected('state-control');
@@ -1511,7 +1515,7 @@ test('STREAM control returns its permit while the same session application turn 
   });
   try {
     runtime.start();
-    runtime.markConnected('control-permit-held-turn');
+    runtime.markConnected('control-permit-held-turn', 'tcp://local', 'tcp://remote');
     await clock.flush();
     socket.emitPacket('control-permit-held-turn', fakeHeader({ name: 'Held' }), fakeMessage(''));
     await started;
@@ -1557,7 +1561,7 @@ test('stream heartbeat control bypasses a blocked application handler', async (t
 
   t.after(() => runtime.dispose());
   runtime.start();
-  runtime.markConnected('heartbeat-blocked-handler');
+  runtime.markConnected('heartbeat-blocked-handler', 'tcp://local', 'tcp://remote');
   await clock.flush();
   await clock.advance(1000);
   assert.equal(controlHeader(socket.sent[0]).name, '$zlink.heartbeat.ping');
@@ -1606,7 +1610,7 @@ test('stream session runtime closes without a first inbound frame at the heartbe
 
   t.after(() => runtime.dispose());
   runtime.start();
-  runtime.markConnected('heartbeat-timeout-session');
+  runtime.markConnected('heartbeat-timeout-session', 'tcp://local', 'tcp://remote');
   await clock.flush();
   await clock.advance(4999);
   assert.deepEqual(socket.disconnects, []);
@@ -1636,7 +1640,7 @@ for (const complete of [true, false]) {
     });
     t.after(() => runtime.dispose());
     runtime.start();
-    runtime.markConnected('peer');
+    runtime.markConnected('peer', 'tcp://local', 'tcp://remote');
     await clock.flush();
     await clock.advance(4999);
 
@@ -1681,7 +1685,7 @@ for (const inboundKind of ['data', 'pong']) {
     });
     t.after(() => runtime.dispose());
     runtime.start();
-    runtime.markConnected('active-heartbeat-session');
+    runtime.markConnected('active-heartbeat-session', 'tcp://local', 'tcp://remote');
     await clock.flush();
     for (let frame = 0; frame < 3; frame += 1) {
       await clock.advance(4999);
@@ -1717,7 +1721,7 @@ test('stream session replies to ping while active heartbeat checks are stopped',
   });
   t.after(() => runtime.dispose());
   runtime.start();
-  runtime.markConnected('passive-heartbeat-session');
+  runtime.markConnected('passive-heartbeat-session', 'tcp://local', 'tcp://remote');
   await clock.flush();
   for (const timer of clock.timers.keys()) clock.clearTimer(timer);
   await clock.advance(6000);
@@ -1760,7 +1764,7 @@ for (const wallJumpMs of [60_000, -60_000]) {
     });
     t.after(() => runtime.dispose());
     runtime.start();
-    runtime.markConnected('monotonic-heartbeat');
+    runtime.markConnected('monotonic-heartbeat', 'tcp://local', 'tcp://remote');
     await new Promise(resolve => setImmediate(resolve));
     elapsedMs = 1000;
     await tick();
@@ -1786,7 +1790,7 @@ test('configured heartbeat interval and timeout control session liveness', async
   });
   t.after(() => runtime.dispose());
   runtime.start();
-  runtime.markConnected('configured-heartbeat');
+  runtime.markConnected('configured-heartbeat', 'tcp://local', 'tcp://remote');
   await clock.flush();
   await clock.advance(2499);
   assert.equal(socket.sent.length, 0);
@@ -1808,10 +1812,10 @@ test('staggered STREAM heartbeats keep their phase when a timer runs late', asyn
   });
   t.after(() => runtime.dispose());
   runtime.start();
-  runtime.markConnected('early');
+  runtime.markConnected('early', 'tcp://local', 'tcp://remote');
   await clock.advance(100);
   await clock.advance(300);
-  runtime.markConnected('late');
+  runtime.markConnected('late', 'tcp://local', 'tcp://remote');
   await clock.flush();
 
   await clock.advance(599);
@@ -1845,7 +1849,7 @@ test('heartbeat timeout takes precedence when STREAM idle and inbound deadlines 
   });
   t.after(() => runtime.dispose());
   runtime.start();
-  runtime.markConnected('silent');
+  runtime.markConnected('silent', 'tcp://local', 'tcp://remote');
   await clock.flush();
   await clock.advance(4999);
   assert.deepEqual(socket.disconnects, []);
@@ -1864,7 +1868,7 @@ test('configured idle deadline shorter than heartbeat interval closes at that de
   });
   t.after(() => runtime.dispose());
   runtime.start();
-  runtime.markConnected('short-idle');
+  runtime.markConnected('short-idle', 'tcp://local', 'tcp://remote');
   await clock.flush();
   await clock.advance(249);
   assert.deepEqual(socket.disconnects, []);
@@ -1883,7 +1887,7 @@ test('default idle is disabled beyond 30 seconds with heartbeat traffic', async 
   });
   t.after(() => runtime.dispose());
   runtime.start();
-  runtime.markConnected('default-idle-session');
+  runtime.markConnected('default-idle-session', 'tcp://local', 'tcp://remote');
   await clock.flush();
   for (let second = 1; second <= 35; second += 1) {
     socket.emitPacket('default-idle-session', fakeHeader({
@@ -1909,7 +1913,7 @@ test('stream session runtime closes application-idle sessions with idle_timeout'
   });
 
   runtime.start();
-  runtime.markConnected('idle-timeout-session');
+  runtime.markConnected('idle-timeout-session', 'tcp://local', 'tcp://remote');
   await clock.flush();
   for (let second = 0; second < 29; second += 1) {
     await clock.advance(1000);
@@ -1963,6 +1967,7 @@ test('stream session node runtime completes accepted packets before disconnect',
   });
 
   runtime.start();
+  runtime.markConnected('session-serial', 'tcp://local', 'tcp://remote');
   socket.emitPacket('session-serial', fakeHeader({ name: 'First' }), fakeJsonMessage('one'));
   await firstStartedPromise;
   socket.emitPacket('session-serial', fakeHeader({ name: 'Second' }), fakeJsonMessage('two'));
@@ -2041,8 +2046,9 @@ for (const reason of [0, 3, 4, 5]) {
       const callbacks = [];
       const counts = [];
       let monitorHandler;
+      const socket = new FakeStreamSocket();
       const runtime = createStreamRuntime({
-        socket: new FakeStreamSocket(),
+        socket,
         monitor: { onEvent(handler) { monitorHandler = handler; } },
         metrics: {
           change() {},
@@ -2075,10 +2081,14 @@ for (const reason of [0, 3, 4, 5]) {
           readyEdge: true, value: 1n,
           localAddr: 'tcp://local-reason', remoteAddr: 'tcp://remote-reason'
         });
+        // An ingress RID associates the queued metadata before an endpointless disconnect.
+        socket.emitPacket('reason-session', fakeHeader({ name: 'Ready' }), fakeJsonMessage('ready'));
+        await waitForCondition(() => runtime.findSession('reason-session')?.stream.localAddr === 'tcp://local-reason', 'queued ready metadata');
+      } else {
+        runtime.markConnected('reason-session',
+          'tcp://local-reason',
+          addressing === 'endpoint' ? 'tcp://remote-reason' : undefined);
       }
-      runtime.markConnected('reason-session',
-        addressing === 'endpoint' ? 'tcp://local-reason' : undefined,
-        addressing === 'endpoint' ? 'tcp://remote-reason' : undefined);
       await new Promise(resolve => setImmediate(resolve));
       monitorHandler(event);
       monitorHandler(event);
@@ -2097,6 +2107,41 @@ for (const reason of [0, 3, 4, 5]) {
   }
 }
 
+test('ConnectionReady without a local endpoint closes the unresolved session without dispatch', async (t) => {
+  const socket = new FakeStreamSocket();
+  const errors = [];
+  const events = [];
+  let monitorHandler;
+  const runtime = createStreamRuntime({
+    socket,
+    monitor: { onEvent(handler) { monitorHandler = handler; } },
+    onError(error) { errors.push(error); },
+    sessionFactory(context) {
+      return {
+        context,
+        async onConnected() { events.push('connected'); },
+        async onDispatch() { events.push('dispatch'); },
+        async onDisconnected() { events.push('disconnected'); }
+      };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  socket.emitPacket('missing-local', fakeHeader({ name: 'Ready' }), fakeJsonMessage('ready'));
+  await waitForCondition(() => runtime.findSession('missing-local') !== undefined, 'unresolved session');
+  monitorHandler({
+    nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
+    readyEdge: true,
+    value: 1n,
+    routingId: 'missing-local',
+    remoteAddr: 'tcp://remote'
+  });
+  await waitForCondition(() => runtime.findSession('missing-local') === undefined, 'unresolved session closed');
+  assert.match(errors[0]?.message, /local endpoint 'undefined'/);
+  assert.deepEqual(events, ['disconnected']);
+  assert.deepEqual(socket.disconnects, ['missing-local']);
+});
+
 test('non-DISCONNECTED transport error has no disconnectReason property', async (t) => {
   const errors = [];
   const runtime = createStreamRuntime({
@@ -2107,7 +2152,7 @@ test('non-DISCONNECTED transport error has no disconnectReason property', async 
   });
   t.after(() => runtime.dispose());
   runtime.start();
-  runtime.markConnected('ordinary-error');
+  runtime.markConnected('ordinary-error', 'tcp://local', 'tcp://remote');
   await new Promise(resolve => setImmediate(resolve));
   runtime.markDisconnected('ordinary-error', new Error('ordinary transport failure'));
   await new Promise(resolve => setImmediate(resolve));
@@ -2387,7 +2432,7 @@ test('stream session node runtime cancels endpointless disconnect when connectio
   });
 
   runtime.start();
-  runtime.markConnected('session-live');
+  runtime.markConnected('session-live', 'tcp://local', 'tcp://remote');
   await new Promise((resolve) => setImmediate(resolve));
 
   monitorHandler({
@@ -2441,7 +2486,7 @@ test('stream session node runtime cancels endpointless disconnect when another p
   });
 
   runtime.start();
-  runtime.markConnected('session-live');
+  runtime.markConnected('session-live', 'tcp://local', 'tcp://remote');
   await new Promise((resolve) => setImmediate(resolve));
 
   monitorHandler({
@@ -2453,8 +2498,12 @@ test('stream session node runtime cancels endpointless disconnect when another p
   });
   socket.emitPacket('session-next', fakeHeader({ name: 'Ready' }), fakeJsonMessage('next'));
   await waitForReceive(socket);
+  assert.deepEqual(events, [['connected', 'session-live']]);
+  runtime.markConnected('session-next', 'tcp://local-next', 'tcp://remote-next');
+  await waitForCondition(() => events.length === 3, 'next session ready and dispatched');
   assert.deepEqual(events, [
     ['connected', 'session-live'],
+    ['connected', 'session-next'],
     ['dispatch', 'session-next', 'Ready', 'next']
   ]);
   await runtime.dispose();
@@ -2520,6 +2569,7 @@ test('stream session node runtime does not invoke user callbacks inside transpor
   });
 
   runtime.start();
+  runtime.markConnected('session-deferred', 'tcp://local', 'tcp://remote');
   socket.emitPacket('session-deferred', fakeHeader({ name: 'Deferred' }), fakeJsonMessage('body'));
   assert.deepEqual(events, []);
   await waitForReceive(socket);
@@ -2558,6 +2608,7 @@ test('stream receive loop yields between bounded batches', async () => {
       resolve();
     });
   });
+  runtime.markConnected('unlimited-peer', 'tcp://local', 'tcp://remote');
   runtime.start();
   await observer;
   assert.equal(observerRan, true);
@@ -2588,6 +2639,7 @@ test('stream session node runtime preserves multipart raw parts while assembling
     fakeHeader({ name: 'Multipart' }).data(),
     Buffer.from(JSON.stringify('multipart-payload'))
   );
+  runtime.markConnected('multipart-peer', 'tcp://local', 'tcp://remote');
   socket.emitRaw('multipart-peer', [frame.subarray(0, 6), frame.subarray(6)]);
   await waitForReceive(socket);
   await waitForCondition(() => events.length === 1, 'multipart stream dispatch');
@@ -2726,6 +2778,7 @@ test('stream session node runtime isolates a malformed peer from another peer', 
     () => { malformedOwnerCloses += 1; }
   );
   await waitForReceive(socket);
+  runtime.markConnected('healthy-peer', 'tcp://local', 'tcp://remote');
   socket.emitRaw('healthy-peer', [
     rawStreamFrame(
       fakeHeader({ name: 'Healthy' }).data(),
@@ -2783,6 +2836,7 @@ test('stream receive loop survives a recv error and a peer session factory error
     rawStreamFrame(fakeHeader({ name: 'Rejected' }).data(), Buffer.from('bad'))
   ]);
   await waitForCondition(() => socket.disconnects.includes('factory-error-peer'), 'factory error isolation');
+  runtime.markConnected('healthy-after-error-peer', 'tcp://local', 'tcp://remote');
   socket.emitRaw('healthy-after-error-peer', [
     rawStreamFrame(
       fakeHeader({ name: 'HealthyAfterError' }).data(),
@@ -2833,7 +2887,7 @@ test('stream session cleanup removes actor bindings without closing the stream a
     }
   }, 'session-c');
 
-  runtime.enqueueConnected();
+  runtime.enqueueConnected('tcp://local', 'tcp://remote');
   await runtime.dispose();
 
   assert.equal(await bindingRuntime.find('actor-a'), undefined);
@@ -2868,7 +2922,7 @@ test('logical Actor disconnect before physical Session disconnect notifies once'
     }
   }, 'session-disconnect');
 
-  runtime.enqueueConnected();
+  runtime.enqueueConnected('tcp://local', 'tcp://remote');
   await connected;
   assert.notEqual(await bindingRuntime.find('actor-a'), undefined);
   await boundActor.notifyDisconnected();
@@ -2917,7 +2971,7 @@ for (const termination of ['logical', 'physical', 'disconnect-then-shutdown']) {
         sessionId
       );
       try {
-        runtime.enqueueConnected();
+        runtime.enqueueConnected('tcp://local', 'tcp://remote');
         await connected;
         const actor = await context.actors.bind({
           nodeRid: 'actor-node',
@@ -2986,7 +3040,7 @@ test('physical stream disconnect automatically notifies every captured actor and
     }
   }, 'session-auto-disconnect');
 
-  runtime.enqueueConnected();
+  runtime.enqueueConnected('tcp://local', 'tcp://remote');
   await connected;
   assert.notEqual(await bindingRuntime.find('actor-a'), undefined);
   assert.notEqual(await bindingRuntime.find('actor-b'), undefined);
@@ -3030,7 +3084,7 @@ test('physical stream disconnect bounds a stalled actor callback by the lifecycl
     }
   }, 'session-stalled-disconnect');
 
-  runtime.enqueueConnected();
+  runtime.enqueueConnected('tcp://local', 'tcp://remote');
   await connected;
   assert.notEqual(await bindingRuntime.find('actor-stalled'), undefined);
   runtime.enqueueDisconnected();
@@ -3090,6 +3144,7 @@ test('stream session runtime replies to dispatch errors without session onError 
   });
   const failedFrame = rawStreamFrame(failedHeader.data(), Buffer.from('p'));
   failedHeader.close();
+  runtime.markConnected('session-e', 'tcp://local', 'tcp://remote');
   socket.emitTrackedRaw(
     'session-e',
     [failedFrame],
@@ -3132,6 +3187,7 @@ test('stream session runtime encodes Framework error kinds as string error codes
   });
 
   runtime.start();
+  runtime.markConnected('session-framework-error', 'tcp://local', 'tcp://remote');
   socket.emitPacket('session-framework-error', fakeHeader({
     kind: connector.ZlinkStreamMessageKind.Request,
     requestSeq: 8n,
@@ -3208,7 +3264,7 @@ test('route disconnect on a one-way packet completes session close', { timeout: 
   });
   t.after(() => runtime.dispose());
   runtime.start();
-  runtime.markConnected('session-route-disconnect');
+  runtime.markConnected('session-route-disconnect', 'tcp://local', 'tcp://remote');
   await new Promise((resolve) => setImmediate(resolve));
   socket.emitPacket('session-route-disconnect', fakeHeader({ name: 'OneWay' }), fakeMessage('p'));
   await disconnectedPromise;
@@ -3231,6 +3287,7 @@ test('stream session runtime keeps request streams open after route disconnect e
   });
 
   runtime.start();
+  runtime.markConnected('session-route-error', 'tcp://local', 'tcp://remote');
   socket.emitPacket('session-route-error', fakeHeader({
     kind: connector.ZlinkStreamMessageKind.Request,
     requestSeq: 9n,
@@ -3273,6 +3330,7 @@ test('stream session runtime decompresses dispatch payloads before session handl
   });
 
   runtime.start();
+  runtime.markConnected('session-compressed-dispatch', 'tcp://local', 'tcp://remote');
   socket.emitPacket('session-compressed-dispatch', fakeHeader({
     kind: connector.ZlinkStreamMessageKind.Send,
     codec: connector.ZlinkStreamCodec.Raw,
@@ -3331,12 +3389,14 @@ test('stream session runtime judges a compressed payload against the node MaxMes
   assert.ok(over.length < 128 * 1024, 'the over-limit message is under the limit on the wire');
 
   runtime.start();
+  runtime.markConnected('session-compressed-under', 'tcp://local', 'tcp://remote');
   socket.emitPacket('session-compressed-under', compressedHeader(), fakeMessageBytes(under));
   await waitForReceive(socket);
   await waitForCondition(() => events.length === 1, 'under-limit dispatch');
   assert.deepEqual(events, [['dispatch', 'Move', 100 * 1024]]);
   assert.deepEqual(socket.disconnects, []);
 
+  runtime.markConnected('session-compressed-over', 'tcp://local', 'tcp://remote');
   socket.emitPacket('session-compressed-over', compressedHeader(), fakeMessageBytes(over));
   await waitForReceive(socket);
   await waitForCondition(() => socket.disconnects.length === 1, 'over-limit close');
@@ -3365,6 +3425,7 @@ test('stream session runtime dispatches unmatched response frames to the session
   });
 
   runtime.start();
+  runtime.markConnected('session-g', 'tcp://local', 'tcp://remote');
   socket.emitPacket('session-g', fakeHeader({
     kind: connector.ZlinkStreamMessageKind.Response,
     requestSeq: 99n,
@@ -3383,6 +3444,7 @@ test('stream session node runtime receives framed packets from public binding st
   const socket = streamAdapter.createStreamSocket(context);
   let client;
   let runtime;
+  let monitor;
   let resolveDispatched;
   const bindingRuntime = new framework.ZLinkStreamBindingRuntime({
     messageFactory: {
@@ -3403,8 +3465,10 @@ test('stream session node runtime receives framed packets from public binding st
     // Bind an OS-assigned port and connect to the port the socket bound.
     socket.bind('tcp://127.0.0.1:*');
     const port = Number(socket.lastEndpoint.split(':').pop());
+    monitor = factory.createMonitoringAdapter().openSocketMonitor(socket);
     runtime = createStreamRuntime({
       socket,
+      monitor,
       readablePoller: streamAdapter.createReadablePoller(socket),
       createPacket: () => streamAdapter.createStreamPacket(),
       bindingRuntime,
@@ -3457,6 +3521,7 @@ test('stream session node runtime receives framed packets from public binding st
   } finally {
     await closeClient(client);
     await runtime?.dispose();
+    await monitor?.dispose();
     await socket.dispose();
     await context.dispose();
   }
@@ -4035,6 +4100,10 @@ for (const { name, given, steps, expectedEffectiveLimit } of loginAdmission.serv
             socket.received.at(-1).admissionRequestId = requestId;
           }
           await waitForReceive(socket);
+          // Model Ready after ingress without creating a Session for a refused request.
+          if (runtime.findSession(step.sessionId) !== undefined) {
+            runtime.markConnected(step.sessionId, 'tcp://local', 'tcp://remote');
+          }
 
           if (expect.decision === 'rejected') {
             const expected = expect.error;

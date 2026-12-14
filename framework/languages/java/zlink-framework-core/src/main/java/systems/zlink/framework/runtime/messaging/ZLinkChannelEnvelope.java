@@ -363,8 +363,9 @@ public final class ZLinkChannelEnvelope {
                                 .setKey(entry.getKey())
                                 .setValue(entry.getValue())
                                 .build();
-                metadataBytes += CodedOutputStream.computeMessageSize(
-                        ChannelHeader.METADATA_FIELD_NUMBER, metadata);
+                metadataBytes +=
+                        CodedOutputStream.computeMessageSize(
+                                ChannelHeader.METADATA_FIELD_NUMBER, metadata);
                 builder.addMetadata(metadata);
             }
         }
@@ -450,11 +451,15 @@ public final class ZLinkChannelEnvelope {
         Map<String, String> metadata = new HashMap<>();
         int metadataBytes = 0;
         for (MetadataEntry entry : proto.getMetadataList()) {
-            var withoutUnknownFields = entry.getUnknownFields().asMap().isEmpty()
-                    ? entry
-                    : entry.toBuilder().setUnknownFields(UnknownFieldSet.getDefaultInstance()).build();
-            metadataBytes += CodedOutputStream.computeMessageSize(
-                    ChannelHeader.METADATA_FIELD_NUMBER, withoutUnknownFields);
+            var withoutUnknownFields =
+                    entry.getUnknownFields().asMap().isEmpty()
+                            ? entry
+                            : entry.toBuilder()
+                                    .setUnknownFields(UnknownFieldSet.getDefaultInstance())
+                                    .build();
+            metadataBytes +=
+                    CodedOutputStream.computeMessageSize(
+                            ChannelHeader.METADATA_FIELD_NUMBER, withoutUnknownFields);
             if (metadata.putIfAbsent(entry.getKey(), entry.getValue()) != null)
                 throw protocolError("duplicate envelope metadata key", null);
         }

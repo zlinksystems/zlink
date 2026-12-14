@@ -120,16 +120,17 @@ class join_result_repository_t final : public in_memory_location_repository_t
         _inner (inner), _fault (fault)
     {
     }
-    task_t<authority_read_result_t> read_authority_core (authority_key_t key,
-                                                         std::stop_token cancellation = {}) override
+    task_t<authority_read_result_t>
+    read_authority_core (authority_key_t key,
+                         zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         co_return co_await _inner.read_authority (std::move (key), cancellation);
     }
-    task_t<authority_compare_exchange_result_t>
-    compare_exchange_authority_core (authority_key_t key,
-                                     std::string expected,
-                                     authority_mutation_t mutation,
-                                     std::stop_token cancellation = {}) override
+    task_t<authority_compare_exchange_result_t> compare_exchange_authority_core (
+      authority_key_t key,
+      std::string expected,
+      authority_mutation_t mutation,
+      zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         ++commits;
         if (const auto *put = std::get_if<authority_put_t> (&mutation))
@@ -218,7 +219,8 @@ TEST_P (JoinMembershipFailure, StorePreservesCommitFailureKind)
         request.intent.stable_type = kind == placement_object_kind_t::actor ? "player" : "room";
         request.target = {"join-mesh", node_rid_t::from_string (node), 1, owner};
         if (kind != placement_object_kind_t::actor)
-            request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
+            request.creating_payload =
+              zlink::framework::test::spot_authority_fixture (request, true);
         if (kind == placement_object_kind_t::actor)
             request.capacity_bundle.actor_slots = 1;
         else {

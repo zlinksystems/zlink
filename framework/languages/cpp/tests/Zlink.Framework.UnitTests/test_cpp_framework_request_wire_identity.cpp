@@ -86,7 +86,8 @@ TEST_P (RequestWireIdentity, ServiceAndRoutePreserveHeaderAndBody)
       "662a063132336162633214323032362d31312d30375431323a33343a35365a4a2430313961353564352d30303030"
       "2d373030302d383030302d3030303030303030303030315003",
       "0801120562656e63681a0c42656e63685061796c6f616422166170706c69636174696f6e2f782d70726f746f6275"
-      "662a063132336162633214323032362d31312d30375431323a33343a35365a5a06736f757263656205746f706963",
+      "662a063132336162633214323032362d31312d30375431323a33343a35365a5a06736f757263656205746f70696"
+      "3",
       "0801120562656e63681a0c42656e63685061796c6f616422166170706c69636174696f6e2f782d70726f746f6275"
       "662a06313233616263"};
 
@@ -190,12 +191,12 @@ TEST (RequestWireIdentity, CopiesCanMaterializePartsAndReleaseWithoutEncoding)
 
     auto discarded = encode_request (request_header (0), true).take_application_payload ();
     discarded.flow_id = "invalid";
-    EXPECT_THROW (protocol::encode_application_payload (discarded),
-                  protocol::service_wire_error_t);
+    EXPECT_THROW (protocol::encode_application_payload (discarded), protocol::service_wire_error_t);
     // Raw ServiceRecord multipart body with a ChannelHeader carrying an invalid flow UUID.
-    const auto invalid_flow = fw::tests::from_hex (
-      "00000002000000420801120562656e63681a0c42656e63685061796c6f616422166170706c69636174696f6e2f782d"
-      "70726f746f6275662a063132336162634a07696e76616c6964500300000001ab");
+    const auto invalid_flow =
+      fw::tests::from_hex ("00000002000000420801120562656e63681a0c42656e63685061796c6f6164221661707"
+                           "06c69636174696f6e2f782d"
+                           "70726f746f6275662a063132336162634a07696e76616c6964500300000001ab");
     const auto decoded = protocol::decode_service_multipart (zlink::message_t::from (invalid_flow));
     ASSERT_EQ (decoded.size (), 2u);
     EXPECT_FALSE (messaging::envelope_codec_t{}.decode_header (decoded.front ()));
@@ -248,7 +249,6 @@ TEST (RequestWireIdentity, ServicePayloadFrameMatchesIndependentMultipartBytes)
     const auto application = protocol::application_payload_t::from_parts (
       {zlink::message_t::from ("head"), zlink::message_t::from ("body")});
     const auto frame = protocol::encode_service_payload_frame (application);
-    EXPECT_EQ (fw::detail::encode_hex (frame.bytes ()),
-               "00000002000000046865616400000004626f6479");
+    EXPECT_EQ (fw::detail::encode_hex (frame.bytes ()), "00000002000000046865616400000004626f6479");
 }
 } // namespace

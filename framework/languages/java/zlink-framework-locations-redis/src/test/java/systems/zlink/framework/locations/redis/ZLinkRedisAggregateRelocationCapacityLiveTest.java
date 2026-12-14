@@ -221,8 +221,12 @@ final class ZLinkRedisAggregateRelocationCapacityLiveTest {
             assertEquals(
                     ZLinkObjectCommitResult.COMMITTED,
                     repository
-                            .commit(reserved.reservation(),
-                                    roomPayload(node, spotId, ZLinkServiceAuthorityPayloadCodec.State.READY),
+                            .commit(
+                                    reserved.reservation(),
+                                    roomPayload(
+                                            node,
+                                            spotId,
+                                            ZLinkServiceAuthorityPayloadCodec.State.READY),
                                     () -> false)
                             .toCompletableFuture()
                             .get());
@@ -288,9 +292,7 @@ final class ZLinkRedisAggregateRelocationCapacityLiveTest {
                     ZLinkPlacementObjectKind.USER_SPOT,
                     ZLinkAuthorityKeyCodec.spot(spotId),
                     "room",
-                    "inline-v1:test",
-                    new byte[32],
-                    4,
+                    new byte[4],
                     new ZLinkMeshNodeDescriptorKey(node.meshName(), node.rid()),
                     node.lifecycleGeneration(),
                     owner,
@@ -299,11 +301,20 @@ final class ZLinkRedisAggregateRelocationCapacityLiveTest {
                             ZLinkPlacementObjectKind.USER_SPOT, "room", 1));
         }
 
-        private byte[] roomPayload(ZLinkMeshNodeDescriptor node, String id,
+        private byte[] roomPayload(
+                ZLinkMeshNodeDescriptor node,
+                String id,
                 ZLinkServiceAuthorityPayloadCodec.State state) {
-            return new ZLinkServiceAuthorityPayloadCodec().encodeUser(
-                    state, "room", id, owner.ownerId(), owner.leaseGeneration(), node.meshName(),
-                    node.rid(), node.lifecycleGeneration());
+            return new ZLinkServiceAuthorityPayloadCodec()
+                    .encodeUser(
+                            state,
+                            "room",
+                            id,
+                            owner.ownerId(),
+                            owner.leaseGeneration(),
+                            node.meshName(),
+                            node.rid(),
+                            node.lifecycleGeneration());
         }
 
         @Override

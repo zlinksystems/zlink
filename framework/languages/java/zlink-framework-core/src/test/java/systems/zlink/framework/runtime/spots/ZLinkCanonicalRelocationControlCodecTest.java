@@ -9,9 +9,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
+
 import org.junit.jupiter.api.Test;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.io.ByteArrayOutputStream;
@@ -47,8 +50,11 @@ final class ZLinkCanonicalRelocationControlCodecTest {
         var fixture = fixture();
         assertEquals(6, fixture.path("reject").size());
         for (var entry : fixture.path("reject")) {
-            var failure = assertThrows(IllegalArgumentException.class,
-                    () -> reencode(frames(entry)), entry.path("name").asText());
+            var failure =
+                    assertThrows(
+                            IllegalArgumentException.class,
+                            () -> reencode(frames(entry)),
+                            entry.path("name").asText());
             assertFalse(failure.getMessage().isEmpty());
         }
     }
@@ -74,14 +80,17 @@ final class ZLinkCanonicalRelocationControlCodecTest {
 
         var headBytes = new ByteArrayOutputStream();
         var head = CodedOutputStream.newInstance(headBytes);
-        head.writeByteArray(ServiceWireV1.ServiceRecord.RELOCATION_DATA_FIELD_NUMBER, dataBytes.toByteArray());
+        head.writeByteArray(
+                ServiceWireV1.ServiceRecord.RELOCATION_DATA_FIELD_NUMBER, dataBytes.toByteArray());
         head.flush();
         frames.set(0, headBytes.toByteArray());
 
         assertEquals(golden, parse(frames));
         assertFalse(Arrays.equals(frozen, reordered));
-        assertArrayEquals(reordered, ZLinkServiceM6AWireCodec
-                .relocationFrozenField(ByteBuffer.wrap(frames.getFirst())).toByteArray());
+        assertArrayEquals(
+                reordered,
+                ZLinkServiceM6AWireCodec.relocationFrozenField(ByteBuffer.wrap(frames.getFirst()))
+                        .toByteArray());
     }
 
     @Test
@@ -93,54 +102,90 @@ final class ZLinkCanonicalRelocationControlCodecTest {
             var writer = CodedOutputStream.newInstance(buffer);
             writer.writeByteArray(reserved, cutover.toByteArray());
             writer.flush();
-            assertThrows(IllegalArgumentException.class, () -> reencode(List.of(buffer.toByteArray())));
+            assertThrows(
+                    IllegalArgumentException.class, () -> reencode(List.of(buffer.toByteArray())));
         }
-        byte[] unrelated = ServiceWireV1.ServiceRecord.newBuilder()
-                .setLivenessProbe(ServiceWireV1.LivenessProbe.newBuilder().setProbeId(1))
-                .build().toByteArray();
+        byte[] unrelated =
+                ServiceWireV1.ServiceRecord.newBuilder()
+                        .setLivenessProbe(ServiceWireV1.LivenessProbe.newBuilder().setProbeId(1))
+                        .build()
+                        .toByteArray();
         assertThrows(IllegalArgumentException.class, () -> reencode(List.of(unrelated)));
 
         var ready = parse(frames(byName(fixture, "relocationReady")));
-        byte[] wrongSender = ready.toBuilder().setRelocationReady(ready.getRelocationReady().toBuilder()
-                .setSenderRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_SOURCE)).build().toByteArray();
+        byte[] wrongSender =
+                ready.toBuilder()
+                        .setRelocationReady(
+                                ready.getRelocationReady().toBuilder()
+                                        .setSenderRole(
+                                                ServiceWireV1.RelocationRole
+                                                        .RELOCATION_ROLE_SOURCE))
+                        .build()
+                        .toByteArray();
         assertThrows(IllegalArgumentException.class, () -> reencode(List.of(wrongSender)));
         var prepare = parse(frames(byName(fixture, "relocationPrepareRestore")));
-        byte[] wrongInitiator = prepare.toBuilder().setRelocationPrepare(prepare.getRelocationPrepare().toBuilder()
-                .setInitiatorRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_TARGET)).build().toByteArray();
+        byte[] wrongInitiator =
+                prepare.toBuilder()
+                        .setRelocationPrepare(
+                                prepare.getRelocationPrepare().toBuilder()
+                                        .setInitiatorRole(
+                                                ServiceWireV1.RelocationRole
+                                                        .RELOCATION_ROLE_TARGET))
+                        .build()
+                        .toByteArray();
         assertThrows(IllegalArgumentException.class, () -> reencode(List.of(wrongInitiator)));
     }
 
     private static List<byte[]> reencode(List<byte[]> frames) {
         var record = parse(frames);
         return switch (record.getCommandCase()) {
-            case RELOCATION_READY -> List.of(ZLinkCanonicalRelocationProtocolTest.encodeReady(
-                    ZLinkCanonicalRelocationProtocol.projectReady(record.getRelocationReady())));
-            case RELOCATION_FAILED -> List.of(ZLinkCanonicalRelocationProtocolTest.encodeFailed(
-                    ZLinkCanonicalRelocationProtocol.projectFailed(record.getRelocationFailed())));
-            case RELOCATION_DATA -> ZLinkCanonicalRelocationProtocolTest.encodeData(
-                    ZLinkCanonicalRelocationProtocol.projectData(record.getRelocationData(),
-                            frames.size() == 2 ? frames.get(1) : null,
-                            ZLinkServiceM6AWireCodec.relocationFrozenField(ByteBuffer.wrap(frames.getFirst()))));
-            case RELOCATION_CUTOVER -> List.of(ZLinkCanonicalRelocationProtocolTest.encodeCutover(
-                    ZLinkCanonicalRelocationProtocol.projectCutover(record.getRelocationCutover())));
-            case RELOCATION_PREPARE -> List.of(ZLinkCanonicalRelocationProtocolTest.encodePrepare(
-                    ZLinkCanonicalRelocationProtocol.projectPrepare(record.getRelocationPrepare())));
-            case RELOCATION_STATE -> List.of(ZLinkCanonicalRelocationProtocolTest.encodeState(
-                    ZLinkCanonicalRelocationProtocol.projectState(record.getRelocationState())));
+            case RELOCATION_READY ->
+                    List.of(
+                            ZLinkCanonicalRelocationProtocolTest.encodeReady(
+                                    ZLinkCanonicalRelocationProtocol.projectReady(
+                                            record.getRelocationReady())));
+            case RELOCATION_FAILED ->
+                    List.of(
+                            ZLinkCanonicalRelocationProtocolTest.encodeFailed(
+                                    ZLinkCanonicalRelocationProtocol.projectFailed(
+                                            record.getRelocationFailed())));
+            case RELOCATION_DATA ->
+                    ZLinkCanonicalRelocationProtocolTest.encodeData(
+                            ZLinkCanonicalRelocationProtocol.projectData(
+                                    record.getRelocationData(),
+                                    frames.size() == 2 ? frames.get(1) : null,
+                                    ZLinkServiceM6AWireCodec.relocationFrozenField(
+                                            ByteBuffer.wrap(frames.getFirst()))));
+            case RELOCATION_CUTOVER ->
+                    List.of(
+                            ZLinkCanonicalRelocationProtocolTest.encodeCutover(
+                                    ZLinkCanonicalRelocationProtocol.projectCutover(
+                                            record.getRelocationCutover())));
+            case RELOCATION_PREPARE ->
+                    List.of(
+                            ZLinkCanonicalRelocationProtocolTest.encodePrepare(
+                                    ZLinkCanonicalRelocationProtocol.projectPrepare(
+                                            record.getRelocationPrepare())));
+            case RELOCATION_STATE ->
+                    List.of(
+                            ZLinkCanonicalRelocationProtocolTest.encodeState(
+                                    ZLinkCanonicalRelocationProtocol.projectState(
+                                            record.getRelocationState())));
             default -> throw new IllegalArgumentException("unexpected relocation control");
         };
     }
 
     private static ServiceWireV1.ServiceRecord parse(List<byte[]> frames) {
         var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(frames.getFirst()));
-        ZLinkServiceM6AWireCodec.validateRecord(record, frames.size(),
-                frames.size() == 2 ? frames.get(1).length : -1);
+        ZLinkServiceM6AWireCodec.validateRecord(
+                record, frames.size(), frames.size() == 2 ? frames.get(1).length : -1);
         return record;
     }
 
     private static List<byte[]> frames(JsonNode entry) {
         List<byte[]> frames = new ArrayList<>();
-        for (var frame : entry.path("framesHex")) frames.add(HexFormat.of().parseHex(frame.asText()));
+        for (var frame : entry.path("framesHex"))
+            frames.add(HexFormat.of().parseHex(frame.asText()));
         return frames;
     }
 
@@ -152,6 +197,7 @@ final class ZLinkCanonicalRelocationControlCodecTest {
     }
 
     private static JsonNode fixture() throws Exception {
-        return new ObjectMapper().readTree(Files.readString(ZLinkWireFiles.golden("relocation-control-v2.json")));
+        return new ObjectMapper()
+                .readTree(Files.readString(ZLinkWireFiles.golden("relocation-control-v2.json")));
     }
 }

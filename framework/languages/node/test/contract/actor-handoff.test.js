@@ -8,6 +8,8 @@ const streamProtocol = require('../../packages/framework/dist/runtime/streams/pr
 const actorHandoff = require('../../packages/framework/dist/runtime/actors/actor-handoff');
 const messageFollow = require('../../packages/framework/dist/runtime/actors/actor-message-follow-context');
 const routingIds = require('../../packages/framework/dist/runtime/routing-id');
+const { ZLinkSpotActorPacketDispatch } = require('../../packages/framework/dist/runtime/spots/spot-actor-packet-dispatch');
+const { dispatchActorPacketInMailbox } = require('../../packages/framework/dist/runtime/spots/spot-actor-admission-coordinator');
 const {
   decodeStatefulHeader,
   encodeActorHeader
@@ -548,7 +550,7 @@ function decodeFollowRelay(route, parts, wire, requestOperation) {
   };
 }
 
-function harness(messageFollowDurationMs = 30, requestReply, onMessageFollowRelayed) {
+function harness(messageFollowDurationMs = 30, requestReply, onMessageFollowRelayed, sendResult) {
   const followed = [];
   const followRecords = [];
   const markers = [];
@@ -575,6 +577,9 @@ function harness(messageFollowDurationMs = 30, requestReply, onMessageFollowRela
     async relayMessageFollow(actor, route, parts, wire, requestOperation) {
       if (wire.kind === 'actorRequest') {
         return requestReply?.(actor, route, parts, wire, requestOperation);
+      }
+      if (sendResult?.status === 'routeNotConnected') {
+        throw new Error('Actor relay route is not connected');
       }
       const relay = decodeFollowRelay(route, parts, wire);
       followRecords.push(relay.record);
@@ -638,6 +643,99 @@ function harness(messageFollowDurationMs = 30, requestReply, onMessageFollowRela
     }
   };
 }
+
+test('Message Follow one-way rejects a failed outbound submit without marking it relayed', async () => {
+  const h = harness(30_000, undefined, undefined, { status: 'routeNotConnected' });
+  h.coordinator.begin('actor-1', 1n);
+  h.coordinator.snapshot('actor-1');
+  h.coordinator.complete(
+    'actor-1',
+    target(),
+    targetActorRef(),
+    [],
+    ownerFence('target', 2n)
+  );
+  const parts = frame('failed-follow-submit');
+  const ref = { ...actorRef(), nodeRid: 'source-node' };
+  try {
+    await assert.rejects(
+      h.coordinator.capture(
+        'remote',
+        'actor-1',
+        parts,
+        false,
+        undefined,
+        contextRef(parts, { actorRef: ref })
+      ),
+      /route is not connected/u
+    );
+    assert.equal(h.markers.some((entry) => entry.marker === 'message_follow_relay'), false);
+  } finally {
+    parts.forEach((part) => part.close());
+  }
+});
+
+test('Message Follow one-way dispatch reports one dropped failure without reply or unhandled rejection', async () => {
+  const errors = [];
+  let replies = 0;
+  const dispatch = new ZLinkSpotActorPacketDispatch({
+    spot: {},
+    spotId: () => 'previous-owner-spot',
+    registry: {},
+    resolveActor: () => undefined,
+    onDisconnectActor: async () => {},
+    dispatchErrors: {
+      flow: { flowCreationEnabled: () => false, accepts: () => false },
+      report: (event) => errors.push(event)
+    },
+    actorResponseSender: async () => { replies++; },
+    actorErrorSender: async () => { replies++; }
+  });
+  const failure = new Error('route is not connected');
+  const handoffRuntime = {
+    capture: () => Promise.reject(failure)
+  };
+  const parts = [
+    zlink.Message.from(streamProtocol.encodeStreamHeader({
+      kind: streamProtocol.ZLinkStreamMessageKind.Send,
+      codec: streamProtocol.ZLinkStreamCodec.Json,
+      flags: 0,
+      name: 'Ping',
+      metadata: new Map()
+    })),
+    zlink.Message.from('{}')
+  ];
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    await assert.rejects(
+      dispatchActorPacketInMailbox(
+        async (operation) => operation(undefined),
+        (serial) => dispatch.admitDelivery(
+          serial,
+          {
+            origin: 'remote',
+            actorId: 'actor-1',
+            parts,
+            returnResponse: false,
+            fallbackActorRef: { actorId: 'actor-1', nodeRid: 'source', objectGeneration: 1n }
+          },
+          handoffRuntime
+        )
+      ),
+      /route is not connected/u
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(replies, 0);
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].action, 'drop');
+    assert.equal(unhandled.length, 0);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    parts.forEach((part) => part.close());
+  }
+});
 
 test('Actor ingress lookup does not inspect unrelated actors or departed tenures', async () => {
   const h = harness(30_000);
@@ -1052,7 +1150,6 @@ test('rejected provisional Join releases its current Actor mailbox record before
               record.drain((...args) => executeChild(() => replayInCurrentActorTurn(...args))),
             preparation: record.preparation,
             workOptions: {
-              payloadBytes: record.payloadBytes,
               onWithdrawable: record.onWithdrawable
             }
           }))
@@ -1300,7 +1397,6 @@ for (const firstJoin of ['accepted', 'rejected', 'transferred']) {
                 }),
               preparation: record.preparation,
               workOptions: {
-                payloadBytes: record.payloadBytes,
                 onWithdrawable: record.onWithdrawable
               }
             }))

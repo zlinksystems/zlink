@@ -642,8 +642,8 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
                             });
             if (expected == null) return;
             if (reply.result()
-                            != systems.zlink.framework.runtime.internal.backend
-                                    .ZLinkBackendRequestResult.OK) {
+                    != systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult
+                            .OK) {
                 removeConnection(connection.connectionId(), connection);
                 return;
             }

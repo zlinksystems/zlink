@@ -3,6 +3,7 @@
 
 #include "runtime/operations/call_id.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
+#include "runtime/locations/sha256.hpp"
 
 #include <zlink/framework/contracts/dispatch/task.hpp>
 #include <zlink/framework/contracts/locations/diagnostics.hpp>
@@ -95,12 +96,25 @@ struct placement_allocation_t
     placement_capacity_bundle_t capacity_bundle;
 };
 
+inline bool stores_creation_request_record (placement_object_kind_t kind)
+{
+    return kind == placement_object_kind_t::actor || kind == placement_object_kind_t::user_spot;
+}
+
 struct pending_object_creation_t
 {
+    static constexpr std::string_view record_reference = "record-v1";
+
     std::string reservation_id;
     std::string request_content_reference;
     std::array<std::byte, 32> request_sha256{};
     std::uint32_t request_encoded_size = 0;
+
+    // Readers only interpret the record-v1 reference.
+    bool uses_creation_request_record () const
+    {
+        return request_content_reference == record_reference;
+    }
 
     bool operator== (const pending_object_creation_t &) const = default;
 };
@@ -139,12 +153,21 @@ decode_instance_closing_state (const authority_snapshot_t &snapshot)
     if (const auto instance = decode_instance_spot_authority_payload (snapshot.payload);
         instance && instance->state == instance_spot_authority_state_t::closing)
         return instance_closing_state_t{instance->stable_type, instance->spot_id,
-                                       snapshot.object_generation,
-                                       snapshot.authority_owner_generation};
+                                        snapshot.object_generation,
+                                        snapshot.authority_owner_generation};
     return std::nullopt;
 }
 
 } // namespace runtime
+
+inline const pending_object_creation_t *
+creation_request_to_delete (const authority_snapshot_t &snapshot)
+{
+    return snapshot.pending_creation
+               && stores_creation_request_record (snapshot.allocation.object_kind)
+             ? &*snapshot.pending_creation
+             : nullptr;
+}
 
 struct authority_missing_t
 {
@@ -342,6 +365,18 @@ struct object_reserve_request_t
     std::vector<std::byte> creating_payload;
     placement_capacity_bundle_t capacity_bundle;
     std::chrono::system_clock::time_point operation_deadline{};
+    std::vector<std::byte> creation_request;
+
+    // The only place that maps an object kind to where its request bytes live.
+    pending_object_creation_t describe_creation (const std::string &reservation_id) const
+    {
+        if (!stores_creation_request_record (key.kind))
+            return {reservation_id, intent.request_content_reference, intent.request_sha256,
+                    static_cast<std::uint32_t> (intent.request_encoded_size)};
+        return {reservation_id, std::string (pending_object_creation_t::record_reference),
+                runtime::sha256 (creation_request),
+                static_cast<std::uint32_t> (creation_request.size ())};
+    }
 };
 inline bool authority_matches_creation_type (const authority_snapshot_t &authority,
                                              const object_reserve_request_t &request)
@@ -659,6 +694,29 @@ struct relocation_renew_missing_t
 };
 using relocation_renew_result_t = std::variant<relocation_renewed_t, relocation_renew_missing_t>;
 
+// Settlement refreshes the token at submission time if the deadline worker
+// has not yet run. Other operations can pass a plain stop token.
+struct location_store_cancellation_t
+{
+    location_store_cancellation_t () = default;
+    location_store_cancellation_t (std::stop_token token) : token (std::move (token)) {}
+    location_store_cancellation_t (std::stop_token token,
+                                   std::shared_ptr<const std::function<void ()>> refresh) :
+        token (std::move (token)), refresh (std::move (refresh))
+    {
+    }
+
+    bool stop_requested () const
+    {
+        if (refresh && !token.stop_requested ())
+            (*refresh) ();
+        return token.stop_requested ();
+    }
+
+    std::stop_token token;
+    std::shared_ptr<const std::function<void ()>> refresh;
+};
+
 class location_repository_t
 {
     friend struct location_reclaim_test_access_t;
@@ -675,6 +733,18 @@ class location_repository_t
         std::atomic_store (&_access, std::move (access));
     }
     virtual ~location_repository_t () = default;
+
+    task_t<std::optional<std::vector<std::byte>>>
+    read_creation_request (const pending_object_creation_t &pending)
+    {
+        if (!pending.uses_creation_request_record ())
+            co_return std::nullopt;
+        auto bytes = co_await read_creation_request_bytes (pending.reservation_id);
+        if (!bytes || bytes->size () != pending.request_encoded_size
+            || runtime::sha256 (*bytes) != pending.request_sha256)
+            co_return std::nullopt;
+        co_return std::move (bytes);
+    }
     virtual runtime::relocation_completion::repository_t *relocation_replies () noexcept
     {
         return nullptr;
@@ -729,29 +799,29 @@ class location_repository_t
     list_fanout_publishers (std::string channel_name, location_page_request_t page = {}) = 0;
     virtual task_t<owner_lease_claim_result_t>
     claim_owner_lease (std::string owner_id, std::chrono::milliseconds lease_ttl) = 0;
-    virtual task_t<owner_lease_read_result_t> read_owner_lease (std::string owner_id) = 0;
+    virtual task_t<owner_lease_read_result_t>
+    read_owner_lease (std::string owner_id, location_store_cancellation_t cancellation = {}) = 0;
     virtual task_t<owner_lease_renew_result_t>
     renew_owner_lease (location_owner_token_t token, std::chrono::milliseconds lease_ttl) = 0;
     virtual task_t<owner_lease_release_result_t>
     release_owner_lease (location_owner_token_t token) = 0;
     task_t<authority_read_result_t> read_authority (authority_key_t key,
-                                                    std::stop_token cancellation = {})
+                                                    location_store_cancellation_t cancellation = {})
     {
         return read_admitted_authority (std::move (key), cancellation,
                                         framework_error_kind_t::unavailable);
     }
     task_t<authority_read_result_t> read_actor_creation_authority (authority_key_t key)
     {
-        return read_admitted_authority (std::move (key), {},
-                                        framework_error_kind_t::shutting_down);
+        return read_admitted_authority (std::move (key), {}, framework_error_kind_t::shutting_down);
     }
     virtual task_t<authority_read_result_t>
-    read_authority_core (authority_key_t key, std::stop_token cancellation = {}) = 0;
+    read_authority_core (authority_key_t key, location_store_cancellation_t cancellation = {}) = 0;
     task_t<authority_compare_exchange_result_t>
     compare_exchange_authority (authority_key_t key,
                                 std::string expected_store_version,
                                 authority_mutation_t mutation,
-                                std::stop_token cancellation = {})
+                                location_store_cancellation_t cancellation = {})
     {
         if (!std::holds_alternative<authority_delete_t> (mutation))
             require_admission ();
@@ -775,7 +845,7 @@ class location_repository_t
     compare_exchange_authority_core (authority_key_t key,
                                      std::string expected_store_version,
                                      authority_mutation_t mutation,
-                                     std::stop_token cancellation = {}) = 0;
+                                     location_store_cancellation_t cancellation = {}) = 0;
     virtual task_t<authority_scan_result_t>
     list_authorities (std::string prefix,
                       std::optional<authority_scan_cursor_t> cursor,
@@ -914,7 +984,11 @@ class location_repository_t
     {
         co_return std::nullopt;
     }
-    virtual task_t<bool> delete_relocation_inventory (aggregate_fence_t) { co_return false; }
+    virtual task_t<bool> delete_relocation_inventory (aggregate_fence_t,
+                                                      location_store_cancellation_t = {})
+    {
+        co_return false;
+    }
     virtual task_t<std::int64_t> remove_all_by_owner (location_owner_token_t owner) = 0;
     virtual task_t<std::int64_t>
     remove_all_by_owner (location_owner_token_t owner,
@@ -944,16 +1018,21 @@ class location_repository_t
     }
 
   private:
+    virtual task_t<std::optional<std::vector<std::byte>>>
+    read_creation_request_bytes (std::string reservation_id) = 0;
     std::shared_ptr<const access_t> _access;
-    void require_admission (framework_error_kind_t closed = framework_error_kind_t::unavailable) const
+    void
+    require_admission (framework_error_kind_t closed = framework_error_kind_t::unavailable) const
     {
         const auto access = std::atomic_load (&_access);
         if (access && access->admit && !access->admit ())
             throw framework_exception_t (closed, "Location admission is closed");
     }
 
-    task_t<authority_read_result_t> read_admitted_authority (
-      authority_key_t key, std::stop_token cancellation, framework_error_kind_t closed)
+    task_t<authority_read_result_t>
+    read_admitted_authority (authority_key_t key,
+                             location_store_cancellation_t cancellation,
+                             framework_error_kind_t closed)
     {
         require_admission (closed);
         auto result = co_await read_authority_core (key, cancellation);

@@ -120,7 +120,9 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                     Matches(
                         current,
                         root.AggregateId,
-                        phase: ZLinkServiceWireCodec.ToPersistedRelocationPhase(Pb.RelocationPhase.Captured),
+                        phase: ZLinkServiceWireCodec.ToPersistedRelocationPhase(
+                            Pb.RelocationPhase.Captured
+                        ),
                         preparing,
                         target: null,
                         attempt: 0
@@ -169,11 +171,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
         if (relocation.Target == target)
             return ValueTask.FromResult(source);
 
-        var prepared = relocation with
-        {
-            Phase = Pb.RelocationPhase.Prepared,
-            Target = target,
-        };
+        var prepared = relocation with { Phase = Pb.RelocationPhase.Prepared, Target = target };
         return StoreAsync(
             envelope.Participants.Single().AuthorityKey,
             source,
@@ -789,8 +787,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                     prepare.Coordinator.ExpectedAuthorityStoreVersion
                 )
                 && (
-                    acceptReplacement
-                    || relocation.Phase == Pb.RelocationPhase.Captured
+                    acceptReplacement || relocation.Phase == Pb.RelocationPhase.Captured
                         ? relocation.AcceptsAttempt(Attempt(prepare))
                         : relocation.Target == Attempt(prepare)
                 );
@@ -926,7 +923,9 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
             !Matches(
                 current,
                 relocationId,
-                phase: ZLinkServiceWireCodec.ToPersistedRelocationPhase(Pb.RelocationPhase.Committed),
+                phase: ZLinkServiceWireCodec.ToPersistedRelocationPhase(
+                    Pb.RelocationPhase.Committed
+                ),
                 source,
                 targetOwner,
                 prepare.TargetAttemptGeneration

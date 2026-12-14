@@ -141,7 +141,8 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
     task_t<bool> creation_target_is_live (const object_creation_target_t &target);
 
     task_t<std::optional<ready_authority_t>>
-    admit_ready_authority (authority_read_result_t read, std::optional<std::string_view> spot_id,
+    admit_ready_authority (authority_read_result_t read,
+                           std::optional<std::string_view> spot_id,
                            bool instance_intent = false);
 
     static void apply_authority (spot_address_t &address, const authority_snapshot_t &authority);

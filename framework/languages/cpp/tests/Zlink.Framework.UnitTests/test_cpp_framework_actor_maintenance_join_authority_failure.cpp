@@ -46,9 +46,8 @@ TEST (NativeIntake, RawAuthorityFailurePreservesTerminalKind)
     namespace st = rt::stateful;
     namespace wire = rt::protocol;
     using kind = fw::framework_error_kind_t;
-    for (const auto expected :
-         {kind::internal_failure, kind::deadline_exceeded, kind::shutting_down, kind::rejected,
-          kind::data_lost}) {
+    for (const auto expected : {kind::internal_failure, kind::deadline_exceeded,
+                                kind::shutting_down, kind::rejected, kind::data_lost}) {
         SCOPED_TRACE (static_cast<int> (expected));
         int queries = 0;
         relay_peer_pair_t pair (
@@ -129,44 +128,62 @@ TEST (NativeIntake, UnreadableStoredAuthorityReachesLocalRequester)
     const auto local = host.transport ().topology ().local_descriptor ();
     const auto rid = zlink::routing_id_t::from (local.node_routing_id);
     const auto owner = std::get<fw::owner_lease_claimed_t> (
-      repository.claim_owner_lease ("stored-owner", 15s).result ().value ()).token;
-    ASSERT_EQ (
-      repository.update_mesh_node (
-        {.mesh_name = local.mesh_name, .rid = rid,
-         .lifecycle_generation = local.lifecycle_generation, .descriptor_revision = 1,
-         .endpoint = local.advertised_endpoint, .state = fw::framework_runtime_state_t::serving,
-         .security_identity = "test", .owner_id = owner.owner_id,
-         .lease_generation = owner.lease_generation},
-        fw::location_write_intent_t::new_claim).result ().value ().status,
-      fw::location_write_status_t::stored);
+                         repository.claim_owner_lease ("stored-owner", 15s).result ().value ())
+                         .token;
+    ASSERT_EQ (repository
+                 .update_mesh_node ({.mesh_name = local.mesh_name,
+                                     .rid = rid,
+                                     .lifecycle_generation = local.lifecycle_generation,
+                                     .descriptor_revision = 1,
+                                     .endpoint = local.advertised_endpoint,
+                                     .state = fw::framework_runtime_state_t::serving,
+                                     .security_identity = "test",
+                                     .owner_id = owner.owner_id,
+                                     .lease_generation = owner.lease_generation},
+                                    fw::location_write_intent_t::new_claim)
+                 .result ()
+                 .value ()
+                 .status,
+               fw::location_write_status_t::stored);
 
     const auto row_key = [] (std::string_view id) {
-        return fw::store_key_t{std::string ("authority") + '\0' + "actor" + '\0' + std::string (id)};
+        return fw::store_key_t{std::string ("authority") + '\0' + "actor" + '\0'
+                               + std::string (id)};
     };
     fw::store_write_request_t seed;
     for (const auto *id : {damaged_id, healthy_id}) {
         const auto application = rt::encode_actor_authority_payload (
-          {.stable_type = actor_type, .actor_id = id, .current_spot_id = "entry",
-           .current_spot_generation = 1, .current_spot_kind = rt::actor_authority_spot_kind_t::entry,
+          {.stable_type = actor_type,
+           .actor_id = id,
+           .current_spot_id = "entry",
+           .current_spot_generation = 1,
+           .current_spot_kind = rt::actor_authority_spot_kind_t::entry,
            .owner_id = owner.owner_id,
            .owner_lease_generation = static_cast<std::uint64_t> (owner.lease_generation),
-           .mesh_name = local.mesh_name, .node_rid = fw::node_rid_t::from_string (rid.to_string ()),
+           .mesh_name = local.mesh_name,
+           .node_rid = fw::node_rid_t::from_string (rid.to_string ()),
            .node_generation = local.lifecycle_generation});
-        json row = {{"recordVersion", 1}, {"ownerId", owner.owner_id},
-                    {"ownerLeaseGeneration", std::to_string (owner.lease_generation)},
-                    {"objectGeneration", "1"}, {"authorityOwnerGeneration", "1"},
-                    {"payload", rt::base64_encode (application)}, {"pendingCreation", nullptr},
-                    {"allocation",
-                     {{"state", "active"}, {"objectKind", "actor"}, {"stableType", actor_type},
-                      {"descriptorLifecycleGeneration", std::to_string (local.lifecycle_generation)},
-                      {"descriptor", {{"meshName", local.mesh_name}, {"routingIdHex", rid.to_hex ()}}},
-                      {"capacity", {{"actors", 1}, {"spots", 0}, {"spotType", nullptr}}}}}};
+        json row = {
+          {"recordVersion", 1},
+          {"ownerId", owner.owner_id},
+          {"ownerLeaseGeneration", std::to_string (owner.lease_generation)},
+          {"objectGeneration", "1"},
+          {"authorityOwnerGeneration", "1"},
+          {"payload", rt::base64_encode (application)},
+          {"pendingCreation", nullptr},
+          {"allocation",
+           {{"state", "active"},
+            {"objectKind", "actor"},
+            {"stableType", actor_type},
+            {"descriptorLifecycleGeneration", std::to_string (local.lifecycle_generation)},
+            {"descriptor", {{"meshName", local.mesh_name}, {"routingIdHex", rid.to_hex ()}}},
+            {"capacity", {{"actors", 1}, {"spots", 0}, {"spotType", nullptr}}}}}};
         if (std::string_view (id) == damaged_id)
             row["objectGeneration"] = 1;
         const auto text = row.dump ();
         const auto bytes = std::as_bytes (std::span (text));
-        seed.mutations.push_back (fw::store_put_t{row_key (id), {bytes.begin (), bytes.end ()},
-                                                 std::nullopt});
+        seed.mutations.push_back (
+          fw::store_put_t{row_key (id), {bytes.begin (), bytes.end ()}, std::nullopt});
     }
     ASSERT_TRUE (std::holds_alternative<fw::store_write_applied_t> (
       store.write (std::move (seed)).result ().value ()));
@@ -174,16 +191,20 @@ TEST (NativeIntake, UnreadableStoredAuthorityReachesLocalRequester)
       std::get<fw::store_found_t> (store.read (row_key (damaged_id)).result ().value ());
 
     auto wire = fixture.actor_record (1);
-    const auto parts = rt::protocol::decode_service_multipart (std::move (wire.body_parts ().back ()));
+    const auto parts =
+      rt::protocol::decode_service_multipart (std::move (wire.body_parts ().back ()));
     auto &mailbox = host.transport ().mailbox ();
     for (const auto &[target, id] :
          {std::pair{&damaged, damaged_id}, std::pair{&healthy, healthy_id}}) {
         SCOPED_TRACE (id);
         const bool corrupt = target == &damaged;
         rt::host::pending_operation_t operation;
-        ASSERT_EQ (healthy.request_to (target->ref (), parts, operation, zlink::send_flags_t::none,
-                                       wait_budget).result ().value (),
-                   zlink::submit_result_t::ok);
+        ASSERT_EQ (
+          healthy
+            .request_to (target->ref (), parts, operation, zlink::send_flags_t::none, wait_budget)
+            .result ()
+            .value (),
+          zlink::submit_result_t::ok);
         auto claim = mailbox.try_claim_owner (
           rt::mesh::service_mailbox_domain_t::application,
           rt::mesh::service_mailbox_t::application_owner (rt::host::owner_kind_t::actor, id), 1,
@@ -192,17 +213,18 @@ TEST (NativeIntake, UnreadableStoredAuthorityReachesLocalRequester)
         auto terminal = operation.completion->task ();
         auto completion = std::make_shared<std::promise<void>> ();
         auto ready = completion->get_future ();
-        fw::detail::observe_task_completion (terminal, [completion] (const auto &) {
-            completion->set_value ();
-        });
+        fw::detail::observe_task_completion (
+          terminal, [completion] (const auto &) { completion->set_value (); });
         const auto accepted = rt::host::public_host_runtime_test_access_t::dispatch_claim (
-          host, claim, [&] (const auto &, const auto &record, auto request_parts, auto) {
-              EXPECT_FALSE (corrupt);
-              ASSERT_TRUE (record.reply_token.local_reply);
-              EXPECT_TRUE (record.reply_token.local_reply (request_parts));
-              ASSERT_TRUE (record.complete_stateful_dispatch);
-              record.complete_stateful_dispatch ();
-          }).result ();
+                                host, claim,
+                                [&] (const auto &, const auto &record, auto request_parts, auto) {
+                                    EXPECT_FALSE (corrupt);
+                                    ASSERT_TRUE (record.reply_token.local_reply);
+                                    EXPECT_TRUE (record.reply_token.local_reply (request_parts));
+                                    ASSERT_TRUE (record.complete_stateful_dispatch);
+                                    record.complete_stateful_dispatch ();
+                                })
+                                .result ();
         ASSERT_TRUE (accepted);
         EXPECT_EQ (accepted.value (), corrupt ? 0u : 1u);
         EXPECT_EQ (claim->outstanding (), 0u);

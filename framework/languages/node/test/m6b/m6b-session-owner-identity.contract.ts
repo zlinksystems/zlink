@@ -53,7 +53,10 @@ interface SessionOwnerIdentityFixture {
 }
 
 const { v2Code } = require(
-  resolve(wireDirectory, '../../languages/node/test/contract/helpers/framework-error-mapping-fixture')
+  resolve(
+    wireDirectory,
+    '../../languages/node/test/contract/helpers/framework-error-mapping-fixture'
+  )
 ) as { v2Code: (previousNumber: number) => number };
 
 test('Session owner identity contract: commands 51 and 54 carry the descriptor identity and the Session owner compares it exactly', () => {
@@ -88,7 +91,10 @@ test('Session owner identity contract: commands 51 and 54 carry the descriptor i
 
   const golden = JSON.parse(readFileSync('test/fixtures/service-record-v2-protoc.json', 'utf8'))
     .sessionOwnerIdentity as Record<string, { command51Hex: string; command54Hex: string }>;
-  const fences = (expected: NonNullable<(typeof golden)[string]>, session: typeof retiredSession) => {
+  const fences = (
+    expected: NonNullable<(typeof golden)[string]>,
+    session: typeof retiredSession
+  ) => {
     const replacement = Buffer.from(expected.command51Hex, 'hex');
     const close = Buffer.from(expected.command54Hex, 'hex');
     assert.deepEqual(encodeBoundSessionReplacedHeader(actorAuthority, session), replacement);

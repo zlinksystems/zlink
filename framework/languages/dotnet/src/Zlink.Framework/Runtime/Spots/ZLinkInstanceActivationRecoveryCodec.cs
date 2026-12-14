@@ -27,8 +27,14 @@ internal static class ZLinkInstanceActivationRecoveryCodec
             OperationKind = operation.IsRequest
                 ? Pb.InstanceOperationKind.Request
                 : Pb.InstanceOperationKind.Send,
-            Operation = new() { High = operation.OperationId.High, Low = operation.OperationId.Low },
-            ReplyRoute = operation.IsRequest ? new() { ReplyRouteId = operation.ReplyRouteId } : null,
+            Operation = new()
+            {
+                High = operation.OperationId.High,
+                Low = operation.OperationId.Low,
+            },
+            ReplyRoute = operation.IsRequest
+                ? new() { ReplyRouteId = operation.ReplyRouteId }
+                : null,
             DeadlineUnixMs = operation.DeadlineUnixMs,
             Metadata = metadata,
             PayloadDescriptor = ZLinkServiceWireCodec.FrameworkMultipartDescriptor(),
@@ -52,7 +58,11 @@ internal static class ZLinkInstanceActivationRecoveryCodec
     internal static Pb.InstanceActivationRecoveryV2 Decode(ReadOnlySpan<byte> encoded)
     {
         var format = ServiceWireValidator.DURABLE.InstanceActivationRecoveryV2;
-        var record = ZLinkServiceDurableEnvelope.Decode(format, encoded, Pb.InstanceActivationRecoveryV2.Parser);
+        var record = ZLinkServiceDurableEnvelope.Decode(
+            format,
+            encoded,
+            Pb.InstanceActivationRecoveryV2.Parser
+        );
         if (ServiceWireValidator.Validate(record) is { } error)
             throw ZLinkServiceDurableEnvelope.InvalidRecord(format, error);
         return record;

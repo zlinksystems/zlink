@@ -175,14 +175,10 @@ Fanout은 이벤트 하나가 아니라 **일치한 구독 handler마다** dispa
 
 ### 3.1 등록
 
-codec은 framework 등록에서 활성화한다. 등록하지 않으면 기본 codec을 사용한다.
+Framework는 Protobuf 생성 메시지 타입에 내장 Protobuf codec을 사용한다.
+MessagePack과 사용자 serializer는 host의 구성에서 등록한다.
 
-```java
---8<-- "framework/languages/java/samples/java/Bingo/Server/Api/src/main/java/systems/zlink/samples/bingo/server/api/ApiServerApplication.java:doc-codec-register"
-```
-
-payload는 codec이 직렬화할 수 있는 DTO여야 한다. root나 요소 타입이 abstract·interface면
-명시 codec 없이는 설정 오류가 난다.
+선택된 serializer가 인코딩하고 디코딩할 수 있는 DTO를 사용한다.
 
 ### 3.2 다른 포맷의 serializer 등록
 
@@ -190,13 +186,12 @@ payload는 codec이 직렬화할 수 있는 DTO여야 한다. root나 요소 타
 등록한다. serializer의 책임은 업무 객체와 바이트 사이의 변환뿐이며, packet 이름 결정과 codec
 선택은 Framework가 한다.
 
-한 payload 타입에 **둘 이상이 해당하면 구성 오류**다. 타입 조건 없이 모든 타입을 받는 fallback
-serializer는 하나만 두고, 타입 조건을 받는 serializer는 서로 겹치지 않게 여러 개 둘 수 있다.
+선언한 payload 타입에 맞는 serializer가 여러 개면 가장 나중에 등록한 serializer를 선택한다.
+일치하는 serializer가 없으면 JSON을 사용한다.
 
-### 3.3 명시 등록을 고르는 기준
+### 3.3 Protobuf 생성 타입 사용
 
-명시 등록은 필요할 때만 하는 선택이다. 실시간 게임처럼 packet 크기와 인코딩 비용을 줄여야 하는
-경우에 Protobuf codec을 등록하고 `.proto`로 DTO를 정의한다. 그 밖의 경우는 기본값을 사용한다.
+`.proto`로 DTO를 생성하고 typed messaging API에 생성 타입을 사용한다.
 
 ## 4. Spot과 Actor의 handler 종류
 

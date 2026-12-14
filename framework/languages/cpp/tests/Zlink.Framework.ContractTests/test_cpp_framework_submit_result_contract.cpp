@@ -156,7 +156,8 @@ int main ()
         if (code != static_cast<std::uint32_t> (expected_code)
             || !protocol::service_wire::valid_terminal_failure (
               wire_terminal, expected_code == protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED
-                               ? std::nullopt : std::optional<int>{expected_code})
+                               ? std::nullopt
+                               : std::optional<int>{expected_code})
             || !zlink::framework::test::valid_service_reply_failure (
               static_cast<protocol::pb::RequestTerminalResult> (wire_terminal), expected_code)) {
             std::cerr << "typed terminal lost its schema failure code\n";

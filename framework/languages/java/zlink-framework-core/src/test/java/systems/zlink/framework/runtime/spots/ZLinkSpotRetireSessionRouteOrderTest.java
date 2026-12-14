@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -9,6 +7,7 @@ import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 
 import java.util.List;

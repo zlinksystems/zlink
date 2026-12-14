@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.binding;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -9,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static systems.zlink.framework.runtime.internal.locations.ZLinkProviderAuthorityRepositoryTestAccess.encodeReplyRow;
 import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
+
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -43,9 +44,10 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWi
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.ReplyRelay;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.ReplyRelayAck;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.RequestSourceFence;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.StoredReply;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.StoredReply;
+
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.time.Duration;
@@ -73,14 +75,10 @@ final class ZLinkJavaRequesterReplyRelayTest {
         try (var mesh = new Mesh()) {
             var request = mesh.register();
             var relay = mesh.relay(request.id(), ROUTE, mesh.coordinator());
-            assertEquals(
-                    ReplyRelayAck.TERMINAL_RECEIVED,
-                    await(mesh.send(relay, WAIT)).status());
+            assertEquals(ReplyRelayAck.TERMINAL_RECEIVED, await(mesh.send(relay, WAIT)).status());
             assertTrue(request.isDone(), "requester must complete before the target receives ACK");
             assertEquals(42, await(request));
-            assertEquals(
-                    ReplyRelayAck.ALREADY_TERMINAL,
-                    await(mesh.send(relay, WAIT)).status());
+            assertEquals(ReplyRelayAck.ALREADY_TERMINAL, await(mesh.send(relay, WAIT)).status());
         }
     }
 
@@ -122,16 +120,12 @@ final class ZLinkJavaRequesterReplyRelayTest {
                             success.sequence(),
                             failure[0],
                             failure[1]);
-            assertEquals(
-                    ReplyRelayAck.TERMINAL_RECEIVED,
-                    await(mesh.send(relay, WAIT)).status());
+            assertEquals(ReplyRelayAck.TERMINAL_RECEIVED, await(mesh.send(relay, WAIT)).status());
             var error = assertThrows(ExecutionException.class, () -> await(operation));
             assertEquals(
                     ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
                     assertInstanceOf(ZLinkFrameworkException.class, error.getCause()).kind());
-            assertEquals(
-                    ReplyRelayAck.ALREADY_TERMINAL,
-                    await(mesh.send(relay, WAIT)).status());
+            assertEquals(ReplyRelayAck.ALREADY_TERMINAL, await(mesh.send(relay, WAIT)).status());
             assertEquals(1, failureDeliveries.get());
             assertEquals(0, registry.pendingCount());
         }
@@ -260,9 +254,7 @@ final class ZLinkJavaRequesterReplyRelayTest {
             mesh.requester.operationRegistry().complete(request.id(), 17);
             assertEquals(17, await(request));
             var relay = mesh.relay(request.id(), ROUTE, mesh.coordinator());
-            assertEquals(
-                    ReplyRelayAck.ALREADY_TERMINAL,
-                    await(mesh.send(relay, WAIT)).status());
+            assertEquals(ReplyRelayAck.ALREADY_TERMINAL, await(mesh.send(relay, WAIT)).status());
             assertEquals(17, await(request));
         }
     }
@@ -281,18 +273,14 @@ final class ZLinkJavaRequesterReplyRelayTest {
             assertEquals(2, registry.pendingCount());
 
             var relay = mesh.relay(relayed.id(), ROUTE, mesh.coordinator());
-            assertEquals(
-                    ReplyRelayAck.TERMINAL_RECEIVED,
-                    await(mesh.send(relay, WAIT)).status());
+            assertEquals(ReplyRelayAck.TERMINAL_RECEIVED, await(mesh.send(relay, WAIT)).status());
             assertEquals(42, await(relayed));
             assertEquals(1, registry.pendingCount());
 
             assertTrue(registry.complete(anotherDirect.id(), 19));
             assertEquals(19, await(anotherDirect));
             assertEquals(0, registry.pendingCount());
-            assertEquals(
-                    ReplyRelayAck.ALREADY_TERMINAL,
-                    await(mesh.send(relay, WAIT)).status());
+            assertEquals(ReplyRelayAck.ALREADY_TERMINAL, await(mesh.send(relay, WAIT)).status());
             assertEquals(0, registry.pendingCount());
         }
     }
@@ -305,14 +293,10 @@ final class ZLinkJavaRequesterReplyRelayTest {
             var relay = mesh.relay(request.id(), ROUTE, mesh.coordinator());
             assertEquals(1, caller.pendingCount());
             assertEquals(0, mesh.requester.operationRegistry().pendingCount());
-            assertEquals(
-                    ReplyRelayAck.TERMINAL_RECEIVED,
-                    await(mesh.send(relay, WAIT)).status());
+            assertEquals(ReplyRelayAck.TERMINAL_RECEIVED, await(mesh.send(relay, WAIT)).status());
             assertEquals(42, await(request));
             assertEquals(0, caller.pendingCount());
-            assertEquals(
-                    ReplyRelayAck.ALREADY_TERMINAL,
-                    await(mesh.send(relay, WAIT)).status());
+            assertEquals(ReplyRelayAck.ALREADY_TERMINAL, await(mesh.send(relay, WAIT)).status());
         }
     }
 
@@ -362,8 +346,7 @@ final class ZLinkJavaRequesterReplyRelayTest {
                     mesh.send(mesh.relay(request.id(), ROUTE, invalid), Duration.ofMillis(200)));
             assertFalse(request.isDone());
             assertEquals(
-                    1,
-                    await(mesh.send(mesh.relay(request.id(), ROUTE, expected), WAIT)).status());
+                    1, await(mesh.send(mesh.relay(request.id(), ROUTE, expected), WAIT)).status());
             assertEquals(42, await(request));
         }
     }
@@ -383,14 +366,9 @@ final class ZLinkJavaRequesterReplyRelayTest {
                             expected.nodeGeneration());
             assertNoAck(
                     mesh.target.requestRelocationReplyRelay(
-                            mesh.requester.routingId(),
-                            stale,
-                            reply,
-                            Duration.ofMillis(200)));
+                            mesh.requester.routingId(), stale, reply, Duration.ofMillis(200)));
             assertEquals(42, await(request));
-            assertEquals(
-                    ReplyRelayAck.ALREADY_TERMINAL,
-                    await(mesh.send(relay, WAIT)).status());
+            assertEquals(ReplyRelayAck.ALREADY_TERMINAL, await(mesh.send(relay, WAIT)).status());
         }
     }
 
@@ -411,10 +389,7 @@ final class ZLinkJavaRequesterReplyRelayTest {
             assertEquals(current, ack.requestSource());
             assertNoAck(
                     mesh.target.requestRelocationReplyRelay(
-                            mesh.requester.routingId(),
-                            previous,
-                            reply,
-                            Duration.ofMillis(200)));
+                            mesh.requester.routingId(), previous, reply, Duration.ofMillis(200)));
         }
     }
 
@@ -451,8 +426,12 @@ final class ZLinkJavaRequesterReplyRelayTest {
 
     private static StoredReply stored(ReplyRelay relay) {
         return relay.terminalResult() == 0
-                ? new StoredReply(relay, ServiceWireV1.PayloadDescriptor.newBuilder()
-                        .setPacketName("reply").setContentType(BINARY_CONTENT_TYPE).build(),
+                ? new StoredReply(
+                        relay,
+                        ServiceWireV1.PayloadDescriptor.newBuilder()
+                                .setPacketName("reply")
+                                .setContentType(BINARY_CONTENT_TYPE)
+                                .build(),
                         new byte[] {42})
                 : new StoredReply(relay, null, null);
     }
@@ -603,10 +582,7 @@ final class ZLinkJavaRequesterReplyRelayTest {
         private CompletionStage<ReplyRelayAck> send(ReplyRelay relay, Duration timeout) {
             var reply = stored(relay);
             return target.requestRelocationReplyRelay(
-                    requester.routingId(),
-                    fence(),
-                    reply,
-                    timeout);
+                    requester.routingId(), fence(), reply, timeout);
         }
 
         private CompletionStage<Void> sendAck(ReplyRelayAck ack) {

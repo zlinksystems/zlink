@@ -1,4 +1,3 @@
-using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -8,6 +7,7 @@ using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -63,7 +63,11 @@ public sealed class MeshChannelSelectionHotPathTests
             node.ClassifyLiveRouterTarget(rid)
         );
         AssertDirectPeerPublished(node, rid);
-        var draining = admission with { DescriptorRevision = 2, RuntimeState = ZLinkFrameworkRuntimeState.Draining };
+        var draining = admission with
+        {
+            DescriptorRevision = 2,
+            RuntimeState = ZLinkFrameworkRuntimeState.Draining,
+        };
         process(rid, 1UL, WireCommand.Update, draining, null);
         Assert.Equal(
             ZLinkRouteMeshTargetClassification.ReadyEligible,
@@ -317,34 +321,12 @@ public sealed class MeshChannelSelectionHotPathTests
             );
 
             using var payload = Message.From("payload");
-            node.Publish(
-                "publisher",
-                "worker",
-                "orders",
-                [payload],
-                SendFlags.None,
-                null
-            );
+            node.Publish("publisher", "worker", "orders", [payload], SendFlags.None, null);
             Assert.Empty(activities);
 
-            node.Publish(
-                "publisher",
-                "observer",
-                "warmup",
-                [payload],
-                SendFlags.None,
-                null
-            );
+            node.Publish("publisher", "observer", "warmup", [payload], SendFlags.None, null);
             var offBytes = PerCallAllocation.MinWindow(
-                () =>
-                    node.Publish(
-                        "publisher",
-                        "observer",
-                        "off",
-                        [payload],
-                        SendFlags.None,
-                        null
-                    ),
+                () => node.Publish("publisher", "observer", "off", [payload], SendFlags.None, null),
                 64
             );
 
@@ -366,14 +348,7 @@ public sealed class MeshChannelSelectionHotPathTests
                 $"Diagnostics Off allocated {offBytes} bytes; Normal allocated {normalBytes} bytes."
             );
 
-            node.Publish(
-                "publisher",
-                "worker",
-                "orders",
-                [payload],
-                SendFlags.None,
-                null
-            );
+            node.Publish("publisher", "worker", "orders", [payload], SendFlags.None, null);
             Assert.True(
                 SpinWait.SpinUntil(
                     () =>

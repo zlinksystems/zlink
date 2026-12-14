@@ -1,11 +1,11 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
@@ -92,7 +92,8 @@ final class ZLinkSpotAcceptedJournal {
                     || objectGeneration <= 0) {
                 throw new IllegalArgumentException("accepted Spot source fence is invalid");
             }
-            applicationMetadata = Objects.requireNonNull(applicationMetadata, "applicationMetadata");
+            applicationMetadata =
+                    Objects.requireNonNull(applicationMetadata, "applicationMetadata");
             parts = parts.stream().map(byte[]::clone).toList();
         }
 

@@ -40,7 +40,7 @@ final class ZLinkProviderCreationDescriptorTest {
         apply(fixture, transition);
         var conditions = fixture.provider.writes.getFirst().conditions();
         boolean reserves = transition.equals("Reserve");
-        assertEquals(reserves ? 6 : 3, conditions.size());
+        assertEquals(reserves ? 7 : 3, conditions.size());
         assertEquals(
                 reserves ? List.of(reservationLimit(fixture)) : List.of(),
                 conditions.stream()
@@ -105,7 +105,9 @@ final class ZLinkProviderCreationDescriptorTest {
         fixture.provider.beforeNextWrite = ignored -> republish(fixture, 9L, null);
         assertEquals(
                 ZLinkObjectCommitResult.STALE,
-                await(fixture.repository.commit(fixture.reservation, fixture.readyPayload(), () -> false)));
+                await(
+                        fixture.repository.commit(
+                                fixture.reservation, fixture.readyPayload(), () -> false)));
         assertEquals(1, fixture.provider.writes.size());
         var authority =
                 assertInstanceOf(
@@ -128,9 +130,8 @@ final class ZLinkProviderCreationDescriptorTest {
                         candidate.objectKind(),
                         candidate.authorityKey(),
                         candidate.stableType(),
-                        candidate.creationIntentReference(),
-                        candidate.creationIntentHash(),
-                        candidate.creationIntentEncodedSize(),
+                        candidate.creationRequest(),
+                        candidate.instanceActivation(),
                         candidate.targetDescriptor(),
                         nextGeneration,
                         candidate.targetOwner(),
@@ -173,7 +174,9 @@ final class ZLinkProviderCreationDescriptorTest {
                             ZLinkObjectCommitResult.COMMITTED,
                             await(
                                     fixture.repository.commit(
-                                            fixture.reservation, fixture.readyPayload(), () -> false)));
+                                            fixture.reservation,
+                                            fixture.readyPayload(),
+                                            () -> false)));
             case "Abort" ->
                     assertEquals(
                             ZLinkObjectAbortResult.ABORTED,

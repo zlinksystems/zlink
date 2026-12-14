@@ -1,5 +1,5 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Microsoft.Extensions.Logging;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Diagnostics;
 
@@ -38,8 +38,7 @@ internal sealed class ZLinkDispatchErrorReporter(
             failureCode is null
             && error is ZLinkFrameworkException { FrameworkFailureCode: not 0 } frameworkFailure
         )
-            failureCode = (Pb.FrameworkErrorCode)
-                frameworkFailure.FrameworkFailureCode;
+            failureCode = (Pb.FrameworkErrorCode)frameworkFailure.FrameworkFailureCode;
         if (failureCode == Pb.FrameworkErrorCode.PayloadDecodeFailed)
             return ZLinkDispatchErrorReason.PayloadDecodeFailed;
         if (

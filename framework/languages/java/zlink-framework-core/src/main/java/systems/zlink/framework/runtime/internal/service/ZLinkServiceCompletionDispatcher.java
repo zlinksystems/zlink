@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 
 import java.util.concurrent.CompletableFuture;
@@ -129,7 +130,12 @@ public final class ZLinkServiceCompletionDispatcher {
                 try {
                     dispatch();
                 } catch (RuntimeException | Error failure) {
-                    LOGGER.log(Level.SEVERE, "service completion dispatch failed", failure);
+                    ZLinkTelemetryOwner.log(
+                            null,
+                            LOGGER,
+                            Level.SEVERE,
+                            () -> "service completion dispatch failed",
+                            failure);
                 } finally {
                     releaseRegistration(this);
                 }

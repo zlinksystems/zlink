@@ -3,6 +3,7 @@ import {
   createInternalFrameworkException
 } from '../framework-errors-internal';
 import { createHash } from 'node:crypto';
+import { ZLINK_PROVIDER_MAX_VALUE_BYTES } from '../../contracts/Locations/Stores';
 import type {
   ZLinkLocationOwnerToken,
   ZLinkBlobReference,
@@ -174,6 +175,9 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       ...activation,
       targetMeshName: this.options.meshName
     });
+    if (requestBytes.byteLength > ZLINK_PROVIDER_MAX_VALUE_BYTES) {
+      throw new RangeError('Encoded Instance activation request exceeds 1 MiB.');
+    }
     const relocationStore = this.options.relocationStore;
     if (relocationStore === undefined) {
       throw new Error('Instance activation requires a Relocation Store.');
@@ -393,11 +397,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     }
     const current = await this.options.store.readAuthority(authorityKey(target.targetSpotId));
     if (current.kind === 'snapshot') {
-      const ready = readyRead(
-        current,
-        target,
-        readInstanceAuthorityPayload(current)
-      );
+      const ready = readyRead(current, target, readInstanceAuthorityPayload(current));
       if (ready.kind === 'ready') {
         this.pending.delete(reservation.token);
         return { kind: 'lost', route: ready.route };
@@ -648,10 +648,15 @@ function authorityKey(spotId: string): ZLinkAuthorityKey {
   return encodeAuthorityKey('instance_spot', spotId);
 }
 
-function sameActivationMetadata(left: ServiceMetadataWire | undefined, right: ServiceMetadataWire | undefined): boolean {
+function sameActivationMetadata(
+  left: ServiceMetadataWire | undefined,
+  right: ServiceMetadataWire | undefined
+): boolean {
   const leftItems = left?.items ?? [];
   const rightItems = right?.items ?? [];
   const rightValues = new Map(rightItems.map(({ key, value }) => [key, value ?? '']));
-  return leftItems.length === rightItems.length &&
-    leftItems.every(({ key, value }) => rightValues.get(key) === (value ?? ''));
+  return (
+    leftItems.length === rightItems.length &&
+    leftItems.every(({ key, value }) => rightValues.get(key) === (value ?? ''))
+  );
 }

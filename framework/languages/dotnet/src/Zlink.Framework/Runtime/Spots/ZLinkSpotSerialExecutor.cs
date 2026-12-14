@@ -304,23 +304,12 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         Func<ZLinkSpotActivation, TState, CancellationToken, ValueTask> operation,
         TState state,
         CancellationToken cancellationToken
-    ) =>
-        ExecuteActorAsync(
-            actorId,
-            operation,
-            state,
-            payloadBytes: 0,
-            metadataBytes: 0,
-            transferred: false,
-            cancellationToken
-        );
+    ) => ExecuteActorAsync(actorId, operation, state, transferred: false, cancellationToken);
 
     internal ValueTask ExecuteActorAsync<TState>(
         string actorId,
         Func<ZLinkSpotActivation, TState, CancellationToken, ValueTask> operation,
         TState state,
-        long payloadBytes,
-        long metadataBytes,
         bool transferred,
         CancellationToken cancellationToken
     )
@@ -334,8 +323,6 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             ct => ExecuteActorOperationAsync(actorId, operation, state, ct),
             claim,
             cancellationToken,
-            payloadBytes,
-            metadataBytes,
             transferred,
             executionState: state
         );
@@ -589,8 +576,6 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                     )
                 );
             },
-            payloadBytes: 0,
-            metadataBytes: 0,
             transferred,
             out var postedItem,
             initialize
@@ -1966,8 +1951,6 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         Func<CancellationToken, ValueTask> operation,
         ZLinkExecutionClaim claim,
         CancellationToken cancellationToken,
-        long payloadBytes = 0,
-        long metadataBytes = 0,
         bool transferred = false,
         Func<bool>? ready = null,
         object? executionState = null
@@ -1991,8 +1974,6 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                             await claim.ReleaseAsync().ConfigureAwait(false);
                         }
                     },
-                    payloadBytes,
-                    metadataBytes,
                     transferred,
                     cancellationToken,
                     ready,

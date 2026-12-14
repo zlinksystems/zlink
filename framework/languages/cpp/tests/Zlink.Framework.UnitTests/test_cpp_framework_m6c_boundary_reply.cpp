@@ -215,9 +215,9 @@ void test_boundary_application_preserves_original_reply (test_context_t &test,
            relocated.authority_owner_generation, 1},
           {"ActorPacket", "application/json", {static_cast<std::uint8_t> (id)}}};
         return destination
-          .stage_relocated (
-            relocated, {0, ::zlink::framework::tests::encode_saved_turn_fixture (record)},
-            [] (const auto &) { return true; })
+          .stage_relocated (relocated,
+                            {0, ::zlink::framework::tests::encode_saved_turn_fixture (record)},
+                            [] (const auto &) { return true; })
           .result ()
           .value ();
     };

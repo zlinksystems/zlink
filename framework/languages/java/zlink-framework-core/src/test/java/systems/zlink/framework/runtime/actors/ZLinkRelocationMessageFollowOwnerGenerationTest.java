@@ -1,8 +1,8 @@
 package systems.zlink.framework.runtime.actors;
 
-import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
-
 import static org.junit.jupiter.api.Assertions.*;
+
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
 
 import org.junit.jupiter.api.Test;
 
@@ -46,8 +46,7 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
             // Each hop forwards to the Store-issued tenure, not the staging
             // generation, so the second hop's source fence matches the first.
             var header =
-                    new ZLinkServiceM6BWireCodec.ActorMessage(
-                            false, null, 1, 42, 0, null, routeA);
+                    new ZLinkServiceM6BWireCodec.ActorMessage(false, null, 1, 42, 0, null, routeA);
             var failures = new ArrayList<Throwable>();
             assertTrue(
                     first.relayMessageFollow(
@@ -106,8 +105,7 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
             runtime.relayMessageFollow(
                     RoutingId.from("client"),
                     17,
-                    new ZLinkServiceM6BWireCodec.ActorMessage(
-                            false, null, 1, 43, 0, null, source),
+                    new ZLinkServiceM6BWireCodec.ActorMessage(false, null, 1, 43, 0, null, source),
                     null,
                     List.of(Message.from("header"), Message.from("payload")),
                     null,
@@ -131,8 +129,7 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
             var failures = new ArrayList<Throwable>();
             var released = new java.util.concurrent.atomic.AtomicInteger();
             var header =
-                    new ZLinkServiceM6BWireCodec.ActorMessage(
-                            false, null, 1, 43, 0, null, source);
+                    new ZLinkServiceM6BWireCodec.ActorMessage(false, null, 1, 43, 0, null, source);
             var ordinary = List.of(Message.from("header"), Message.from("payload"));
             assertFalse(
                     runtime.relayMessageFollow(
@@ -188,8 +185,7 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
             var released = new java.util.concurrent.atomic.AtomicInteger();
             var failures = new ArrayList<Throwable>();
             var header =
-                    new ZLinkServiceM6BWireCodec.ActorMessage(
-                            false, null, 1, 42, 0, null, source);
+                    new ZLinkServiceM6BWireCodec.ActorMessage(false, null, 1, 42, 0, null, source);
             assertTrue(
                     runtime.relayMessageFollow(
                             RoutingId.from("client"),
@@ -288,11 +284,19 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
         var snapshot =
                 authoritySnapshot(
                         "issued-version",
-                        new ZLinkActorAuthorityPayloadCodec().encode(
-                                ZLinkActorAuthorityPayloadCodec.State.READY,
-                                "actor-type", issued.actor().actorId(), "entry", 1, 1,
-                                "issued-owner", issued.ownerLeaseGeneration(), "mesh",
-                                issued.actor().nodeRid(), issued.targetNodeGeneration()),
+                        new ZLinkActorAuthorityPayloadCodec()
+                                .encode(
+                                        ZLinkActorAuthorityPayloadCodec.State.READY,
+                                        "actor-type",
+                                        issued.actor().actorId(),
+                                        "entry",
+                                        1,
+                                        1,
+                                        "issued-owner",
+                                        issued.ownerLeaseGeneration(),
+                                        "mesh",
+                                        issued.actor().nodeRid(),
+                                        issued.targetNodeGeneration()),
                         OBJECT_GENERATION,
                         issued.authorityOwnerGeneration(),
                         "issued-owner",

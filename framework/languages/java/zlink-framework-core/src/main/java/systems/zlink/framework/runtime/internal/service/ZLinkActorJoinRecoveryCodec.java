@@ -1,8 +1,10 @@
 package systems.zlink.framework.runtime.internal.service;
 
 import com.google.protobuf.ByteString;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActorJoinOperationId;
+
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.ByteBuffer;
@@ -16,7 +18,8 @@ import java.util.UUID;
 /** Encodes and projects the typed Join attachment in a relocation logical stream. */
 public final class ZLinkActorJoinRecoveryCodec {
     public static final String PACKET_NAME = ServiceWireValidator.CONSTANTS.joinRecoveryPacketName;
-    public static final String CONTENT_TYPE = ServiceWireValidator.CONSTANTS.joinRecoveryContentType;
+    public static final String CONTENT_TYPE =
+            ServiceWireValidator.CONSTANTS.joinRecoveryContentType;
     public static final String RECREATE_CONTENT_TYPE =
             ServiceWireValidator.CONSTANTS.joinRelocationRecreateContentType;
     public static final String SNAPSHOT_CONTENT_TYPE =
@@ -25,6 +28,7 @@ public final class ZLinkActorJoinRecoveryCodec {
     private static final long FRAMEWORK_METADATA_RESERVATION_BYTES = 64L * 1024;
     private static final long ACCEPTED_JOURNAL_RESERVATION_BYTES = 16L * 1024 * 1024;
     private static final long SNAPSHOT_STATE_RESERVATION_BYTES = 64L * 1024 * 1024;
+
     private ZLinkActorJoinRecoveryCodec() {}
 
     public static UUID canonicalHandoffId(
@@ -83,53 +87,85 @@ public final class ZLinkActorJoinRecoveryCodec {
     }
 
     public static ZLinkServiceFrozenRecordCodec.WireRecord encodeSavedWork(Recovery value) {
-        var relocation = ServiceWireV1.RelocationId.newBuilder()
-                .setHigh(value.relocationId().getMostSignificantBits())
-                .setLow(value.relocationId().getLeastSignificantBits()).build();
-        var join = ServiceWireV1.JoinRelocationSavedWork.newBuilder()
-                .setRelocation(relocation).setHandoffId(relocation)
-                .setOperation(ServiceWireV1.OperationId.newBuilder()
-                        .setHigh(value.operationId().high()).setLow(value.operationId().low()))
-                .setPayloadDescriptor(ServiceWireV1.PayloadDescriptor.newBuilder()
-                        .setPacketName(PACKET_NAME).setContentType(CONTENT_TYPE));
+        var relocation =
+                ServiceWireV1.RelocationId.newBuilder()
+                        .setHigh(value.relocationId().getMostSignificantBits())
+                        .setLow(value.relocationId().getLeastSignificantBits())
+                        .build();
+        var join =
+                ServiceWireV1.JoinRelocationSavedWork.newBuilder()
+                        .setRelocation(relocation)
+                        .setHandoffId(relocation)
+                        .setOperation(
+                                ServiceWireV1.OperationId.newBuilder()
+                                        .setHigh(value.operationId().high())
+                                        .setLow(value.operationId().low()))
+                        .setPayloadDescriptor(
+                                ServiceWireV1.PayloadDescriptor.newBuilder()
+                                        .setPacketName(PACKET_NAME)
+                                        .setContentType(CONTENT_TYPE));
         if (value.completionRequested()) {
             join.setCompletion(ServiceWireV1.JoinCompletionRequested.getDefaultInstance());
         }
         var coordinator = value.coordinator();
-        var header = ServiceWireV1.FrozenRecord.newBuilder()
-                .setSource(ServiceWireV1.FrozenSourceIdentity.newBuilder()
-                        .setCase1(ServiceWireV1.FrozenSourceIdentity.Case1.newBuilder()
-                                .setSourceNodeRid(ByteString.copyFrom(value.sourceNodeRid().toBytes()))
-                                .setSourceNodeGeneration(value.actorNodeGeneration())
-                                .setSourceOwnerId(coordinator.ownerId())
-                                .setSourceOwnerLeaseGeneration(coordinator.leaseGeneration())))
-                .setBody(ServiceWireV1.FrozenRecordBody.newBuilder().setJoinRelocationSavedWork(join))
-                .build();
-        var metadata = ServiceWireV1.JoinRelocationSavedWorkMetadata.newBuilder()
-                .setActorId(value.actorId()).setActorType(value.actorType())
-                .setSourceSpotId(value.sourceSpotId()).setActorGeneration(value.actorGeneration())
-                .setActorAuthorityOwnerGeneration(value.actorAuthorityOwnerGeneration())
-                .setExpectedOwnerLeaseGeneration(value.expectedOwnerLeaseGeneration())
-                .setRelocationContentType(value.relocationContentType())
-                .setRequestContentType(value.requestContentType())
-                .setReservationToken(compact(value.relocationId()))
-                .setReservedPayloadBytes(reservedPayloadBytes(value.request.length, value.relocationContentType()))
-                .setTargetSpotId(value.targetSpotId())
-                .setTargetNodeRid(ByteString.copyFrom(value.targetNodeRid().toBytes()))
-                .setTargetNodeGeneration(value.targetNodeGeneration())
-                .setTargetSpotGeneration(value.targetSpotGeneration())
-                .setTargetAuthorityOwnerGeneration(value.targetAuthorityOwnerGeneration())
-                .setTargetSpotAuthorityOwnerGeneration(value.targetSpotAuthorityOwnerGeneration())
-                .setActorNodeGeneration(value.actorNodeGeneration())
-                .setCoordinator(ServiceWireV1.RelocationCoordinatorFence.newBuilder()
-                        .setCoordinatorOwnerId(coordinator.ownerId())
-                        .setCoordinatorLeaseGeneration(coordinator.leaseGeneration())
-                        .setCoordinatorNodeRid(ByteString.copyFrom(coordinator.nodeRid().toBytes()))
-                        .setCoordinatorNodeGeneration(coordinator.nodeGeneration())
-                        .setExpectedAuthorityStoreVersion(coordinator.expectedAuthorityStoreVersion()));
-        var payload = ServiceWireV1.JoinRelocationSavedWorkPayload.newBuilder()
-                .setMetadata(metadata).setRequest(ByteString.copyFrom(value.request))
-                .setReply(ByteString.copyFrom(value.reply));
+        var header =
+                ServiceWireV1.FrozenRecord.newBuilder()
+                        .setSource(
+                                ServiceWireV1.FrozenSourceIdentity.newBuilder()
+                                        .setCase1(
+                                                ServiceWireV1.FrozenSourceIdentity.Case1
+                                                        .newBuilder()
+                                                        .setSourceNodeRid(
+                                                                ByteString.copyFrom(
+                                                                        value.sourceNodeRid()
+                                                                                .toBytes()))
+                                                        .setSourceNodeGeneration(
+                                                                value.actorNodeGeneration())
+                                                        .setSourceOwnerId(coordinator.ownerId())
+                                                        .setSourceOwnerLeaseGeneration(
+                                                                coordinator.leaseGeneration())))
+                        .setBody(
+                                ServiceWireV1.FrozenRecordBody.newBuilder()
+                                        .setJoinRelocationSavedWork(join))
+                        .build();
+        var metadata =
+                ServiceWireV1.JoinRelocationSavedWorkMetadata.newBuilder()
+                        .setActorId(value.actorId())
+                        .setActorType(value.actorType())
+                        .setSourceSpotId(value.sourceSpotId())
+                        .setActorGeneration(value.actorGeneration())
+                        .setActorAuthorityOwnerGeneration(value.actorAuthorityOwnerGeneration())
+                        .setExpectedOwnerLeaseGeneration(value.expectedOwnerLeaseGeneration())
+                        .setRelocationContentType(value.relocationContentType())
+                        .setRequestContentType(value.requestContentType())
+                        .setReservationToken(compact(value.relocationId()))
+                        .setReservedPayloadBytes(
+                                reservedPayloadBytes(
+                                        value.request.length, value.relocationContentType()))
+                        .setTargetSpotId(value.targetSpotId())
+                        .setTargetNodeRid(ByteString.copyFrom(value.targetNodeRid().toBytes()))
+                        .setTargetNodeGeneration(value.targetNodeGeneration())
+                        .setTargetSpotGeneration(value.targetSpotGeneration())
+                        .setTargetAuthorityOwnerGeneration(value.targetAuthorityOwnerGeneration())
+                        .setTargetSpotAuthorityOwnerGeneration(
+                                value.targetSpotAuthorityOwnerGeneration())
+                        .setActorNodeGeneration(value.actorNodeGeneration())
+                        .setCoordinator(
+                                ServiceWireV1.RelocationCoordinatorFence.newBuilder()
+                                        .setCoordinatorOwnerId(coordinator.ownerId())
+                                        .setCoordinatorLeaseGeneration(
+                                                coordinator.leaseGeneration())
+                                        .setCoordinatorNodeRid(
+                                                ByteString.copyFrom(
+                                                        coordinator.nodeRid().toBytes()))
+                                        .setCoordinatorNodeGeneration(coordinator.nodeGeneration())
+                                        .setExpectedAuthorityStoreVersion(
+                                                coordinator.expectedAuthorityStoreVersion()));
+        var payload =
+                ServiceWireV1.JoinRelocationSavedWorkPayload.newBuilder()
+                        .setMetadata(metadata)
+                        .setRequest(ByteString.copyFrom(value.request))
+                        .setReply(ByteString.copyFrom(value.reply));
         if (value.replyContentType() != null) {
             payload.setReplyContentType(value.replyContentType());
         }
@@ -140,13 +176,15 @@ public final class ZLinkActorJoinRecoveryCodec {
         }
         if (ServiceWireValidator.knownEncodedSize(attachment.getMetadata())
                 > ServiceWireValidator.BOUNDS.joinRelocationMetadataBytes) {
-            throw new IllegalArgumentException("Actor Join recovery metadata exceeds its wire limit");
+            throw new IllegalArgumentException(
+                    "Actor Join recovery metadata exceeds its wire limit");
         }
         return new ZLinkServiceFrozenRecordCodec.WireRecord(header, attachment.toByteArray());
     }
 
     static Recovery projectSavedWork(
-            ServiceWireV1.FrozenRecord header, ServiceWireV1.JoinRelocationSavedWorkPayload payload) {
+            ServiceWireV1.FrozenRecord header,
+            ServiceWireV1.JoinRelocationSavedWorkPayload payload) {
         var join = header.getBody().getJoinRelocationSavedWork();
         var source = header.getSource().getCase1();
         var metadata = payload.getMetadata();
@@ -157,28 +195,48 @@ public final class ZLinkActorJoinRecoveryCodec {
                 || !metadata.getReservationToken().equals(compact(relocation))
                 || !source.getSourceNodeRid().equals(coordinator.getCoordinatorNodeRid())
                 || source.getSourceNodeGeneration() != coordinator.getCoordinatorNodeGeneration()
-                || source.getSourceOwnerLeaseGeneration() != metadata.getExpectedOwnerLeaseGeneration()
-                || metadata.getReservedPayloadBytes() != reservedPayloadBytes(
-                        payload.getRequest().size(), metadata.getRelocationContentType())) {
-            throw new IllegalArgumentException("Actor Join recovery reservation or source fence differs");
+                || source.getSourceOwnerLeaseGeneration()
+                        != metadata.getExpectedOwnerLeaseGeneration()
+                || metadata.getReservedPayloadBytes()
+                        != reservedPayloadBytes(
+                                payload.getRequest().size(), metadata.getRelocationContentType())) {
+            throw new IllegalArgumentException(
+                    "Actor Join recovery reservation or source fence differs");
         }
-        return new Recovery(metadata.getActorId(), metadata.getActorType(), relocation,
-                metadata.getSourceSpotId(), sourceRid, metadata.getActorGeneration(),
-                metadata.getActorAuthorityOwnerGeneration(), metadata.getActorNodeGeneration(),
-                metadata.getExpectedOwnerLeaseGeneration(), metadata.getRelocationContentType(),
-                metadata.getRequestContentType(), payload.getRequest().toByteArray(),
-                metadata.getTargetSpotId(), RoutingId.from(metadata.getTargetNodeRid().toByteArray()),
-                metadata.getTargetNodeGeneration(), metadata.getTargetSpotGeneration(),
-                metadata.getTargetAuthorityOwnerGeneration(), metadata.getTargetSpotAuthorityOwnerGeneration(),
-                new Coordinator(coordinator.getCoordinatorOwnerId(), coordinator.getCoordinatorLeaseGeneration(),
-                        sourceRid, coordinator.getCoordinatorNodeGeneration(),
+        return new Recovery(
+                metadata.getActorId(),
+                metadata.getActorType(),
+                relocation,
+                metadata.getSourceSpotId(),
+                sourceRid,
+                metadata.getActorGeneration(),
+                metadata.getActorAuthorityOwnerGeneration(),
+                metadata.getActorNodeGeneration(),
+                metadata.getExpectedOwnerLeaseGeneration(),
+                metadata.getRelocationContentType(),
+                metadata.getRequestContentType(),
+                payload.getRequest().toByteArray(),
+                metadata.getTargetSpotId(),
+                RoutingId.from(metadata.getTargetNodeRid().toByteArray()),
+                metadata.getTargetNodeGeneration(),
+                metadata.getTargetSpotGeneration(),
+                metadata.getTargetAuthorityOwnerGeneration(),
+                metadata.getTargetSpotAuthorityOwnerGeneration(),
+                new Coordinator(
+                        coordinator.getCoordinatorOwnerId(),
+                        coordinator.getCoordinatorLeaseGeneration(),
+                        sourceRid,
+                        coordinator.getCoordinatorNodeGeneration(),
                         coordinator.getExpectedAuthorityStoreVersion()),
-                new ZLinkActorJoinOperationId(join.getOperation().getHigh(), join.getOperation().getLow()),
+                new ZLinkActorJoinOperationId(
+                        join.getOperation().getHigh(), join.getOperation().getLow()),
                 payload.hasReplyContentType() ? payload.getReplyContentType() : null,
-                payload.getReply().toByteArray(), join.hasCompletion());
+                payload.getReply().toByteArray(),
+                join.hasCompletion());
     }
 
-    public static Optional<Recovery> decodeFromEnvelope(ZLinkServiceRelocationEnvelopeCodec.Envelope root) {
+    public static Optional<Recovery> decodeFromEnvelope(
+            ZLinkServiceRelocationEnvelopeCodec.Envelope root) {
         Recovery found = null;
         for (var work : root.savedWork()) {
             if (work.joinRecovery() == null) continue;

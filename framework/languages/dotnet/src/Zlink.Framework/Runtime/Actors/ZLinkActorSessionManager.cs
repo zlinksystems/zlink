@@ -1,5 +1,5 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Zlink.Framework.Runtime.Identifiers;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Actors;
 
@@ -216,13 +216,8 @@ internal sealed partial class ZLinkActorSessionManager(
                 .ConfigureAwait(false);
             state = _actorSessions.GetOrCreate(id);
         }
-        // A source that completed a handoff keeps its retired native ref and
-        // closed activation until the next local materialization. A new
-        // durable object generation on this node must retire that old source
-        // before the reserved Actor factory can use the state again.
-        if (state.Actor is null && state.RetiredLocalActorRef is not null)
-            await PrepareForTransferredActivationAsync(state, cancellationToken)
-                .ConfigureAwait(false);
+        await PrepareRetiredSourceForActivationAsync(state, cancellationToken)
+            .ConfigureAwait(false);
         return await ActorCreation
             .PrepareReservedActorAsync(
                 state,
@@ -245,9 +240,8 @@ internal sealed partial class ZLinkActorSessionManager(
     )
     {
         var state = _actorSessions.GetOrCreate(ZLinkActorId.FromBoundary(actorId, nameof(actorId)));
-        if (state.Actor is null && state.RetiredLocalActorRef is not null)
-            await PrepareForTransferredActivationAsync(state, cancellationToken)
-                .ConfigureAwait(false);
+        await PrepareRetiredSourceForActivationAsync(state, cancellationToken)
+            .ConfigureAwait(false);
         return await ActorCreation
             .EnsureProvisionalActorAsync(
                 state,

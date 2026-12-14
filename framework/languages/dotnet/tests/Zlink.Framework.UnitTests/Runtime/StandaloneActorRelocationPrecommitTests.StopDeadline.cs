@@ -82,21 +82,201 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
         Assert.Equal(1, store.Preserves);
     }
 
+    [Fact]
+    public async Task Authority_read_completing_at_stop_does_not_submit_Preserve()
+    {
+        var inner = new ZLinkInMemoryLocationStore();
+        var source = await PrepareCapturedSourceAsync(inner);
+        using var stopDeadline = new CancellationTokenSource();
+        var store = new StopThenFailPreserveStore(inner, stopDeadline, stopAfterRead: true);
+
+        await Assert.ThrowsAsync<ZLinkAuthorityUnsettledAtStopException>(async () =>
+            await ZLinkStandaloneActorRelocationRuntime.SettleSourceAsync(
+                store,
+                source.Key,
+                source.Steady,
+                source.RelocationId,
+                source.Target,
+                TimeSpan.Zero,
+                static () => true,
+                static _ => ValueTask.CompletedTask,
+                TimeSpan.Zero,
+                CancellationToken.None,
+                ReadyRoute,
+                stopDeadline.Token
+            )
+        );
+        Assert.Equal(0, store.Preserves);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task Preserve_CAS_does_not_submit_an_owner_read_or_write_after_stop(
+        int stopAfterRead
+    )
+    {
+        using var stopDeadline = new CancellationTokenSource();
+        var provider = new StopDuringPreserveProvider(
+            new ZLinkInMemoryProviderLocationStore(),
+            stopDeadline,
+            stopAfterRead
+        );
+        var store = new ZLinkProviderLocationRepository(provider);
+        var source = await PrepareCapturedSourceAsync(store);
+        provider.Arm();
+
+        await Assert.ThrowsAsync<ZLinkAuthorityUnsettledAtStopException>(async () =>
+            await ZLinkStandaloneActorRelocationRuntime.SettleSourceAsync(
+                store,
+                source.Key,
+                source.Steady,
+                source.RelocationId,
+                source.Target,
+                TimeSpan.Zero,
+                static () => true,
+                static _ => ValueTask.CompletedTask,
+                TimeSpan.Zero,
+                CancellationToken.None,
+                ReadyRoute,
+                stopDeadline.Token
+            )
+        );
+        Assert.Equal(stopAfterRead, provider.Reads);
+        Assert.Equal(0, provider.Writes);
+    }
+
+    [Fact]
+    public async Task Active_settlement_read_observes_stop_before_the_Restore_deadline()
+    {
+        using var attempt = new CancellationTokenSource();
+        using var stopDeadline = new CancellationTokenSource();
+        var provider = new StopDuringPreserveProvider(
+            new ZLinkInMemoryProviderLocationStore(),
+            stopDeadline,
+            stopAfterRead: 1
+        );
+        var store = new ZLinkProviderLocationRepository(provider);
+        var source = await PrepareCapturedSourceAsync(store);
+        provider.Arm();
+
+        await Assert.ThrowsAsync<ZLinkAuthorityUnsettledAtStopException>(async () =>
+            await ZLinkStandaloneActorRelocationRuntime.SettleSourceAsync(
+                store,
+                source.Key,
+                source.Steady,
+                source.RelocationId,
+                source.Target,
+                TimeSpan.MaxValue,
+                static () => true,
+                static _ => ValueTask.CompletedTask,
+                TimeSpan.Zero,
+                attempt.Token,
+                ReadyRoute,
+                stopDeadline.Token
+            )
+        );
+
+        Assert.False(attempt.IsCancellationRequested);
+        Assert.True(provider.ReadObservedCancellation);
+        Assert.Equal(1, provider.Reads);
+        Assert.Equal(0, provider.Writes);
+    }
+
+    private sealed class StopDuringPreserveProvider(
+        IZLinkLocationStore inner,
+        CancellationTokenSource stopDeadline,
+        int stopAfterRead
+    ) : IZLinkLocationStore
+    {
+        private bool _armed;
+        internal int Reads { get; private set; }
+        internal int Writes { get; private set; }
+        internal bool ReadObservedCancellation { get; private set; }
+
+        internal void Arm() => _armed = true;
+
+        public async ValueTask<ZLinkStoreReadResult> ReadAsync(
+            ZLinkStoreKey key,
+            CancellationToken cancellationToken = default
+        )
+        {
+            var result = await inner.ReadAsync(key, cancellationToken);
+            if (_armed && ++Reads == stopAfterRead)
+            {
+                stopDeadline.Cancel();
+                ReadObservedCancellation = cancellationToken.IsCancellationRequested;
+            }
+            return result;
+        }
+
+        public ValueTask<ZLinkStoreWriteResult> WriteAsync(
+            ZLinkStoreWriteRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (_armed)
+                Writes++;
+            return inner.WriteAsync(request, cancellationToken);
+        }
+
+        public ValueTask<ZLinkStoreScanResult> ScanAsync(
+            ZLinkStoreScanRequest request,
+            CancellationToken cancellationToken = default
+        ) => inner.ScanAsync(request, cancellationToken);
+    }
+
+    [Fact]
+    public async Task Preserve_success_arriving_at_stop_does_not_restart_settlement()
+    {
+        var inner = new ZLinkInMemoryLocationStore();
+        var source = await PrepareCapturedSourceAsync(inner);
+        using var stopDeadline = new CancellationTokenSource();
+        var store = new StopThenFailPreserveStore(inner, stopDeadline, preserveSucceeds: true);
+
+        var stopped = await Assert.ThrowsAsync<ZLinkAuthorityUnsettledAtStopException>(async () =>
+            await ZLinkStandaloneActorRelocationRuntime.SettleSourceAsync(
+                store,
+                source.Key,
+                source.Steady,
+                source.RelocationId,
+                source.Target,
+                TimeSpan.Zero,
+                static () => true,
+                static _ => ValueTask.CompletedTask,
+                TimeSpan.Zero,
+                CancellationToken.None,
+                ReadyRoute,
+                stopDeadline.Token
+            )
+        );
+        Assert.Equal(ZLinkAuthorityStopFailureReason.SourcePreservedCleanupFailed, stopped.Reason);
+        Assert.Equal(1, store.Preserves);
+    }
+
     private sealed class StopThenFailPreserveStore(
         IZLinkLocationRepository inner,
-        CancellationTokenSource stopDeadline
+        CancellationTokenSource stopDeadline,
+        bool stopAfterRead = false,
+        bool preserveSucceeds = false
     ) : ZLinkLocationStoreTestDouble
     {
         private int _preserves;
 
         internal int Preserves => Volatile.Read(ref _preserves);
 
-        public override ValueTask<ZLinkAuthorityReadResult> ReadAuthorityAsync(
+        public override async ValueTask<ZLinkAuthorityReadResult> ReadAuthorityAsync(
             ZLinkAuthorityKey key,
             CancellationToken cancellationToken = default
-        ) => inner.ReadAuthorityAsync(key, cancellationToken);
+        )
+        {
+            var read = await inner.ReadAuthorityAsync(key, cancellationToken);
+            if (stopAfterRead)
+                stopDeadline.Cancel();
+            return read;
+        }
 
-        public override ValueTask<ZLinkAuthorityCompareExchangeResult> CompareExchangeAuthorityAsync(
+        public override async ValueTask<ZLinkAuthorityCompareExchangeResult> CompareExchangeAuthorityAsync(
             ZLinkAuthorityKey key,
             string expectedStoreVersion,
             ZLinkAuthorityMutation mutation,
@@ -104,6 +284,18 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
         )
         {
             Interlocked.Increment(ref _preserves);
+            if (preserveSucceeds)
+            {
+                var result = await inner.CompareExchangeAuthorityAsync(
+                    key,
+                    expectedStoreVersion,
+                    mutation,
+                    cancellationToken
+                );
+                Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(result);
+                stopDeadline.Cancel();
+                return result;
+            }
             stopDeadline.Cancel();
             throw new IOException("The Store failed as the stop deadline passed.");
         }

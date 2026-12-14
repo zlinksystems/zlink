@@ -26,7 +26,8 @@ namespace service_wire_codec_tests
 {
 namespace protocol = zlink::framework::runtime::protocol;
 
-void verify_service_control_goldens (std::optional<protocol::service_command_t> only = std::nullopt);
+void verify_service_control_goldens (
+  std::optional<protocol::service_command_t> only = std::nullopt);
 void verify_actor_create_reply_canonical_union ();
 void verify_session_owner_identity_contract ();
 
@@ -234,10 +235,11 @@ inline void expect_wire_rejection (Function &&decode, std::string_view expected 
     assert (false && "expected service wire rejection");
 }
 
-inline frozen_pb::ServiceRecord read_ingress_head (std::span<const std::uint8_t> head,
-                                                   std::size_t frames,
-                                                   bool has_reply_token,
-                                                   std::optional<std::size_t> payload_bytes = std::nullopt)
+inline frozen_pb::ServiceRecord
+read_ingress_head (std::span<const std::uint8_t> head,
+                   std::size_t frames,
+                   bool has_reply_token,
+                   std::optional<std::size_t> payload_bytes = std::nullopt)
 {
     protocol::route_mesh_ingress_t ingress;
     protocol::read_route_mesh_ingress (head, frames, payload_bytes, has_reply_token, ingress);

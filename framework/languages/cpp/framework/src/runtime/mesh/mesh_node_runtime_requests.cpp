@@ -418,10 +418,9 @@ void mesh_node_runtime_t::submit_node_request_reply (const zlink::routing_id_t &
                 try {
                     const auto &message = payload.frame ().value ();
                     const auto *reply_status = payload.reply_status ();
-                    const auto status =
-                      runtime::messaging::request_failure_mapper_t{}
-                        .operation_reply_status (terminal, reply_status)
-                        .value ();
+                    const auto status = runtime::messaging::request_failure_mapper_t{}
+                                          .operation_reply_status (terminal, reply_status)
+                                          .value ();
                     if (const auto failure = request_completion_failure (
                           status.terminal_result, status.failure_code, "MeshNode request"))
                         std::rethrow_exception (failure);

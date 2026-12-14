@@ -7,6 +7,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEn
 import systems.zlink.framework.spots.ZLinkTimerOptions;
 import systems.zlink.framework.spots.ZLinkTimerOverrunPolicy;
 import systems.zlink.framework.spots.ZLinkTimerTick;
+
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.io.ByteArrayInputStream;
@@ -147,28 +148,52 @@ final class ZLinkSpotTimerRelocationEnvelope {
         return encode(new ZLinkSpotTimerRegistry.FrozenTimers(timers));
     }
 
-    static void writeRegistration(ZLinkServiceRelocationEnvelopeCodec.Writer writer,
-            long participant, CanonicalTimer timer) throws IOException {
-        writer.write(ServiceWireV1.RelocationRecordHeader.newBuilder()
-                .setTimerRegistration(ServiceWireV1.RelocationTimerRegistration.newBuilder()
-                        .setParticipantId(participant).setName(timer.name()).setHandlerType(timer.handlerType())
-                        .setPeriodMilliseconds(timer.periodMilliseconds())
-                        .setOverrunPolicy(timer.overrunPolicy()).setMaxCatchUpTicks(timer.maxCatchUpTicks())
-                        .setStopOnUnhandledException(timer.stopOnUnhandledException())
-                        .setLastCompletedDeliveryIndex(timer.lastCompletedDeliveryIndex())
-                        .setLastCompletedScheduledIndex(timer.lastCompletedScheduledIndex())
-                        .setNextScheduledAtUnixMilliseconds(timer.nextScheduledAtUnixMilliseconds())), null);
+    static void writeRegistration(
+            ZLinkServiceRelocationEnvelopeCodec.Writer writer,
+            long participant,
+            CanonicalTimer timer)
+            throws IOException {
+        writer.write(
+                ServiceWireV1.RelocationRecordHeader.newBuilder()
+                        .setTimerRegistration(
+                                ServiceWireV1.RelocationTimerRegistration.newBuilder()
+                                        .setParticipantId(participant)
+                                        .setName(timer.name())
+                                        .setHandlerType(timer.handlerType())
+                                        .setPeriodMilliseconds(timer.periodMilliseconds())
+                                        .setOverrunPolicy(timer.overrunPolicy())
+                                        .setMaxCatchUpTicks(timer.maxCatchUpTicks())
+                                        .setStopOnUnhandledException(
+                                                timer.stopOnUnhandledException())
+                                        .setLastCompletedDeliveryIndex(
+                                                timer.lastCompletedDeliveryIndex())
+                                        .setLastCompletedScheduledIndex(
+                                                timer.lastCompletedScheduledIndex())
+                                        .setNextScheduledAtUnixMilliseconds(
+                                                timer.nextScheduledAtUnixMilliseconds())),
+                null);
     }
 
-    static void writePendingTick(ZLinkServiceRelocationEnvelopeCodec.Writer writer,
-            long participant, long sequence, CanonicalTimer timer) throws IOException {
+    static void writePendingTick(
+            ZLinkServiceRelocationEnvelopeCodec.Writer writer,
+            long participant,
+            long sequence,
+            CanonicalTimer timer)
+            throws IOException {
         var tick = timer.pending();
-        writer.write(ServiceWireV1.RelocationRecordHeader.newBuilder()
-                .setPendingTimerTick(ServiceWireV1.RelocationPendingTimerTick.newBuilder()
-                        .setParticipantId(participant).setOrder(sequence).setTimerName(timer.name())
-                        .setDeliveryIndex(tick.deliveryIndex()).setScheduledIndex(tick.scheduledIndex())
-                        .setScheduledAtUnixMilliseconds(tick.scheduledAtUnixMilliseconds())
-                        .setSkippedTicks(tick.skippedTicks())), null);
+        writer.write(
+                ServiceWireV1.RelocationRecordHeader.newBuilder()
+                        .setPendingTimerTick(
+                                ServiceWireV1.RelocationPendingTimerTick.newBuilder()
+                                        .setParticipantId(participant)
+                                        .setOrder(sequence)
+                                        .setTimerName(timer.name())
+                                        .setDeliveryIndex(tick.deliveryIndex())
+                                        .setScheduledIndex(tick.scheduledIndex())
+                                        .setScheduledAtUnixMilliseconds(
+                                                tick.scheduledAtUnixMilliseconds())
+                                        .setSkippedTicks(tick.skippedTicks())),
+                null);
     }
 
     record CanonicalTimer(
@@ -306,19 +331,27 @@ final class ZLinkSpotTimerRelocationEnvelope {
         output.writeLong(schedule.lastScheduledIndex());
     }
 
-    private static ServiceWireV1.TimerOverrunPolicyKind protobufPolicy(ZLinkTimerOverrunPolicy policy) {
+    private static ServiceWireV1.TimerOverrunPolicyKind protobufPolicy(
+            ZLinkTimerOverrunPolicy policy) {
         return switch (policy) {
-            case SKIP_LATE_TICKS -> ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS;
-            case CATCH_UP_BOUNDED -> ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_CATCH_UP_BOUNDED;
-            case DELAY_NEXT_TICK -> ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_DELAY_NEXT_TICK;
+            case SKIP_LATE_TICKS ->
+                    ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS;
+            case CATCH_UP_BOUNDED ->
+                    ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_CATCH_UP_BOUNDED;
+            case DELAY_NEXT_TICK ->
+                    ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_DELAY_NEXT_TICK;
         };
     }
 
-    private static ZLinkTimerOverrunPolicy projectPolicy(ServiceWireV1.TimerOverrunPolicyKind policy) {
+    private static ZLinkTimerOverrunPolicy projectPolicy(
+            ServiceWireV1.TimerOverrunPolicyKind policy) {
         return switch (policy) {
-            case TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS -> ZLinkTimerOverrunPolicy.SKIP_LATE_TICKS;
-            case TIMER_OVERRUN_POLICY_KIND_CATCH_UP_BOUNDED -> ZLinkTimerOverrunPolicy.CATCH_UP_BOUNDED;
-            case TIMER_OVERRUN_POLICY_KIND_DELAY_NEXT_TICK -> ZLinkTimerOverrunPolicy.DELAY_NEXT_TICK;
+            case TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS ->
+                    ZLinkTimerOverrunPolicy.SKIP_LATE_TICKS;
+            case TIMER_OVERRUN_POLICY_KIND_CATCH_UP_BOUNDED ->
+                    ZLinkTimerOverrunPolicy.CATCH_UP_BOUNDED;
+            case TIMER_OVERRUN_POLICY_KIND_DELAY_NEXT_TICK ->
+                    ZLinkTimerOverrunPolicy.DELAY_NEXT_TICK;
             default -> throw invalid(null);
         };
     }

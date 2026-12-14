@@ -31,6 +31,9 @@ on:
 #       - "bindings/rust/include/**"
 #       - "framework/languages/java/**"
 #       - "framework/runtime/**"
+#       # Terminator inventory and §16 source affect both JVM and .NET contract gates.
+#       - "framework/doc/contract-inventory/terminators.json"
+#       - "framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md"
   workflow_dispatch:
 
 concurrency:
@@ -45,6 +48,7 @@ jobs:
       core: ${{ steps.select.outputs.core }}
       framework_java: ${{ steps.select.outputs.framework_java }}
       windows_x64_contract: ${{ steps.select.outputs.windows_x64_contract }}
+      framework_format: ${{ steps.select.outputs.framework_format }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -59,7 +63,7 @@ jobs:
           set -euo pipefail
           if [ "${EVENT}" != "pull_request" ]; then
             # 손으로 돌릴 때는 전부 돈다.
-            printf 'core=true\nframework_java=true\nwindows_x64_contract=true\n' >> "${GITHUB_OUTPUT}"
+            printf 'core=true\nframework_java=true\nwindows_x64_contract=true\nframework_format=true\n' >> "${GITHUB_OUTPUT}"
             exit 0
           fi
           git fetch --no-tags --depth=200 origin "${BASE}"
@@ -79,8 +83,20 @@ jobs:
             fi
           }
           emit core '^(VERSION|core/|bindings/(c|cpp|python|tools)/|bindings/(go|rust)/include/|\.github/workflows/pr-verify\.yml)'
-          emit framework_java '^(VERSION|core/|bindings/(java|tools)/|framework/languages/java/|framework/runtime/|\.github/workflows/pr-verify\.yml)'
-          emit windows_x64_contract '^(VERSION|core/builds/windows/.*\.ps1$|bindings/(cpp|dotnet|java|node|tools)/|framework/languages/(cpp|dotnet|java|node)/|scripts/(local-package/.*\.ps1|gate/rebuild-dev\.ps1)|\.github/workflows/pr-verify\.yml)'
+          # Terminator inventory and §16 source changes run both language gates.
+          emit framework_java '^(VERSION|core/|bindings/(java|tools)/|framework/languages/java/|framework/runtime/|framework/doc/contract-inventory/terminators\.json|framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion\.ko\.md|\.github/workflows/pr-verify\.yml)'
+          # format.sh owns the formatted roots; this job only adds the two workflow files.
+          format_roots=$(bash scripts/format/format.sh --print-roots-regex)
+          emit framework_format "${format_roots}|^\.github/workflows/(pr-verify|framework-format)\.yml"
+          emit windows_x64_contract '^(VERSION|core/builds/windows/.*\.ps1$|bindings/(cpp|dotnet|java|node|tools)/|framework/languages/(cpp|dotnet|java|node)/|framework/doc/contract-inventory/terminators\.json|framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion\.ko\.md|scripts/(local-package/.*\.ps1|gate/rebuild-dev\.ps1)|\.github/workflows/pr-verify\.yml)'
+
+  framework-format:
+    name: Framework source format
+    needs: changes
+    if: needs.changes.outputs.framework_format == 'true'
+    uses: ./.github/workflows/framework-format.yml
+    with:
+      concurrency_key: pr-verify-format
 
   windows-x64-contract:
     name: Windows x64 static contracts
@@ -106,6 +122,7 @@ jobs:
 
       - name: Install build dependencies
         run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install -y build-essential cmake ninja-build git pkg-config libssl-dev python3-venv
 
@@ -221,6 +238,7 @@ jobs:
 
       - name: Install build dependencies
         run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install -y build-essential cmake ninja-build git pkg-config libssl-dev
 
@@ -228,6 +246,30 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+
+      - name: Select CI Gradle home
+        shell: bash
+        env:
+          CI_GRADLE_HOME: ${{ runner.temp }}/pr-verify-java-gradle
+        run: echo "GRADLE_USER_HOME=${CI_GRADLE_HOME}" >> "${GITHUB_ENV}"
+
+      # plugin marker와 의존성을 Central mirror로 먼저 받는다(이것 없이 12-12에 Kotlin plugin
+      # 2.3.21 해석이 두 번 실패). Gradle cache는 main만 저장하고 모든 ref가 복원한다 —
+      # framework-java.yml과 같은 방식.
+      - name: Cache Gradle dependencies and wrapper
+        uses: ./.github/actions/main-cache
+        with:
+          path: |
+            ${{ env.GRADLE_USER_HOME }}/caches
+            ${{ env.GRADLE_USER_HOME }}/wrapper
+          key: pr-verify-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-${{ hashFiles('**/*.gradle*', '**/gradle/libs.versions.toml', '**/gradle/wrapper/gradle-wrapper.properties') }}-v1
+          restore-keys: pr-verify-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-
+
+      - name: Install CI Gradle repository policy
+        shell: bash
+        run: |
+          mkdir -p "${GRADLE_USER_HOME}/init.d"
+          cp scripts/ci/gradle/ci-mirror.gradle "${GRADLE_USER_HOME}/init.d/ci-mirror.gradle"
 
       # 체크아웃의 Core를 소스에서 빌드한다. 릴리스 자산에 의존하지 않으므로
       # VERSION을 올리는 PR도 검증된다. 테스트는 core job이 돌리므로 여기서는 끈다.
@@ -260,6 +302,7 @@ jobs:
           # 남아 있다가 PR #169에서야 드러났다. API drift는 컴파일만으로 잡힌다.
           ./gradlew --no-daemon --max-workers=2 \
             :zlink-framework-core:test \
+            :zlink-framework-kotlin:test \
             contractTest \
             :zlink-framework-spring-boot-starter:test \
             :zlink-framework-core:compileIntegrationTestJava

@@ -1,12 +1,11 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
+
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
-
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
-import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
@@ -19,6 +18,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.execution.ZLinkWorkerPool;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.messaging.ZLinkMessage;
@@ -65,7 +65,6 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationC
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
-import systems.zlink.framework.runtime.internal.locations.ZLinkInlineCreationContentCodec;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
@@ -89,6 +88,7 @@ import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceRouteFence;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.UserSpotCloseFence;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
@@ -122,8 +122,8 @@ import systems.zlink.framework.spots.ZLinkSpotOutbound;
 import systems.zlink.framework.spots.ZLinkSpotPublisherClient;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
-import zlink.framework.service.v1.ServiceWireV1;
 
+import zlink.framework.service.v1.ServiceWireV1;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.nio.charset.StandardCharsets;
@@ -1489,7 +1489,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                 "zlink.user-spot-create",
                                 LEGACY_JSON_CONTENT_TYPE,
                                 applicationBytes));
-        if (envelope.length > 1024 * 1024) {
+        if (envelope.length > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
             return CompletableFuture.failedFuture(
                     new IllegalArgumentException("User Spot creation request exceeds 1 MiB"));
         }
@@ -1785,9 +1785,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 ZLinkPlacementObjectKind.USER_SPOT,
                 systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(spotId),
                 stableType,
-                ZLinkInlineCreationContentCodec.encode(envelope),
-                sha256(envelope),
-                envelope.length,
+                envelope,
                 target,
                 lifecycleGeneration,
                 owner,
@@ -1909,10 +1907,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                     .exceptionallyCompose(
                                             error -> {
                                                 if (unwrapCompletion(error)
-                                                                instanceof ZLinkFrameworkException
-                                                                        failure
+                                                                instanceof
+                                                                ZLinkFrameworkException failure
                                                         && failure.kind()
-                                                                == ZLinkFrameworkErrorKind.DATA_LOST) {
+                                                                == ZLinkFrameworkErrorKind
+                                                                        .DATA_LOST) {
                                                     return CompletableFuture.failedFuture(failure);
                                                 }
                                                 return locations
@@ -3084,22 +3083,39 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         });
     }
 
-    private static final class InstanceSpotReadDeadline {
+    static final class InstanceSpotReadDeadline {
         private final long deadlineMillis;
-        private final CompletableFuture<Void> timer;
+        private final Clock clock;
+        private final CompletableFuture<ZLinkAuthorityReadResult> timer = new CompletableFuture<>();
         private final ZLinkStoreCancellation cancellation = this::isCancellationRequested;
 
         InstanceSpotReadDeadline(long deadlineMillis) {
+            this(
+                    deadlineMillis,
+                    Clock.systemUTC(),
+                    (delay, wake) ->
+                            ZLinkExecutionSubmission.scheduleAfter(
+                                    wake,
+                                    TimeUnit.NANOSECONDS.convert(delay),
+                                    TimeUnit.NANOSECONDS));
+        }
+
+        InstanceSpotReadDeadline(
+                long deadlineMillis,
+                Clock clock,
+                BiFunction<Duration, Runnable, ScheduledFuture<?>> scheduler) {
             this.deadlineMillis = deadlineMillis;
-            this.timer = new CompletableFuture<>();
-            ZLinkExecutionSubmission.orTimeout(
+            this.clock = clock;
+            ZLinkExecutionSubmission.scheduleAt(
+                    Instant.ofEpochMilli(deadlineMillis),
+                    clock,
+                    scheduler,
                     timer,
-                    Math.max(0, deadlineMillis - System.currentTimeMillis()),
-                    TimeUnit.MILLISECONDS);
+                    () -> timer.completeExceptionally(ZLinkObjectCreationDeadline.exceeded(null)));
         }
 
         boolean isCancellationRequested() {
-            return timer.isCompletedExceptionally() || System.currentTimeMillis() >= deadlineMillis;
+            return timer.isCompletedExceptionally() || clock.millis() >= deadlineMillis;
         }
 
         CompletionStage<ZLinkAuthorityReadResult> bound(
@@ -3107,17 +3123,18 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             var checkedRead =
                     read.thenApply(
                             result -> {
-                                if (isCancellationRequested()) throw new CancellationException();
+                                if (timer.isDone()) {
+                                    return timer.getNow(null);
+                                }
+                                if (clock.millis() >= deadlineMillis) {
+                                    throw ZLinkObjectCreationDeadline.exceeded(null);
+                                }
                                 return result;
                             });
-            CompletionStage<ZLinkAuthorityReadResult> expired =
-                    timer.handle(
-                            (ignored, failure) -> {
-                                throw new CompletionException(new CancellationException());
-                            });
-            var bounded =
-                    checkedRead.toCompletableFuture().applyToEither(expired, result -> result);
-            return ZLinkObjectCreationDeadline.classify(bounded, deadlineMillis);
+            var classifiedRead =
+                    ZLinkObjectCreationDeadline.classify(
+                            checkedRead, deadlineMillis, clock::millis);
+            return classifiedRead.toCompletableFuture().applyToEither(timer, result -> result);
         }
 
         void close() {
@@ -3303,7 +3320,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                 || stored.deadlineUnixMs()
                                                                         != envelope.deadlineUnixMs()
                                                                 || !stored.metadata()
-                                                                        .equals(envelope.metadata())))
+                                                                        .equals(
+                                                                                envelope
+                                                                                        .metadata())))
                                                     throw ZLinkFrameworkErrorOrigin.framework(
                                                             ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
                                                             "Instance route does not match the"
@@ -3891,27 +3910,24 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             java.util.function.BiFunction<
                             ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
                     restoreFirst) {
-        long remaining = deadlineUnixMs - instanceSpotActivationClock.millis();
-        if (remaining <= 0) {
+        if (instanceSpotActivationExpired(deadlineUnixMs)) {
             return CompletableFuture.failedFuture(instanceSpotActivationDeadlineFailure(null));
         }
         var activation =
                 activateInstanceSpotTargetCore(
                                 meshName, factory, route, backendSpot, deadlineUnixMs, restoreFirst)
                         .toCompletableFuture();
-        if (!activation.isDone()) {
-            // Keep activation continuations off the shared Spot timer thread.
-            var timeout =
-                    timerExecutor.schedule(
-                            () ->
-                                    infrastructureExecutor.execute(
-                                            () ->
-                                                    activation.completeExceptionally(
-                                                            new TimeoutException())),
-                            remaining,
-                            TimeUnit.MILLISECONDS);
-            activation.whenComplete((ignored, failure) -> timeout.cancel(false));
-        }
+        // Keep activation continuations off the shared Spot timer thread.
+        ZLinkExecutionSubmission.scheduleAt(
+                Instant.ofEpochMilli(deadlineUnixMs),
+                () -> Instant.ofEpochMilli(instanceSpotActivationClock.millis()),
+                (remaining, wake) ->
+                        timerExecutor.schedule(
+                                () -> infrastructureExecutor.execute(wake),
+                                remaining.toMillis(),
+                                TimeUnit.MILLISECONDS),
+                activation,
+                () -> activation.completeExceptionally(new TimeoutException()));
         return activation.exceptionallyCompose(
                 failure ->
                         CompletableFuture.failedFuture(
@@ -5111,9 +5127,13 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     private CompletionStage<ZLinkActorCreateResponse> notifyEntrySpotActorCreated(
-            RoutingId nodeRid, ZLinkActor actor, ZLinkMessage createRequest, Object createContext) {
+            RoutingId nodeRid,
+            ZLinkActor actor,
+            ZLinkMessage createRequest,
+            Object createContext,
+            long deadlineUnixMs) {
         return spotLifecycle.notifyEntrySpotActorCreated(
-                nodeRid, actor, createRequest, createContext);
+                nodeRid, actor, createRequest, createContext, deadlineUnixMs);
     }
 
     ZLinkSpot<?> spotFor(String spotId) {
@@ -5301,7 +5321,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return ZLinkHandlerStages.fromStageSupplier(
                 () -> {
                     var activation = spotLifecycle.actorJoinTarget(target.getSpotId());
-                    if (activation.backendSpot.lifecycleGeneration() != target.getSpotObjectGeneration()
+                    if (activation.backendSpot.lifecycleGeneration()
+                                    != target.getSpotObjectGeneration()
                             || (join.getEntry()
                                     ? !(activation instanceof EntrySpotActivation)
                                     : !(activation instanceof SpotActivation))) {
@@ -5315,7 +5336,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                     if (activation instanceof EntrySpotActivation entry) {
                         return entry.admitCanonicalActorJoin(request, join, raw);
                     }
-                    return ((SpotActivation) activation).admitCanonicalActorJoin(request, join, raw);
+                    return ((SpotActivation) activation)
+                            .admitCanonicalActorJoin(request, join, raw);
                 });
     }
 
@@ -7105,7 +7127,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     CompletionStage<Void> enqueueActorDispatch(
             ZLinkActorDispatchTarget target,
             String actorId,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission,
@@ -7114,14 +7135,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return actorSessions
                 .runtime()
                 .submitActorDispatch(
-                        target,
-                        actorId,
-                        payloadBytes,
-                        operation,
-                        release,
-                        admission,
-                        header,
-                        payload);
+                        target, actorId, operation, release, admission, header, payload);
     }
 
     @Override
@@ -7256,7 +7270,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                 : ZLinkDispatchMessageKind
                                                                         .ACTOR_SEND,
                                                         ZLinkDispatchErrorReporter.reasonFrom(
-                                                                unwrapCompletion(error), FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE),
+                                                                unwrapCompletion(error),
+                                                                FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE),
                                                         request
                                                                 ? ZLinkDispatchErrorAction
                                                                         .REPLY_ERROR
@@ -7493,7 +7508,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                     relocationReply == null
                             ? dispatchLine.enqueueActorDispatch(
                                     actor.context().actorId(),
-                                    payloadCopy.size(),
                                     ownedOperation,
                                     release,
                                     requestAdmission,

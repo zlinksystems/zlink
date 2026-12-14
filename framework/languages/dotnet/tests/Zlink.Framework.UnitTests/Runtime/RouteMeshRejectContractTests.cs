@@ -1,8 +1,8 @@
 using Google.Protobuf;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
-using Zlink.Framework.Runtime.Service;
-using Zlink.Framework.Runtime.Protocol.ServiceWire;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -43,7 +43,9 @@ public sealed partial class StatefulServiceRuntimeTests
         using var response = Received.Create();
         await WaitUntilAsync(() => peer.Recv(response, RecvFlags.DontWait));
         Assert.Equal(ReceivedMessageType.Raw, response.MessageType);
-        var record = Pb.ServiceRecord.Parser.ParseFrom(Assert.Single(response.Parts).AsReadOnlySpan());
+        var record = Pb.ServiceRecord.Parser.ParseFrom(
+            Assert.Single(response.Parts).AsReadOnlySpan()
+        );
         Assert.Equal(WireCommand.Reject, record.CommandCase);
         Assert.Equal(
             incompatibleVersion
@@ -53,6 +55,7 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         Assert.Equal(0U, owner.Status().AdmittedPeerCount);
     }
+
     [Fact]
     public void RouteMeshIngressTransferMatchesEveryGeneratedCommand()
     {
@@ -69,23 +72,34 @@ public sealed partial class StatefulServiceRuntimeTests
                 ServiceWireValidator.CommandTransfer.Send => ReceivedMessageType.Raw,
                 ServiceWireValidator.CommandTransfer.Request => ReceivedMessageType.Request,
                 ServiceWireValidator.CommandTransfer.Reply => ReceivedMessageType.Reply,
-                ServiceWireValidator.CommandTransfer.OperationKind when operation == Pb.InstanceOperationKind.Request
-                    => ReceivedMessageType.Request,
+                ServiceWireValidator.CommandTransfer.OperationKind
+                    when operation == Pb.InstanceOperationKind.Request =>
+                    ReceivedMessageType.Request,
                 ServiceWireValidator.CommandTransfer.OperationKind => ReceivedMessageType.Raw,
-                _ => throw new InvalidOperationException($"Unknown generated transfer {command.Transfer}."),
+                _ => throw new InvalidOperationException(
+                    $"Unknown generated transfer {command.Transfer}."
+                ),
             };
             foreach (var received in Enum.GetValues<ReceivedMessageType>())
             {
                 Assert.Equal(
                     expected == received,
                     ZLinkManagedMeshNode.MatchesIngressTransfer(
-                        (WireCommand)command.Id, operation, received, received == ReceivedMessageType.Request
+                        (WireCommand)command.Id,
+                        operation,
+                        received,
+                        received == ReceivedMessageType.Request
                     )
                 );
             }
-            Assert.False(ZLinkManagedMeshNode.MatchesIngressTransfer(
-                (WireCommand)command.Id, operation, ReceivedMessageType.Request, hasReplyToken: false
-            ));
+            Assert.False(
+                ZLinkManagedMeshNode.MatchesIngressTransfer(
+                    (WireCommand)command.Id,
+                    operation,
+                    ReceivedMessageType.Request,
+                    hasReplyToken: false
+                )
+            );
         }
     }
 
@@ -104,13 +118,25 @@ public sealed partial class StatefulServiceRuntimeTests
         peer.Connect(Assert.IsType<string>(owner.Status().LocalEndpoint));
 
         const string endpoint = "inproc://reject-transfer-peer";
-        byte[] Hello(ulong revision) => ZLinkServiceWireCodec.EncodeRouteAdmission(
-            WireCommand.Hello, "mesh", endpoint, 7, revision, new Dictionary<string, uint>(),
-            objectRole: (byte)ZLinkMeshNodeObjectRole.Server
-        );
+        byte[] Hello(ulong revision) =>
+            ZLinkServiceWireCodec.EncodeRouteAdmission(
+                WireCommand.Hello,
+                "mesh",
+                endpoint,
+                7,
+                revision,
+                new Dictionary<string, uint>(),
+                objectRole: (byte)ZLinkMeshNodeObjectRole.Server
+            );
         using (var hello = Message.From(Hello(2)))
             await peer.Send().Message(hello).Async().EnsureAcceptedAsync();
-        using var admission = await RawMeshPeerAdmission.CompleteAsync(peer, "mesh", endpoint, 7, descriptorRevision: 2);
+        using var admission = await RawMeshPeerAdmission.CompleteAsync(
+            peer,
+            "mesh",
+            endpoint,
+            7,
+            descriptorRevision: 2
+        );
         await WaitUntilAsync(() => owner.Status().AdmittedPeerCount == 1);
 
         if (staleHello)
@@ -123,7 +149,9 @@ public sealed partial class StatefulServiceRuntimeTests
             {
                 if (!peer.Recv(response, RecvFlags.DontWait))
                     return false;
-                var record = Pb.ServiceRecord.Parser.ParseFrom(Assert.Single(response.Parts).AsReadOnlySpan());
+                var record = Pb.ServiceRecord.Parser.ParseFrom(
+                    Assert.Single(response.Parts).AsReadOnlySpan()
+                );
                 if (record.CommandCase != WireCommand.Reject)
                     return false;
                 Assert.Equal(ReceivedMessageType.Raw, response.MessageType);
@@ -135,14 +163,17 @@ public sealed partial class StatefulServiceRuntimeTests
         }
 
         using var monitor = owner.OpenMonitor();
-        using var reject = Message.From(new Pb.ServiceRecord
-        {
-            Reject = new Pb.Reject { Reason = Pb.RejectReason.DescriptorRevisionStale },
-        }.ToByteArray());
+        using var reject = Message.From(
+            new Pb.ServiceRecord
+            {
+                Reject = new Pb.Reject { Reason = Pb.RejectReason.DescriptorRevisionStale },
+            }.ToByteArray()
+        );
         var request = peer.Request().Message(reject).Timeout(TimeSpan.FromSeconds(2)).Async();
         await request.Admitted;
-        await WaitUntilAsync(() => monitor.Status().ProtocolErrors != 0
-            || owner.Status().AdmittedPeerCount == 0);
+        await WaitUntilAsync(() =>
+            monitor.Status().ProtocolErrors != 0 || owner.Status().AdmittedPeerCount == 0
+        );
         Assert.Equal(1UL, monitor.Status().ProtocolErrors);
         Assert.Equal(1U, owner.Status().AdmittedPeerCount);
         Assert.False(request.Reply.IsCompletedSuccessfully);
@@ -166,19 +197,34 @@ public sealed partial class StatefulServiceRuntimeTests
         peer.SetRoutingId(sourceRid);
         peer.Connect(Assert.IsType<string>(owner.Status().LocalEndpoint));
         const string endpoint = "inproc://actor-generation-peer";
-        using var hello = Message.From(ZLinkServiceWireCodec.EncodeRouteAdmission(
-            WireCommand.Hello, "mesh", endpoint, 1, 1, new Dictionary<string, uint>(),
-            objectRole: (byte)ZLinkMeshNodeObjectRole.Server
-        ));
+        using var hello = Message.From(
+            ZLinkServiceWireCodec.EncodeRouteAdmission(
+                WireCommand.Hello,
+                "mesh",
+                endpoint,
+                1,
+                1,
+                new Dictionary<string, uint>(),
+                objectRole: (byte)ZLinkMeshNodeObjectRole.Server
+            )
+        );
         await peer.Send().Message(hello).Async().EnsureAcceptedAsync();
         using var admission = await RawMeshPeerAdmission.CompleteAsync(peer, "mesh", endpoint, 1);
         await WaitUntilAsync(() => owner.Status().AdmittedPeerCount == 1);
 
         using var payload = Message.From(Convert.FromHexString("000000010000000173"));
-        using var head = Message.From(ZLinkServiceWireCodec.EncodeActorRecord(
-            false, 0, new MeshOperationId(1, 2), actor, owner.Status().LifecycleGeneration,
-            authority, lease, payload.Size
-        ));
+        using var head = Message.From(
+            ZLinkServiceWireCodec.EncodeActorRecord(
+                false,
+                0,
+                new MeshOperationId(1, 2),
+                actor,
+                owner.Status().LifecycleGeneration,
+                authority,
+                lease,
+                payload.Size
+            )
+        );
         await peer.Send().Message(head).Message(payload).Async().EnsureAcceptedAsync();
         using var ready = new MeshReadyBatch();
         await WaitUntilAsync(() =>
@@ -195,5 +241,4 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(sourceRid, packet.SourceNodeRid);
         Assert.Equal(1UL, packet.SourceBindingGeneration);
     }
-
 }

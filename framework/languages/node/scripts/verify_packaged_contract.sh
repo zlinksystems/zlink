@@ -125,8 +125,12 @@ npm install --ignore-scripts \
 cat > index.ts <<'TS'
 import {
   zlinkStreamConnectorFactory,
-  ZlinkStreamDispatchMode
+  ZlinkStreamDispatchMode,
+  type ZlinkStreamMessage,
+  type ZlinkStreamSendCall
 } from '@zlink-systems/stream-connector';
+// @ts-expect-error the connector keeps wire headers internal.
+import type { ZlinkStreamHeader } from '@zlink-systems/stream-connector';
 import { zlinkStreamMessagePackCodec } from '@zlink-systems/framework-codec-msgpack';
 import { createZlinkStreamProtobufCodec } from '@zlink-systems/framework-codec-protobuf';
 
@@ -137,6 +141,18 @@ const connector = zlinkStreamConnectorFactory.create({
 });
 void connector;
 void createZlinkStreamProtobufCodec;
+
+function checkUnreliableContract(message: ZlinkStreamMessage, call: ZlinkStreamSendCall) {
+  const unreliable: ZlinkStreamSendCall = call.unreliable(0);
+  void unreliable;
+  // @ts-expect-error receive channel is internal to the connector.
+  void message.unreliableChannel;
+  // @ts-expect-error wire channel is internal to the connector.
+  void message.channel;
+  // @ts-expect-error binding generation is internal to the connector.
+  void message.bindingGeneration;
+}
+void checkUnreliableContract;
 TS
 cat > tsconfig.json <<'JSON'
 {
@@ -190,16 +206,20 @@ npm ls --all >/dev/null
 cp "$GENERATED_SERVER" generated-framework-json-schemas.cjs
 cat > index.cjs <<'JS'
 const { zlinkFramework } = require('@zlink-systems/nestjs');
-const { zlinkProtobufCodec } = require('@zlink-systems/framework-codec-protobuf/framework');
 const { zlinkMessagePackCodec } = require('@zlink-systems/framework-codec-msgpack/framework');
 const wire = require('@zlink-systems/stream-wire');
 
 const options = zlinkFramework().codecs()
-  .use(zlinkProtobufCodec())
   .use(zlinkMessagePackCodec())
   .build();
 if (options === undefined || wire.ZlinkStreamCodec.Protobuf !== 3) {
   throw new Error('CommonJS framework codec registration failed');
+}
+try {
+  require('@zlink-systems/framework-codec-protobuf/framework');
+  throw new Error('Protobuf package unexpectedly exposes a server entry point');
+} catch (error) {
+  if (error.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error;
 }
 JS
 node index.cjs

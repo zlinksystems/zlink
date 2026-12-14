@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.google.protobuf.UnknownFieldSet;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -24,11 +25,11 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalAsyncSpotDi
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceRouteFence;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceSpotFollow;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SpotRouteFence;
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
+
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.ByteBuffer;
@@ -181,16 +182,36 @@ final class ZLinkJavaInstanceSpotFollowTest {
             byte[] head;
             if (value < 56) {
                 assertEquals(1, record.getInstanceSpotFollow().getMessageFollowHopCount());
-                var invalid = record.toBuilder().setInstanceSpotFollow(
-                        record.getInstanceSpotFollow().toBuilder().setMessageFollowHopCount(value)).build();
+                var invalid =
+                        record.toBuilder()
+                                .setInstanceSpotFollow(
+                                        record.getInstanceSpotFollow().toBuilder()
+                                                .setMessageFollowHopCount(value))
+                                .build();
                 head = invalid.toByteArray();
-                var failure = assertThrows(IllegalArgumentException.class,
-                        () -> ZLinkServiceM6AWireCodec.validateRecord(invalid, 2, valid.get(1).length));
+                var failure =
+                        assertThrows(
+                                IllegalArgumentException.class,
+                                () ->
+                                        ZLinkServiceM6AWireCodec.validateRecord(
+                                                invalid, 2, valid.get(1).length));
                 assertEquals(true, failure.getMessage().contains("messageFollowHopCount"));
             } else {
-                var reserved = UnknownFieldSet.newBuilder().addField(value, UnknownFieldSet.Field.newBuilder()
-                        .addLengthDelimited(record.getInstanceSpotFollow().toByteString()).build()).build();
-                head = ServiceWireV1.ServiceRecord.newBuilder().setUnknownFields(reserved).build().toByteArray();
+                var reserved =
+                        UnknownFieldSet.newBuilder()
+                                .addField(
+                                        value,
+                                        UnknownFieldSet.Field.newBuilder()
+                                                .addLengthDelimited(
+                                                        record.getInstanceSpotFollow()
+                                                                .toByteString())
+                                                .build())
+                                .build();
+                head =
+                        ServiceWireV1.ServiceRecord.newBuilder()
+                                .setUnknownFields(reserved)
+                                .build()
+                                .toByteArray();
             }
             var frames = List.of(head, valid.get(1));
             var records = new LinkedBlockingQueue<LogRecord>();

@@ -1,8 +1,8 @@
 package systems.zlink.framework.runtime.spots;
 
-import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
-
 import static org.junit.jupiter.api.Assertions.*;
+
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -475,11 +475,12 @@ final class ZLinkActorJoinLifecycleAdmissionTest {
         }
 
         CompletionStage<ZLinkSpotActorJoinResult> canonical(long sequence) {
-            var actor = ZLinkActorJoinStoreAdmissionTest.actorFence(
-                    "remote-" + sequence, 7L, NODE, 9L, 2L, 3L);
-            var target = ZLinkActorJoinStoreAdmissionTest.spotFence(
-                    "room-a", 1L, NODE, 9L, 2L, 3L);
-            var join = ZLinkActorJoinStoreAdmissionTest.canonicalJoin(sequence, actor, false, target);
+            var actor =
+                    ZLinkActorJoinStoreAdmissionTest.actorFence(
+                            "remote-" + sequence, 7L, NODE, 9L, 2L, 3L);
+            var target = ZLinkActorJoinStoreAdmissionTest.spotFence("room-a", 1L, NODE, 9L, 2L, 3L);
+            var join =
+                    ZLinkActorJoinStoreAdmissionTest.canonicalJoin(sequence, actor, false, target);
             return activation.admitCanonicalActorJoin(
                     ZLinkSpotRuntime.canonicalActorJoinRequest(join, NODE, REQUEST_TIMEOUT),
                     join,

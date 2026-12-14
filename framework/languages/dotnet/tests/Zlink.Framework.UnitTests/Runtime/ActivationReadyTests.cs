@@ -540,16 +540,21 @@ public sealed class ActivationReadyTests
                 null
             ),
             CancellationToken.None,
-            async (tick, ct) =>
+            async (tick, runInTurnAsync, ct) =>
             {
                 await executor.ExecuteTimerAsync(
                     "ready",
-                    (_, _, _) =>
-                    {
-                        Interlocked.Increment(ref calls);
-                        delivered.TrySetResult(tick);
-                        return ValueTask.CompletedTask;
-                    },
+                    async (_, _, executionToken) =>
+                        await runInTurnAsync(
+                                _ =>
+                                {
+                                    Interlocked.Increment(ref calls);
+                                    delivered.TrySetResult(tick);
+                                    return ValueTask.FromResult(true);
+                                },
+                                executionToken
+                            )
+                            .ConfigureAwait(false),
                     0,
                     ct
                 );

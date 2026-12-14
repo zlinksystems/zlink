@@ -370,8 +370,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         IReadOnlyList<Message> parts,
         CancellationToken cancellationToken,
         Pb.MetadataFrame? metadata = default,
-        Pb.InstanceRouteV1.Types.Case1? readyRoute =
-            null
+        Pb.InstanceRouteV1.Types.Case1? readyRoute = null
     )
     {
         using var operation = (
@@ -458,8 +457,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         TimeSpan timeout,
         CancellationToken cancellationToken,
         Pb.MetadataFrame? metadata = default,
-        Pb.InstanceRouteV1.Types.Case1? readyRoute =
-            null,
+        Pb.InstanceRouteV1.Types.Case1? readyRoute = null,
         ZLinkRequestAdmission? requestAdmission = null
     )
     {

@@ -268,7 +268,8 @@ TEST (ManualIngressWait, AdmittedPeerArmsExistingLivenessDeadline)
         ASSERT_TRUE (
           observe_until ([] { return server_ready && waits.size () > server_ready_wait_count; }));
         const auto hello = fw::runtime::protocol::encode_client_server_client_admission (
-          fw::runtime::protocol::service_command_t::kHello, {"manual-wait", "default", 1024 * 1024});
+          fw::runtime::protocol::service_command_t::kHello,
+          {"manual-wait", "default", 1024 * 1024});
         auto message = zlink::message_t::from (hello);
         auto pending = client.request (zlink::routing_id_t::from ("manual-wait-server"))
                          .message (message)
@@ -357,7 +358,8 @@ TEST (ManualIngressWait, OnlyAdmittedPeerReceivesDescriptorUpdates)
         received.close ();
 
         const auto hello = fw::runtime::protocol::encode_client_server_client_admission (
-          fw::runtime::protocol::service_command_t::kHello, {"manual-wait", "default", 1024 * 1024});
+          fw::runtime::protocol::service_command_t::kHello,
+          {"manual-wait", "default", 1024 * 1024});
         auto message = zlink::message_t::from (hello);
         auto pending = client.request (zlink::routing_id_t::from ("manual-wait-server"))
                          .message (message)

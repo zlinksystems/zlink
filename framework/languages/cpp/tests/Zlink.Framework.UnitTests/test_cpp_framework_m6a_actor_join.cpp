@@ -595,7 +595,8 @@ class actor_join_target_authority_store_t final : public runtime::in_memory_loca
     }
 
     zlink::framework::task_t<zlink::framework::authority_read_result_t>
-    read_authority_core (zlink::framework::authority_key_t key, std::stop_token) override
+    read_authority_core (zlink::framework::authority_key_t key,
+                         zlink::framework::location_store_cancellation_t) override
     {
         using read_t = zlink::framework::authority_read_result_t;
         if (key.value == runtime::spot_authority_key ("spot-5").value)
@@ -682,15 +683,15 @@ void verify_actor_join_target_fence_reaches_admission ()
     const protocol::actor_join_request_t received{
       incoming.correlation,
       protocol::actor_route_fence_t{
-        incoming.actor.actor_id, incoming.actor.object_generation, incoming.actor.target_node_routing_id,
-        incoming.actor.target_node_generation, incoming.actor.authority_owner_generation,
-        incoming.actor.owner_lease_generation},
+        incoming.actor.actor_id, incoming.actor.object_generation,
+        incoming.actor.target_node_routing_id, incoming.actor.target_node_generation,
+        incoming.actor.authority_owner_generation, incoming.actor.owner_lease_generation},
       incoming.entry,
-      protocol::spot_route_fence_t{incoming.target_spot.spot_id, incoming.target_spot.object_generation,
-                                   incoming.target_spot.target_node_routing_id,
-                                   incoming.target_spot.target_node_generation,
-                                   incoming.target_spot.authority_owner_generation,
-                                   incoming.target_spot.owner_lease_generation}};
+      protocol::spot_route_fence_t{
+        incoming.target_spot.spot_id, incoming.target_spot.object_generation,
+        incoming.target_spot.target_node_routing_id, incoming.target_spot.target_node_generation,
+        incoming.target_spot.authority_owner_generation,
+        incoming.target_spot.owner_lease_generation}};
     const auto admitted = zlink::framework::detail::admit_wire_actor_join (
                             spot_state, target_rid, received, std::nullopt, nullptr)
                             .result ()

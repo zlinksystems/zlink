@@ -21,7 +21,6 @@ import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.framework.channels.ZLinkRouteClient;
 import systems.zlink.framework.channels.ZLinkRouteMessageContext;
 import systems.zlink.framework.channels.ZLinkRouteSendHandler;
-import systems.zlink.framework.codecs.protobuf.ZLinkProtobufCodec;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.monitoring.ZLinkMeshNodeSnapshot;
 import systems.zlink.framework.monitoring.ZLinkObservedStatus;
@@ -314,7 +313,6 @@ public final class ZLinkTypedSendReceiveCostTest {
                 () ->
                         options -> {
                             options.configureNetwork().setBindHost("127.0.0.1");
-                            options.codecs().use(ZLinkProtobufCodec.defaultCodec());
                             var mesh =
                                     options.addRouteMesh("cost")
                                             .listen("tcp://127.0.0.1:0")

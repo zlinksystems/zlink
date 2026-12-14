@@ -121,9 +121,7 @@ for (const notification of ['delayed', 'lost', 'early-v12']) {
         key: { kind: 'actor', globalId: sourceRef.actorId },
         intent: {
           stableType: 'player',
-          requestContentReference: 'inline-v1:' + Buffer.from('returning-player').toString('base64url'),
-          requestSha256: Buffer.alloc(32, 1),
-          requestEncodedSize: 16n
+          requestBytes: Buffer.alloc(16, 1)
         },
         target: placement,
         creatingPayload: sourceAuthority.payload,

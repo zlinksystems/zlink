@@ -91,11 +91,11 @@ static void verify_same_target_activation_order (
                 co_await release.task ();
             co_return result;
         }
-        fw::task_t<fw::authority_compare_exchange_result_t>
-        compare_exchange_authority_core (fw::authority_key_t key,
-                                         std::string version,
-                                         fw::authority_mutation_t mutation,
-                                         std::stop_token stop = {}) override
+        fw::task_t<fw::authority_compare_exchange_result_t> compare_exchange_authority_core (
+          fw::authority_key_t key,
+          std::string version,
+          fw::authority_mutation_t mutation,
+          zlink::framework::location_store_cancellation_t stop = {}) override
         {
             if (hold_terminal) {
                 terminal_entered.set_value ();
@@ -372,11 +372,11 @@ static void verify_same_target_activation_order (
         EXPECT_FALSE (blob_store->read_entered.load ());
     }
     const auto header = result.get ();
-    EXPECT_EQ (retransmission_mismatch ? static_cast<std::uint32_t> (
-                                           rt::protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR)
-                                       : static_cast<std::uint32_t> (
-                                           wire_pb::REQUEST_TERMINAL_RESULT_OK),
-               header.terminal_result)
+    EXPECT_EQ (
+      retransmission_mismatch
+        ? static_cast<std::uint32_t> (rt::protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR)
+        : static_cast<std::uint32_t> (wire_pb::REQUEST_TERMINAL_RESULT_OK),
+      header.terminal_result)
       << (header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK
             ? std::string{}
             : rt::messaging::request_failure_mapper_t{}
@@ -441,10 +441,8 @@ static void verify_same_target_activation_order (
         EXPECT_EQ (2u, batch.get ());
         ASSERT_EQ (std::future_status::ready, first_result.wait_for (2s));
         ASSERT_EQ (std::future_status::ready, next_result.wait_for (2s));
-        EXPECT_EQ (wire_pb::REQUEST_TERMINAL_RESULT_OK,
-                   first_result.get ().terminal_result);
-        EXPECT_EQ (wire_pb::REQUEST_TERMINAL_RESULT_OK,
-                   next_result.get ().terminal_result);
+        EXPECT_EQ (wire_pb::REQUEST_TERMINAL_RESULT_OK, first_result.get ().terminal_result);
+        EXPECT_EQ (wire_pb::REQUEST_TERMINAL_RESULT_OK, next_result.get ().terminal_result);
     }
 }
 

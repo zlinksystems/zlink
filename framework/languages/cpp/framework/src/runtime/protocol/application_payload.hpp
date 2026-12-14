@@ -41,8 +41,8 @@ struct application_payload_t
     static application_payload_t from_parts (const multipart_t &parts);
     static application_payload_t from_parts (multipart_t &&parts);
     const multipart_t *parts () const noexcept { return std::get_if<multipart_t> (&_body); }
-    static application_payload_t from_service_frame (
-      std::string packet, std::string content, zlink::message_t frame);
+    static application_payload_t
+    from_service_frame (std::string packet, std::string content, zlink::message_t frame);
     const zlink::message_t *service_frame () const noexcept;
     std::span<const std::uint8_t> payload_view () const;
     const std::vector<std::uint8_t> &payload_bytes () const;

@@ -40,8 +40,10 @@ wire_message::ServiceRecord parse (std::span<const std::uint8_t> head, std::size
     return result;
 }
 
-void reject (const wire_message::ServiceRecord &record, std::size_t frames,
-             std::optional<std::size_t> payload_bytes, std::string_view rule)
+void reject (const wire_message::ServiceRecord &record,
+             std::size_t frames,
+             std::optional<std::size_t> payload_bytes,
+             std::string_view rule)
 {
     try {
         protocol::validate_service_record (record, frames, payload_bytes);
@@ -63,20 +65,23 @@ void check_follow_golden ()
         const auto &frames = item.at ("framesHex");
         const auto head = from_hex (frames.at (0).get<std::string_view> ());
         const auto payload = from_hex (frames.at (1).get<std::string_view> ());
-        const auto read = protocol::read_instance_spot_service_record (parse (head, payload.size ()));
+        const auto read =
+          protocol::read_instance_spot_service_record (parse (head, payload.size ()));
         const auto &source = read.activation;
         require (!source.source_spot_id && !source.request && source.reply_route_id == 0
                    && !source.has_metadata && !read.metadata
                    && source.operation == protocol::wire_operation_id_t{},
                  "command 55 added fields that are absent in the golden");
         const auto &target = source.target;
-        const protocol::spot_route_fence_t fence{
-          target.spot_id, target.object_generation, target.target_node_routing_id,
-          target.target_node_generation, target.authority_owner_generation,
-          target.owner_lease_generation};
+        const protocol::spot_route_fence_t fence{target.spot_id,
+                                                 target.object_generation,
+                                                 target.target_node_routing_id,
+                                                 target.target_node_generation,
+                                                 target.authority_owner_generation,
+                                                 target.owner_lease_generation};
         const auto encoded = protocol::encode_instance_spot_follow_service_record (
-          source, fence, source.message_follow_hop_count, std::nullopt,
-          read.packet_name, read.content_type, payload.size ());
+          source, fence, source.message_follow_hop_count, std::nullopt, read.packet_name,
+          read.content_type, payload.size ());
         require (encoded == head, "command 55 differs from golden or emits empty metadata");
         return;
     }
@@ -131,15 +136,14 @@ void check_instance_shapes ()
         }
     }
 
-    const auto metadata =
-      std::map<std::string, std::string>{{"trace", "abc"}};
+    const auto metadata = std::map<std::string, std::string>{{"trace", "abc"}};
     const auto absent_metadata = protocol::encode_instance_spot_service_record (
       cold, std::nullopt, "Ping", "application/json", 2);
     const auto empty_metadata = protocol::encode_instance_spot_service_record (
       cold, std::map<std::string, std::string>{}, "Ping", "application/json", 2);
     require (empty_metadata == absent_metadata, "empty metadata produces the absent wire field");
-    const auto with_metadata = protocol::encode_instance_spot_service_record (
-      cold, metadata, "Ping", "application/json", 2);
+    const auto with_metadata =
+      protocol::encode_instance_spot_service_record (cold, metadata, "Ping", "application/json", 2);
     auto record = parse (with_metadata, 2);
     require (protocol::read_instance_spot_service_record (record).metadata == metadata,
              "nonempty Instance Spot metadata changed");
@@ -154,7 +158,8 @@ int main ()
     try {
         check_follow_golden ();
         check_instance_shapes ();
-        std::cout << "Instance Spot v2 route shapes, metadata normalization and follow golden passed\n";
+        std::cout
+          << "Instance Spot v2 route shapes, metadata normalization and follow golden passed\n";
     }
     catch (const std::exception &error) {
         std::cerr << error.what () << '\n';

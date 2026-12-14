@@ -16,11 +16,14 @@
 #include <algorithm>
 #include <cassert>
 #include <charconv>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <set>
 #include <stdexcept>
+#include <stop_token>
 #include <string_view>
 #include <utility>
 
@@ -799,15 +802,33 @@ maintenance_runtime_t::settle_relocation (std::shared_ptr<relocation_terminal_st
      * primary authority row. Restore expiry or the start of host drain
      * permits the Preserve fence until the stop deadline. */
     const auto fence = source_fence (*state);
+    std::stop_source settlement_stop;
+    const auto host_stop =
+      _delay_owner ? _delay_owner->relocation_stop_token () : std::stop_token{};
+    std::stop_callback cancel_settlement (host_stop,
+                                          [&settlement_stop] { settlement_stop.request_stop (); });
+    location_store_cancellation_t cancellation;
+    if (_delay_owner) {
+        cancellation = {settlement_stop.get_token (),
+                        std::make_shared<const std::function<void ()>> (
+                          [owner = _delay_owner, source = settlement_stop] () mutable {
+                              if (owner->relocation_deadline_reached ())
+                                  source.request_stop ();
+                          })};
+    }
     for (;;) {
         const auto stop_at = _delay_owner ? _delay_owner->stop_deadline () : std::nullopt;
         const auto now = std::chrono::steady_clock::now ();
-        if (stop_at && now >= *stop_at)
+        if (cancellation.stop_requested ())
             co_return source_relocation_settlement_t{};
         const auto preserve =
           before_cutover || stop_at.has_value () || now >= state->context.restore_deadline;
-        const auto settled = _authority->settle_source_relocation (fence, participants, preserve);
+        const auto settled =
+          _authority->settle_source_relocation (fence, participants, preserve, cancellation);
+        // The authority adapter has already classified the result at settlement.
         if (settled.outcome != relocation_authority_t::unsettled)
+            co_return settled;
+        if (cancellation.stop_requested ())
             co_return settled;
         // Relocation flow §4.4: only a different selected route can
         // require another complete boundary batch. Wait for its admission.
@@ -1105,7 +1126,8 @@ maintenance_runtime_t::relocate_encode (std::shared_ptr<relocation_terminal_stat
         try {
             if (state->context.augment_frozen
                 && !state->context.augment_frozen (state->seal_attempt.seal.participants)) {
-                failed.emplace (relocation_terminal_t::blocked, relocation_reason_t::restore_failed);
+                failed.emplace (relocation_terminal_t::blocked,
+                                relocation_reason_t::restore_failed);
                 return {};
             }
         }
@@ -1120,9 +1142,8 @@ maintenance_runtime_t::relocate_encode (std::shared_ptr<relocation_terminal_stat
     try {
         state->payload = encode ();
         if (!state->payload.empty () && state->payload.size () <= state->encoded_upper_bound)
-            state->manifest =
-              plan_relocation_payload (state->payload.size (), state->effective_chunk_limit,
-                                       checksum);
+            state->manifest = plan_relocation_payload (state->payload.size (),
+                                                       state->effective_chunk_limit, checksum);
     }
     catch (...) {
         failed.emplace (relocation_terminal_t::store_failed,
@@ -1743,9 +1764,8 @@ try {
         auto &participant = participants[static_cast<std::size_t> (entry.participant_id) - 1];
         auto &record = std::get<protocol::stored_frozen_record_t> (entry.record);
         const auto application_payload_bytes = protocol::saved_application_payload_bytes (record);
-        participant.pending_application.push_back (
-          turn_record_t{entry.order, {}, application_payload_bytes, std::nullopt,
-                        std::move (record)});
+        participant.pending_application.push_back (turn_record_t{
+          entry.order, {}, application_payload_bytes, std::nullopt, std::move (record)});
     }
 
     /* Rebuild the runtime timer model. A schema registration whose handler

@@ -185,10 +185,11 @@ void local_join_backlog (backlog_case_t scenario)
             EXPECT_TRUE (packet.application_record->saved_work ());
             const auto &turn = *packet.application_record->payload ();
             ASSERT_TRUE (turn.application_record || turn.frozen_record);
-            const auto canonical = turn.application_record
-                                     ? fw::runtime::protocol::summarize_frozen_application_record (
-                                         *turn.application_record)
-                                     : fw::runtime::protocol::project_saved_record (*turn.frozen_record);
+            const auto canonical =
+              turn.application_record
+                ? fw::runtime::protocol::summarize_frozen_application_record (
+                    *turn.application_record)
+                : fw::runtime::protocol::project_saved_record (*turn.frozen_record);
             EXPECT_EQ (canonical.kind, fw::runtime::protocol::frozen_record_kind_t::actor_send);
             EXPECT_EQ (canonical.source.node_routing_id,
                        zlink::routing_id_t::from (first_rid).to_bytes ());

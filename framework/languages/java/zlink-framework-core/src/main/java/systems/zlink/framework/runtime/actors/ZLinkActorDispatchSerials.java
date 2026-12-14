@@ -12,9 +12,9 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
 import java.util.HashMap;
 import java.util.List;
@@ -359,21 +359,7 @@ final class ZLinkActorDispatchSerials {
     }
 
     CompletionStage<Void> enqueue(
-            QueuedTurn turn, long payloadBytes, Supplier<CompletionStage<Void>> operation) {
-        return enqueue(turn, payloadBytes, operation, () -> {});
-    }
-
-    CompletionStage<Void> enqueue(
             QueuedTurn turn,
-            long payloadBytes,
-            Supplier<CompletionStage<Void>> operation,
-            Runnable relocationRelease) {
-        return enqueue(turn, payloadBytes, operation, relocationRelease, null, null, null);
-    }
-
-    CompletionStage<Void> enqueue(
-            QueuedTurn turn,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
             CompletableFuture<Void> requestAdmission,
@@ -390,7 +376,6 @@ final class ZLinkActorDispatchSerials {
                         turn.target()
                                 .executeActor(
                                         turn.activation(),
-                                        payloadBytes,
                                         turnOperation,
                                         relocationRelease,
                                         accepted));
@@ -419,7 +404,6 @@ final class ZLinkActorDispatchSerials {
                                 ? turn.target()
                                         .executeActor(
                                                 turn.activation(),
-                                                0,
                                                 turnOperation,
                                                 relocationRelease,
                                                 accepted)

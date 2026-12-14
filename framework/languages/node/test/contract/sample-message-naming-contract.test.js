@@ -82,7 +82,7 @@ test('Actor and Spot creation payloads use request wrappers', () => {
   assert.doesNotMatch(bingoProto, /EnsurePlayerActorReq|EnsurePlayerActorRes/);
   assert.match(bingoSession, /\.request\(\s*new PlayerActorCreateReq\(/);
   assert.match(bingoApi, /\.request\(\s*new BingoRoomCreateReq\(/);
-  assert.match(bingoRoom, /request\.decode<BingoRoomCreateReq>\(\)/);
+  assert.match(bingoRoom, /request\.decode\(BingoRoomCreateReq\)/);
 
   const deliveryMessages = read('samples/DeliveryDispatch.Ts/Shared/Contracts/messages.ts');
   const deliverySession = read('samples/DeliveryDispatch.Ts/Server/Session/customer-session.ts');

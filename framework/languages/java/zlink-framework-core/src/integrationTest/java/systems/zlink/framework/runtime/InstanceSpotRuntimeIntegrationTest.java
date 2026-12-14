@@ -1,13 +1,14 @@
 package systems.zlink.framework.runtime;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND_VALUE;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
 
 import org.junit.jupiter.api.Test;
 
@@ -1156,7 +1157,7 @@ final class InstanceSpotRuntimeIntegrationTest {
                             "EchoInstance",
                             "descriptor",
                             java.time.Instant.now().plusSeconds(5).toEpochMilli());
-            var originals =
+            var parts =
                     systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.encode(
                             systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.create(
                                     systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope
@@ -1169,22 +1170,6 @@ final class InstanceSpotRuntimeIntegrationTest {
                                     java.util.Map.of(),
                                     null),
                             systems.zlink.contracts.messaging.Message.from("\"retained\""));
-            var parts =
-                    new java.util.AbstractList<systems.zlink.contracts.messaging.Message>() {
-                        @Override
-                        public int size() {
-                            return originals.size();
-                        }
-
-                        @Override
-                        public systems.zlink.contracts.messaging.Message get(int index) {
-                            if (!beforeAdmission.isDone()) {
-                                beforeAdmission.complete(null);
-                                resumeAdmission.orTimeout(5, TimeUnit.SECONDS).join();
-                            }
-                            return originals.get(index);
-                        }
-                    };
             var received =
                     new systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived(
                             systems.zlink.framework.runtime.internal.backend
@@ -1234,7 +1219,16 @@ final class InstanceSpotRuntimeIntegrationTest {
                             var completion =
                                     systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTesting
                                             .admitInstanceSpotRoute(
-                                                    runtime, spotId, received, admitted);
+                                                    runtime,
+                                                    spotId,
+                                                    received,
+                                                    admitted,
+                                                    () -> {
+                                                        beforeAdmission.complete(null);
+                                                        resumeAdmission
+                                                                .orTimeout(5, TimeUnit.SECONDS)
+                                                                .join();
+                                                    });
                             completion.whenComplete(
                                     (value, failure) -> {
                                         if (failure != null) reply.completeExceptionally(failure);

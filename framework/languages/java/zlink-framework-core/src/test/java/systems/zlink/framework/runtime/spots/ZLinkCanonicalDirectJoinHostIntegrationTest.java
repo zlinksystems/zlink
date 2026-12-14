@@ -1,11 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
-import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
-import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
-
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
-import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.*;
+
 import static systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture.decode;
 
 import org.junit.jupiter.params.ParameterizedTest;
@@ -65,6 +61,8 @@ import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocat
 import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
@@ -74,6 +72,9 @@ import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 import systems.zlink.framework.spots.ZLinkSpotContext;
+
+import zlink.framework.service.v1.ServiceWireV1;
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -158,8 +159,12 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             var spots =
                     systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.spots(
                             host);
-            var fence = ZLinkActorJoinStoreAdmissionTest.actorFence("actor", 1L, TARGET_RID, 1L, 1L, 1L);
-            var target = ZLinkActorJoinStoreAdmissionTest.spotFence("absent-spot", 1L, TARGET_RID, 1L, 1L, 1L);
+            var fence =
+                    ZLinkActorJoinStoreAdmissionTest.actorFence(
+                            "actor", 1L, TARGET_RID, 1L, 1L, 1L);
+            var target =
+                    ZLinkActorJoinStoreAdmissionTest.spotFence(
+                            "absent-spot", 1L, TARGET_RID, 1L, 1L, 1L);
             var join = ZLinkActorJoinStoreAdmissionTest.canonicalJoin(1L, fence, entry, target);
 
             var failure =
@@ -248,7 +253,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             1L,
                             target.leaseGeneration());
             var join =
-                    ZLinkActorJoinStoreAdmissionTest.canonicalJoin(1L, actorFence, true, entryFence);
+                    ZLinkActorJoinStoreAdmissionTest.canonicalJoin(
+                            1L, actorFence, true, entryFence);
             var spots = ZLinkFrameworkRuntimeTestAccess.spots(targetHost);
             assertTrue(
                     spots.admitCanonicalActorJoin(join, SOURCE_RID, null)
@@ -279,7 +285,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             authority.objectGeneration(),
                             () ->
                                     new ZLinkActorJoinPrewarmRegistry.ParkedMessage(
-                                            ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[0]),
+                                            ZLinkCanonicalRelocationProtocolTest.opaqueJournal(
+                                                    new byte[0]),
                                             ignored -> fail("parked ingress replied"),
                                             failure -> {
                                                 failures.incrementAndGet();
@@ -885,7 +892,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
 
                         @Override
                         public CompletionStage<Void> stageRelayedRecord(
-                                ZLinkSpotRetireControl.StageRequest request, WireRecord frozenRecord) {
+                                ZLinkSpotRetireControl.StageRequest request,
+                                WireRecord frozenRecord) {
                             return endpoint.stageRelayedRecord(request, frozenRecord);
                         }
 
@@ -1007,7 +1015,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                     sourceRef.generation(),
                                     () ->
                                             new ZLinkActorJoinPrewarmRegistry.ParkedMessage(
-                                                    ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[0]),
+                                                    ZLinkCanonicalRelocationProtocolTest
+                                                            .opaqueJournal(new byte[0]),
                                                     ignored -> fail("parked ingress replied"),
                                                     failure -> expired.complete(null))));
                 }
@@ -1080,7 +1089,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                     missingRecoveryRequest.stableType(),
                                     missingRecoveryRequest.instanceSpot(),
                                     missingRecoveryRequest.restoreSpotSnapshot(),
-                                    ZLinkRelocationStreamFixture.receive(missingRecoveryRequest.relocationPayload()),
+                                    ZLinkRelocationStreamFixture.receive(
+                                            missingRecoveryRequest.relocationPayload()),
                                     missingRecoveryRequest.participants(),
                                     missingRecoveryRequest.sessionRoutes())),
                     "ordinary relocation without a command-28 admission must stay generic");
@@ -1524,7 +1534,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             assertEquals(
                     List.of(3L),
                     ZLinkCanonicalActorRelocationEnvelope.decode(
-                                    ZLinkRelocationStreamFixture.decode(link.targetRequest.get().relocationPayload()),
+                                    ZLinkRelocationStreamFixture.decode(
+                                            link.targetRequest.get().relocationPayload()),
                                     relocationId,
                                     ACTOR_ID,
                                     true)
@@ -1535,7 +1546,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                     "envelope decode must return the unshifted journal sequence");
             var recovery =
                     ZLinkActorJoinRecoveryCodec.decodeFromEnvelope(
-                                    ZLinkRelocationStreamFixture.decode(link.targetRequest.get().relocationPayload()))
+                                    ZLinkRelocationStreamFixture.decode(
+                                            link.targetRequest.get().relocationPayload()))
                             .orElseThrow();
             assertEquals(relocationId, recovery.relocationId());
             assertEquals(
@@ -1623,10 +1635,18 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
 
             byte[] cutover = link.cutover.get();
             assertNotNull(cutover);
-            ZLinkCanonicalRelocationProtocolTest.applyControl(targetMachine, SOURCE_RID, ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER, cutover)
+            ZLinkCanonicalRelocationProtocolTest.applyControl(
+                            targetMachine,
+                            SOURCE_RID,
+                            ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER,
+                            cutover)
                     .toCompletableFuture()
                     .get(1, TimeUnit.SECONDS);
-            ZLinkCanonicalRelocationProtocolTest.applyControl(targetMachine, SOURCE_RID, ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER, cutover)
+            ZLinkCanonicalRelocationProtocolTest.applyControl(
+                            targetMachine,
+                            SOURCE_RID,
+                            ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER,
+                            cutover)
                     .toCompletableFuture()
                     .get(1, TimeUnit.SECONDS);
             assertEquals(1, targetCommits.get(), "late and duplicate CUTOVER must mutate nothing");
@@ -1923,14 +1943,15 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         var staged =
                 owner.stage(
                                 request,
-                                decode(ZLinkCanonicalActorRelocationEnvelope.encode(
-                                        relocationId,
-                                        actorId,
-                                        1,
-                                        1,
-                                        true,
-                                        new byte[] {7, 2, 6},
-                                        List.of())))
+                                decode(
+                                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                                relocationId,
+                                                actorId,
+                                                1,
+                                                1,
+                                                true,
+                                                new byte[] {7, 2, 6},
+                                                List.of())))
                         .toCompletableFuture()
                         .get(1, TimeUnit.SECONDS);
         assertTrue(hasActorTimerOwner(targetSpot, actorId));
@@ -2102,18 +2123,27 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         return null;
     }
 
-    private static byte[] rewriteSessionBinding(byte[] value,
-            zlink.framework.service.v1.ServiceWireV1.RelocationSessionBinding binding)
+    private static byte[] rewriteSessionBinding(
+            byte[] value, zlink.framework.service.v1.ServiceWireV1.RelocationSessionBinding binding)
             throws java.io.IOException {
         var input = com.google.protobuf.CodedInputStream.newInstance(value);
         var bytes = new java.io.ByteArrayOutputStream();
         var output = com.google.protobuf.CodedOutputStream.newInstance(bytes);
         while (!input.isAtEnd()) {
-            var header = zlink.framework.service.v1.ServiceWireV1.RelocationRecordHeader.parseFrom(input.readByteArray());
+            var header =
+                    zlink.framework.service.v1.ServiceWireV1.RelocationRecordHeader.parseFrom(
+                            input.readByteArray());
             byte[] payload = input.readRawBytes((int) header.getPayloadLength());
-            if (header.hasSessionBinding() && header.getSessionBinding().getParticipantId() == binding.getParticipantId()) {
-                header = header.toBuilder().setSessionBinding(
-                        header.getSessionBinding().toBuilder().setBindingGeneration(binding.getBindingGeneration())).build();
+            if (header.hasSessionBinding()
+                    && header.getSessionBinding().getParticipantId()
+                            == binding.getParticipantId()) {
+                header =
+                        header.toBuilder()
+                                .setSessionBinding(
+                                        header.getSessionBinding().toBuilder()
+                                                .setBindingGeneration(
+                                                        binding.getBindingGeneration()))
+                                .build();
             }
             output.writeMessageNoTag(header);
             output.writeRawBytes(payload);
@@ -2312,7 +2342,10 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             first.deadlineUnixMs());
             var target = targetMachine.get();
             var reply =
-                    ZLinkCanonicalRelocationProtocolTest.applyControl(target, SOURCE_RID, 2L,
+                    ZLinkCanonicalRelocationProtocolTest.applyControl(
+                            target,
+                            SOURCE_RID,
+                            2L,
                             ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
                             ZLinkCanonicalRelocationProtocolTest.encodePrepare(late));
             // If a late attempt reaches assembly, terminate it with an out-of-range chunk.
@@ -2325,13 +2358,17 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             late.object(),
                             late.manifest().chunkCount(),
                             new byte[] {1});
-            return ZLinkCanonicalRelocationProtocolTest.applyControl(target, SOURCE_RID, ServiceRecord.RELOCATION_STATE_FIELD_NUMBER,
+            return ZLinkCanonicalRelocationProtocolTest.applyControl(
+                            target,
+                            SOURCE_RID,
+                            ServiceRecord.RELOCATION_STATE_FIELD_NUMBER,
                             ZLinkCanonicalRelocationProtocolTest.encodeState(chunk))
                     .thenCompose(ignored -> reply)
                     .thenApply(
                             encoded ->
                                     ZLinkCanonicalRelocationStateMachine.wireFailureKind(
-                                            ZLinkCanonicalRelocationProtocolTest.decodeFailed(encoded)
+                                            ZLinkCanonicalRelocationProtocolTest.decodeFailed(
+                                                            encoded)
                                                     .failureCode()))
                     .toCompletableFuture();
         }
@@ -2344,10 +2381,15 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                     ZLinkRelocationStreamFixture.decode(original.relocationPayload())
                             .sessionBindings()
                             .getFirst();
-            var changedBinding = binding.toBuilder()
-                    .setBindingGeneration(binding.getBindingGeneration() + 1).build();
-            byte[] changedPayload = org.junit.jupiter.api.Assertions.assertDoesNotThrow(
-                    () -> rewriteSessionBinding(original.relocationPayload(), changedBinding));
+            var changedBinding =
+                    binding.toBuilder()
+                            .setBindingGeneration(binding.getBindingGeneration() + 1)
+                            .build();
+            byte[] changedPayload =
+                    org.junit.jupiter.api.Assertions.assertDoesNotThrow(
+                            () ->
+                                    rewriteSessionBinding(
+                                            original.relocationPayload(), changedBinding));
             var checksum = new java.util.zip.CRC32C();
             checksum.update(changedPayload);
             var changedPrepare =
@@ -2366,17 +2408,23 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                     checksum.getValue()),
                             prepare.applicationVersion(),
                             prepare.deadlineUnixMs());
-            return ZLinkCanonicalRelocationProtocolTest.applyControl(targetMachine.get(), SOURCE_RID, 1L,
+            return ZLinkCanonicalRelocationProtocolTest.applyControl(
+                            targetMachine.get(),
+                            SOURCE_RID,
+                            1L,
                             ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
                             prepareBytes)
                     .thenCompose(
                             reply -> {
                                 ZLinkCanonicalRelocationProtocolTest.decodeReady(reply);
                                 EVENTS.add("route.duplicate.noop");
-                                return ZLinkCanonicalRelocationProtocolTest.applyControl(targetMachine.get(), SOURCE_RID, 2L,
-                                                ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
-                                                ZLinkCanonicalRelocationProtocolTest.encodePrepare(
-                                                        changedPrepare));
+                                return ZLinkCanonicalRelocationProtocolTest.applyControl(
+                                        targetMachine.get(),
+                                        SOURCE_RID,
+                                        2L,
+                                        ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
+                                        ZLinkCanonicalRelocationProtocolTest.encodePrepare(
+                                                changedPrepare));
                             })
                     .thenAccept(
                             reply -> {
@@ -2480,15 +2528,22 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                             yield null;
                                         }
                                         case "requestCanonicalRelocationPrepare" -> {
-                                            byte[] command = ZLinkCanonicalRelocationProtocolTest.prepareHead(arguments[1]);
+                                            byte[] command =
+                                                    ZLinkCanonicalRelocationProtocolTest
+                                                            .prepareHead(arguments[1]);
                                             EVENTS.add("canonical.prepare");
                                             canonicalPrepare.set(command.clone());
                                             CompletionStage<byte[]> reply;
                                             atArrival.set(raceAtArrival.getAndSet(null));
                                             try {
                                                 reply =
-                                                        ZLinkCanonicalRelocationProtocolTest.applyControl(peer.get(), descriptor.rid(), 1L,
-                                                                        ZLinkCanonicalRelocationProtocolTest.command(command),
+                                                        ZLinkCanonicalRelocationProtocolTest
+                                                                .applyControl(
+                                                                        peer.get(),
+                                                                        descriptor.rid(),
+                                                                        1L,
+                                                                        ZLinkCanonicalRelocationProtocolTest
+                                                                                .command(command),
                                                                         command);
                                             } finally {
                                                 atArrival.remove();
@@ -2496,8 +2551,10 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                             ((CompletableFuture<Void>) arguments[3]).complete(null);
                                             yield reply.thenApply(
                                                     encoded -> {
-                                                        if (ZLinkCanonicalRelocationProtocolTest.command(encoded)
-                                                                == ServiceRecord.RELOCATION_READY_FIELD_NUMBER) {
+                                                        if (ZLinkCanonicalRelocationProtocolTest
+                                                                        .command(encoded)
+                                                                == ServiceRecord
+                                                                        .RELOCATION_READY_FIELD_NUMBER) {
                                                             if (readyInjected.compareAndSet(
                                                                     false, true)) {
                                                                 EVENTS.add("canonical.ready");
@@ -2507,41 +2564,55 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                                                     .compareAndSet(
                                                                             0L, System.nanoTime());
                                                         }
-                                                        return ZLinkCanonicalRelocationProtocolTest.replyRecord(encoded);
+                                                        return ZLinkCanonicalRelocationProtocolTest
+                                                                .replyRecord(encoded);
                                                     });
                                         }
                                         case "sendCanonicalRelocationControl" -> {
-                                            var frames = ZLinkCanonicalRelocationProtocolTest.wireFrames(arguments);
+                                            var frames =
+                                                    ZLinkCanonicalRelocationProtocolTest.wireFrames(
+                                                            arguments);
                                             byte[] command = frames.getFirst();
-                                            int code = ZLinkCanonicalRelocationProtocolTest.command(command);
+                                            int code =
+                                                    ZLinkCanonicalRelocationProtocolTest.command(
+                                                            command);
                                             if (!sourceSide
                                                     && code
-                                                            == ServiceRecord.RELOCATION_READY_FIELD_NUMBER
+                                                            == ServiceRecord
+                                                                    .RELOCATION_READY_FIELD_NUMBER
                                                     && readyInjected.compareAndSet(false, true)) {
                                                 EVENTS.add("canonical.ready");
                                                 readyHook.get().run();
                                             }
                                             if (sourceSide
                                                     && code
-                                                            == ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER) {
+                                                            == ServiceRecord
+                                                                    .RELOCATION_PREPARE_FIELD_NUMBER) {
                                                 EVENTS.add("canonical.prepare");
                                                 canonicalPrepare.set(command.clone());
                                             } else if (sourceSide
                                                     && code
-                                                            == ServiceRecord.RELOCATION_DATA_FIELD_NUMBER) {
+                                                            == ServiceRecord
+                                                                    .RELOCATION_DATA_FIELD_NUMBER) {
                                                 EVENTS.add("canonical.data");
                                             } else if (sourceSide
                                                     && code
-                                                            == ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER) {
+                                                            == ServiceRecord
+                                                                    .RELOCATION_CUTOVER_FIELD_NUMBER) {
                                                 EVENTS.add("canonical.cutover");
                                                 cutover.set(command.clone());
                                             }
                                             CompletionStage<Void> delivered;
                                             delivered =
-                                                    ZLinkCanonicalRelocationProtocolTest.deliverControl(peer.get(), descriptor.rid(), frames);
+                                                    ZLinkCanonicalRelocationProtocolTest
+                                                            .deliverControl(
+                                                                    peer.get(),
+                                                                    descriptor.rid(),
+                                                                    frames);
                                             if (!sourceSide
                                                     && code
-                                                            == ServiceRecord.RELOCATION_READY_FIELD_NUMBER) {
+                                                            == ServiceRecord
+                                                                    .RELOCATION_READY_FIELD_NUMBER) {
                                                 delivered =
                                                         delivered.whenComplete(
                                                                 (ignored, failure) -> {
@@ -2558,7 +2629,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                         }
                                         case "sealSessionRelocation" -> {
                                             var seal =
-                                                    (ZLinkServiceM6BWireCodec.SessionRelocationSeal) arguments[1];
+                                                    (ZLinkServiceM6BWireCodec.SessionRelocationSeal)
+                                                            arguments[1];
                                             assertEquals(TARGET_RID, seal.targetNodeRid());
                                             assertEquals(
                                                     target.status().lifecycleGeneration(),
@@ -2572,20 +2644,24 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                             EVENTS.add("command42");
                                             yield CompletableFuture.completedFuture(
                                                     new ZLinkServiceM6BWireCodec
-                                                                    .SessionRelocationSealed(
-                                                                    seal.relocation(),
-                                                                    seal.coordinator(),
-                                                                    seal.actor(),
-                                                                    seal.session(),
-                                                                    scenario
-                                                                                    == Scenario
-                                                                                            .BINDING_ABSENT
-                                                                            ? ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT
-                                                                            : ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED));
+                                                            .SessionRelocationSealed(
+                                                            seal.relocation(),
+                                                            seal.coordinator(),
+                                                            seal.actor(),
+                                                            seal.session(),
+                                                            scenario == Scenario.BINDING_ABSENT
+                                                                    ? ServiceWireV1
+                                                                            .SessionSealResult
+                                                                            .SESSION_SEAL_RESULT_BINDING_ABSENT
+                                                                    : ServiceWireV1
+                                                                            .SessionSealResult
+                                                                            .SESSION_SEAL_RESULT_SEALED));
                                         }
                                         case "sendSessionRelocationRoute" -> {
                                             var route =
-                                                    (ZLinkServiceM6BWireCodec.SessionRelocationRoute) arguments[1];
+                                                    (ZLinkServiceM6BWireCodec
+                                                                    .SessionRelocationRoute)
+                                                            arguments[1];
                                             if (scenario == Scenario.SHUTDOWN_DURING_RESTORE) {
                                                 assertEquals(
                                                         ZLinkServiceM6BWireCodec

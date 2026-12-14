@@ -43,8 +43,11 @@ std::string decode_hex (std::string_view hex)
 }
 
 template <class Message>
-void check_message (const json &test, bool canonical, std::string_view head,
-                    Message &record, const wire::ValidatorContext &context)
+void check_message (const json &test,
+                    bool canonical,
+                    std::string_view head,
+                    Message &record,
+                    const wire::ValidatorContext &context)
 {
     const auto layer = test.value ("layer", "");
     const auto parsed = record.ParseFromArray (head.data (), static_cast<int> (head.size ()));
@@ -64,13 +67,14 @@ void check_message (const json &test, bool canonical, std::string_view head,
         return;
     }
     if (layer != "validator" || !error || error->rule != test.at ("rule").get<std::string> ())
-        throw std::runtime_error ("unexpected rejection rule " +
-                                  (error ? std::string (error->rule) : "none"));
+        throw std::runtime_error ("unexpected rejection rule "
+                                  + (error ? std::string (error->rule) : "none"));
     const auto name = test.at ("name").get<std::string_view> ();
-    if ((name == "relocationDataDescriptorWithoutFrame" || name == "relocationDataFrameWithoutDescriptor")
+    if ((name == "relocationDataDescriptorWithoutFrame"
+         || name == "relocationDataFrameWithoutDescriptor")
         && error->field.view () != "relocationData.record.body")
-        throw std::runtime_error ("unexpected rejection field " +
-                                  std::string (error->field.view ()));
+        throw std::runtime_error ("unexpected rejection field "
+                                  + std::string (error->field.view ()));
 }
 
 wire::ValidatorContext fixture_context (const json &test)
@@ -114,7 +118,7 @@ void check_durable (const json &test, bool canonical, wire::DurableFormat format
     const auto serialized = record.SerializeAsString ();
     std::string output (input.size (), '\0');
     const auto sealed = wire::seal_durable (format, std::as_bytes (std::span (serialized)),
-                                           std::as_writable_bytes (std::span (output)));
+                                            std::as_writable_bytes (std::span (output)));
     if (!std::holds_alternative<wire::ByteView> (sealed) || output != input)
         throw std::runtime_error ("durable envelope round trip changed canonical bytes");
 }
@@ -126,7 +130,9 @@ template <class Message> void check_frame (const json &test, bool canonical)
                    record, fixture_context (test));
 }
 
-void count_record (void *data, const wire::pb::RelocationRecordHeader &, wire::ByteView,
+void count_record (void *data,
+                   const wire::pb::RelocationRecordHeader &,
+                   wire::ByteView,
                    const wire::RelocationAttachment &)
 {
     ++*static_cast<std::size_t *> (data);
@@ -139,7 +145,8 @@ void check_stream (const json &test, bool canonical)
     std::size_t records = 0;
     const wire::RelocationStreamOptions options{
       .declaredBytes = test.at (canonical ? "streamLength" : "declaredBytes").get<std::uint64_t> (),
-      .expectedCrc32c = test.at (canonical ? "streamCrc32c" : "expectedCrc32c").get<std::uint32_t> (),
+      .expectedCrc32c =
+        test.at (canonical ? "streamCrc32c" : "expectedCrc32c").get<std::uint32_t> (),
       .onRecord = count_record,
       .userData = &records};
     if (!canonical) {
@@ -157,7 +164,8 @@ void check_stream (const json &test, bool canonical)
         wire::RelocationStreamValidator reader (options);
         if (reader.push (bytes.first (split)) || reader.push (bytes.subspan (split))
             || reader.finish () || records != expected_records)
-            throw std::runtime_error ("invalid relocation stream at split " + std::to_string (split));
+            throw std::runtime_error ("invalid relocation stream at split "
+                                      + std::to_string (split));
     }
     records = 0;
     wire::RelocationStreamValidator reader (options);
@@ -171,8 +179,8 @@ void check_stream (const json &test, bool canonical)
 void check_authority_phase (const json &value)
 {
     // The v2 catalog preserves the source fixture's opaque authority record.
-    std::ifstream source (
-      std::filesystem::path (ZLINK_SERVICE_WIRE_GOLDEN_DIR) / "canonical-wire-regressions-v1.json");
+    std::ifstream source (std::filesystem::path (ZLINK_SERVICE_WIRE_GOLDEN_DIR)
+                          / "canonical-wire-regressions-v1.json");
     const auto original = json::parse (source);
     const auto &boundary = original.at ("B");
     const auto &phase = value.at ("phase");
@@ -182,7 +190,8 @@ void check_authority_phase (const json &value)
     if (phase != reference.at ("phase") || value.at ("payloadHex") != reference.at ("payloadHex"))
         throw std::runtime_error ("migrated authority fixture differs from golden");
 
-    const auto checksum_input = decode_hex (boundary.at ("captureChecksumInputHex").get<std::string> ());
+    const auto checksum_input =
+      decode_hex (boundary.at ("captureChecksumInputHex").get<std::string> ());
     const auto expected_crc =
       boundary.at ("expected").at ("relocationChecksumCrc32c").get<std::uint32_t> ();
     if (wire::crc32c (std::as_bytes (std::span (checksum_input))) != expected_crc)
@@ -316,8 +325,9 @@ void check_case (const json &test, bool canonical, wire::pb::ServiceRecord &reco
 {
     const auto type = test.value ("message", "");
     if (type == "ServiceRecord") {
-        check_message (test, canonical, decode_hex (test.at ("framesHex").at (0).get<std::string> ()),
-                       record, fixture_context (test));
+        check_message (test, canonical,
+                       decode_hex (test.at ("framesHex").at (0).get<std::string> ()), record,
+                       fixture_context (test));
         if (test.at ("name") == "A.relocationPrepareApplicationVersion8"
             && record.relocation_prepare ().application_version () != 8)
             throw std::runtime_error ("relocation prepare application version differs from golden");
@@ -325,11 +335,11 @@ void check_case (const json &test, bool canonical, wire::pb::ServiceRecord &reco
         check_durable<wire::pb::InstanceActivationRecoveryV2> (
           test, canonical, wire::DURABLE::InstanceActivationRecoveryV2);
     else if (type == "RelocationManifestV2")
-        check_durable<wire::pb::RelocationManifestV2> (
-          test, canonical, wire::DURABLE::RelocationManifestV2);
+        check_durable<wire::pb::RelocationManifestV2> (test, canonical,
+                                                       wire::DURABLE::RelocationManifestV2);
     else if (type == "RelocationDataChunkV2")
-        check_durable<wire::pb::RelocationDataChunkV2> (
-          test, canonical, wire::DURABLE::RelocationDataChunkV2);
+        check_durable<wire::pb::RelocationDataChunkV2> (test, canonical,
+                                                        wire::DURABLE::RelocationDataChunkV2);
     else if (type == "CreationOperationTerminalV2")
         check_frame<wire::pb::CreationOperationTerminalV2> (test, canonical);
     else if (type == "RelocationRecordHeader") {
@@ -480,13 +490,15 @@ int main ()
         }
     }
     const std::map<std::string, std::size_t> expected{
-      {"canonical", 67},        {"validator", 46}, {"parse", 22},   {"durable-envelope", 18},
-      {"relocation-stream", 6}, {"runtime", 2},    {"metadata", 6}, {"wireUtf8", 4},
+      {"canonical", 67},           {"validator", 46}, {"parse", 22},   {"durable-envelope", 18},
+      {"relocation-stream", 6},    {"runtime", 2},    {"metadata", 6}, {"wireUtf8", 4},
       {"authority-aggregate", 19}, {"dropped", 17}};
     for (const auto &[category, count] : counts)
         std::cout << category << ' ' << count << '\n';
     if (counts != expected || seen_files.size () != expected_files.size () + 2)
         std::cerr << "golden coverage differs from the pinned wire catalog\n";
     return failure_count == 0 && counts == expected
-             && seen_files.size () == expected_files.size () + 2 ? 0 : 1;
+               && seen_files.size () == expected_files.size () + 2
+             ? 0
+             : 1;
 }

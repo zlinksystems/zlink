@@ -33,6 +33,7 @@
     "esbuild": "^0.25.6",
     "playwright": "^1.61.1",
     "protobufjs": "^8.7.1",
+    "protobufjs-cli": "2.7.1",
     "typescript": "^5.8.3"
   }
 }

@@ -14,7 +14,6 @@ import systems.zlink.bench.withgrpc.shared.BenchServerMetrics;
 import systems.zlink.bench.withgrpc.shared.BenchStatsServer;
 import systems.zlink.bench.withgrpc.shared.MeasurementTiming;
 import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.framework.codecs.protobuf.ZLinkProtobufCodec;
 import systems.zlink.framework.configuration.ZLinkUnhandledDispatchAction;
 import systems.zlink.framework.spring.EnableZLinkFramework;
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer;
@@ -71,7 +70,7 @@ public class ZLinkFrameworkBenchServer {
                                     + "\"codec\":\""
                                     + (jsonImplementation
                                             ? "default-typed-json"
-                                            : "zlink-framework-codec-protobuf")
+                                            : "builtin-protobuf")
                                     + "\","
                                     + "\"endpoint\":\""
                                     + endpoint
@@ -104,9 +103,6 @@ public class ZLinkFrameworkBenchServer {
     @Bean
     ZLinkFrameworkConfigurer benchFramework(BenchEndpoint endpoint) {
         return options -> {
-            if (!jsonImplementation) {
-                options.codecs().use(ZLinkProtobufCodec.defaultCodec());
-            }
             // A send that finds no handler is dropped silently by default, which
             // would reach the client as a throughput of zero with no explanation.
             // G3 counts what the SERVER received, so the server has to say when it

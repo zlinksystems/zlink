@@ -30,8 +30,9 @@ namespace
 {
 namespace protocol = zlink::framework::runtime::protocol;
 
-std::optional<protocol::relocation_envelope_t> read_stream (
-  std::span<const std::uint8_t> bytes, std::size_t expected_size, std::uint32_t expected_crc)
+std::optional<protocol::relocation_envelope_t> read_stream (std::span<const std::uint8_t> bytes,
+                                                            std::size_t expected_size,
+                                                            std::uint32_t expected_crc)
 {
     try {
         protocol::relocation_stream_reader_t reader (expected_size, expected_crc);
@@ -65,19 +66,21 @@ void test_envelope_round_trip (test_context_t &test)
         "ChatRequest", "application/json", {'{', '"', 'i', 'd', '"', ':', '1', '}'}}};
     const auto canonical = protocol::summarize_frozen_application_record (admitted);
 
-    frozen_object_state_t frozen{
-      .owner = {.kind = object_kind_t::user_spot,
-                .key = "spot-a",
-                .object_generation = 3,
-                .authority_owner_generation = 9,
-                .mesh_name = "mesh",
-                .node_id = "node-a"},
-      .stable_type = "spot",
-      .application_state = {7, 8, 9},
-      .pending_application = {turn_record_t{
-        4, {}, protocol::application_payload_hwm_bytes (*canonical.application), std::nullopt,
-        protocol::freeze_saved_record (canonical)}},
-      .timers = {{11, 100, 50, 3}}};
+    frozen_object_state_t frozen{.owner = {.kind = object_kind_t::user_spot,
+                                           .key = "spot-a",
+                                           .object_generation = 3,
+                                           .authority_owner_generation = 9,
+                                           .mesh_name = "mesh",
+                                           .node_id = "node-a"},
+                                 .stable_type = "spot",
+                                 .application_state = {7, 8, 9},
+                                 .pending_application = {turn_record_t{
+                                   4,
+                                   {},
+                                   protocol::application_payload_hwm_bytes (*canonical.application),
+                                   std::nullopt,
+                                   protocol::freeze_saved_record (canonical)}},
+                                 .timers = {{11, 100, 50, 3}}};
 
     const protocol::relocation_id_t relocation{0, 9};
     bool unmatched_binding_rejected = false;
@@ -91,8 +94,8 @@ void test_envelope_round_trip (test_context_t &test)
     test.require (unmatched_binding_rejected,
                   "an unmatched Session binding must report a protocol error");
     std::uint32_t encoded_crc = 0;
-    const auto encoded = maintenance_runtime_t::encode_envelope (
-      {frozen}, relocation, 1, {}, &encoded_crc);
+    const auto encoded =
+      maintenance_runtime_t::encode_envelope ({frozen}, relocation, 1, {}, &encoded_crc);
     test.require (!encoded.empty (), "the schema relocation envelope must encode");
     const auto envelope = read_stream (encoded, encoded.size (), encoded_crc);
     test.require (envelope.has_value (), "the schema relocation envelope must decode");
@@ -130,13 +133,14 @@ void test_envelope_round_trip (test_context_t &test)
     expected_execution.application.emplace (
       "ChatRequest", "application/json",
       std::vector<std::uint8_t>{'{', '"', 'i', 'd', '"', ':', '1', '}'});
-    test.require (materialized && materialized->size () == 1
-                    && materialized->front ().pending_application.size () == 1
-                    && materialized->front ().pending_application.front ().frozen_record
-                    && protocol::project_saved_record (
-                         *materialized->front ().pending_application.front ().frozen_record)
-                         == expected_execution,
-                  "materialized saved work must project source, reply route, target, metadata and payload");
+    test.require (
+      materialized && materialized->size () == 1
+        && materialized->front ().pending_application.size () == 1
+        && materialized->front ().pending_application.front ().frozen_record
+        && protocol::project_saved_record (
+             *materialized->front ().pending_application.front ().frozen_record)
+             == expected_execution,
+      "materialized saved work must project source, reply route, target, metadata and payload");
 
     auto unordered = frozen;
     unordered.pending_application.push_back (unordered.pending_application.front ());
@@ -144,8 +148,8 @@ void test_envelope_round_trip (test_context_t &test)
                   "encoder must reject duplicate or unordered queue sequences");
 
     auto with_retained_turn = frozen;
-    with_retained_turn.pending_application.insert (
-      with_retained_turn.pending_application.begin (), turn_record_t{3, {}});
+    with_retained_turn.pending_application.insert (with_retained_turn.pending_application.begin (),
+                                                   turn_record_t{3, {}});
     std::uint32_t retained_crc = 0;
     const auto retained_bytes = maintenance_runtime_t::encode_envelope (
       {with_retained_turn}, relocation, 1, {}, &retained_crc);
@@ -155,7 +159,8 @@ void test_envelope_round_trip (test_context_t &test)
     constexpr std::uint32_t retained_expected_crc = 0x1e64ca74;
     test.require (retained_bytes.size () == retained_size && retained_crc == retained_expected_crc,
                   "the saved-work stream must have the reference length and CRC-32C");
-    const auto retained_envelope = read_stream (retained_bytes, retained_size, retained_expected_crc);
+    const auto retained_envelope =
+      read_stream (retained_bytes, retained_size, retained_expected_crc);
     test.require (retained_envelope && retained_envelope->saved_work.size () == 1
                     && retained_envelope->saved_work.front ().order == 4,
                   "a retained turn without saved work must preserve the next saved sequence");
@@ -164,14 +169,17 @@ void test_envelope_round_trip (test_context_t &test)
     invalid_capture.operation_kind =
       ::zlink::framework::service::v1::MESH_OPERATION_KIND_UNSPECIFIED;
     auto with_invalid_capture = with_retained_turn;
-    with_invalid_capture.pending_application.front ().application_record = std::move (invalid_capture);
-    test.require (maintenance_runtime_t::encode_envelope ({with_invalid_capture}, relocation).empty (),
-                  "a saved application capture that fails to freeze must fail the envelope");
+    with_invalid_capture.pending_application.front ().application_record =
+      std::move (invalid_capture);
+    test.require (
+      maintenance_runtime_t::encode_envelope ({with_invalid_capture}, relocation).empty (),
+      "a saved application capture that fails to freeze must fail the envelope");
 
     auto with_invalid_payload = with_retained_turn;
     with_invalid_payload.pending_application.front ().payload = {0xff};
-    test.require (maintenance_runtime_t::encode_envelope ({with_invalid_payload}, relocation).empty (),
-                  "a saved payload that fails to decode must fail the envelope");
+    test.require (
+      maintenance_runtime_t::encode_envelope ({with_invalid_payload}, relocation).empty (),
+      "a saved payload that fails to decode must fail the envelope");
 
     // A two-participant aggregate: the canonical inventory order is the
     // UTF-8 authority-key byte order, so the Actor precedes the Spot.
@@ -186,10 +194,11 @@ void test_envelope_round_trip (test_context_t &test)
                                 .pending_application = {},
                                 .timers = {}};
     std::uint32_t aggregate_crc = 0;
-    const auto aggregate_encoded = maintenance_runtime_t::encode_envelope (
-      {frozen, actor}, relocation, 1, {}, &aggregate_crc);
+    const auto aggregate_encoded =
+      maintenance_runtime_t::encode_envelope ({frozen, actor}, relocation, 1, {}, &aggregate_crc);
     test.require (!aggregate_encoded.empty (), "the aggregate schema envelope must encode");
-    const auto aggregate_envelope = read_stream (aggregate_encoded, aggregate_encoded.size (), aggregate_crc);
+    const auto aggregate_envelope =
+      read_stream (aggregate_encoded, aggregate_encoded.size (), aggregate_crc);
     test.require (aggregate_envelope && aggregate_envelope->application_states.size () == 2
                     && aggregate_envelope->object.object_id == "spot-a"
                     && aggregate_envelope->saved_work.size () == 1
@@ -198,8 +207,8 @@ void test_envelope_round_trip (test_context_t &test)
     const relocation_session_binding_t binding{{actor.owner.key, actor.owner.object_generation},
                                                {0, {'s'}, 7, "session-owner", 9, {'r'}, 11}};
     std::uint32_t bound_crc = 0;
-    const auto bound_bytes = maintenance_runtime_t::encode_envelope (
-      {frozen, actor}, relocation, 1, {binding}, &bound_crc);
+    const auto bound_bytes = maintenance_runtime_t::encode_envelope ({frozen, actor}, relocation, 1,
+                                                                     {binding}, &bound_crc);
     const auto bound_envelope = read_stream (bound_bytes, bound_bytes.size (), bound_crc);
     auto expected_binding = binding.second;
     expected_binding.participant_id = 1;
@@ -221,8 +230,7 @@ void test_envelope_round_trip (test_context_t &test)
     truncated.pop_back ();
     test.require (!read_stream (truncated, encoded.size (), encoded_crc),
                   "decoder must reject a truncated stream");
-    test.require (!read_stream ({}, 0, 0),
-                  "decoder must reject an empty stream");
+    test.require (!read_stream ({}, 0, 0), "decoder must reject an empty stream");
     test.require (maintenance_runtime_t::crc32c (encoded) != 0,
                   "CRC32C must be computed for the retained payload");
 }
@@ -263,11 +271,12 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
     empty_reply.payload.clear_reply_content_type ();
     const auto empty_restored = protocol::decode_actor_join_recovery_saved_work (
       protocol::encode_actor_join_recovery_saved_work (std::move (empty_reply)));
-    test.require (empty_restored && empty_restored->payload.reply_content_type ().empty ()
-                    && empty_restored->payload.reply ().empty ()
-                    && empty_restored->header.body ().join_relocation_saved_work ().operation ().high () == 31
-                    && empty_restored->header.body ().join_relocation_saved_work ().operation ().low () == 37,
-                  "empty Join reply must preserve absent metadata and its completion operation");
+    test.require (
+      empty_restored && empty_restored->payload.reply_content_type ().empty ()
+        && empty_restored->payload.reply ().empty ()
+        && empty_restored->header.body ().join_relocation_saved_work ().operation ().high () == 31
+        && empty_restored->header.body ().join_relocation_saved_work ().operation ().low () == 37,
+      "empty Join reply must preserve absent metadata and its completion operation");
     auto typed_reply = recovery;
     typed_reply.payload.set_reply_content_type (protocol::framework_multipart_content_type_text ());
     const auto typed_restored = protocol::decode_actor_join_recovery_saved_work (
@@ -291,28 +300,29 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
       independent_recovery.header.mutable_body ()->mutable_join_relocation_saved_work ();
     independent_body->mutable_handoff_id ()->set_high (independent_handoff.high);
     independent_body->mutable_handoff_id ()->set_low (independent_handoff.low);
-    independent_recovery.payload.mutable_metadata ()->set_reservation_token ("target-issued-reservation");
+    independent_recovery.payload.mutable_metadata ()->set_reservation_token (
+      "target-issued-reservation");
     independent_recovery.payload.mutable_metadata ()->set_reserved_payload_bytes (97);
     const auto independently_issued = protocol::decode_actor_join_recovery_saved_work (
       protocol::encode_actor_join_recovery_saved_work (independent_recovery));
     test.require (independently_issued && *independently_issued == independent_recovery,
                   "ZLJR must preserve independently issued handoff and admission values");
 
-    frozen_object_state_t actor{.owner = {object_kind_t::actor, "actor-a", 7, 11, "mesh", "src"},
-                                .stable_type = "sample.Actor",
-                                .application_state = {1, 2, 3},
-                                .pending_application = {turn_record_t{
-                                  1, {}, std::nullopt, std::nullopt, protocol::freeze_saved_record (frozen)}},
-                                .timers = {}};
+    frozen_object_state_t actor{
+      .owner = {object_kind_t::actor, "actor-a", 7, 11, "mesh", "src"},
+      .stable_type = "sample.Actor",
+      .application_state = {1, 2, 3},
+      .pending_application = {turn_record_t{
+        1, {}, std::nullopt, std::nullopt, protocol::freeze_saved_record (frozen)}},
+      .timers = {}};
     std::uint32_t envelope_crc = 0;
-    const auto envelope_bytes = maintenance_runtime_t::encode_envelope (
-      {actor}, relocation, 42, {}, &envelope_crc);
+    const auto envelope_bytes =
+      maintenance_runtime_t::encode_envelope ({actor}, relocation, 42, {}, &envelope_crc);
     const auto envelope = read_stream (envelope_bytes, envelope_bytes.size (), envelope_crc);
     test.require (
       envelope && envelope->application_version == 42 && envelope->saved_work.size () == 1
-        && protocol::decode_actor_join_recovery_saved_work (
-             protocol::project_saved_record (std::get<protocol::stored_frozen_record_t> (
-               envelope->saved_work.front ().record))),
+        && protocol::decode_actor_join_recovery_saved_work (protocol::project_saved_record (
+          std::get<protocol::stored_frozen_record_t> (envelope->saved_work.front ().record))),
       "Join relocation must carry descriptor applicationVersion and one canonical ZLJR record");
     test.require (envelope && protocol::encode_relocation_envelope (*envelope) == envelope_bytes,
                   "the stream writer must preserve the validated Join frame bytes");
@@ -320,53 +330,51 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
     // protoc --encode produced the Root, ApplicationState and SavedWork headers.
     // The Join attachment puts separately encoded reply fields before metadata and request.
     constexpr std::uint8_t reordered_join_stream[] = {
-      0x29, 0x12, 0x27, 0x0a, 0x12, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-      0x11, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x0f, 0x0a, 0x0d, 0x0a,
-      0x07, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x2d, 0x61, 0x10, 0x07, 0x18, 0x0b, 0x18, 0x54,
-      0x04, 0x1a, 0x02, 0x08, 0x01, 0xbe, 0x01, 0x08, 0xeb, 0x01, 0x22, 0xb8, 0x01, 0x08,
-      0x01, 0x10, 0x01, 0x1a, 0xb1, 0x01, 0x0a, 0x1b, 0x0a, 0x19, 0x0a, 0x03, 0x73, 0x72,
-      0x63, 0x11, 0x0d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1a, 0x07, 0x6f, 0x77,
-      0x6e, 0x65, 0x72, 0x2d, 0x61, 0x20, 0x11, 0x32, 0x91, 0x01, 0x7a, 0x8e, 0x01, 0x0a,
-      0x12, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11, 0x02, 0x00, 0x00,
-      0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x12, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
-      0x00, 0x00, 0x11, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1a, 0x0b, 0x09,
-      0x1f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x25, 0x22, 0x57, 0x0a, 0x22,
-      0x5f, 0x5f, 0x7a, 0x6c, 0x69, 0x6e, 0x6b, 0x2e, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x2e,
-      0x72, 0x6f, 0x75, 0x74, 0x65, 0x64, 0x5f, 0x6a, 0x6f, 0x69, 0x6e, 0x2e, 0x72, 0x65,
-      0x63, 0x6f, 0x76, 0x65, 0x72, 0x79, 0x12, 0x31, 0x61, 0x70, 0x70, 0x6c, 0x69, 0x63,
-      0x61, 0x74, 0x69, 0x6f, 0x6e, 0x2f, 0x78, 0x2d, 0x7a, 0x6c, 0x69, 0x6e, 0x6b, 0x2d,
-      0x61, 0x63, 0x74, 0x6f, 0x72, 0x2d, 0x72, 0x6f, 0x75, 0x74, 0x65, 0x64, 0x2d, 0x6a,
-      0x6f, 0x69, 0x6e, 0x2d, 0x72, 0x65, 0x63, 0x6f, 0x76, 0x65, 0x72, 0x79, 0x2d, 0x76,
-      0x32, 0x1a, 0x10, 0x61, 0x70, 0x70, 0x6c, 0x69, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e,
-      0x2f, 0x6a, 0x73, 0x6f, 0x6e, 0x22, 0x02, 0x5b, 0x5d, 0x0a, 0xce, 0x01, 0x0a, 0x07,
-      0x61, 0x63, 0x74, 0x6f, 0x72, 0x2d, 0x61, 0x12, 0x0c, 0x73, 0x61, 0x6d, 0x70, 0x6c,
-      0x65, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x1a, 0x0b, 0x73, 0x6f, 0x75, 0x72, 0x63,
-      0x65, 0x2d, 0x73, 0x70, 0x6f, 0x74, 0x20, 0x07, 0x28, 0x0b, 0x30, 0x11, 0x3a, 0x2f,
-      0x61, 0x70, 0x70, 0x6c, 0x69, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x2f, 0x76, 0x6e,
-      0x64, 0x2e, 0x7a, 0x6c, 0x69, 0x6e, 0x6b, 0x2e, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x2d,
-      0x72, 0x65, 0x6c, 0x6f, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x2e, 0x73, 0x6e, 0x61,
-      0x70, 0x73, 0x68, 0x6f, 0x74, 0x42, 0x10, 0x61, 0x70, 0x70, 0x6c, 0x69, 0x63, 0x61,
-      0x74, 0x69, 0x6f, 0x6e, 0x2f, 0x6a, 0x73, 0x6f, 0x6e, 0x4a, 0x0b, 0x72, 0x65, 0x73,
-      0x65, 0x72, 0x76, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x50, 0x02, 0x5a, 0x0b, 0x74, 0x61,
-      0x72, 0x67, 0x65, 0x74, 0x2d, 0x73, 0x70, 0x6f, 0x74, 0x62, 0x03, 0x64, 0x73, 0x74,
-      0x69, 0x13, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x70, 0x17, 0x78, 0x0c, 0x80,
-      0x01, 0x1d, 0x8a, 0x01, 0x23, 0x0a, 0x07, 0x6f, 0x77, 0x6e, 0x65, 0x72, 0x2d, 0x61,
-      0x10, 0x11, 0x1a, 0x03, 0x73, 0x72, 0x63, 0x21, 0x0d, 0x00, 0x00, 0x00, 0x00, 0x00,
-      0x00, 0x00, 0x2a, 0x08, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x2d, 0x76, 0x31, 0x91, 0x01,
-      0x0d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x02, 0x7b, 0x7d,
+      0x29, 0x12, 0x27, 0x0a, 0x12, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11,
+      0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x0f, 0x0a, 0x0d, 0x0a, 0x07, 0x61,
+      0x63, 0x74, 0x6f, 0x72, 0x2d, 0x61, 0x10, 0x07, 0x18, 0x0b, 0x18, 0x54, 0x04, 0x1a, 0x02,
+      0x08, 0x01, 0xbe, 0x01, 0x08, 0xeb, 0x01, 0x22, 0xb8, 0x01, 0x08, 0x01, 0x10, 0x01, 0x1a,
+      0xb1, 0x01, 0x0a, 0x1b, 0x0a, 0x19, 0x0a, 0x03, 0x73, 0x72, 0x63, 0x11, 0x0d, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x1a, 0x07, 0x6f, 0x77, 0x6e, 0x65, 0x72, 0x2d, 0x61, 0x20,
+      0x11, 0x32, 0x91, 0x01, 0x7a, 0x8e, 0x01, 0x0a, 0x12, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x11, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x12, 0x09,
+      0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x1a, 0x0b, 0x09, 0x1f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x25,
+      0x22, 0x57, 0x0a, 0x22, 0x5f, 0x5f, 0x7a, 0x6c, 0x69, 0x6e, 0x6b, 0x2e, 0x61, 0x63, 0x74,
+      0x6f, 0x72, 0x2e, 0x72, 0x6f, 0x75, 0x74, 0x65, 0x64, 0x5f, 0x6a, 0x6f, 0x69, 0x6e, 0x2e,
+      0x72, 0x65, 0x63, 0x6f, 0x76, 0x65, 0x72, 0x79, 0x12, 0x31, 0x61, 0x70, 0x70, 0x6c, 0x69,
+      0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x2f, 0x78, 0x2d, 0x7a, 0x6c, 0x69, 0x6e, 0x6b, 0x2d,
+      0x61, 0x63, 0x74, 0x6f, 0x72, 0x2d, 0x72, 0x6f, 0x75, 0x74, 0x65, 0x64, 0x2d, 0x6a, 0x6f,
+      0x69, 0x6e, 0x2d, 0x72, 0x65, 0x63, 0x6f, 0x76, 0x65, 0x72, 0x79, 0x2d, 0x76, 0x32, 0x1a,
+      0x10, 0x61, 0x70, 0x70, 0x6c, 0x69, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x2f, 0x6a, 0x73,
+      0x6f, 0x6e, 0x22, 0x02, 0x5b, 0x5d, 0x0a, 0xce, 0x01, 0x0a, 0x07, 0x61, 0x63, 0x74, 0x6f,
+      0x72, 0x2d, 0x61, 0x12, 0x0c, 0x73, 0x61, 0x6d, 0x70, 0x6c, 0x65, 0x2e, 0x41, 0x63, 0x74,
+      0x6f, 0x72, 0x1a, 0x0b, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x2d, 0x73, 0x70, 0x6f, 0x74,
+      0x20, 0x07, 0x28, 0x0b, 0x30, 0x11, 0x3a, 0x2f, 0x61, 0x70, 0x70, 0x6c, 0x69, 0x63, 0x61,
+      0x74, 0x69, 0x6f, 0x6e, 0x2f, 0x76, 0x6e, 0x64, 0x2e, 0x7a, 0x6c, 0x69, 0x6e, 0x6b, 0x2e,
+      0x61, 0x63, 0x74, 0x6f, 0x72, 0x2d, 0x72, 0x65, 0x6c, 0x6f, 0x63, 0x61, 0x74, 0x69, 0x6f,
+      0x6e, 0x2e, 0x73, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x42, 0x10, 0x61, 0x70, 0x70,
+      0x6c, 0x69, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x2f, 0x6a, 0x73, 0x6f, 0x6e, 0x4a, 0x0b,
+      0x72, 0x65, 0x73, 0x65, 0x72, 0x76, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x50, 0x02, 0x5a, 0x0b,
+      0x74, 0x61, 0x72, 0x67, 0x65, 0x74, 0x2d, 0x73, 0x70, 0x6f, 0x74, 0x62, 0x03, 0x64, 0x73,
+      0x74, 0x69, 0x13, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x70, 0x17, 0x78, 0x0c, 0x80,
+      0x01, 0x1d, 0x8a, 0x01, 0x23, 0x0a, 0x07, 0x6f, 0x77, 0x6e, 0x65, 0x72, 0x2d, 0x61, 0x10,
+      0x11, 0x1a, 0x03, 0x73, 0x72, 0x63, 0x21, 0x0d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x2a, 0x08, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x2d, 0x76, 0x31, 0x91, 0x01, 0x0d, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x02, 0x7b, 0x7d,
     };
     constexpr std::size_t reordered_join_attachment_size = 235;
     constexpr std::uint32_t reordered_join_crc = 0xfc210170;
-    const auto received = read_stream (reordered_join_stream, sizeof (reordered_join_stream),
-                                       reordered_join_crc);
+    const auto received =
+      read_stream (reordered_join_stream, sizeof (reordered_join_stream), reordered_join_crc);
     const auto original_attachment =
       std::span (reordered_join_stream).last (reordered_join_attachment_size);
     const std::string_view original_attachment_bytes{
       reinterpret_cast<const char *> (original_attachment.data ()), original_attachment.size ()};
-    const auto *saved = received && received->saved_work.size () == 1
-                          ? std::get_if<protocol::stored_frozen_record_t> (
-                              &received->saved_work.front ().record)
-                          : nullptr;
+    const auto *saved =
+      received && received->saved_work.size () == 1
+        ? std::get_if<protocol::stored_frozen_record_t> (&received->saved_work.front ().record)
+        : nullptr;
     test.require (
       saved && saved->join_attachment && saved->join_attachment->reply () == "[]"
         && saved->join_attachment->SerializeAsString () != original_attachment_bytes,
@@ -398,8 +406,9 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
     objects.configure_relocation_state (
       [] (const auto &, const auto &, std::stop_token)
         -> zlink::framework::task_t<frozen_object_state_t> { co_return frozen_object_state_t{}; },
-      [] (const auto &, const auto &, std::stop_token)
-        -> zlink::framework::task_t<bool> { co_return true; });
+      [] (const auto &, const auto &, std::stop_token) -> zlink::framework::task_t<bool> {
+          co_return true;
+      });
     const auto source = create_actor (objects, "invalid-join-recovery");
     auto authority = std::make_shared<settlement_authority_t> ();
     authority->preserved_authority = relocation_authority_t::source_preserved;
@@ -417,25 +426,25 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
       .target_node_routing_id = {'d', 's', 't'},
       .target_node_generation = 19,
       .application_version = 42,
-      .augment_frozen = [&] (std::vector<frozen_object_state_t> &participants) {
-          participants.front ().pending_application.push_back (
-            {1, {}, std::nullopt, std::nullopt, protocol::freeze_saved_record (invalid_work)});
-          return true;
-      },
-      .prepare_target = [&] (const auto &, const auto &)
-        -> zlink::framework::task_t<relocation_prepare_result_t> {
+      .augment_frozen =
+        [&] (std::vector<frozen_object_state_t> &participants) {
+            participants.front ().pending_application.push_back (
+              {1, {}, std::nullopt, std::nullopt, protocol::freeze_saved_record (invalid_work)});
+            return true;
+        },
+      .prepare_target =
+        [&] (const auto &, const auto &) -> zlink::framework::task_t<relocation_prepare_result_t> {
           ++target_prepares;
           co_return relocation_reason_t::restore_failed;
       },
       .abort_target_before_cutover = [] { return true; }};
-    const auto result = await_task (maintenance.relocate (
-      source, "target", {"target-owner", 2}, 1024 * 1024, digest_with (0x41), wire));
+    const auto result = await_task (maintenance.relocate (source, "target", {"target-owner", 2},
+                                                          1024 * 1024, digest_with (0x41), wire));
     test.require (result.terminal == relocation_terminal_t::blocked
                     && result.reason == relocation_reason_t::payload_bound_exceeded,
                   "invalid Join saved work must keep the writer's encode failure terminal");
     test.require (target_prepares == 0 && store->log.empty (),
                   "invalid Join saved work must fail before target preparation or a Store write");
-
 }
 
 } // namespace m6c_test

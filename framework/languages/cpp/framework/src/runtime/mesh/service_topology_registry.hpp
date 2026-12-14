@@ -198,17 +198,19 @@ class service_topology_registry_t
     peer_observer_t observe_peer (std::vector<std::uint8_t> node_routing_id,
                                   std::string endpoint = {}) const;
 
-    peer_admission_result_t admit (service_node_descriptor_t descriptor,
-                                   std::vector<std::uint8_t> connection_id,
-                                   service_liveness_registry_t::clock_t::time_point now =
-                                     service_liveness_registry_t::clock_t::now (),
-                                   protocol::service_command_t command = protocol::service_command_t::kAdmit);
-    peer_admission_result_t admit (service_node_descriptor_t descriptor,
-                                   std::vector<std::uint8_t> connection_id,
-                                   const service_node_descriptor_t &expected_descriptor,
-                                   service_liveness_registry_t::clock_t::time_point now =
-                                     service_liveness_registry_t::clock_t::now (),
-                                   protocol::service_command_t command = protocol::service_command_t::kAdmit);
+    peer_admission_result_t
+    admit (service_node_descriptor_t descriptor,
+           std::vector<std::uint8_t> connection_id,
+           service_liveness_registry_t::clock_t::time_point now =
+             service_liveness_registry_t::clock_t::now (),
+           protocol::service_command_t command = protocol::service_command_t::kAdmit);
+    peer_admission_result_t
+    admit (service_node_descriptor_t descriptor,
+           std::vector<std::uint8_t> connection_id,
+           const service_node_descriptor_t &expected_descriptor,
+           service_liveness_registry_t::clock_t::time_point now =
+             service_liveness_registry_t::clock_t::now (),
+           protocol::service_command_t command = protocol::service_command_t::kAdmit);
     bool disconnect (const std::vector<std::uint8_t> &node_routing_id,
                      const std::vector<std::uint8_t> &connection_id);
     std::vector<admitted_peer_t> peers () const;

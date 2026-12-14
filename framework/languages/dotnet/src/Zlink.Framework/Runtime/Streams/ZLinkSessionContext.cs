@@ -63,6 +63,9 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
 
     public string? LocalAddr => _stream.LocalAddr;
 
+    /// <summary>The Core-backed stream, which knows its unreliable route; null for other streams.</summary>
+    internal ZLinkManagedStream? ManagedStream => _stream as ZLinkManagedStream;
+
     public string? RemoteAddr => _stream.RemoteAddr;
 
     public IZLinkSessionClient Client => _client;
@@ -232,9 +235,18 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
         ushort bindingGeneration
     )
     {
-        // External streams expose boolean admission; native streams can retain a pending submission.
         if (_stream is not ZLinkManagedStream)
+        {
+            if (unreliableChannel is not null)
+            {
+                payload.Dispose();
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.InvalidOperation,
+                    "The current Session binding has no unreliable route."
+                );
+            }
             return Write(payload);
+        }
         await SubmitAsync(payload, header: null, unreliableChannel, bindingGeneration)
             .ConfigureAwait(false);
         return true;

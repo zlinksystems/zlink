@@ -11,6 +11,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+
 import zlink.framework.service.v1.ServiceWireV1;
 import zlink.framework.service.v1.ServiceWireV1.MetadataEntry;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
@@ -23,8 +24,10 @@ final class ZLinkInstanceSpotFrozenRecordTest {
     private static final long REQUEST_ID_HIGH = Long.MIN_VALUE;
     private static final long REQUEST_ID_LOW = 37;
     private static final long REPLY_ROUTE_ID = 41;
-    private static final MetadataFrame METADATA = MetadataFrame.newBuilder()
-            .addItems(MetadataEntry.newBuilder().setKey("k").setValue("v")).build();
+    private static final MetadataFrame METADATA =
+            MetadataFrame.newBuilder()
+                    .addItems(MetadataEntry.newBuilder().setKey("k").setValue("v"))
+                    .build();
     private static final byte[] PAYLOAD = {3, 5, 8};
 
     @ParameterizedTest
@@ -39,20 +42,23 @@ final class ZLinkInstanceSpotFrozenRecordTest {
         assertEquals(request ? REQUEST_ID_HIGH : 0, header.getOperationId().getHigh());
         assertEquals(request ? REQUEST_ID_LOW : 0, header.getOperationId().getLow());
         if (request) {
-            assertEquals(ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST,
+            assertEquals(
+                    ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST,
                     header.getOperationKind());
             assertEquals(REPLY_ROUTE_ID, header.getReplyRoute().getCase5().getReplyRouteId());
         }
         assertTrue(header.getBody().hasCase14());
         var body = header.getBody().getCase14();
         assertEquals(SOURCE_GENERATION, body.getSourceNodeGeneration());
-        assertEquals(request
+        assertEquals(
+                request
                         ? ServiceWireV1.InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST
                         : ServiceWireV1.InstanceOperationKind.INSTANCE_OPERATION_KIND_SEND,
                 body.getOperationKind());
         assertTrue(body.getRoute().hasCase1());
         var route = body.getRoute().getCase1();
-        assertEquals(RoutingId.from("target"), RoutingId.from(route.getTargetNodeRid().toByteArray()));
+        assertEquals(
+                RoutingId.from("target"), RoutingId.from(route.getTargetNodeRid().toByteArray()));
         assertEquals("room", route.getTargetSpotId());
         assertEquals(17, route.getAuthority().getObjectGeneration());
         assertEquals("target-owner", route.getAuthority().getOwnerId());
@@ -78,25 +84,55 @@ final class ZLinkInstanceSpotFrozenRecordTest {
         assertEquals(METADATA, decoded.metadataFrame());
         assertArrayEquals(PAYLOAD, decoded.payload());
 
-        var relay = zlink.framework.service.v1.ServiceWireV1.ServiceRecord.newBuilder()
-                .setRelocationData(zlink.framework.service.v1.ServiceWireV1.RelocationData.newBuilder()
-                        .setRelocation(zlink.framework.service.v1.ServiceWireV1.RelocationId.newBuilder().setHigh(1).setLow(2))
-                        .setTargetAttemptGeneration(1)
-                        .setCoordinator(zlink.framework.service.v1.ServiceWireV1.RelocationCoordinatorFence.newBuilder()
-                                .setCoordinatorOwnerId("source-owner").setCoordinatorLeaseGeneration(11)
-                                .setCoordinatorNodeRid(com.google.protobuf.ByteString.copyFrom(RoutingId.from("source").toBytes()))
-                                .setCoordinatorNodeGeneration(SOURCE_GENERATION).setExpectedAuthorityStoreVersion("store-version"))
-                        .setSenderRole(zlink.framework.service.v1.ServiceWireV1.RelocationRole.RELOCATION_ROLE_SOURCE)
-                        .setObject(zlink.framework.service.v1.ServiceWireV1.RelocationObjectIdentity.newBuilder()
-                                .setCase3(zlink.framework.service.v1.ServiceWireV1.RelocationObjectIdentity.Case3.newBuilder()
-                                        .setInstanceType("Room").setSpotId("room").setObjectGeneration(17)))
-                        .setRecord(frozen.header()))
-                .build();
-        var received = ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(relay.toByteArray()));
+        var relay =
+                zlink.framework.service.v1.ServiceWireV1.ServiceRecord.newBuilder()
+                        .setRelocationData(
+                                zlink.framework.service.v1.ServiceWireV1.RelocationData.newBuilder()
+                                        .setRelocation(
+                                                zlink.framework.service.v1.ServiceWireV1
+                                                        .RelocationId.newBuilder()
+                                                        .setHigh(1)
+                                                        .setLow(2))
+                                        .setTargetAttemptGeneration(1)
+                                        .setCoordinator(
+                                                zlink.framework.service.v1.ServiceWireV1
+                                                        .RelocationCoordinatorFence.newBuilder()
+                                                        .setCoordinatorOwnerId("source-owner")
+                                                        .setCoordinatorLeaseGeneration(11)
+                                                        .setCoordinatorNodeRid(
+                                                                com.google.protobuf.ByteString
+                                                                        .copyFrom(
+                                                                                RoutingId.from(
+                                                                                                "source")
+                                                                                        .toBytes()))
+                                                        .setCoordinatorNodeGeneration(
+                                                                SOURCE_GENERATION)
+                                                        .setExpectedAuthorityStoreVersion(
+                                                                "store-version"))
+                                        .setSenderRole(
+                                                zlink.framework.service.v1.ServiceWireV1
+                                                        .RelocationRole.RELOCATION_ROLE_SOURCE)
+                                        .setObject(
+                                                zlink.framework.service.v1.ServiceWireV1
+                                                        .RelocationObjectIdentity.newBuilder()
+                                                        .setCase3(
+                                                                zlink.framework.service.v1
+                                                                        .ServiceWireV1
+                                                                        .RelocationObjectIdentity
+                                                                        .Case3.newBuilder()
+                                                                        .setInstanceType("Room")
+                                                                        .setSpotId("room")
+                                                                        .setObjectGeneration(17)))
+                                        .setRecord(frozen.header()))
+                        .build();
+        var received =
+                ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(relay.toByteArray()));
         ZLinkServiceM6AWireCodec.validateRecord(received, 2, frozen.payload().length);
         assertArrayEquals(relay.toByteArray(), received.toByteArray());
-        assertEquals(frozen, new ZLinkServiceFrozenRecordCodec.WireRecord(
-                received.getRelocationData().getRecord(), frozen.payload().clone()));
+        assertEquals(
+                frozen,
+                new ZLinkServiceFrozenRecordCodec.WireRecord(
+                        received.getRelocationData().getRecord(), frozen.payload().clone()));
     }
 
     @ParameterizedTest
@@ -109,7 +145,8 @@ final class ZLinkInstanceSpotFrozenRecordTest {
         else invalid.setOperationId(ServiceWireV1.OperationId.newBuilder().setLow(1));
         var writer = writer();
         writer.writeApplicationState(1, false, new byte[0]);
-        var rejection = new ZLinkServiceFrozenRecordCodec.WireRecord(invalid.build(), frozen.payload());
+        var rejection =
+                new ZLinkServiceFrozenRecordCodec.WireRecord(invalid.build(), frozen.payload());
         assertThrows(IllegalArgumentException.class, () -> writer.writeSavedWork(1, 1, rejection));
         assertFalse(frozen.equals(rejection));
     }
@@ -118,8 +155,11 @@ final class ZLinkInstanceSpotFrozenRecordTest {
         return new ZLinkServiceRelocationEnvelopeCodec.Writer(
                 ServiceWireV1.RelocationId.newBuilder().setHigh(1).setLow(2).build(),
                 ServiceWireV1.RelocationObjectIdentity.newBuilder()
-                        .setCase3(ServiceWireV1.RelocationObjectIdentity.Case3.newBuilder()
-                                .setInstanceType("Room").setSpotId("room").setObjectGeneration(17))
+                        .setCase3(
+                                ServiceWireV1.RelocationObjectIdentity.Case3.newBuilder()
+                                        .setInstanceType("Room")
+                                        .setSpotId("room")
+                                        .setObjectGeneration(17))
                         .build(),
                 0);
     }
@@ -150,8 +190,9 @@ final class ZLinkInstanceSpotFrozenRecordTest {
                         request ? REQUEST_ID_HIGH : 0,
                         request ? REQUEST_ID_LOW : 0,
                         request ? REPLY_ROUTE_ID : null);
-        var payload = new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                "room-packet", "application/octet-stream", PAYLOAD);
+        var payload =
+                new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                        "room-packet", "application/octet-stream", PAYLOAD);
         return ZLinkServiceFrozenRecordCodec.encodeInstanceSpot(
                 source, operation, target, METADATA, payload);
     }

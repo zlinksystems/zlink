@@ -47,7 +47,7 @@ CommonJS in this ESM project. These files are regenerated during the build.
 ## 2. Configuring the Codec
 
 Import the generated messages and the browser entry point of `@zlink-systems/framework-codec-protobuf`.
-The server serializer entry point, `./framework`, is not used in the client.
+The package root contains the browser stream codec used by the client.
 
 ```typescript title="StreamClient/protobuf.ts"
 --8<-- "framework/languages/node/tutorial/StreamClient/protobuf.ts:protobuf-imports"

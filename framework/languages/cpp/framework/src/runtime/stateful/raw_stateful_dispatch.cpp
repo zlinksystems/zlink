@@ -18,10 +18,8 @@
 
 #include <algorithm>
 #include <cstring>
-#include <iomanip>
 #include <iterator>
 #include <limits>
-#include <sstream>
 #include <tuple>
 #include <utility>
 
@@ -86,8 +84,6 @@ namespace
 {
 
 using authority_result_t = std::pair<stateful_error_t, std::optional<accepted_record_authority_t>>;
-
-constexpr std::size_t mailbox_claim_byte_limit = 16u * 1024u * 1024u;
 
 
 class mailbox_claim_release_guard_t final
@@ -195,9 +191,10 @@ std::size_t retained_bytes (const raw_relocation_terminal_target_registration_t 
 {
     auto total = registration.request_source.owner_id.size ()
                  + registration.request_source.node_routing_id.size ();
-    return total + protocol::reply_relay_wire_size (
-                     registration.relay, registration.application_reply
-                                           ? &*registration.application_reply : nullptr);
+    return total
+           + protocol::reply_relay_wire_size (
+             registration.relay,
+             registration.application_reply ? &*registration.application_reply : nullptr);
 }
 
 }
@@ -645,8 +642,7 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
               owner.key,         owner.object_generation,      target_routing_id,
               target_generation, *target_authority_generation, target_lease_generation};
             co_return co_await _transport->send_instance_spot_follow (
-              header, target, hop, std::move (metadata),
-              std::move (*application.application));
+              header, target, hop, std::move (metadata), std::move (*application.application));
         }
         header.target.target_node_routing_id = std::move (target_routing_id);
         header.target.target_node_generation = target_generation;
@@ -674,41 +670,38 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
         co_return co_await complete_relocated_source_async (owner, sequence, relay, std::nullopt);
     }
 
-    auto complete = foundation::completion_sink_t::with_reply ([this, owner, sequence,
-                                                                operation = application.operation,
-                                                                reply_route =
-                                                                  application.reply_route_id] (
-                                                                 foundation::operation_terminal_t
-                                                                   terminal,
-                                                                 foundation::completion_payload_t
-                                                                   completion_payload) {
-        const auto *failed = completion_payload.reply_status ();
-        // A hop with no observed terminal retains the original delivery for
-        // authority settlement. An explicit application failure is a reply.
-        if (terminal != foundation::operation_terminal_t::completed && !failed)
-            return;
-        std::optional<protocol::application_payload_t> reply;
-        protocol::reply_relay_t relay{operation,
-                                      *reply_route,
-                                      {},
-                                      0,
-                                      {},
-                                      0,
-                                      sequence,
-                                      protocol::pb::REQUEST_TERMINAL_RESULT_OK,
-                                      protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
-        if (terminal == foundation::operation_terminal_t::completed) {
-            if (completion_payload.application ())
-                reply = std::move (*completion_payload.application ());
-        } else {
-            relay.terminal_result = failed->terminal_result;
-            relay.failure_code =
-              static_cast<protocol::pb::FrameworkErrorCode> (failed->failure_code);
-        }
-        auto completion = std::make_shared<task_t<bool>> (
-          complete_relocated_source_async (owner, sequence, relay, reply));
-        detail::observe_task_completion (*completion, [completion] (const result_t<bool> &) {});
-    });
+    auto complete = foundation::completion_sink_t::with_reply (
+      [this, owner, sequence, operation = application.operation,
+       reply_route =
+         application.reply_route_id] (foundation::operation_terminal_t terminal,
+                                      foundation::completion_payload_t completion_payload) {
+          const auto *failed = completion_payload.reply_status ();
+          // A hop with no observed terminal retains the original delivery for
+          // authority settlement. An explicit application failure is a reply.
+          if (terminal != foundation::operation_terminal_t::completed && !failed)
+              return;
+          std::optional<protocol::application_payload_t> reply;
+          protocol::reply_relay_t relay{operation,
+                                        *reply_route,
+                                        {},
+                                        0,
+                                        {},
+                                        0,
+                                        sequence,
+                                        protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                                        protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
+          if (terminal == foundation::operation_terminal_t::completed) {
+              if (completion_payload.application ())
+                  reply = std::move (*completion_payload.application ());
+          } else {
+              relay.terminal_result = failed->terminal_result;
+              relay.failure_code =
+                static_cast<protocol::pb::FrameworkErrorCode> (failed->failure_code);
+          }
+          auto completion = std::make_shared<task_t<bool>> (
+            complete_relocated_source_async (owner, sequence, relay, reply));
+          detail::observe_task_completion (*completion, [completion] (const result_t<bool> &) {});
+      });
     bool sent = false;
     if (owner.kind == object_kind_t::actor) {
         protocol::actor_route_fence_t target{owner.key, owner.object_generation,      {},
@@ -790,8 +783,8 @@ claimed_ingress_t claimed_ingress_t::prepare (mesh::service_mailbox_record_t &or
             const auto body = protocol::message_bytes (original.parts ()[1]);
             if (query.application_route) {
                 const auto &route = *query.application_route;
-                query.body_bytes =
-                  protocol::application_payload_hwm_bytes (route.packet_name, route.content_type, body);
+                query.body_bytes = protocol::application_payload_hwm_bytes (
+                  route.packet_name, route.content_type, body);
             }
         }
         catch (...) {
@@ -1759,16 +1752,6 @@ void raw_relocation_replay_coordinator_t::erase_terminal_target_on_lane (
     _terminal_targets.erase (target);
 }
 
-std::string
-raw_relocation_replay_coordinator_t::mailbox_owner (const std::vector<std::uint8_t> &rid)
-{
-    std::ostringstream stream;
-    stream << std::hex << std::setfill ('0');
-    for (const auto byte : rid)
-        stream << std::setw (2) << static_cast<unsigned int> (byte);
-    return stream.str ();
-}
-
 bool raw_relocation_replay_coordinator_t::register_target (
   raw_relocation_target_registration_t registration)
 {
@@ -1832,22 +1815,6 @@ bool raw_relocation_replay_coordinator_t::unregister_target (
       .get ();
 }
 
-task_t<raw_relocation_replay_result_t> raw_relocation_replay_coordinator_t::pump_one ()
-{
-    const auto local = _transport->topology ().local_descriptor ();
-    auto claim = _transport->mailbox ().try_claim_owner (
-      mesh::service_mailbox_domain_t::infrastructure, mailbox_owner (local.node_routing_id), 1,
-      mailbox_claim_byte_limit);
-    if (!claim)
-        co_return raw_relocation_replay_result_t::no_data;
-    auto record = _transport->mailbox ().take ({claim, 0});
-    auto result = raw_relocation_replay_result_t::no_data;
-    if (record)
-        result = co_await process (*record);
-    (void) _transport->mailbox ().release (*claim);
-    co_return result;
-}
-
 task_t<raw_relocation_replay_result_t>
 raw_relocation_replay_coordinator_t::process (const mesh::service_mailbox_record_t &record)
 {
@@ -1856,18 +1823,17 @@ raw_relocation_replay_coordinator_t::process (const mesh::service_mailbox_record
     try {
         const auto header = record.service_header ();
         if (header.kind == protocol::service_command_t::kRelocationData) {
-            auto *data = std::get_if<protocol::relocation_data_t> (
-              record.relocation_control.get ());
+            auto *data =
+              std::get_if<protocol::relocation_data_t> (record.relocation_control.get ());
             co_return data ? process_data (record, *data) : raw_relocation_replay_result_t::invalid;
         }
         if (header.kind == protocol::service_command_t::kReplyRelay)
             co_return co_await process_reply_relay (
-              record,
-              protocol::read_reply_relay (record.service_control->record.reply_relay ()));
+              record, protocol::read_reply_relay (record.service_control->record.reply_relay ()));
         if (header.kind == protocol::service_command_t::kReplyRelayAck)
             co_return co_await process_reply_relay_ack (
-              record, protocol::read_reply_relay_ack (
-                        record.service_control->record.reply_relay_ack ()));
+              record,
+              protocol::read_reply_relay_ack (record.service_control->record.reply_relay_ack ()));
     }
     catch (const protocol::service_wire_error_t &) {
         co_return raw_relocation_replay_result_t::invalid;
@@ -1901,8 +1867,8 @@ raw_relocation_replay_coordinator_t::process_data (const mesh::service_mailbox_r
             if (registration.coordinator != data.coordinator
                 || record.source_routing_id != registration.relocation_source_node_routing_id
                 || record.source_node_generation != registration.relocation_source_node_generation
-                || !frozen_matches_relocation_participant (
-                     data.record.record, registration.object)) {
+                || !frozen_matches_relocation_participant (data.record.record,
+                                                           registration.object)) {
                 work.result = raw_relocation_replay_result_t::stale_fence;
                 return work;
             }
@@ -2061,10 +2027,10 @@ raw_relocation_replay_coordinator_t::retry_due_terminal_relays (clock_t::time_po
         }
         try {
             auto delivery =
-              outbound ? _transport->send_reply_relay_frames (item.key.source.node_routing_id,
-                                                               *outbound)
-                       : _transport->send_reply_relay (item.key.source.node_routing_id, item.relay,
-                                                      std::move (item.reply));
+              outbound
+                ? _transport->send_reply_relay_frames (item.key.source.node_routing_id, *outbound)
+                : _transport->send_reply_relay (item.key.source.node_routing_id, item.relay,
+                                                std::move (item.reply));
             if (co_await delivery)
                 ++sent;
         }
@@ -2096,14 +2062,14 @@ task_t<raw_relocation_replay_result_t> raw_relocation_replay_coordinator_t::proc
     if (!source)
         co_return raw_relocation_replay_result_t::stale_fence;
     const auto completed = _transport->complete_relocated_request (relay, reply);
-    const protocol::reply_relay_ack_t ack{relay.relocation,
-                                          relay.coordinator,
-                                          relay.operation,
-                                          relay.reply_route_id,
-                                          *source,
-                                          completed
-                                            ? ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED
-                                            : ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_ALREADY_TERMINAL};
+    const protocol::reply_relay_ack_t ack{
+      relay.relocation,
+      relay.coordinator,
+      relay.operation,
+      relay.reply_route_id,
+      *source,
+      completed ? ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED
+                : ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_ALREADY_TERMINAL};
     try {
         if (!(co_await _transport->send_reply_relay_ack (record.source_routing_id, ack)))
             co_return raw_relocation_replay_result_t::transport_failed;

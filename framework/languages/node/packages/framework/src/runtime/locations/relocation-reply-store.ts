@@ -238,7 +238,8 @@ export class RelocationReplyStore {
               {
                 kind: 'put',
                 key,
-                bytes: replacement === row ? read.value.bytes : encodeRelocationReplyRecord(replacement),
+                bytes:
+                  replacement === row ? read.value.bytes : encodeRelocationReplyRecord(replacement),
                 retentionMs
               }
             ]
@@ -261,7 +262,10 @@ export class RelocationReplyStore {
 }
 
 function observeScannedReplyDataLost(storeKey: string, error: unknown): void {
-  if (!(error instanceof ZLinkFrameworkException) || error.kind !== ZLinkFrameworkErrorKind.DataLost)
+  if (
+    !(error instanceof ZLinkFrameworkException) ||
+    error.kind !== ZLinkFrameworkErrorKind.DataLost
+  )
     throw error;
   logDiagnostic(undefined, 'error', 'location', 'relocation_reply_data_lost', {
     detail: { storeKey },

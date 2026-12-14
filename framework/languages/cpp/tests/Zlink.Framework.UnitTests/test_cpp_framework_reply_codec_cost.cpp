@@ -32,10 +32,10 @@ void verify_reply_header_cost ()
     const auto encoding = tests::measure_allocations (encode);
     std::vector<zlink::message_t> frames;
     frames.push_back (zlink::message_t::from (encoded));
-    const auto decoded =
-      std::get<wire::reply_header_t> (wire::complete_service_infrastructure_reply (
-                                      wire::service_command_t::kBoundSessionClose, 7, std::move (frames))
-                                      .value);
+    const auto decoded = std::get<wire::reply_header_t> (
+      wire::complete_service_infrastructure_reply (wire::service_command_t::kBoundSessionClose, 7,
+                                                   std::move (frames))
+        .value);
     require (encoded == golden && decoded.correlation == 7,
              "reply header wire representation changed");
     std::cout << "reply-header count=" << encoding.count << " bytes=" << encoding.bytes

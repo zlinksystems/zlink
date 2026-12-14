@@ -5,6 +5,7 @@ import com.google.protobuf.ByteString;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
+
 import zlink.framework.service.v1.ServiceWireV1;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
@@ -38,15 +39,17 @@ public final class ZLinkServiceFrozenRecordCodec {
         }
 
         public int size() {
-            int headerSize = receivedHeader == null ? header.getSerializedSize() : receivedHeader.size();
+            int headerSize =
+                    receivedHeader == null ? header.getSerializedSize() : receivedHeader.size();
             return Math.addExact(headerSize, payload == null ? 0 : payload.length);
         }
 
         @Override
         public boolean equals(Object other) {
-            return this == other || other instanceof WireRecord record
-                    && header.equals(record.header)
-                    && Arrays.equals(payload, record.payload);
+            return this == other
+                    || other instanceof WireRecord record
+                            && header.equals(record.header)
+                            && Arrays.equals(payload, record.payload);
         }
 
         @Override
@@ -81,7 +84,8 @@ public final class ZLinkServiceFrozenRecordCodec {
         if (body.hasCase14()) {
             var activation = body.getCase14();
             if (!activation.getRoute().hasCase1()) {
-                throw new IllegalArgumentException("accepted Instance Spot record has no Ready fence");
+                throw new IllegalArgumentException(
+                        "accepted Instance Spot record has no Ready fence");
             }
             var route = activation.getRoute().getCase1();
             spotId = route.getTargetSpotId();
@@ -104,12 +108,20 @@ public final class ZLinkServiceFrozenRecordCodec {
         Source source = source(header.getSource());
         var id = header.getOperationId();
         return new DecodedSpot(
-                source.nodeRid(), source.nodeGeneration(), source.ownerId(),
-                source.ownerLeaseGeneration(), source.spotId(), id.getHigh(), id.getLow(),
+                source.nodeRid(),
+                source.nodeGeneration(),
+                source.ownerId(),
+                source.ownerLeaseGeneration(),
+                source.spotId(),
+                id.getHigh(),
+                id.getLow(),
                 replyRoute(header.getReplyRoute()),
                 header.getMetadata(),
-                descriptor.getPacketName(), descriptor.getContentType(), record.payload(),
-                spotId, generation);
+                descriptor.getPacketName(),
+                descriptor.getContentType(),
+                record.payload(),
+                spotId,
+                generation);
     }
 
     public static DecodedActor decodeActor(WireRecord record) {
@@ -131,11 +143,23 @@ public final class ZLinkServiceFrozenRecordCodec {
         Source source = source(header.getSource());
         var id = header.getOperationId();
         return new DecodedActor(
-                target.getActorId(), source.nodeRid(), source.nodeGeneration(), source.ownerId(),
-                source.ownerLeaseGeneration(), source.sessionRid(), source.bindingGeneration(),
-                source.sessionSequence(), id.getHigh(), id.getLow(),
-                replyRoute(header.getReplyRoute()), metadata, hop, descriptor.getPacketName(),
-                descriptor.getContentType(), record.payload(), target.getActorObjectGeneration());
+                target.getActorId(),
+                source.nodeRid(),
+                source.nodeGeneration(),
+                source.ownerId(),
+                source.ownerLeaseGeneration(),
+                source.sessionRid(),
+                source.bindingGeneration(),
+                source.sessionSequence(),
+                id.getHigh(),
+                id.getLow(),
+                replyRoute(header.getReplyRoute()),
+                metadata,
+                hop,
+                descriptor.getPacketName(),
+                descriptor.getContentType(),
+                record.payload(),
+                target.getActorObjectGeneration());
     }
 
     public static WireRecord encodeSpot(
@@ -145,29 +169,40 @@ public final class ZLinkServiceFrozenRecordCodec {
             MetadataFrame metadata,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
         var target = operation.target();
-        var route = ServiceWireV1.SpotRouteFence.newBuilder()
-                .setSpotId(target.spotId())
-                .setSpotObjectGeneration(target.spotGeneration())
-                .setTargetNodeRid(rid(target.targetNodeRid()))
-                .setTargetNodeGeneration(target.targetNodeGeneration())
-                .setExpectedAuthorityOwnerGeneration(target.authorityOwnerGeneration())
-                .setExpectedOwnerLeaseGeneration(targetOwner.ownerLeaseGeneration());
-        var header = header(sourceIdentity(source, operation.sourceSpotId(), null, null),
-                metadata,
-                operation.operationHigh(), operation.operationLow());
+        var route =
+                ServiceWireV1.SpotRouteFence.newBuilder()
+                        .setSpotId(target.spotId())
+                        .setSpotObjectGeneration(target.spotGeneration())
+                        .setTargetNodeRid(rid(target.targetNodeRid()))
+                        .setTargetNodeGeneration(target.targetNodeGeneration())
+                        .setExpectedAuthorityOwnerGeneration(target.authorityOwnerGeneration())
+                        .setExpectedOwnerLeaseGeneration(targetOwner.ownerLeaseGeneration());
+        var header =
+                header(
+                        sourceIdentity(source, operation.sourceSpotId(), null, null),
+                        metadata,
+                        operation.operationHigh(),
+                        operation.operationLow());
         var body = ServiceWireV1.FrozenRecordBody.newBuilder();
         if (operation.request()) {
-            header.setOperationKind(ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_SPOT_REQUEST);
+            header.setOperationKind(
+                    ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_SPOT_REQUEST);
             if (operation.correlation() != null) {
-                header.setReplyRoute(ServiceWireV1.FrozenReplyRoute.newBuilder()
-                        .setCase3(ServiceWireV1.FrozenReplyRoute.Case3.newBuilder()
-                                .setReplyRouteId(operation.correlation())));
+                header.setReplyRoute(
+                        ServiceWireV1.FrozenReplyRoute.newBuilder()
+                                .setCase3(
+                                        ServiceWireV1.FrozenReplyRoute.Case3.newBuilder()
+                                                .setReplyRouteId(operation.correlation())));
             }
-            body.setCase6(ServiceWireV1.FrozenRecordBody.Case6.newBuilder()
-                    .setTargetSpot(route).setPayloadDescriptor(payload.descriptor()));
+            body.setCase6(
+                    ServiceWireV1.FrozenRecordBody.Case6.newBuilder()
+                            .setTargetSpot(route)
+                            .setPayloadDescriptor(payload.descriptor()));
         } else {
-            body.setCase5(ServiceWireV1.FrozenRecordBody.Case5.newBuilder()
-                    .setTargetSpot(route).setPayloadDescriptor(payload.descriptor()));
+            body.setCase5(
+                    ServiceWireV1.FrozenRecordBody.Case5.newBuilder()
+                            .setTargetSpot(route)
+                            .setPayloadDescriptor(payload.descriptor()));
         }
         return encode(header.setBody(body), payload);
     }
@@ -185,38 +220,54 @@ public final class ZLinkServiceFrozenRecordCodec {
             ZLinkServiceM6BWireCodec.InstanceRouteFence target,
             MetadataFrame metadata,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
-        var route = ServiceWireV1.InstanceRouteV1.newBuilder()
-                .setCase1(ServiceWireV1.InstanceRouteV1.Case1.newBuilder()
-                        .setTargetNodeRid(rid(target.targetNodeRid()))
-                        .setTargetNodeGeneration(target.targetNodeGeneration())
-                        .setTargetSpotId(target.targetSpotId())
-                        .setInstanceIntent(operation.instanceIntent())
-                        .setAuthority(ServiceWireV1.AuthorityGenerationFence.newBuilder()
-                                .setObjectGeneration(target.objectGeneration())
-                                .setOwnerId(target.ownerId())
-                                .setAuthorityOwnerGeneration(target.authorityOwnerGeneration())
-                                .setLeaseGeneration(target.leaseGeneration())
-                                .setStoreVersion(target.storeVersion())));
-        var header = header(sourceIdentity(source, operation.sourceSpotId(), null, null),
-                metadata,
-                operation.operationHigh(), operation.operationLow());
+        var route =
+                ServiceWireV1.InstanceRouteV1.newBuilder()
+                        .setCase1(
+                                ServiceWireV1.InstanceRouteV1.Case1.newBuilder()
+                                        .setTargetNodeRid(rid(target.targetNodeRid()))
+                                        .setTargetNodeGeneration(target.targetNodeGeneration())
+                                        .setTargetSpotId(target.targetSpotId())
+                                        .setInstanceIntent(operation.instanceIntent())
+                                        .setAuthority(
+                                                ServiceWireV1.AuthorityGenerationFence.newBuilder()
+                                                        .setObjectGeneration(
+                                                                target.objectGeneration())
+                                                        .setOwnerId(target.ownerId())
+                                                        .setAuthorityOwnerGeneration(
+                                                                target.authorityOwnerGeneration())
+                                                        .setLeaseGeneration(
+                                                                target.leaseGeneration())
+                                                        .setStoreVersion(target.storeVersion())));
+        var header =
+                header(
+                        sourceIdentity(source, operation.sourceSpotId(), null, null),
+                        metadata,
+                        operation.operationHigh(),
+                        operation.operationLow());
         if (operation.replyRouteId() != null) {
-            header.setReplyRoute(ServiceWireV1.FrozenReplyRoute.newBuilder()
-                    .setCase5(ServiceWireV1.FrozenReplyRoute.Case5.newBuilder()
-                            .setReplyRouteId(operation.replyRouteId())));
+            header.setReplyRoute(
+                    ServiceWireV1.FrozenReplyRoute.newBuilder()
+                            .setCase5(
+                                    ServiceWireV1.FrozenReplyRoute.Case5.newBuilder()
+                                            .setReplyRouteId(operation.replyRouteId())));
         }
         if (operation.request()) {
             header.setOperationKind(
                     ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST);
         }
-        var body = ServiceWireV1.FrozenRecordBody.newBuilder()
-                .setCase14(ServiceWireV1.FrozenRecordBody.Case14.newBuilder()
-                        .setRoute(route)
-                        .setSourceNodeGeneration(operation.sourceNodeGeneration())
-                        .setOperationKind(operation.request()
-                                ? ServiceWireV1.InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST
-                                : ServiceWireV1.InstanceOperationKind.INSTANCE_OPERATION_KIND_SEND)
-                        .setPayloadDescriptor(payload.descriptor()));
+        var body =
+                ServiceWireV1.FrozenRecordBody.newBuilder()
+                        .setCase14(
+                                ServiceWireV1.FrozenRecordBody.Case14.newBuilder()
+                                        .setRoute(route)
+                                        .setSourceNodeGeneration(operation.sourceNodeGeneration())
+                                        .setOperationKind(
+                                                operation.request()
+                                                        ? ServiceWireV1.InstanceOperationKind
+                                                                .INSTANCE_OPERATION_KIND_REQUEST
+                                                        : ServiceWireV1.InstanceOperationKind
+                                                                .INSTANCE_OPERATION_KIND_SEND)
+                                        .setPayloadDescriptor(payload.descriptor()));
         return encode(header.setBody(body), payload);
     }
 
@@ -227,34 +278,46 @@ public final class ZLinkServiceFrozenRecordCodec {
             Map<String, String> metadata,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
         var target = operation.target();
-        var route = ServiceWireV1.ActorRouteFence.newBuilder()
-                .setActorId(target.actor().actorId())
-                .setActorObjectGeneration(target.actor().generation())
-                .setTargetNodeRid(rid(target.actor().nodeRid()))
-                .setTargetNodeGeneration(target.targetNodeGeneration())
-                .setExpectedAuthorityOwnerGeneration(target.authorityOwnerGeneration())
-                .setExpectedOwnerLeaseGeneration(targetOwner.ownerLeaseGeneration());
+        var route =
+                ServiceWireV1.ActorRouteFence.newBuilder()
+                        .setActorId(target.actor().actorId())
+                        .setActorObjectGeneration(target.actor().generation())
+                        .setTargetNodeRid(rid(target.actor().nodeRid()))
+                        .setTargetNodeGeneration(target.targetNodeGeneration())
+                        .setExpectedAuthorityOwnerGeneration(target.authorityOwnerGeneration())
+                        .setExpectedOwnerLeaseGeneration(targetOwner.ownerLeaseGeneration());
         var actor = operation.sourceActor();
         if (actor == null && operation.boundSession() != null) {
-            actor = new ZLinkServiceM6BWireCodec.ActorIdentity(
-                    target.actor().actorId(), target.actor().generation());
+            actor =
+                    new ZLinkServiceM6BWireCodec.ActorIdentity(
+                            target.actor().actorId(), target.actor().generation());
         }
-        var header = header(sourceIdentity(source, null, actor, operation.boundSession()),
-                actorMetadata(metadata, operation.messageFollowHopCount()),
-                operation.operationHigh(), operation.operationLow());
+        var header =
+                header(
+                        sourceIdentity(source, null, actor, operation.boundSession()),
+                        actorMetadata(metadata, operation.messageFollowHopCount()),
+                        operation.operationHigh(),
+                        operation.operationLow());
         var body = ServiceWireV1.FrozenRecordBody.newBuilder();
         if (operation.request()) {
-            header.setOperationKind(ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_REQUEST);
+            header.setOperationKind(
+                    ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_REQUEST);
             if (operation.correlation() != null) {
-                header.setReplyRoute(ServiceWireV1.FrozenReplyRoute.newBuilder()
-                        .setCase4(ServiceWireV1.FrozenReplyRoute.Case4.newBuilder()
-                                .setReplyRouteId(operation.correlation())));
+                header.setReplyRoute(
+                        ServiceWireV1.FrozenReplyRoute.newBuilder()
+                                .setCase4(
+                                        ServiceWireV1.FrozenReplyRoute.Case4.newBuilder()
+                                                .setReplyRouteId(operation.correlation())));
             }
-            body.setCase10(ServiceWireV1.FrozenRecordBody.Case10.newBuilder()
-                    .setTargetActor(route).setPayloadDescriptor(payload.descriptor()));
+            body.setCase10(
+                    ServiceWireV1.FrozenRecordBody.Case10.newBuilder()
+                            .setTargetActor(route)
+                            .setPayloadDescriptor(payload.descriptor()));
         } else {
-            body.setCase9(ServiceWireV1.FrozenRecordBody.Case9.newBuilder()
-                    .setTargetActor(route).setPayloadDescriptor(payload.descriptor()));
+            body.setCase9(
+                    ServiceWireV1.FrozenRecordBody.Case9.newBuilder()
+                            .setTargetActor(route)
+                            .setPayloadDescriptor(payload.descriptor()));
         }
         return encode(header.setBody(body), payload);
     }
@@ -297,7 +360,8 @@ public final class ZLinkServiceFrozenRecordCodec {
         }
     }
 
-    private static ServiceWireV1.MetadataFrame actorMetadata(Map<String, String> metadata, int hop) {
+    private static ServiceWireV1.MetadataFrame actorMetadata(
+            Map<String, String> metadata, int hop) {
         requireActorMessageFollowHopCount(hop);
         if (metadata.containsKey(MESSAGE_FOLLOW_HOP_METADATA_KEY)) {
             throw new IllegalArgumentException("reserved frozen Actor Message Follow metadata key");
@@ -309,13 +373,17 @@ public final class ZLinkServiceFrozenRecordCodec {
     }
 
     private static ServiceWireV1.FrozenRecord.Builder header(
-            ServiceWireV1.FrozenSourceIdentity source, ServiceWireV1.MetadataFrame metadata,
-            long operationHigh, long operationLow) {
+            ServiceWireV1.FrozenSourceIdentity source,
+            ServiceWireV1.MetadataFrame metadata,
+            long operationHigh,
+            long operationLow) {
         var header = ServiceWireV1.FrozenRecord.newBuilder().setSource(source);
         setMetadata(header, metadata);
         if (operationHigh != 0 || operationLow != 0) {
-            header.setOperationId(ServiceWireV1.OperationId.newBuilder()
-                    .setHigh(operationHigh).setLow(operationLow));
+            header.setOperationId(
+                    ServiceWireV1.OperationId.newBuilder()
+                            .setHigh(operationHigh)
+                            .setLow(operationLow));
         }
         return header;
     }
@@ -327,7 +395,8 @@ public final class ZLinkServiceFrozenRecordCodec {
     }
 
     private static WireRecord encode(
-            ServiceWireV1.FrozenRecord.Builder header, ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
+            ServiceWireV1.FrozenRecord.Builder header,
+            ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
         var record = header.build();
         requireValid(ServiceWireValidator.validate(record));
         return new WireRecord(record, payload.payload());
@@ -335,7 +404,8 @@ public final class ZLinkServiceFrozenRecordCodec {
 
     private static void requireValid(ServiceWireValidator.ValidationError error) {
         if (error != null) {
-            throw new ZLinkServiceWireException("invalid frozen record " + error.rule() + " at " + error.field());
+            throw new ZLinkServiceWireException(
+                    "invalid frozen record " + error.rule() + " at " + error.field());
         }
     }
 
@@ -350,27 +420,41 @@ public final class ZLinkServiceFrozenRecordCodec {
         String owner = source.ownerId();
         long lease = source.ownerLeaseGeneration();
         if (session != null) {
-            result.setCase4(ServiceWireV1.FrozenSourceIdentity.Case4.newBuilder()
-                    .setSourceNodeRid(rid).setSourceNodeGeneration(generation)
-                    .setSourceOwnerId(owner).setSourceOwnerLeaseGeneration(lease)
-                    .setSourceActorId(actor.actorId()).setSourceActorObjectGeneration(actor.generation())
-                    .setSourceSessionRid(rid(session.sourceSessionRid()))
-                    .setSourceBindingGeneration(session.sourceBindingGeneration())
-                    .setSourceSessionSequence(session.sourceSessionSequence()));
+            result.setCase4(
+                    ServiceWireV1.FrozenSourceIdentity.Case4.newBuilder()
+                            .setSourceNodeRid(rid)
+                            .setSourceNodeGeneration(generation)
+                            .setSourceOwnerId(owner)
+                            .setSourceOwnerLeaseGeneration(lease)
+                            .setSourceActorId(actor.actorId())
+                            .setSourceActorObjectGeneration(actor.generation())
+                            .setSourceSessionRid(rid(session.sourceSessionRid()))
+                            .setSourceBindingGeneration(session.sourceBindingGeneration())
+                            .setSourceSessionSequence(session.sourceSessionSequence()));
         } else if (actor != null) {
-            result.setCase3(ServiceWireV1.FrozenSourceIdentity.Case3.newBuilder()
-                    .setSourceNodeRid(rid).setSourceNodeGeneration(generation)
-                    .setSourceOwnerId(owner).setSourceOwnerLeaseGeneration(lease)
-                    .setSourceActorId(actor.actorId()).setSourceActorObjectGeneration(actor.generation()));
+            result.setCase3(
+                    ServiceWireV1.FrozenSourceIdentity.Case3.newBuilder()
+                            .setSourceNodeRid(rid)
+                            .setSourceNodeGeneration(generation)
+                            .setSourceOwnerId(owner)
+                            .setSourceOwnerLeaseGeneration(lease)
+                            .setSourceActorId(actor.actorId())
+                            .setSourceActorObjectGeneration(actor.generation()));
         } else if (spotId != null && !spotId.isBlank()) {
-            result.setCase2(ServiceWireV1.FrozenSourceIdentity.Case2.newBuilder()
-                    .setSourceNodeRid(rid).setSourceNodeGeneration(generation)
-                    .setSourceOwnerId(owner).setSourceOwnerLeaseGeneration(lease)
-                    .setSourceSpotId(spotId));
+            result.setCase2(
+                    ServiceWireV1.FrozenSourceIdentity.Case2.newBuilder()
+                            .setSourceNodeRid(rid)
+                            .setSourceNodeGeneration(generation)
+                            .setSourceOwnerId(owner)
+                            .setSourceOwnerLeaseGeneration(lease)
+                            .setSourceSpotId(spotId));
         } else {
-            result.setCase1(ServiceWireV1.FrozenSourceIdentity.Case1.newBuilder()
-                    .setSourceNodeRid(rid).setSourceNodeGeneration(generation)
-                    .setSourceOwnerId(owner).setSourceOwnerLeaseGeneration(lease));
+            result.setCase1(
+                    ServiceWireV1.FrozenSourceIdentity.Case1.newBuilder()
+                            .setSourceNodeRid(rid)
+                            .setSourceNodeGeneration(generation)
+                            .setSourceOwnerId(owner)
+                            .setSourceOwnerLeaseGeneration(lease));
         }
         return result.build();
     }
@@ -379,28 +463,43 @@ public final class ZLinkServiceFrozenRecordCodec {
         return switch (identity.getSelectedCaseCase()) {
             case CASE_1 -> {
                 var value = identity.getCase1();
-                yield new Source(value.getSourceNodeRid(), value.getSourceNodeGeneration(),
-                        value.getSourceOwnerId(), value.getSourceOwnerLeaseGeneration());
+                yield new Source(
+                        value.getSourceNodeRid(),
+                        value.getSourceNodeGeneration(),
+                        value.getSourceOwnerId(),
+                        value.getSourceOwnerLeaseGeneration());
             }
             case CASE_2 -> {
                 var value = identity.getCase2();
-                yield new Source(RoutingId.from(value.getSourceNodeRid().toByteArray()),
-                        value.getSourceNodeGeneration(), value.getSourceOwnerId(),
-                        value.getSourceOwnerLeaseGeneration(), Optional.of(value.getSourceSpotId()),
-                        null, 0, 0);
+                yield new Source(
+                        RoutingId.from(value.getSourceNodeRid().toByteArray()),
+                        value.getSourceNodeGeneration(),
+                        value.getSourceOwnerId(),
+                        value.getSourceOwnerLeaseGeneration(),
+                        Optional.of(value.getSourceSpotId()),
+                        null,
+                        0,
+                        0);
             }
             case CASE_3 -> {
                 var value = identity.getCase3();
-                yield new Source(value.getSourceNodeRid(), value.getSourceNodeGeneration(),
-                        value.getSourceOwnerId(), value.getSourceOwnerLeaseGeneration());
+                yield new Source(
+                        value.getSourceNodeRid(),
+                        value.getSourceNodeGeneration(),
+                        value.getSourceOwnerId(),
+                        value.getSourceOwnerLeaseGeneration());
             }
             case CASE_4 -> {
                 var value = identity.getCase4();
-                yield new Source(RoutingId.from(value.getSourceNodeRid().toByteArray()),
-                        value.getSourceNodeGeneration(), value.getSourceOwnerId(),
-                        value.getSourceOwnerLeaseGeneration(), Optional.empty(),
+                yield new Source(
+                        RoutingId.from(value.getSourceNodeRid().toByteArray()),
+                        value.getSourceNodeGeneration(),
+                        value.getSourceOwnerId(),
+                        value.getSourceOwnerLeaseGeneration(),
+                        Optional.empty(),
                         RoutingId.from(value.getSourceSessionRid().toByteArray()),
-                        value.getSourceBindingGeneration(), value.getSourceSessionSequence());
+                        value.getSourceBindingGeneration(),
+                        value.getSourceSessionSequence());
             }
             default -> throw new IllegalArgumentException("missing frozen source identity");
         };
@@ -473,8 +572,15 @@ public final class ZLinkServiceFrozenRecordCodec {
             long bindingGeneration,
             long sessionSequence) {
         Source(ByteString rid, long generation, String owner, long lease) {
-            this(RoutingId.from(rid.toByteArray()), generation, owner, lease, Optional.empty(),
-                    null, 0, 0);
+            this(
+                    RoutingId.from(rid.toByteArray()),
+                    generation,
+                    owner,
+                    lease,
+                    Optional.empty(),
+                    null,
+                    0,
+                    0);
         }
     }
 }

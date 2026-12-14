@@ -73,7 +73,11 @@ internal static partial class ZLinkServiceWireCodec
             {
                 Case2 = new()
                 {
-                    Relocation = new() { High = record.RelocationId.High, Low = record.RelocationId.Low },
+                    Relocation = new()
+                    {
+                        High = record.RelocationId.High,
+                        Low = record.RelocationId.Low,
+                    },
                     TargetAttemptGeneration = record.TargetAttemptGeneration,
                     Coordinator = ToWireRelocationCoordinator(record.Coordinator),
                     ParticipantId = record.ParticipantId,
@@ -105,7 +109,15 @@ internal static partial class ZLinkServiceWireCodec
     )
     {
         record = default;
-        if (!TryDecodeServiceRecord(bytes, payloadBytes.HasValue ? 2 : 1, out var wire, out error, payloadBytes))
+        if (
+            !TryDecodeServiceRecord(
+                bytes,
+                payloadBytes.HasValue ? 2 : 1,
+                out var wire,
+                out error,
+                payloadBytes
+            )
+        )
             return false;
         if (wire.ReplyRelay is not { } relay || !TryProjectReplyRelay(relay, out record))
         {
@@ -118,8 +130,13 @@ internal static partial class ZLinkServiceWireCodec
     internal static bool TryProjectReplyRelay(Pb.ReplyRelay relay, out ReplyRelayRecord record)
     {
         record = default;
-        if (relay.Context.Case2 is not { } context
-            || (relay.PayloadDescriptor is { } descriptor && !IsFrameworkMultipartDescriptor(descriptor)))
+        if (
+            relay.Context.Case2 is not { } context
+            || (
+                relay.PayloadDescriptor is { } descriptor
+                && !IsFrameworkMultipartDescriptor(descriptor)
+            )
+        )
             return false;
 
         record = new(
@@ -142,7 +159,11 @@ internal static partial class ZLinkServiceWireCodec
         {
             ReplyRelayAck = new()
             {
-                Relocation = new() { High = record.RelocationId.High, Low = record.RelocationId.Low },
+                Relocation = new()
+                {
+                    High = record.RelocationId.High,
+                    Low = record.RelocationId.Low,
+                },
                 Coordinator = ToWireRelocationCoordinator(record.Coordinator),
                 Operation = new() { High = record.OperationId.High, Low = record.OperationId.Low },
                 ReplyRouteId = record.ReplyRouteId,
@@ -153,10 +174,15 @@ internal static partial class ZLinkServiceWireCodec
                     SourceNodeRid = ByteString.CopyFrom(record.RequestSource.NodeRid.ToBytes()),
                     SourceNodeGeneration = record.RequestSource.NodeGeneration,
                 },
-                Status = RelayAcknowledgements.ToWire((ZLinkRelocationReplyCompletionState)record.Status),
+                Status = RelayAcknowledgements.ToWire(
+                    (ZLinkRelocationReplyCompletionState)record.Status
+                ),
             },
         };
-        if (ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is { } error)
+        if (
+            ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is
+            { } error
+        )
             throw new ArgumentOutOfRangeException(nameof(record), $"{error.Rule}: {error.Field}");
         return wire.ToByteArray();
     }
@@ -175,5 +201,4 @@ internal static partial class ZLinkServiceWireCodec
             ),
             (byte)RelayAcknowledgements.FromWire(ack.Status)
         );
-
 }

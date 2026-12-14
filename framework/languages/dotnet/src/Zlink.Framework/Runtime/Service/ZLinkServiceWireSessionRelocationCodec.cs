@@ -49,8 +49,7 @@ internal static partial class ZLinkServiceWireCodec
         RelocationCoordinatorFence Coordinator,
         SessionActorRouteFenceRecord Actor,
         SessionOwnerFenceRecord Session,
-        Pb.SessionSealResult SealResult =
-            Pb.SessionSealResult.Sealed
+        Pb.SessionSealResult SealResult = Pb.SessionSealResult.Sealed
     );
 
     internal readonly record struct SessionRelocationRouteUpdateRecord(
@@ -107,139 +106,245 @@ internal static partial class ZLinkServiceWireCodec
     {
         if (record.SenderRole != ZLinkRelocationRole.Source)
             throw new ArgumentOutOfRangeException(nameof(record));
-        return EncodeInfrastructureRecord(new()
-        {
-            SessionRelocationSeal = new()
+        return EncodeInfrastructureRecord(
+            new()
             {
-                Relocation = new() { High = record.RelocationId.High, Low = record.RelocationId.Low },
-                Coordinator = ToWireRelocationCoordinator(record.Coordinator),
-                SenderRole = RelocationRoles.ToWire(record.SenderRole),
-                Actor = ToWireActorRouteFence(record.Actor.Actor.ActorId, record.Actor.Actor.ObjectGeneration,
-                    record.Actor.TargetNodeRid, record.Actor.TargetNodeGeneration,
-                    record.Actor.AuthorityOwnerGeneration, record.Actor.OwnerLeaseGeneration),
-                SessionOwnerNodeRid = ByteString.CopyFrom(record.Session.SessionOwnerNodeRid.ToBytes()),
-                SessionOwnerNodeGeneration = record.Session.SessionOwnerNodeGeneration,
-                SessionOwnerId = record.Session.SessionOwnerId,
-                SessionOwnerLeaseGeneration = record.Session.SessionOwnerLeaseGeneration,
-                SessionRid = ByteString.CopyFrom(record.Session.SessionRid.ToBytes()),
-                BindingGeneration = record.Session.BindingGeneration,
-                TargetNodeRid = ByteString.CopyFrom(record.TargetNodeRid.ToBytes()),
-                TargetNodeGeneration = record.TargetNodeGeneration,
-            },
-        });
+                SessionRelocationSeal = new()
+                {
+                    Relocation = new()
+                    {
+                        High = record.RelocationId.High,
+                        Low = record.RelocationId.Low,
+                    },
+                    Coordinator = ToWireRelocationCoordinator(record.Coordinator),
+                    SenderRole = RelocationRoles.ToWire(record.SenderRole),
+                    Actor = ToWireActorRouteFence(
+                        record.Actor.Actor.ActorId,
+                        record.Actor.Actor.ObjectGeneration,
+                        record.Actor.TargetNodeRid,
+                        record.Actor.TargetNodeGeneration,
+                        record.Actor.AuthorityOwnerGeneration,
+                        record.Actor.OwnerLeaseGeneration
+                    ),
+                    SessionOwnerNodeRid = ByteString.CopyFrom(
+                        record.Session.SessionOwnerNodeRid.ToBytes()
+                    ),
+                    SessionOwnerNodeGeneration = record.Session.SessionOwnerNodeGeneration,
+                    SessionOwnerId = record.Session.SessionOwnerId,
+                    SessionOwnerLeaseGeneration = record.Session.SessionOwnerLeaseGeneration,
+                    SessionRid = ByteString.CopyFrom(record.Session.SessionRid.ToBytes()),
+                    BindingGeneration = record.Session.BindingGeneration,
+                    TargetNodeRid = ByteString.CopyFrom(record.TargetNodeRid.ToBytes()),
+                    TargetNodeGeneration = record.TargetNodeGeneration,
+                },
+            }
+        );
     }
 
     internal static byte[] EncodeSessionRelocationSealed(SessionRelocationSealedRecord record)
     {
-        return EncodeInfrastructureRecord(new()
-        {
-            SessionRelocationSealed = new()
+        return EncodeInfrastructureRecord(
+            new()
             {
-                Relocation = new() { High = record.RelocationId.High, Low = record.RelocationId.Low },
-                Coordinator = ToWireRelocationCoordinator(record.Coordinator),
-                Actor = ToWireActorRouteFence(record.Actor.Actor.ActorId, record.Actor.Actor.ObjectGeneration,
-                    record.Actor.TargetNodeRid, record.Actor.TargetNodeGeneration,
-                    record.Actor.AuthorityOwnerGeneration, record.Actor.OwnerLeaseGeneration),
-                SessionOwnerNodeRid = ByteString.CopyFrom(record.Session.SessionOwnerNodeRid.ToBytes()),
-                SessionOwnerNodeGeneration = record.Session.SessionOwnerNodeGeneration,
-                SessionOwnerId = record.Session.SessionOwnerId,
-                SessionOwnerLeaseGeneration = record.Session.SessionOwnerLeaseGeneration,
-                SessionRid = ByteString.CopyFrom(record.Session.SessionRid.ToBytes()),
-                BindingGeneration = record.Session.BindingGeneration,
-                SealResult = record.SealResult,
-            },
-        });
+                SessionRelocationSealed = new()
+                {
+                    Relocation = new()
+                    {
+                        High = record.RelocationId.High,
+                        Low = record.RelocationId.Low,
+                    },
+                    Coordinator = ToWireRelocationCoordinator(record.Coordinator),
+                    Actor = ToWireActorRouteFence(
+                        record.Actor.Actor.ActorId,
+                        record.Actor.Actor.ObjectGeneration,
+                        record.Actor.TargetNodeRid,
+                        record.Actor.TargetNodeGeneration,
+                        record.Actor.AuthorityOwnerGeneration,
+                        record.Actor.OwnerLeaseGeneration
+                    ),
+                    SessionOwnerNodeRid = ByteString.CopyFrom(
+                        record.Session.SessionOwnerNodeRid.ToBytes()
+                    ),
+                    SessionOwnerNodeGeneration = record.Session.SessionOwnerNodeGeneration,
+                    SessionOwnerId = record.Session.SessionOwnerId,
+                    SessionOwnerLeaseGeneration = record.Session.SessionOwnerLeaseGeneration,
+                    SessionRid = ByteString.CopyFrom(record.Session.SessionRid.ToBytes()),
+                    BindingGeneration = record.Session.BindingGeneration,
+                    SealResult = record.SealResult,
+                },
+            }
+        );
     }
 
     internal static byte[] EncodeSessionRelocationRoute(SessionRelocationRouteRecord record)
     {
         if (!IsSessionRelocationRouteSender(record.SenderRole, record.Route.Action))
             throw new ArgumentOutOfRangeException(nameof(record));
-        return EncodeInfrastructureRecord(new()
-        {
-            SessionRelocationRoute = new()
+        return EncodeInfrastructureRecord(
+            new()
             {
-                Relocation = new() { High = record.RelocationId.High, Low = record.RelocationId.Low },
-                Coordinator = ToWireRelocationCoordinator(record.Coordinator),
-                SenderRole = RelocationRoles.ToWire(record.SenderRole),
-                ActorId = record.Actor.ActorId,
-                ActorObjectGeneration = record.Actor.ObjectGeneration,
-                SessionOwnerNodeRid = ByteString.CopyFrom(record.Session.SessionOwnerNodeRid.ToBytes()),
-                SessionOwnerNodeGeneration = record.Session.SessionOwnerNodeGeneration,
-                SessionOwnerId = record.Session.SessionOwnerId,
-                SessionOwnerLeaseGeneration = record.Session.SessionOwnerLeaseGeneration,
-                SessionRid = ByteString.CopyFrom(record.Session.SessionRid.ToBytes()),
-                BindingGeneration = record.Session.BindingGeneration,
-                Route = record.Route.Action == SessionRelocationRouteAction.Commit
-                    ? new() { Case1 = new()
+                SessionRelocationRoute = new()
+                {
+                    Relocation = new()
                     {
-                        PreviousAuthorityOwnerGeneration = record.Route.PreviousAuthorityOwnerGeneration,
-                        TargetAuthorityOwnerGeneration = record.Route.TargetAuthorityOwnerGeneration,
-                        TargetNodeRid = ByteString.CopyFrom(record.Route.TargetNodeRid.ToBytes()),
-                        TargetNodeGeneration = record.Route.TargetNodeGeneration,
-                        TargetOwnerLeaseGeneration = record.Route.TargetOwnerLeaseGeneration,
-                    } }
-                    : new() { Case2 = new() { CurrentAuthorityOwnerGeneration = record.Route.CurrentAuthorityOwnerGeneration } },
-            },
-        });
+                        High = record.RelocationId.High,
+                        Low = record.RelocationId.Low,
+                    },
+                    Coordinator = ToWireRelocationCoordinator(record.Coordinator),
+                    SenderRole = RelocationRoles.ToWire(record.SenderRole),
+                    ActorId = record.Actor.ActorId,
+                    ActorObjectGeneration = record.Actor.ObjectGeneration,
+                    SessionOwnerNodeRid = ByteString.CopyFrom(
+                        record.Session.SessionOwnerNodeRid.ToBytes()
+                    ),
+                    SessionOwnerNodeGeneration = record.Session.SessionOwnerNodeGeneration,
+                    SessionOwnerId = record.Session.SessionOwnerId,
+                    SessionOwnerLeaseGeneration = record.Session.SessionOwnerLeaseGeneration,
+                    SessionRid = ByteString.CopyFrom(record.Session.SessionRid.ToBytes()),
+                    BindingGeneration = record.Session.BindingGeneration,
+                    Route =
+                        record.Route.Action == SessionRelocationRouteAction.Commit
+                            ? new()
+                            {
+                                Case1 = new()
+                                {
+                                    PreviousAuthorityOwnerGeneration = record
+                                        .Route
+                                        .PreviousAuthorityOwnerGeneration,
+                                    TargetAuthorityOwnerGeneration = record
+                                        .Route
+                                        .TargetAuthorityOwnerGeneration,
+                                    TargetNodeRid = ByteString.CopyFrom(
+                                        record.Route.TargetNodeRid.ToBytes()
+                                    ),
+                                    TargetNodeGeneration = record.Route.TargetNodeGeneration,
+                                    TargetOwnerLeaseGeneration = record
+                                        .Route
+                                        .TargetOwnerLeaseGeneration,
+                                },
+                            }
+                            : new()
+                            {
+                                Case2 = new()
+                                {
+                                    CurrentAuthorityOwnerGeneration = record
+                                        .Route
+                                        .CurrentAuthorityOwnerGeneration,
+                                },
+                            },
+                },
+            }
+        );
     }
 
-    internal static SessionRelocationSealRecord ProjectSessionRelocationSeal(Pb.SessionRelocationSeal body) =>
+    internal static SessionRelocationSealRecord ProjectSessionRelocationSeal(
+        Pb.SessionRelocationSeal body
+    ) =>
         new(
             new(body.Relocation.High, body.Relocation.Low),
             ProjectRelocationCoordinator(body.Coordinator),
             RelocationRoles.FromWire(body.SenderRole),
             ProjectSessionActorFence(body.Actor),
-            new(RoutingId.From(body.SessionOwnerNodeRid.Span), body.SessionOwnerNodeGeneration, body.SessionOwnerId,
-                body.SessionOwnerLeaseGeneration, RoutingId.From(body.SessionRid.Span), body.BindingGeneration),
-            RoutingId.From(body.TargetNodeRid.Span), body.TargetNodeGeneration
+            new(
+                RoutingId.From(body.SessionOwnerNodeRid.Span),
+                body.SessionOwnerNodeGeneration,
+                body.SessionOwnerId,
+                body.SessionOwnerLeaseGeneration,
+                RoutingId.From(body.SessionRid.Span),
+                body.BindingGeneration
+            ),
+            RoutingId.From(body.TargetNodeRid.Span),
+            body.TargetNodeGeneration
         );
 
-    internal static SessionRelocationSealedRecord ProjectSessionRelocationSealed(Pb.SessionRelocationSealed body) =>
+    internal static SessionRelocationSealedRecord ProjectSessionRelocationSealed(
+        Pb.SessionRelocationSealed body
+    ) =>
         new(
             new(body.Relocation.High, body.Relocation.Low),
             ProjectRelocationCoordinator(body.Coordinator),
             ProjectSessionActorFence(body.Actor),
-            new(RoutingId.From(body.SessionOwnerNodeRid.Span), body.SessionOwnerNodeGeneration, body.SessionOwnerId,
-                body.SessionOwnerLeaseGeneration, RoutingId.From(body.SessionRid.Span), body.BindingGeneration),
+            new(
+                RoutingId.From(body.SessionOwnerNodeRid.Span),
+                body.SessionOwnerNodeGeneration,
+                body.SessionOwnerId,
+                body.SessionOwnerLeaseGeneration,
+                RoutingId.From(body.SessionRid.Span),
+                body.BindingGeneration
+            ),
             body.SealResult
         );
 
-    internal static bool TryProjectSessionRelocationRoute(Pb.SessionRelocationRoute body,
-        out SessionRelocationRouteRecord record)
+    internal static bool TryProjectSessionRelocationRoute(
+        Pb.SessionRelocationRoute body,
+        out SessionRelocationRouteRecord record
+    )
     {
         record = default;
         var role = RelocationRoles.FromWire(body.SenderRole);
-        var action = body.Route.Case1 is null ? SessionRelocationRouteAction.Abort : SessionRelocationRouteAction.Commit;
+        var action = body.Route.Case1 is null
+            ? SessionRelocationRouteAction.Abort
+            : SessionRelocationRouteAction.Commit;
         if (!IsSessionRelocationRouteSender(role, action))
             return false;
         var update = body.Route.Case1 is { } commit
-            ? SessionRelocationRouteUpdateRecord.Commit(commit.PreviousAuthorityOwnerGeneration,
-                commit.TargetAuthorityOwnerGeneration, RoutingId.From(commit.TargetNodeRid.Span),
-                commit.TargetNodeGeneration, commit.TargetOwnerLeaseGeneration)
-            : SessionRelocationRouteUpdateRecord.Abort(body.Route.Case2.CurrentAuthorityOwnerGeneration);
+            ? SessionRelocationRouteUpdateRecord.Commit(
+                commit.PreviousAuthorityOwnerGeneration,
+                commit.TargetAuthorityOwnerGeneration,
+                RoutingId.From(commit.TargetNodeRid.Span),
+                commit.TargetNodeGeneration,
+                commit.TargetOwnerLeaseGeneration
+            )
+            : SessionRelocationRouteUpdateRecord.Abort(
+                body.Route.Case2.CurrentAuthorityOwnerGeneration
+            );
         record = new(
             new(body.Relocation.High, body.Relocation.Low),
             ProjectRelocationCoordinator(body.Coordinator),
             role,
             new(body.ActorId, body.ActorObjectGeneration),
-            new(RoutingId.From(body.SessionOwnerNodeRid.Span), body.SessionOwnerNodeGeneration, body.SessionOwnerId,
-                body.SessionOwnerLeaseGeneration, RoutingId.From(body.SessionRid.Span), body.BindingGeneration),
+            new(
+                RoutingId.From(body.SessionOwnerNodeRid.Span),
+                body.SessionOwnerNodeGeneration,
+                body.SessionOwnerId,
+                body.SessionOwnerLeaseGeneration,
+                RoutingId.From(body.SessionRid.Span),
+                body.BindingGeneration
+            ),
             update
         );
         return true;
     }
 
-    private static bool IsSessionRelocationRouteSender(ZLinkRelocationRole senderRole, SessionRelocationRouteAction action) =>
-        (senderRole, action) is (ZLinkRelocationRole.Target, SessionRelocationRouteAction.Commit)
-            or (ZLinkRelocationRole.Source, SessionRelocationRouteAction.Abort);
+    private static bool IsSessionRelocationRouteSender(
+        ZLinkRelocationRole senderRole,
+        SessionRelocationRouteAction action
+    ) =>
+        (senderRole, action)
+            is
+                (ZLinkRelocationRole.Target, SessionRelocationRouteAction.Commit)
+                or
+                (ZLinkRelocationRole.Source, SessionRelocationRouteAction.Abort);
 
-    private static SessionActorRouteFenceRecord ProjectSessionActorFence(Pb.ActorRouteFence actor) =>
-        new(new(actor.ActorId, actor.ActorObjectGeneration), RoutingId.From(actor.TargetNodeRid.Span),
-            actor.TargetNodeGeneration, actor.ExpectedAuthorityOwnerGeneration, actor.ExpectedOwnerLeaseGeneration);
+    private static SessionActorRouteFenceRecord ProjectSessionActorFence(
+        Pb.ActorRouteFence actor
+    ) =>
+        new(
+            new(actor.ActorId, actor.ActorObjectGeneration),
+            RoutingId.From(actor.TargetNodeRid.Span),
+            actor.TargetNodeGeneration,
+            actor.ExpectedAuthorityOwnerGeneration,
+            actor.ExpectedOwnerLeaseGeneration
+        );
 
-    internal static Pb.ActorRouteFence ToWireActorRouteFence(string actorId, ulong generation, RoutingId nodeRid,
-        ulong nodeGeneration, ulong authorityGeneration, ulong leaseGeneration) =>
+    internal static Pb.ActorRouteFence ToWireActorRouteFence(
+        string actorId,
+        ulong generation,
+        RoutingId nodeRid,
+        ulong nodeGeneration,
+        ulong authorityGeneration,
+        ulong leaseGeneration
+    ) =>
         new()
         {
             ActorId = actorId,
@@ -250,9 +355,16 @@ internal static partial class ZLinkServiceWireCodec
             ExpectedOwnerLeaseGeneration = leaseGeneration,
         };
 
-    private static byte[] EncodeInfrastructureRecord(Pb.ServiceRecord wire, Pb.MeshOperationKind? originalOperationKind = null)
+    private static byte[] EncodeInfrastructureRecord(
+        Pb.ServiceRecord wire,
+        Pb.MeshOperationKind? originalOperationKind = null
+    )
     {
-        var context = new ValidatorContext { FrameCount = 1, OriginalOperationKind = (int?)originalOperationKind };
+        var context = new ValidatorContext
+        {
+            FrameCount = 1,
+            OriginalOperationKind = (int?)originalOperationKind,
+        };
         if (ServiceWireValidator.Validate(wire, context) is { } error)
             throw new ArgumentOutOfRangeException(nameof(wire), $"{error.Rule}: {error.Field}");
         return wire.ToByteArray();

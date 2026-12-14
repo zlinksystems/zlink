@@ -463,7 +463,10 @@ export interface ZLinkBackendMeshNode {
     options?: {
       flags?: number;
       routeFence?: import('../../foundation/service-stateful-wire-codec').ServiceActorRouteFence;
-      boundSession?: Omit<import('../../foundation/service-stateful-wire-codec').ServiceBoundSessionSource, 'sequence'> & { readonly sequence?: bigint };
+      boundSession?: Omit<
+        import('../../foundation/service-stateful-wire-codec').ServiceBoundSessionSource,
+        'sequence'
+      > & { readonly sequence?: bigint };
       relay?: import('../../foundation/service-stateful-wire-codec').ServiceActorRelay;
     }
   ): Promise<SubmitResult>;
@@ -477,7 +480,10 @@ export interface ZLinkBackendMeshNode {
       applicationMetadata?: ServiceMetadataWire;
       onAdmitted?: () => void;
       routeFence?: import('../../foundation/service-stateful-wire-codec').ServiceActorRouteFence;
-      boundSession?: Omit<import('../../foundation/service-stateful-wire-codec').ServiceBoundSessionSource, 'sequence'> & { readonly sequence?: bigint };
+      boundSession?: Omit<
+        import('../../foundation/service-stateful-wire-codec').ServiceBoundSessionSource,
+        'sequence'
+      > & { readonly sequence?: bigint };
       relay?: import('../../foundation/service-stateful-wire-codec').ServiceActorRelay;
     },
     completion?: ZLinkMeshCompletionHandler
@@ -758,7 +764,8 @@ export interface ZLinkBackendStreamSocket extends ZLinkBackendSocket {
     protocolId: bigint,
     publicAddress: string
   ): void;
-  sendUnreliable?(
+  /** False when Core reports the connection has no unreliable queue (INPROC): a failure, not a fallback. */
+  sendUnreliable(
     rid: RoutingId,
     channel: number,
     generation: number,

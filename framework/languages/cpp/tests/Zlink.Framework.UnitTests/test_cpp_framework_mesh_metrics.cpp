@@ -434,13 +434,12 @@ void complete_remote_request (mesh::raw_mesh_node_owner_t &source,
     std::promise<std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>>
       promise;
     auto completion = promise.get_future ();
-    require (
-      await_task (submit (foundation::completion_sink_t::with_reply (
-        [promise = std::move (promise)] (foundation::operation_terminal_t terminal,
-                                         foundation::completion_payload_t payload) mutable {
-            promise.set_value ({terminal, std::move (payload)});
-        }))),
-      surface + " request was not submitted");
+    require (await_task (submit (foundation::completion_sink_t::with_reply (
+               [promise = std::move (promise)] (foundation::operation_terminal_t terminal,
+                                                foundation::completion_payload_t payload) mutable {
+                   promise.set_value ({terminal, std::move (payload)});
+               }))),
+             surface + " request was not submitted");
     auto claim = claim_request (target, domain);
     require (claim && claim->records.size () == 1, surface + " request was not delivered");
 
@@ -471,8 +470,9 @@ void complete_remote_request (mesh::raw_mesh_node_owner_t &source,
                  surface + " request did not receive the expected application reply");
     } else {
         const auto &frame = payload.frame ();
-        require (frame && std::ranges::equal (protocol::message_bytes (frame.value ()),
-                                             expected.payload_view ()),
+        require (frame
+                   && std::ranges::equal (protocol::message_bytes (frame.value ()),
+                                          expected.payload_view ()),
                  surface + " request did not receive the expected reply frame");
     }
     require_metric (provider, "zlink.mesh_node.requests.inflight", "updown", "{request}",
@@ -517,8 +517,7 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
                                                         bytes ("reply")};
 
     complete_remote_request (
-      source, target, provider, "node", mesh::service_mailbox_domain_t::application,
-      reply_payload,
+      source, target, provider, "node", mesh::service_mailbox_domain_t::application, reply_payload,
       [&] (auto callback) {
           return source.request_to_node (remote.node_routing_id, request_payload, 2s,
                                          std::move (callback));
@@ -535,8 +534,7 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
     const protocol::spot_route_fence_t spot{
       "spot-1", 1, remote.node_routing_id, remote.lifecycle_generation, 1, 1};
     complete_remote_request (
-      source, target, provider, "spot", mesh::service_mailbox_domain_t::application,
-      reply_payload,
+      source, target, provider, "spot", mesh::service_mailbox_domain_t::application, reply_payload,
       [&] (auto callback) {
           return source.request_to_spot (remote.node_routing_id, "source-spot", spot,
                                          request_payload, 2s, std::move (callback));
@@ -546,8 +544,7 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
     const protocol::actor_route_fence_t actor{
       "actor-1", 1, remote.node_routing_id, remote.lifecycle_generation, 1, 1};
     complete_remote_request (
-      source, target, provider, "actor", mesh::service_mailbox_domain_t::application,
-      reply_payload,
+      source, target, provider, "actor", mesh::service_mailbox_domain_t::application, reply_payload,
       [&] (auto callback) {
           return source.request_to_actor (remote.node_routing_id, std::nullopt, actor,
                                           request_payload, 2s, std::move (callback));
@@ -589,7 +586,8 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
                                                         reply_payload);
       });
 
-    std::promise<std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>> activation_failure_promise;
+    std::promise<std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>>
+      activation_failure_promise;
     auto activation_failure = activation_failure_promise.get_future ();
     auto failed_activation = activation;
     failed_activation.operation.low = 92;

@@ -363,14 +363,23 @@ test('Entry Spot routed bound session command decodes registered channel seriali
   let dispatchHandler;
   let received;
   const contentType = 'application/x-bound-session-test';
+  const streamRuntime = new framework.ZLinkStreamBindingRuntime();
+  const frame = streamRuntime.createJsonFrameMessage(
+    protocol.ZLinkStreamMessageKind.Send,
+    'Notify',
+    new Map([['trace', 'yes']]),
+    false,
+    undefined,
+    { hello: 'world' }
+  );
+  const frameBytes = Buffer.from(frame.data());
+  frame.close();
   const serializer = {
     deserialize(payload) {
       assert.equal(Buffer.from(payload.data()).toString('utf8'), 'encoded-bound-session');
       return {
         actorId: 'player-1',
-        message: { hello: 'world' },
-        boundPacketName: 'Notify',
-        metadata: { trace: 'yes' }
+        frame: frameBytes.toString('base64')
       };
     }
   };
@@ -396,8 +405,8 @@ test('Entry Spot routed bound session command decodes registered channel seriali
     spotNodeName: 'session',
     messageSerializers: new Map([[contentType, serializer]]),
     boundSessionRuntime: boundSessionRuntime({
-      async receiveRoutedBoundSession(actorId, message, packetName, metadata) {
-        received = { actorId, message, packetName, metadata: [...metadata.entries()] };
+      async receiveRoutedBoundSession(actorId, bytes) {
+        received = { actorId, bytes };
       }
     })
   });
@@ -436,12 +445,13 @@ test('Entry Spot routed bound session command decodes registered channel seriali
   });
 
   await waitFor(() => received !== undefined, 'routed bound session command');
-  assert.deepEqual(received, {
-    actorId: 'player-1',
-    message: { hello: 'world' },
-    packetName: 'Notify',
-    metadata: [['trace', 'yes']]
-  });
+  assert.equal(received.actorId, 'player-1');
+  assert.deepEqual(received.bytes, frameBytes);
+  const delivered = protocol.decodeStreamFrame(received.bytes);
+  const deliveredHeader = protocol.decodeStreamHeader(delivered.header);
+  assert.equal(deliveredHeader.name, 'Notify');
+  assert.deepEqual([...deliveredHeader.metadata], [['trace', 'yes']]);
+  assert.deepEqual(JSON.parse(delivered.payload), { hello: 'world' });
   header.close();
   payload.close();
 });

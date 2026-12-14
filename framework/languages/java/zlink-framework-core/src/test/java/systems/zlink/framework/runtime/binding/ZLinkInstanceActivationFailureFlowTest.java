@@ -125,7 +125,11 @@ final class ZLinkInstanceActivationFailureFlowTest {
             try (var envelope = ZLinkChannelEnvelope.encodeHeader(header);
                     var body = Message.from("{}")) {
                 source.submitInstanceSpotSend(
-                                route, "room", null, MetadataFrame.getDefaultInstance(), List.of(envelope, body))
+                                route,
+                                "room",
+                                null,
+                                MetadataFrame.getDefaultInstance(),
+                                List.of(envelope, body))
                         .toCompletableFuture()
                         .get(5, TimeUnit.SECONDS);
             }

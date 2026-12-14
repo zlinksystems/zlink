@@ -1,10 +1,16 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include <gtest/gtest.h>
 #include "allocation_counter.hpp"
+#include "m6b_host_access.hpp"
+#include "runtime_failure_fixture.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
+#include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
+#include "runtime/stateful/public_host_runtime.hpp"
+#include "service-wire-v1.pb.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -23,6 +29,384 @@ namespace fw = zlink::framework;
 namespace detail = fw::detail;
 namespace msg = fw::runtime::messaging;
 using fw::tests::count_allocations;
+
+TEST (ActorHeaderAllocations, BoundSessionSendHeadAllocatesOnlyForProtobufStorage)
+{
+    namespace protocol = fw::runtime::protocol;
+    const auto frame = zlink::message_t::from ("payload");
+    const auto application = protocol::application_payload_t::from_parts ({frame.copy ()});
+    const auto payload = protocol::encode_service_payload_frame (application);
+    for (const auto channel : {std::optional<std::uint8_t>{}, std::optional<std::uint8_t>{255}}) {
+        const protocol::bound_session_send_t record{
+          {std::string (128, 'a'), 1, {'n'}, 2, 3, 4}, 5, channel};
+        fw::service::v1::ServiceRecord expected_record;
+        auto &expected_send = *expected_record.mutable_bound_session_send ();
+        auto &expected_actor = *expected_send.mutable_actor ();
+        expected_actor.set_actor_id (record.actor.actor_id);
+        expected_actor.set_actor_object_generation (record.actor.object_generation);
+        expected_actor.set_target_node_rid (record.actor.target_node_routing_id.data (),
+                                            record.actor.target_node_routing_id.size ());
+        expected_actor.set_target_node_generation (record.actor.target_node_generation);
+        expected_actor.set_expected_authority_owner_generation (
+          record.actor.authority_owner_generation);
+        expected_actor.set_expected_owner_lease_generation (record.actor.owner_lease_generation);
+        expected_send.set_expected_binding_generation (record.expected_binding_generation);
+        if (channel)
+            expected_send.set_channel (*channel);
+        expected_send.mutable_payload_descriptor ()->set_packet_name (application.packet_name ());
+        expected_send.mutable_payload_descriptor ()->set_content_type (application.content_type ());
+        const auto expected = expected_record.SerializeAsString ();
+        zlink::message_t output;
+        (void) protocol::encode_bound_session_service_send (record, application, payload.size ());
+        const auto allocations = count_allocations ([&] {
+            output =
+              protocol::encode_bound_session_service_send (record, application, payload.size ());
+        });
+        std::cout << "bound Session protobuf head allocations: " << allocations << '\n';
+        // 10 = ws2 linux-ninja-release 측정 2회(m66cpp·m66cpp5 job), CI framework-cpp run
+        // 49194467158(head 9e874103b0)에서 상한 통과. 근거: service_wire_codec.cpp:1448-1462.
+        EXPECT_LE (allocations, 10u);
+        EXPECT_EQ (output.to_bytes (),
+                   (std::vector<std::uint8_t> (expected.begin (), expected.end ())));
+    }
+}
+
+TEST (ActorHeaderAllocations, MeshBoundSessionPushDoesNotCopyOrRetainSubmission)
+{
+    namespace stateful = fw::runtime::stateful;
+    namespace host = fw::runtime::host;
+    auto builder = fw::test::runtime_failure_builder ();
+    builder.stream ("allocation").bind ("udp://127.0.0.1:0");
+    fw::serializer_registry_t serializers;
+    detail::bind_stream_serializers (builder, serializers);
+    auto streams = detail::stream_runtime_t::from (builder);
+    auto stream = streams.open_session ("allocation");
+    streams.attach_unreliable_receive (stream, {});
+    auto owner = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
+      .mesh = {
+        .descriptor = {.mesh_name = "allocation",
+                       .node_routing_id = zlink::routing_id_t::from ("session-owner").to_bytes (),
+                       .lifecycle_generation = 1,
+                       .descriptor_revision = 1,
+                       .advertised_endpoint = "tcp://127.0.0.1:0"},
+        .runtime_failures = std::make_shared<fw::runtime::runtime_failure_collector_t> ()}});
+    detail::actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (serializers);
+    fw::dispatch_options_t options;
+    options.message_flow (fw::message_flow_log_mode_t::off);
+    gateway.set_dispatch (options);
+    auto actors = gateway.manager ();
+    detail::session_actor_manager_access_t::attach (actors, stream);
+    detail::session_actor_manager_access_t::bind_disconnect (
+      actors, {}, {},
+      std::shared_ptr<stateful::stream_session_registry_t> (owner, &owner->sessions ()));
+    const std::string actor_id (209, 'a');
+    const auto actor = detail::actor_ref_access_t::make (fw::node_rid_t::from_string ("node"),
+                                                         "player", actor_id, 1);
+    std::size_t writes = 0;
+    streams.attach_transport_writer (
+      stream, [&] (const detail::stream_header_t &header, const zlink::message_t &payload) {
+          EXPECT_EQ (header.actor_slot (), 11);
+          EXPECT_TRUE (header.unreliable);
+          if (header.unreliable)
+              EXPECT_EQ (header.unreliable->channel, 17);
+          EXPECT_FALSE (payload.bytes ().empty ());
+          ++writes;
+          return fw::task_t<void> (fw::result_t<void>::success ());
+      });
+    gateway.bind_session_stream (actor_id, stream, fw::stream_codec_t::json, stream.session_id (),
+                                 5, actor, 11);
+    const auto rid = zlink::routing_id_t::from ("session");
+    ASSERT_TRUE (gateway.record_bound_session_route (
+      actor, zlink::routing_id_t::from ("session-owner"), rid, 1, 3, 4, 5));
+    const auto connection = owner->sessions ().open (rid.to_hex ());
+    const auto [binding_error, binding] = owner->sessions ().bind_remote (
+      connection, {stateful::object_kind_t::actor, actor_id, 1, 3, "allocation", "node"}, 2, 4, {},
+      5);
+    ASSERT_EQ (binding_error, stateful::stateful_error_t::none);
+    ASSERT_EQ (binding.binding_generation, 5);
+
+    const auto payload = zlink::message_t::from ("{}");
+    auto submit = [&] (bool measure) {
+        std::string packet_name (120, 'p');
+        std::size_t allocations = 0;
+        auto delivered = owner->sessions ().submit_outbound (
+          actor_id, 1, 5, options, [&] (const auto &matched, auto *reason) {
+              std::optional<fw::task_t<void>> result;
+              const auto push = [&] {
+                  result.emplace (gateway.submit_session_owner_push (
+                    matched, std::move (packet_name), fw::stream_codec_t::json, payload, 17,
+                    reason));
+              };
+              if (measure)
+                  allocations = count_allocations (push);
+              else
+                  push ();
+              return std::move (*result);
+          });
+        delivered.result ().value ().value ();
+        return allocations;
+    };
+    (void) submit (false);
+    auto state = gateway.weak_state ().lock ();
+    // The gateway lane returns the retained sink through a future. Count that
+    // lookup separately so the expected C++ allocation count follows the STL.
+    const auto lane_allocations = count_allocations ([&] {
+        const auto sink = state->sync ([&] { return state->bound_session_sinks.at (actor_id); });
+        EXPECT_TRUE (sink);
+    });
+    std::cout << "bound Session gateway lane allocations: " << lane_allocations << '\n';
+    for (int repeat = 0; repeat != 16; ++repeat) {
+        EXPECT_EQ (submit (true), lane_allocations);
+        auto call = gateway.actor_context (actor).bound_session ().send (std::string ("push"));
+        call.unreliable (17).async ().result ().value ();
+    }
+    EXPECT_EQ (writes, 33u);
+}
+
+TEST (ActorHeaderAllocations, LocalBoundSessionFifoDoesNotCopyTheActorIdIntoItsWork)
+{
+    auto builder = fw::test::runtime_failure_builder ();
+    builder.stream ("allocation").bind ("tcp://127.0.0.1:0");
+    fw::serializer_registry_t serializers;
+    detail::bind_stream_serializers (builder, serializers);
+    auto streams = detail::stream_runtime_t::from (builder);
+    auto stream = streams.open_session ("allocation");
+    detail::actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (serializers);
+    fw::dispatch_options_t options;
+    options.message_flow (fw::message_flow_log_mode_t::off);
+    gateway.set_dispatch (std::move (options));
+    const std::string actor_id (209, 'a');
+    const auto actor = detail::actor_ref_access_t::make (fw::node_rid_t::from_string ("node"),
+                                                         "player", actor_id, 1);
+    streams.attach_transport_writer (
+      stream, [] (const detail::stream_header_t &, const zlink::message_t &) {
+          return fw::task_t<void> (fw::result_t<void>::success ());
+      });
+    gateway.bind_session_stream (actor_id, stream, fw::stream_codec_t::json, stream.session_id (),
+                                 1, actor, 1);
+    auto call = gateway.actor_context (actor).bound_session ().send (std::string ("push"));
+    const auto allocations =
+      count_allocations ([&] { call.async ().result ().value (); }, actor_id.size () + 1);
+    std::cout << "local bound Session actor-ID-sized allocations: " << allocations << '\n';
+    EXPECT_LE (allocations, 6u);
+}
+
+TEST (ActorHeaderAllocations, BoundSessionStreamFrameDoesNotAllocateCppStorage)
+{
+    const detail::stream_header_t header (
+      detail::stream_message_kind_t::send, fw::stream_codec_t::raw,
+      detail::stream_header_flags_t::none, std::nullopt, "push");
+    const auto payload = zlink::message_t::from (std::string (512, 'r'));
+    std::optional<zlink::message_t> encoded;
+    const auto encode = [&] {
+        const auto frame = detail::stream_runtime_t::encode_frame_message (header, payload);
+        encoded.emplace (frame.value ());
+    };
+    encode ();
+    EXPECT_EQ (count_allocations (encode), 0u);
+    const auto [received, body] = detail::stream_runtime_t::decode_frame (
+      fw::runtime::protocol::message_bytes (*encoded), false);
+    EXPECT_EQ (received.packet_name (), "push");
+    EXPECT_EQ (body.to_string (), payload.to_string ());
+}
+
+TEST (ActorHeaderAllocations, BoundSessionIngressKeepsSenderFlowWhenFlowTracingIsOn)
+{
+    namespace protocol = fw::runtime::protocol;
+    namespace mesh = fw::runtime::mesh;
+    const auto source = zlink::routing_id_t::from ("node").to_bytes ();
+    detail::stream_header_t header (detail::stream_message_kind_t::send, fw::stream_codec_t::raw,
+                                    detail::stream_header_flags_t::none, std::nullopt, "push");
+    header.with_flow ("01890a5d-ac96-774b-bcce-b302099a8057", fw::flow_origin_t::application);
+    const auto frame =
+      detail::stream_runtime_t::encode_frame_message (header, zlink::message_t::from ("body"));
+    ASSERT_TRUE (frame);
+    const auto application = protocol::application_payload_t::from_parts ({frame.value ().copy ()});
+    const auto body = protocol::encode_service_payload_frame (application);
+    const protocol::bound_session_send_t send{{std::string (9, 'a'), 1, source, 2, 3, 4}, 5, 0};
+    const auto head = protocol::encode_bound_session_service_send (send, application, body.size ());
+    for (const bool capture_flow : {true, false}) {
+        auto record = mesh::service_mailbox_record_t::from_parts (
+          "bound-session:actor", mesh::service_mailbox_domain_t::application,
+          {head.copy (), body.copy ()}, source, std::nullopt, 2);
+        ASSERT_EQ (record.service_header ().kind, protocol::service_command_t::kBoundSessionSend);
+        const auto &descriptor =
+          record.service_control->record.bound_session_send ().payload_descriptor ();
+        auto received = protocol::application_payload_t::from_service_frame (
+          descriptor.packet_name (), descriptor.content_type (),
+          std::move (record.body_parts ().front ()));
+        std::array<std::span<const std::byte>, 2> views{};
+        ASSERT_EQ (protocol::decode_application_part_views (received, views), 1u);
+        const auto bytes = std::span (
+          reinterpret_cast<const std::uint8_t *> (views.front ().data ()), views.front ().size ());
+        const auto [decoded, payload] =
+          detail::stream_runtime_t::decode_frame_view (bytes, capture_flow);
+        EXPECT_EQ (decoded.flow_id ().has_value (), capture_flow);
+        if (capture_flow) {
+            ASSERT_TRUE (decoded.flow_id ());
+            EXPECT_EQ (*decoded.flow_id (), "01890a5d-ac96-774b-bcce-b302099a8057");
+        }
+        EXPECT_EQ (std::string (reinterpret_cast<const char *> (payload.data ()), payload.size ()),
+                   "body");
+    }
+}
+
+TEST (ActorHeaderAllocations, BoundSessionIngressRejectsPartCountWithoutHeadAllocation)
+{
+    namespace protocol = fw::runtime::protocol;
+    const auto body = zlink::message_t::from ("part");
+    const protocol::application_payload_t zero{protocol::framework_multipart_packet_name_text (),
+                                               protocol::framework_multipart_content_type_text (),
+                                               {0, 0, 0, 0}};
+    const auto two = protocol::application_payload_t::from_parts ({body.copy (), body.copy ()});
+    for (const auto *input : {&zero, &two}) {
+        const auto raw_frame =
+          input == &zero
+            ? zlink::message_t::from (std::as_bytes (std::span (input->payload_bytes ())))
+            : protocol::encode_service_payload_frame (*input);
+        auto received = protocol::application_payload_t::from_service_frame (
+          input->packet_name (), input->content_type (), raw_frame.copy ());
+        std::array<std::span<const std::byte>, 2> views{};
+        std::size_t count = 1;
+        bool rejected = false;
+        const auto allocations = count_allocations ([&] {
+            try {
+                count = protocol::decode_application_part_views (received, views);
+            }
+            catch (const protocol::service_wire_error_t &) {
+                rejected = true;
+            }
+        });
+        EXPECT_EQ (allocations, input == &zero ? 1u : 0u);
+        EXPECT_TRUE (rejected || count != 1u);
+    }
+
+    const detail::stream_header_t header (
+      detail::stream_message_kind_t::send, fw::stream_codec_t::raw,
+      detail::stream_header_flags_t::none, std::nullopt, "push");
+    const auto frame = detail::stream_runtime_t::encode_frame_message (header, body);
+    ASSERT_TRUE (frame);
+    const auto one = protocol::application_payload_t::from_parts ({frame.value ().copy ()});
+    const protocol::bound_session_send_t send{{std::string (209, 'a'), 1, {'n'}, 2, 3, 4}, 5, 17};
+    const auto payload = protocol::encode_service_payload_frame (one);
+    auto received = protocol::application_payload_t::from_service_frame (
+      one.packet_name (), one.content_type (), payload.copy ());
+    const auto head = protocol::encode_bound_session_service_send (send, one, payload.size ());
+    auto mailbox = fw::runtime::mesh::service_mailbox_record_t::from_parts (
+      "bound-session:actor", fw::runtime::mesh::service_mailbox_domain_t::application,
+      {head.copy (), payload.copy ()}, {'n'}, std::nullopt, 2);
+    ASSERT_EQ (mailbox.service_header ().kind, protocol::service_command_t::kBoundSessionSend);
+    const auto &wire = mailbox.service_control->record.bound_session_send ();
+    std::optional<protocol::bound_session_send_t> decoded;
+    const auto head_allocations =
+      count_allocations ([&] { decoded.emplace (protocol::read_bound_session_send (wire)); });
+    ASSERT_TRUE (decoded);
+    EXPECT_GT (head_allocations, 0u);
+    std::array<std::span<const std::byte>, 2> views{};
+    std::optional<detail::stream_header_t> decoded_frame;
+    std::size_t count = 0;
+    const auto allocations = count_allocations ([&] {
+        count = protocol::decode_application_part_views (received, views);
+        if (count == 1) {
+            decoded.emplace (protocol::read_bound_session_send (wire));
+            const auto bytes =
+              std::span (reinterpret_cast<const std::uint8_t *> (views.front ().data ()),
+                         views.front ().size ());
+            decoded_frame.emplace (
+              detail::stream_runtime_t::decode_frame_view (bytes, false).first);
+        }
+    });
+    EXPECT_EQ (count, 1u);
+    ASSERT_TRUE (decoded_frame);
+    EXPECT_EQ (decoded_frame->packet_name (), "push");
+    EXPECT_EQ (allocations, head_allocations);
+}
+
+TEST (ActorHeaderAllocations, BoundSessionDispatchRejectsBadPartCountsBeforeOwningTheHead)
+{
+    namespace host = fw::runtime::host;
+    namespace mesh = fw::runtime::mesh;
+    namespace protocol = fw::runtime::protocol;
+    namespace stateful = fw::runtime::stateful;
+    auto owner = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
+      .mesh = {.descriptor = {.mesh_name = "allocation",
+                              .node_routing_id = zlink::routing_id_t::from ("owner").to_bytes (),
+                              .lifecycle_generation = 1,
+                              .descriptor_revision = 1,
+                              .advertised_endpoint = "tcp://127.0.0.1:0"},
+               .runtime_failures = std::make_shared<fw::runtime::runtime_failure_collector_t> ()}});
+    std::size_t delivered = 0;
+    owner->configure_bound_session_operations (
+      {.bind =
+         [] (const auto &, const auto &, auto, const auto &, const auto &) {
+             using result = host::bound_session_bind_operation_result_t;
+             return fw::task_t<result> (fw::result_t<result>::success ({}));
+         },
+       .send =
+         [&] (const auto &, const auto &, auto, auto *) {
+             ++delivered;
+             return fw::task_t<void> (fw::result_t<void>::success ());
+         },
+       .replaced = [] (const auto &) {},
+       .commit_relocation_route = [] (const auto &, const auto &, const auto &) { return true; },
+       .prepare_relocation_target_route = [] (const auto &, auto) { return true; }});
+    const auto source = zlink::routing_id_t::from ("n").to_bytes ();
+    const auto part = zlink::message_t::from ("part");
+    const protocol::application_payload_t zero{protocol::framework_multipart_packet_name_text (),
+                                               protocol::framework_multipart_content_type_text (),
+                                               {0, 0, 0, 0}};
+    const auto two = protocol::application_payload_t::from_parts ({part.copy (), part.copy ()});
+    const auto dispatch = [&] (std::size_t actor_size,
+                               const protocol::application_payload_t &application) {
+        const protocol::bound_session_send_t send{
+          {std::string (actor_size, 'a'), 1, source, 2, 3, 4}, 5, std::nullopt};
+        const auto payload =
+          &application == &zero
+            ? zlink::message_t::from (std::as_bytes (std::span (application.payload_bytes ())))
+            : protocol::encode_service_payload_frame (application);
+        const auto head =
+          protocol::encode_bound_session_service_send (send, application, payload.size ());
+        auto record = mesh::service_mailbox_record_t::from_parts (
+          "bound-session:actor", mesh::service_mailbox_domain_t::application,
+          {head.copy (), payload.copy ()}, source, std::nullopt, 2);
+        EXPECT_EQ (record.service_header ().kind, protocol::service_command_t::kBoundSessionSend);
+        bool accepted = true;
+        const auto allocations = count_allocations ([&] {
+            const auto result =
+              host::public_host_runtime_test_access_t::dispatch_bound_session_send (*owner, record)
+                .result ();
+            accepted = result && result.value ();
+        });
+        return std::pair{allocations, accepted};
+    };
+    for (const auto *application : {&zero, &two}) {
+        const auto [short_allocations, short_accepted] = dispatch (9, *application);
+        const auto [long_allocations, long_accepted] = dispatch (209, *application);
+        EXPECT_FALSE (short_accepted);
+        EXPECT_FALSE (long_accepted);
+        EXPECT_EQ (long_allocations, short_allocations);
+    }
+    EXPECT_EQ (delivered, 0u);
+
+    const std::string actor_id (209, 'a');
+    const auto connection = owner->sessions ().open ("session");
+    const auto [error, binding] = owner->sessions ().bind_remote (
+      connection, {stateful::object_kind_t::actor, actor_id, 1, 3, "allocation", "n"}, 2, 4, {}, 5);
+    ASSERT_EQ (error, stateful::stateful_error_t::none);
+    ASSERT_EQ (binding.binding_generation, 5);
+    const detail::stream_header_t header (
+      detail::stream_message_kind_t::send, fw::stream_codec_t::raw,
+      detail::stream_header_flags_t::none, std::nullopt, "push");
+    const auto frame = detail::stream_runtime_t::encode_frame_message (header, part);
+    ASSERT_TRUE (frame);
+    const auto one = protocol::application_payload_t::from_parts ({frame.value ().copy ()});
+    const auto [allocations, accepted] = dispatch (209, one);
+    std::cout << "bound Session dispatch one-part allocations: " << allocations << '\n';
+    EXPECT_TRUE (accepted);
+    EXPECT_EQ (delivered, 1u);
+}
 
 msg::envelope_header_t input (bool request, bool metadata)
 {

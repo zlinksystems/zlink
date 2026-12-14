@@ -58,17 +58,21 @@ internal static class ZLinkActorRelocationRoot
                 canonical = ZLinkCanonicalParticipantRecoveryCodec.Decode(
                     participant.RecoveryPayload.Span
                 );
-                _ = ZLinkActorRelocationSourceFenceCodec.Decode(
-                    canonical.MembershipMutation.Span
+                _ = ZLinkActorRelocationSourceFenceCodec.Decode(canonical.MembershipMutation.Span);
+                recovery = ZLinkActorRemoteJoinRecoveryCodec.Decode(
+                    canonical.OperationRecovery.Span
                 );
-                recovery = ZLinkActorRemoteJoinRecoveryCodec.Decode(canonical.OperationRecovery.Span);
             }
-            else if (!ZLinkActorRemoteJoinRecoverySavedWork.TryReadUnique(participant, out _, out recovery))
+            else if (
+                !ZLinkActorRemoteJoinRecoverySavedWork.TryReadUnique(
+                    participant,
+                    out _,
+                    out recovery
+                )
+            )
                 throw new InvalidDataException();
             frames = participant
-                .AcceptedJobs.Where(static job =>
-                    !job.IsJoinRecovery
-                )
+                .AcceptedJobs.Where(static job => !job.IsJoinRecovery)
                 .OrderBy(static job => job.AcceptedSequence)
                 .Select(
                     (job, index) =>
@@ -156,7 +160,9 @@ internal static class ZLinkActorRelocationRoot
             HandoffFrames = recovery.Request.HandoffFrames,
         };
         if (!ZLinkActorHandoffRequestIdentity.DurableJoinMatches(recovery.Request, normalizedWire))
-            throw DataLost($"Actor '{wire.ActorId}' relocation wire changed its durable route fences.");
+            throw DataLost(
+                $"Actor '{wire.ActorId}' relocation wire changed its durable route fences."
+            );
         return new ZLinkLoadedActorRelocation(envelope, participant, recovery, frames);
     }
 

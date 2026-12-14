@@ -11,6 +11,8 @@ internal sealed class SnapshotObjectSelector
     private readonly PriorityQueue<Candidate, SnapshotRank> _ranked = new();
     private readonly List<(Candidate Element, SnapshotRank Priority)> _rankInput = [];
 
+    public bool IsVisible(NetworkSyncObjectId id) => _scores.ContainsKey(id);
+
     public IReadOnlyList<NetworkSyncObjectId> Update<TObject>(
         Dictionary<NetworkSyncObjectId, CapturedObject<TObject>> captured,
         Dictionary<NetworkSyncObjectId, float>? interest,

@@ -123,8 +123,7 @@ task_t<void> mesh_node_host_service_t::update_actor_destroy_authority (
     auto payload = read_actor_authority_payload (snapshot->payload, actor.actor_id ().value ());
     const auto expected =
       closing ? actor_authority_state_t::ready : actor_authority_state_t::closing;
-    if (payload.state != expected || payload.has_relocation_state
-        || snapshot->aggregate
+    if (payload.state != expected || payload.has_relocation_state || snapshot->aggregate
         || snapshot->allocation.state != placement_allocation_state_t::active)
         throw framework_exception_t (framework_error_kind_t::unavailable,
                                      "Actor authority cannot advance destroy");

@@ -398,7 +398,8 @@ a publish handler reads `event_type`, registering serializer and
 handler registry entries the same way. `options.codecs().use(...)`
 isn't a step for listing an ordinary message type — it's an advanced
 extension point that wires a payload that can't be expressed in
-default JSON, or a separate binary serializer extension. So a
+the built-in codecs (JSON and Protobuf), or a separate binary serializer
+extension (such as MessagePack). So a
 request/send/publish handler can be bundled under the same group name
 and connected to a channel with the channel builder's
 `.add_handler_group(...)`.

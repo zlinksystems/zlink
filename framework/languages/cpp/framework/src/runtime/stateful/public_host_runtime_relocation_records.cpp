@@ -85,10 +85,10 @@ bool public_host_runtime_t::register_relocation_completion (
            return delivery && confirm (*delivery);
        },
        [confirm] { return confirm (delivery_t::source_lease_expired); },
-       [this, identity = std::move (identity), saved_frames] (
-         const protocol::reply_relay_t &wire,
-         const std::optional<protocol::application_payload_t> &payload,
-         std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> &outbound) {
+       [this, identity = std::move (identity),
+        saved_frames] (const protocol::reply_relay_t &wire,
+                       const std::optional<protocol::application_payload_t> &payload,
+                       std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> &outbound) {
            using stateful::raw_relocation_delivery_t;
            try {
                if (!*saved_frames) {
@@ -235,12 +235,11 @@ public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &ta
                     instance_activation = frozen.body ().has_case_14 ()] (
                      const std::optional<protocol::application_payload_t> &reply) {
             auto terminal = relay;
-            const auto failure = !reply
-                                   ? messaging::request_failure_mapper_t{}.target_failure_reply (
-                                       framework_error_kind_t::internal_failure)
-                                 : instance_activation
-                                   ? messaging::instance_spot_reply_failure (*reply)
-                                   : std::nullopt;
+            const auto failure =
+              !reply ? messaging::request_failure_mapper_t{}.target_failure_reply (
+                         framework_error_kind_t::internal_failure)
+              : instance_activation ? messaging::instance_spot_reply_failure (*reply)
+                                    : std::nullopt;
             if (failure) {
                 terminal.terminal_result = failure->terminal_result;
                 terminal.failure_code =
@@ -252,7 +251,8 @@ public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &ta
     } else
         complete = [] (const auto &) { return true; };
     const auto staged = co_await _stateful_dispatch->stage_relocated (
-      target, {.application_payload_bytes = payload_bytes, .frozen_record = std::move (data.record)},
+      target,
+      {.application_payload_bytes = payload_bytes, .frozen_record = std::move (data.record)},
       std::move (complete));
     if (staged != stateful::stateful_error_t::none)
         co_return false;

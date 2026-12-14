@@ -1,12 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
-
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE;
-
-import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -15,8 +8,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
 import static systems.zlink.framework.runtime.spots.ZLinkRelocationSettlementFixture.OPEN;
 import static systems.zlink.framework.runtime.spots.ZLinkRelocationSettlementFixture.STAGE_DEADLINE;
+
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE;
 
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
@@ -33,12 +29,14 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityDeleted;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.spots.ZLinkRelocationSettlementFixture.Fixture;
+
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -56,8 +54,10 @@ import java.util.logging.Logger;
  * Location Store, and a won source {@code Preserve} fence ends the target staging.
  */
 final class ZLinkCanonicalRelocationSettlementTest {
-    private static final WireRecord R1 = ZLinkCanonicalRelocationProtocolTest.frozenPayload(new byte[] {11, 1});
-    private static final WireRecord R2 = ZLinkCanonicalRelocationProtocolTest.frozenPayload(new byte[] {22, 2, 2});
+    private static final WireRecord R1 =
+            ZLinkCanonicalRelocationProtocolTest.frozenPayload(new byte[] {11, 1});
+    private static final WireRecord R2 =
+            ZLinkCanonicalRelocationProtocolTest.frozenPayload(new byte[] {22, 2, 2});
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.CsvSource({
@@ -321,7 +321,8 @@ final class ZLinkCanonicalRelocationSettlementTest {
                     .get(3, TimeUnit.SECONDS);
 
             assertEquals(1, failed.failedReplies.get());
-            assertEquals(List.of(FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE), failed.failedFailureCodes);
+            assertEquals(
+                    List.of(FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE), failed.failedFailureCodes);
             assertEquals(1L, dispatchErrors.reportedCount());
             assertEquals(1L, dispatchErrors.flow().tracedCount());
             String event = dispatchErrorRecord.get(3, TimeUnit.SECONDS);
@@ -546,7 +547,10 @@ final class ZLinkCanonicalRelocationSettlementTest {
                         "shutdown left the accepted target attempt nonterminal: " + result);
                 assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, result.outcome());
                 assertEquals(1, fixture.endpoint.aborted.get());
-                ZLinkCanonicalRelocationProtocolTest.applyControl(fixture.target, fixture.sourceRid, ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER,
+                ZLinkCanonicalRelocationProtocolTest.applyControl(
+                                fixture.target,
+                                fixture.sourceRid,
+                                ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER,
                                 fixture.cutover.get())
                         .toCompletableFuture()
                         .get(3, TimeUnit.SECONDS);
@@ -589,8 +593,7 @@ final class ZLinkCanonicalRelocationSettlementTest {
         //  The new connection carries the whole pre-boundary batch, then the cutover.
         fixture.applyDataToTarget(fixture.data.get(0));
         fixture.applyDataToTarget(fixture.data.get(1));
-        fixture.applyToTarget(
-                ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER, fixture.cutover.get());
+        fixture.applyToTarget(ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER, fixture.cutover.get());
 
         fixture.endpoint.publishedEvent.get(3, TimeUnit.SECONDS);
         assertEquals(1, fixture.commits.get());
@@ -621,8 +624,7 @@ final class ZLinkCanonicalRelocationSettlementTest {
         fixture.cutoverWarning.get().run();
         fixture.endpoint.abortedEvent.get(3, TimeUnit.SECONDS);
 
-        fixture.applyToTarget(
-                ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER, fixture.cutover.get());
+        fixture.applyToTarget(ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER, fixture.cutover.get());
         assertEquals(0, fixture.commits.get(), "a late CUTOVER does not change settled authority");
         assertEquals(0, fixture.endpoint.published.get());
     }

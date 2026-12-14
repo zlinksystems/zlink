@@ -1,8 +1,8 @@
 using System.Text;
 using Google.Protobuf;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Spots;
 
@@ -216,8 +216,9 @@ internal static class ZLinkSpotAcceptedJournal
         var ownerLeaseGeneration = reader.ReadUInt64();
         var messageFollowHopCount = reader.ReadByte();
         var instanceIntent = reader.ReadBoolean();
-        (string OwnerId, string StoreVersion)? readyInstanceAuthority =
-            reader.ReadBoolean() ? (ReadText(reader), ReadText(reader)) : null;
+        (string OwnerId, string StoreVersion)? readyInstanceAuthority = reader.ReadBoolean()
+            ? (ReadText(reader), ReadText(reader))
+            : null;
         if (
             replyRouteId != 0 && operationId == default
             || targetNodeGeneration == 0
@@ -228,7 +229,8 @@ internal static class ZLinkSpotAcceptedJournal
         )
             throw new InvalidDataException("The accepted Spot journal authority fence is invalid.");
         var metadataFrame = ReadBytes(reader);
-        var metadata = metadataFrame.Length == 0 ? null : Pb.MetadataFrame.Parser.ParseFrom(metadataFrame);
+        var metadata =
+            metadataFrame.Length == 0 ? null : Pb.MetadataFrame.Parser.ParseFrom(metadataFrame);
         if (metadata is not null && ServiceWireValidator.Validate(metadata) is { } error)
             throw new InvalidDataException(
                 $"The accepted Spot journal metadata is invalid at {error.Field} ({error.Rule})."

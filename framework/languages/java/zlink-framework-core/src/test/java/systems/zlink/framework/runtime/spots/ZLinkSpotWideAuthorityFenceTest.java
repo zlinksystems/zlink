@@ -1,11 +1,9 @@
 package systems.zlink.framework.runtime.spots;
 
-import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
-
-import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -46,12 +44,15 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocati
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
+
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -205,11 +206,18 @@ final class ZLinkSpotWideAuthorityFenceTest {
                                 return CompletableFuture.completedFuture(null);
                             }
                         });
-        var object = new ZLinkCanonicalRelocationProtocol.ObjectFence(
-                ZLinkPlacementObjectKind.USER_SPOT, "room", "", OBJECT_GENERATION, OWNER_GENERATION);
-        var writer = new ZLinkServiceRelocationEnvelopeCodec.Writer(
-                ZLinkCanonicalRelocationProtocol.generatedId(id),
-                ZLinkCanonicalRelocationProtocol.generatedObject(object), 1);
+        var object =
+                new ZLinkCanonicalRelocationProtocol.ObjectFence(
+                        ZLinkPlacementObjectKind.USER_SPOT,
+                        "room",
+                        "",
+                        OBJECT_GENERATION,
+                        OWNER_GENERATION);
+        var writer =
+                new ZLinkServiceRelocationEnvelopeCodec.Writer(
+                        ZLinkCanonicalRelocationProtocol.generatedId(id),
+                        ZLinkCanonicalRelocationProtocol.generatedObject(object),
+                        1);
         writer.writeApplicationState(1, false, new byte[0]);
         writer.writeApplicationState(2, false, new byte[0]);
         byte[] root = writer.finish();
@@ -230,11 +238,17 @@ final class ZLinkSpotWideAuthorityFenceTest {
                         1,
                         Instant.parse("2100-01-01T00:00:00Z").toEpochMilli());
         var reply =
-                ZLinkCanonicalRelocationProtocolTest.applyControl(runtime, SOURCE, 1L,
+                ZLinkCanonicalRelocationProtocolTest.applyControl(
+                                runtime,
+                                SOURCE,
+                                1L,
                                 ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
                                 ZLinkCanonicalRelocationProtocolTest.encodePrepare(prepare))
                         .toCompletableFuture();
-        ZLinkCanonicalRelocationProtocolTest.applyControl(runtime, SOURCE, ServiceRecord.RELOCATION_STATE_FIELD_NUMBER,
+        ZLinkCanonicalRelocationProtocolTest.applyControl(
+                        runtime,
+                        SOURCE,
+                        ServiceRecord.RELOCATION_STATE_FIELD_NUMBER,
                         ZLinkCanonicalRelocationProtocolTest.encodeState(
                                 new ZLinkCanonicalRelocationProtocol.State(
                                         id,
@@ -246,8 +260,8 @@ final class ZLinkSpotWideAuthorityFenceTest {
                                         root)))
                 .toCompletableFuture()
                 .join();
-        return zlink.framework.service.v1.ServiceWireV1.ServiceRecord
-                .parseFrom(reply.get(5, TimeUnit.SECONDS))
+        return zlink.framework.service.v1.ServiceWireV1.ServiceRecord.parseFrom(
+                        reply.get(5, TimeUnit.SECONDS))
                 .getCommandCase()
                 .getNumber();
     }

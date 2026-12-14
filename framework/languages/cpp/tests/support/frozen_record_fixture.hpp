@@ -31,9 +31,8 @@ frame_relocation_record (const frozen_pb::RelocationRecordHeader &header,
     return result;
 }
 
-inline std::vector<std::uint8_t>
-frame_saved_turn (const frozen_pb::FrozenRecord &record,
-                  std::span<const std::uint8_t> payload = {})
+inline std::vector<std::uint8_t> frame_saved_turn (const frozen_pb::FrozenRecord &record,
+                                                   std::span<const std::uint8_t> payload = {})
 {
     frozen_pb::RelocationRecordHeader header;
     header.set_payload_length (payload.size ());
@@ -62,8 +61,8 @@ inline std::string_view fixture_message_field (std::string_view bytes, int field
     using google::protobuf::internal::WireFormatLite;
     google::protobuf::io::CodedInputStream input (
       reinterpret_cast<const std::uint8_t *> (bytes.data ()), static_cast<int> (bytes.size ()));
-    const auto wanted = WireFormatLite::MakeTag (
-      field_number, WireFormatLite::WIRETYPE_LENGTH_DELIMITED);
+    const auto wanted =
+      WireFormatLite::MakeTag (field_number, WireFormatLite::WIRETYPE_LENGTH_DELIMITED);
     while (const auto tag = input.ReadTag ()) {
         if (tag == wanted) {
             int size = 0;
@@ -113,8 +112,8 @@ inline std::string_view saved_turn_record_bytes (std::span<const std::uint8_t> b
     if (!input.ReadVarintSizeAsInt (&size) || !input.Skip (size))
         throw std::runtime_error ("fixture has a truncated saved turn header");
     const auto header = fixture_byte_view (bytes).substr (input.CurrentPosition () - size, size);
-    const auto work = fixture_message_field (
-      header, frozen_pb::RelocationRecordHeader::kSavedWorkFieldNumber);
+    const auto work =
+      fixture_message_field (header, frozen_pb::RelocationRecordHeader::kSavedWorkFieldNumber);
     return fixture_message_field (work, frozen_pb::SavedWorkEntry::kRecordFieldNumber);
 }
 
@@ -124,8 +123,14 @@ encode_saved_turn_fixture (const runtime::protocol::stored_frozen_record_t &reco
 {
     namespace wire = runtime::protocol;
     const wire::relocation_envelope_t envelope{
-      {1, 1}, {wire::relocation_object_kind_t::instance_spot, "fixture", "fixture", 1, 0},
-      1, {{1, false, {}}}, {{1, 1, record}}, {}, {}, {}};
+      {1, 1},
+      {wire::relocation_object_kind_t::instance_spot, "fixture", "fixture", 1, 0},
+      1,
+      {{1, false, {}}},
+      {{1, 1, record}},
+      {},
+      {},
+      {}};
     const auto bytes = wire::encode_relocation_envelope (envelope);
     google::protobuf::io::CodedInputStream input (bytes.data (), static_cast<int> (bytes.size ()));
     // The first two records are Root and absent ApplicationState, with zero payload length.

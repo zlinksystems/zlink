@@ -239,10 +239,7 @@ export class ZLinkBoundActorRelaySender {
         messageToBytes(payloadMessage)
       );
       try {
-        return await stream.submitBoundActor(actor.actorId, [
-          headerMessage,
-          framePayloadMessage
-        ]);
+        return await stream.submitBoundActor(actor.actorId, [headerMessage, framePayloadMessage]);
       } finally {
         headerMessage.close();
         framePayloadMessage.close();

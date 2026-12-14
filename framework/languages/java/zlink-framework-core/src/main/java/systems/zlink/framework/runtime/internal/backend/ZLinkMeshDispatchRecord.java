@@ -37,7 +37,13 @@ public record ZLinkMeshDispatchRecord(
             List<Message> parts,
             Consumer<List<Message>> frameworkReply,
             Runnable terminalRelease) {
-        this(owner, receive, parts, frameworkReply, terminalRelease, MetadataFrame.getDefaultInstance());
+        this(
+                owner,
+                receive,
+                parts,
+                frameworkReply,
+                terminalRelease,
+                MetadataFrame.getDefaultInstance());
     }
 
     public ZLinkMeshDispatchRecord(
@@ -47,7 +53,14 @@ public record ZLinkMeshDispatchRecord(
             Consumer<List<Message>> frameworkReply,
             Runnable terminalRelease,
             MetadataFrame applicationMetadata) {
-        this(owner, receive, parts, frameworkReply, terminalRelease, Instant.now(), applicationMetadata);
+        this(
+                owner,
+                receive,
+                parts,
+                frameworkReply,
+                terminalRelease,
+                Instant.now(),
+                applicationMetadata);
     }
 
     public ZLinkMeshDispatchRecord(ReadyRecord owner, ReceiveRecord receive, List<Message> parts) {

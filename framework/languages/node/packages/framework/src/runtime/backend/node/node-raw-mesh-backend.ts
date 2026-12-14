@@ -7,12 +7,7 @@ import type { PendingOperation } from '../../foundation/operation-registry';
 import { routingIdsEqual } from '../../routing-id';
 import { requestDurableService } from '../../foundation/durable-service-request';
 import { encodeRoutingIdStorageHex, toBackendRoutingId } from '../../routing-id';
-import {
-  decodeStreamWireFrame,
-  decodeStreamWireHeader,
-  encodeStreamWireFrame,
-  encodeStreamWireHeader
-} from '@zlink-systems/stream-wire';
+import { streamFrameWithActorSlot } from '../../streams/protocol';
 import {
   RoutingId as BindingRoutingId,
   ConfigError,
@@ -307,7 +302,9 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     }
     this.statefulCapabilities = [...capabilities.values()].sort((left, right) => {
       const kindOrder = statefulKindToWire[left.objectKind] - statefulKindToWire[right.objectKind];
-      return kindOrder === 0 ? compareServiceWireText(left.stableType, right.stableType) : kindOrder;
+      return kindOrder === 0
+        ? compareServiceWireText(left.stableType, right.stableType)
+        : kindOrder;
     });
     this.spotTypes = [...new Set(options.spotTypes)].sort(compareServiceWireText);
     this.maintenanceWave = options.maintenanceWave;
@@ -2580,17 +2577,14 @@ class RawStreamSessionService implements StreamSessionService {
     const target = this.sessionTargets.get(sessionRid);
     if (target === undefined) return false;
     const operation = this.stream.send(target as unknown as BindingRoutingId);
-    const parts = decodeMultipartParts(
-      payload.payload,
-      borrowMultipartPart
-    );
+    const parts = decodeMultipartParts(payload.payload, borrowMultipartPart);
     if (parts.length === 0) return false;
     const actorSlot = await serviceSessionBindingIngressPortIfRegistered(this)?.actorSlot(
       actorId,
       target
     );
     if (actorSlot === undefined) return false;
-    parts[0] = Buffer.from(streamFrameWithActorSlot(parts[0]!, actorSlot));
+    parts[0] = streamFrameWithActorSlot(parts[0]!, actorSlot);
     let submit = operation.message(parts[0]!);
     for (let index = 1; index < parts.length; index++) {
       submit = submit.message(parts[index]!);
@@ -2626,15 +2620,6 @@ class RawStreamSessionService implements StreamSessionService {
       throw new Error('STREAM session service is not started.');
     }
   }
-}
-
-function streamFrameWithActorSlot(frame: Uint8Array, actorSlot: number): Uint8Array {
-  const decodedFrame = decodeStreamWireFrame(frame);
-  const decodedHeader = decodeStreamWireHeader(decodedFrame.header);
-  return encodeStreamWireFrame(
-    encodeStreamWireHeader({ ...decodedHeader, actorSlot }),
-    decodedFrame.payload
-  );
 }
 
 class RawReadyBatch implements ReadyBatch {
@@ -2836,9 +2821,11 @@ function decodeMultipartRecord(
       ...receiveIngressLifecycle(record),
       commandId: record.ingress?.command,
       serviceIngress: record.ingress,
-      parts: record.parts.map((part) => ZLinkBufferMessage.fromOwned(
-        Buffer.isBuffer(part) ? part : Buffer.from(part.buffer, part.byteOffset, part.byteLength)
-      )),
+      parts: record.parts.map((part) =>
+        ZLinkBufferMessage.fromOwned(
+          Buffer.isBuffer(part) ? part : Buffer.from(part.buffer, part.byteOffset, part.byteLength)
+        )
+      ),
       reply(parts) {
         if (!request) return SubmitResult.InvalidState;
         const values = Array.isArray(parts) ? parts : [parts];
@@ -3180,7 +3167,8 @@ export function requestFailureResult(error: unknown): RawServiceRequestResult {
         failure.operation === 'request'
           ? failure.result
           : submitToRequestResult(failure.result, failure.phase),
-      failureCode: ServiceWireFrameworkErrorCode.none
+      failureCode: ServiceWireFrameworkErrorCode.none,
+      cause: failure
     };
   }
   // The schema requires a Framework failure code for ProtocolError.
@@ -3194,10 +3182,16 @@ export function requestFailureResult(error: unknown): RawServiceRequestResult {
     return internalFrameworkWireReply(failure);
   }
   if (failure instanceof OperationTimeoutError) {
-    return { terminalResult: RequestResult.TimedOut, failureCode: ServiceWireFrameworkErrorCode.none };
+    return {
+      terminalResult: RequestResult.TimedOut,
+      failureCode: ServiceWireFrameworkErrorCode.none
+    };
   }
   if (failure instanceof OperationCancelledError) {
-    return { terminalResult: RequestResult.NotConnected, failureCode: ServiceWireFrameworkErrorCode.none };
+    return {
+      terminalResult: RequestResult.NotConnected,
+      failureCode: ServiceWireFrameworkErrorCode.none
+    };
   }
   return {
     terminalResult: RequestResult.InternalError,
@@ -3216,7 +3210,9 @@ function encodeMultipart(parts: MessageLike | readonly MessageLike[]) {
   };
 }
 
-function encodeMultipartApplicationFrame(parts: MessageLike | readonly MessageLike[]): ServiceApplicationPayload {
+function encodeMultipartApplicationFrame(
+  parts: MessageLike | readonly MessageLike[]
+): ServiceApplicationPayload {
   const values = Array.isArray(parts) ? parts : [parts];
   const packed = borrowPackedMultipartApplicationFrame(values);
   return packed === undefined
@@ -3228,11 +3224,16 @@ function decodeApplicationParts(
   descriptor: Omit<ServiceApplicationPayload, 'payload'>,
   payload: Uint8Array
 ): FrameworkMessage[] {
-  return descriptor.packetName === MULTIPART_PACKET_NAME && descriptor.contentType === MULTIPART_CONTENT_TYPE
+  return descriptor.packetName === MULTIPART_PACKET_NAME &&
+    descriptor.contentType === MULTIPART_CONTENT_TYPE
     ? decodeMultipart(payload)
-    : [ZLinkBufferMessage.fromOwned(Buffer.isBuffer(payload)
-        ? payload
-        : Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength))];
+    : [
+        ZLinkBufferMessage.fromOwned(
+          Buffer.isBuffer(payload)
+            ? payload
+            : Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength)
+        )
+      ];
 }
 
 function decodeMultipart(payload: Uint8Array): FrameworkMessage[] {

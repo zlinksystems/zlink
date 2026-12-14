@@ -11,6 +11,7 @@
 #include "../support/m6b_task.hpp"
 #include "../support/m6b_mesh_fixture.hpp"
 #include "../support/m6b_stateful_fixture.hpp"
+#include "../support/raw_relocation_replay_test_support.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
@@ -454,11 +455,11 @@ void verify_durable_reply_relay_single_winner ()
       slot, std::chrono::steady_clock::now () + 10s,
       foundation::completion_sink_t::with_reply (
         [&] (foundation::operation_terminal_t terminal, foundation::completion_payload_t payload) {
-          assert (published);
-          assert (terminal == foundation::operation_terminal_t::completed);
-          assert (payload.application () && *payload.application () == reply);
-          ++completion_count;
-          completion.set_value ();
+            assert (published);
+            assert (terminal == foundation::operation_terminal_t::completed);
+            assert (payload.application () && *payload.application () == reply);
+            ++completion_count;
+            completion.set_value ();
         }),
       {}, {},
       foundation::operation_registry_t::request_identity_t{{operation.high, operation.low},
@@ -483,8 +484,9 @@ void verify_durable_reply_relay_single_winner ()
             == stateful::raw_relocation_replay_coordinator_t::clock_t::time_point::min ());
     assert (target_coordinator.terminal_retained_bytes () > 0);
     const protocol::reply_relay_ack_t stale_ack{
-      relocation,           coordinator,    operation,
-      relay.reply_route_id, request_source, ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED};
+      relocation,     coordinator,
+      operation,      relay.reply_route_id,
+      request_source, ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED};
     auto stale_ack_record = mesh::service_mailbox_record_t::from_parts (
       "target", mesh::service_mailbox_domain_t::infrastructure,
       zlink::framework::detail::backend::materialize_binding_parts (
@@ -509,7 +511,8 @@ void verify_durable_reply_relay_single_winner ()
             const auto pumped =
               node.pump_one (mesh::service_liveness_registry_t::clock_t::now ()).result ().value ();
             assert (pumped != mesh::raw_mesh_pump_result_t::protocol_error);
-            const auto result = await_task (coordinator.pump_one ());
+            const auto result = await_task (
+              zlink::framework::tests::process_one_relocation_replay (node, coordinator));
             if (result != stateful::raw_relocation_replay_result_t::no_data)
                 return result;
         }
@@ -539,10 +542,11 @@ void verify_durable_reply_relay_single_winner ()
         for (const auto &slot : claim->records) {
             const auto &record = *slot;
             if (record.service_header ().kind == protocol::service_command_t::kReplyRelayAck) {
-                assert (::zlink::framework::test::decode_reply_relay_ack (
-                          protocol::message_bytes (record.parts ().front ()))
-                          .status
-                        == ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED);
+                assert (
+                  ::zlink::framework::test::decode_reply_relay_ack (
+                    protocol::message_bytes (record.parts ().front ()))
+                    .status
+                  == ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED);
                 first_ack_dropped = true;
             }
         }
@@ -565,7 +569,8 @@ void verify_durable_reply_relay_single_winner ()
     assert (receive (target, target_coordinator)
             == stateful::raw_relocation_replay_result_t::relay_acknowledged);
     assert (persisted_ack_count == 1);
-    assert (persisted_status == ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_ALREADY_TERMINAL);
+    assert (persisted_status
+            == ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_ALREADY_TERMINAL);
     assert (target_coordinator.pending_terminal_relays () == 0);
     assert (!target_coordinator.next_activity ());
     assert (target_coordinator.terminal_retained_bytes () == 0);
@@ -581,7 +586,9 @@ void verify_durable_reply_relay_single_winner ()
            ++expiry_persisted;
            return true;
        },
-       [] (const auto &, const auto &, auto &) { return stateful::raw_relocation_delivery_t::source_lease_expired; }}));
+       [] (const auto &, const auto &, auto &) {
+           return stateful::raw_relocation_delivery_t::source_lease_expired;
+       }}));
     auto wrong_source = request_source;
     ++wrong_source.lease_generation;
     assert (!target_coordinator.confirm_terminal_source_lease_expired (
@@ -697,7 +704,12 @@ void verify_aggregate_saved_request_terminal_identity ()
         request.body = protocol::frozen_actor_application_body_t{
           {owner.key, 1, {'s'}, 1, 1, 1}, {"Request", "application/json", {0x41}}};
         requests.push_back (protocol::summarize_frozen_application_record (request));
-        frozen.push_back ({owner, "actor", {}, {{index + 1, {}, 0, {}, protocol::freeze_saved_record (requests.back ())}}, {}});
+        frozen.push_back (
+          {owner,
+           "actor",
+           {},
+           {{index + 1, {}, 0, {}, protocol::freeze_saved_record (requests.back ())}},
+           {}});
     }
     const stateful::object_ref_t spot{
       stateful::object_kind_t::user_spot, "aggregate-spot", 1, 1, "mesh", "source"};
@@ -862,8 +874,9 @@ void verify_restored_request_completes_local_native_alias ()
     assert (completions == 0);
     assert (target->transport ().operation_pending ({local.lifecycle_generation, reply_route}));
     assert (host::public_host_runtime_test_access_t::restore_saved (
-      *target, prepare, {{owner, "actor", {}, {{1, {}, 0, {}, protocol::freeze_saved_record (request)}}, {}}}, {restored}, identity,
-      stores.provider));
+      *target, prepare,
+      {{owner, "actor", {}, {{1, {}, 0, {}, protocol::freeze_saved_record (request)}}, {}}},
+      {restored}, identity, stores.provider));
     assert (target->objects ().commit_relocation_restore (restored, identity)
             == stateful::stateful_error_t::none);
     const bool handler_completed =
@@ -939,9 +952,9 @@ void verify_public_host_dispatches_durable_reply_relay ()
       slot, std::chrono::steady_clock::now () + 10s,
       foundation::completion_sink_t::with_reply (
         [&] (foundation::operation_terminal_t terminal, foundation::completion_payload_t payload) {
-          assert (terminal == foundation::operation_terminal_t::completed);
-          assert (payload.application () && *payload.application () == reply);
-          ++completions;
+            assert (terminal == foundation::operation_terminal_t::completed);
+            assert (payload.application () && *payload.application () == reply);
+            ++completions;
         }),
       {}, {},
       foundation::operation_registry_t::request_identity_t{{operation.high, operation.low},

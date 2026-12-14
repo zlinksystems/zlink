@@ -1,4 +1,3 @@
-using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Diagnostics;
 using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
@@ -6,9 +5,10 @@ using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Locations;
-using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Zlink.Framework.Runtime.Spots;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -429,7 +429,10 @@ public sealed class InstanceSpotReadyFollowTests
         var reservedCommand = wireValue >= 56;
         var metadata = new Pb.MetadataFrame
         {
-            Items = { new Pb.MetadataEntry { Key = "test", Value = "follow" } },
+            Items =
+            {
+                new Pb.MetadataEntry { Key = "test", Value = "follow" },
+            },
         };
         var record = CreateFollow(
             original,
@@ -440,12 +443,19 @@ public sealed class InstanceSpotReadyFollowTests
         record.InstanceSpotFollow.Metadata = metadata;
         using var body = Message.From(new byte[] { 42 });
         var payloadBytes = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload([body]);
-        var validationContext = new ValidatorContext { FrameCount = 2, PayloadBytes = payloadBytes.Length };
+        var validationContext = new ValidatorContext
+        {
+            FrameCount = 2,
+            PayloadBytes = payloadBytes.Length,
+        };
         Assert.Null(ServiceWireValidator.Validate(record, validationContext));
         if (invalidHop)
         {
             record.InstanceSpotFollow.MessageFollowHopCount = wireValue;
-            Assert.Equal("hop-count", ServiceWireValidator.Validate(record, validationContext)?.Rule);
+            Assert.Equal(
+                "hop-count",
+                ServiceWireValidator.Validate(record, validationContext)?.Rule
+            );
         }
 
         var header = record.ToByteArray();
@@ -473,11 +483,7 @@ public sealed class InstanceSpotReadyFollowTests
         {
             using var wireHeader = Message.From(header);
             using var payload = Message.From(payloadBytes);
-            await forwarder
-                .Send()
-                .Messages([wireHeader, payload])
-                .Async(deadline.Token)
-                .Admitted;
+            await forwarder.Send().Messages([wireHeader, payload]).Async(deadline.Token).Admitted;
         }
 
         await WaitUntilAsync(

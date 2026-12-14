@@ -281,7 +281,7 @@ void verify_unadmitted_request_is_dropped_without_framework_queue ()
     source.connect (target.endpoint ());
 
     const protocol::application_payload_t payload{"DeferredRequest", "application/json",
-                                                   bytes ("request")};
+                                                  bytes ("request")};
     auto body = protocol::encode_service_payload_frame (payload);
     auto header = protocol::encode_route_mesh_send ({}, payload, body.size (), 1);
     auto request =

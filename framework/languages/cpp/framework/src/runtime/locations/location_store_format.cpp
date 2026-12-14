@@ -25,23 +25,24 @@ namespace zlink::framework::runtime
 {
 namespace
 {
-[[noreturn]] void unreadable_authority_payload (std::string_view kind, std::string_view id,
+[[noreturn]] void unreadable_authority_payload (std::string_view kind,
+                                                std::string_view id,
                                                 const authority_key_t &key)
 {
     const auto diagnostic = "Unreadable authority record kind=" + std::string (kind)
-                            + " id=" + nlohmann::json (id).dump ()
-                            + " store_key=" + key.value;
+                            + " id=" + nlohmann::json (id).dump () + " store_key=" + key.value;
     std::osyncstream (std::clog) << diagnostic << '\n';
     throw framework_exception_t (framework_error_kind_t::data_lost, diagnostic);
 }
 
 user_spot_authority_state_t read_active_spot_state (const authority_snapshot_t &snapshot,
-                                                   std::string_view spot_id)
+                                                    std::string_view spot_id)
 {
     switch (snapshot.allocation.object_kind) {
         case placement_object_kind_t::user_spot:
             if (const auto user = decode_direct_user_spot_authority_payload (snapshot.payload);
-                user && user->spot_id == spot_id && user->state != user_spot_authority_state_t::creating)
+                user && user->spot_id == spot_id
+                && user->state != user_spot_authority_state_t::creating)
                 return user->state;
             break;
         case placement_object_kind_t::instance_spot:

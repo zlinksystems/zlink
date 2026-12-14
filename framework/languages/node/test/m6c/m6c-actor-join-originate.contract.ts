@@ -11,12 +11,23 @@ import {
   ServiceStatefulRuntime,
   type ServiceStatefulMailboxData
 } from '../../packages/framework/src/runtime/foundation/service-stateful-runtime';
-import { decodeRouteMeshIngress, RouteMeshCategoryError } from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
-import { serviceApplicationPayload, ServiceWireParseError, type ServiceWireValue } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
+import {
+  decodeRouteMeshIngress,
+  RouteMeshCategoryError
+} from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
+import {
+  serviceApplicationPayload,
+  ServiceWireParseError,
+  type ServiceWireValue
+} from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import { ZLinkBufferMessage } from '../../packages/framework/src/runtime/backend/runtime-message';
 import { ZLinkRemoteActorJoinReceiver } from '../../packages/framework/src/runtime/host/remote-actor-join-receiver';
 import { encodeAuthorityKey } from '../../packages/framework/src/runtime/locations/authority-key-codec';
-import { decodeStatefulHeader, encodeActorJoin, encodeStatefulReply } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
+import {
+  decodeStatefulHeader,
+  encodeActorJoin,
+  encodeStatefulReply
+} from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
 
 const ZLINK_FRAMEWORK_ACTOR_JOIN_PACKET_NAME = 'ZLinkFrameworkActorJoinRequest';
 
@@ -153,7 +164,10 @@ test('canonical Actor Join uses the current authority fence when a previous-owne
       assert.equal(decoded.actor.ownerLeaseGeneration, 13n);
       assert.equal(decoded.target.spot.spotId, 'room-b');
       assert.equal(decoded.target.targetNodeRid, 'node-b');
-      const application = serviceApplicationPayload(ingress.wire.actorJoin as ServiceWireValue, ingress.payload!);
+      const application = serviceApplicationPayload(
+        ingress.wire.actorJoin as ServiceWireValue,
+        ingress.payload!
+      );
       assert.equal(application.packetName, ZLINK_FRAMEWORK_ACTOR_JOIN_PACKET_NAME);
       assert.deepEqual(application.payload, canonicalPayload);
       const reply = new Promise<readonly Buffer[]>((resolve) => {
@@ -374,9 +388,14 @@ test('command 28 accepts the v2 request and rejects v1, truncated and one-way re
     assert.equal(await production.receive(legacy, 2n), 'protocolError');
     assert.equal(await production.receive(truncated, 3n), 'protocolError');
     assert.equal(await production.receive(canonical), 'protocolError');
-    assert.deepEqual(errors.map(({ request, replied, command }) => [request, replied, command]), [
-      [true, false, undefined], [true, false, undefined], [false, false, ServiceWireCommand.actorJoin]
-    ]);
+    assert.deepEqual(
+      errors.map(({ request, replied, command }) => [request, replied, command]),
+      [
+        [true, false, undefined],
+        [true, false, undefined],
+        [false, false, ServiceWireCommand.actorJoin]
+      ]
+    );
     assert.equal(enqueued, 1);
   } finally {
     production.runtime.close();

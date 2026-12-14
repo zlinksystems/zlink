@@ -278,7 +278,9 @@ public sealed partial class HostRelocationSealStageTests
             BindingGeneration = 1,
         };
 
-        var error = Zlink.Framework.Runtime.Protocol.ServiceWire.ServiceWireValidator.Validate(binding);
+        var error = Zlink.Framework.Runtime.Protocol.ServiceWire.ServiceWireValidator.Validate(
+            binding
+        );
 
         Assert.Equal("nonzero-u64", error?.Rule);
         Assert.Equal("sessionOwnerNodeGeneration", error?.Field);
@@ -956,6 +958,8 @@ internal sealed class SealStageDebugCapture : IDisposable
     public void Dispose()
     {
         Console.SetError(original);
+        if (writer is not null)
+            global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
         writer?.Dispose();
     }
 }

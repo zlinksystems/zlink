@@ -13,8 +13,8 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.*;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
@@ -173,8 +173,7 @@ final class ZLinkLocalActorCutoverAdmissionTest {
                                         assertEquals(ACTOR, record.actorId());
                                         assertEquals(generation, record.objectGeneration());
                                         assertEquals(
-                                                "ZLinkFrameworkMultipart",
-                                                record.packetName());
+                                                "ZLinkFrameworkMultipart", record.packetName());
                                         assertEquals(
                                                 "application/x-zlink-multipart",
                                                 record.contentType());

@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.messaging.ZLinkMessage;
@@ -17,6 +16,7 @@ import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 import systems.zlink.framework.spots.ZLinkSpotCloseReason;
 import systems.zlink.framework.spots.ZLinkSpotClosingContext;
+
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.charset.StandardCharsets;
@@ -512,7 +512,8 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
                                                                                                                 ZLinkMessage
                                                                                                                         .fromEncoded(
                                                                                                                                 ZLinkEncodedPayloadAccess
-                                                                                                                                        .fromOwned(payload),
+                                                                                                                                        .fromOwned(
+                                                                                                                                                payload),
                                                                                                                                 host
                                                                                                                                         .serializerForSpot()))))));
     }

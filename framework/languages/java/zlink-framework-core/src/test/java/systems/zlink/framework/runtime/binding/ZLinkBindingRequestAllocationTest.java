@@ -89,7 +89,8 @@ public final class ZLinkBindingRequestAllocationTest {
         final Message payload = Message.from(new byte[1_024]);
         final Message reply = Message.from("reply");
         int requests;
-        int callbacks;
+        // Written by the completion strand, read by the test thread.
+        volatile int callbacks;
         int cancelled;
         int drained;
 
@@ -147,6 +148,11 @@ public final class ZLinkBindingRequestAllocationTest {
             if (completion.wait(completionEvents, WAIT) != 1
                     || !completionEvents.hasEvent(0, PollEventFlags.POLLCOMPLETION))
                 throw new AssertionError("native terminal was not drained by its public poller");
+            // The public future settles on the socket completion strand after the poller drains
+            // the terminal (CompletionOwner hand-off), so wait for it without allocating.
+            long deadline = System.nanoTime() + WAIT.toNanos();
+            while ((!future.isDone() || callbacks != requests) && System.nanoTime() < deadline)
+                Thread.onSpinWait();
             if (!future.isDone()) throw new AssertionError("native completion was not delivered");
             drained++;
             if (cancellation) {

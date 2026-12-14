@@ -1,8 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
-
-import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -15,9 +12,12 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.file.Files;
 import java.util.Arrays;
@@ -66,7 +66,8 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
                                         "heartbeat",
                                         TestSpot.class.getName(),
                                         1000,
-                                        ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS,
+                                        ServiceWireV1.TimerOverrunPolicyKind
+                                                .TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS,
                                         1,
                                         true,
                                         5,
@@ -80,7 +81,8 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
                                         "actor-heartbeat",
                                         TestSpot.class.getName(),
                                         250,
-                                        ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_CATCH_UP_BOUNDED,
+                                        ServiceWireV1.TimerOverrunPolicyKind
+                                                .TIMER_OVERRUN_POLICY_KIND_CATCH_UP_BOUNDED,
                                         3,
                                         false,
                                         8,
@@ -164,10 +166,14 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
                                         ZLinkWireFiles.golden(
                                                 "canonical-wire-regressions-v1.json")))
                         .path("A");
-        var v2Golden = new ObjectMapper()
-                .readTree(Files.readString(ZLinkWireFiles.golden("canonical-wire-regressions-v2.json")))
-                .path("canonical")
-                .get(0);
+        var v2Golden =
+                new ObjectMapper()
+                        .readTree(
+                                Files.readString(
+                                        ZLinkWireFiles.golden(
+                                                "canonical-wire-regressions-v2.json")))
+                        .path("canonical")
+                        .get(0);
         assertEquals("A", v2Golden.path("legacy").asText());
         var hex = HexFormat.of();
         long targetApplicationVersion =

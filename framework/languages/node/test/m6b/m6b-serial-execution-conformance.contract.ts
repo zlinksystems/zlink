@@ -55,15 +55,12 @@ test('owner-local work waits for terminal progress and does not block another ow
   const started = deferred<void>();
   const terminal = deferred<void>();
   const order: string[] = [];
-  const first = serial.submit(
-    async () => {
-      order.push('first-started');
-      started.resolve();
-      await terminal.promise;
-      order.push('first-terminal');
-    },
-    { payloadBytes: 128 }
-  );
+  const first = serial.submit(async () => {
+    order.push('first-started');
+    started.resolve();
+    await terminal.promise;
+    order.push('first-terminal');
+  });
   await started.promise;
   const queued = serial.submit(() => {
     order.push('following');
@@ -93,26 +90,20 @@ test('a transferred record remains queued until terminal completion', async () =
   const transferredStarted = deferred<void>();
   const transferredTerminal = deferred<void>();
   const order: string[] = [];
-  const local = serial.submit(
-    async () => {
-      order.push('local-started');
-      localStarted.resolve();
-      await localTerminal.promise;
-      order.push('local-terminal');
-    },
-    { payloadBytes: 32, metadataBytes: 16 }
-  );
+  const local = serial.submit(async () => {
+    order.push('local-started');
+    localStarted.resolve();
+    await localTerminal.promise;
+    order.push('local-terminal');
+  });
   await localStarted.promise;
 
-  const transferred = serial.submitPreAdmitted(
-    async () => {
-      order.push('transferred-started');
-      transferredStarted.resolve();
-      await transferredTerminal.promise;
-      order.push('transferred-terminal');
-    },
-    { payloadBytes: 48, metadataBytes: 16 }
-  );
+  const transferred = serial.submitPreAdmitted(async () => {
+    order.push('transferred-started');
+    transferredStarted.resolve();
+    await transferredTerminal.promise;
+    order.push('transferred-terminal');
+  });
   assert.deepEqual(order, ['local-started']);
   localTerminal.resolve();
   await local;

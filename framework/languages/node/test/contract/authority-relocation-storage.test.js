@@ -137,20 +137,19 @@ test('a corrupt ZLAU stays in the Store while authority scans return other IDs',
   assert.deepEqual(after.value.bytes, before.value.bytes);
 });
 
-test('repository preserves a valid inline creation reference from the shared fixture', async () => {
+test('repository preserves the creation request record reference', async () => {
   const { provider, store, key, authorityKey, envelope } = await fixture();
-  const [vector] = require('../fixtures/creation-content-reference-v1.json').accepted;
   const pendingCreation = {
     reservationId: 'reservation',
-    requestContentReference: vector.reference,
-    requestSha256: vector.requestSha256,
-    requestEncodedSize: Number(vector.requestEncodedSize)
+    requestContentReference: 'record-v1',
+    requestSha256: 'ab'.repeat(32),
+    requestEncodedSize: 1
   };
   const bytes = Buffer.from(JSON.stringify({ ...envelope, pendingCreation }));
   const written = await provider.write({ conditions: [], mutations: [{ kind: 'put', key, bytes }] });
   assert.equal(written.kind, 'applied');
   const snapshot = await store.readAuthority(authorityKey);
-  assert.equal(snapshot.pendingCreation.requestContentReference, vector.reference);
+  assert.equal(snapshot.pendingCreation.requestContentReference, 'record-v1');
 });
 
 for (const [field, patch] of [
@@ -163,7 +162,7 @@ for (const [field, patch] of [
   } }],
   ['requestContentReference format', { pendingCreation: {
     reservationId: 'reservation',
-    requestContentReference: 'inline-v1:Zg==',
+    requestContentReference: '',
     requestSha256: 'ab'.repeat(32),
     requestEncodedSize: 1
   } }]

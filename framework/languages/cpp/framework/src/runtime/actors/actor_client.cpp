@@ -112,6 +112,12 @@ task_t<void> actor_send_call_t::async ()
                                  std::move (_message), std::move (_metadata));
 }
 
+void actor_send_call_t::submit ()
+{
+    detail::ensure_blocking_submit_allowed ();
+    std::move (async ()).result ().value ();
+}
+
 actor_request_call_t::actor_request_call_t (actor_client_t &client,
                                             actor_id_t actor_id,
                                             std::string packet_name,

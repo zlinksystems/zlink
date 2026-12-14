@@ -5,10 +5,7 @@ import {
   canonicalServiceWireTextLength,
   decodeCanonicalServiceWireText
 } from './service-wire-binary-primitives';
-import {
-  SERVICE_WIRE_REQUIRED_CAPABILITY,
-  ServiceWireCommand
-} from './service-wire-constants';
+import { SERVICE_WIRE_REQUIRED_CAPABILITY, ServiceWireCommand } from './service-wire-constants';
 
 export const APPLICATION_PAYLOAD_VERSION = 1;
 const APPLICATION_PAYLOAD_LENGTH_FIELD_BYTES = 4;
@@ -350,8 +347,6 @@ class Reader {
   end(): void {
     if (this.remaining !== 0) fail('Trailing bytes are forbidden.');
   }
-
-
 
   view(length: number, field: string): Buffer {
     this.require(length, field);

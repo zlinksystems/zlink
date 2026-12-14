@@ -463,7 +463,8 @@ async function cleanupFixture(
       owner: originalOwner,
       spotId: String(rid),
       spotGeneration: 1n,
-      spotKind: internal.ZLinkSpotKind.Entry
+      spotKind: internal.ZLinkSpotKind.Entry,
+      requestBytes: Buffer.from('creation request')
     });
   } else {
     const spotId = id;
@@ -475,10 +476,24 @@ async function cleanupFixture(
       nodeLifecycleGeneration: 1n,
       owner: originalOwner
     };
-    const authorityPayload = (state) => (kind === 'user_spot'
+    const reserved = await store.reserve({
+      key: { kind, globalId: id },
+      intent: {
+        stableType: 'game',
+        ...(kind === 'instance_spot'
+          ? {
+              requestContentReference: 'recovery-test',
+              requestSha256: Buffer.alloc(32, 1),
+              requestEncodedSize: 1n
+            }
+          : { requestBytes: Buffer.alloc(1, 1) })
+      },
+      target,
+      capacity: { actors: 0, spots: 1 },
+      creatingPayload: (kind === 'user_spot'
         ? encodeServiceUserSpotAuthorityPayload
         : encodeServiceInstanceAuthorityPayload)({
-        state,
+        state: kind === 'user_spot' ? 'creating' : 'coldActivating',
         stableType: 'game',
         spotId: id,
         ownerId: originalOwner.ownerId,
@@ -486,18 +501,7 @@ async function cleanupFixture(
         ownerMeshName: 'play',
         ownerNodeRid: String(rid),
         ownerNodeGeneration: 1n
-      });
-    const reserved = await store.reserve({
-      key: { kind, globalId: id },
-      intent: {
-        stableType: 'game',
-        requestContentReference: 'inline-v1:' + Buffer.from('recovery-test').toString('base64url'),
-        requestSha256: Buffer.alloc(32, 1),
-        requestEncodedSize: 1n
-      },
-      target,
-      capacity: { actors: 0, spots: 1 },
-      creatingPayload: authorityPayload(kind === 'user_spot' ? 'creating' : 'coldActivating')
+      })
     });
     assert.equal(reserved.kind, 'reserved');
     const committed = await store.commit({
@@ -505,7 +509,18 @@ async function cleanupFixture(
       reservationId: reserved.reservationId,
       expectedStoreVersion: reserved.creating.storeVersion.value,
       target,
-      readyPayload: authorityPayload('ready')
+      readyPayload: (kind === 'user_spot'
+        ? encodeServiceUserSpotAuthorityPayload
+        : encodeServiceInstanceAuthorityPayload)({
+        state: 'ready',
+        stableType: 'game',
+        spotId: id,
+        ownerId: originalOwner.ownerId,
+        ownerLeaseGeneration: originalOwner.leaseGeneration,
+        ownerMeshName: 'play',
+        ownerNodeRid: String(rid),
+        ownerNodeGeneration: 1n
+      })
     });
     assert.equal(committed.kind, 'committed');
     authority = committed.ready;
@@ -579,7 +594,8 @@ async function cleanupFixture(
         owner: runtime.currentOwnerToken,
         spotId: String(rid),
         spotGeneration: 1n,
-        spotKind: internal.ZLinkSpotKind.Entry
+        spotKind: internal.ZLinkSpotKind.Entry,
+        requestBytes: Buffer.from('creation request')
       });
       const actorKey = encodeAuthorityKey('actor', actorId);
       lifecycle.confirmAuthority?.(actorKey, snapshot);
@@ -759,7 +775,8 @@ test('discarded User Spot retains another node member and does not treat failed 
     owner: remoteLease.token,
     spotId: 'recovery-spot',
     spotGeneration: s.authority.objectGeneration,
-    spotKind: internal.ZLinkSpotKind.User
+    spotKind: internal.ZLinkSpotKind.User,
+    requestBytes: Buffer.from('creation request')
   });
   s.runtime.discardExecution(s.execution);
   await s.runtime.reclaimOwnerAuthorities();
@@ -852,8 +869,16 @@ for (const pendingKind of ['local', 'target-admission'])
       owner: s.originalOwner
     };
     const key = encodeAuthorityKey('user_spot', String(created.spotId));
-    const authorityPayload = (state) => encodeServiceUserSpotAuthorityPayload({
-        state,
+    const reserved = await s.store.reserve({
+      key: { kind: 'user_spot', globalId: String(created.spotId) },
+      intent: {
+        stableType: 'room',
+        requestBytes: Buffer.alloc(1, 1)
+      },
+      target,
+      capacity: { actors: 0, spots: 1 },
+      creatingPayload: encodeServiceUserSpotAuthorityPayload({
+        state: 'creating',
         stableType: 'room',
         spotId: String(created.spotId),
         ownerId: s.originalOwner.ownerId,
@@ -861,18 +886,7 @@ for (const pendingKind of ['local', 'target-admission'])
         ownerMeshName: 'play',
         ownerNodeRid: 'recovery-node',
         ownerNodeGeneration: 1n
-      });
-    const reserved = await s.store.reserve({
-      key: { kind: 'user_spot', globalId: String(created.spotId) },
-      intent: {
-        stableType: 'room',
-        requestContentReference: 'inline-v1:' + Buffer.from('join-test').toString('base64url'),
-        requestSha256: Buffer.alloc(32, 1),
-        requestEncodedSize: 1n
-      },
-      target,
-      capacity: { actors: 0, spots: 1 },
-      creatingPayload: authorityPayload('creating')
+      })
     });
     assert.equal(reserved.kind, 'reserved');
     const committed = await s.store.commit({
@@ -880,7 +894,16 @@ for (const pendingKind of ['local', 'target-admission'])
       reservationId: reserved.reservationId,
       expectedStoreVersion: reserved.creating.storeVersion.value,
       target,
-      readyPayload: authorityPayload('ready')
+      readyPayload: encodeServiceUserSpotAuthorityPayload({
+        state: 'ready',
+        stableType: 'room',
+        spotId: String(created.spotId),
+        ownerId: s.originalOwner.ownerId,
+        ownerLeaseGeneration: s.originalOwner.leaseGeneration,
+        ownerMeshName: 'play',
+        ownerNodeRid: 'recovery-node',
+        ownerNodeGeneration: 1n
+      })
     });
     assert.equal(committed.kind, 'committed');
     s.lifecycle.confirmAuthority(key, committed.ready);
@@ -1101,8 +1124,16 @@ for (const pendingPhase of ['local', 'store'])
       nodeLifecycleGeneration: 1n,
       owner: s.originalOwner
     };
-    const authorityPayload = (state) => encodeServiceUserSpotAuthorityPayload({
-        state,
+    const reserved = await s.store.reserve({
+      key: { kind: 'user_spot', globalId: otherId },
+      intent: {
+        stableType: 'game',
+        requestBytes: Buffer.alloc(1, 1)
+      },
+      target,
+      capacity: { actors: 0, spots: 1 },
+      creatingPayload: encodeServiceUserSpotAuthorityPayload({
+        state: 'creating',
         stableType: 'game',
         spotId: otherId,
         ownerId: s.originalOwner.ownerId,
@@ -1110,18 +1141,7 @@ for (const pendingPhase of ['local', 'store'])
         ownerMeshName: 'play',
         ownerNodeRid: 'recovery-node',
         ownerNodeGeneration: 1n
-      });
-    const reserved = await s.store.reserve({
-      key: { kind: 'user_spot', globalId: otherId },
-      intent: {
-        stableType: 'game',
-        requestContentReference: 'inline-v1:' + Buffer.from('dependency-test').toString('base64url'),
-        requestSha256: Buffer.alloc(32, 1),
-        requestEncodedSize: 1n
-      },
-      target,
-      capacity: { actors: 0, spots: 1 },
-      creatingPayload: authorityPayload('creating')
+      })
     });
     assert.equal(reserved.kind, 'reserved');
     const committed = await s.store.commit({
@@ -1129,7 +1149,16 @@ for (const pendingPhase of ['local', 'store'])
       reservationId: reserved.reservationId,
       expectedStoreVersion: reserved.creating.storeVersion.value,
       target,
-      readyPayload: authorityPayload('ready')
+      readyPayload: encodeServiceUserSpotAuthorityPayload({
+        state: 'ready',
+        stableType: 'game',
+        spotId: otherId,
+        ownerId: s.originalOwner.ownerId,
+        ownerLeaseGeneration: s.originalOwner.leaseGeneration,
+        ownerMeshName: 'play',
+        ownerNodeRid: 'recovery-node',
+        ownerNodeGeneration: 1n
+      })
     });
     assert.equal(committed.kind, 'committed');
     const otherKey = encodeAuthorityKey('user_spot', otherId),

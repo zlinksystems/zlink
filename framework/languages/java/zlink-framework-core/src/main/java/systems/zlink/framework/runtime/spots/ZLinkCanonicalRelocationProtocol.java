@@ -1,79 +1,101 @@
 package systems.zlink.framework.runtime.spots;
 
 import com.google.protobuf.ByteString;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
-import zlink.framework.service.v1.ServiceWireV1;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.util.Objects;
 import java.util.UUID;
 
 /** Semantic projection of the five canonical relocation controls. */
 final class ZLinkCanonicalRelocationProtocol {
-    private static final int ROLE_SOURCE = ServiceWireV1.RelocationRole.RELOCATION_ROLE_SOURCE_VALUE;
-    private static final int ROLE_TARGET = ServiceWireV1.RelocationRole.RELOCATION_ROLE_TARGET_VALUE;
+    private static final int ROLE_SOURCE =
+            ServiceWireV1.RelocationRole.RELOCATION_ROLE_SOURCE_VALUE;
+    private static final int ROLE_TARGET =
+            ServiceWireV1.RelocationRole.RELOCATION_ROLE_TARGET_VALUE;
     //  Schema bounds relocationLogicalBytes / relocationChunkCount /
     //  relocationChunkBytes (service-wire-v1.schema.json).
-    static final long PAYLOAD_TOTAL_LENGTH_BOUND = ServiceWireValidator.BOUNDS.relocationEnvelopeBytes;
-    static final int PAYLOAD_CHUNK_COUNT_BOUND = (int) ServiceWireValidator.BOUNDS.relocationChunkCount;
-    static final int CHUNK_DATA_BYTES_BOUND = (int) ServiceWireValidator.BOUNDS.relocationChunkBytes;
+    static final long PAYLOAD_TOTAL_LENGTH_BOUND =
+            ServiceWireValidator.BOUNDS.relocationEnvelopeBytes;
+    static final int PAYLOAD_CHUNK_COUNT_BOUND =
+            (int) ServiceWireValidator.BOUNDS.relocationChunkCount;
+    static final int CHUNK_DATA_BYTES_BOUND =
+            (int) ServiceWireValidator.BOUNDS.relocationChunkBytes;
 
     private ZLinkCanonicalRelocationProtocol() {}
 
     static ServiceWireV1.ServiceRecord buildPrepare(Prepare value) {
-        var prepare = ServiceWireV1.RelocationPrepare.newBuilder()
-                .setRelocation(generatedId(value.id()))
-                .setTargetAttemptGeneration(value.targetAttemptGeneration())
-                .setCoordinator(generatedCoordinator(value.coordinator()))
-                .setTarget(generatedTarget(value.target()))
-                .setInitiatorRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_SOURCE)
-                .setObject(generatedObject(value.object()))
-                .setSourceNodeRid(ByteString.copyFrom(value.sourceNodeRid().toBytes()))
-                .setSourceNodeGeneration(value.sourceNodeGeneration())
-                .setPayloadTotalLength(value.manifest().totalLength())
-                .setPayloadChunkCount(value.manifest().chunkCount())
-                .setPayloadChecksumCrc32C((int) value.manifest().checksumCrc32c())
-                .setApplicationVersion(value.applicationVersion())
-                .setDeadlineUnixMs(value.deadlineUnixMs());
+        var prepare =
+                ServiceWireV1.RelocationPrepare.newBuilder()
+                        .setRelocation(generatedId(value.id()))
+                        .setTargetAttemptGeneration(value.targetAttemptGeneration())
+                        .setCoordinator(generatedCoordinator(value.coordinator()))
+                        .setTarget(generatedTarget(value.target()))
+                        .setInitiatorRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_SOURCE)
+                        .setObject(generatedObject(value.object()))
+                        .setSourceNodeRid(ByteString.copyFrom(value.sourceNodeRid().toBytes()))
+                        .setSourceNodeGeneration(value.sourceNodeGeneration())
+                        .setPayloadTotalLength(value.manifest().totalLength())
+                        .setPayloadChunkCount(value.manifest().chunkCount())
+                        .setPayloadChecksumCrc32C((int) value.manifest().checksumCrc32c())
+                        .setApplicationVersion(value.applicationVersion())
+                        .setDeadlineUnixMs(value.deadlineUnixMs());
         return ServiceWireV1.ServiceRecord.newBuilder().setRelocationPrepare(prepare).build();
     }
 
     static Prepare projectPrepare(ServiceWireV1.RelocationPrepare value) {
         return new Prepare(
-                projectId(value.getRelocation()), value.getTargetAttemptGeneration(),
-                projectCoordinator(value.getCoordinator()), projectTarget(value.getTarget()),
-                SOURCE, projectObject(value.getObject()), RoutingId.from(value.getSourceNodeRid().toByteArray()),
+                projectId(value.getRelocation()),
+                value.getTargetAttemptGeneration(),
+                projectCoordinator(value.getCoordinator()),
+                projectTarget(value.getTarget()),
+                SOURCE,
+                projectObject(value.getObject()),
+                RoutingId.from(value.getSourceNodeRid().toByteArray()),
                 value.getSourceNodeGeneration(),
-                new Manifest(value.getPayloadTotalLength(), value.getPayloadChunkCount(),
+                new Manifest(
+                        value.getPayloadTotalLength(),
+                        value.getPayloadChunkCount(),
                         Integer.toUnsignedLong(value.getPayloadChecksumCrc32C())),
-                value.getApplicationVersion(), value.getDeadlineUnixMs());
+                value.getApplicationVersion(),
+                value.getDeadlineUnixMs());
     }
 
     static ServiceWireV1.RelocationId generatedId(UUID id) {
         return ServiceWireV1.RelocationId.newBuilder()
-                .setHigh(id.getMostSignificantBits()).setLow(id.getLeastSignificantBits()).build();
+                .setHigh(id.getMostSignificantBits())
+                .setLow(id.getLeastSignificantBits())
+                .build();
     }
 
     private static UUID projectId(ServiceWireV1.RelocationId id) {
         return new UUID(id.getHigh(), id.getLow());
     }
 
-    private static ServiceWireV1.RelocationCoordinatorFence generatedCoordinator(Coordinator value) {
+    private static ServiceWireV1.RelocationCoordinatorFence generatedCoordinator(
+            Coordinator value) {
         return ServiceWireV1.RelocationCoordinatorFence.newBuilder()
                 .setCoordinatorOwnerId(value.ownerId())
                 .setCoordinatorLeaseGeneration(value.ownerLeaseGeneration())
                 .setCoordinatorNodeRid(ByteString.copyFrom(value.nodeRid().toBytes()))
                 .setCoordinatorNodeGeneration(value.nodeGeneration())
-                .setExpectedAuthorityStoreVersion(value.expectedAuthorityStoreVersion()).build();
+                .setExpectedAuthorityStoreVersion(value.expectedAuthorityStoreVersion())
+                .build();
     }
 
     private static Coordinator projectCoordinator(ServiceWireV1.RelocationCoordinatorFence value) {
-        return new Coordinator(value.getCoordinatorOwnerId(), value.getCoordinatorLeaseGeneration(),
+        return new Coordinator(
+                value.getCoordinatorOwnerId(),
+                value.getCoordinatorLeaseGeneration(),
                 RoutingId.from(value.getCoordinatorNodeRid().toByteArray()),
-                value.getCoordinatorNodeGeneration(), value.getExpectedAuthorityStoreVersion());
+                value.getCoordinatorNodeGeneration(),
+                value.getExpectedAuthorityStoreVersion());
     }
 
     private static ServiceWireV1.RelocationTargetFence generatedTarget(Target value) {
@@ -81,128 +103,177 @@ final class ZLinkCanonicalRelocationProtocol {
                 .setTargetNodeRid(ByteString.copyFrom(value.nodeRid().toBytes()))
                 .setTargetNodeGeneration(value.nodeGeneration())
                 .setTargetOwnerId(value.ownerId())
-                .setTargetOwnerLeaseGeneration(value.ownerLeaseGeneration()).build();
+                .setTargetOwnerLeaseGeneration(value.ownerLeaseGeneration())
+                .build();
     }
 
     private static Target projectTarget(ServiceWireV1.RelocationTargetFence value) {
-        return new Target(RoutingId.from(value.getTargetNodeRid().toByteArray()),
-                value.getTargetNodeGeneration(), value.getTargetOwnerId(), value.getTargetOwnerLeaseGeneration());
+        return new Target(
+                RoutingId.from(value.getTargetNodeRid().toByteArray()),
+                value.getTargetNodeGeneration(),
+                value.getTargetOwnerId(),
+                value.getTargetOwnerLeaseGeneration());
     }
 
     static ServiceWireV1.RelocationObjectIdentity generatedObject(ObjectFence value) {
         var object = ServiceWireV1.RelocationObjectIdentity.newBuilder();
         switch (value.objectKind()) {
-            case ACTOR -> object.setCase1(ServiceWireV1.RelocationObjectIdentity.Case1.newBuilder()
-                    .setActorId(value.objectId()).setActorObjectGeneration(value.objectGeneration())
-                    .setExpectedAuthorityOwnerGeneration(value.expectedAuthorityOwnerGeneration()));
-            case USER_SPOT -> object.setCase2(ServiceWireV1.RelocationObjectIdentity.Case2.newBuilder()
-                    .setSpotId(value.objectId()).setSpotObjectGeneration(value.objectGeneration())
-                    .setExpectedAuthorityOwnerGeneration(value.expectedAuthorityOwnerGeneration()));
-            case INSTANCE_SPOT -> object.setCase3(ServiceWireV1.RelocationObjectIdentity.Case3.newBuilder()
-                    .setInstanceType(value.stableType()).setSpotId(value.objectId())
-                    .setObjectGeneration(value.objectGeneration()));
+            case ACTOR ->
+                    object.setCase1(
+                            ServiceWireV1.RelocationObjectIdentity.Case1.newBuilder()
+                                    .setActorId(value.objectId())
+                                    .setActorObjectGeneration(value.objectGeneration())
+                                    .setExpectedAuthorityOwnerGeneration(
+                                            value.expectedAuthorityOwnerGeneration()));
+            case USER_SPOT ->
+                    object.setCase2(
+                            ServiceWireV1.RelocationObjectIdentity.Case2.newBuilder()
+                                    .setSpotId(value.objectId())
+                                    .setSpotObjectGeneration(value.objectGeneration())
+                                    .setExpectedAuthorityOwnerGeneration(
+                                            value.expectedAuthorityOwnerGeneration()));
+            case INSTANCE_SPOT ->
+                    object.setCase3(
+                            ServiceWireV1.RelocationObjectIdentity.Case3.newBuilder()
+                                    .setInstanceType(value.stableType())
+                                    .setSpotId(value.objectId())
+                                    .setObjectGeneration(value.objectGeneration()));
         }
         return object.build();
     }
 
     private static ObjectFence projectObject(ServiceWireV1.RelocationObjectIdentity value) {
         var object = ZLinkServiceRelocationEnvelopeCodec.projectObject(value);
-        return new ObjectFence(object.objectKind(), object.objectId(), object.stableType(),
-                object.objectGeneration(), object.expectedAuthorityOwnerGeneration());
+        return new ObjectFence(
+                object.objectKind(),
+                object.objectId(),
+                object.stableType(),
+                object.objectGeneration(),
+                object.expectedAuthorityOwnerGeneration());
     }
 
     static ServiceWireV1.ServiceRecord buildReady(Ready value) {
         return ServiceWireV1.ServiceRecord.newBuilder()
-                .setRelocationReady(ServiceWireV1.RelocationReady.newBuilder()
-                        .setRelocation(generatedId(value.id()))
-                        .setTargetAttemptGeneration(value.targetAttemptGeneration())
-                        .setCoordinator(generatedCoordinator(value.coordinator()))
-                        .setTarget(generatedTarget(value.target()))
-                        .setObject(generatedObject(value.object()))
-                        .setSenderRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_TARGET))
+                .setRelocationReady(
+                        ServiceWireV1.RelocationReady.newBuilder()
+                                .setRelocation(generatedId(value.id()))
+                                .setTargetAttemptGeneration(value.targetAttemptGeneration())
+                                .setCoordinator(generatedCoordinator(value.coordinator()))
+                                .setTarget(generatedTarget(value.target()))
+                                .setObject(generatedObject(value.object()))
+                                .setSenderRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_TARGET))
                 .build();
     }
 
     static Ready projectReady(ServiceWireV1.RelocationReady value) {
-        return new Ready(projectId(value.getRelocation()), value.getTargetAttemptGeneration(),
-                projectCoordinator(value.getCoordinator()), projectTarget(value.getTarget()),
-                projectObject(value.getObject()), TARGET);
+        return new Ready(
+                projectId(value.getRelocation()),
+                value.getTargetAttemptGeneration(),
+                projectCoordinator(value.getCoordinator()),
+                projectTarget(value.getTarget()),
+                projectObject(value.getObject()),
+                TARGET);
     }
 
     static ServiceWireV1.ServiceRecord buildFailed(Failed value) {
         return ServiceWireV1.ServiceRecord.newBuilder()
-                .setRelocationFailed(ServiceWireV1.RelocationFailed.newBuilder()
-                        .setRelocation(generatedId(value.id()))
-                        .setTargetAttemptGeneration(value.targetAttemptGeneration())
-                        .setCoordinator(generatedCoordinator(value.coordinator()))
-                        .setTarget(generatedTarget(value.target()))
-                        .setObject(generatedObject(value.object()))
-                        .setSenderRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_TARGET)
-                        .setFailureCodeValue(value.failureCode()))
+                .setRelocationFailed(
+                        ServiceWireV1.RelocationFailed.newBuilder()
+                                .setRelocation(generatedId(value.id()))
+                                .setTargetAttemptGeneration(value.targetAttemptGeneration())
+                                .setCoordinator(generatedCoordinator(value.coordinator()))
+                                .setTarget(generatedTarget(value.target()))
+                                .setObject(generatedObject(value.object()))
+                                .setSenderRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_TARGET)
+                                .setFailureCodeValue(value.failureCode()))
                 .build();
     }
 
     static Failed projectFailed(ServiceWireV1.RelocationFailed value) {
-        return new Failed(projectId(value.getRelocation()), value.getTargetAttemptGeneration(),
-                projectCoordinator(value.getCoordinator()), projectTarget(value.getTarget()),
-                projectObject(value.getObject()), TARGET, value.getFailureCodeValue());
+        return new Failed(
+                projectId(value.getRelocation()),
+                value.getTargetAttemptGeneration(),
+                projectCoordinator(value.getCoordinator()),
+                projectTarget(value.getTarget()),
+                projectObject(value.getObject()),
+                TARGET,
+                value.getFailureCodeValue());
     }
 
     static ServiceWireV1.ServiceRecord buildData(Data value) {
         var frozen = value.frozen();
         return ServiceWireV1.ServiceRecord.newBuilder()
-                .setRelocationData(ServiceWireV1.RelocationData.newBuilder()
-                        .setRelocation(generatedId(value.id()))
-                        .setTargetAttemptGeneration(value.targetAttemptGeneration())
-                        .setCoordinator(generatedCoordinator(value.coordinator()))
-                        .setSenderRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_SOURCE)
-                        .setObject(generatedObject(value.object()))
-                        .setRecord(frozen.header()))
+                .setRelocationData(
+                        ServiceWireV1.RelocationData.newBuilder()
+                                .setRelocation(generatedId(value.id()))
+                                .setTargetAttemptGeneration(value.targetAttemptGeneration())
+                                .setCoordinator(generatedCoordinator(value.coordinator()))
+                                .setSenderRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_SOURCE)
+                                .setObject(generatedObject(value.object()))
+                                .setRecord(frozen.header()))
                 .build();
     }
 
-    static Data projectData(ServiceWireV1.RelocationData value, byte[] payload, ByteString frozenFieldBytes) {
-        return new Data(projectId(value.getRelocation()), value.getTargetAttemptGeneration(),
-                projectCoordinator(value.getCoordinator()), SOURCE, projectObject(value.getObject()),
-                new ZLinkServiceFrozenRecordCodec.WireRecord(value.getRecord(), payload, frozenFieldBytes));
+    static Data projectData(
+            ServiceWireV1.RelocationData value, byte[] payload, ByteString frozenFieldBytes) {
+        return new Data(
+                projectId(value.getRelocation()),
+                value.getTargetAttemptGeneration(),
+                projectCoordinator(value.getCoordinator()),
+                SOURCE,
+                projectObject(value.getObject()),
+                new ZLinkServiceFrozenRecordCodec.WireRecord(
+                        value.getRecord(), payload, frozenFieldBytes));
     }
 
     static ServiceWireV1.ServiceRecord buildCutover(Cutover value) {
         return ServiceWireV1.ServiceRecord.newBuilder()
-                .setRelocationCutover(ServiceWireV1.RelocationCutover.newBuilder()
-                        .setRelocation(generatedId(value.id()))
-                        .setTargetAttemptGeneration(value.targetAttemptGeneration())
-                        .setCoordinator(generatedCoordinator(value.coordinator()))
-                        .setSenderRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_SOURCE)
-                        .setObject(generatedObject(value.object()))
-                        .setBoundaryRecordCount(value.boundaryRecordCount())
-                        .setBoundaryChecksumCrc32C((int) value.boundaryChecksumCrc32c()))
+                .setRelocationCutover(
+                        ServiceWireV1.RelocationCutover.newBuilder()
+                                .setRelocation(generatedId(value.id()))
+                                .setTargetAttemptGeneration(value.targetAttemptGeneration())
+                                .setCoordinator(generatedCoordinator(value.coordinator()))
+                                .setSenderRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_SOURCE)
+                                .setObject(generatedObject(value.object()))
+                                .setBoundaryRecordCount(value.boundaryRecordCount())
+                                .setBoundaryChecksumCrc32C((int) value.boundaryChecksumCrc32c()))
                 .build();
     }
 
     static Cutover projectCutover(ServiceWireV1.RelocationCutover value) {
-        return new Cutover(projectId(value.getRelocation()), value.getTargetAttemptGeneration(),
-                projectCoordinator(value.getCoordinator()), SOURCE, projectObject(value.getObject()),
-                value.getBoundaryRecordCount(), Integer.toUnsignedLong(value.getBoundaryChecksumCrc32C()));
+        return new Cutover(
+                projectId(value.getRelocation()),
+                value.getTargetAttemptGeneration(),
+                projectCoordinator(value.getCoordinator()),
+                SOURCE,
+                projectObject(value.getObject()),
+                value.getBoundaryRecordCount(),
+                Integer.toUnsignedLong(value.getBoundaryChecksumCrc32C()));
     }
 
     static ServiceWireV1.ServiceRecord buildState(State value) {
         return ServiceWireV1.ServiceRecord.newBuilder()
-                .setRelocationState(ServiceWireV1.RelocationState.newBuilder()
-                        .setRelocation(generatedId(value.id()))
-                        .setTargetAttemptGeneration(value.targetAttemptGeneration())
-                        .setCoordinator(generatedCoordinator(value.coordinator()))
-                        .setSenderRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_SOURCE)
-                        .setObject(generatedObject(value.object()))
-                        .setChunkOrdinal((int) value.chunkOrdinal())
-                        .setChunkData(ByteString.copyFrom(value.chunkData())))
+                .setRelocationState(
+                        ServiceWireV1.RelocationState.newBuilder()
+                                .setRelocation(generatedId(value.id()))
+                                .setTargetAttemptGeneration(value.targetAttemptGeneration())
+                                .setCoordinator(generatedCoordinator(value.coordinator()))
+                                .setSenderRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_SOURCE)
+                                .setObject(generatedObject(value.object()))
+                                .setChunkOrdinal((int) value.chunkOrdinal())
+                                .setChunkData(ByteString.copyFrom(value.chunkData())))
                 .build();
     }
 
     static State projectState(ServiceWireV1.RelocationState value) {
-        return new State(projectId(value.getRelocation()), value.getTargetAttemptGeneration(),
-                projectCoordinator(value.getCoordinator()), SOURCE, projectObject(value.getObject()),
-                Integer.toUnsignedLong(value.getChunkOrdinal()), value.getChunkData().toByteArray());
+        return new State(
+                projectId(value.getRelocation()),
+                value.getTargetAttemptGeneration(),
+                projectCoordinator(value.getCoordinator()),
+                SOURCE,
+                projectObject(value.getObject()),
+                Integer.toUnsignedLong(value.getChunkOrdinal()),
+                value.getChunkData().toByteArray());
     }
 
     private static IllegalArgumentException invalid(String field) {
@@ -368,7 +439,8 @@ final class ZLinkCanonicalRelocationProtocol {
             if (boundaryRecordCount < 0) {
                 throw invalid("boundary record count");
             }
-            if (boundaryChecksumCrc32c < 0 || boundaryChecksumCrc32c > ServiceWireValidator.BOUNDS.uint32Max) {
+            if (boundaryChecksumCrc32c < 0
+                    || boundaryChecksumCrc32c > ServiceWireValidator.BOUNDS.uint32Max) {
                 throw invalid("boundary checksum");
             }
         }
@@ -435,5 +507,4 @@ final class ZLinkCanonicalRelocationProtocol {
         }
         return value;
     }
-
 }

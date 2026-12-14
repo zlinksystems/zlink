@@ -227,20 +227,20 @@ bound_session_request (mesh::raw_mesh_node_owner_t &source,
     request_task_t<bound_session_completion_t> result (reply->task (), admitted);
     assert (await_task (source.request_bound_session_bind (
       target.node_routing_id, bound_session_bind_request (target, "durable-bind-actor"), timeout,
-      foundation::completion_sink_t::with_reply ([reply] (
-                                                   foundation::operation_terminal_t terminal,
-                                                   foundation::completion_payload_t payload) {
-          if (terminal == foundation::operation_terminal_t::completed) {
-              reply->complete (
-                result_t<bound_session_completion_t>::success ({terminal, std::move (payload)}));
-          } else {
-              const auto kind = terminal == foundation::operation_terminal_t::timed_out
-                                  ? framework_error_kind_t::deadline_exceeded
-                                  : framework_error_kind_t::unavailable;
-              reply->complete (result_t<bound_session_completion_t>::failure (
-                kind, "Bound Session request did not complete"));
-          }
-      }),
+      foundation::completion_sink_t::with_reply (
+        [reply] (foundation::operation_terminal_t terminal,
+                 foundation::completion_payload_t payload) {
+            if (terminal == foundation::operation_terminal_t::completed) {
+                reply->complete (
+                  result_t<bound_session_completion_t>::success ({terminal, std::move (payload)}));
+            } else {
+                const auto kind = terminal == foundation::operation_terminal_t::timed_out
+                                    ? framework_error_kind_t::deadline_exceeded
+                                    : framework_error_kind_t::unavailable;
+                reply->complete (result_t<bound_session_completion_t>::failure (
+                  kind, "Bound Session request did not complete"));
+            }
+        }),
       admitted)));
     return result;
 }

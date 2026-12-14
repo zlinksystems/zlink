@@ -1,7 +1,6 @@
 using Systems.Zlink;
 using WithGrpcBench.Shared;
 using Zlink.Framework.AspNetCore;
-using Zlink.Framework.Codecs.Protobuf;
 using Zlink.Framework.Contracts.Channels;
 using Zlink.Framework.Contracts.Dispatch;
 
@@ -15,7 +14,6 @@ builder.WebHost.UseUrls(metricsUrl);
 builder.Services.AddSingleton<BenchServerMetrics>();
 builder.Services.AddZLinkFramework(framework =>
 {
-    framework.Codecs.Use(ZLinkProtobufCodec.Default);
     if (BenchDiagnostics.FlowTraceEnabled)
         framework.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
     var mesh = framework

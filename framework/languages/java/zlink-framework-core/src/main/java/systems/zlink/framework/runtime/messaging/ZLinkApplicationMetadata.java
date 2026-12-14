@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.messaging;
 
 import com.google.protobuf.ByteString;
+
 import zlink.framework.service.v1.ServiceWireV1;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
@@ -73,11 +74,18 @@ public final class ZLinkApplicationMetadata {
     public static MetadataFrame frameOf(Map<String, String> values) {
         if (values.isEmpty()) return MetadataFrame.getDefaultInstance();
         var order = ByteString.unsignedLexicographicalComparator();
-        var entries = values.entrySet().stream()
-                .map(entry -> ServiceWireV1.MetadataEntry.newBuilder()
-                        .setKey(entry.getKey()).setValue(entry.getValue()).build())
-                .sorted(Comparator.comparing(ServiceWireV1.MetadataEntry::getKeyBytes, order))
-                .toList();
+        var entries =
+                values.entrySet().stream()
+                        .map(
+                                entry ->
+                                        ServiceWireV1.MetadataEntry.newBuilder()
+                                                .setKey(entry.getKey())
+                                                .setValue(entry.getValue())
+                                                .build())
+                        .sorted(
+                                Comparator.comparing(
+                                        ServiceWireV1.MetadataEntry::getKeyBytes, order))
+                        .toList();
         return MetadataFrame.newBuilder().addAllItems(entries).build();
     }
 
@@ -99,5 +107,4 @@ public final class ZLinkApplicationMetadata {
     private static IllegalArgumentException invalid(String message) {
         return new IllegalArgumentException(message);
     }
-
 }

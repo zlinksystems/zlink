@@ -353,7 +353,8 @@ struct raw_relocation_terminal_target_registration_t
     std::function<bool (protocol::reply_relay_ack_status_t)> persist_ack;
     std::function<bool ()> persist_source_lease_expiry;
     std::function<raw_relocation_delivery_t (
-      const protocol::reply_relay_t &, const std::optional<protocol::application_payload_t> &,
+      const protocol::reply_relay_t &,
+      const std::optional<protocol::application_payload_t> &,
       std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> &)>
       prepare_delivery;
 };
@@ -391,7 +392,6 @@ class raw_relocation_replay_coordinator_t
                                            const protocol::request_source_fence_t &exact_source);
     std::size_t pending_terminal_relays () const;
     std::size_t terminal_retained_bytes () const;
-    task_t<raw_relocation_replay_result_t> pump_one ();
     task_t<raw_relocation_replay_result_t> process (const mesh::service_mailbox_record_t &record);
 
   private:
@@ -445,7 +445,6 @@ class raw_relocation_replay_coordinator_t
                       std::uint64_t target_attempt_generation,
                       const protocol::relocation_object_t &object);
     void release_target_activity (const key_t &target) noexcept;
-    static std::string mailbox_owner (const std::vector<std::uint8_t> &rid);
     raw_relocation_replay_result_t process_data (const mesh::service_mailbox_record_t &record,
                                                  protocol::relocation_data_t &data);
     task_t<raw_relocation_replay_result_t>

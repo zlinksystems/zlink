@@ -115,8 +115,9 @@ TEST (RequestNativeCounts, PackedReplyViewsStayUnderTheirParentWithoutNativeSlic
     EXPECT_EQ (calls[0] + calls[1] + calls[2] + calls[3] + calls[4], 0u);
     auto malformed = packed.to_bytes ();
     malformed.pop_back ();
-    EXPECT_THROW ((void) wire::decode_service_multipart_views (malformed, std::pmr::get_default_resource ()),
-                  wire::service_wire_error_t);
+    EXPECT_THROW (
+      (void) wire::decode_service_multipart_views (malformed, std::pmr::get_default_resource ()),
+      wire::service_wire_error_t);
     auto borrowed = fw::runtime::messaging::message_parts_t::borrow (views);
     auto owned = borrowed;
     EXPECT_EQ (owned.items ()[1].size (), 256u);
@@ -465,7 +466,8 @@ TEST (RequestNativeCounts, NativeCountersDetectAnInjectedCopyAndItsLifecycle)
         EXPECT_EQ (injected.size (), 128u);
     }
     std::size_t index = 0;
-    for (const auto command : {wire::service_command_t::kLivenessProbe, wire::service_command_t::kLivenessAck}) {
+    for (const auto command :
+         {wire::service_command_t::kLivenessProbe, wire::service_command_t::kLivenessAck}) {
         auto bytes = wire::encode_liveness (command, 1);
         zlink_msg_t control, borrowed;
         EXPECT_EQ (0, zlink_msg_init_data (

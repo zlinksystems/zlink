@@ -110,8 +110,7 @@ implementation is not added solely for testability.
 
 ## 8. Supported protobuf Range
 
-The range supported by the framework's protobuf codec extension
-(`extensions/framework-codec-protobuf`).
+The range supported by the built-in Framework Protobuf codec and the connector Protobuf codec.
 
 | Item | Range |
 |---|---|

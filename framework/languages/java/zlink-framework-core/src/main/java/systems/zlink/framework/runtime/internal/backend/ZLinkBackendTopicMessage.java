@@ -17,8 +17,7 @@ public record ZLinkBackendTopicMessage(
         List<Message> parts,
         String contentType) {
     public ZLinkBackendTopicMessage {
-        applicationMetadata =
-                Objects.requireNonNull(applicationMetadata, "applicationMetadata");
+        applicationMetadata = Objects.requireNonNull(applicationMetadata, "applicationMetadata");
     }
 
     public int applicationMetadataSize() {

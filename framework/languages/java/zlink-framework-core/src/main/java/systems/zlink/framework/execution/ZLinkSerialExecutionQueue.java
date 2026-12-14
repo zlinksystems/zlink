@@ -76,14 +76,19 @@ public final class ZLinkSerialExecutionQueue {
                         queue.acceptActorDestroyAdmission(attempt);
                     }
 
-                    public CompletionStage<Void> enqueueActorWithPayloadBytes(
+                    public CompletionStage<Void> enqueueApplication(
                             ZLinkSerialExecutionQueue queue,
-                            long payloadBytes,
+                            Supplier<CompletionStage<Void>> operation,
+                            CompletableFuture<Void> admission) {
+                        return queue.enqueueApplication(operation, admission);
+                    }
+
+                    public CompletionStage<Void> enqueueActor(
+                            ZLinkSerialExecutionQueue queue,
                             Supplier<CompletionStage<Void>> operation,
                             Runnable release,
                             CompletableFuture<Void> admission) {
-                        return queue.enqueueActorWithPayloadBytes(
-                                payloadBytes, operation, release, admission);
+                        return queue.enqueueActor(operation, release, admission);
                     }
 
                     public CompletionStage<List<CompletableFuture<Void>>> admitDurablePrefix(
@@ -687,11 +692,10 @@ public final class ZLinkSerialExecutionQueue {
     public CompletionStage<Void> enqueueMessage(
             Object message,
             Predicate<Object> retains,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission) {
-        return enqueueMessage(message, retains, null, payloadBytes, operation, release, admission);
+        return enqueueMessage(message, retains, null, operation, release, admission);
     }
 
     /**
@@ -702,7 +706,6 @@ public final class ZLinkSerialExecutionQueue {
             Object message,
             Predicate<Object> retains,
             Supplier<WireRecord> acceptedRecord,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission) {
@@ -719,14 +722,7 @@ public final class ZLinkSerialExecutionQueue {
             }
             result =
                     enqueueAcceptedRecord(
-                            null,
-                            acceptedRecord,
-                            payloadBytes,
-                            operation,
-                            release,
-                            message,
-                            admission,
-                            null);
+                            null, acceptedRecord, operation, release, message, admission, null);
         }
         scheduleDrainIfNeeded(result);
         return result.result();
@@ -1117,6 +1113,7 @@ public final class ZLinkSerialExecutionQueue {
 
     public void close() {
         assert assertRelocationBoundariesFinished();
+        sealClosingAdmission();
         if (ownedExecutor != null) {
             ownedExecutor.shutdown();
         }
@@ -1169,25 +1166,19 @@ public final class ZLinkSerialExecutionQueue {
         }
     }
 
+    /** Enqueues accepted work, holding it while execution authority is paused. */
     public CompletionStage<Void> enqueue(
             Supplier<CompletionStage<Void>> operation, CompletableFuture<Void> admission) {
-        EnqueueResult result;
-        CompletionStage<Void> rejection = null;
-        synchronized (this) {
-            rejection = admissionFailureLocked();
-            result =
-                    rejection == null
-                            ? enqueueAccepted(null, 0, operation, () -> {}, null, admission)
-                            : null;
-        }
-        if (rejection != null) {
-            if (admission != null) {
-                rejection.whenComplete((done, failure) -> admission.completeExceptionally(failure));
-            }
-            return rejection;
-        }
-        scheduleDrainIfNeeded(result);
-        return result.result();
+        return enqueueResult(operation, () -> {}, admission, this::admissionFailureLocked)
+                .reportAdmissionRejection(admission);
+    }
+
+    /** Rejects new application operations without execution authority (Location runtime §5). */
+    CompletionStage<Void> enqueueApplication(
+            Supplier<CompletionStage<Void>> operation, CompletableFuture<Void> admission) {
+        return enqueueResult(
+                        operation, () -> {}, admission, this::applicationAdmissionFailureLocked)
+                .reportAdmissionRejection(admission);
     }
 
     /** Enqueues work whose admission was already decided by its owner queue. */
@@ -1195,69 +1186,32 @@ public final class ZLinkSerialExecutionQueue {
             Supplier<CompletionStage<Void>> operation) {
         EnqueueResult result;
         synchronized (this) {
-            result = enqueueAccepted(null, 0, operation);
+            result = enqueueAccepted(null, operation);
         }
         scheduleDrainIfNeeded(result);
         return result.result();
     }
 
-    /**
-     * Enqueues an application turn and charges its known payload length in the application byte
-     * budget. The queue also charges the fixed per-turn cost; callers must pass the payload length
-     * before deserializing the payload.
-     */
-    public CompletionStage<Void> enqueueWithPayloadBytes(
-            long payloadBytes,
-            Supplier<CompletionStage<Void>> operation,
-            CompletableFuture<Void> admission) {
-        EnqueueResult result = enqueueWithPayloadBytesResult(payloadBytes, operation, admission);
-        if (result.entry() == null && admission != null) {
-            result.result()
-                    .whenComplete((done, failure) -> admission.completeExceptionally(failure));
-        }
-        return result.result();
-    }
-
     /** Returns an Actor candidate rejection without completing the public admission. */
-    public CompletionStage<Void> enqueueActorWithPayloadBytes(
-            long payloadBytes,
-            Supplier<CompletionStage<Void>> operation,
-            CompletableFuture<Void> admission) {
-        return enqueueActorWithPayloadBytes(payloadBytes, operation, () -> {}, admission);
-    }
-
-    CompletionStage<Void> enqueueActorWithPayloadBytes(
-            long payloadBytes,
+    CompletionStage<Void> enqueueActor(
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission) {
-        return enqueueWithPayloadBytesResult(payloadBytes, operation, release, admission).result();
+        return enqueueResult(operation, release, admission, this::applicationAdmissionFailureLocked)
+                .result();
     }
 
-    private EnqueueResult enqueueWithPayloadBytesResult(
-            long payloadBytes,
-            Supplier<CompletionStage<Void>> operation,
-            CompletableFuture<Void> admission) {
-        return enqueueWithPayloadBytesResult(payloadBytes, operation, () -> {}, admission);
-    }
-
-    private EnqueueResult enqueueWithPayloadBytesResult(
-            long payloadBytes,
+    private EnqueueResult enqueueResult(
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
-            CompletableFuture<Void> admission) {
+            CompletableFuture<Void> admission,
+            Supplier<CompletionStage<Void>> admissionCheck) {
         EnqueueResult result;
-        CompletionStage<Void> rejection = null;
         synchronized (this) {
-            validatePayloadBytes(payloadBytes);
-            rejection = applicationAdmissionFailureLocked();
-            result =
-                    rejection == null
-                            ? enqueueAccepted(
-                                    null, payloadBytes, operation, release, null, admission)
-                            : null;
+            CompletionStage<Void> rejection = admissionCheck.get();
+            if (rejection != null) return new EnqueueResult(rejection, false, null);
+            result = enqueueAccepted(null, operation, release, null, admission);
         }
-        if (result == null) return new EnqueueResult(rejection, false, null);
         scheduleDrainIfNeeded(result);
         return result;
     }
@@ -1657,7 +1611,6 @@ public final class ZLinkSerialExecutionQueue {
                                     accepted =
                                             enqueueAccepted(
                                                     payload,
-                                                    payload.size(),
                                                     operations.get(index),
                                                     () -> {},
                                                     null,
@@ -1694,13 +1647,7 @@ public final class ZLinkSerialExecutionQueue {
             rejection = applicationAdmissionFailureLocked();
             result =
                     rejection == null
-                            ? enqueueAccepted(
-                                    record,
-                                    record.size(),
-                                    operation,
-                                    relocationRelease,
-                                    null,
-                                    admission)
+                            ? enqueueAccepted(record, operation, relocationRelease, null, admission)
                             : null;
         }
         if (rejection != null) {
@@ -1726,11 +1673,7 @@ public final class ZLinkSerialExecutionQueue {
         EnqueueResult result =
                 enqueueRelocatableLazyRecordResult(
                         record, recordSizeHint, operation, relocationRelease, admission);
-        if (result.entry() == null && admission != null) {
-            result.result()
-                    .whenComplete((done, failure) -> admission.completeExceptionally(failure));
-        }
-        return result.result();
+        return result.reportAdmissionRejection(admission);
     }
 
     /** Returns an Actor candidate rejection without completing the public admission. */
@@ -1757,7 +1700,9 @@ public final class ZLinkSerialExecutionQueue {
             Objects.requireNonNull(record, "record");
             Objects.requireNonNull(operation, "operation");
             Objects.requireNonNull(relocationRelease, "relocationRelease");
-            validatePayloadBytes(recordSizeHint);
+            if (recordSizeHint < 0) {
+                throw new IllegalArgumentException("recordSizeHint must be non-negative");
+            }
             immediate = applicationAdmissionFailureLocked();
             if (immediate == null) {
                 if (nextSequence == Long.MAX_VALUE) {
@@ -1808,98 +1753,67 @@ public final class ZLinkSerialExecutionQueue {
             if (admissionFailureLocked() != null) {
                 return false;
             }
-            result = enqueueAccepted(null, 0, operation, release);
+            result = enqueueAccepted(null, operation, release);
         }
         scheduleDrainIfNeeded(result);
         return true;
     }
 
-    /**
-     * Attempts to enqueue an application turn with a known payload length. The length participates
-     * in the same byte admission as the fixed turn cost and is released when the turn reaches its
-     * terminal boundary.
-     */
-    public boolean tryEnqueueWithPayloadBytes(
-            long payloadBytes, Supplier<CompletionStage<Void>> operation) {
-        EnqueueResult result;
-        synchronized (this) {
-            validatePayloadBytes(payloadBytes);
-            if (admissionFailureLocked() != null) {
-                return false;
-            }
-            result = enqueueAccepted(null, payloadBytes, operation);
-        }
-        scheduleDrainIfNeeded(result);
-        return true;
-    }
-
-    public boolean tryEnqueueRelocatable(WireRecord record, Supplier<CompletionStage<Void>> operation) {
+    public boolean tryEnqueueRelocatable(
+            WireRecord record, Supplier<CompletionStage<Void>> operation) {
         EnqueueResult result;
         synchronized (this) {
             Objects.requireNonNull(record, "record");
             if (admissionFailureLocked() != null) {
                 return false;
             }
-            result = enqueueAccepted(record, record.size(), operation);
+            result = enqueueAccepted(record, operation);
         }
         scheduleDrainIfNeeded(result);
         return true;
     }
 
     private EnqueueResult enqueueAccepted(
-            WireRecord record, long payloadBytes, Supplier<CompletionStage<Void>> operation) {
-        return enqueueAccepted(record, payloadBytes, operation, () -> {});
+            WireRecord record, Supplier<CompletionStage<Void>> operation) {
+        return enqueueAccepted(record, operation, () -> {});
     }
 
     private EnqueueResult enqueueAccepted(
             WireRecord record,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease) {
-        return enqueueAccepted(record, payloadBytes, operation, relocationRelease, null, null);
+        return enqueueAccepted(record, operation, relocationRelease, null, null);
     }
 
     private EnqueueResult enqueueAccepted(
             WireRecord record,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
             Object message,
             CompletableFuture<Void> admission) {
-        return enqueueAccepted(
-                record, payloadBytes, operation, relocationRelease, message, admission, null);
+        return enqueueAccepted(record, operation, relocationRelease, message, admission, null);
     }
 
     private EnqueueResult enqueueAccepted(
             WireRecord record,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
             Object message,
             CompletableFuture<Void> admission,
             CompletableFuture<Void> terminal) {
         return enqueueAcceptedRecord(
-                record,
-                null,
-                payloadBytes,
-                operation,
-                relocationRelease,
-                message,
-                admission,
-                terminal);
+                record, null, operation, relocationRelease, message, admission, terminal);
     }
 
     private EnqueueResult enqueueAcceptedRecord(
             WireRecord record,
             Supplier<WireRecord> lazyRecord,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
             Object message,
             CompletableFuture<Void> admission,
             CompletableFuture<Void> terminal) {
         Objects.requireNonNull(operation, "operation");
-        validatePayloadBytes(payloadBytes);
         if (relocated) {
             return new EnqueueResult(
                     CompletableFuture.failedFuture(new RelocatedOwnerException()), false, null);
@@ -2047,12 +1961,6 @@ public final class ZLinkSerialExecutionQueue {
                 || !head.applicationJobOwnership.isDurable()) return head;
         head.applicationJobOwnership.prepareRunnable(() -> wakeHead(head));
         return head;
-    }
-
-    private static void validatePayloadBytes(long payloadBytes) {
-        if (payloadBytes < 0) {
-            throw new IllegalArgumentException("payloadBytes must be non-negative");
-        }
     }
 
     private boolean hasPending() {
@@ -3748,6 +3656,13 @@ public final class ZLinkSerialExecutionQueue {
     private record EnqueueResult(CompletionStage<Void> result, boolean scheduleDrain, Entry entry) {
         EnqueueResult(Entry entry, boolean scheduleDrain) {
             this(entry.result, scheduleDrain, entry);
+        }
+
+        CompletionStage<Void> reportAdmissionRejection(CompletableFuture<Void> admission) {
+            if (entry == null && admission != null) {
+                result.whenComplete((done, failure) -> admission.completeExceptionally(failure));
+            }
+            return result;
         }
     }
 

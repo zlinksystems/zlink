@@ -6,55 +6,88 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.WireFormat;
+
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RequestResult;
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator.CommandInfo;
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator.CommandTransfer;
+
 import zlink.framework.service.v1.ServiceWireV1;
 import zlink.framework.service.v1.ServiceWireV1.RequestTerminalResult;
-import systems.zlink.contracts.messaging.Message;
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord.CommandCase;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
-import systems.zlink.framework.runtime.internal.service.ServiceWireValidator.CommandInfo;
-import systems.zlink.framework.runtime.internal.service.ServiceWireValidator.CommandTransfer;
-import zlink.framework.service.v1.ServiceWireV1.ServiceRecord.CommandCase;
-
 /** Closed M6A codec for admission, Node/Channel messaging and reply records. */
 public final class ZLinkServiceM6AWireCodec {
     public static final String BINARY_CONTENT_TYPE = "application/octet-stream";
     private static final int APPLICATION_PREFIX_BYTES = 1 + Integer.BYTES;
     private static final Map<CommandCase, CommandTransfer> COMMAND_TRANSFERS =
-            ServiceWireValidator.COMMANDS.stream().collect(Collectors.toUnmodifiableMap(
-                    command -> CommandCase.forNumber(command.id()), CommandInfo::transfer));
+            ServiceWireValidator.COMMANDS.stream()
+                    .collect(
+                            Collectors.toUnmodifiableMap(
+                                    command -> CommandCase.forNumber(command.id()),
+                                    CommandInfo::transfer));
 
     public static CommandTransfer commandTransfer(CommandCase command) {
         return COMMAND_TRANSFERS.get(command);
     }
 
     private static final WireStatuses<RequestTerminalResult> TERMINALS =
-            new WireStatuses<>(Map.ofEntries(
-                    Map.entry(RequestResult.OK.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_OK),
-                    Map.entry(RequestResult.TIMED_OUT.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_TIMED_OUT),
-                    Map.entry(RequestResult.NOT_FOUND.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_NOT_FOUND),
-                    Map.entry(RequestResult.TERMINATED.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_TERMINATED),
-                    Map.entry(RequestResult.PROTOCOL_ERROR.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR),
-                    Map.entry(RequestResult.INTERNAL_ERROR.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
-                    Map.entry(RequestResult.REJECTED.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_REJECTED),
-                    Map.entry(RequestResult.CONFLICT.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_CONFLICT),
-                    Map.entry(RequestResult.BUSY.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_BUSY),
-                    Map.entry(RequestResult.NOT_CONNECTED.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_NOT_CONNECTED),
-                    Map.entry(RequestResult.INVALID_ARGUMENT.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_INVALID_ARGUMENT),
-                    Map.entry(RequestResult.INVALID_STATE.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_INVALID_STATE),
-                    Map.entry(RequestResult.NOT_SUPPORTED.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_NOT_SUPPORTED),
-                    Map.entry(RequestResult.BACKPRESSURED.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_BACKPRESSURED)));
+            new WireStatuses<>(
+                    Map.ofEntries(
+                            Map.entry(
+                                    RequestResult.OK.value(),
+                                    RequestTerminalResult.REQUEST_TERMINAL_RESULT_OK),
+                            Map.entry(
+                                    RequestResult.TIMED_OUT.value(),
+                                    RequestTerminalResult.REQUEST_TERMINAL_RESULT_TIMED_OUT),
+                            Map.entry(
+                                    RequestResult.NOT_FOUND.value(),
+                                    RequestTerminalResult.REQUEST_TERMINAL_RESULT_NOT_FOUND),
+                            Map.entry(
+                                    RequestResult.TERMINATED.value(),
+                                    RequestTerminalResult.REQUEST_TERMINAL_RESULT_TERMINATED),
+                            Map.entry(
+                                    RequestResult.PROTOCOL_ERROR.value(),
+                                    RequestTerminalResult.REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR),
+                            Map.entry(
+                                    RequestResult.INTERNAL_ERROR.value(),
+                                    RequestTerminalResult.REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+                            Map.entry(
+                                    RequestResult.REJECTED.value(),
+                                    RequestTerminalResult.REQUEST_TERMINAL_RESULT_REJECTED),
+                            Map.entry(
+                                    RequestResult.CONFLICT.value(),
+                                    RequestTerminalResult.REQUEST_TERMINAL_RESULT_CONFLICT),
+                            Map.entry(
+                                    RequestResult.BUSY.value(),
+                                    RequestTerminalResult.REQUEST_TERMINAL_RESULT_BUSY),
+                            Map.entry(
+                                    RequestResult.NOT_CONNECTED.value(),
+                                    RequestTerminalResult.REQUEST_TERMINAL_RESULT_NOT_CONNECTED),
+                            Map.entry(
+                                    RequestResult.INVALID_ARGUMENT.value(),
+                                    RequestTerminalResult.REQUEST_TERMINAL_RESULT_INVALID_ARGUMENT),
+                            Map.entry(
+                                    RequestResult.INVALID_STATE.value(),
+                                    RequestTerminalResult.REQUEST_TERMINAL_RESULT_INVALID_STATE),
+                            Map.entry(
+                                    RequestResult.NOT_SUPPORTED.value(),
+                                    RequestTerminalResult.REQUEST_TERMINAL_RESULT_NOT_SUPPORTED),
+                            Map.entry(
+                                    RequestResult.BACKPRESSURED.value(),
+                                    RequestTerminalResult.REQUEST_TERMINAL_RESULT_BACKPRESSURED)));
+
     private record WireStatuses<E>(Map<Integer, E> outbound, Map<E, Integer> inbound) {
         WireStatuses(Map<Integer, E> outbound) {
             this(outbound, reverse(outbound));
@@ -84,14 +117,20 @@ public final class ZLinkServiceM6AWireCodec {
     }
 
     public static boolean allowsBareTerminal(RequestResult result) {
-        var candidate = ServiceWireV1.Reply.newBuilder()
-                .setCorrelation(1)
-                .setTerminalResult(protobufTerminal(result.value()))
-                .setTail(genericReplyTail())
-                .build();
-        var context = new ServiceWireValidator.ValidatorContext(1, -1, false, 0,
-                ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE,
-                ServiceWireValidator.NO_CONTEXT);
+        var candidate =
+                ServiceWireV1.Reply.newBuilder()
+                        .setCorrelation(1)
+                        .setTerminalResult(protobufTerminal(result.value()))
+                        .setTail(genericReplyTail())
+                        .build();
+        var context =
+                new ServiceWireValidator.ValidatorContext(
+                        1,
+                        -1,
+                        false,
+                        0,
+                        ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE,
+                        ServiceWireValidator.NO_CONTEXT);
         return ServiceWireValidator.validate(candidate, context) == null;
     }
 
@@ -135,53 +174,68 @@ public final class ZLinkServiceM6AWireCodec {
     public byte[] encodeAdmission(int command, ZLinkServiceNodeDescriptor descriptor) {
         var channels = ServiceWireV1.ChannelVector.newBuilder();
         for (var channel : descriptor.channels()) {
-            channels.addItems(ServiceWireV1.ChannelEntry.newBuilder()
-                    .setChannelName(channel.name()).setWeight(channel.weight()));
+            channels.addItems(
+                    ServiceWireV1.ChannelEntry.newBuilder()
+                            .setChannelName(channel.name())
+                            .setWeight(channel.weight()));
         }
-        var runtimeState = switch (descriptor.state()) {
-            case PREPARING -> ServiceWireV1.RuntimeState.RUNTIME_STATE_PREPARING;
-            case SERVING -> ServiceWireV1.RuntimeState.RUNTIME_STATE_SERVING;
-            case RETIRING, DRAINING -> ServiceWireV1.RuntimeState.RUNTIME_STATE_DRAINING;
-            case STOPPED -> ServiceWireV1.RuntimeState.RUNTIME_STATE_STOPPED;
-            case ERROR -> ServiceWireV1.RuntimeState.RUNTIME_STATE_ERROR;
-        };
-        var role = switch (descriptor.objectRole()) {
-            case NONE -> ServiceWireV1.ObjectRole.OBJECT_ROLE_NONE;
-            case CLIENT -> ServiceWireV1.ObjectRole.OBJECT_ROLE_CLIENT;
-            case SERVER -> ServiceWireV1.ObjectRole.OBJECT_ROLE_SERVER;
-        };
-        var extension = ServiceWireV1.DescriptorExtension.newBuilder()
-                .setRuntimeState(runtimeState)
-                .setApplicationVersion(descriptor.applicationVersion())
-                .setSpotTypes(ServiceWireV1.SortedText8Vector.getDefaultInstance())
-                .setStatefulCapabilities(ServiceWireV1.StatefulCapabilityVector.getDefaultInstance())
-                .setProtocolCapabilities(ServiceWireV1.SortedText8Vector.newBuilder()
-                        .addAllItems(descriptor.protocolCapabilities()))
-                .setObjectRole(role)
-                .setPlacementWeight(descriptor.placementWeight())
-                .setActiveCapacityLimit(descriptor.activeCapacityLimit())
-                .setPendingCapacityLimit(descriptor.pendingCapacityLimit())
-                .setActiveCapacityUsed(descriptor.activeCapacityUsed())
-                .setPendingCapacityUsed(descriptor.pendingCapacityUsed());
-        var admission = ServiceWireV1.ServiceAdmission.newBuilder()
-                .setCase1(ServiceWireV1.ServiceAdmission.Case1.newBuilder()
-                        .setRouteMesh(ServiceWireV1.RouteMeshAdmission.newBuilder()
-                                .setMeshName(descriptor.meshName())
-                                .setSecurityIdentity(descriptor.securityIdentity())
-                                .setLifecycleGeneration(descriptor.lifecycleGeneration())
-                                .setDescriptorRevision(descriptor.descriptorRevision())
-                                .setAdvertisedEndpoint(descriptor.advertisedEndpoint())
-                                .setChannels(channels)
-                                .setExtension(extension)));
+        var runtimeState =
+                switch (descriptor.state()) {
+                    case PREPARING -> ServiceWireV1.RuntimeState.RUNTIME_STATE_PREPARING;
+                    case SERVING -> ServiceWireV1.RuntimeState.RUNTIME_STATE_SERVING;
+                    case RETIRING, DRAINING -> ServiceWireV1.RuntimeState.RUNTIME_STATE_DRAINING;
+                    case STOPPED -> ServiceWireV1.RuntimeState.RUNTIME_STATE_STOPPED;
+                    case ERROR -> ServiceWireV1.RuntimeState.RUNTIME_STATE_ERROR;
+                };
+        var role =
+                switch (descriptor.objectRole()) {
+                    case NONE -> ServiceWireV1.ObjectRole.OBJECT_ROLE_NONE;
+                    case CLIENT -> ServiceWireV1.ObjectRole.OBJECT_ROLE_CLIENT;
+                    case SERVER -> ServiceWireV1.ObjectRole.OBJECT_ROLE_SERVER;
+                };
+        var extension =
+                ServiceWireV1.DescriptorExtension.newBuilder()
+                        .setRuntimeState(runtimeState)
+                        .setApplicationVersion(descriptor.applicationVersion())
+                        .setSpotTypes(ServiceWireV1.SortedText8Vector.getDefaultInstance())
+                        .setStatefulCapabilities(
+                                ServiceWireV1.StatefulCapabilityVector.getDefaultInstance())
+                        .setProtocolCapabilities(
+                                ServiceWireV1.SortedText8Vector.newBuilder()
+                                        .addAllItems(descriptor.protocolCapabilities()))
+                        .setObjectRole(role)
+                        .setPlacementWeight(descriptor.placementWeight())
+                        .setActiveCapacityLimit(descriptor.activeCapacityLimit())
+                        .setPendingCapacityLimit(descriptor.pendingCapacityLimit())
+                        .setActiveCapacityUsed(descriptor.activeCapacityUsed())
+                        .setPendingCapacityUsed(descriptor.pendingCapacityUsed());
+        var admission =
+                ServiceWireV1.ServiceAdmission.newBuilder()
+                        .setCase1(
+                                ServiceWireV1.ServiceAdmission.Case1.newBuilder()
+                                        .setRouteMesh(
+                                                ServiceWireV1.RouteMeshAdmission.newBuilder()
+                                                        .setMeshName(descriptor.meshName())
+                                                        .setSecurityIdentity(
+                                                                descriptor.securityIdentity())
+                                                        .setLifecycleGeneration(
+                                                                descriptor.lifecycleGeneration())
+                                                        .setDescriptorRevision(
+                                                                descriptor.descriptorRevision())
+                                                        .setAdvertisedEndpoint(
+                                                                descriptor.advertisedEndpoint())
+                                                        .setChannels(channels)
+                                                        .setExtension(extension)));
         var record = ServiceWireV1.ServiceRecord.newBuilder();
         var commandCase = ServiceWireV1.ServiceRecord.CommandCase.forNumber(command);
         if (commandCase == null) throw protocol("command is not an admission record");
         switch (commandCase) {
-            case HELLO -> record.setHello(ServiceWireV1.Hello.newBuilder()
-                    .setWireMajor((int) ServiceWireValidator.CONSTANTS.wireMajor)
-                    .setAdmission(admission));
-            case ADMIT ->
-                    record.setAdmit(ServiceWireV1.Admit.newBuilder().setAdmission(admission));
+            case HELLO ->
+                    record.setHello(
+                            ServiceWireV1.Hello.newBuilder()
+                                    .setWireMajor((int) ServiceWireValidator.CONSTANTS.wireMajor)
+                                    .setAdmission(admission));
+            case ADMIT -> record.setAdmit(ServiceWireV1.Admit.newBuilder().setAdmission(admission));
             case UPDATE ->
                     record.setUpdate(ServiceWireV1.Update.newBuilder().setAdmission(admission));
             default -> throw protocol("command is not an admission record");
@@ -191,42 +245,55 @@ public final class ZLinkServiceM6AWireCodec {
 
     public ZLinkServiceNodeDescriptor projectAdmission(
             ServiceWireV1.ServiceRecord record, RoutingId sourceRoutingId) {
-        var admission = switch (record.getCommandCase()) {
-            case HELLO -> record.getHello().getAdmission();
-            case ADMIT -> record.getAdmit().getAdmission();
-            case UPDATE -> record.getUpdate().getAdmission();
-            default -> throw protocol("command is not an admission record");
-        };
+        var admission =
+                switch (record.getCommandCase()) {
+                    case HELLO -> record.getHello().getAdmission();
+                    case ADMIT -> record.getAdmit().getAdmission();
+                    case UPDATE -> record.getUpdate().getAdmission();
+                    default -> throw protocol("command is not an admission record");
+                };
         if (!admission.hasCase1()) {
             throw protocol("admission is not RouteMesh topology");
         }
         var route = admission.getCase1().getRouteMesh();
         var extension = route.getExtension();
-        var state = switch (extension.getRuntimeState()) {
-            case RUNTIME_STATE_PREPARING -> ZLinkServiceNodeDescriptor.State.PREPARING;
-            case RUNTIME_STATE_SERVING -> ZLinkServiceNodeDescriptor.State.SERVING;
-            case RUNTIME_STATE_DRAINING -> ZLinkServiceNodeDescriptor.State.DRAINING;
-            case RUNTIME_STATE_STOPPED -> ZLinkServiceNodeDescriptor.State.STOPPED;
-            case RUNTIME_STATE_ERROR -> ZLinkServiceNodeDescriptor.State.ERROR;
-            default -> throw protocol("invalid runtime state");
-        };
-        var role = switch (extension.getObjectRole()) {
-            case OBJECT_ROLE_NONE -> ZLinkServiceNodeDescriptor.ObjectRole.NONE;
-            case OBJECT_ROLE_CLIENT -> ZLinkServiceNodeDescriptor.ObjectRole.CLIENT;
-            case OBJECT_ROLE_SERVER -> ZLinkServiceNodeDescriptor.ObjectRole.SERVER;
-            default -> throw protocol("invalid object role");
-        };
+        var state =
+                switch (extension.getRuntimeState()) {
+                    case RUNTIME_STATE_PREPARING -> ZLinkServiceNodeDescriptor.State.PREPARING;
+                    case RUNTIME_STATE_SERVING -> ZLinkServiceNodeDescriptor.State.SERVING;
+                    case RUNTIME_STATE_DRAINING -> ZLinkServiceNodeDescriptor.State.DRAINING;
+                    case RUNTIME_STATE_STOPPED -> ZLinkServiceNodeDescriptor.State.STOPPED;
+                    case RUNTIME_STATE_ERROR -> ZLinkServiceNodeDescriptor.State.ERROR;
+                    default -> throw protocol("invalid runtime state");
+                };
+        var role =
+                switch (extension.getObjectRole()) {
+                    case OBJECT_ROLE_NONE -> ZLinkServiceNodeDescriptor.ObjectRole.NONE;
+                    case OBJECT_ROLE_CLIENT -> ZLinkServiceNodeDescriptor.ObjectRole.CLIENT;
+                    case OBJECT_ROLE_SERVER -> ZLinkServiceNodeDescriptor.ObjectRole.SERVER;
+                    default -> throw protocol("invalid object role");
+                };
         return new ZLinkServiceNodeDescriptor(
-                route.getMeshName(), sourceRoutingId, route.getLifecycleGeneration(),
-                route.getDescriptorRevision(), route.getAdvertisedEndpoint(),
+                route.getMeshName(),
+                sourceRoutingId,
+                route.getLifecycleGeneration(),
+                route.getDescriptorRevision(),
+                route.getAdvertisedEndpoint(),
                 route.getChannels().getItemsList().stream()
-                        .map(channel -> new ZLinkServiceNodeDescriptor.Channel(
-                                channel.getChannelName(), channel.getWeight()))
+                        .map(
+                                channel ->
+                                        new ZLinkServiceNodeDescriptor.Channel(
+                                                channel.getChannelName(), channel.getWeight()))
                         .toList(),
-                state, route.getSecurityIdentity(), extension.getApplicationVersion(),
-                extension.getProtocolCapabilities().getItemsList(), role,
-                extension.getPlacementWeight(), extension.getActiveCapacityLimit(),
-                extension.getPendingCapacityLimit(), extension.getActiveCapacityUsed(),
+                state,
+                route.getSecurityIdentity(),
+                extension.getApplicationVersion(),
+                extension.getProtocolCapabilities().getItemsList(),
+                role,
+                extension.getPlacementWeight(),
+                extension.getActiveCapacityLimit(),
+                extension.getPendingCapacityLimit(),
+                extension.getActiveCapacityUsed(),
                 extension.getPendingCapacityUsed());
     }
 
@@ -284,8 +351,10 @@ public final class ZLinkServiceM6AWireCodec {
             this.record = Objects.requireNonNull(record, "record");
             this.payload = payload;
             dataHead = record.hasRelocationData() ? encode() : null;
-            frozenField = dataHead == null
-                    ? ByteString.EMPTY : relocationFrozenField(ByteBuffer.wrap(dataHead));
+            frozenField =
+                    dataHead == null
+                            ? ByteString.EMPTY
+                            : relocationFrozenField(ByteBuffer.wrap(dataHead));
         }
 
         public ServiceWireV1.ServiceRecord record() {
@@ -311,12 +380,16 @@ public final class ZLinkServiceM6AWireCodec {
         }
     }
 
-    public static void validateRecord(ServiceWireV1.ServiceRecord record, int frameCount, long payloadBytes) {
+    public static void validateRecord(
+            ServiceWireV1.ServiceRecord record, int frameCount, long payloadBytes) {
         validateRecord(record, frameCount, payloadBytes, ServiceWireValidator.NO_CONTEXT);
     }
 
     public static void validateRecord(
-            ServiceWireV1.ServiceRecord record, int frameCount, long payloadBytes, int operationKind) {
+            ServiceWireV1.ServiceRecord record,
+            int frameCount,
+            long payloadBytes,
+            int operationKind) {
         var violation = recordViolation(record, frameCount, payloadBytes, operationKind);
         if (violation != null) {
             throw protocol(violation.rule() + " " + violation.field());
@@ -324,9 +397,19 @@ public final class ZLinkServiceM6AWireCodec {
     }
 
     public static ServiceWireValidator.ValidationError recordViolation(
-            ServiceWireV1.ServiceRecord record, int frameCount, long payloadBytes, int operationKind) {
-        return ServiceWireValidator.validate(record, new ServiceWireValidator.ValidatorContext(
-                frameCount, payloadBytes, false, 0, operationKind, ServiceWireValidator.NO_CONTEXT));
+            ServiceWireV1.ServiceRecord record,
+            int frameCount,
+            long payloadBytes,
+            int operationKind) {
+        return ServiceWireValidator.validate(
+                record,
+                new ServiceWireValidator.ValidatorContext(
+                        frameCount,
+                        payloadBytes,
+                        false,
+                        0,
+                        operationKind,
+                        ServiceWireValidator.NO_CONTEXT));
     }
 
     public static byte[] encodeRecord(ServiceWireV1.ServiceRecord record) {
@@ -336,7 +419,8 @@ public final class ZLinkServiceM6AWireCodec {
 
     private static final ServiceWireV1.RequestSpecificTail GENERIC_REPLY_TAIL =
             ServiceWireV1.RequestSpecificTail.newBuilder()
-                    .setOtherwiseCase(ServiceWireV1.RequestSpecificTail.OtherwiseCase.getDefaultInstance())
+                    .setOtherwiseCase(
+                            ServiceWireV1.RequestSpecificTail.OtherwiseCase.getDefaultInstance())
                     .build();
 
     // 06-wire-protocol.ko.md:207–208
@@ -347,21 +431,38 @@ public final class ZLinkServiceM6AWireCodec {
                     .build();
 
     public static byte[] encodeGenericReply(long correlation, int terminal, int failure) {
-        return encodeReplyRecord(correlation, terminal, failure, GENERIC_REPLY_TAIL, -1,
+        return encodeReplyRecord(
+                correlation,
+                terminal,
+                failure,
+                GENERIC_REPLY_TAIL,
+                -1,
                 ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE);
     }
 
     public static List<Message> encodeGenericReply(long correlation, List<Message> parts) {
-        return encodeReplyParts(correlation, GENERIC_REPLY_TAIL,
-                ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE, parts);
+        return encodeReplyParts(
+                correlation,
+                GENERIC_REPLY_TAIL,
+                ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE,
+                parts);
     }
 
-    public static List<Message> encodeReplyParts(long correlation, ServiceWireV1.RequestSpecificTail tail,
-            int operationKind, List<Message> parts) {
+    public static List<Message> encodeReplyParts(
+            long correlation,
+            ServiceWireV1.RequestSpecificTail tail,
+            int operationKind,
+            List<Message> parts) {
         // A null list denotes success without an application payload.
         int size = parts == null ? -1 : multipartSize(parts);
-        byte[] head = encodeReplyRecord(
-                correlation, RequestResult.OK.value(), FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE, tail, size, operationKind);
+        byte[] head =
+                encodeReplyRecord(
+                        correlation,
+                        RequestResult.OK.value(),
+                        FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
+                        tail,
+                        size,
+                        operationKind);
         Message headFrame = Message.from(head);
         if (parts == null) {
             return List.of(headFrame);
@@ -381,17 +482,36 @@ public final class ZLinkServiceM6AWireCodec {
         return GENERIC_REPLY_TAIL;
     }
 
-    private static byte[] encodeReplyRecord(long correlation, int terminal, int failure,
-            ServiceWireV1.RequestSpecificTail tail, int payloadSize, int operationKind) {
-        return encodeReplyRecord(correlation, terminal, failure, tail,
-                payloadSize < 0 ? null : MULTIPART_DESCRIPTOR, payloadSize, operationKind);
+    private static byte[] encodeReplyRecord(
+            long correlation,
+            int terminal,
+            int failure,
+            ServiceWireV1.RequestSpecificTail tail,
+            int payloadSize,
+            int operationKind) {
+        return encodeReplyRecord(
+                correlation,
+                terminal,
+                failure,
+                tail,
+                payloadSize < 0 ? null : MULTIPART_DESCRIPTOR,
+                payloadSize,
+                operationKind);
     }
 
-    static byte[] encodeReplyRecord(long correlation, int terminal, int failure,
-            ServiceWireV1.RequestSpecificTail tail, ServiceWireV1.PayloadDescriptor descriptor,
-            int payloadSize, int operationKind) {
-        var reply = ServiceWireV1.Reply.newBuilder().setCorrelation(correlation)
-                .setTerminalResult(protobufTerminal(terminal)).setTail(tail);
+    static byte[] encodeReplyRecord(
+            long correlation,
+            int terminal,
+            int failure,
+            ServiceWireV1.RequestSpecificTail tail,
+            ServiceWireV1.PayloadDescriptor descriptor,
+            int payloadSize,
+            int operationKind) {
+        var reply =
+                ServiceWireV1.Reply.newBuilder()
+                        .setCorrelation(correlation)
+                        .setTerminalResult(protobufTerminal(terminal))
+                        .setTail(tail);
         if (failure != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) reply.setFailureCodeValue(failure);
         if (descriptor != null) reply.setPayloadDescriptor(descriptor);
         var record = ServiceWireV1.ServiceRecord.newBuilder().setReply(reply).build();
@@ -400,7 +520,11 @@ public final class ZLinkServiceM6AWireCodec {
     }
 
     public static ServiceWireV1.Reply readReply(
-            ByteBuffer head, int frameCount, long payloadSize, int operationKind, long correlation) {
+            ByteBuffer head,
+            int frameCount,
+            long payloadSize,
+            int operationKind,
+            long correlation) {
         var reply = readReply(head, frameCount, payloadSize, operationKind);
         if (reply.getCorrelation() != correlation) {
             throw protocol("unexpected reply correlation");
@@ -408,7 +532,8 @@ public final class ZLinkServiceM6AWireCodec {
         return reply;
     }
 
-    static ServiceWireV1.Reply readReply(ByteBuffer head, int frameCount, long payloadSize, int operationKind) {
+    static ServiceWireV1.Reply readReply(
+            ByteBuffer head, int frameCount, long payloadSize, int operationKind) {
         var record = parseRecord(head);
         validateRecord(record, frameCount, payloadSize, operationKind);
         if (!record.hasReply()) {
@@ -418,7 +543,9 @@ public final class ZLinkServiceM6AWireCodec {
     }
 
     public static Reply replyStatus(ServiceWireV1.Reply reply) {
-        return new Reply(reply.getCorrelation(), terminalResult(reply.getTerminalResult()),
+        return new Reply(
+                reply.getCorrelation(),
+                terminalResult(reply.getTerminalResult()),
                 reply.getFailureCodeValue());
     }
 
@@ -431,8 +558,11 @@ public final class ZLinkServiceM6AWireCodec {
             ServiceWireV1.Reply reply, Message payload, boolean ownsPayload) {
         var descriptor = reply.getPayloadDescriptor();
         try {
-            return decodeMultipartView(descriptor.getPacketName(), descriptor.getContentType(),
-                    Reader.view(payload.dataBuffer()), ownsPayload ? payload : null);
+            return decodeMultipartView(
+                    descriptor.getPacketName(),
+                    descriptor.getContentType(),
+                    Reader.view(payload.dataBuffer()),
+                    ownsPayload ? payload : null);
         } catch (RuntimeException | Error failure) {
             if (ownsPayload) payload.close();
             throw failure;
@@ -483,10 +613,14 @@ public final class ZLinkServiceM6AWireCodec {
                 && MULTIPART_DESCRIPTOR.getContentType().equals(content)) {
             return decodeMultipartView(packet, content, Reader.view(payload), owner);
         }
-        return new ZLinkFrameworkMultipartView(new Object[] {
-                packet.getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                payload.asReadOnlyBuffer(),
-                systems.zlink.framework.runtime.channels.ZLinkChannelContentTypeFrame.encode(content)}, owner);
+        return new ZLinkFrameworkMultipartView(
+                new Object[] {
+                    packet.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    payload.asReadOnlyBuffer(),
+                    systems.zlink.framework.runtime.channels.ZLinkChannelContentTypeFrame.encode(
+                            content)
+                },
+                owner);
     }
 
     public byte[] encodeApplicationPayload(ApplicationPayload payload) {
@@ -639,9 +773,10 @@ public final class ZLinkServiceM6AWireCodec {
     }
 
     public byte[] encodeReject(ServiceWireV1.RejectReason reason) {
-        return encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
-                .setReject(ServiceWireV1.Reject.newBuilder().setReason(reason))
-                .build());
+        return encodeRecord(
+                ServiceWireV1.ServiceRecord.newBuilder()
+                        .setReject(ServiceWireV1.Reject.newBuilder().setReason(reason))
+                        .build());
     }
 
     private static ZLinkServiceWireException protocol(String message) {

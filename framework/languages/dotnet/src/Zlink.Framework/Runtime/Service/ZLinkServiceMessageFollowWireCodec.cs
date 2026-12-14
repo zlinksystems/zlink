@@ -1,6 +1,6 @@
 using Google.Protobuf;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Service;
 
@@ -8,7 +8,9 @@ internal static partial class ZLinkServiceWireCodec
 {
     internal const byte MessageFollowActorKind = 1;
     internal const byte MessageFollowSpotKind = 2;
-    internal const byte MessageFollowMaximumHopCount = ServiceWireValidator.BOUNDS.messageFollowHopCount;
+    internal const byte MessageFollowMaximumHopCount = ServiceWireValidator
+        .BOUNDS
+        .messageFollowHopCount;
 
     /// <summary>
     /// A route fence carried by the infrastructure-only Message Follow record.
@@ -81,62 +83,108 @@ internal static partial class ZLinkServiceWireCodec
     }
 
     internal static byte[] EncodeMessageFollow(MessageFollowRecord record) =>
-        EncodeInfrastructureRecord(new()
-        {
-            MessageFollow = new()
+        EncodeInfrastructureRecord(
+            new()
             {
-                Route = new()
+                MessageFollow = new()
                 {
-                    Source = ToWireMessageFollowRoute(record.Source),
-                    Target = ToWireMessageFollowRoute(record.Target),
-                    HopCount = record.HopCount,
-                    QueuedMessages = record.QueuedMessages,
-                    QueuedBytes = record.QueuedBytes,
-                    OriginalOperation = new() { High = record.OriginalOperation.High, Low = record.OriginalOperation.Low },
-                    OriginalReplyRouteId = record.OriginalReplyRouteId,
+                    Route = new()
+                    {
+                        Source = ToWireMessageFollowRoute(record.Source),
+                        Target = ToWireMessageFollowRoute(record.Target),
+                        HopCount = record.HopCount,
+                        QueuedMessages = record.QueuedMessages,
+                        QueuedBytes = record.QueuedBytes,
+                        OriginalOperation = new()
+                        {
+                            High = record.OriginalOperation.High,
+                            Low = record.OriginalOperation.Low,
+                        },
+                        OriginalReplyRouteId = record.OriginalReplyRouteId,
+                    },
                 },
-            },
-        });
+            }
+        );
 
-    internal static bool TryProjectMessageFollow(Pb.MessageFollow follow, out MessageFollowRecord record)
+    internal static bool TryProjectMessageFollow(
+        Pb.MessageFollow follow,
+        out MessageFollowRecord record
+    )
     {
         var route = follow.Route;
         var source = ProjectMessageFollowRoute(route.Source);
         var target = ProjectMessageFollowRoute(route.Target);
-        if (source.ObjectKind != target.ObjectKind
+        if (
+            source.ObjectKind != target.ObjectKind
             || !string.Equals(source.ObjectId, target.ObjectId, StringComparison.Ordinal)
-            || source.ObjectGeneration != target.ObjectGeneration)
+            || source.ObjectGeneration != target.ObjectGeneration
+        )
         {
             record = default;
             return false;
         }
         record = new(
-            source, target, (byte)route.HopCount, route.QueuedMessages, route.QueuedBytes,
-            new(route.OriginalOperation.High, route.OriginalOperation.Low), route.OriginalReplyRouteId
+            source,
+            target,
+            (byte)route.HopCount,
+            route.QueuedMessages,
+            route.QueuedBytes,
+            new(route.OriginalOperation.High, route.OriginalOperation.Low),
+            route.OriginalReplyRouteId
         );
         return true;
     }
 
     private static Pb.MessageFollowRoute ToWireMessageFollowRoute(MessageFollowRoute route) =>
         route.IsActor
-            ? new() { Case1 = new() { Actor = ToWireActorRouteFence(route.ObjectId, route.ObjectGeneration,
-                route.TargetNodeRid, route.TargetNodeGeneration, route.AuthorityOwnerGeneration, route.OwnerLeaseGeneration) } }
-            : new() { Case2 = new() { Spot = new()
+            ? new()
             {
-                SpotId = route.ObjectId,
-                SpotObjectGeneration = route.ObjectGeneration,
-                TargetNodeRid = ByteString.CopyFrom(route.TargetNodeRid.ToBytes()),
-                TargetNodeGeneration = route.TargetNodeGeneration,
-                ExpectedAuthorityOwnerGeneration = route.AuthorityOwnerGeneration,
-                ExpectedOwnerLeaseGeneration = route.OwnerLeaseGeneration,
-            } } };
+                Case1 = new()
+                {
+                    Actor = ToWireActorRouteFence(
+                        route.ObjectId,
+                        route.ObjectGeneration,
+                        route.TargetNodeRid,
+                        route.TargetNodeGeneration,
+                        route.AuthorityOwnerGeneration,
+                        route.OwnerLeaseGeneration
+                    ),
+                },
+            }
+            : new()
+            {
+                Case2 = new()
+                {
+                    Spot = new()
+                    {
+                        SpotId = route.ObjectId,
+                        SpotObjectGeneration = route.ObjectGeneration,
+                        TargetNodeRid = ByteString.CopyFrom(route.TargetNodeRid.ToBytes()),
+                        TargetNodeGeneration = route.TargetNodeGeneration,
+                        ExpectedAuthorityOwnerGeneration = route.AuthorityOwnerGeneration,
+                        ExpectedOwnerLeaseGeneration = route.OwnerLeaseGeneration,
+                    },
+                },
+            };
 
     private static MessageFollowRoute ProjectMessageFollowRoute(Pb.MessageFollowRoute route) =>
         route.Case1?.Actor is { } actor
-            ? new(MessageFollowActorKind, actor.ActorId, actor.ActorObjectGeneration,
-                RoutingId.From(actor.TargetNodeRid.Span), actor.TargetNodeGeneration,
-                actor.ExpectedAuthorityOwnerGeneration, actor.ExpectedOwnerLeaseGeneration)
-            : new(MessageFollowSpotKind, route.Case2.Spot.SpotId, route.Case2.Spot.SpotObjectGeneration,
-                RoutingId.From(route.Case2.Spot.TargetNodeRid.Span), route.Case2.Spot.TargetNodeGeneration,
-                route.Case2.Spot.ExpectedAuthorityOwnerGeneration, route.Case2.Spot.ExpectedOwnerLeaseGeneration);
+            ? new(
+                MessageFollowActorKind,
+                actor.ActorId,
+                actor.ActorObjectGeneration,
+                RoutingId.From(actor.TargetNodeRid.Span),
+                actor.TargetNodeGeneration,
+                actor.ExpectedAuthorityOwnerGeneration,
+                actor.ExpectedOwnerLeaseGeneration
+            )
+            : new(
+                MessageFollowSpotKind,
+                route.Case2.Spot.SpotId,
+                route.Case2.Spot.SpotObjectGeneration,
+                RoutingId.From(route.Case2.Spot.TargetNodeRid.Span),
+                route.Case2.Spot.TargetNodeGeneration,
+                route.Case2.Spot.ExpectedAuthorityOwnerGeneration,
+                route.Case2.Spot.ExpectedOwnerLeaseGeneration
+            );
 }

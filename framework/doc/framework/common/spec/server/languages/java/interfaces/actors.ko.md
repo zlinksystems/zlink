@@ -243,6 +243,7 @@ public interface systems.zlink.framework.actors.ZLinkActorCreateCall {
  public abstract systems.zlink.framework.actors.ZLinkActorCreateCall timeout(java.time.Duration);
  public abstract java.util.concurrent.CompletionStage<systems.zlink.framework.actors.ZLinkActorCreateResult> submit();
  public abstract java.util.concurrent.CompletionStage<systems.zlink.framework.actors.ZLinkActorCreateResult> yield();
+ public default systems.zlink.framework.actors.ZLinkActorCreateResult submit_sync();
 }
 public interface systems.zlink.framework.actors.ZLinkActorGetOrCreateCall {
  public abstract systems.zlink.framework.actors.ZLinkActorGetOrCreateCall inMesh(java.lang.String);
@@ -251,6 +252,7 @@ public interface systems.zlink.framework.actors.ZLinkActorGetOrCreateCall {
  public abstract systems.zlink.framework.actors.ZLinkActorGetOrCreateCall timeout(java.time.Duration);
  public abstract java.util.concurrent.CompletionStage<systems.zlink.framework.actors.ZLinkActorCreateResult> submit();
  public abstract java.util.concurrent.CompletionStage<systems.zlink.framework.actors.ZLinkActorCreateResult> yield();
+ public default systems.zlink.framework.actors.ZLinkActorCreateResult submit_sync();
 }
 public sealed interface systems.zlink.framework.actors.ZLinkActorCreateResult
  permits systems.zlink.framework.actors.ZLinkActorCreateResult.Existing,
@@ -262,10 +264,12 @@ public interface systems.zlink.framework.actors.ZLinkActorRequestCall {
  public abstract systems.zlink.framework.actors.ZLinkActorRequestCall timeout(java.time.Duration);
  public abstract <TReply> systems.zlink.framework.channels.ZLinkRequestStage<TReply> submit(java.lang.Class<TReply>);
  public abstract <TReply> java.util.concurrent.CompletionStage<TReply> yield(java.lang.Class<TReply>);
+ public default <TReply> TReply submit_sync(java.lang.Class<TReply>);
 }
 public interface systems.zlink.framework.actors.ZLinkActorSendCall {
  public abstract systems.zlink.framework.actors.ZLinkActorSendCall metadata(java.lang.String, java.lang.String);
  public abstract java.util.concurrent.CompletionStage<java.lang.Void> submit();
+ public default void submit_sync();
 }
 public interface systems.zlink.framework.actors.ZLinkBoundSession {
  public abstract systems.zlink.framework.actors.ZLinkBoundSessionSendCall send(java.lang.Object);
@@ -274,6 +278,7 @@ public interface systems.zlink.framework.actors.ZLinkBoundSession {
 public interface systems.zlink.framework.actors.ZLinkBoundSessionSendCall {
  public abstract systems.zlink.framework.actors.ZLinkBoundSessionSendCall metadata(java.lang.String, java.lang.String);
  public abstract java.util.concurrent.CompletionStage<java.lang.Void> submit();
+ public default void submit_sync();
 }
 ```
 

@@ -12,6 +12,7 @@
 #include "runtime/channels/channel_runtime_manager.hpp"
 #include "runtime/channels/route_channel_runtime.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/diagnostics/runtime_metrics.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
@@ -56,9 +57,9 @@
 #include <cctype>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <exception>
 #include <future>
-#include <iostream>
 #include <limits>
 #include <memory>
 #include <sstream>
@@ -91,30 +92,16 @@ handoff_pending_key (const zlink::routing_id_t &source_node,
 }
 
 inline void
-report_handoff_terminal_drop (const std::shared_ptr<detail::spot_node_builder_state_t> &,
+report_handoff_terminal_drop (const std::shared_ptr<detail::spot_node_builder_state_t> &state,
                               std::string_view reason)
 {
-    if (std::getenv ("ZLINK_CPP_HANDOFF_TRACE"))
-        std::cerr << "zlink-cpp-handoff-terminal dropped reason=" << reason << '\n';
-}
-
-inline void stamp_handoff_actor_route (std::map<std::string, std::string> &metadata,
-                                       const runtime::protocol::actor_route_fence_t &route,
-                                       std::optional<std::uint64_t> hop_count = std::nullopt)
-{
-    metadata[std::string (detail::actor_handoff_route_actor_id_key)] = route.actor_id;
-    metadata[std::string (detail::actor_handoff_route_object_generation_key)] =
-      std::to_string (route.object_generation);
-    metadata[std::string (detail::actor_handoff_route_target_node_key)] =
-      zlink::routing_id_t::from (route.target_node_routing_id).to_hex ();
-    metadata[std::string (detail::actor_handoff_route_target_node_generation_key)] =
-      std::to_string (route.target_node_generation);
-    metadata[std::string (detail::actor_handoff_route_authority_generation_key)] =
-      std::to_string (route.authority_owner_generation);
-    metadata[std::string (detail::actor_handoff_route_lease_generation_key)] =
-      std::to_string (route.owner_lease_generation);
-    if (hop_count)
-        metadata[std::string (detail::actor_handoff_hop_count_key)] = std::to_string (*hop_count);
+    if (std::getenv ("ZLINK_CPP_HANDOFF_TRACE")) {
+        format_diagnostic_stderr (
+          [&] (std::ostream &line) {
+              line << "zlink-cpp-handoff-terminal dropped reason=" << reason;
+          },
+          dispatch_options_access_t::telemetry_registration (state->dispatch));
+    }
 }
 
 inline std::optional<std::string> actor_type_from_authority (runtime::live_location_reader_t &store,
@@ -126,8 +113,8 @@ inline std::optional<std::string> actor_type_from_authority (runtime::live_locat
     if (!snapshot || snapshot->allocation.state != placement_allocation_state_t::active
         || snapshot->allocation.object_kind != placement_object_kind_t::actor)
         return std::nullopt;
-    const auto projection =
-      runtime::decode_actor_authority_payload (snapshot->payload, snapshot->object_generation, actor_id);
+    const auto projection = runtime::decode_actor_authority_payload (
+      snapshot->payload, snapshot->object_generation, actor_id);
     if (!projection)
         return std::nullopt;
     return std::string (

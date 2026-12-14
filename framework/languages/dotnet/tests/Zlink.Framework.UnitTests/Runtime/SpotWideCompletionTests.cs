@@ -39,7 +39,11 @@ public sealed partial class HostRelocationSealStageTests
                     _ = await publication!.Committed.Task.WaitAsync(timeout);
                     Assert.False(reply.IsCompleted);
                     var row = Assert.Single(
-                        await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(replyProvider!, relocationId, default)
+                        await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(
+                            replyProvider!,
+                            relocationId,
+                            default
+                        )
                     );
                     Assert.Equal(ZLinkRelocationCompletionDelivery.Pending, row.Entry.Delivery);
 

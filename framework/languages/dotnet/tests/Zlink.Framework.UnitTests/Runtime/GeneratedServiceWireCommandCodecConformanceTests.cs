@@ -31,15 +31,18 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             "golden/canonical-wire-regressions-v2.json"
         );
         using var protobufFixture = JsonDocument.Parse(File.ReadAllText(path));
-        var target = protobufFixture.RootElement.GetProperty("canonical").EnumerateArray()
-            .Single(item => item.GetProperty("name").GetString() == "A.relocationPrepareApplicationVersion8");
+        var target = protobufFixture
+            .RootElement.GetProperty("canonical")
+            .EnumerateArray()
+            .Single(item =>
+                item.GetProperty("name").GetString() == "A.relocationPrepareApplicationVersion8"
+            );
         var bytes = Convert.FromHexString(target.GetProperty("framesHex")[0].GetString()!);
-        Assert.True(ServiceWireIngressTestDecoders.TryDecodeRelocationPrepare(bytes, out var decoded, out _));
-        Assert.Equal(8UL, decoded.ApplicationVersion);
-        Assert.Equal(
-            bytes,
-            ZLinkServiceWireCodec.EncodeRelocationPrepare(decoded)
+        Assert.True(
+            ServiceWireIngressTestDecoders.TryDecodeRelocationPrepare(bytes, out var decoded, out _)
         );
+        Assert.Equal(8UL, decoded.ApplicationVersion);
+        Assert.Equal(bytes, ZLinkServiceWireCodec.EncodeRelocationPrepare(decoded));
 
         // The B vectors contain the historical authority slot bytes for the ZLAU layout.
         var records = root.GetProperty("B").GetProperty("records");
@@ -134,9 +137,13 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     public void Bounded_generation_rejects_high_bit_after_optimized_decode()
     {
         using var fixture = ReadJson("golden/stateful-message-v2.json");
-        var vector = fixture.RootElement.GetProperty("canonical").EnumerateArray()
+        var vector = fixture
+            .RootElement.GetProperty("canonical")
+            .EnumerateArray()
             .Single(row => row.GetProperty("name").GetString() == "spotSend-plain");
-        var frames = vector.GetProperty("framesHex").EnumerateArray()
+        var frames = vector
+            .GetProperty("framesHex")
+            .EnumerateArray()
             .Select(value => Convert.FromHexString(value.GetString()!))
             .ToArray();
         var validHead = frames[0];
@@ -148,15 +155,27 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         {
             if (index % 2 == 0)
             {
-                Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                    validHead, 2, out var wire, out _, frames[1].Length
-                ));
+                Assert.True(
+                    ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                        validHead,
+                        2,
+                        out var wire,
+                        out _,
+                        frames[1].Length
+                    )
+                );
                 Assert.Equal(5UL, wire.SpotSend.TargetSpot.SpotObjectGeneration);
             }
             else
-                Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                    invalidHead, 2, out _, out _, frames[1].Length
-                ));
+                Assert.False(
+                    ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                        invalidHead,
+                        2,
+                        out _,
+                        out _,
+                        frames[1].Length
+                    )
+                );
         }
     }
 
@@ -197,37 +216,64 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     {
         var vectors = StatefulWireSchemaConformanceTests.ReadCanonical(command).ToArray();
         Assert.NotEmpty(vectors);
-        Assert.All(vectors, vector =>
-        {
-            var (header, payloadLength, name) = vector;
-            var (encode, decode, encodeOutput) =
-                StatefulWireSchemaConformanceTests.MeasureCanonicalHeader(header, payloadLength, 1000, 1000);
-            var decodeLimit = StatefulWireSchemaConformanceTests.CanonicalDecodeBudget(name);
-            output.WriteLine(
-                $"{name}: encode {encode / 1000}/{encodeOutput / 1000} B, decode {decode / 1000}/{decodeLimit} B");
-            Assert.True(encode <= encodeOutput, $"{name}: encode={encode}, output={encodeOutput}");
-            Assert.True(decode <= (long)decodeLimit * 1000, $"{name}: decode={decode}, budget={decodeLimit * 1000}");
-        });
+        Assert.All(
+            vectors,
+            vector =>
+            {
+                var (header, payloadLength, name) = vector;
+                var (encode, decode, encodeOutput) =
+                    StatefulWireSchemaConformanceTests.MeasureCanonicalHeader(
+                        header,
+                        payloadLength,
+                        1000,
+                        1000
+                    );
+                var decodeLimit = StatefulWireSchemaConformanceTests.CanonicalDecodeBudget(name);
+                output.WriteLine(
+                    $"{name}: encode {encode / 1000}/{encodeOutput / 1000} B, decode {decode / 1000}/{decodeLimit} B"
+                );
+                Assert.True(
+                    encode <= encodeOutput,
+                    $"{name}: encode={encode}, output={encodeOutput}"
+                );
+                Assert.True(
+                    decode <= (long)decodeLimit * 1000,
+                    $"{name}: decode={decode}, budget={decodeLimit * 1000}"
+                );
+            }
+        );
     }
 
     [Fact]
     public void Metadata_encoder_allocates_output_and_one_uniqueness_set()
     {
-        var (header, payloadLength, _) = StatefulWireSchemaConformanceTests.ReadCanonical()
+        var (header, payloadLength, _) = StatefulWireSchemaConformanceTests
+            .ReadCanonical()
             .Single(vector => vector.Name == "actorSend-source-metadata");
-        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
-            header, 2, out var wire, out _, payloadLength));
+        Assert.True(
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                header,
+                2,
+                out var wire,
+                out _,
+                payloadLength
+            )
+        );
         var metadata = wire.ActorSend.Metadata;
-        var expected = Allocated(() => new byte[header.Length])
+        var expected =
+            Allocated(() => new byte[header.Length])
             + Allocated(() => new HashSet<string>(metadata.Items.Count, StringComparer.Ordinal));
-        var actual = Allocated(() => ZLinkServiceWireCodec.EncodeApplicationRecord(wire, payloadLength));
+        var actual = Allocated(() =>
+            ZLinkServiceWireCodec.EncodeApplicationRecord(wire, payloadLength)
+        );
         Assert.True(actual <= expected, $"metadata encode={actual}, output and set={expected}");
         Assert.Equal(header, ZLinkServiceWireCodec.EncodeApplicationRecord(wire, payloadLength));
 
         var duplicate = wire.Clone();
         duplicate.ActorSend.Metadata.Items.Add(metadata.Items[0].Clone());
         Assert.Throws<ArgumentException>(() =>
-            ZLinkServiceWireCodec.EncodeApplicationRecord(duplicate, payloadLength));
+            ZLinkServiceWireCodec.EncodeApplicationRecord(duplicate, payloadLength)
+        );
     }
 
     [Theory]
@@ -237,17 +283,32 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     [InlineData((int)Pb.ServiceRecord.CommandOneofCase.ActorRequest)]
     public void Stateful_mesh_header_stays_within_allocation_budget(int command)
     {
-        Assert.All(StatefulWireSchemaConformanceTests.ReadCanonical(command), vector =>
-        {
-            var (header, payloadLength, name) = vector;
-            var (encode, decode, encodeOutput) =
-                StatefulWireSchemaConformanceTests.MeasureCanonicalHeader(header, payloadLength, 1000, 1000);
-            var decodeLimit = StatefulWireSchemaConformanceTests.CanonicalDecodeBudget(name);
-            output.WriteLine(
-                $"{name}: encode {encode / 1000}/{encodeOutput / 1000} B, decode {decode / 1000}/{decodeLimit} B");
-            Assert.True(encode <= encodeOutput, $"{name}: encode={encode}, output={encodeOutput}");
-            Assert.True(decode <= (long)decodeLimit * 1000, $"{name}: decode={decode}, budget={decodeLimit * 1000}");
-        });
+        Assert.All(
+            StatefulWireSchemaConformanceTests.ReadCanonical(command),
+            vector =>
+            {
+                var (header, payloadLength, name) = vector;
+                var (encode, decode, encodeOutput) =
+                    StatefulWireSchemaConformanceTests.MeasureCanonicalHeader(
+                        header,
+                        payloadLength,
+                        1000,
+                        1000
+                    );
+                var decodeLimit = StatefulWireSchemaConformanceTests.CanonicalDecodeBudget(name);
+                output.WriteLine(
+                    $"{name}: encode {encode / 1000}/{encodeOutput / 1000} B, decode {decode / 1000}/{decodeLimit} B"
+                );
+                Assert.True(
+                    encode <= encodeOutput,
+                    $"{name}: encode={encode}, output={encodeOutput}"
+                );
+                Assert.True(
+                    decode <= (long)decodeLimit * 1000,
+                    $"{name}: decode={decode}, budget={decodeLimit * 1000}"
+                );
+            }
+        );
     }
 
     [Fact]
@@ -257,18 +318,46 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         var target = new string('가', 85);
         var rid = RoutingId.From(new byte[byte.MaxValue]);
         var header = ZLinkServiceWireCodec.EncodeSpotRecord(
-            false, 0, new(2, 3), source, target, 5, rid, 6, 7, 8, 0, 2
+            false,
+            0,
+            new(2, 3),
+            source,
+            target,
+            5,
+            rid,
+            6,
+            7,
+            8,
+            0,
+            2
         );
-        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
-            header, 2, out var wire, out _, payloadBytes: 2
-        ));
+        Assert.True(
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                header,
+                2,
+                out var wire,
+                out _,
+                payloadBytes: 2
+            )
+        );
         var value = ZLinkServiceWireCodec.ProjectStateful(wire, "mesh");
         Assert.Equal(source, value.SourceSpotId);
         Assert.Equal(target, value.TargetSpotId);
         Assert.Equal(rid, value.TargetNodeRid);
         Assert.Throws<ArgumentException>(() =>
             ZLinkServiceWireCodec.EncodeSpotRecord(
-                false, 0, new(2, 3), source + "é", target, 5, rid, 6, 7, 8, 0, 2
+                false,
+                0,
+                new(2, 3),
+                source + "é",
+                target,
+                5,
+                rid,
+                6,
+                7,
+                8,
+                0,
+                2
             )
         );
     }
@@ -294,7 +383,10 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         Assert.Equal(7, canonical.GetArrayLength());
         Assert.Equal(2, reject.GetArrayLength());
         foreach (var vector in canonical.EnumerateArray())
-            AssertCanonicalCommand(ReadProtobufFrames(vector), vector.GetProperty("name").GetString()!);
+            AssertCanonicalCommand(
+                ReadProtobufFrames(vector),
+                vector.GetProperty("name").GetString()!
+            );
         foreach (var vector in reject.EnumerateArray())
             AssertRejectedCommand(ReadProtobufFrames(vector));
     }
@@ -305,7 +397,9 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         using var fixture = ReadJson("golden/stateful-message-v2.json");
         foreach (var name in new[] { "spotRequest-plain", "actorRequest-plain" })
         {
-            var vector = fixture.RootElement.GetProperty("canonical").EnumerateArray()
+            var vector = fixture
+                .RootElement.GetProperty("canonical")
+                .EnumerateArray()
                 .Single(item => item.GetProperty("name").GetString() == name);
             var frames = ReadProtobufFrames(vector);
             AssertRejectedCommand([frames[0][..^1], frames[1]]);
@@ -326,19 +420,32 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         Assert.Equal("player", decoded.ActorId);
         Assert.Equal(bytes, ZLinkServiceWireCodec.EncodeBoundSessionClose(decoded));
         foreach (var malformed in fixture.RootElement.GetProperty("reject").EnumerateArray())
-            Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                Convert.FromHexString(malformed.GetProperty("framesHex")[0].GetString()!),
-                1, out _, out _
-            ));
+            Assert.False(
+                ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                    Convert.FromHexString(malformed.GetProperty("framesHex")[0].GetString()!),
+                    1,
+                    out _,
+                    out _
+                )
+            );
 
         // The legacy flags byte has no protobuf field. Reject the old header at ingress.
         using var legacy = ReadJson("golden/bound-session-close-v1.json");
-        var unknownFlag = legacy.RootElement.GetProperty("malformed").EnumerateArray()
+        var unknownFlag = legacy
+            .RootElement.GetProperty("malformed")
+            .EnumerateArray()
             .Single(row => row.GetProperty("name").GetString() == "unknown-flag");
-        Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(
-            Convert.FromHexString(unknownFlag.GetProperty("hex").GetString()!), 1, out _, out _
-        ));
-        Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(bytes, 2, out _, out _, payloadBytes: 0));
+        Assert.False(
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                Convert.FromHexString(unknownFlag.GetProperty("hex").GetString()!),
+                1,
+                out _,
+                out _
+            )
+        );
+        Assert.False(
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(bytes, 2, out _, out _, payloadBytes: 0)
+        );
     }
 
     [Fact]
@@ -366,16 +473,21 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                     // The Location Store still persists this ZLAU envelope (§3.4).
                     using var fixture = ReadJson(indexed.GetProperty("goldenFixture").GetString()!);
                     var bytes = Convert.FromHexString(
-                        Pointer(fixture.RootElement, canonical.GetProperty("pointers").GetProperty("encodedHex"))
+                        Pointer(
+                                fixture.RootElement,
+                                canonical.GetProperty("pointers").GetProperty("encodedHex")
+                            )
                             .GetString()!
                     );
-                    cases.Add(() => Assert.Equal(
-                        bytes,
-                        ServiceWireCodec.EncodeDurableAuthorityPayloadV1(
-                            ServiceWireCodec.DecodeDurableAuthorityPayloadV1(bytes, Context),
-                            Context
+                    cases.Add(() =>
+                        Assert.Equal(
+                            bytes,
+                            ServiceWireCodec.EncodeDurableAuthorityPayloadV1(
+                                ServiceWireCodec.DecodeDurableAuthorityPayloadV1(bytes, Context),
+                                Context
+                            )
                         )
-                    ));
+                    );
                     continue;
                 }
 
@@ -383,40 +495,66 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 if (format == "relocation-envelope-v1")
                     cases.Add(AssertProtobufRelocationStreamRoundTrip);
                 else
-                    cases.Add(() => ServiceWireV1ProtoTests.AssertDurableGoldenEnvelope(protobufFormat));
+                    cases.Add(() =>
+                        ServiceWireV1ProtoTests.AssertDurableGoldenEnvelope(protobufFormat)
+                    );
             }
             Assert.Empty(indexed.GetProperty("malformed").EnumerateArray());
         }
 
-        var operationCases = index.RootElement.GetProperty("operationCases")
+        var operationCases = index
+            .RootElement.GetProperty("operationCases")
             .EnumerateArray()
-            .Where(item => item.GetProperty("surface").GetProperty("type").GetString() != "descriptor-extension")
+            .Where(item =>
+                item.GetProperty("surface").GetProperty("type").GetString()
+                != "descriptor-extension"
+            )
             .ToArray();
         using var protobufBoundaries = ReadJson("golden/protobuf-operation-boundaries-v2.json");
-        var protobufOperations = protobufBoundaries.RootElement
-            .GetProperty("canonical").EnumerateArray()
+        var protobufOperations = protobufBoundaries
+            .RootElement.GetProperty("canonical")
+            .EnumerateArray()
             .Select(vector => (Vector: vector, Reject: false))
-            .Concat(protobufBoundaries.RootElement.GetProperty("reject").EnumerateArray()
-                .Select(vector => (Vector: vector, Reject: true)))
-            .ToDictionary(item => item.Vector.GetProperty("name").GetString()!, StringComparer.Ordinal);
+            .Concat(
+                protobufBoundaries
+                    .RootElement.GetProperty("reject")
+                    .EnumerateArray()
+                    .Select(vector => (Vector: vector, Reject: true))
+            )
+            .ToDictionary(
+                item => item.Vector.GetProperty("name").GetString()!,
+                StringComparer.Ordinal
+            );
         foreach (var operationCase in operationCases)
         {
             var name = operationCase.GetProperty("name").GetString()!;
             if (protobufOperations.TryGetValue(name, out var protobuf))
             {
-                Assert.Equal(operationCase.GetProperty("expect").GetString() == "reject", protobuf.Reject);
+                Assert.Equal(
+                    operationCase.GetProperty("expect").GetString() == "reject",
+                    protobuf.Reject
+                );
                 // Canonical cases check both parse/validation and the emitted bytes.
                 // Both directions use the same generated validator for semantic rejection.
-                Assert.Equal($"operationCases.{name}", protobuf.Vector.GetProperty("legacy").GetString());
+                Assert.Equal(
+                    $"operationCases.{name}",
+                    protobuf.Vector.GetProperty("legacy").GetString()
+                );
                 cases.Add(() =>
                 {
-                    ServiceWireV1ProtoTests.AssertProtobufGoldenVector(protobuf.Vector, protobuf.Reject);
+                    ServiceWireV1ProtoTests.AssertProtobufGoldenVector(
+                        protobuf.Vector,
+                        protobuf.Reject
+                    );
                     if (name is "boundary-payload-accept" or "boundary-negotiated-bound-accept")
                         AssertCanonicalCommand(
                             ReadProtobufFrames(protobuf.Vector),
                             name,
                             name == "boundary-negotiated-bound-accept"
-                                ? protobuf.Vector.GetProperty("validation").GetProperty("maxPayloadBytes").GetInt64()
+                                ? protobuf
+                                    .Vector.GetProperty("validation")
+                                    .GetProperty("maxPayloadBytes")
+                                    .GetInt64()
                                 : null
                         );
                 });
@@ -424,10 +562,14 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             }
 
             if (name is "boundary-constraint-accept" or "boundary-constraint-reject")
-                cases.Add(() => AssertParticipantInventoryWriter(name == "boundary-constraint-reject"));
+                cases.Add(() =>
+                    AssertParticipantInventoryWriter(name == "boundary-constraint-reject")
+                );
 
-            if (operationCase.GetProperty("surface").GetProperty("format").GetString()
-                == "authority-payload-v1")
+            if (
+                operationCase.GetProperty("surface").GetProperty("format").GetString()
+                == "authority-payload-v1"
+            )
                 cases.Add(() => AssertPersistedAuthorityVector(operationCase));
         }
 
@@ -473,19 +615,29 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     {
         var participants = new[]
         {
-            new ZLinkAggregateInventory.Participant(InventoryEntry(
-                reversed ? TwoByteActorKey : TenByteActorKey, 0), ReadOnlyMemory<byte>.Empty, "[]"u8.ToArray()),
-            new ZLinkAggregateInventory.Participant(InventoryEntry(
-                reversed ? TenByteActorKey : TwoByteActorKey, 1), ReadOnlyMemory<byte>.Empty, "[]"u8.ToArray()),
+            new ZLinkAggregateInventory.Participant(
+                InventoryEntry(reversed ? TwoByteActorKey : TenByteActorKey, 0),
+                ReadOnlyMemory<byte>.Empty,
+                "[]"u8.ToArray()
+            ),
+            new ZLinkAggregateInventory.Participant(
+                InventoryEntry(reversed ? TenByteActorKey : TwoByteActorKey, 1),
+                ReadOnlyMemory<byte>.Empty,
+                "[]"u8.ToArray()
+            ),
         };
         if (reversed)
         {
             var failure = Assert.Throws<ArgumentException>(() =>
-                ZLinkAggregateInventory.PlanPrepared(participants));
+                ZLinkAggregateInventory.PlanPrepared(participants)
+            );
             Assert.Contains("authority keys must be strictly ordered", failure.Message);
         }
         else
-            Assert.Equal(OrderedInventoryDigest, ZLinkAggregateInventory.PlanPrepared(participants).Digest);
+            Assert.Equal(
+                OrderedInventoryDigest,
+                ZLinkAggregateInventory.PlanPrepared(participants).Digest
+            );
     }
 
     [Theory]
@@ -504,31 +656,59 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         var hash = reversed
             ? "862af4047f21bf4313eb9826113649312bd0cbd90ee83673f0b8a7dae247640a"
             : "c7253af6ac09d982828a249e30498b60570b208e900e58c8e84349d4687352d7";
-        var rootJson = $$"""{"digestSha256":"{{digest}}","topLevel":0,"topPages":[{"entryCount":2,"index":0,"level":0,"sha256":"{{hash}}","startIndex":0}],"totalCount":2}""";
+        var rootJson =
+            $$"""{"digestSha256":"{{digest}}","topLevel":0,"topPages":[{"entryCount":2,"index":0,"level":0,"sha256":"{{hash}}","startIndex":0}],"totalCount":2}""";
         var first = EntryJson(reversed ? TwoByteActorKey : TenByteActorKey, 0);
         var second = EntryJson(reversed ? TenByteActorKey : TwoByteActorKey, 1);
-        var pageJson = $$"""{"children":[],"entries":[{{first}},{{second}}],"entryCount":2,"index":0,"level":0,"startIndex":0}""";
-        Assert.IsType<ZLinkStoreWriteResult.Applied>(await store.WriteAsync(new(
-            [],
-            [
-                new ZLinkStoreMutation.Put(root, System.Text.Encoding.UTF8.GetBytes(rootJson), null),
-                new ZLinkStoreMutation.Put(page, System.Text.Encoding.UTF8.GetBytes(pageJson), null),
-            ]
-        )));
+        var pageJson =
+            $$"""{"children":[],"entries":[{{first}},{{second}}],"entryCount":2,"index":0,"level":0,"startIndex":0}""";
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await store.WriteAsync(
+                new(
+                    [],
+                    [
+                        new ZLinkStoreMutation.Put(
+                            root,
+                            System.Text.Encoding.UTF8.GetBytes(rootJson),
+                            null
+                        ),
+                        new ZLinkStoreMutation.Put(
+                            page,
+                            System.Text.Encoding.UTF8.GetBytes(pageJson),
+                            null
+                        ),
+                    ]
+                )
+            )
+        );
 
         if (reversed)
         {
             var failure = await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(async () =>
-                await ZLinkAggregateInventory.ReadEntriesAsync(store, prefix, fence, digest, default)
+                await ZLinkAggregateInventory.ReadEntriesAsync(
+                    store,
+                    prefix,
+                    fence,
+                    digest,
+                    default
+                )
             );
             Assert.Contains(page.Value, failure.Message);
             return;
         }
 
-        var entries = await ZLinkAggregateInventory.ReadEntriesAsync(store, prefix, fence, digest, default);
-        Assert.Collection(entries,
+        var entries = await ZLinkAggregateInventory.ReadEntriesAsync(
+            store,
+            prefix,
+            fence,
+            digest,
+            default
+        );
+        Assert.Collection(
+            entries,
             entry => Assert.Equal((TenByteActorKey, 0), (entry.AuthorityKey, entry.Index)),
-            entry => Assert.Equal((TwoByteActorKey, 1), (entry.AuthorityKey, entry.Index)));
+            entry => Assert.Equal((TwoByteActorKey, 1), (entry.AuthorityKey, entry.Index))
+        );
 
         static string EntryJson(string key, int index) =>
             $$"""{"authorityKey":"{{key}}","authorityPayloadSha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","expectedStoreVersion":"v","index":{{index}},"membershipMutationSha256":"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945","ownerTransition":"preserve"}""";
@@ -557,10 +737,18 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         }
 
         var decoded = ServiceWireCodec.DecodeDurableAuthorityPayloadV1(bytes, Context);
-        if (vector.GetProperty("directions").EnumerateArray().Any(item => item.GetString() == "encode"))
-            Assert.True(bytes.SequenceEqual(
-                ServiceWireCodec.EncodeDurableAuthorityPayloadV1(decoded, Context)
-            ), name);
+        if (
+            vector
+                .GetProperty("directions")
+                .EnumerateArray()
+                .Any(item => item.GetString() == "encode")
+        )
+            Assert.True(
+                bytes.SequenceEqual(
+                    ServiceWireCodec.EncodeDurableAuthorityPayloadV1(decoded, Context)
+                ),
+                name
+            );
     }
 
     [Fact]
@@ -596,20 +784,34 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             ["tlv-encode-field-range"] = Convert.FromHexString(descriptorWeightOverflow),
             ["tlv-unknown-non-empty-skip"] = Convert.FromHexString(descriptorUnknownPresent),
             ["tlv-required-field-presence"] = Convert.FromHexString(descriptorEmpty),
-            ["tlv-unknown-with-missing-required"] = Convert.FromHexString(descriptorUnknownWithMissingPending),
+            ["tlv-unknown-with-missing-required"] = Convert.FromHexString(
+                descriptorUnknownWithMissingPending
+            ),
         };
 
         using var index = ReadJson("generated/fixtures/index.json");
-        var indexed = index.RootElement.GetProperty("operationCases").EnumerateArray().Where(item =>
-            item.GetProperty("surface").GetProperty("type").GetString() == "descriptor-extension").ToArray();
+        var indexed = index
+            .RootElement.GetProperty("operationCases")
+            .EnumerateArray()
+            .Where(item =>
+                item.GetProperty("surface").GetProperty("type").GetString()
+                == "descriptor-extension"
+            )
+            .ToArray();
         Assert.Equal(10, indexed.Length);
         Assert.Equal(3, indexed.Count(item => item.GetProperty("expect").GetString() == "accept"));
         Assert.Equal(7, indexed.Count(item => item.GetProperty("expect").GetString() == "reject"));
 
         using var golden = ReadJson("golden/protobuf-operation-boundaries-v2.json");
-        foreach (var item in golden.RootElement.GetProperty("reject").EnumerateArray()
-            .Where(item => item.GetProperty("message").GetString() == "DescriptorExtension"
-                && cases.ContainsKey(item.GetProperty("name").GetString()!)))
+        foreach (
+            var item in golden
+                .RootElement.GetProperty("reject")
+                .EnumerateArray()
+                .Where(item =>
+                    item.GetProperty("message").GetString() == "DescriptorExtension"
+                    && cases.ContainsKey(item.GetProperty("name").GetString()!)
+                )
+        )
         {
             var name = item.GetProperty("name").GetString()!;
             var expected = Convert.FromHexString(item.GetProperty("framesHex")[0].GetString()!);
@@ -622,28 +824,43 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             Assert.True(cases.Remove(name, out var bytes), name);
             using var message = Message.From(bytes!);
             var accepted = ZLinkManagedMeshNode.TryDecodeIngressRecord([message], out var wire);
-            Assert.True(
-                accepted == (item.GetProperty("expect").GetString() == "accept"), name);
+            Assert.True(accepted == (item.GetProperty("expect").GetString() == "accept"), name);
             if (accepted)
             {
-                Assert.True(ZLinkServiceWireCodec.TryProjectRouteAdmission(wire, out var admission));
+                Assert.True(
+                    ZLinkServiceWireCodec.TryProjectRouteAdmission(wire, out var admission)
+                );
                 Assert.Equal("mesh", admission.MeshName);
                 Assert.Equal(1UL, admission.DescriptorRevision);
                 Assert.Equal(0L, admission.ApplicationVersion);
                 Assert.Equal(0U, admission.PendingCapacityUsed);
             }
 
-            if (item.TryGetProperty("directions", out var directions)
-                && directions.EnumerateArray().Any(direction => direction.GetString() == "encode"))
+            if (
+                item.TryGetProperty("directions", out var directions)
+                && directions.EnumerateArray().Any(direction => direction.GetString() == "encode")
+            )
             {
                 var descriptor = wire.Admit.Admission.Case1.RouteMesh;
-                var admission = default(ZLinkServiceWireCodec.AdmissionRecord) with { Descriptor = descriptor };
+                var admission = default(ZLinkServiceWireCodec.AdmissionRecord) with
+                {
+                    Descriptor = descriptor,
+                };
                 if (accepted)
-                    Assert.Equal(bytes, ZLinkServiceWireCodec.EncodeRouteAdmission(
-                        Pb.ServiceRecord.CommandOneofCase.Admit, admission));
+                    Assert.Equal(
+                        bytes,
+                        ZLinkServiceWireCodec.EncodeRouteAdmission(
+                            Pb.ServiceRecord.CommandOneofCase.Admit,
+                            admission
+                        )
+                    );
                 else
-                    Assert.Throws<ArgumentException>(() => ZLinkServiceWireCodec.EncodeRouteAdmission(
-                        Pb.ServiceRecord.CommandOneofCase.Admit, admission));
+                    Assert.Throws<ArgumentException>(() =>
+                        ZLinkServiceWireCodec.EncodeRouteAdmission(
+                            Pb.ServiceRecord.CommandOneofCase.Admit,
+                            admission
+                        )
+                    );
             }
         }
         Assert.Empty(cases);
@@ -656,7 +873,12 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             int padding = remaining - CodedOutputStream.ComputeLengthSize(remaining);
             var result = new byte[bytes];
             head.CopyTo(result, 0);
-            using var stream = new MemoryStream(result, head.Length, bytes - head.Length, writable: true);
+            using var stream = new MemoryStream(
+                result,
+                head.Length,
+                bytes - head.Length,
+                writable: true
+            );
             using var output = new CodedOutputStream(stream);
             output.WriteTag(unknownField, WireFormat.WireType.LengthDelimited);
             output.WriteBytes(ByteString.CopyFrom(new byte[padding]));
@@ -670,7 +892,10 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     [InlineData("user-spot-create", (int)Pb.ServiceRecord.CommandOneofCase.UserSpotCreate)]
     [InlineData("user-spot-close", (int)Pb.ServiceRecord.CommandOneofCase.UserSpotClose)]
     [InlineData("actor-create", (int)Pb.ServiceRecord.CommandOneofCase.ActorCreate)]
-    public void Creation_ingress_and_encoder_match_independent_protobuf_vectors(string name, int command)
+    public void Creation_ingress_and_encoder_match_independent_protobuf_vectors(
+        string name,
+        int command
+    )
     {
         using var golden = ReadJson($"golden/{name}-v2.json");
         foreach (var vector in golden.RootElement.GetProperty("canonical").EnumerateArray())
@@ -681,28 +906,43 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             Assert.Equal(command, (int)wire.CommandCase);
             var encoded = wire.CommandCase switch
             {
-                Pb.ServiceRecord.CommandOneofCase.UserSpotCreate => ZLinkServiceWireCodec.EncodeUserSpotCreate(
-                    ZLinkServiceWireCodec.ProjectUserSpotOperation(wire).Create),
-                Pb.ServiceRecord.CommandOneofCase.UserSpotClose => ZLinkServiceWireCodec.EncodeUserSpotClose(
-                    ZLinkServiceWireCodec.ProjectUserSpotOperation(wire).Close),
-                Pb.ServiceRecord.CommandOneofCase.ActorCreate => ZLinkServiceWireCodec.EncodeActorCreate(
-                    ZLinkServiceWireCodec.ProjectActorCreateOperation(wire.ActorCreate).Operation),
-                _ => throw new InvalidDataException($"Unexpected creation command {wire.CommandCase}."),
+                Pb.ServiceRecord.CommandOneofCase.UserSpotCreate =>
+                    ZLinkServiceWireCodec.EncodeUserSpotCreate(
+                        ZLinkServiceWireCodec.ProjectUserSpotOperation(wire).Create
+                    ),
+                Pb.ServiceRecord.CommandOneofCase.UserSpotClose =>
+                    ZLinkServiceWireCodec.EncodeUserSpotClose(
+                        ZLinkServiceWireCodec.ProjectUserSpotOperation(wire).Close
+                    ),
+                Pb.ServiceRecord.CommandOneofCase.ActorCreate =>
+                    ZLinkServiceWireCodec.EncodeActorCreate(
+                        ZLinkServiceWireCodec
+                            .ProjectActorCreateOperation(wire.ActorCreate)
+                            .Operation
+                    ),
+                _ => throw new InvalidDataException(
+                    $"Unexpected creation command {wire.CommandCase}."
+                ),
             };
             Assert.Equal(bytes, encoded);
         }
 
         foreach (var vector in golden.RootElement.GetProperty("reject").EnumerateArray())
         {
-            using var message = Message.From(Convert.FromHexString(vector.GetProperty("framesHex")[0].GetString()!));
+            using var message = Message.From(
+                Convert.FromHexString(vector.GetProperty("framesHex")[0].GetString()!)
+            );
             Assert.False(ZLinkManagedMeshNode.TryDecodeIngressRecord([message], out _));
         }
 
         if (command == (int)Pb.ServiceRecord.CommandOneofCase.UserSpotClose)
         {
             // The pinned close record with the target fence shortened by one byte.
-            using var truncatedTarget = Message.From(Convert.FromHexString(
-                "8203420801120b09020000000000000010031a037372632104000000000000002a240a0673706f742d6110051a036473742107000000000000002806320873746f72652d76"));
+            using var truncatedTarget = Message.From(
+                Convert.FromHexString(
+                    "8203420801120b09020000000000000010031a037372632104000000000000002a240a0673706f742d6110051a036473742107000000000000002806320873746f72652d76"
+                )
+            );
             Assert.False(ZLinkManagedMeshNode.TryDecodeIngressRecord([truncatedTarget], out _));
         }
     }
@@ -717,7 +957,9 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     public void Protobuf_boundary_vectors_are_rejected_by_production_encoders(string name)
     {
         using var fixture = ReadJson("golden/protobuf-operation-boundaries-v2.json");
-        var vector = fixture.RootElement.GetProperty("reject").EnumerateArray()
+        var vector = fixture
+            .RootElement.GetProperty("reject")
+            .EnumerateArray()
             .Single(item => item.GetProperty("name").GetString() == name);
         var frames = ReadProtobufFrames(vector);
         if (name == "terminal-taxonomy-boundary-failure")
@@ -734,13 +976,22 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         ArgumentException error;
         if (wire.Reply is { } reply)
         {
-            var operation = vector.GetProperty("validation").GetProperty("contexts")
-                .GetProperty("originalOperationKind").GetString();
+            var operation = vector
+                .GetProperty("validation")
+                .GetProperty("contexts")
+                .GetProperty("originalOperationKind")
+                .GetString();
             Assert.Equal("MESH_OPERATION_KIND_NODE_REQUEST", operation);
-            error = Assert.Throws<ArgumentException>(() => ZLinkServiceWireCodec.EncodeInstanceSpotReply(
-                reply.Correlation, ZLinkServiceWireCodec.FromWireRequestResult(reply.TerminalResult),
-                (uint)reply.FailureCode, null, Pb.MeshOperationKind.NodeRequest, reply.Tail
-            ));
+            error = Assert.Throws<ArgumentException>(() =>
+                ZLinkServiceWireCodec.EncodeInstanceSpotReply(
+                    reply.Correlation,
+                    ZLinkServiceWireCodec.FromWireRequestResult(reply.TerminalResult),
+                    (uint)reply.FailureCode,
+                    null,
+                    Pb.MeshOperationKind.NodeRequest,
+                    reply.Tail
+                )
+            );
         }
         else
         {
@@ -761,13 +1012,16 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     public void Actor_join_rejects_malformed_payload_envelope_and_extra_frame(string fault)
     {
         using var fixture = ReadJson("golden/actor-join-request-v2.json");
-        var valid = fixture.RootElement.GetProperty("canonical").EnumerateArray()
+        var valid = fixture
+            .RootElement.GetProperty("canonical")
+            .EnumerateArray()
             .Single(item => item.GetProperty("name").GetString() == "json-payload");
         var frames = ReadProtobufFrames(valid);
         Assert.True(TryDecodeProtobufCommand(frames, out _));
-        var malformed = fault == "truncated-descriptor"
-            ? new[] { frames[0][..^1], frames[1] }
-            : new[] { frames[0], frames[1], new byte[] { 0 } };
+        var malformed =
+            fault == "truncated-descriptor"
+                ? new[] { frames[0][..^1], frames[1] }
+                : new[] { frames[0], frames[1], new byte[] { 0 } };
         AssertRejectedCommand(malformed);
     }
 
@@ -819,12 +1073,16 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
 
         void AddReject(string label, byte[][] frames) =>
             cases.Add(() =>
-                Assert.False(TryDecodeProtobufCommand(frames, out _), $"{format}:{label}"));
+                Assert.False(TryDecodeProtobufCommand(frames, out _), $"{format}:{label}")
+            );
     }
 
     private static byte[][] ReadProtobufFrames(JsonElement vector) =>
-        vector.GetProperty("framesHex").EnumerateArray()
-            .Select(frame => Convert.FromHexString(frame.GetString()!)).ToArray();
+        vector
+            .GetProperty("framesHex")
+            .EnumerateArray()
+            .Select(frame => Convert.FromHexString(frame.GetString()!))
+            .ToArray();
 
     private static bool TryDecodeProtobufCommand(byte[][] frames, out Pb.ServiceRecord wire)
     {
@@ -842,18 +1100,34 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     private static void AssertRejectedCommand(byte[][] frames) =>
         Assert.False(TryDecodeProtobufCommand(frames, out _));
 
-    private static void AssertCanonicalCommand(byte[][] frames, string label, long? maxPayloadBytes = null)
+    private static void AssertCanonicalCommand(
+        byte[][] frames,
+        string label,
+        long? maxPayloadBytes = null
+    )
     {
         Assert.True(TryDecodeProtobufCommand(frames, out var wire), label);
         byte[][] encoded = wire.CommandCase switch
         {
             Pb.ServiceRecord.CommandOneofCase.ActorJoin => RoundTripActorJoin(frames),
-            Pb.ServiceRecord.CommandOneofCase.UserSpotCreate => [ZLinkServiceWireCodec.EncodeUserSpotCreate(
-                ZLinkServiceWireCodec.ProjectUserSpotOperation(wire).Create)],
-            Pb.ServiceRecord.CommandOneofCase.UserSpotClose => [ZLinkServiceWireCodec.EncodeUserSpotClose(
-                ZLinkServiceWireCodec.ProjectUserSpotOperation(wire).Close)],
-            Pb.ServiceRecord.CommandOneofCase.ActorCreate => [ZLinkServiceWireCodec.EncodeActorCreate(
-                ZLinkServiceWireCodec.ProjectActorCreateOperation(wire.ActorCreate).Operation)],
+            Pb.ServiceRecord.CommandOneofCase.UserSpotCreate =>
+            [
+                ZLinkServiceWireCodec.EncodeUserSpotCreate(
+                    ZLinkServiceWireCodec.ProjectUserSpotOperation(wire).Create
+                ),
+            ],
+            Pb.ServiceRecord.CommandOneofCase.UserSpotClose =>
+            [
+                ZLinkServiceWireCodec.EncodeUserSpotClose(
+                    ZLinkServiceWireCodec.ProjectUserSpotOperation(wire).Close
+                ),
+            ],
+            Pb.ServiceRecord.CommandOneofCase.ActorCreate =>
+            [
+                ZLinkServiceWireCodec.EncodeActorCreate(
+                    ZLinkServiceWireCodec.ProjectActorCreateOperation(wire.ActorCreate).Operation
+                ),
+            ],
             _ => RoundTripRawApplication(wire, frames[1], maxPayloadBytes),
         };
         Assert.Equal(frames.Length, encoded.Length);
@@ -861,11 +1135,17 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             Assert.Equal(frames[index], encoded[index]);
     }
 
-    private static byte[][] RoundTripRawApplication(Pb.ServiceRecord wire, byte[] rawPayload, long? maxPayloadBytes)
+    private static byte[][] RoundTripRawApplication(
+        Pb.ServiceRecord wire,
+        byte[] rawPayload,
+        long? maxPayloadBytes
+    )
     {
         using var receivedPayload = Message.From(rawPayload);
-        return ZLinkServiceWireCodec.EncodeApplicationFrames(wire, receivedPayload.AsReadOnlyMemory(), maxPayloadBytes)
-            .Select(frame => frame.ToArray()).ToArray();
+        return ZLinkServiceWireCodec
+            .EncodeApplicationFrames(wire, receivedPayload.AsReadOnlyMemory(), maxPayloadBytes)
+            .Select(frame => frame.ToArray())
+            .ToArray();
     }
 
     private static byte[][] RoundTripActorJoin(byte[][] frames)
@@ -876,7 +1156,8 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             var join = ZLinkMeshRecordAdapters.TryDecodeCanonicalActorJoin(received, "mesh");
             Assert.NotNull(join);
             var sent = ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinFrames(
-                join.Request.Request, join.Payload
+                join.Request.Request,
+                join.Payload
             );
             try
             {
@@ -942,5 +1223,4 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         );
         return JsonDocument.Parse(File.ReadAllText(path));
     }
-
 }

@@ -1,10 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
-
-import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
-
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -14,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.acceptedSpotRequest;
 import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.recoveryNode;
 import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.sourceAuthority;
+
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -37,6 +34,8 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRo
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
 import systems.zlink.framework.runtime.internal.locations.ZLinkSpotTypeCapacityDelta;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.CoordinatorFence;
@@ -44,12 +43,13 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWi
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.RelocationId;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.ReplyRelay;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.RequestSourceFence;
-import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.StoredReply;
-import zlink.framework.service.v1.ServiceWireV1;
+import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.AuthorityState;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.FakeStagingBackend;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.TestSpot;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.time.Duration;
 import java.util.List;
@@ -125,9 +125,14 @@ final class ZLinkTargetRelocationRepliesTest {
                             1,
                             0,
                             FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
-            var reply = new StoredReply(relay, ServiceWireV1.PayloadDescriptor.newBuilder()
-                    .setPacketName("reply").setContentType("application/octet-stream").build(),
-                    new byte[] {42});
+            var reply =
+                    new StoredReply(
+                            relay,
+                            ServiceWireV1.PayloadDescriptor.newBuilder()
+                                    .setPacketName("reply")
+                                    .setContentType("application/octet-stream")
+                                    .build(),
+                            new byte[] {42});
             var row =
                     new ZLinkRelocationReplyRow(
                             aggregateId,
@@ -165,9 +170,7 @@ final class ZLinkTargetRelocationRepliesTest {
                                                     () -> row,
                                                     ignored ->
                                                             client.relayCanonicalReply(
-                                                                            rid,
-                                                                            earlier,
-                                                                            reply,
+                                                                            rid, earlier, reply,
                                                                             timeout)
                                                                     .thenApply(
                                                                             encoded ->
@@ -254,8 +257,9 @@ final class ZLinkTargetRelocationRepliesTest {
                         targetAttemptGeneration,
                         targetAttemptGeneration,
                         storeParticipants,
-                        ZLinkRelocationStreamFixture.receive(ZLinkCanonicalUserSpotRelocationEnvelope.encode(
-                                finalEnvelope, aggregateId, 5, 1, participants)),
+                        ZLinkRelocationStreamFixture.receive(
+                                ZLinkCanonicalUserSpotRelocationEnvelope.encode(
+                                        finalEnvelope, aggregateId, 5, 1, participants)),
                         new ZLinkMeshNodeDescriptorKey("mesh", targetRid),
                         targetNodeGeneration,
                         new ZLinkPlacementCapacityBundle(

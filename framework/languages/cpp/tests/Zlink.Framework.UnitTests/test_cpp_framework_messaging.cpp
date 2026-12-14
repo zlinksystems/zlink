@@ -547,8 +547,7 @@ int main ()
               framework_error_kind_t::invalid_operation, framework_error_kind_t::data_lost,
               framework_error_kind_t::internal_failure}) {
             const auto wire = mapper.target_failure_reply (kind);
-            if (!wire
-                || !zlink::framework::test::valid_service_reply_failure (*wire)
+            if (!wire || !zlink::framework::test::valid_service_reply_failure (*wire)
                 || mapper
                        .reply_header_exception (wire->terminal_result, wire->failure_code,
                                                 "Instance activation")

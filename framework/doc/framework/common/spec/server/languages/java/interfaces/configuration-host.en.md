@@ -25,6 +25,11 @@ match, the serializer registered later is used; if none matches, the Framework J
 serializer is used. The runtime instance's concrete subclass doesn't replace the declared
 type.
 
+So that the built-in Protobuf codec recognizes the user's generated protobuf-java message classes as they are, the
+Framework core artifact exposes `com.google.protobuf:protobuf-java` 4.30.x as an api dependency. A user project generates
+its messages with a protobuf-java compatible with that version. The Framework's internal service wire uses this same
+protobuf-java and is not shaded: relocating it inside one artifact would make the built-in codec see the relocated classes and fail to recognize user messages.
+
 The registry doesn't change after startup. Send-selection results are stored for up to
 1,024 declared types, and reaching that limit doesn't evict existing entries. Each type
 first seen afterward is evaluated against the registration list on every send, and its

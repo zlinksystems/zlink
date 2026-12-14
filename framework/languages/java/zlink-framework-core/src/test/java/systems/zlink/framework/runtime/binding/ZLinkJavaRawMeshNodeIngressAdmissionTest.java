@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.binding;
 
-import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.params.ParameterizedTest;
@@ -12,6 +11,8 @@ import systems.zlink.contracts.messaging.Received;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
+
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.util.List;
 
@@ -41,8 +42,7 @@ final class ZLinkJavaRawMeshNodeIngressAdmissionTest {
                     ServiceRecord.HELLO_FIELD_NUMBER);
             var update =
                     new ZLinkServiceM6AWireCodec()
-                            .encodeAdmission(
-                                    ServiceRecord.UPDATE_FIELD_NUMBER, descriptor(rid, 2));
+                            .encodeAdmission(ServiceRecord.UPDATE_FIELD_NUMBER, descriptor(rid, 2));
             node.dispatch(
                     new ZLinkJavaRawServicePort.Inbound(
                             rid, null, List.of(update), new Received()));

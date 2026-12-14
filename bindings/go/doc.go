@@ -20,7 +20,8 @@
 //   - raw option bags and raw flags are not exposed publicly
 //   - monitor open APIs use typed event masks and default to ALL when omitted
 //   - public poller Wait drains WRITABLE and REQUEST records to no-data;
-//     WRITABLE-only wakes remain visible as POLLOUT, not POLLCOMPLETION
+//     it reports PollCompletion as progress whenever it dequeues one or more
+//     records, including WRITABLE-only drains
 //
 // Message ownership follows the native contract at the binding boundary.
 // Message(...) submits a binding-owned staging copy, preserving the caller's

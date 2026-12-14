@@ -1,3 +1,5 @@
+using Zlink.Framework.Runtime.Timers;
+
 namespace Zlink.Framework.Runtime.Spots;
 
 internal sealed partial class ZLinkEntrySpotActivation
@@ -78,6 +80,7 @@ internal sealed partial class ZLinkEntrySpotActivation
     private async ValueTask<bool> DispatchTimerAsync(
         ZLinkSpotTimerDescriptor descriptor,
         ZLinkTimerTick tick,
+        ZLinkTimerTurn runInTurnAsync,
         CancellationToken cancellationToken
     )
     {
@@ -88,18 +91,27 @@ internal sealed partial class ZLinkEntrySpotActivation
         ).EnterInbound();
         if (!admission.Accepted)
             return false;
+        var delivered = false;
         using (admission.Lease)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var queued = _serial.TryPostApplicationWithAdmission(
                 ct =>
                     RunOnLineAsync(
-                        (activation, innerCt) =>
-                            activation._invoker.InvokeTimerAsync(descriptor, tick, innerCt),
+                        async (activation, innerCt) =>
+                            delivered = await runInTurnAsync(
+                                    async handlerCt =>
+                                    {
+                                        await activation
+                                            ._invoker.InvokeTimerAsync(descriptor, tick, handlerCt)
+                                            .ConfigureAwait(false);
+                                        return true;
+                                    },
+                                    innerCt
+                                )
+                                .ConfigureAwait(false),
                         ct
                     ),
-                payloadBytes: 0,
-                metadataBytes: 0,
                 transferred: false,
                 out var item,
                 executionState: this
@@ -108,7 +120,7 @@ internal sealed partial class ZLinkEntrySpotActivation
                 return false;
             await item.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
-        return true;
+        return delivered;
     }
 
     private async ValueTask ExecuteLifecycleAsync(

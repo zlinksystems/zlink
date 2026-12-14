@@ -2,10 +2,8 @@ package systems.zlink.framework.runtime.spots;
 
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.CanonicalRelocationPacket;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import com.google.protobuf.ByteString;
-import zlink.framework.service.v1.ServiceWireV1;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
@@ -46,11 +44,15 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkSpotTypeCapacityD
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.CanonicalRelocationPacket;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.StreamPayload;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -508,11 +510,17 @@ final class ZLinkCanonicalRelocationStateMachine
         requireTimeout(timeout);
         SourceAttempt attempt = requireSource(Fence.from(fence), targetNodeRid);
         var prepare = attempt.prepare();
-        var data = new ZLinkCanonicalRelocationProtocol.Data(
-                prepare.id(), prepare.targetAttemptGeneration(), prepare.coordinator(),
-                ZLinkCanonicalRelocationProtocol.SOURCE, prepare.object(), frozenRecord);
-        var packet = new CanonicalRelocationPacket(
-                ZLinkCanonicalRelocationProtocol.buildData(data), frozenRecord.payload());
+        var data =
+                new ZLinkCanonicalRelocationProtocol.Data(
+                        prepare.id(),
+                        prepare.targetAttemptGeneration(),
+                        prepare.coordinator(),
+                        ZLinkCanonicalRelocationProtocol.SOURCE,
+                        prepare.object(),
+                        frozenRecord);
+        var packet =
+                new CanonicalRelocationPacket(
+                        ZLinkCanonicalRelocationProtocol.buildData(data), frozenRecord.payload());
         attempt.batch().append(packet, node.observePeerRoute(targetNodeRid));
         return node.sendCanonicalRelocationControl(targetNodeRid, packet);
     }
@@ -640,8 +648,8 @@ final class ZLinkCanonicalRelocationStateMachine
     /**
      * Records the host stop deadline. A unit still unsettled at that instant ends with {@code
      * Unavailable} for its Join caller, and the Store is not called or retried again for it (host
-     * relocation flow §14, stop deadline paragraph). An already submitted Store call is not
-     * cancelled.
+     * relocation flow §14, stop deadline paragraph). The Store signal remains cooperative for calls
+     * admitted before the deadline.
      */
     void stopAt(Instant deadline) {
         stopDeadline = Objects.requireNonNull(deadline, "deadline");
@@ -651,9 +659,10 @@ final class ZLinkCanonicalRelocationStateMachine
 
     private void armStop(SettleRun run, Instant deadline) {
         if (run.result.isDone() || !run.stopArmed.compareAndSet(false, true)) return;
-        Duration remaining = Duration.between(Instant.now(), deadline);
-        delayScheduler.schedule(
-                remaining.isNegative() ? Duration.ZERO : remaining,
+        ZLinkExecutionSubmission.scheduleAt(
+                deadline,
+                sourceClock,
+                delayScheduler::schedule,
                 () -> run.stop(new ZLinkAuthorityUnsettledAtStopException()));
     }
 
@@ -689,7 +698,7 @@ final class ZLinkCanonicalRelocationStateMachine
 
     private boolean stopDeadlineReached() {
         Instant deadline = stopDeadline;
-        return deadline != null && !Instant.now().isBefore(deadline);
+        return deadline != null && !sourceClock.instant().isBefore(deadline);
     }
 
     private boolean settlementStopped(SettleRun run) {
@@ -700,10 +709,12 @@ final class ZLinkCanonicalRelocationStateMachine
         return run.result.isCompletedExceptionally();
     }
 
-    private static final class SettleRun {
+    private final class SettleRun {
         final CompletableFuture<AuthoritySettlement> result = new CompletableFuture<>();
         final CompletableFuture<AuthoritySettlement> terminal;
         final AtomicBoolean stopArmed = new AtomicBoolean();
+        final ZLinkStoreCancellation.Admission storeSignal =
+                () -> stopDeadlineReached() || result.isCompletedExceptionally();
         final Instant restoreDeadline;
         final ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt;
 
@@ -737,13 +748,12 @@ final class ZLinkCanonicalRelocationStateMachine
         var prepare = attempt.prepare();
         String key = primary(attempt.request().participants()).authorityKey();
         // Host relocation §14 starts Preserve when shutdown seals admission.
-        // Settlement Store requests keep their independent cancellation scope.
         boolean fence =
                 shutdownAdmissionSealed.getAsBoolean()
                         || !sourceClock.instant().isBefore(run.restoreDeadline);
         CompletionStage<Optional<AuthoritySettlement>> step =
                 locations
-                        .read(key, OPEN)
+                        .read(key, run.storeSignal)
                         .thenCompose(
                                 read ->
                                         sourceSettlementOf(read, attempt, run)
@@ -758,6 +768,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                                         }));
         step.whenComplete(
                 (settled, failure) -> {
+                    if (result.isDone() || settlementStopped(run)) return;
                     if (failure == null && settled.isPresent()) {
                         if (settled.get().outcome() == Settlement.SOURCE_PRESERVED) {
                             //  Release the target's pending aggregate reservation; the fence
@@ -767,13 +778,12 @@ final class ZLinkCanonicalRelocationStateMachine
                                             attempt.sourceAuthority(),
                                             attempt.request().participants().size(),
                                             ZLinkAggregateFence.markerlessRelocation(prepare.id()),
-                                            OPEN)
+                                            run.storeSignal)
                                     .exceptionally(ignored -> null);
                         }
                         result.complete(settled.get());
                         return;
                     }
-                    if (result.isDone() || settlementStopped(run)) return;
                     // Relocation §4.4: compare against the route used by any retained
                     // boundary record, including a cutover with no relay records.
                     var route = node.observePeerRoute(attempt.targetNodeRid());
@@ -804,7 +814,7 @@ final class ZLinkCanonicalRelocationStateMachine
             SettleRun run) {
         if (settlementStopped(run)) return failed(new CancellationException());
         var owner = attempt.prepare().coordinator();
-        return leaseLive(owner.ownerId(), owner.ownerLeaseGeneration())
+        return leaseLive(owner.ownerId(), owner.ownerLeaseGeneration(), run.storeSignal)
                 .thenCompose(
                         live -> {
                             if (!live) {
@@ -858,7 +868,7 @@ final class ZLinkCanonicalRelocationStateMachine
                         new ZLinkAuthorityExpectFound(expected),
                         ZLinkAuthorityPut.relocation(
                                 current.payload(), relocation.phase("aborted")),
-                        OPEN)
+                        run.storeSignal)
                 .thenCompose(
                         written -> {
                             if (written instanceof ZLinkAuthorityStored) {
@@ -897,7 +907,7 @@ final class ZLinkCanonicalRelocationStateMachine
             return CompletableFuture.completedFuture(Optional.empty());
         }
         // An observed abort needs a live source lease.
-        return leaseLive(snapshot.ownerId(), snapshot.ownerLeaseGeneration())
+        return leaseLive(snapshot.ownerId(), snapshot.ownerLeaseGeneration(), run.storeSignal)
                 .thenApply(
                         live ->
                                 Optional.of(
@@ -1000,7 +1010,9 @@ final class ZLinkCanonicalRelocationStateMachine
         RoutingId targetRid = attempt.targetNodeRid();
         CompletionStage<Void> chain = CompletableFuture.completedFuture(null);
         for (var packet : attempt.batch().records()) {
-            chain = chain.thenCompose(ignored -> node.sendCanonicalRelocationControl(targetRid, packet));
+            chain =
+                    chain.thenCompose(
+                            ignored -> node.sendCanonicalRelocationControl(targetRid, packet));
         }
         return chain.thenCompose(ignored -> send(targetRid, cutover));
     }
@@ -1038,21 +1050,39 @@ final class ZLinkCanonicalRelocationStateMachine
     }
 
     @Override
-    public CompletionStage<Void> applyRecord(RoutingId source, ServiceWireV1.ServiceRecord record,
-            byte[] payload, ByteString frozenFieldBytes) {
+    public CompletionStage<Void> applyRecord(
+            RoutingId source,
+            ServiceWireV1.ServiceRecord record,
+            byte[] payload,
+            ByteString frozenFieldBytes) {
         return switch (record.getCommandCase()) {
             case RELOCATION_DATA ->
-                    onData(source, ZLinkCanonicalRelocationProtocol.projectData(
-                            record.getRelocationData(), payload, frozenFieldBytes));
+                    onData(
+                            source,
+                            ZLinkCanonicalRelocationProtocol.projectData(
+                                    record.getRelocationData(), payload, frozenFieldBytes));
             case RELOCATION_READY ->
-                    onReady(source, ZLinkCanonicalRelocationProtocol.projectReady(record.getRelocationReady()));
+                    onReady(
+                            source,
+                            ZLinkCanonicalRelocationProtocol.projectReady(
+                                    record.getRelocationReady()));
             case RELOCATION_FAILED ->
-                    onFailed(source, ZLinkCanonicalRelocationProtocol.projectFailed(record.getRelocationFailed()));
+                    onFailed(
+                            source,
+                            ZLinkCanonicalRelocationProtocol.projectFailed(
+                                    record.getRelocationFailed()));
             case RELOCATION_CUTOVER ->
-                    onCutover(source, ZLinkCanonicalRelocationProtocol.projectCutover(record.getRelocationCutover()));
+                    onCutover(
+                            source,
+                            ZLinkCanonicalRelocationProtocol.projectCutover(
+                                    record.getRelocationCutover()));
             case RELOCATION_STATE ->
-                    onState(source, ZLinkCanonicalRelocationProtocol.projectState(record.getRelocationState()));
-            default -> throw new IllegalArgumentException("unsupported canonical relocation command");
+                    onState(
+                            source,
+                            ZLinkCanonicalRelocationProtocol.projectState(
+                                    record.getRelocationState()));
+            default ->
+                    throw new IllegalArgumentException("unsupported canonical relocation command");
         };
     }
 
@@ -1073,8 +1103,10 @@ final class ZLinkCanonicalRelocationStateMachine
 
     @Override
     public CompletionStage<ServiceWireV1.ServiceRecord> claimPrepare(
-            RoutingId transportSource, Long requestSequence,
-            ServiceWireV1.RelocationPrepare record, Instant arrivedAt) {
+            RoutingId transportSource,
+            Long requestSequence,
+            ServiceWireV1.RelocationPrepare record,
+            Instant arrivedAt) {
         var prepare = ZLinkCanonicalRelocationProtocol.projectPrepare(record);
         if (arrivedAt == null) {
             return onPrepare(transportSource, prepare);
@@ -1083,15 +1115,12 @@ final class ZLinkCanonicalRelocationStateMachine
         var fence = new Fence(prepare.id(), prepare.targetAttemptGeneration());
         var selection = stateLane.runAsync(() -> selectPrepare(fence, prepare, arrivedAt));
         return selection.thenComposeAsync(
-                selected ->
-                        continuePrepare(
-                                transportSource, prepare, fence, selected),
+                selected -> continuePrepare(transportSource, prepare, fence, selected),
                 ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private CompletionStage<ServiceWireV1.ServiceRecord> onPrepare(
-            RoutingId transportSource,
-            ZLinkCanonicalRelocationProtocol.Prepare prepare) {
+            RoutingId transportSource, ZLinkCanonicalRelocationProtocol.Prepare prepare) {
         validatePrepareSource(transportSource, prepare);
         Fence fence = new Fence(prepare.id(), prepare.targetAttemptGeneration());
         var selection = inStateLane(() -> selectPrepare(fence, prepare, null));
@@ -1156,8 +1185,7 @@ final class ZLinkCanonicalRelocationStateMachine
         Object current = selection.current();
         TargetAttempt created = selection.created();
         if (current instanceof TerminalTarget terminal) {
-            if (terminal.source().equals(transportSource)
-                    && terminal.prepare().equals(prepare)) {
+            if (terminal.source().equals(transportSource) && terminal.prepare().equals(prepare)) {
                 ZLinkTelemetryOwner.log(
                         telemetryHost,
                         LOGGER,
@@ -1167,9 +1195,7 @@ final class ZLinkCanonicalRelocationStateMachine
                 return CompletableFuture.completedFuture(encodeReady(prepare));
             }
             return CompletableFuture.completedFuture(
-                    prepareMismatchReply(
-                            terminal.prepare(),
-                            prepare));
+                    prepareMismatchReply(terminal.prepare(), prepare));
         }
         if (current == created) {
             ZLinkFrameworkException rejected =
@@ -1218,7 +1244,8 @@ final class ZLinkCanonicalRelocationStateMachine
                                 discardFailedPrepare(fence, attempt, cause)
                                         .whenComplete(
                                                 (cleanup, cleanupFailure) ->
-                                                        attempt.ready().completeExceptionally(cause));
+                                                        attempt.ready()
+                                                                .completeExceptionally(cause));
                             }
                         });
         return replyReady(fence, attempt);
@@ -1437,7 +1464,8 @@ final class ZLinkCanonicalRelocationStateMachine
                 .execute(work);
     }
 
-    private static ServiceWireV1.ServiceRecord encodeReady(ZLinkCanonicalRelocationProtocol.Prepare prepare) {
+    private static ServiceWireV1.ServiceRecord encodeReady(
+            ZLinkCanonicalRelocationProtocol.Prepare prepare) {
         return ZLinkCanonicalRelocationProtocol.buildReady(
                 new ZLinkCanonicalRelocationProtocol.Ready(
                         prepare.id(),
@@ -1448,7 +1476,8 @@ final class ZLinkCanonicalRelocationStateMachine
                         ZLinkCanonicalRelocationProtocol.TARGET));
     }
 
-    private CompletionStage<ServiceWireV1.ServiceRecord> replyReady(Fence fence, TargetAttempt attempt) {
+    private CompletionStage<ServiceWireV1.ServiceRecord> replyReady(
+            Fence fence, TargetAttempt attempt) {
         return attempt.ready()
                 .handle(
                         (ignored, failure) -> {
@@ -1493,22 +1522,23 @@ final class ZLinkCanonicalRelocationStateMachine
     private CompletionStage<Void> discardFailedPrepare(
             Fence fence, TargetAttempt attempt, Throwable failure) {
         discardTarget(fence, attempt, failure);
-        return attempt.terminal().whenComplete(
-                (ignored, cleanupFailure) -> {
-                    if (cleanupFailure != null) {
-                        Throwable cause = unwrap(cleanupFailure);
-                        failure.addSuppressed(cause);
-                        ZLinkTelemetryOwner.log(
-                                telemetryHost,
-                                LOGGER,
-                                Level.WARNING,
-                                () ->
-                                        "Canonical relocation failed-stage cleanup "
-                                                + "could not complete before the FAILED reply: "
-                                                + cause,
-                                null);
-                    }
-                });
+        return attempt.terminal()
+                .whenComplete(
+                        (ignored, cleanupFailure) -> {
+                            if (cleanupFailure != null) {
+                                Throwable cause = unwrap(cleanupFailure);
+                                failure.addSuppressed(cause);
+                                ZLinkTelemetryOwner.log(
+                                        telemetryHost,
+                                        LOGGER,
+                                        Level.WARNING,
+                                        () ->
+                                                "Canonical relocation failed-stage cleanup "
+                                                        + "could not complete before the FAILED reply: "
+                                                        + cause,
+                                        null);
+                            }
+                        });
     }
 
     /** Uses the same failure-code mapping as other Framework replies. */
@@ -1571,7 +1601,8 @@ final class ZLinkCanonicalRelocationStateMachine
                         ZLinkRequestFailureMapping.receivedFailure(
                                 wireFailureKind(failure.failureCode()),
                                 "target rejected canonical relocation: "
-                                        + ZLinkRequestFailureMapping.failureName(failure.failureCode()),
+                                        + ZLinkRequestFailureMapping.failureName(
+                                                failure.failureCode()),
                                 failure.failureCode(),
                                 java.util.Map.of()));
         return CompletableFuture.completedFuture(null);
@@ -2008,10 +2039,7 @@ final class ZLinkCanonicalRelocationStateMachine
     private void retainTerminalTarget(Fence fence, TargetAttempt attempt) {
         var prepare = attempt.prepare();
         TerminalTarget terminal =
-                new TerminalTarget(
-                        prepare.sourceNodeRid(),
-                        prepare,
-                        attempt.receivedCutover());
+                new TerminalTarget(prepare.sourceNodeRid(), prepare, attempt.receivedCutover());
         TerminalTarget current =
                 inStateLane(
                         () -> {
@@ -2171,8 +2199,13 @@ final class ZLinkCanonicalRelocationStateMachine
     }
 
     private CompletionStage<Boolean> leaseLive(String ownerId, long leaseGeneration) {
+        return leaseLive(ownerId, leaseGeneration, OPEN);
+    }
+
+    private CompletionStage<Boolean> leaseLive(
+            String ownerId, long leaseGeneration, ZLinkStoreCancellation cancellation) {
         return locations
-                .readOwnerLease(ownerId)
+                .readOwnerLease(ownerId, cancellation)
                 .thenApply(
                         read ->
                                 read instanceof ZLinkOwnerLeaseFound found
@@ -2199,41 +2232,39 @@ final class ZLinkCanonicalRelocationStateMachine
         ZLinkSpotRetireControl.ParticipantFence primary = primary(request.participants());
         CompletionStage<ZLinkAuthorityReadResult> authority =
                 locations.read(primary.authorityKey(), OPEN);
-        return authority
-                .thenCompose(
-                        read -> {
-                            if (!(read instanceof ZLinkAuthoritySnapshot snapshot)
-                                    || !snapshot.ownerId().equals(request.sourceOwnerId())
-                                    || snapshot.ownerLeaseGeneration()
-                                            != request.sourceOwnerLeaseGeneration())
-                                return failed(
-                                        new IllegalStateException(
-                                                "Source relocation owner fence is stale"));
-                            long requestedAttempt = request.fence().aggregateGeneration();
-                            var publication =
-                                    ZLinkAuthorityRelocation.publication(
-                                            snapshot, requestedAttempt);
-                            long previousAttempt =
-                                    publication != null
-                                                    && publication
-                                                            .aggregateId()
-                                                            .equals(request.fence().aggregateId())
-                                            ? publication.targetAttemptGeneration()
-                                            : 0;
-                            if (!ZLinkAuthorityRelocation.acceptsTargetAttempt(
-                                    previousAttempt, requestedAttempt)) {
-                                return failed(
-                                        ZLinkRequestFailureMapping.receivedFailure(
-                                                ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                                "relocation target attempt does not follow authority state",
-                                                FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE,
-                                                Map.of()));
-                            }
-                            var payload = request.payload();
-                            var aggregateFence =
-                                    ZLinkAggregateFence.markerlessRelocation(
-                                            request.fence().aggregateId());
-                            return coordinator.captureSource(
+        return authority.thenCompose(
+                read -> {
+                    if (!(read instanceof ZLinkAuthoritySnapshot snapshot)
+                            || !snapshot.ownerId().equals(request.sourceOwnerId())
+                            || snapshot.ownerLeaseGeneration()
+                                    != request.sourceOwnerLeaseGeneration())
+                        return failed(
+                                new IllegalStateException(
+                                        "Source relocation owner fence is stale"));
+                    long requestedAttempt = request.fence().aggregateGeneration();
+                    var publication =
+                            ZLinkAuthorityRelocation.publication(snapshot, requestedAttempt);
+                    long previousAttempt =
+                            publication != null
+                                            && publication
+                                                    .aggregateId()
+                                                    .equals(request.fence().aggregateId())
+                                    ? publication.targetAttemptGeneration()
+                                    : 0;
+                    if (!ZLinkAuthorityRelocation.acceptsTargetAttempt(
+                            previousAttempt, requestedAttempt)) {
+                        return failed(
+                                ZLinkRequestFailureMapping.receivedFailure(
+                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                        "relocation target attempt does not follow authority state",
+                                        FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE,
+                                        Map.of()));
+                    }
+                    var payload = request.payload();
+                    var aggregateFence =
+                            ZLinkAggregateFence.markerlessRelocation(request.fence().aggregateId());
+                    return coordinator
+                            .captureSource(
                                     request.participants().stream()
                                             .map(
                                                     participant ->
@@ -2247,9 +2278,12 @@ final class ZLinkCanonicalRelocationStateMachine
                                     primary.authorityKey(),
                                     aggregateFence,
                                     payload.applicationVersion(),
-                                    OPEN).thenApply(captured ->
-                                            sourceAttempt(request, deadline, primary, payload, captured));
-                        });
+                                    OPEN)
+                            .thenApply(
+                                    captured ->
+                                            sourceAttempt(
+                                                    request, deadline, primary, payload, captured));
+                });
     }
 
     private SourceAttempt sourceAttempt(
@@ -2265,8 +2299,7 @@ final class ZLinkCanonicalRelocationStateMachine
                 || !capturedSnapshot.ownerId().equals(request.sourceOwnerId())
                 || capturedSnapshot.ownerLeaseGeneration()
                         != request.sourceOwnerLeaseGeneration()) {
-            throw new IllegalStateException(
-                    "source relocation authority fence is stale");
+            throw new IllegalStateException("source relocation authority fence is stale");
         }
         long targetAttemptGeneration = request.fence().aggregateGeneration();
         var object = payload.object();
@@ -2279,8 +2312,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                 request.sourceOwnerLeaseGeneration(),
                                 request.sourceNodeRid(),
                                 request.sourceNodeGeneration(),
-                                capturedSnapshot.relocation()
-                                        .coordinatorExpectedStoreVersion()),
+                                capturedSnapshot.relocation().coordinatorExpectedStoreVersion()),
                         new ZLinkCanonicalRelocationProtocol.Target(
                                 request.targetNodeRid(),
                                 request.targetNodeGeneration(),
@@ -2298,8 +2330,7 @@ final class ZLinkCanonicalRelocationStateMachine
                         ZLinkRelocationPayloadTransfer.manifest(
                                 payload.bytes(),
                                 budget.effectiveChunkBytes(
-                                        request
-                                                .advertisedReceiveChunkLimitBytes())),
+                                        request.advertisedReceiveChunkLimitBytes())),
                         payload.applicationVersion(),
                         deadline.toEpochMilli());
         return new SourceAttempt(request, prepare, capturedSnapshot);
@@ -2577,7 +2608,8 @@ final class ZLinkCanonicalRelocationStateMachine
                             hasState,
                             snapshot.objectGeneration(),
                             snapshot.authorityOwnerGeneration()));
-            if (kind == prepare.object().objectKind().value() && objectId.equals(prepare.object().objectId())) {
+            if (kind == prepare.object().objectKind().value()
+                    && objectId.equals(prepare.object().objectId())) {
                 stableType = objectType;
                 restorePrimary = hasState;
                 primarySnapshot = snapshot;
@@ -2648,7 +2680,8 @@ final class ZLinkCanonicalRelocationStateMachine
                                             var participant =
                                                     participants.get(
                                                             Math.toIntExact(
-                                                                    binding.getParticipantId() - 1));
+                                                                    binding.getParticipantId()
+                                                                            - 1));
                                             if (participant.objectKind()
                                                     != ZLinkPlacementObjectKind.ACTOR.value())
                                                 throw new IllegalArgumentException(
@@ -2659,11 +2692,14 @@ final class ZLinkCanonicalRelocationStateMachine
                                                     participant.sourceAuthorityOwnerGeneration(),
                                                     prepare.coordinator()
                                                             .expectedAuthorityStoreVersion(),
-                                                    RoutingId.from(binding.getSessionOwnerNodeRid().toByteArray()),
+                                                    RoutingId.from(
+                                                            binding.getSessionOwnerNodeRid()
+                                                                    .toByteArray()),
                                                     binding.getSessionOwnerNodeGeneration(),
                                                     binding.getSessionOwnerId(),
                                                     binding.getSessionOwnerLeaseGeneration(),
-                                                    RoutingId.from(binding.getSessionRid().toByteArray()),
+                                                    RoutingId.from(
+                                                            binding.getSessionRid().toByteArray()),
                                                     binding.getBindingGeneration());
                                         })
                                 .toList());
@@ -2802,7 +2838,8 @@ final class ZLinkCanonicalRelocationStateMachine
     }
 
     private CompletionStage<Void> send(RoutingId targetRid, ServiceWireV1.ServiceRecord command) {
-        return node.sendCanonicalRelocationControl(targetRid, new CanonicalRelocationPacket(command, null));
+        return node.sendCanonicalRelocationControl(
+                targetRid, new CanonicalRelocationPacket(command, null));
     }
 
     private static ZLinkSpotRetireControl.ParticipantFence primary(
@@ -2854,12 +2891,12 @@ final class ZLinkCanonicalRelocationStateMachine
         CompletionStage<ServiceWireV1.ServiceRecord> reply =
                 node.requestCanonicalRelocationPrepare(
                         targetNodeRid,
-                        ZLinkCanonicalRelocationProtocol.buildPrepare(attempt.prepare()).getRelocationPrepare(),
+                        ZLinkCanonicalRelocationProtocol.buildPrepare(attempt.prepare())
+                                .getRelocationPrepare(),
                         timeout,
                         admission,
                         attempt.prepare().target().nodeGeneration());
-        reply.thenCompose(record -> applyRecord(
-                        targetNodeRid, record, null, ByteString.EMPTY))
+        reply.thenCompose(record -> applyRecord(targetNodeRid, record, null, ByteString.EMPTY))
                 .whenComplete(
                         (ignored, failure) -> {
                             if (failure != null) finish.accept(null, failure);
@@ -3096,10 +3133,14 @@ final class ZLinkCanonicalRelocationStateMachine
                         var batch = records.subList(records.size() - (int) count, records.size());
                         CRC32C checksum = new CRC32C();
                         for (var record : batch) {
-                            checksum.update(record.frozen().receivedHeader().asReadOnlyByteBuffer());
+                            checksum.update(
+                                    record.frozen().receivedHeader().asReadOnlyByteBuffer());
                         }
                         return checksum.getValue() == checksumCrc32c
-                                ? Optional.of(batch.stream().map(ZLinkCanonicalRelocationProtocol.Data::frozen).toList())
+                                ? Optional.of(
+                                        batch.stream()
+                                                .map(ZLinkCanonicalRelocationProtocol.Data::frozen)
+                                                .toList())
                                 : Optional.<List<WireRecord>>empty();
                     });
         }
@@ -3115,13 +3156,13 @@ final class ZLinkCanonicalRelocationStateMachine
             ZLinkAuthoritySnapshot capturedAuthority) {}
 
     private record TerminalTarget(
-            RoutingId source, ZLinkCanonicalRelocationProtocol.Prepare prepare,
+            RoutingId source,
+            ZLinkCanonicalRelocationProtocol.Prepare prepare,
             ZLinkCanonicalRelocationProtocol.Cutover encodedCutover) {
         private TerminalTarget {
             Objects.requireNonNull(source, "source");
             Objects.requireNonNull(prepare, "prepare");
         }
-
     }
 
     @FunctionalInterface

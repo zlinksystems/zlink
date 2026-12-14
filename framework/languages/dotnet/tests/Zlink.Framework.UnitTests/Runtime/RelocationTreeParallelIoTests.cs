@@ -2,9 +2,9 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-using Zlink.Framework.UnitTests.Runtime;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Zlink.Framework.UnitTests.Runtime;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
@@ -341,7 +341,10 @@ public sealed class RelocationTreeParallelIoTests
         var encoded = CreateCanonicalEnvelopeWithState(ZLinkRelocationTreeStore.ChunkBytes);
         using var input = new NonSeekableReadStream(encoded);
 
-        var manifest = ((ulong)encoded.Length, GeneratedRelocationCodecConformanceTests.ReferenceCrc32C(encoded));
+        var manifest = (
+            (ulong)encoded.Length,
+            GeneratedRelocationCodecConformanceTests.ReferenceCrc32C(encoded)
+        );
         var before = GC.GetAllocatedBytesForCurrentThread();
         var restored = ZLinkRelocationEnvelopeCodec.Decode(input, expectedStream: manifest);
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
@@ -361,17 +364,22 @@ public sealed class RelocationTreeParallelIoTests
     public void NonSeekableCanonicalAcceptedPayloadUsesGeneratedOwnedBuffer()
     {
         var replacementBytes = ZLinkRelocationTreeStore.ChunkBytes;
-        var expanded = GeneratedRelocationCodecConformanceTests.RewriteLogicalGolden((header, payload) =>
-        {
-            if (header.SavedWork is null)
-                return payload;
-            var replacement = GC.AllocateUninitializedArray<byte>(replacementBytes);
-            replacement.AsSpan().Fill(0x5e);
-            return replacement;
-        });
+        var expanded = GeneratedRelocationCodecConformanceTests.RewriteLogicalGolden(
+            (header, payload) =>
+            {
+                if (header.SavedWork is null)
+                    return payload;
+                var replacement = GC.AllocateUninitializedArray<byte>(replacementBytes);
+                replacement.AsSpan().Fill(0x5e);
+                return replacement;
+            }
+        );
         using var input = new NonSeekableReadStream(expanded);
 
-        var manifest = ((ulong)expanded.Length, GeneratedRelocationCodecConformanceTests.ReferenceCrc32C(expanded));
+        var manifest = (
+            (ulong)expanded.Length,
+            GeneratedRelocationCodecConformanceTests.ReferenceCrc32C(expanded)
+        );
         var before = GC.GetAllocatedBytesForCurrentThread();
         var restored = ZLinkRelocationEnvelopeCodec.Decode(input, expectedStream: manifest);
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
@@ -399,12 +407,24 @@ public sealed class RelocationTreeParallelIoTests
     private static byte[] CreateCanonicalEnvelopeWithState(int stateBytes)
     {
         using var stream = new MemoryStream(checked(stateBytes + 256));
-        var id = new Guid(Enumerable.Range(1, 16).Select(static value => (byte)value).ToArray(), bigEndian: true);
-        ZLinkRelocationEnvelopeCodec.WriteStreamRoot(stream, id, new(1, string.Empty, "actor", 1, 1), 1);
-        ZLinkRelocationEnvelopeCodec.WriteStreamRecord(stream, new()
-        {
-            ApplicationState = new() { ParticipantId = 1, ApplicationState = new() },
-        }, new byte[stateBytes]);
+        var id = new Guid(
+            Enumerable.Range(1, 16).Select(static value => (byte)value).ToArray(),
+            bigEndian: true
+        );
+        ZLinkRelocationEnvelopeCodec.WriteStreamRoot(
+            stream,
+            id,
+            new(1, string.Empty, "actor", 1, 1),
+            1
+        );
+        ZLinkRelocationEnvelopeCodec.WriteStreamRecord(
+            stream,
+            new()
+            {
+                ApplicationState = new() { ParticipantId = 1, ApplicationState = new() },
+            },
+            new byte[stateBytes]
+        );
         return stream.ToArray();
     }
 
@@ -578,7 +598,9 @@ public sealed class RelocationTreeParallelIoTests
                     // fixture uses only the body ordinal to schedule completion order.
                     var bodyStart = ServiceWireValidator.DURABLE_OVERHEAD - sizeof(uint);
                     var bodyLength = payload.Length - ServiceWireValidator.DURABLE_OVERHEAD;
-                    var chunk = Pb.RelocationDataChunkV2.Parser.ParseFrom(payload.AsSpan(bodyStart, bodyLength));
+                    var chunk = Pb.RelocationDataChunkV2.Parser.ParseFrom(
+                        payload.AsSpan(bodyStart, bodyLength)
+                    );
                     await Task.Delay(chunk.Order == 0 ? 20 : 5, cancellationToken);
                 }
                 finally

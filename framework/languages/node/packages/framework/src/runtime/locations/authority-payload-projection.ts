@@ -31,15 +31,16 @@ export function projectRelocationAuthorityPayload(
   const application = serviceRelocationAuthorityApplicationPayload(payload);
   const actor = decodeActorAuthorityPayload(application);
   if (target.ownerTransition === 'preserve') {
-    const authority = actor === undefined
-      ? decodeSpotAuthority(application)
-      : {
-          ownerId: actor.ownerId,
-          ownerLeaseGeneration: actor.ownerLeaseGeneration,
-          ownerMeshName: actor.meshName,
-          ownerNodeRid: actor.nodeRid,
-          ownerNodeGeneration: actor.nodeGeneration
-        };
+    const authority =
+      actor === undefined
+        ? decodeSpotAuthority(application)
+        : {
+            ownerId: actor.ownerId,
+            ownerLeaseGeneration: actor.ownerLeaseGeneration,
+            ownerMeshName: actor.meshName,
+            ownerNodeRid: actor.nodeRid,
+            ownerNodeGeneration: actor.nodeGeneration
+          };
     if (authority === undefined) {
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.RelocationDataLost,

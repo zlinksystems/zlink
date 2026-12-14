@@ -276,7 +276,15 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
     internal static bool TryDecodeMultipart(ReadOnlySpan<byte> span, out Message[] parts)
     {
         parts = [];
-        if (!TryReadMultipartRanges(span, out var partCount, out var first, out var second, out var ranges))
+        if (
+            !TryReadMultipartRanges(
+                span,
+                out var partCount,
+                out var first,
+                out var second,
+                out var ranges
+            )
+        )
             return false;
 
         var decoded = new Message[partCount];
@@ -287,7 +295,9 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
             {
                 var offset = index * ZLinkMultipartPayloadView.RangeWidth;
                 var (start, length) = ranges is null
-                    ? index == 0 ? first : second
+                    ? index == 0
+                        ? first
+                        : second
                     : (ranges[offset], ranges[offset + 1]);
                 decoded[index] = Message.From(span.Slice(start, length));
                 created++;
@@ -310,12 +320,21 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
     )
     {
         parts = [];
-        if (!TryReadMultipartRanges(payload.Span, out var count, out var first, out var second, out var ranges))
+        if (
+            !TryReadMultipartRanges(
+                payload.Span,
+                out var count,
+                out var first,
+                out var second,
+                out var ranges
+            )
+        )
             return false;
         if (ranges is null)
         {
             var firstPart = payload.Slice(first.Offset, first.Length);
-            parts = count == 1 ? [firstPart] : [firstPart, payload.Slice(second.Offset, second.Length)];
+            parts =
+                count == 1 ? [firstPart] : [firstPart, payload.Slice(second.Offset, second.Length)];
             return true;
         }
         var result = new ReadOnlyMemory<byte>[count];
@@ -328,13 +347,18 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         return true;
     }
 
-    internal static bool TryDecodeMultipartView(
-        Message frame,
-        out ZLinkMultipartPayloadView parts
-    )
+    internal static bool TryDecodeMultipartView(Message frame, out ZLinkMultipartPayloadView parts)
     {
         parts = default;
-        if (!TryReadMultipartRanges(frame.AsReadOnlySpan(), out var count, out var first, out var second, out var ranges))
+        if (
+            !TryReadMultipartRanges(
+                frame.AsReadOnlySpan(),
+                out var count,
+                out var first,
+                out var second,
+                out var ranges
+            )
+        )
             return false;
         parts = new ZLinkMultipartPayloadView(frame, count, first, second, ranges);
         return true;
@@ -388,87 +412,6 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         if (offset != span.Length)
             return false;
 
-        return true;
-    }
-}
-
-/// <summary>
-/// 21-location-runtime.md#2.4: <c>requestContentReference</c> is
-/// <c>inline-v1:{base64url}</c> over <c>A-Z a-z 0-9 - _</c> with no <c>=</c>
-/// padding, and no other form is recognized. The same atomic record's
-/// <c>requestEncodedSize</c> and <c>requestSha256</c> decide the content's
-/// integrity, so the reference carries no checksum segment of its own.
-/// </summary>
-internal static class ZLinkInlineCreationIntentCodec
-{
-    private const string Prefix = "inline-v1:";
-
-    internal static string Encode(ReadOnlySpan<byte> payload)
-    {
-        var encoded = Convert
-            .ToBase64String(payload)
-            .TrimEnd('=')
-            .Replace('+', '-')
-            .Replace('/', '_');
-        return string.Create(CultureInfo.InvariantCulture, $"{Prefix}{encoded}");
-    }
-
-    /// <summary>
-    /// Decodes the reference and verifies it against the same record's
-    /// <paramref name="expectedSha256"/> and
-    /// <paramref name="expectedEncodedSize"/>. A reference outside the
-    /// specified form, a length mismatch or a digest mismatch all return
-    /// <see langword="false"/>, and the caller must record the creation as
-    /// failed without running the factory.
-    /// </summary>
-    internal static bool TryDecode(
-        string reference,
-        ReadOnlySpan<byte> expectedSha256,
-        long expectedEncodedSize,
-        out byte[] payload
-    )
-    {
-        payload = [];
-        if (!reference.StartsWith(Prefix, StringComparison.Ordinal))
-            return false;
-        var encoded = reference.AsSpan(Prefix.Length);
-        foreach (var value in encoded)
-            if (
-                !(
-                    value
-                    is >= 'A'
-                        and <= 'Z'
-                        or >= 'a'
-                        and <= 'z'
-                        or >= '0'
-                        and <= '9'
-                        or '-'
-                        or '_'
-                )
-            )
-                return false;
-        if (encoded.Length % 4 == 1)
-            return false;
-        var padded = encoded
-            .ToString()
-            .Replace('-', '+')
-            .Replace('_', '/')
-            .PadRight((encoded.Length + 3) / 4 * 4, '=');
-        byte[] decoded;
-        try
-        {
-            decoded = Convert.FromBase64String(padded);
-        }
-        catch (FormatException)
-        {
-            return false;
-        }
-        if (
-            decoded.Length != expectedEncodedSize
-            || !CryptographicOperations.FixedTimeEquals(SHA256.HashData(decoded), expectedSha256)
-        )
-            return false;
-        payload = decoded;
         return true;
     }
 }

@@ -2,8 +2,8 @@ package systems.zlink.framework.runtime.internal.service;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -75,7 +75,8 @@ final class ZLinkActorFrozenFollowHopTest {
         var forwarded = ZLinkServiceFrozenRecordCodec.withActorMessageFollowHopCount(before, 8);
         assertEquals(encode(8, metadata, true), forwarded);
         assertSame(before.payload(), forwarded.payload());
-        assertEquals(before.header().toBuilder().clearMetadata().build(),
+        assertEquals(
+                before.header().toBuilder().clearMetadata().build(),
                 forwarded.header().toBuilder().clearMetadata().build());
         var decoded = ZLinkServiceFrozenRecordCodec.decodeActor(forwarded);
         assertEquals(8, decoded.messageFollowHopCount());
@@ -97,10 +98,15 @@ final class ZLinkActorFrozenFollowHopTest {
 
     private static WireRecord receivedRecord(String hop) {
         var base = encode(0);
-        var header = base.header().toBuilder()
-                .setMetadata(ServiceWireV1.MetadataFrame.newBuilder()
-                        .addItems(ServiceWireV1.MetadataEntry.newBuilder().setKey(HOP_KEY).setValue(hop)))
-                .build();
+        var header =
+                base.header().toBuilder()
+                        .setMetadata(
+                                ServiceWireV1.MetadataFrame.newBuilder()
+                                        .addItems(
+                                                ServiceWireV1.MetadataEntry.newBuilder()
+                                                        .setKey(HOP_KEY)
+                                                        .setValue(hop)))
+                        .build();
         return new WireRecord(header, base.payload());
     }
 

@@ -13,7 +13,6 @@
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
-#include "runtime/locations/pending_creation_projection.hpp"
 #include "runtime/locations/sha256.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
 #include "runtime/messaging/request_deadline.hpp"
@@ -289,9 +288,10 @@ public_host_runtime_t::begin_instance_spot_close (const std::string &stable_type
 
           const auto ready = decode_instance_spot_authority_payload (snapshot->payload);
           if (!ready) {
-              complete_close_step (
-                completion, {result_t<bool>::failure (framework_error_kind_t::data_lost,
-                                                       "Unreadable Instance Spot authority"), {}});
+              complete_close_step (completion,
+                                   {result_t<bool>::failure (framework_error_kind_t::data_lost,
+                                                             "Unreadable Instance Spot authority"),
+                                    {}});
               return;
           }
           if (ready->state != instance_spot_authority_state_t::ready
@@ -313,8 +313,7 @@ public_host_runtime_t::begin_instance_spot_close (const std::string &stable_type
               authority_key, snapshot->store_version,
               authority_put_t{encode_instance_spot_authority_payload (closing_payload)}),
             {},
-            [self, completion, store, spot_id, ready_payload = snapshot->payload,
-             authority_key,
+            [self, completion, store, spot_id, ready_payload = snapshot->payload, authority_key,
              finish_if_moved] (result_t<authority_compare_exchange_result_t> sealed) {
                 if (!sealed) {
                     complete_close_step (completion, {close_store_failure (sealed), {}});

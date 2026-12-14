@@ -40,7 +40,8 @@ internal sealed class ZLinkSpotActorFrame(
 
     public ulong SourceNodeGeneration { get; private set; } = sourceNodeGeneration;
 
-    public ZLinkServiceWireCodec.RequestSourceFence? RequestSource { get; private set; } = requestSource;
+    public ZLinkServiceWireCodec.RequestSourceFence? RequestSource { get; private set; } =
+        requestSource;
 
     public Func<IReadOnlyList<Message>, SubmitResult>? DirectReply { get; private set; } =
         directReply;
@@ -58,16 +59,26 @@ internal sealed class ZLinkSpotActorFrame(
     {
         SourceNodeRid = binding.SessionNodeRid ?? Actor.NodeRid;
         SourceNodeGeneration = binding.SessionOwnerNodeGeneration;
-        if (RequestSource is not { } source
+        if (
+            RequestSource is not { } source
             || source.NodeRid != SourceNodeRid
-            || source.NodeGeneration != SourceNodeGeneration)
+            || source.NodeGeneration != SourceNodeGeneration
+        )
             RequestSource = new(
-                binding.SessionOwnerId, binding.SessionOwnerLeaseGeneration,
-                SourceNodeRid, SourceNodeGeneration
+                binding.SessionOwnerId,
+                binding.SessionOwnerLeaseGeneration,
+                SourceNodeRid,
+                SourceNodeGeneration
             );
         ApplicationMetadata = ZLinkActorBoundSessionHandoffMetadata.Encode(
-            new(Actor.ActorId, Actor.Generation, SourceSessionRid, binding.BindingToken,
-                binding.BindingGeneration, sequence)
+            new(
+                Actor.ActorId,
+                Actor.Generation,
+                SourceSessionRid,
+                binding.BindingToken,
+                binding.BindingGeneration,
+                sequence
+            )
         );
     }
 

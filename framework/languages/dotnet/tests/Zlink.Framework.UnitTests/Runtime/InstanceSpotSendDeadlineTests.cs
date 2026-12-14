@@ -9,7 +9,6 @@ using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
-
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
@@ -614,11 +613,7 @@ public sealed partial class EntrySpotActorDispatchTests
             InstanceSpotActivationTerminal? terminal = null;
             if (recovered)
             {
-                var root = ZLinkInstanceActivationRecoveryCodec.Encode(
-                    operation,
-                    null,
-                    payload
-                );
+                var root = ZLinkInstanceActivationRecoveryCodec.Encode(operation, null, payload);
                 var stored = await repository.PutRelocationAsync(root, TimeSpan.FromMinutes(1));
                 var creating = new ZLinkInstanceSpotAuthorityPayload(
                     ZLinkInstanceSpotAuthorityState.Creating,
@@ -639,9 +634,7 @@ public sealed partial class EntrySpotActorDispatchTests
                                 operation.Target.TargetSpotId
                             ),
                             operation.Target.StableType,
-                            stored.Reference,
-                            SHA256.HashData(root),
-                            root.Length,
+                            ReadOnlyMemory<byte>.Empty,
                             new ZLinkMeshNodeDescriptorKey("entry", node.RoutingId),
                             descriptor.LifecycleGeneration,
                             owner,
@@ -656,6 +649,13 @@ public sealed partial class EntrySpotActorDispatchTests
                                 )
                             )
                         )
+                        {
+                            ActivationRecovery = new(
+                                stored.Reference,
+                                SHA256.HashData(root),
+                                root.Length
+                            ),
+                        }
                     )
                 );
                 await target.RecoverAsync(CancellationToken.None);

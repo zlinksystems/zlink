@@ -108,8 +108,8 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
     }
 
     /**
-     * Returns the protobuf-serialized MetadataFrame captured from the most recent application
-     * call that carries metadata. An empty frame serializes as an empty byte array.
+     * Returns the protobuf-serialized MetadataFrame captured from the most recent application call
+     * that carries metadata. An empty frame serializes as an empty byte array.
      */
     public byte[] lastApplicationMetadata() {
         return lastApplicationMetadata.toByteArray();
@@ -262,8 +262,8 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
     }
 
     /**
-     * @param metadata protobuf-serialized MetadataFrame bytes, or an empty array or null
-     *     for absent application metadata
+     * @param metadata protobuf-serialized MetadataFrame bytes, or an empty array or null for absent
+     *     application metadata
      */
     public void dispatchSpotRoute(String packetName, String payload, byte[] metadata) {
         FakeSpot spot = firstUserSpot();
@@ -276,8 +276,8 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
     }
 
     /**
-     * @param metadata protobuf-serialized MetadataFrame bytes, or an empty array or null
-     *     for absent application metadata
+     * @param metadata protobuf-serialized MetadataFrame bytes, or an empty array or null for absent
+     *     application metadata
      */
     public void dispatchSpotRequest(
             String packetName, String payload, long requestSeq, byte[] metadata) {
@@ -305,8 +305,8 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
     }
 
     /**
-     * @param metadata protobuf-serialized MetadataFrame bytes, or an empty array or null
-     *     for absent application metadata
+     * @param metadata protobuf-serialized MetadataFrame bytes, or an empty array or null for absent
+     *     application metadata
      */
     public void dispatchSpotSubscription(
             String topic, String packetName, String payload, byte[] metadata) {
@@ -1523,7 +1523,10 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         }
 
         void enqueueRoute(
-                String packetName, String payload, Optional<Long> requestSeq, MetadataFrame metadata) {
+                String packetName,
+                String payload,
+                Optional<Long> requestSeq,
+                MetadataFrame metadata) {
             routes.add(
                     new ZLinkBackendReceived(
                             ZLinkBackendRequestResult.OK,
@@ -1556,7 +1559,8 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
             enqueueSubscription(topic, packetName, payload, MetadataFrame.getDefaultInstance());
         }
 
-        void enqueueSubscription(String topic, String packetName, String payload, MetadataFrame metadata) {
+        void enqueueSubscription(
+                String topic, String packetName, String payload, MetadataFrame metadata) {
             subscriptions.add(
                     new ZLinkBackendTopicMessage(
                             Optional.of(RoutingId.from("publisher")),

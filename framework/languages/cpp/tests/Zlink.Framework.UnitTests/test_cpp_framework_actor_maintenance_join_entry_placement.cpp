@@ -341,7 +341,7 @@ TEST (ActorEntryPlacementAbortFailure, RequesterDoesNotReselectAfterUnavailableA
             })) {
             ++failed_aborts;
             throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
-                                              "Actor reservation abort write unavailable");
+                                             "Actor reservation abort write unavailable");
         }
     };
     requester_store->on_read = [&] (const fw::store_key_t &key) {
@@ -350,8 +350,8 @@ TEST (ActorEntryPlacementAbortFailure, RequesterDoesNotReselectAfterUnavailableA
     };
 
     host_t accepting, entryless;
-    configure (accepting, evidence, first_rid, requester_store, relocations, default_follow_duration,
-               0, false, entry_kind_t::member, entry_weight);
+    configure (accepting, evidence, first_rid, requester_store, relocations,
+               default_follow_duration, 0, false, entry_kind_t::member, entry_weight);
     accepting.start ();
     ASSERT_TRUE (ready (accepting));
     configure (entryless, evidence, second_rid, target_store, relocations, default_follow_duration,

@@ -89,7 +89,8 @@ canonical_actor_join_application_reply (const std::optional<message_t> &reply,
     return result_t<std::optional<runtime::protocol::application_payload_t>>::success (
       runtime::protocol::application_payload_t{
         std::string (runtime::protocol::framework_multipart_packet_name_text ()),
-        std::string (runtime::protocol::framework_multipart_content_type_text ()), std::move (multipart)});
+        std::string (runtime::protocol::framework_multipart_content_type_text ()),
+        std::move (multipart)});
 }
 
 std::vector<std::uint8_t> unwrap_canonical_actor_join_application_reply_impl (

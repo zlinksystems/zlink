@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.internal.service;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
@@ -63,8 +64,7 @@ public class ZLinkServiceRequestProgress {
             List<Message> parts,
             InstanceReply reply,
             String contentType) {
-        return receiveInstance(
-                source, header, metadata, parts, reply, contentType, null, 0);
+        return receiveInstance(source, header, metadata, parts, reply, contentType, null, 0);
     }
 
     public ZLinkBackendReceived receiveInstance(
@@ -91,6 +91,7 @@ public class ZLinkServiceRequestProgress {
     }
 
     static final class Recording extends ZLinkServiceRequestProgress {
+        private volatile ZLinkTelemetryOwner.Host telemetryHost;
         private String meshName;
         private RoutingId target;
         private long correlation;
@@ -103,6 +104,10 @@ public class ZLinkServiceRequestProgress {
         private volatile long bindingAdmitted;
         private volatile long localDispatch;
         private volatile long replyReceived;
+
+        void bindTelemetryHost(ZLinkTelemetryOwner.Host telemetryHost) {
+            this.telemetryHost = telemetryHost;
+        }
 
         @Override
         public void routeSelected(
@@ -232,7 +237,8 @@ public class ZLinkServiceRequestProgress {
             else if (peer != 0) stage = local ? "local_dispatch" : "binding_submit";
             else stage = "peer_admission";
 
-            System.err.println(
+            ZLinkTelemetryOwner.logStderr(
+                    telemetryHost,
                     """
                     [zlink.runtime.relocation] node_request_deadline {
                       meshName: %s,

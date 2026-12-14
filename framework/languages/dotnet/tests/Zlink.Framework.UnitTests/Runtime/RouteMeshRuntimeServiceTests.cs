@@ -1,8 +1,8 @@
-using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Runtime.Locations;
 
@@ -176,14 +176,27 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
             );
             var parts = new[] { wireHeader, payload };
             var stale = ZLinkServiceWireCodec.CreateActorRecord(
-                true, 1, new MeshOperationId(1, 2),
+                true,
+                1,
+                new MeshOperationId(1, 2),
                 new ActorRef(actorId, 1, RuntimeFixture.MeshName, node.RoutingId),
-                generation ^ 1UL << 63, 1, 1,
+                generation ^ 1UL << 63,
+                1,
+                1,
                 ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(parts)
             );
             var error = await Assert.ThrowsAsync<ZlinkSubmitException>(() =>
-                node.SubmitActorPacketAsync(node.RoutingId, generation ^ 1UL << 63, stale,
-                    parts, 1, TimeSpan.FromSeconds(1), null, CancellationToken.None).AsTask()
+                node.SubmitActorPacketAsync(
+                        node.RoutingId,
+                        generation ^ 1UL << 63,
+                        stale,
+                        parts,
+                        1,
+                        TimeSpan.FromSeconds(1),
+                        null,
+                        CancellationToken.None
+                    )
+                    .AsTask()
             );
             Assert.Equal(ZlinkSubmitException.ErrorCode.NotConnected, error.Result);
         }
@@ -596,9 +609,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
                     ZLinkPlacementObjectKind.Actor,
                     ZLinkAuthorityKeyCodec.EncodeActor("metric-actor"),
                     "metric-actor",
-                    "inline:metric",
-                    new byte[32],
-                    1,
+                    new byte[] { 0x01 },
                     new(descriptor.MeshName, descriptor.Rid),
                     descriptor.LifecycleGeneration,
                     new(descriptor.OwnerId, descriptor.LeaseGeneration),

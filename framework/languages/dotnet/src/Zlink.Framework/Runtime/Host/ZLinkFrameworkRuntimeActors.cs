@@ -568,8 +568,11 @@ internal sealed partial class ZLinkFrameworkRuntime
         if (
             await _actorHandoffAdmissions
                 .TryGetJoinOutcomeAsync(
-                    request, spotId,
-                    recorded => ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(recorded) == sessionRoute
+                    request,
+                    spotId,
+                    recorded =>
+                        ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(recorded)
+                        == sessionRoute
                 )
                 .ConfigureAwait(false) is
             { } terminalReply
@@ -598,7 +601,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         var durable = ZLinkActorRelocationRoot.Load(request, durableEnvelope);
         if (
             ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(durable.Recovery.Request)
-                != sessionRoute
+            != sessionRoute
         )
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.DataLost,
@@ -776,7 +779,11 @@ internal sealed partial class ZLinkFrameworkRuntime
             authorityCommitted = true;
             admission?.Release();
             var reply = ZLinkRemoteActorJoinPackets.CreateJoinReply(true, actorRef);
-            var completionRequest = CreateCanonicalRoutedActorCompletion(request, spotId, durable.Recovery);
+            var completionRequest = CreateCanonicalRoutedActorCompletion(
+                request,
+                spotId,
+                durable.Recovery
+            );
             try
             {
                 await CompleteTransferredActorTargetLifecycleAsync(
@@ -1302,14 +1309,22 @@ internal sealed partial class ZLinkFrameworkRuntime
     )
     {
         var route = ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(request);
-        return admissions.TryBeginCompletionAsync(request, spotId, recorded =>
-        {
-            var expected = ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(recorded);
-            // An unbound router handoff has no Session fence to compare.
-            return (!expected.HasRouteCoordinates && string.IsNullOrEmpty(expected.BindingToken)
-                    && !route.HasRouteCoordinates && string.IsNullOrEmpty(route.BindingToken))
-                || expected == route;
-        });
+        return admissions.TryBeginCompletionAsync(
+            request,
+            spotId,
+            recorded =>
+            {
+                var expected = ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(recorded);
+                // An unbound router handoff has no Session fence to compare.
+                return (
+                        !expected.HasRouteCoordinates
+                        && string.IsNullOrEmpty(expected.BindingToken)
+                        && !route.HasRouteCoordinates
+                        && string.IsNullOrEmpty(route.BindingToken)
+                    )
+                    || expected == route;
+            }
+        );
     }
 
     internal async ValueTask CompleteRoutedActorHandoffAsync(
@@ -1329,7 +1344,9 @@ internal sealed partial class ZLinkFrameworkRuntime
                 "Actor relocation completion requires a Relocation Store."
             );
         var ownsRecordedCompletion = await TryBeginRouterActorHandoffCompletionAsync(
-                _actorHandoffAdmissions, request, spotId
+                _actorHandoffAdmissions,
+                request,
+                spotId
             )
             .ConfigureAwait(false);
         // Completion state is process-local. A restarted target does not
@@ -3685,7 +3702,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                 result.Actor,
                 createRequest,
                 nativeRef.NodeRid,
-                cancellationToken
+                cancellationToken,
+                durableCreation: true
             )
             .ConfigureAwait(false);
         return result with { Response = response };
@@ -4092,6 +4110,9 @@ internal sealed partial class ZLinkFrameworkRuntime
     internal bool UnsealCommittedSessionActorRoute(ZLinkSessionRouteCommit request) =>
         _actorBoundSessionCoordinator.UnsealCommittedSessionRoute(request);
 
+    internal void StopSessionEgress(ZLinkSessionContext context) =>
+        _actorBoundSessionCoordinator.StopSessionEgress(context);
+
     internal ValueTask UnbindSessionActorAsync(
         string actorId,
         ZLinkSessionContext context,
@@ -4124,11 +4145,15 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken
     )
     {
-        var node = (meshName is null
-            ? GetActorClientSpotNodeRuntime()
-            : GetMeshNodeRuntime(meshName)).Node;
+        var node = (
+            meshName is null ? GetActorClientSpotNodeRuntime() : GetMeshNodeRuntime(meshName)
+        ).Node;
         ValidateRemoteActorFrameSource(
-            actor.ActorId, routeContext, sourceNodeRid, sourceNodeGeneration, requestSource
+            actor.ActorId,
+            routeContext,
+            sourceNodeRid,
+            sourceNodeGeneration,
+            requestSource
         );
 
         var tail = routeContext.BoundSession;
@@ -4137,13 +4162,20 @@ internal sealed partial class ZLinkFrameworkRuntime
             if (tail is null)
             {
                 // Replayed journal entries already own the accepted binding fence.
-                if (!ZLinkActorBoundSessionHandoffMetadata.TryDecode(applicationMetadata.Span, out var binding))
+                if (
+                    !ZLinkActorBoundSessionHandoffMetadata.TryDecode(
+                        applicationMetadata.Span,
+                        out var binding
+                    )
+                )
                     throw new ZLinkFrameworkException(
                         ZLinkFrameworkErrorKind.ProtocolError,
                         $"Actor '{actor.ActorId}' has no accepted session sequence."
                     );
                 tail = ZLinkServiceWireCodec.CreateActorBoundSessionTail(
-                    sourceSessionRid, binding.BindingGeneration, binding.SessionSequence
+                    sourceSessionRid,
+                    binding.BindingGeneration,
+                    binding.SessionSequence
                 );
             }
         }
@@ -4154,11 +4186,12 @@ internal sealed partial class ZLinkFrameworkRuntime
         var replyRequestId = routeContext.ReplyRequestId;
         // The initial Session relay has its own mesh correlation. A follow
         // preserves the incoming mesh correlation and its terminal route.
-        var correlation = replyRequestId != 0
+        var correlation =
+            replyRequestId != 0
             && routeContext.IsBoundSessionRoute
             && routeContext.MessageFollowHopCount == 0
-            ? routeContext.OperationId.Low
-            : replyRequestId;
+                ? routeContext.OperationId.Low
+                : replyRequestId;
         var wire = ZLinkServiceWireCodec.CreateActorRecord(
             correlation != 0,
             correlation,
@@ -4173,25 +4206,28 @@ internal sealed partial class ZLinkFrameworkRuntime
             routeContext.WireMetadata
         );
         var timeout = RemainingReplyTime(
-            routeContext.DeadlineUnixMs, Registration.DefaultRequestTimeout
+            routeContext.DeadlineUnixMs,
+            Registration.DefaultRequestTimeout
         );
         if (correlation != 0 && timeout <= TimeSpan.Zero)
             throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.DeadlineExceeded, "Actor relay deadline elapsed."
+                ZLinkFrameworkErrorKind.DeadlineExceeded,
+                "Actor relay deadline elapsed."
             );
 
         try
         {
             await node.SubmitActorPacketAsync(
-                actor.NodeRid,
-                targetNodeGeneration,
-                wire,
-                parts,
-                correlation,
-                timeout,
-                correlation == 0 ? null : CompleteAsync,
-                cancellationToken
-            ).ConfigureAwait(false);
+                    actor.NodeRid,
+                    targetNodeGeneration,
+                    wire,
+                    parts,
+                    correlation,
+                    timeout,
+                    correlation == 0 ? null : CompleteAsync,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
         }
         catch (ZlinkSubmitException error)
         {
@@ -4205,17 +4241,32 @@ internal sealed partial class ZLinkFrameworkRuntime
             if (error is not null)
             {
                 var requestHeader = ZLinkStreamProtocolDefaults.DecodeHeader(header);
-                var failure = ZLinkRequestFailureMapper.CreateSubmitException(error, "Remote Actor packet");
-                frame = ZLinkActorReply.FromError(
-                    failure as ZLinkFrameworkException
-                    ?? new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, failure.Message)
-                ).ToFrame(requestHeader);
+                var failure = ZLinkRequestFailureMapper.CreateSubmitException(
+                    error,
+                    "Remote Actor packet"
+                );
+                frame = ZLinkActorReply
+                    .FromError(
+                        failure as ZLinkFrameworkException
+                            ?? new ZLinkFrameworkException(
+                                ZLinkFrameworkErrorKind.Unavailable,
+                                failure.Message
+                            )
+                    )
+                    .ToFrame(requestHeader);
             }
 
             await DeliverRemoteActorReplyAsync(
-                actor.ActorId, replyRequestId, routeContext.ReplyFlags, capability,
-                actor.NodeRid, actor.NodeRid, frame!, ShutdownToken
-            ).ConfigureAwait(false);
+                    actor.ActorId,
+                    replyRequestId,
+                    routeContext.ReplyFlags,
+                    capability,
+                    actor.NodeRid,
+                    actor.NodeRid,
+                    frame!,
+                    ShutdownToken
+                )
+                .ConfigureAwait(false);
         }
     }
 
@@ -4245,71 +4296,83 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
     }
 
-    internal async ValueTask ReceiveRemoteSessionPushAsync(Pb.BoundSessionSend send, byte[] frame)
+    internal async ValueTask AdmitBoundSessionSendAsync(
+        RoutingId sourceNodeRid,
+        Pb.BoundSessionSend record,
+        byte[] frame
+    )
     {
-        try
-        {
-            await AdmitRemoteSessionPushAsync(send, frame).ConfigureAwait(false);
-        }
-        catch (ZLinkFrameworkException)
-        {
-            // The failed one-way delivery was recorded by Session admission.
-        }
-        catch (Exception error)
-        {
-            ErrorSink.ReportRuntimeTaskException(nameof(ReceiveRemoteSessionPushAsync), error);
-        }
+        var admission = await _actorBoundSessionCoordinator
+            .AdmitBoundSessionSendAsync(record, frame)
+            .ConfigureAwait(false);
+        var actorId = record.Actor.ActorId;
+        if (admission.Failure is { } failure)
+            TraceDroppedSessionPush(
+                actorId,
+                sourceNodeRid,
+                admission.SessionRid,
+                ZLinkDispatchErrorReporter.ReasonFrom(failure),
+                failure
+            );
+        else if (admission.Kind != ZLinkSessionOutboundAdmissionKind.Immediate)
+            TraceDroppedSessionPush(
+                actorId,
+                sourceNodeRid,
+                null,
+                ZLinkDispatchErrorReason.StaleTarget,
+                null
+            );
+        ZLinkFrameworkDebugLog.SpotDiscovery(
+            $"session_push_admission actor={actorId} result={admission.Kind} source_node={sourceNodeRid}"
+        );
     }
 
-    internal async ValueTask AdmitRemoteSessionPushAsync(Pb.BoundSessionSend send, byte[] frame)
+    private void TraceDroppedSessionPush(
+        string actorId,
+        RoutingId sourceNodeRid,
+        RoutingId? sessionRid,
+        ZLinkDispatchErrorReason reason,
+        Exception? failure
+    )
     {
-        var actorId = send.Actor.ActorId;
-        var packetName = Pb.BoundSessionSend.Descriptor.Name;
-        ZLinkActorBoundSessionCoordinator.RemotePushDelivery delivery;
-        try
-        {
-            delivery = await _actorBoundSessionCoordinator.AdmitRemoteSessionFrameAsync(send, frame)
-                .ConfigureAwait(false);
-        }
-        catch (ZLinkFrameworkException error)
-        {
-            if (Flow.DispatchErrorsEnabled)
-                Flow.TraceDispatchError(new ZLinkDispatchFailure(
-                    ZLinkDispatchErrorSurface.StreamSession,
-                    ZLinkDispatchMessageKind.Send,
-                    ZLinkDispatchErrorReporter.ReasonFrom(error),
-                    ZLinkDispatchErrorAction.Drop,
-                    packetName,
-                    ActorId: actorId,
-                    Exception: error
-                ));
-            throw;
-        }
-
-        if (Flow.DispatchErrorsEnabled && delivery is
-            ZLinkActorBoundSessionCoordinator.RemotePushDelivery.NoBinding
-            or ZLinkActorBoundSessionCoordinator.RemotePushDelivery.WrongSession)
-            Flow.TraceDispatchError(new ZLinkDispatchFailure(
+        if (!Flow.DispatchErrorsEnabled)
+            return;
+        Flow.TraceDispatchError(
+            new ZLinkDispatchFailure(
                 ZLinkDispatchErrorSurface.StreamSession,
                 ZLinkDispatchMessageKind.Send,
-                ZLinkDispatchErrorReason.StaleTarget,
+                reason,
                 ZLinkDispatchErrorAction.Drop,
-                packetName,
-                ActorId: actorId
-            ));
+                null,
+                ActorId: actorId,
+                SourceRid: sourceNodeRid.ToHex(),
+                Exception: failure,
+                StreamSessionId: sessionRid?.ToHex()
+            )
+        );
     }
 
-    private bool RelayRemoteSessionPush(string actorId, ZLinkActorBoundSession session, byte[] frame)
+    /// <summary>Actor-node submission of a push whose bound session lives on
+    /// another node: one boundSessionSend(36) to the Session owner, with the
+    /// unreliable flag and channel when the push is `.Unreliable(n)`. One-way
+    /// push semantics: the actor's turn never blocks on route admission.</summary>
+    private bool RelayRemoteBoundSessionPush(
+        string actorId,
+        ZLinkActorBoundSession session,
+        byte[] frame,
+        byte? unreliableChannel
+    )
     {
-        var node = GetMeshNodeRuntime(session.MeshName.Value).Node;
-        return node.SendBoundSessionToNode(
-            session.SessionNodeRid!.Value,
-            session.SessionOwnerNodeGeneration,
-            EncodeRemoteSessionPush(node.RoutingId, actorId, session, frame, null)
-        ) == SubmitResult.Ok;
+        var push = PrepareRemoteBoundSessionPush(actorId, session, unreliableChannel);
+        return push.Node.SendBoundSession(
+                push.SessionNodeRid,
+                push.Record,
+                frame,
+                BoundSessionShutdownToken
+            ) == SubmitResult.Ok;
     }
 
-    private async ValueTask<ZLinkOneWaySubmitResult> RelayRemoteSessionPushAsync(
+    private async ValueTask<ZLinkOneWaySubmitResult> RelayRemoteBoundSessionPushAsync(
         string actorId,
         ZLinkActorBoundSession session,
         byte[] frame,
@@ -4317,15 +4380,17 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken
     )
     {
-        var node = GetMeshNodeRuntime(session.MeshName.Value).Node;
+        var push = PrepareRemoteBoundSessionPush(actorId, session, unreliableChannel);
         try
         {
-            await node.SendBoundSessionToNodeAsync(
-                session.SessionNodeRid!.Value,
-                session.SessionOwnerNodeGeneration,
-                EncodeRemoteSessionPush(node.RoutingId, actorId, session, frame, unreliableChannel),
-                cancellationToken
-            ).ConfigureAwait(false);
+            await push
+                .Node.SendBoundSessionAsync(
+                    push.SessionNodeRid,
+                    push.Record,
+                    frame,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
             return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted);
         }
         catch (ZlinkSubmitException failure)
@@ -4338,30 +4403,47 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
     }
 
-    private static IReadOnlyList<ReadOnlyMemory<byte>> EncodeRemoteSessionPush(
-        RoutingId actorNodeRid,
+    private RemoteBoundSessionPushSubmission PrepareRemoteBoundSessionPush(
         string actorId,
         ZLinkActorBoundSession session,
-        byte[] frame,
         byte? unreliableChannel
     )
     {
-        var payload = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
-            new ReadOnlyMemory<byte>[] { frame }
-        );
-        var send = new Pb.BoundSessionSend
+        var node = GetMeshNodeRuntime(session.MeshName.Value).Node;
+        if (node is not IZLinkBackendBoundSessionSend sender)
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                $"Actor '{actorId}' session route transport is unavailable."
+            );
+        var sessionNodeRid =
+            session.SessionNodeRid
+            ?? throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.InvalidOperation,
+                $"Actor '{actorId}' session route has no owner node."
+            );
+        var record = new Pb.BoundSessionSend
         {
             Actor = ZLinkServiceWireCodec.ToWireActorRouteFence(
-                actorId, session.ObjectGeneration, actorNodeRid, session.TargetNodeGeneration,
-                session.AuthorityOwnerGeneration, session.OwnerLeaseGeneration
+                actorId,
+                session.ObjectGeneration,
+                node.RoutingId,
+                session.TargetNodeGeneration,
+                session.AuthorityOwnerGeneration,
+                session.OwnerLeaseGeneration
             ),
             ExpectedBindingGeneration = session.BindingGeneration,
             PayloadDescriptor = ZLinkServiceWireCodec.FrameworkMultipartDescriptor(),
         };
         if (unreliableChannel is { } channel)
-            send.Channel = channel;
-        return ZLinkServiceWireCodec.EncodeApplicationFrames(new() { BoundSessionSend = send }, payload);
+            record.Channel = channel;
+        return new RemoteBoundSessionPushSubmission(sender, sessionNodeRid, record);
     }
+
+    private readonly record struct RemoteBoundSessionPushSubmission(
+        IZLinkBackendBoundSessionSend Node,
+        RoutingId SessionNodeRid,
+        Pb.BoundSessionSend Record
+    );
 
     internal ValueTask<ZLinkSessionContext?> GetSessionActorContextAsync(
         string actorId,
@@ -4382,6 +4464,11 @@ internal sealed partial class ZLinkFrameworkRuntime
         context = found!;
         return found is not null;
     }
+
+    internal ValueTask<ZLinkSessionBindingEntry?> GetSessionActorBindingAsync(
+        string actorId,
+        string bindingToken
+    ) => _actorBoundSessionCoordinator.GetSessionBindingAsync(actorId, bindingToken);
 
     internal bool TryGetSessionActorBinding(
         string actorId,
@@ -4582,25 +4669,35 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
     }
 
-    internal bool SendActorBoundSession(string actorId, IReadOnlyList<Message> parts)
-    {
-        return _actorBoundSessionCoordinator.Send(actorId, parts);
-    }
-
-    internal ValueTask<ZLinkOneWaySubmitResult> SendActorBoundSessionIfCurrentAsync(
+    internal async ValueTask<ZLinkOneWaySubmitResult> SendActorBoundSessionIfCurrentAsync(
         string actorId,
         string expectedBindingToken,
         IReadOnlyList<Message> parts,
         CancellationToken cancellationToken,
-        byte? unreliableChannel = null
-    ) =>
-        _actorBoundSessionCoordinator.SendIfBoundToAsync(
-            actorId,
-            expectedBindingToken,
-            parts,
-            cancellationToken,
-            unreliableChannel
-        );
+        byte? unreliableChannel = null,
+        bool selectedLocalBinding = false
+    )
+    {
+        var result = await _actorBoundSessionCoordinator
+            .SendIfBoundToAsync(
+                actorId,
+                expectedBindingToken,
+                parts,
+                cancellationToken,
+                unreliableChannel,
+                selectedLocalBinding
+            )
+            .ConfigureAwait(false);
+        // A route can disappear before mesh lookup or while the native submit is
+        // pending. The Stopping publication precedes cancellation of pending sends.
+        return
+            result.Status
+                is ZLinkOneWaySubmitStatus.RouteNotConnected
+                    or ZLinkOneWaySubmitStatus.TargetNotFound
+            && IsBoundSessionShutdownRequested
+            ? new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown)
+            : result;
+    }
 
     internal async ValueTask ReplyActorNoBindAsync(
         ZLinkBackendActorRef actor,

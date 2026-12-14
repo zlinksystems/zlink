@@ -1,10 +1,10 @@
 package systems.zlink.framework.runtime.locations;
 
-import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
-
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
 
 import org.junit.jupiter.api.Test;
 
@@ -102,8 +102,7 @@ final class ZLinkAuthorityContractTest {
                         7,
                         ZLinkPlacementCapacityBundle.actor(1));
         ZLinkAuthoritySnapshot snapshot =
-                authoritySnapshot(
-                        "v1", payload, 11, 12, "owner", 13, allocation, Instant.EPOCH);
+                authoritySnapshot("v1", payload, 11, 12, "owner", 13, allocation, Instant.EPOCH);
         ZLinkAuthorityPut put = new ZLinkAuthorityPut(payload);
         ZLinkAuthorityStored stored =
                 new ZLinkAuthorityStored(
@@ -195,6 +194,12 @@ final class ZLinkAuthorityContractTest {
                 ZLinkObjectReservation reservation,
                 ZLinkCreationOperationTerminal terminal,
                 ZLinkStoreCancellation cancellation) {
+            throw new AssertionError();
+        }
+
+        @Override
+        public CompletionStage<Optional<byte[]>> readCreationRequest(
+                String reservationId, ZLinkStoreCancellation cancellation) {
             throw new AssertionError();
         }
 

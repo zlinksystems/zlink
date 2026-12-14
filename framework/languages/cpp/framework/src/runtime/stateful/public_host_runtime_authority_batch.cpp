@@ -14,8 +14,8 @@
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
-#include "runtime/locations/pending_creation_projection.hpp"
 #include "runtime/locations/sha256.hpp"
+#include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
@@ -48,6 +48,50 @@ using ::zlink::framework::detail::mesh_trace_enabled;
 
 namespace
 {
+task_t<std::optional<mesh_node_host_service_detail::user_spot_creation_terminal_t>>
+record_user_spot_creation_terminal (
+  location_repository_t &store,
+  const protocol::user_spot_create_header_t &request,
+  const creation_operation_identity_t &operation,
+  const object_creation_key_t &key,
+  const object_reservation_fence_t &fence,
+  bool rejected,
+  const std::optional<protocol::application_payload_t> &reply = std::nullopt)
+{
+    creation_terminal_publication_t publication{
+      operation,
+      rejected ? mesh_node_host_service_detail::actor_terminal_envelope (
+                   protocol::pb::REQUEST_TERMINAL_RESULT_OK, std::nullopt,
+                   protocol::actor_create_result_t::rejected, std::nullopt, reply)
+               : mesh_node_host_service_detail::creation_failed_envelope (key.kind),
+      messaging::request_deadline_utc_from_unix_ms (request.deadline_unix_ms)};
+    object_creation_completion_t completion;
+    if (rejected)
+        completion = object_creation_rejected_t{std::move (publication)};
+    else
+        completion = object_creation_failed_t{std::move (publication)};
+    const auto completed = co_await store.complete_creation ({key, fence, std::move (completion)});
+    const creation_terminal_record_t *stored = nullptr;
+    if (const auto *done = std::get_if<object_creation_completed_result_t> (&completed))
+        stored = &done->terminal;
+    else if (const auto *again =
+               std::get_if<object_creation_already_completed_result_t> (&completed))
+        stored = &again->terminal;
+    if (!stored)
+        co_return std::nullopt;
+    co_return mesh_node_host_service_detail::decode_user_spot_creation_terminal (
+      stored->terminal_envelope, request);
+}
+
+task_t<user_spot_materialize_result_t> materialize_user_spot (user_spot_materializer_t materializer,
+                                                              stateful::object_ref_t object,
+                                                              std::string stable_type,
+                                                              std::vector<std::byte> payload)
+{
+    // The callback can settle after its caller has timed out. Keep its inputs alive.
+    co_return co_await materializer (object, stable_type, payload);
+}
+
 bool user_spot_operation_replay_expired (std::uint64_t deadline_unix_ms,
                                          std::int64_t now_unix_ms,
                                          std::chrono::milliseconds replay_retention)
@@ -139,9 +183,10 @@ public_host_runtime_t::dispatch_user_spot_batch (
                   if (kind != protocol::service_command_t::kInstanceSpot || !original.instance_spot
                       || original.instance_spot->activation.target.authority_owner_generation == 0)
                       return std::nullopt;
-                  instance_input_t input{
-                    {}, original.reply_source (), original.source_node_generation,
-                    *original.instance_spot};
+                  instance_input_t input{{},
+                                         original.reply_source (),
+                                         original.source_node_generation,
+                                         *original.instance_spot};
                   input.parts.reserve (original.parts ().size ());
                   for (const auto &part : original.parts ())
                       input.parts.push_back (part.copy ());
@@ -169,17 +214,19 @@ public_host_runtime_t::dispatch_user_spot_batch (
         ++count;
         activation_terminal_t preparation_terminal;
         std::optional<std::pair<std::uint32_t, std::uint32_t>> dispatch_failure;
+        const messaging::request_failure_mapper_t failure_mapper;
+        std::optional<protocol::command> kind;
         try {
-            const auto kind =
-              ready_input ? protocol::service_command_t::kInstanceSpot : original->service_header ().kind;
+            const auto kind = ready_input ? protocol::service_command_t::kInstanceSpot
+                                          : original->service_header ().kind;
             if (kind == protocol::service_command_t::kInstanceSpot
                 || kind == protocol::service_command_t::kInstanceSpotFollow) {
                 const bool followed = kind == protocol::service_command_t::kInstanceSpotFollow;
-                const auto *instance = ready_input
-                                         ? &ready_input->instance
-                                         : original->instance_spot.get ();
+                const auto *instance =
+                  ready_input ? &ready_input->instance : original->instance_spot.get ();
                 if (!instance)
-                    throw protocol::service_wire_error_t ("Instance Spot ingress projection is missing");
+                    throw protocol::service_wire_error_t (
+                      "Instance Spot ingress projection is missing");
                 auto request = instance->activation;
                 auto metadata = instance->metadata;
                 auto application = protocol::application_payload_t::from_service_frame (
@@ -187,8 +234,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 if (ready_input && !request.request) {
                     const auto &peer = ready_input->reply->source_routing_id;
                     const auto peer_generation = ready_input->peer_generation;
-                    if (co_await accept_relocated_instance_spot_send (request, metadata, application,
-                                                                      peer, peer_generation)) {
+                    if (co_await accept_relocated_instance_spot_send (
+                          request, metadata, application, peer, peer_generation)) {
                         (void) _transport->mailbox ().take (slot);
                         continue;
                     }
@@ -279,7 +326,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
             if (wire.kind == protocol::service_command_t::kBoundSessionBind) {
-                const auto bind = protocol::read_bound_session_bind (mailbox_record.service_control->record.bound_session_bind ());
+                const auto bind = protocol::read_bound_session_bind (
+                  mailbox_record.service_control->record.bound_session_bind ());
                 const auto local = status ();
                 const auto actor = co_await _objects.find_async (stateful::object_kind_t::actor,
                                                                  bind.actor.actor_id);
@@ -351,7 +399,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
             if (wire.kind == protocol::service_command_t::kBoundSessionClose) {
-                const auto request = protocol::read_bound_session_close (mailbox_record.service_control->record.bound_session_close ());
+                const auto request = protocol::read_bound_session_close (
+                  mailbox_record.service_control->record.bound_session_close ());
                 const auto local = status ();
                 // Session-Actor binding §4: compare with this host's current
                 // descriptor identity.
@@ -665,8 +714,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     bool staged = true;
                     try {
                         for (auto &[target, data, participant_id] : *verified) {
-                            if (!co_await stage_relocation_record (
-                                  target, data, participant_id, writer, *replies)) {
+                            if (!co_await stage_relocation_record (target, data, participant_id,
+                                                                   writer, *replies)) {
                                 staged = false;
                                 break;
                             }
@@ -858,7 +907,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
             }
 
             if (wire.kind == protocol::service_command_t::kActorCreate) {
-                const auto request = protocol::read_actor_create (mailbox_record.service_control->record.actor_create ());
+                const auto request = protocol::read_actor_create (
+                  mailbox_record.service_control->record.actor_create ());
                 if (!actor_create_target || request.deadline_unix_ms <= unix_milliseconds_now ()) {
                     actor_create_operation_result_t result;
                     result.reply.header.correlation = request.correlation;
@@ -908,7 +958,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
 
             if (wire.kind == protocol::service_command_t::kActorJoin) {
                 if (!mailbox_record.actor_join)
-                    throw protocol::service_wire_error_t ("Actor Join ingress projection is missing");
+                    throw protocol::service_wire_error_t (
+                      "Actor Join ingress projection is missing");
                 const auto &request = mailbox_record.actor_join->request;
                 auto payload = std::move (mailbox_record.actor_join->payload);
                 if (!actor_join_target) {
@@ -945,7 +996,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
             }
 
             if (wire.kind == protocol::service_command_t::kUserSpotCreate) {
-                const auto request = protocol::read_user_spot_create (mailbox_record.service_control->record.user_spot_create ());
+                const auto request = protocol::read_user_spot_create (
+                  mailbox_record.service_control->record.user_spot_create ());
                 auto fingerprint_request = request;
                 fingerprint_request.correlation = 1;
                 const auto request_fingerprint =
@@ -988,23 +1040,47 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                                                cached->application_reply);
                     continue;
                 }
-                if (request.deadline_unix_ms <= unix_milliseconds_now ()) {
+                const creation_operation_identity_t operation{
+                  node_rid_t::from_string (
+                    zlink::routing_id_t::from (request.source_node_routing_id).to_string ()),
+                  request.source_node_generation,
+                  {request.operation.high, request.operation.low}};
+                const auto reply_wire_failure = [&] (messaging::request_wire_failure_t failure) {
                     protocol::user_spot_create_reply_t reply{
-                      {request.correlation, protocol::pb::REQUEST_TERMINAL_RESULT_TIMED_OUT,
-                       protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                      {request.correlation, failure.terminal_result, failure.failure_code},
                       protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED,
                       {},
                       0};
                     (void) _transport->reply_user_spot_create (mailbox_record, reply, std::nullopt);
+                };
+                const auto reply_failure = [&] (protocol::pb::RequestTerminalResult result,
+                                                protocol::pb::FrameworkErrorCode failure) {
+                    reply_wire_failure (
+                      {static_cast<std::uint32_t> (result), static_cast<std::uint32_t> (failure)});
+                };
+                if (!store) {
+                    reply_wire_failure (
+                      failure_mapper.target_failure_reply (framework_error_kind_t::unavailable)
+                        .value ());
                     continue;
                 }
-                auto terminal =
+                const auto retained = co_await store->read_creation_terminal (operation);
+                if (retained) {
+                    const auto decoded =
+                      mesh_node_host_service_detail::decode_user_spot_creation_terminal (
+                        retained->terminal_envelope, request);
+                    if (decoded) {
+                        (void) _transport->reply_user_spot_create (mailbox_record, decoded->reply,
+                                                                   decoded->application_reply);
+                        continue;
+                    }
+                }
+                const auto terminal =
                   [&] (std::uint32_t terminal_result, std::uint32_t failure_code,
                        protocol::pb::UserSpotCreateResult result, const std::string &spot,
                        std::uint64_t generation,
                        std::optional<protocol::application_payload_t> application_reply =
-                         std::nullopt,
-                       result_t<void> outcome = result_t<void>::success ()) {
+                         std::nullopt) {
                       protocol::user_spot_create_reply_t reply{
                         {request.correlation, terminal_result, failure_code},
                         result,
@@ -1013,38 +1089,30 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       user_spot_terminal_record_t stored{
                         protocol::service_command_t::kUserSpotCreate, request.deadline_unix_ms,
                         request_fingerprint,
-                        outcome ? result_t<user_spot_terminal_record_t::reply_t>::success (reply)
-                                : detail::propagate_failure<user_spot_terminal_record_t::reply_t> (
-                                    outcome, "User Spot creation failed"),
+                        result_t<user_spot_terminal_record_t::reply_t>::success (reply),
                         application_reply};
                       _user_spot_terminal_lane.run_sync ([&] {
                           _user_spot_terminals.insert_or_assign (operation_key, std::move (stored));
                       });
-                      (void) _transport->reply_user_spot_create (
-                        mailbox_record,
-                        outcome ? result_t<protocol::user_spot_create_reply_t>::success (reply)
-                                : detail::propagate_failure<protocol::user_spot_create_reply_t> (
-                                    outcome, "User Spot creation failed"),
-                        std::move (application_reply));
+                      (void) _transport->reply_user_spot_create (mailbox_record, reply,
+                                                                 std::move (application_reply));
                   };
-                if (!store || !materializer) {
-                    terminal (static_cast<std::uint32_t> (
-                                protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
-                              static_cast<std::uint32_t> (
-                                protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
-                              protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
-                    continue;
-                }
-                if (request.deadline_unix_ms <= unix_milliseconds_now ()) {
-                    terminal (
-                      static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_TIMED_OUT),
-                      0, protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
-                    continue;
-                }
                 const auto &global_id = request.spot_id;
                 const auto read = co_await store->read_authority (spot_authority_key (global_id));
                 const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
                 const auto &reservation = request.reservation;
+                if (!retained && snapshot
+                    && snapshot->allocation.object_kind == placement_object_kind_t::user_spot
+                    && snapshot->allocation.state == placement_allocation_state_t::active
+                    && snapshot->object_generation == reservation.object_generation) {
+                    const protocol::user_spot_create_reply_t reply{
+                      {request.correlation, protocol::pb::REQUEST_TERMINAL_RESULT_OK, 0},
+                      protocol::pb::USER_SPOT_CREATE_RESULT_CREATED,
+                      global_id,
+                      reservation.object_generation};
+                    (void) _transport->reply_user_spot_create (mailbox_record, reply, std::nullopt);
+                    continue;
+                }
                 const auto exact =
                   snapshot && snapshot->store_version == reservation.expected_store_version
                   && snapshot->object_generation == reservation.object_generation
@@ -1062,12 +1130,18 @@ public_host_runtime_t::dispatch_user_spot_batch (
                        == reservation.target_node_generation
                   && snapshot->allocation.capacity_bundle.spot_slots
                        == reservation.pending_capacity_delta;
+                const bool same_reservation =
+                  snapshot && snapshot->pending_creation
+                  && snapshot->pending_creation->reservation_id == reservation.reservation_id;
+                if (!same_reservation) {
+                    reply_failure (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+                                   protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING);
+                    continue;
+                }
                 if (!exact) {
-                    const auto stale =
-                      snapshot && snapshot->object_generation != reservation.object_generation;
+                    const auto stale = snapshot->object_generation != reservation.object_generation;
                     const auto type_mismatch =
-                      snapshot
-                      && snapshot->allocation.object_kind == placement_object_kind_t::user_spot
+                      snapshot->allocation.object_kind == placement_object_kind_t::user_spot
                       && snapshot->allocation.stable_type != request.stable_type;
                     terminal (
                       static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT),
@@ -1080,6 +1154,73 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 }
                 const auto fence = public_fence (reservation, snapshot->allocation.target.mesh_name,
                                                  request.stable_type);
+                const object_creation_key_t key{placement_object_kind_t::user_spot, global_id};
+                const auto operation_deadline =
+                  messaging::request_deadline_utc_from_unix_ms (request.deadline_unix_ms);
+                const auto interruption =
+                  mesh_node_host_service_detail::creation_interruption (operation_deadline);
+                const auto abort_wire = [&] (messaging::request_wire_failure_t failure) {
+                    return
+                      [] (location_repository_t &store, const object_creation_key_t &key,
+                          const object_reservation_fence_t &fence, const auto &reply_wire_failure,
+                          messaging::request_wire_failure_t failure) -> task_t<void> {
+                          (void) co_await store.abort ({key, fence});
+                          reply_wire_failure (failure);
+                      }(*store, key, fence, reply_wire_failure, failure);
+                };
+                const auto abort = [&] (auto failure) {
+                    return abort_wire (failure_mapper.target_failure_reply (failure).value ());
+                };
+                const auto publish =
+                  [&] (bool rejected, const std::optional<protocol::application_payload_t> &reply,
+                       std::exception_ptr local_cause = {}) {
+                      return [] (location_repository_t &store, const auto &request,
+                                 const creation_operation_identity_t &operation,
+                                 const object_creation_key_t &key,
+                                 const object_reservation_fence_t &fence, auto operation_deadline,
+                                 const auto &abort, const auto &reply_failure, auto &transport,
+                                 const auto &mailbox_record, bool rejected,
+                                 const std::optional<protocol::application_payload_t> &reply,
+                                 std::exception_ptr local_cause) -> task_t<void> {
+                          if (const auto interrupted =
+                                mesh_node_host_service_detail::creation_interruption (
+                                  operation_deadline)) {
+                              co_await abort (*interrupted);
+                              co_return;
+                          }
+                          const auto published =
+                            co_await await_result (record_user_spot_creation_terminal (
+                              store, request, operation, key, fence, rejected, reply));
+                          if (!published) {
+                              const auto interrupted =
+                                mesh_node_host_service_detail::creation_interruption (
+                                  operation_deadline, published.exception ());
+                              if (interrupted)
+                                  co_await abort (*interrupted);
+                              else
+                                  co_await abort (published.exception ());
+                              co_return;
+                          }
+                          if (const auto &stored = published.value ())
+                              (void) transport.reply_user_spot_create (
+                                mailbox_record, stored->reply, stored->application_reply,
+                                stored->reply.header.failure_code
+                                    == static_cast<std::uint32_t> (
+                                      protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED)
+                                  ? std::move (local_cause)
+                                  : std::exception_ptr{});
+                          else
+                              reply_failure (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+                                             protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING);
+                      }(*store, request, operation, key, fence, operation_deadline, abort,
+                                                                 reply_failure, *_transport,
+                                                                 mailbox_record, rejected, reply,
+                                                                 std::move (local_cause));
+                  };
+                if (interruption || !materializer) {
+                    co_await abort (interruption.value_or (framework_error_kind_t::not_configured));
+                    continue;
+                }
                 const auto &pending = snapshot->pending_creation;
                 if (!pending || pending->reservation_id != fence.reservation_id) {
                     terminal (
@@ -1088,15 +1229,26 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
                     continue;
                 }
-                const auto creation_payload = runtime::decode_inline_creation_content (
-                  pending->request_content_reference, pending->request_sha256,
-                  pending->request_encoded_size);
+                const auto reading = co_await await_result (
+                  store->read_creation_request (*snapshot->pending_creation));
+                const auto read_interruption =
+                  mesh_node_host_service_detail::creation_interruption (operation_deadline,
+                                                                        reading.exception ());
+                if (read_interruption) {
+                    co_await abort (*read_interruption);
+                    continue;
+                }
+                if (!reading) {
+                    co_await abort (reading.exception ());
+                    continue;
+                }
+                const auto &stored_request = reading.value ();
+                const auto creation_payload =
+                  stored_request
+                    ? mesh_node_host_service_detail::decode_creation_intent (*stored_request)
+                    : std::nullopt;
                 if (!creation_payload) {
-                    terminal (static_cast<std::uint32_t> (
-                                protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
-                              static_cast<std::uint32_t> (
-                                protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
-                              protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
+                    co_await publish (false, std::nullopt);
                     continue;
                 }
                 const stateful::object_ref_t exact_ref{
@@ -1122,14 +1274,24 @@ public_host_runtime_t::dispatch_user_spot_batch (
                               exact_ref.object_generation);
                     continue;
                 }
-                auto local = co_await _objects.begin_reserved_object_async (
-                  exact_ref, request.stable_type, [&] {
+                auto preparing = co_await await_result (
+                  _objects.begin_reserved_object_async (exact_ref, request.stable_type, [&] {
                       std::vector<std::uint8_t> bytes;
                       bytes.reserve (creation_payload->size ());
                       for (const auto value : *creation_payload)
                           bytes.push_back (std::to_integer<std::uint8_t> (value));
                       return bytes;
-                  }());
+                  }()));
+                if (!preparing) {
+                    if (const auto interrupted =
+                          mesh_node_host_service_detail::creation_interruption (
+                            operation_deadline, preparing.exception ()))
+                        co_await abort (*interrupted);
+                    else
+                        co_await abort (preparing.exception ());
+                    continue;
+                }
+                const auto &local = preparing.value ();
                 if (local.status == stateful::create_status_t::existing) {
                     terminal (static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK),
                               0, protocol::pb::USER_SPOT_CREATE_RESULT_EXISTING, request.spot_id,
@@ -1139,58 +1301,72 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 if (!local.factory_owner) {
                     const auto [classified_terminal, classified_code] =
                       stateful_failure_pair (local.error);
-                    terminal (classified_terminal, classified_code,
-                              protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
+                    if (local.status != stateful::create_status_t::joined)
+                        co_await abort_wire ({classified_terminal, classified_code});
+                    else
+                        reply_wire_failure ({classified_terminal, classified_code});
                     continue;
                 }
-                user_spot_materialize_result_t materialized;
-                auto materialization = result_t<void>::success ();
-                try {
-                    materialized =
-                      co_await materializer (exact_ref, request.stable_type, *creation_payload);
+                if (const auto interrupted =
+                      mesh_node_host_service_detail::creation_interruption (operation_deadline)) {
+                    (void) _objects.abort_create (local.attempt);
+                    co_await abort (*interrupted);
+                    continue;
                 }
-                catch (...) {
-                    materialization = detail::current_exception_result<void> ();
+                auto materialization = co_await observe_until (
+                  materialize_user_spot (materializer, exact_ref, request.stable_type,
+                                         *creation_payload),
+                  messaging::request_deadline_from_unix_ms (request.deadline_unix_ms), {},
+                  std::chrono::steady_clock::now, [] (const user_spot_materialize_result_t &late) {
+                      // A late callback must discard its staged activation.
+                      (void) activation_terminal_t{.preparation = late.preparation_terminal};
+                  });
+                if (materialization)
+                    preparation_terminal.preparation =
+                      std::move (materialization.value ().preparation_terminal);
+                if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
+                      operation_deadline, materialization.exception ())) {
+                    co_await preparation_terminal.finish (false);
+                    (void) _objects.abort_create (local.attempt);
+                    co_await abort (*interrupted);
+                    continue;
                 }
                 if (!materialization) {
                     (void) _objects.abort_create (local.attempt);
-                    (void) co_await await_result (store->abort (
-                      {{placement_object_kind_t::user_spot, global_id},
-                       public_fence (reservation, snapshot->allocation.target.mesh_name,
-                                     request.stable_type)}));
-                    terminal (static_cast<std::uint32_t> (
-                                protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
-                              static_cast<std::uint32_t> (
-                                protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED),
-                              protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0, std::nullopt,
-                              materialization);
+                    if (materialization.error ()
+                        && detail::error_origin (*materialization.error ())
+                             == detail::error_origin_t::framework)
+                        co_await abort (materialization.exception ());
+                    else
+                        co_await publish (false, std::nullopt, materialization.exception ());
                     continue;
                 }
-                preparation_terminal.preparation = std::move (materialized.preparation_terminal);
+                auto &materialized = materialization.value ();
                 if (!materialized.accepted) {
                     co_await preparation_terminal.finish (false);
-                    (void) co_await store->abort (
-                      {{placement_object_kind_t::user_spot, global_id}, fence}, {},
-                      std::chrono::system_clock::time_point (
-                        std::chrono::milliseconds (request.deadline_unix_ms)));
                     (void) _objects.abort_create (local.attempt);
-                    terminal (static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK),
-                              0, protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, request.spot_id,
-                              exact_ref.object_generation,
-                              std::move (materialized.application_reply));
+                    co_await publish (true, materialized.application_reply);
                     continue;
                 }
                 auto confirm = co_await prepare_store_ready (exact_ref);
-                const auto committed =
-                  co_await store->commit ({{placement_object_kind_t::user_spot, global_id},
-                                           fence,
-                                           ready_user_spot_authority_payload (
-                                             exact_ref, request.stable_type, fence.target)},
-                                          {},
-                                          std::chrono::system_clock::time_point (
-                                            std::chrono::milliseconds (request.deadline_unix_ms)));
-                const auto *ready = std::get_if<object_committed_t> (&committed);
-                const auto *already = std::get_if<object_already_committed_t> (&committed);
+                const auto committed = co_await await_result (
+                  store->commit ({key, fence,
+                                  ready_user_spot_authority_payload (exact_ref, request.stable_type,
+                                                                     fence.target)},
+                                 {}, operation_deadline));
+                if (!committed) {
+                    co_await preparation_terminal.finish (false);
+                    (void) _objects.abort_create (local.attempt);
+                    const auto interrupted = mesh_node_host_service_detail::creation_interruption (
+                      operation_deadline, committed.exception ());
+                    if (interrupted)
+                        co_await abort (*interrupted);
+                    else
+                        co_await abort (committed.exception ());
+                    continue;
+                }
+                const auto *ready = std::get_if<object_committed_t> (&committed.value ());
+                const auto *already = std::get_if<object_already_committed_t> (&committed.value ());
                 if (!ready && !already) {
                     co_await preparation_terminal.finish (false);
                     (void) _objects.abort_create (local.attempt);
@@ -1234,7 +1410,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
 
-            const auto request = protocol::read_user_spot_close (mailbox_record.service_control->record.user_spot_close ());
+            const auto request = protocol::read_user_spot_close (
+              mailbox_record.service_control->record.user_spot_close ());
             auto fingerprint_request = request;
             fingerprint_request.correlation = 1;
             const auto request_fingerprint =

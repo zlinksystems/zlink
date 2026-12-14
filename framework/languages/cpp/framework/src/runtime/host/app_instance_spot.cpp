@@ -435,9 +435,9 @@ void configure_app_instance_spot (
             if (!selected)
                 co_return detail::propagate_failure<zlink::message_t> (
                   selected, "Instance Spot target selection failed");
-            auto header = make_activation (selected.value (), spot_id, true,
-                                           !metadata.empty (), request.activation_deadline,
-                                           intent, cached_route, request.operation);
+            auto header = make_activation (selected.value (), spot_id, true, !metadata.empty (),
+                                           request.activation_deadline, intent, cached_route,
+                                           request.operation);
             request.operation = header.operation;
             auto serialized = encode_payload (*serializers);
             auto application_payload = runtime::messaging::encode_instance_spot_application (
@@ -588,9 +588,8 @@ void configure_app_instance_spot (
             auto flow_scope = runtime::flow_context_t::enter_current_or_create (
               flow_origin_t::application, detail::message_flow_tracer_t (dispatch).mode ());
             const auto flow = runtime::flow_context_t::current ();
-            auto header =
-              make_activation (selected.value (), spot_id, false, !metadata.empty (),
-                               activation_deadline, intent, cached_route);
+            auto header = make_activation (selected.value (), spot_id, false, !metadata.empty (),
+                                           activation_deadline, intent, cached_route);
             auto serialized = encode_payload (*serializers);
             auto application_payload = runtime::messaging::encode_instance_spot_application (
               {.kind = runtime::messaging::message_kind_t::command,

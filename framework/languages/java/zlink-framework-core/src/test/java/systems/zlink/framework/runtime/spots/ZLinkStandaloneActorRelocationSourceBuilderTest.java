@@ -1,8 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
-
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -26,6 +23,8 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
@@ -137,7 +136,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
             assertTrue(runtime.actorSessions().localActor("actor-a").isPresent());
             var decoded =
                     ZLinkCanonicalActorRelocationEnvelope.decode(
-                            ZLinkRelocationStreamFixture.decode(prepared.stageRequest().relocationPayload()),
+                            ZLinkRelocationStreamFixture.decode(
+                                    prepared.stageRequest().relocationPayload()),
                             prepared.targetRequest().relocationId(),
                             "actor-a",
                             true);
@@ -145,8 +145,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
             assertEquals(prepared.targetRequest().objectGeneration(), decoded.objectGeneration());
             assertEquals(
                     17,
-                    ZLinkRelocationStreamFixture.decode(
-                                    prepared.stageRequest().relocationPayload())
+                    ZLinkRelocationStreamFixture.decode(prepared.stageRequest().relocationPayload())
                             .applicationVersion());
             assertEquals(1, prepared.stageRequest().fence().aggregateGeneration());
 
@@ -193,7 +192,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                                             WireRecord relayed = (WireRecord) args[2];
                                             if (acceptedRecord.header().equals(relayed.header())
                                                     && java.util.Arrays.equals(
-                                                            acceptedRecord.payload(), relayed.payload())) {
+                                                            acceptedRecord.payload(),
+                                                            relayed.payload())) {
                                                 acceptedRelays.incrementAndGet();
                                             }
                                             return CompletableFuture.completedFuture(null);
@@ -822,17 +822,27 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                                 }
                                 case "status" -> status;
                                 case "requestCanonicalRelocationPrepare" -> {
-                                    byte[] encoded = ZLinkCanonicalRelocationProtocolTest.prepareHead(arguments[1]);
+                                    byte[] encoded =
+                                            ZLinkCanonicalRelocationProtocolTest.prepareHead(
+                                                    arguments[1]);
                                     var reply =
-                                            ZLinkCanonicalRelocationProtocolTest.applyControl(peer.get(), localRid, 1L,
-                                                            ZLinkCanonicalRelocationProtocolTest.command(encoded),
-                                                            encoded);
+                                            ZLinkCanonicalRelocationProtocolTest.applyControl(
+                                                    peer.get(),
+                                                    localRid,
+                                                    1L,
+                                                    ZLinkCanonicalRelocationProtocolTest.command(
+                                                            encoded),
+                                                    encoded);
                                     ((CompletableFuture<Void>) arguments[3]).complete(null);
-                                    yield reply.thenApply(ZLinkCanonicalRelocationProtocolTest::replyRecord);
+                                    yield reply.thenApply(
+                                            ZLinkCanonicalRelocationProtocolTest::replyRecord);
                                 }
                                 case "sendCanonicalRelocationControl" ->
                                         ZLinkCanonicalRelocationProtocolTest.deliverControl(
-                                                peer.get(), localRid, ZLinkCanonicalRelocationProtocolTest.wireFrames(arguments));
+                                                peer.get(),
+                                                localRid,
+                                                ZLinkCanonicalRelocationProtocolTest.wireFrames(
+                                                        arguments));
                                 default ->
                                         throw new UnsupportedOperationException(method.getName());
                             };

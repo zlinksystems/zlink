@@ -16,6 +16,11 @@ import {
   matchEveryDeclaredMessageType,
   rememberCodecSerializerSelections
 } from './CodecSerializerSelection';
+import {
+  FRAMEWORK_PROTOBUF_CONTENT_TYPE,
+  frameworkProtobufMessageSerializer,
+  isProtobufjsGeneratedMessageType
+} from '../../runtime/messaging/protobuf-payload-codec';
 
 export interface MutableCodecRegistryOptions {
   serializers: ZLinkCodecSerializerRegistration[];
@@ -26,7 +31,14 @@ export function createCodecRegistry(
   options: ZLinkCodecRegistryOptions | undefined
 ): RegistrationCodecRegistryBuilder {
   return new RegistrationCodecRegistryBuilder({
-    serializers: [...(options?.serializers ?? [])],
+    serializers: [
+      {
+        contentType: FRAMEWORK_PROTOBUF_CONTENT_TYPE,
+        serializer: frameworkProtobufMessageSerializer,
+        canSerialize: isProtobufjsGeneratedMessageType
+      },
+      ...(options?.serializers ?? [])
+    ],
     streamCodecs: [...(options?.streamCodecs ?? [])]
   });
 }

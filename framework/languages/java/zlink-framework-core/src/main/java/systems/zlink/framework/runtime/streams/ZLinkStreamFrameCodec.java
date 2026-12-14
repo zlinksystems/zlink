@@ -96,6 +96,15 @@ public final class ZLinkStreamFrameCodec {
     }
 
     public static Message withActorSlot(ByteBuffer frame, int slot) {
+        return withActorSlot(frame, slot, null);
+    }
+
+    /**
+     * Binds the frame to an actor slot. With {@code unreliable} the header becomes the kind 6
+     * header in the same pass.
+     */
+    public static Message withActorSlot(
+            ByteBuffer frame, int slot, ZLinkStreamHeader.Unreliable unreliable) {
         int headerLength = requireHeaderLength(frame);
         ByteBuffer header = frame.slice(PREFIX_BYTES, headerLength);
         ByteBuffer payload =
@@ -103,12 +112,25 @@ public final class ZLinkStreamFrameCodec {
                         PREFIX_BYTES + headerLength,
                         frame.remaining() - PREFIX_BYTES - headerLength);
         int slotOffset = ZLinkStreamHeaderCodec.actorSlotOffset(header, slot);
-        int slottedLength = slotOffset + Short.BYTES;
+        int slottedLength =
+                unreliable == null
+                        ? slotOffset + Short.BYTES
+                        : ZLinkStreamHeaderCodec.unreliableActorSlotLength(slotOffset);
         Message slotted = Message.allocate(frameSize(slottedLength, payload.remaining()));
         try {
             ByteBuffer output = slotted.mutableDataBuffer();
             writePrefix(output, slottedLength, payload.remaining());
-            ZLinkStreamHeaderCodec.writeActorSlot(header, slotOffset, slot, output);
+            if (unreliable == null) {
+                ZLinkStreamHeaderCodec.writeActorSlot(header, slotOffset, slot, output);
+            } else {
+                ZLinkStreamHeaderCodec.writeUnreliableActorSlot(
+                        header,
+                        slotOffset,
+                        slot,
+                        unreliable.channel(),
+                        unreliable.bindingGeneration(),
+                        output);
+            }
             output.put(payload);
             return slotted;
         } catch (RuntimeException | Error failure) {

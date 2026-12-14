@@ -12,7 +12,11 @@ internal static class ZLinkActorRemoteJoinRecoverySavedWork
     )
     {
         var (record, attachment) = ZLinkActorRemoteJoinRecoveryCodec.ReadSavedWork(encoded.Span);
-        _ = ZLinkActorRemoteJoinRecoveryCodec.Project(record.Head, attachment, out var generatedSource);
+        _ = ZLinkActorRemoteJoinRecoveryCodec.Project(
+            record.Head,
+            attachment,
+            out var generatedSource
+        );
         if (
             !StringComparer.Ordinal.Equals(source.OwnerId, generatedSource.OwnerId)
             || source.OwnerLeaseGeneration != generatedSource.OwnerLeaseGeneration
@@ -40,7 +44,11 @@ internal static class ZLinkActorRemoteJoinRecoverySavedWork
                 continue;
             if (found || job.JoinRecovery is not { } attachment)
                 return false;
-            recovery = ZLinkActorRemoteJoinRecoveryCodec.Project(job.RequireFrozenRecord().Head, attachment, out source);
+            recovery = ZLinkActorRemoteJoinRecoveryCodec.Project(
+                job.RequireFrozenRecord().Head,
+                attachment,
+                out source
+            );
             found = true;
         }
         return found;

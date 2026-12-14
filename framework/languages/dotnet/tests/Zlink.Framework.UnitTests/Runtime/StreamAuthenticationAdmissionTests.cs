@@ -212,7 +212,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                             new ZLinkBackendSocketMonitorEvent(
                                 ZLinkSocketNativeEventType.ConnectionReady,
                                 peer,
-                                "local",
+                                "tcp://local",
                                 "remote",
                                 0,
                                 MonitorEventFlags.ConnectionReadyEdge

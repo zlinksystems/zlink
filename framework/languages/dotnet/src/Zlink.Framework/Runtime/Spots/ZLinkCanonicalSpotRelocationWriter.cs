@@ -35,86 +35,147 @@ internal static class ZLinkCanonicalSpotRelocationWriter
             spot.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot ? stableType : string.Empty,
             spotId,
             spot.ObjectGeneration,
-            spot.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot ? 0 : spot.AuthorityOwnerGeneration
+            spot.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
+                ? 0
+                : spot.AuthorityOwnerGeneration
         );
         using var stream = new MemoryStream();
         var projection = new ZLinkRelocationEnvelopeCodec.CanonicalStreamProjection();
-        ZLinkRelocationEnvelopeCodec.WriteStreamRoot(stream, inventory.AggregateId, identity, applicationVersion, projection);
+        ZLinkRelocationEnvelopeCodec.WriteStreamRoot(
+            stream,
+            inventory.AggregateId,
+            identity,
+            applicationVersion,
+            projection
+        );
         for (var index = 0; index < ordered.Length; index++)
-            ZLinkRelocationEnvelopeCodec.WriteStreamRecord(stream, new()
-            {
-                ApplicationState = new()
+            ZLinkRelocationEnvelopeCodec.WriteStreamRecord(
+                stream,
+                new()
                 {
-                    ParticipantId = checked((ulong)index + 1),
-                    ApplicationState = new(),
+                    ApplicationState = new()
+                    {
+                        ParticipantId = checked((ulong)index + 1),
+                        ApplicationState = new(),
+                    },
                 },
-            }, ordered[index].ApplicationState, projection);
+                ordered[index].ApplicationState,
+                projection
+            );
 
         for (var index = 0; index < ordered.Length; index++)
         {
             var participant = ordered[index];
             var participantId = checked((ulong)index + 1);
-            foreach (var job in participant.AcceptedJobs.OrderBy(static job => job.AcceptedSequence))
+            foreach (
+                var job in participant.AcceptedJobs.OrderBy(static job => job.AcceptedSequence)
+            )
             {
                 if (participant == spot)
                 {
                     var work = CreateAcceptedRecord(job, spotId, spot, targetNodeRid);
                     ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(
-                        stream, participantId, new(job.AcceptedSequence, work), projection
+                        stream,
+                        participantId,
+                        new(job.AcceptedSequence, work),
+                        projection
                     );
                 }
                 else
-                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, participantId, job, projection);
+                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(
+                        stream,
+                        participantId,
+                        job,
+                        projection
+                    );
             }
         }
 
-        var snapshots = spot.LogicalTimers.Select(timer =>
-            (Timer: timer, Snapshot: ZLinkSpotTimerRelocationCodec.Decode(timer))
-        ).ToArray();
-        foreach (var snapshot in snapshots.OrderBy(static item => item.Timer.TimerId, StringComparer.Ordinal))
+        var snapshots = spot
+            .LogicalTimers.Select(timer =>
+                (Timer: timer, Snapshot: ZLinkSpotTimerRelocationCodec.Decode(timer))
+            )
+            .ToArray();
+        foreach (
+            var snapshot in snapshots.OrderBy(
+                static item => item.Timer.TimerId,
+                StringComparer.Ordinal
+            )
+        )
         {
             var timer = snapshot.Snapshot.Timer;
-            ZLinkRelocationEnvelopeCodec.WriteStreamRecord(stream, new()
-            {
-                TimerRegistration = new()
+            ZLinkRelocationEnvelopeCodec.WriteStreamRecord(
+                stream,
+                new()
                 {
-                    ParticipantId = spotParticipantId,
-                    Name = timer.Name,
-                    HandlerType = snapshot.Snapshot.HandlerType.AssemblyQualifiedName
-                        ?? snapshot.Snapshot.HandlerType.FullName
-                        ?? snapshot.Snapshot.HandlerType.Name,
-                    PeriodMilliseconds = checked((ulong)Math.Max(1, Math.Ceiling(timer.Period.TotalMilliseconds))),
-                    OverrunPolicy = ZLinkServiceWireCodec.ToWireTimerOverrunPolicy(timer.Options.OverrunPolicy),
-                    MaxCatchUpTicks = checked((ulong)Math.Max(1, timer.Options.MaxCatchUpTicks)),
-                    StopOnUnhandledException = timer.Options.StopOnUnhandledException,
-                    LastCompletedDeliveryIndex = timer.DeliveryIndex,
-                    LastCompletedScheduledIndex = timer.LastScheduledIndex,
-                    NextScheduledAtUnixMilliseconds = checked((ulong)
-                        (timer.NextScheduledAt ?? timer.StartedAt + timer.Period).ToUnixTimeMilliseconds()),
+                    TimerRegistration = new()
+                    {
+                        ParticipantId = spotParticipantId,
+                        Name = timer.Name,
+                        HandlerType =
+                            snapshot.Snapshot.HandlerType.AssemblyQualifiedName
+                            ?? snapshot.Snapshot.HandlerType.FullName
+                            ?? snapshot.Snapshot.HandlerType.Name,
+                        PeriodMilliseconds = checked(
+                            (ulong)Math.Max(1, Math.Ceiling(timer.Period.TotalMilliseconds))
+                        ),
+                        OverrunPolicy = ZLinkServiceWireCodec.ToWireTimerOverrunPolicy(
+                            timer.Options.OverrunPolicy
+                        ),
+                        MaxCatchUpTicks = checked(
+                            (ulong)Math.Max(1, timer.Options.MaxCatchUpTicks)
+                        ),
+                        StopOnUnhandledException = timer.Options.StopOnUnhandledException,
+                        LastCompletedDeliveryIndex = timer.DeliveryIndex,
+                        LastCompletedScheduledIndex = timer.LastScheduledIndex,
+                        NextScheduledAtUnixMilliseconds = checked(
+                            (ulong)
+                                (
+                                    timer.NextScheduledAt ?? timer.StartedAt + timer.Period
+                                ).ToUnixTimeMilliseconds()
+                        ),
+                    },
                 },
-            }, default, projection);
+                default,
+                projection
+            );
         }
-        foreach (var snapshot in snapshots.Where(static item => item.Snapshot.Timer.PendingTick.HasValue)
-            .OrderBy(static item => item.Timer.PendingAcceptedSequence))
+        foreach (
+            var snapshot in snapshots
+                .Where(static item => item.Snapshot.Timer.PendingTick.HasValue)
+                .OrderBy(static item => item.Timer.PendingAcceptedSequence)
+        )
         {
             var tick = snapshot.Snapshot.Timer.PendingTick!.Value;
-            ZLinkRelocationEnvelopeCodec.WriteStreamRecord(stream, new()
-            {
-                PendingTimerTick = new()
+            ZLinkRelocationEnvelopeCodec.WriteStreamRecord(
+                stream,
+                new()
                 {
-                    ParticipantId = spotParticipantId,
-                    Order = snapshot.Timer.PendingAcceptedSequence,
-                    TimerName = snapshot.Timer.TimerId,
-                    DeliveryIndex = tick.DeliveryIndex,
-                    ScheduledIndex = tick.ScheduledIndex,
-                    ScheduledAtUnixMilliseconds = checked((ulong)tick.ScheduledAt.ToUnixTimeMilliseconds()),
-                    SkippedTicks = tick.SkippedTicks,
+                    PendingTimerTick = new()
+                    {
+                        ParticipantId = spotParticipantId,
+                        Order = snapshot.Timer.PendingAcceptedSequence,
+                        TimerName = snapshot.Timer.TimerId,
+                        DeliveryIndex = tick.DeliveryIndex,
+                        ScheduledIndex = tick.ScheduledIndex,
+                        ScheduledAtUnixMilliseconds = checked(
+                            (ulong)tick.ScheduledAt.ToUnixTimeMilliseconds()
+                        ),
+                        SkippedTicks = tick.SkippedTicks,
+                    },
                 },
-            }, default, projection);
+                default,
+                projection
+            );
         }
         for (var index = 0; index < ordered.Length; index++)
             if (ordered[index].SessionBinding is { } binding)
-                ZLinkRelocationEnvelopeCodec.WriteStreamBinding(stream, checked((ulong)index + 1), binding, projection);
+                ZLinkRelocationEnvelopeCodec.WriteStreamBinding(
+                    stream,
+                    checked((ulong)index + 1),
+                    binding,
+                    projection
+                );
         var canonical = projection.Complete(inventory.InventoryDigest) with
         {
             CanonicalLogicalStream = new(stream.ToArray()),
@@ -195,9 +256,10 @@ internal static class ZLinkCanonicalSpotRelocationWriter
                         SourceSpotId = journal.SpotId,
                     },
                 },
-            OperationId = journal.OperationId == default
-                ? null
-                : new() { High = journal.OperationId.High, Low = journal.OperationId.Low },
+            OperationId =
+                journal.OperationId == default
+                    ? null
+                    : new() { High = journal.OperationId.High, Low = journal.OperationId.Low },
             Metadata = journal.Metadata,
         };
         var targetRid = ByteString.CopyFrom(targetNodeRid.ToBytes());
@@ -226,7 +288,9 @@ internal static class ZLinkCanonicalSpotRelocationWriter
                         },
                     },
                     SourceNodeGeneration = journal.SourceNodeGeneration,
-                    OperationKind = request ? Pb.InstanceOperationKind.Request : Pb.InstanceOperationKind.Send,
+                    OperationKind = request
+                        ? Pb.InstanceOperationKind.Request
+                        : Pb.InstanceOperationKind.Send,
                     PayloadDescriptor = ZLinkServiceWireCodec.FrameworkMultipartDescriptor(),
                 },
             };
@@ -235,7 +299,10 @@ internal static class ZLinkCanonicalSpotRelocationWriter
                 record.OperationKind = Pb.MeshOperationKind.InstanceSpotRequest;
                 record.ReplyRoute = new() { Case5 = new() { ReplyRouteId = journal.ReplyRouteId } };
             }
-            return new(record, ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(journal.Parts));
+            return new(
+                record,
+                ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(journal.Parts)
+            );
         }
 
         var header = ZLinkEnvelopeCodec.DecodeHeader(journal.Parts[0].Span, validateFlow: true);
@@ -254,8 +321,14 @@ internal static class ZLinkCanonicalSpotRelocationWriter
             ExpectedOwnerLeaseGeneration = journal.OwnerLeaseGeneration,
         };
         record.Body = request
-            ? new() { Case6 = new() { TargetSpot = fence, PayloadDescriptor = descriptor } }
-            : new() { Case5 = new() { TargetSpot = fence, PayloadDescriptor = descriptor } };
+            ? new()
+            {
+                Case6 = new() { TargetSpot = fence, PayloadDescriptor = descriptor },
+            }
+            : new()
+            {
+                Case5 = new() { TargetSpot = fence, PayloadDescriptor = descriptor },
+            };
         if (request)
         {
             record.OperationKind = Pb.MeshOperationKind.SpotRequest;

@@ -223,10 +223,8 @@ public final class ZLinkDispatchErrorReporter {
                 default -> {}
             }
         }
-        if (failureCode
-                        == FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE
-                || failureCode
-                        == FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE) {
+        if (failureCode == FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE
+                || failureCode == FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE) {
             return ZLinkDispatchErrorReason.STALE_TARGET;
         }
         return error instanceof systems.zlink.framework.errors.ZLinkFrameworkException framework

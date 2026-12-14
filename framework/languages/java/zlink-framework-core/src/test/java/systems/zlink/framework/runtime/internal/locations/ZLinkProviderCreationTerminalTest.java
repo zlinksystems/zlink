@@ -1,12 +1,14 @@
 package systems.zlink.framework.runtime.internal.locations;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -29,12 +31,14 @@ import systems.zlink.framework.locationprovider.ZLinkStorePut;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadMissing;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadResult;
+import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreVersionCondition;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteConflict;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locations.ZLinkActivationConcurrency;
 import systems.zlink.framework.locations.ZLinkCapacityUsage;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
@@ -44,12 +48,11 @@ import systems.zlink.framework.locations.ZLinkPlacementCapacity;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
-import systems.zlink.framework.testfixtures.ZLinkWireFiles;
-
-import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -62,6 +65,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -75,9 +79,14 @@ final class ZLinkProviderCreationTerminalTest {
     void unreadableCreationTerminalIsDataLost() {
         var codec = new ZLinkServiceM6BWireCodec();
         for (byte[] invalid : new byte[][] {{1}, {8, 1}}) {
-            var error = assertThrows(ZLinkFrameworkException.class,
-                    () -> codec.decodeCreationOperationTerminal(
-                            invalid, "canonical-mesh", RoutingId.from("canonical-node")));
+            var error =
+                    assertThrows(
+                            ZLinkFrameworkException.class,
+                            () ->
+                                    codec.decodeCreationOperationTerminal(
+                                            invalid,
+                                            "canonical-mesh",
+                                            RoutingId.from("canonical-node")));
             assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, error.kind());
         }
     }
@@ -99,7 +108,9 @@ final class ZLinkProviderCreationTerminalTest {
         assertEquals(1, fixture.provider.writes.size());
         var write = fixture.provider.writes.getFirst();
         boolean activated = state == ZLinkCreationTerminalState.CREATED;
-        assertEquals(activated ? 4 : 3, write.mutations().size());
+        assertEquals(activated ? 5 : 4, write.mutations().size());
+        assertTrue(write.mutations().contains(new ZLinkStoreDelete(fixture.requestKey())));
+        assertEquals(0, fixture.creationRequestCount());
         assertTrue(
                 write.mutations().contains(new ZLinkStoreAdd(fixture.capacityKey("pending"), -1)));
         assertEquals(
@@ -143,8 +154,7 @@ final class ZLinkProviderCreationTerminalTest {
         var fixture = new Fixture();
         byte[] nodeTerminal =
                 java.util.HexFormat.of()
-                        .parseHex(
-                                "08011a1512130a0f6163746f722d63616e6f6e6963616c1001");
+                        .parseHex("08011a1512130a0f6163746f722d63616e6f6e6963616c1001");
         var key =
                 new ZLinkStoreKey(
                         "creation-terminal\0"
@@ -396,7 +406,8 @@ final class ZLinkProviderCreationTerminalTest {
                 ZLinkObjectAbortResult.ABORTED,
                 await(fixture.repository.abort(fixture.reservation, () -> false)));
         assertEquals(1, fixture.provider.writes.size());
-        assertEquals(2, fixture.provider.writes.getFirst().mutations().size());
+        assertEquals(3, fixture.provider.writes.getFirst().mutations().size());
+        assertEquals(0, fixture.creationRequestCount());
         assertInstanceOf(
                 ZLinkCreationTerminalMissing.class,
                 await(fixture.repository.readCreationTerminal(OPERATION, () -> false)));
@@ -412,7 +423,8 @@ final class ZLinkProviderCreationTerminalTest {
         var failed = fixture.terminal(ZLinkCreationTerminalState.FAILED);
         assertEquals(ZLinkObjectAbortResult.ABORTED, fixture.complete(failed));
         assertEquals(1, fixture.provider.writes.size());
-        assertEquals(3, fixture.provider.writes.getFirst().mutations().size());
+        assertEquals(4, fixture.provider.writes.getFirst().mutations().size());
+        assertEquals(0, fixture.creationRequestCount());
         assertTerminal(
                 failed, await(fixture.repository.readCreationTerminal(OPERATION, () -> false)));
     }
@@ -462,15 +474,8 @@ final class ZLinkProviderCreationTerminalTest {
 
         assertEquals(ZLinkObjectCommitResult.COMMITTED, fixture.complete(terminal));
         String preimage = fixture.provider.terminalPuts().getFirst().key().value();
-        JsonNode vector = null;
         JsonNode fixtureJson = new ObjectMapper().readTree(Files.readString(sharedFixturePath()));
-        for (JsonNode candidate : fixtureJson.path("keyDerivation")) {
-            if ("creation-terminal".equals(candidate.path("record").asText())) {
-                vector = candidate;
-                break;
-            }
-        }
-        assertTrue(vector != null, "creation-terminal golden vector missing");
+        JsonNode vector = goldenKeyVector(fixtureJson, "creation-terminal");
         assertEquals(vector.path("preimagePrintable").asText().replace("\\u0000", "\0"), preimage);
         assertEquals(
                 vector.path("preimageHex").asText(),
@@ -512,7 +517,10 @@ final class ZLinkProviderCreationTerminalTest {
                 () ->
                         await(
                                 fixture.repository.commit(
-                                        fixture.reservation, fixture.readyPayload(), failed, () -> false)));
+                                        fixture.reservation,
+                                        fixture.readyPayload(),
+                                        failed,
+                                        () -> false)));
         assertThrows(
                 IllegalArgumentException.class,
                 () -> await(fixture.repository.reject(fixture.reservation, created, () -> false)));
@@ -535,7 +543,10 @@ final class ZLinkProviderCreationTerminalTest {
                 () ->
                         await(
                                 fixture.repository.commit(
-                                        anotherReservation, fixture.readyPayload(), created, () -> false)));
+                                        anotherReservation,
+                                        fixture.readyPayload(),
+                                        created,
+                                        () -> false)));
         assertTrue(fixture.provider.writes.isEmpty());
     }
 
@@ -544,7 +555,7 @@ final class ZLinkProviderCreationTerminalTest {
     void maximumEnvelopeFitsProviderValueLimit(ZLinkCreationTerminalState state) {
         var fixture = new Fixture();
         var original = fixture.terminal(state);
-        byte[] envelope = new byte[ZLinkCreationOperationTerminal.MAX_REPLY_ENVELOPE_SIZE];
+        byte[] envelope = new byte[ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES];
         Arrays.fill(envelope, (byte) 0x5a);
         var terminal =
                 new ZLinkCreationOperationTerminal(
@@ -616,6 +627,245 @@ final class ZLinkProviderCreationTerminalTest {
         return ZLinkWireFiles.golden("store-record-v1.json");
     }
 
+    private static JsonNode goldenKeyVector(JsonNode golden, String recordName) {
+        for (JsonNode candidate : golden.path("keyDerivation")) {
+            if (recordName.equals(candidate.path("record").asText())) {
+                return candidate;
+            }
+        }
+        throw new AssertionError(recordName + " golden key vector is missing");
+    }
+
+    @Test
+    void productionCreationRequestKeyMatchesGoldenVector() throws Exception {
+        var golden = new ObjectMapper().readTree(Files.readString(sharedFixturePath()));
+        var vector = goldenKeyVector(golden, "creation-request");
+        byte[] preimage = HexFormat.of().parseHex(vector.path("preimageHex").asText());
+        String keyValue = new String(preimage, StandardCharsets.UTF_8);
+        assertEquals(vector.path("preimagePrintable").asText().replace("\\u0000", "\0"), keyValue);
+        String keySha256 =
+                HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(preimage));
+        assertEquals(vector.path("sha256Hex").asText(), keySha256);
+        assertEquals(
+                vector.path("redisKey").asText(),
+                golden.path("prefixExample").asText()
+                        + ":"
+                        + golden.path("namespace").asText()
+                        + ":"
+                        + keySha256);
+
+        var fixture = new Fixture();
+        var request = fixture.request("actor");
+        byte[] payload = request.creationRequest();
+        var pending = request.describeCreation("r1");
+        assertEquals("record-v1", pending.requestContentReference());
+        assertEquals(payload.length, pending.requestEncodedSize());
+        assertArrayEquals(
+                MessageDigest.getInstance("SHA-256").digest(payload), pending.requestSha256());
+        await(
+                fixture.provider.delegate.write(
+                        new ZLinkStoreWriteRequest(
+                                List.of(),
+                                List.of(
+                                        new ZLinkStorePut(
+                                                new ZLinkStoreKey(keyValue), payload, null))),
+                        () -> false));
+
+        assertArrayEquals(
+                payload,
+                await(ZLinkCreationRequest.read(fixture.repository, pending, () -> false))
+                        .orElseThrow());
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = ZLinkPlacementObjectKind.class,
+            names = {"ACTOR", "USER_SPOT", "INSTANCE_SPOT"})
+    void reservationBatchStoresCreationRequestWithExactKey(ZLinkPlacementObjectKind kind) {
+        var fixture = new Fixture(kind);
+        var write = fixture.reservationWrite;
+        var key = fixture.requestKey();
+        var requestConditions =
+                write.conditions().stream()
+                        .filter(
+                                condition ->
+                                        condition.keys().stream()
+                                                .anyMatch(
+                                                        candidate ->
+                                                                candidate
+                                                                        .value()
+                                                                        .startsWith(
+                                                                                "creation-request\0")))
+                        .toList();
+        var requestMutations =
+                write.mutations().stream()
+                        .filter(mutation -> mutation.key().value().startsWith("creation-request\0"))
+                        .toList();
+        if (kind == ZLinkPlacementObjectKind.INSTANCE_SPOT) {
+            assertEquals(List.of(), requestConditions);
+            assertEquals(List.of(), requestMutations);
+            assertEquals(0, fixture.creationRequestCount());
+            var snapshot =
+                    assertInstanceOf(
+                            ZLinkAuthoritySnapshot.class,
+                            await(
+                                    fixture.repository.read(
+                                            fixture.reservation.authorityKey(), () -> false)));
+            assertEquals(
+                    "test-root",
+                    snapshot.pendingCreation().orElseThrow().requestContentReference());
+        } else {
+            assertEquals(List.of(new ZLinkStoreMissingCondition(key)), requestConditions);
+            assertEquals(1, requestMutations.size());
+            var put = assertInstanceOf(ZLinkStorePut.class, requestMutations.getFirst());
+            assertEquals(key, put.key());
+            assertArrayEquals(fixture.request("actor").creationRequest(), put.bytes());
+            assertNull(put.retention());
+            assertEquals(1, fixture.creationRequestCount());
+        }
+    }
+
+    @Test
+    void staleReclaimDeletesCreationRequestInAuthorityBatch() {
+        var fixture = new Fixture();
+        fixture.clock.advance(Duration.ofHours(2));
+        assertCleanedInAuthorityBatch(
+                fixture,
+                () ->
+                        assertTrue(
+                                await(
+                                        fixture.repository.releaseEndedReservation(
+                                                fixture.reservation.authorityKey(),
+                                                fixture.reservation.storeVersion(),
+                                                () -> false))));
+    }
+
+    @Test
+    void removingOwnerDeletesCreationRequestInAuthorityBatch() {
+        var fixture = new Fixture();
+        assertCleanedInAuthorityBatch(
+                fixture,
+                () -> assertEquals(1L, await(fixture.repository.removeAllByOwner(fixture.owner))));
+    }
+
+    private static void assertCleanedInAuthorityBatch(Fixture fixture, Runnable cleanup) {
+        assertEquals(1, fixture.creationRequestCount());
+        cleanup.run();
+        assertEquals(0, fixture.creationRequestCount());
+        assertEquals(1, fixture.provider.writes.size());
+        var mutations = fixture.provider.writes.getFirst().mutations();
+        assertTrue(mutations.contains(new ZLinkStoreDelete(fixture.requestKey())));
+        assertTrue(
+                mutations.contains(
+                        new ZLinkStoreDelete(
+                                ZLinkAuthorityKeyCodec.storeKey(
+                                        fixture.reservation.authorityKey()))));
+    }
+
+    @Test
+    void storesAuthorityForExactlyOneMiBCreationRequest() throws Exception {
+        var fixture = new Fixture();
+        // Free the pending slot taken by the fixture's own reservation.
+        fixture.complete(fixture.terminal(ZLinkCreationTerminalState.FAILED));
+        var repository = new ZLinkProviderLocationRepository(fixture.provider.delegate);
+
+        byte[] content = new byte[ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES];
+        for (int index = 0; index < content.length; index++) {
+            content[index] = (byte) (index * 31 + 7);
+        }
+        byte[] sha256 = MessageDigest.getInstance("SHA-256").digest(content);
+        var request =
+                new ZLinkObjectReservationRequest(
+                        ZLinkPlacementObjectKind.ACTOR,
+                        ZLinkAuthorityKeyCodec.actor("one-mib"),
+                        "actor",
+                        content,
+                        new ZLinkMeshNodeDescriptorKey(
+                                fixture.descriptor.meshName(), fixture.descriptor.rid()),
+                        fixture.descriptor.lifecycleGeneration(),
+                        fixture.owner,
+                        fixture.payload("one-mib", false),
+                        ZLinkPlacementCapacityBundle.actor(1));
+
+        var reserved =
+                assertInstanceOf(
+                        ZLinkObjectReserved.class, await(repository.reserve(request, () -> false)));
+        var stored =
+                assertInstanceOf(
+                        ZLinkAuthoritySnapshot.class,
+                        await(repository.read(request.authorityKey(), () -> false)));
+        var pending = stored.pendingCreation().orElseThrow();
+        assertEquals(content.length, pending.requestEncodedSize());
+        assertArrayEquals(sha256, pending.requestSha256());
+        assertEquals("record-v1", pending.requestContentReference());
+        var recordKey = ZLinkOpaqueRecordKey.of("creation-request", pending.reservationId());
+        var record =
+                assertInstanceOf(
+                                ZLinkStoreReadFound.class,
+                                await(fixture.provider.delegate.read(recordKey, () -> false)))
+                        .value();
+        assertArrayEquals(content, record.bytes());
+        assertEquals(
+                ZLinkObjectCommitResult.COMMITTED,
+                await(
+                        repository.commit(
+                                reserved.reservation(),
+                                fixture.payload("one-mib", true),
+                                () -> false)));
+        var committed =
+                assertInstanceOf(
+                        ZLinkAuthoritySnapshot.class,
+                        await(repository.read(request.authorityKey(), () -> false)));
+        assertTrue(committed.pendingCreation().isEmpty());
+    }
+
+    // Location runtime §3.2 (PM decision 12-11 #19-2): the whole authority record value must fit
+    // the
+    // Store value limit; over it, the request is a caller error and nothing is written.
+    @Test
+    void authorityRecordOverTheStoreValueLimitIsRejectedAsCallerErrorWithoutWriting() {
+        var fixture = new Fixture();
+        fixture.complete(fixture.terminal(ZLinkCreationTerminalState.FAILED));
+        fixture.provider.writes.clear();
+        // base64 expands the payload by 4/3, so 800000 bytes encode to more than 1 MiB.
+        var oversized = authorityRequest(fixture, "authority-over-limit", new byte[800_000]);
+
+        var failure =
+                assertThrows(
+                        CompletionException.class,
+                        () -> await(fixture.repository.reserve(oversized, () -> false)));
+        assertInstanceOf(IllegalArgumentException.class, failure.getCause());
+        assertTrue(fixture.provider.writes.isEmpty());
+        assertInstanceOf(
+                ZLinkAuthorityMissing.class,
+                await(fixture.repository.read(oversized.authorityKey(), () -> false)));
+    }
+
+    @Test
+    void authorityRecordWithinTheStoreValueLimitIsReserved() {
+        var fixture = new Fixture();
+        fixture.complete(fixture.terminal(ZLinkCreationTerminalState.FAILED));
+        var request = authorityRequest(fixture, "authority-within-limit", new byte[700_000]);
+
+        assertInstanceOf(
+                ZLinkObjectReserved.class, await(fixture.repository.reserve(request, () -> false)));
+    }
+
+    private static ZLinkObjectReservationRequest authorityRequest(
+            Fixture fixture, String actorId, byte[] creatingPayload) {
+        return new ZLinkObjectReservationRequest(
+                ZLinkPlacementObjectKind.ACTOR,
+                ZLinkAuthorityKeyCodec.actor(actorId),
+                "actor",
+                new byte[] {1},
+                new ZLinkMeshNodeDescriptorKey(
+                        fixture.descriptor.meshName(), fixture.descriptor.rid()),
+                fixture.descriptor.lifecycleGeneration(),
+                fixture.owner,
+                creatingPayload,
+                ZLinkPlacementCapacityBundle.actor(1));
+    }
+
     private static <T> T await(CompletionStage<T> stage) {
         return stage.toCompletableFuture().join();
     }
@@ -628,6 +878,7 @@ final class ZLinkProviderCreationTerminalTest {
         final ZLinkLocationOwnerToken owner;
         final ZLinkMeshNodeDescriptor descriptor;
         ZLinkObjectReservation reservation;
+        final ZLinkStoreWriteRequest reservationWrite;
 
         final ZLinkPlacementObjectKind objectKind;
 
@@ -688,7 +939,25 @@ final class ZLinkProviderCreationTerminalTest {
                                     ZLinkObjectReserved.class,
                                     await(repository.reserve(request("actor"), () -> false)))
                             .reservation();
+            reservationWrite = provider.writes.getLast();
             provider.writes.clear();
+        }
+
+        ZLinkStoreKey requestKey() {
+            return ZLinkOpaqueRecordKey.of("creation-request", reservation.reservationVersion());
+        }
+
+        int creationRequestCount() {
+            return assertInstanceOf(
+                            ZLinkStoreScanPageResult.class,
+                            await(
+                                    provider.scan(
+                                            new ZLinkStoreScanRequest(
+                                                    "creation-request\0", null, 10),
+                                            () -> false)))
+                    .value()
+                    .items()
+                    .size();
         }
 
         ZLinkStoreKey capacityKey(String state) {
@@ -711,9 +980,13 @@ final class ZLinkProviderCreationTerminalTest {
                             ? ZLinkAuthorityKeyCodec.actor(id)
                             : ZLinkAuthorityKeyCodec.spot(id),
                     "actor",
-                    "inline-v1:test",
-                    new byte[32],
-                    4,
+                    objectKind == ZLinkPlacementObjectKind.INSTANCE_SPOT
+                            ? new byte[0]
+                            : new byte[4],
+                    objectKind == ZLinkPlacementObjectKind.INSTANCE_SPOT
+                            ? new ZLinkObjectReservationRequest.InstanceActivationContent(
+                                    "test-root", new byte[32], 4)
+                            : null,
                     new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                     descriptor.lifecycleGeneration(),
                     owner,
@@ -729,17 +1002,34 @@ final class ZLinkProviderCreationTerminalTest {
 
         private byte[] payload(String id, boolean ready) {
             if (objectKind == ZLinkPlacementObjectKind.ACTOR) {
-                return new ZLinkActorAuthorityPayloadCodec().encode(
-                        ready ? ZLinkActorAuthorityPayloadCodec.State.READY
-                                : ZLinkActorAuthorityPayloadCodec.State.CREATING,
-                        "actor", id, "entry", 1, 1, owner.ownerId(), owner.leaseGeneration(),
-                        descriptor.meshName(), descriptor.rid(), descriptor.lifecycleGeneration());
+                return new ZLinkActorAuthorityPayloadCodec()
+                        .encode(
+                                ready
+                                        ? ZLinkActorAuthorityPayloadCodec.State.READY
+                                        : ZLinkActorAuthorityPayloadCodec.State.CREATING,
+                                "actor",
+                                id,
+                                "entry",
+                                1,
+                                1,
+                                owner.ownerId(),
+                                owner.leaseGeneration(),
+                                descriptor.meshName(),
+                                descriptor.rid(),
+                                descriptor.lifecycleGeneration());
             }
-            return new ZLinkServiceAuthorityPayloadCodec().encodeUser(
-                    ready ? ZLinkServiceAuthorityPayloadCodec.State.READY
-                            : ZLinkServiceAuthorityPayloadCodec.State.CREATING,
-                    "actor", id, owner.ownerId(), owner.leaseGeneration(), descriptor.meshName(),
-                    descriptor.rid(), descriptor.lifecycleGeneration());
+            return new ZLinkServiceAuthorityPayloadCodec()
+                    .encodeUser(
+                            ready
+                                    ? ZLinkServiceAuthorityPayloadCodec.State.READY
+                                    : ZLinkServiceAuthorityPayloadCodec.State.CREATING,
+                            "actor",
+                            id,
+                            owner.ownerId(),
+                            owner.leaseGeneration(),
+                            descriptor.meshName(),
+                            descriptor.rid(),
+                            descriptor.lifecycleGeneration());
         }
 
         ZLinkCreationOperationTerminal terminal(ZLinkCreationTerminalState state) {
@@ -796,7 +1086,8 @@ final class ZLinkProviderCreationTerminalTest {
                 ZLinkStoreWriteRequest request,
                 systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
             for (var mutation : request.mutations()) {
-                if (mutation instanceof ZLinkStorePut put && put.bytes().length > 1024 * 1024) {
+                if (mutation instanceof ZLinkStorePut put
+                        && put.bytes().length > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
                     throw new IllegalArgumentException("provider value exceeds 1 MiB");
                 }
             }

@@ -1,11 +1,12 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
+
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.io.IOException;
@@ -30,12 +31,13 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
             long applicationVersion,
             List<ZLinkSpotRetireControl.ParticipantFence> participants) {
         return encodePayload(
-                request,
-                relocationId,
-                expectedAuthorityOwnerGeneration,
-                applicationVersion,
-                participants,
-                List.of()).bytes();
+                        request,
+                        relocationId,
+                        expectedAuthorityOwnerGeneration,
+                        applicationVersion,
+                        participants,
+                        List.of())
+                .bytes();
     }
 
     static ZLinkServiceRelocationEnvelopeCodec.StreamPayload encodePayload(
@@ -89,15 +91,20 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
 
         try {
             boolean instance = request.spotKind() == ZLinkPlacementObjectKind.INSTANCE_SPOT;
-            var object = new ZLinkCanonicalRelocationProtocol.ObjectFence(
-                    instance
-                            ? ZLinkPlacementObjectKind.INSTANCE_SPOT
-                            : ZLinkPlacementObjectKind.USER_SPOT,
-                    request.spotId(), instance ? request.spotStableType() : "",
-                    request.objectGeneration(), instance ? 0 : expectedAuthorityOwnerGeneration);
-            var writer = new ZLinkServiceRelocationEnvelopeCodec.Writer(
-                    ZLinkCanonicalRelocationProtocol.generatedId(relocationId),
-                    ZLinkCanonicalRelocationProtocol.generatedObject(object), applicationVersion);
+            var object =
+                    new ZLinkCanonicalRelocationProtocol.ObjectFence(
+                            instance
+                                    ? ZLinkPlacementObjectKind.INSTANCE_SPOT
+                                    : ZLinkPlacementObjectKind.USER_SPOT,
+                            request.spotId(),
+                            instance ? request.spotStableType() : "",
+                            request.objectGeneration(),
+                            instance ? 0 : expectedAuthorityOwnerGeneration);
+            var writer =
+                    new ZLinkServiceRelocationEnvelopeCodec.Writer(
+                            ZLinkCanonicalRelocationProtocol.generatedId(relocationId),
+                            ZLinkCanonicalRelocationProtocol.generatedObject(object),
+                            applicationVersion);
             for (int index = 0; index < inventory.size(); index++) {
                 var participant = inventory.get(index);
                 byte[] state;
@@ -114,7 +121,8 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
                 writer.writeJournal(entry.participantId(), entry.sequence(), entry.record());
             }
             for (var value : timers) {
-                ZLinkSpotTimerRelocationEnvelope.writeRegistration(writer, value.participantId(), value.timer());
+                ZLinkSpotTimerRelocationEnvelope.writeRegistration(
+                        writer, value.participantId(), value.timer());
             }
             for (var value : pendingTimers) {
                 ZLinkSpotTimerRelocationEnvelope.writePendingTick(
@@ -307,8 +315,7 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
     }
 
     private record Journal(long participantId, long sequence, WireRecord record) {
-        private Journal {
-        }
+        private Journal {}
     }
 
     private record PendingTimer(

@@ -6,9 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { zlink } from '../../packages/framework/src/runtime/protocol/generated/service-wire-v1';
-import {
-  ServiceWireValidationError
-} from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
+import { ServiceWireValidationError } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import { ZLinkSpotKind } from '../../packages/framework/src/contracts';
 import { ServiceMaintenanceRuntime } from '../../packages/framework/src/runtime/foundation/service-maintenance-runtime';
 import { ServiceMailbox } from '../../packages/framework/src/runtime/foundation/service-mailbox';
@@ -61,8 +59,10 @@ import {
 } from '../../packages/framework/src/runtime/routing-id';
 
 import { decodeServiceWireRecord } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
-const readSessionSeal = (bytes: Uint8Array) => projectSessionRelocationSeal(decodeServiceWireRecord([bytes]).value);
-const readMaintenanceAck = (bytes: Uint8Array) => projectMaintenanceReplyRelayAck(decodeServiceWireRecord([bytes]).value);
+const readSessionSeal = (bytes: Uint8Array) =>
+  projectSessionRelocationSeal(decodeServiceWireRecord([bytes]).value);
+const readMaintenanceAck = (bytes: Uint8Array) =>
+  projectMaintenanceReplyRelayAck(decodeServiceWireRecord([bytes]).value);
 
 test('stateful service wire separates opaque routing IDs from canonical UTF-8 text', () => {
   const fixture = JSON.parse(
@@ -234,10 +234,16 @@ const frozenSources = [
   { case_1: frozenSourceBase },
   { case_2: { ...frozenSourceBase, sourceSpotId: 'spot-s' } },
   { case_3: { ...frozenSourceBase, sourceActorId: 'actor-s', sourceActorObjectGeneration: 3n } },
-  { case_4: {
-    ...frozenSourceBase, sourceActorId: 'actor-s', sourceActorObjectGeneration: 3n,
-    sourceSessionRid: Buffer.from('session-s'), sourceBindingGeneration: 10n, sourceSessionSequence: 11n
-  } }
+  {
+    case_4: {
+      ...frozenSourceBase,
+      sourceActorId: 'actor-s',
+      sourceActorObjectGeneration: 3n,
+      sourceSessionRid: Buffer.from('session-s'),
+      sourceBindingGeneration: 10n,
+      sourceSessionSequence: 11n
+    }
+  }
 ];
 const frozenPayloadDescriptor = { contentType: 'application/json', packetName: 'Packet' };
 const frozenRoute = {
@@ -258,14 +264,20 @@ function frozenRecord(
   body: Record<string, unknown>,
   metadata = false
 ): Buffer {
-  return encodeSavedWork({
-    source: frozenSources[sourceKind - 1],
-    operationKind,
-    operationId: operationKind === undefined && recordKind !== 5 && recordKind !== 9 ? undefined : { high: 0n, low: operationLow },
-    replyRoute,
-    body: { [`case_${recordKind}`]: body },
-    metadata: metadata ? { items: [{ key: 'trace', value: 'abc' }] } : undefined
-  }, body.payloadDescriptor === undefined ? Buffer.alloc(0) : Buffer.of(1, 2));
+  return encodeSavedWork(
+    {
+      source: frozenSources[sourceKind - 1],
+      operationKind,
+      operationId:
+        operationKind === undefined && recordKind !== 5 && recordKind !== 9
+          ? undefined
+          : { high: 0n, low: operationLow },
+      replyRoute,
+      body: { [`case_${recordKind}`]: body },
+      metadata: metadata ? { items: [{ key: 'trace', value: 'abc' }] } : undefined
+    },
+    body.payloadDescriptor === undefined ? Buffer.alloc(0) : Buffer.of(1, 2)
+  );
 }
 
 test('canonical frozen-record closed union validates all 14 bodies and bound-session request identity', () => {
@@ -283,32 +295,108 @@ test('canonical frozen-record closed union validates all 14 bodies and bound-ses
   } = zlink.framework.service.v1.MeshOperationKind;
   const writerVectors = [
     frozenRecord(1, 1, undefined, 0n, undefined, payload, true),
-    frozenRecord(2, 4, MESH_OPERATION_KIND_NODE_REQUEST, 1n, { case_1: { replyRouteId: 12 } }, payload, true),
+    frozenRecord(
+      2,
+      4,
+      MESH_OPERATION_KIND_NODE_REQUEST,
+      1n,
+      { case_1: { replyRouteId: 12 } },
+      payload,
+      true
+    ),
     frozenRecord(3, 2, undefined, 0n, undefined, channel, true),
-    frozenRecord(4, 3, MESH_OPERATION_KIND_CHANNEL_REQUEST, 2n, { case_2: { replyRouteId: 13 } }, channel, true),
+    frozenRecord(
+      4,
+      3,
+      MESH_OPERATION_KIND_CHANNEL_REQUEST,
+      2n,
+      { case_2: { replyRouteId: 13 } },
+      channel,
+      true
+    ),
     frozenRecord(5, 1, undefined, 3n, undefined, spot, true),
-    frozenRecord(6, 4, MESH_OPERATION_KIND_SPOT_REQUEST, 4n, { case_3: { replyRouteId: 14 } }, spot, true),
+    frozenRecord(
+      6,
+      4,
+      MESH_OPERATION_KIND_SPOT_REQUEST,
+      4n,
+      { case_3: { replyRouteId: 14 } },
+      spot,
+      true
+    ),
     frozenRecord(7, 2, undefined, 0n, undefined, { ...channel, topic: 'topic' }, true),
-    frozenRecord(8, 1, MESH_OPERATION_KIND_ACTOR_JOIN, 5n, undefined, { control: { case_1: { current: {
-      actorId: 'actor', actorObjectGeneration: 3n, membershipSpotId: 'spot', membershipSpotObjectGeneration: 4n
-    } } } }),
+    frozenRecord(8, 1, MESH_OPERATION_KIND_ACTOR_JOIN, 5n, undefined, {
+      control: {
+        case_1: {
+          current: {
+            actorId: 'actor',
+            actorObjectGeneration: 3n,
+            membershipSpotId: 'spot',
+            membershipSpotObjectGeneration: 4n
+          }
+        }
+      }
+    }),
     frozenRecord(9, 3, undefined, 6n, undefined, actor, true),
-    frozenRecord(10, 4, MESH_OPERATION_KIND_ACTOR_REQUEST, 7n, { case_4: { replyRouteId: 15 } }, actor, true),
-    frozenRecord(11, 1, MESH_OPERATION_KIND_ACTOR_REQUEST, 8n, { case_4: { replyRouteId: 16 } }, { ...payload, terminalResult: 1 }),
-    frozenRecord(12, 1, undefined, 0n, undefined, { destination: { case_1: { targetNodeRid: Buffer.from('node-t') } } }),
-    frozenRecord(13, 1, undefined, 0n, undefined, { control: {
-      phase: 5, role: 2, relocation: { high: 4n, low: 5n },
-      object: { case_2: { spotId: 'spot-1', spotObjectGeneration: 9n, expectedAuthorityOwnerGeneration: 10n } },
-      terminalResult: 1
-    } }),
-    frozenRecord(14, 2, MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST, 9n, { case_5: { replyRouteId: 17 } }, {
-      ...payload, sourceNodeGeneration: 8n, operationKind: 3,
-      route: { case_2: {
-        targetNodeRid: Buffer.from('node-t'), targetNodeGeneration: 5n, targetSpotId: 'spot-1',
-        targetMeshName: 'mesh', stableType: 'instance-type', targetDescriptorVersion: 'descriptor-v1',
-        deadlineUnixMs: 1000n
-      } }
-    }, true)
+    frozenRecord(
+      10,
+      4,
+      MESH_OPERATION_KIND_ACTOR_REQUEST,
+      7n,
+      { case_4: { replyRouteId: 15 } },
+      actor,
+      true
+    ),
+    frozenRecord(
+      11,
+      1,
+      MESH_OPERATION_KIND_ACTOR_REQUEST,
+      8n,
+      { case_4: { replyRouteId: 16 } },
+      { ...payload, terminalResult: 1 }
+    ),
+    frozenRecord(12, 1, undefined, 0n, undefined, {
+      destination: { case_1: { targetNodeRid: Buffer.from('node-t') } }
+    }),
+    frozenRecord(13, 1, undefined, 0n, undefined, {
+      control: {
+        phase: 5,
+        role: 2,
+        relocation: { high: 4n, low: 5n },
+        object: {
+          case_2: {
+            spotId: 'spot-1',
+            spotObjectGeneration: 9n,
+            expectedAuthorityOwnerGeneration: 10n
+          }
+        },
+        terminalResult: 1
+      }
+    }),
+    frozenRecord(
+      14,
+      2,
+      MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST,
+      9n,
+      { case_5: { replyRouteId: 17 } },
+      {
+        ...payload,
+        sourceNodeGeneration: 8n,
+        operationKind: 3,
+        route: {
+          case_2: {
+            targetNodeRid: Buffer.from('node-t'),
+            targetNodeGeneration: 5n,
+            targetSpotId: 'spot-1',
+            targetMeshName: 'mesh',
+            stableType: 'instance-type',
+            targetDescriptorVersion: 'descriptor-v1',
+            deadlineUnixMs: 1000n
+          }
+        }
+      },
+      true
+    )
   ];
   const { frozenCases } = JSON.parse(
     readFileSync('test/fixtures/frozen-record-protoc-v2.json', 'utf8')
@@ -319,10 +407,15 @@ test('canonical frozen-record closed union validates all 14 bodies and bound-ses
     const decoded = readSavedWork(record);
     assert.equal((decoded.wire.body as { selectedCase: string }).selectedCase, `case_${index + 1}`);
     assert.deepEqual(encodeSavedWork(decoded.wire, decoded.rawPayload!), record);
-    assert.throws(() => readSavedWork(record.subarray(0, -1)), { name: 'ServiceWireValidationError' });
+    assert.throws(() => readSavedWork(record.subarray(0, -1)), {
+      name: 'ServiceWireValidationError'
+    });
   }
   const boundRequest = readSavedWork(records[1]!);
-  const source = boundRequest.wire.source as { selectedCase: string; case_4: Record<string, unknown> };
+  const source = boundRequest.wire.source as {
+    selectedCase: string;
+    case_4: Record<string, unknown>;
+  };
   assert.equal(source.selectedCase, 'case_4');
   assert.equal(source.case_4.sourceActorId, 'actor-s');
   assert.equal(source.case_4.sourceActorObjectGeneration, 3n);
@@ -331,13 +424,25 @@ test('canonical frozen-record closed union validates all 14 bodies and bound-ses
   assert.equal(source.case_4.sourceSessionSequence, 11n);
   assert.equal(boundRequest.replyRouteId, 12n);
   assert.throws(
-    () => readSavedWork(encodeSavedWork({ ...boundRequest.wire, operationKind: 3 }, boundRequest.rawPayload!)),
+    () =>
+      readSavedWork(
+        encodeSavedWork({ ...boundRequest.wire, operationKind: 3 }, boundRequest.rawPayload!)
+      ),
     { name: 'ServiceWireValidationError' }
   );
   assert.throws(
-    () => readSavedWork(frozenRecord(
-      2, 4, MESH_OPERATION_KIND_NODE_REQUEST, 0n, { case_1: { replyRouteId: 12 } }, payload, true
-    )),
+    () =>
+      readSavedWork(
+        frozenRecord(
+          2,
+          4,
+          MESH_OPERATION_KIND_NODE_REQUEST,
+          0n,
+          { case_1: { replyRouteId: 12 } },
+          payload,
+          true
+        )
+      ),
     { name: 'ServiceWireValidationError' }
   );
   const { frame: frames, recordBytes } = encodeMaintenanceRelocationData({
@@ -345,12 +450,18 @@ test('canonical frozen-record closed union validates all 14 bodies and bound-ses
     relocation: { high: 4n, low: 5n },
     targetAttemptGeneration: 6n,
     coordinator: {
-      ownerId: 'coordinator', leaseGeneration: 7n, nodeRid: 'node-a',
-      nodeGeneration: 11n, expectedAuthorityStoreVersion: 'store-3'
+      ownerId: 'coordinator',
+      leaseGeneration: 7n,
+      nodeRid: 'node-a',
+      nodeGeneration: 11n,
+      expectedAuthorityStoreVersion: 'store-3'
     },
     senderRole: 'source',
     object: {
-      kind: 'userSpot', spotId: 'spot-1', objectGeneration: 9n, expectedAuthorityOwnerGeneration: 10n
+      kind: 'userSpot',
+      spotId: 'spot-1',
+      objectGeneration: 9n,
+      expectedAuthorityOwnerGeneration: 10n
     },
     frozenRecord: boundRequest
   });
@@ -463,8 +574,10 @@ test('active reply relay decoder rejects the v2 malformed vectors', () => {
   for (const entry of fixture.reject) {
     assert.throws(
       () => decodeMaintenanceReplyRelay(entry.framesHex.map((hex) => Buffer.from(hex, 'hex'))),
-      (error: unknown) => error instanceof ServiceWireValidationError &&
-        error.rule === entry.rule && error.field === 'replyRelay.failureCode'
+      (error: unknown) =>
+        error instanceof ServiceWireValidationError &&
+        error.rule === entry.rule &&
+        error.field === 'replyRelay.failureCode'
     );
   }
 });
@@ -729,10 +842,11 @@ test('relocation envelope rejects malformed root and trailing stream bytes', () 
   const malformedRoot = Buffer.from(encoded);
   // The root message must occupy the first stream record.
   malformedRoot[1] = 0;
-  assert.throws(
-    () => readRelocationStream(malformedRoot, 1n),
-    { name: 'ServiceWireValidationError', rule: 'relocation-record-header', field: 'header' }
-  );
+  assert.throws(() => readRelocationStream(malformedRoot, 1n), {
+    name: 'ServiceWireValidationError',
+    rule: 'relocation-record-header',
+    field: 'header'
+  });
   assert.throws(
     () => readRelocationStream(Buffer.concat([encoded, Buffer.of(0)]), 1n),
     /relocation-record-header/
@@ -1231,9 +1345,7 @@ async function createActorAuthority(
     key: spotKey,
     intent: {
       stableType: 'room',
-      requestContentReference: 'inline-v1:' + Buffer.from('request:room-a').toString('base64url'),
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 1n
+      requestBytes: Buffer.alloc(1, 1)
     },
     target,
     creatingPayload: Buffer.of(1),
@@ -1279,9 +1391,7 @@ async function createActorAuthority(
     key: { kind: 'actor', globalId: actorId },
     intent: {
       stableType: 'player',
-      requestContentReference: 'inline-v1:' + Buffer.from(`request:${actorId}`).toString('base64url'),
-      requestSha256: Buffer.alloc(32, 2),
-      requestEncodedSize: BigInt(payload(1n).byteLength)
+      requestBytes: payload(1n)
     },
     target,
     creatingPayload: payload(1n),
@@ -1391,9 +1501,20 @@ function relocationEnvelope(): ServiceRelocationEnvelope {
         queuedMessages: [
           {
             sequence: 1n,
-            payload: readSavedWork(frozenRecord(9, 1, undefined, 1n, undefined, {
-              targetActor: frozenActorRoute, payloadDescriptor: frozenPayloadDescriptor
-            }, true))
+            payload: readSavedWork(
+              frozenRecord(
+                9,
+                1,
+                undefined,
+                1n,
+                undefined,
+                {
+                  targetActor: frozenActorRoute,
+                  payloadDescriptor: frozenPayloadDescriptor
+                },
+                true
+              )
+            )
           }
         ],
         timers: []

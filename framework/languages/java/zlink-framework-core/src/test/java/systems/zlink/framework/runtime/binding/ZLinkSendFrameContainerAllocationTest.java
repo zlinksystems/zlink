@@ -58,7 +58,9 @@ public final class ZLinkSendFrameContainerAllocationTest {
         for (boolean metadata : new boolean[] {false, true}) {
             try (Fixture fixture = new Fixture()) {
                 fixture.sendBatch(200, metadata);
-                long[] baseline = recordContainers(ZLinkSendFrameContainerAllocationTest::baselineBatch, true);
+                long[] baseline =
+                        recordContainers(
+                                ZLinkSendFrameContainerAllocationTest::baselineBatch, true);
                 long[] actual = recordContainers(() -> fixture.sendBatch(SAMPLES, metadata), false);
                 System.out.printf(
                         "metadata=%s baselineObjects=%d actualObjects=%d baselineBytes=%d actualBytes=%d sends=%d%n",
@@ -184,7 +186,8 @@ public final class ZLinkSendFrameContainerAllocationTest {
         final ZLinkJavaRawMeshNode target = new ZLinkJavaRawMeshNode(context, "send-frames");
         final RoutingId targetId = RoutingId.from("send-frames-target");
         final AtomicReference<Throwable> receiveFailure = new AtomicReference<>();
-        final MetadataFrame metadata = ZLinkApplicationMetadata.empty().with("trace", "value").frame();
+        final MetadataFrame metadata =
+                ZLinkApplicationMetadata.empty().with("trace", "value").frame();
         volatile CountDownLatch deliveries;
         volatile java.util.Map<String, String> expectedMetadata = java.util.Map.of();
 
@@ -205,7 +208,10 @@ public final class ZLinkSendFrameContainerAllocationTest {
                         record -> {
                             try (record) {
                                 assertArrayEquals(PAYLOAD, record.parts().getFirst().toByteArray());
-                                assertEquals(expectedMetadata, ZLinkApplicationMetadata.values(record.applicationMetadata()));
+                                assertEquals(
+                                        expectedMetadata,
+                                        ZLinkApplicationMetadata.values(
+                                                record.applicationMetadata()));
                             } catch (Throwable failure) {
                                 receiveFailure.compareAndSet(null, failure);
                             } finally {
@@ -239,7 +245,10 @@ public final class ZLinkSendFrameContainerAllocationTest {
             for (int index = 0; index < count; index++) {
                 try (Message payload = Message.from(PAYLOAD)) {
                     source.spotNode()
-                            .sendToNode(targetId, included ? metadata : MetadataFrame.getDefaultInstance(), List.of(payload))
+                            .sendToNode(
+                                    targetId,
+                                    included ? metadata : MetadataFrame.getDefaultInstance(),
+                                    List.of(payload))
                             .toCompletableFuture()
                             .join();
                 }

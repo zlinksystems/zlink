@@ -1,5 +1,3 @@
-using LegacyPhase = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RelocationPhase;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Buffers.Binary;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Stream.Connector.Contracts;
@@ -16,6 +14,8 @@ using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Streams;
+using LegacyPhase = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RelocationPhase;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -1115,8 +1115,13 @@ public sealed class StandaloneActorRelocationRuntimeTests
             .Concat(new byte[sizeof(uint)])
             .ToArray();
         Assert.Throws<InvalidDataException>(() =>
-            ZLinkRelocationEnvelopeCodec.DecodeOwned(obsoleteTerminalVector, expectedStream: ((ulong)obsoleteTerminalVector.Length,
-                GeneratedRelocationCodecConformanceTests.ReferenceCrc32C(obsoleteTerminalVector)))
+            ZLinkRelocationEnvelopeCodec.DecodeOwned(
+                obsoleteTerminalVector,
+                expectedStream: (
+                    (ulong)obsoleteTerminalVector.Length,
+                    GeneratedRelocationCodecConformanceTests.ReferenceCrc32C(obsoleteTerminalVector)
+                )
+            )
         );
         Assert.Equal(
             sourceActor,
@@ -1304,10 +1309,7 @@ public sealed class StandaloneActorRelocationRuntimeTests
             owner,
             CancellationToken.None
         );
-        Assert.Equal(
-            (byte)LegacyPhase.Activating,
-            activating.Canonical!.Phase
-        );
+        Assert.Equal((byte)LegacyPhase.Activating, activating.Canonical!.Phase);
         coordinator = new ZLinkStandaloneActorRelocationProgressCoordinator(
             authorityStore,
             relocationStore,
@@ -1326,10 +1328,7 @@ public sealed class StandaloneActorRelocationRuntimeTests
             owner,
             CancellationToken.None
         );
-        Assert.Equal(
-            (byte)LegacyPhase.Activated,
-            activated.Canonical!.Phase
-        );
+        Assert.Equal((byte)LegacyPhase.Activated, activated.Canonical!.Phase);
         var activatedAuthority = Assert.IsType<ZLinkAuthorityReadResult.Found>(
             await authorityStore.ReadAuthorityAsync(participant.AuthorityKey)
         );

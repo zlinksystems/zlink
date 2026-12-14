@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
 import com.google.protobuf.ByteString;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 
@@ -42,14 +43,18 @@ final class ZLinkCanonicalRelocationTransitionOwner
 
     @Override
     public CompletionStage<ServiceWireV1.ServiceRecord> claimPrepare(
-            RoutingId source, Long requestSequence,
-            ServiceWireV1.RelocationPrepare prepare, Instant arrivedAt) {
+            RoutingId source,
+            Long requestSequence,
+            ServiceWireV1.RelocationPrepare prepare,
+            Instant arrivedAt) {
         return stateMachine.claimPrepare(source, requestSequence, prepare, arrivedAt);
     }
 
     @Override
     public CompletionStage<Void> handleRecord(
-            RoutingId source, ServiceWireV1.ServiceRecord record, byte[] payload,
+            RoutingId source,
+            ServiceWireV1.ServiceRecord record,
+            byte[] payload,
             ByteString frozenFieldBytes) {
         return stateMachine.applyRecord(source, record, payload, frozenFieldBytes);
     }
@@ -64,11 +69,15 @@ final class ZLinkCanonicalRelocationTransitionOwner
         }
 
         CompletionStage<Void> applyRecord(
-                RoutingId source, ServiceWireV1.ServiceRecord record, byte[] payload,
+                RoutingId source,
+                ServiceWireV1.ServiceRecord record,
+                byte[] payload,
                 ByteString frozenFieldBytes);
 
         CompletionStage<ServiceWireV1.ServiceRecord> claimPrepare(
-                RoutingId source, Long requestSequence,
-                ServiceWireV1.RelocationPrepare prepare, Instant arrivedAt);
+                RoutingId source,
+                Long requestSequence,
+                ServiceWireV1.RelocationPrepare prepare,
+                Instant arrivedAt);
     }
 }

@@ -1,4 +1,4 @@
-import type { ZLinkMessageMetadata } from '../Common';
+import type { Type, ZLinkMessageMetadata } from '../Common';
 import type { ZLinkRequest } from '../Handlers/Attributes';
 
 export interface ZLinkSendCall {
@@ -12,10 +12,12 @@ export interface ZLinkRequestCall {
   metadata(metadata: ZLinkMessageMetadata): this;
   timeout(timeoutMs: number): this;
   submit<TReply>(signal?: AbortSignal): ZLinkRequest<TReply>;
+  submit<TReply>(replyType: Type<TReply>, signal?: AbortSignal): ZLinkRequest<TReply>;
 }
 
 export interface ZLinkChannelRequestCall extends ZLinkRequestCall {
   yield<TReply>(signal?: AbortSignal): Promise<TReply>;
+  yield<TReply>(replyType: Type<TReply>, signal?: AbortSignal): Promise<TReply>;
 }
 
 export interface ZLinkPublishCall {

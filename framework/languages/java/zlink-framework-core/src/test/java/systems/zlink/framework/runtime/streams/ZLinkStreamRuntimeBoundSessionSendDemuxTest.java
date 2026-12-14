@@ -73,27 +73,47 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
         var index = new ZLinkStreamBindingIndex(new ZLinkStateLane());
         var deliveries = new java.util.ArrayList<List<Integer>>();
         RoutingId sessionRid = RoutingId.from("udp-session");
-        var stream = new ZLinkStreamRuntimeIngressTest.FakeStream() {
-            @Override
-            public CompletionStage<Void> sendBoundSessionPushAsync(
-                    RoutingId peer, int actorSlot, List<Message> parts, int channel, int udpGeneration) {
-                assertEquals(sessionRid, peer);
-                assertEquals(1, parts.size());
-                deliveries.add(List.of(actorSlot, channel, udpGeneration));
-                return CompletableFuture.completedFuture(null);
-            }
-        };
+        var stream =
+                new ZLinkStreamRuntimeIngressTest.FakeStream() {
+                    @Override
+                    public CompletionStage<Void> sendBoundSessionPushAsync(
+                            RoutingId peer,
+                            int actorSlot,
+                            List<Message> parts,
+                            int channel,
+                            int udpGeneration) {
+                        assertEquals(sessionRid, peer);
+                        assertEquals(1, parts.size());
+                        deliveries.add(List.of(actorSlot, channel, udpGeneration));
+                        return CompletableFuture.completedFuture(null);
+                    }
+                };
         var owner = new ZLinkSessionActorsRuntime(stream, sessionRid, null, null);
         var routes = index.forSession(owner, () -> true, stream, sessionRid);
         routes.publish("actor-a", 3, 37, 1, 17).toCompletableFuture().join();
-        assertTrue(index.submit(new ZLinkServiceM6BWireCodec.BoundSessionSend(COMMAND.actor(), 37, 0),
-                PAYLOAD).toCompletableFuture().join());
+        assertTrue(
+                index.submit(
+                                new ZLinkServiceM6BWireCodec.BoundSessionSend(
+                                        COMMAND.actor(), 37, 0),
+                                PAYLOAD)
+                        .toCompletableFuture()
+                        .join());
 
         routes.publish("actor-a", 3, 38, 2, 23).toCompletableFuture().join();
-        assertFalse(index.submit(new ZLinkServiceM6BWireCodec.BoundSessionSend(COMMAND.actor(), 37, 255),
-                PAYLOAD).toCompletableFuture().join());
-        assertTrue(index.submit(new ZLinkServiceM6BWireCodec.BoundSessionSend(COMMAND.actor(), 38, 255),
-                PAYLOAD).toCompletableFuture().join());
+        assertFalse(
+                index.submit(
+                                new ZLinkServiceM6BWireCodec.BoundSessionSend(
+                                        COMMAND.actor(), 37, 255),
+                                PAYLOAD)
+                        .toCompletableFuture()
+                        .join());
+        assertTrue(
+                index.submit(
+                                new ZLinkServiceM6BWireCodec.BoundSessionSend(
+                                        COMMAND.actor(), 38, 255),
+                                PAYLOAD)
+                        .toCompletableFuture()
+                        .join());
 
         assertEquals(List.of(List.of(1, 0, 17), List.of(2, 255, 23)), deliveries);
     }

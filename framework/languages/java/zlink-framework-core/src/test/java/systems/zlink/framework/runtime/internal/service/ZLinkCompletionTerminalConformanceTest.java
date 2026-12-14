@@ -51,8 +51,12 @@ final class ZLinkCompletionTerminalConformanceTest {
                             high,
                             low,
                             replyRoute);
-            var record = ZLinkRouteMeshApplicationWire.instance(expected, MetadataFrame.getDefaultInstance());
-            var parsed = ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(record.toByteArray()));
+            var record =
+                    ZLinkRouteMeshApplicationWire.instance(
+                            expected, MetadataFrame.getDefaultInstance());
+            var parsed =
+                    ZLinkServiceM6AWireCodec.parseRecord(
+                            java.nio.ByteBuffer.wrap(record.toByteArray()));
             ZLinkServiceM6BWireCodec.InstanceSpotMessage decoded =
                     ZLinkRouteMeshApplicationWire.instance(parsed.getInstanceSpot());
             assertEquals(high, decoded.operationHigh());

@@ -181,9 +181,10 @@ void spot_node_runtime_t::erase_local_actor_on_lane (const actor_ref_t &actor_re
     });
 }
 
-task_t<result_t<void>> cleanup_local_actor_resources (std::shared_ptr<runtime::host::mesh_node_t> native,
-                                                      std::optional<service_provider_t> services,
-                                                      actor_ref_t actor)
+task_t<result_t<void>>
+cleanup_local_actor_resources (std::shared_ptr<runtime::host::mesh_node_t> native,
+                               std::optional<service_provider_t> services,
+                               actor_ref_t actor)
 {
     if (services) {
         if (auto gateway = services->get<actor_gateway_runtime_t> ()) {

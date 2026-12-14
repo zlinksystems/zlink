@@ -44,7 +44,11 @@ import {
   type ServiceNodeDescriptor,
   type ServicePeerAdmissionExpectation
 } from './service-topology-registry';
-import { ServiceWireCommand, ServiceWireFrameworkErrorCode, serviceWireCase } from './service-wire-constants';
+import {
+  ServiceWireCommand,
+  ServiceWireFrameworkErrorCode,
+  serviceWireCase
+} from './service-wire-constants';
 import { ServiceWireProtocolError, type ServiceApplicationPayload } from './service-wire-m6a-codec';
 import { decodeStatefulReply, encodeStatefulReply } from './service-stateful-wire-codec';
 import {
@@ -521,7 +525,10 @@ export class RawServiceMeshRuntime {
     const pending = this.operations.register(Number(remaining));
     const check = () => {
       if (this.isPeerRouteReady(nodeRoutingId, lifecycleGeneration)) {
-        pending.reply({ terminalResult: RequestResult.Ok, failureCode: ServiceWireFrameworkErrorCode.none });
+        pending.reply({
+          terminalResult: RequestResult.Ok,
+          failureCode: ServiceWireFrameworkErrorCode.none
+        });
       }
     };
     const unsubscribe = this.observePeerRouteChanged((rid) => {
@@ -595,8 +602,7 @@ export class RawServiceMeshRuntime {
       };
       this.controlSends.set(key, exchange);
     }
-    if (exchange.current?.() === true)
-      exchange.hello ??= this.topology.localDescriptor();
+    if (exchange.current?.() === true) exchange.hello ??= this.topology.localDescriptor();
     return exchange;
   }
 
@@ -860,7 +866,10 @@ export class RawServiceMeshRuntime {
       ? {
           kind: 'knownButNotReady',
           submitResult: SubmitResult.NotConnected,
-          requestResult: { terminalResult: RequestResult.NotConnected, failureCode: ServiceWireFrameworkErrorCode.none }
+          requestResult: {
+            terminalResult: RequestResult.NotConnected,
+            failureCode: ServiceWireFrameworkErrorCode.none
+          }
         }
       : {
           kind: 'noMember',
@@ -1000,18 +1009,17 @@ export class RawServiceMeshRuntime {
     failureCode: number = ServiceWireFrameworkErrorCode.none
   ): void {
     if (request.localReply !== undefined) {
-      request.localReply(
-        terminalResult,
-        failureCode,
-        terminalResult === 0 ? payload : undefined
-      );
+      request.localReply(terminalResult, failureCode, terminalResult === 0 ? payload : undefined);
       return;
     }
     if (request.reply === undefined || request.correlation === undefined) {
       throw new TypeError('Reply requires a request mailbox record.');
     }
     const header = encodeStatefulReply(
-      request.correlation, terminalResult, failureCode, undefined,
+      request.correlation,
+      terminalResult,
+      failureCode,
+      undefined,
       terminalResult === 0 ? payload : undefined
     );
     request.reply(terminalResult === 0 ? [header, payload.payload] : [header]);
@@ -1261,7 +1269,8 @@ export class RawServiceMeshRuntime {
     const request = received.requestSeq !== undefined;
     const correlation = wire === undefined ? undefined : serviceRecordCorrelation(wire);
     const command = wire === undefined ? undefined : serviceRecordCommand(wire);
-    const replied = peerAdmitted && request && correlation !== undefined && received.reply !== undefined;
+    const replied =
+      peerAdmitted && request && correlation !== undefined && received.reply !== undefined;
     if (replied) {
       received.reply!([
         encodeStatefulReply(
@@ -1289,9 +1298,9 @@ export class RawServiceMeshRuntime {
         error instanceof ServiceWireValidationError ||
         error instanceof RouteMeshCategoryError
       ) {
-        const peerAdmitted = this.topology.claimIngress(
-          received.sourceRid, received.routeGeneration, false
-        ) !== undefined;
+        const peerAdmitted =
+          this.topology.claimIngress(received.sourceRid, received.routeGeneration, false) !==
+          undefined;
         const wire = error instanceof ServiceWireParseError ? undefined : error.record;
         return this.reportProtocolError(received, wire, peerAdmitted);
       }
@@ -1511,7 +1520,11 @@ export class RawServiceMeshRuntime {
   ): Promise<RawServicePumpResult> {
     if (record.command === ServiceWireCommand.livenessProbe) {
       const { probeId } = record.wire.livenessProbe as { probeId: bigint };
-      const ack = this.liveness.acknowledgeProbe(received.sourceRid, received.routeGeneration, probeId);
+      const ack = this.liveness.acknowledgeProbe(
+        received.sourceRid,
+        received.routeGeneration,
+        probeId
+      );
       if (ack === undefined) return 'protocolError';
       const sent = await this.sendControl(received.sourceRid, ServiceWireCommand.livenessAck, [
         encodeServiceRecord(livenessAckCommand, { probeId: ack.probeId })
@@ -1533,7 +1546,8 @@ export class RawServiceMeshRuntime {
     const { command, wire } = header;
     if (isBareInfrastructureControl(command)) {
       const ingress: RawServiceIngressRecord = {
-        command, wire,
+        command,
+        wire,
         parts: received.parts,
         sourceRoutingId: received.sourceRid,
         sourceNodeGeneration,
@@ -1545,7 +1559,11 @@ export class RawServiceMeshRuntime {
       return accepted ? 'infrastructure' : 'dropped';
     }
     if (!isApplicationEnvelopeCommand(command)) return 'protocolError';
-    const name = wire.command as typeof nodeSendCommand | typeof nodeRequestCommand | typeof channelSendCommand | typeof channelRequestCommand;
+    const name = wire.command as
+      | typeof nodeSendCommand
+      | typeof nodeRequestCommand
+      | typeof channelSendCommand
+      | typeof channelRequestCommand;
     const { channelName, correlation, payloadDescriptor } = wire[name] as {
       channelName?: string;
       correlation?: bigint;
@@ -1554,7 +1572,14 @@ export class RawServiceMeshRuntime {
     const owner = channelName === undefined ? this.nodeMailboxOwner : `channel:${channelName}`;
     const job = applicationJobOwner.acquire('application');
     return job instanceof Promise
-      ? this.enqueuePendingOrdinaryRecord(job, received, owner, correlation, command, payloadDescriptor)
+      ? this.enqueuePendingOrdinaryRecord(
+          job,
+          received,
+          owner,
+          correlation,
+          command,
+          payloadDescriptor
+        )
       : this.enqueueOrdinaryRecord(received, owner, correlation, command, payloadDescriptor, job);
   }
 
@@ -1687,9 +1712,7 @@ export class RawServiceMeshRuntime {
     if (admissionDue)
       for (const nodeRoutingId of this.selectedRoutes.keys()) void this.announcePeer(nodeRoutingId);
     for (const probe of result.probes) {
-      const parts = [
-        encodeServiceRecord(livenessProbeCommand, { probeId: probe.probeId })
-      ];
+      const parts = [encodeServiceRecord(livenessProbeCommand, { probeId: probe.probeId })];
       this.startControlSend(probe.nodeRoutingId, ServiceWireCommand.livenessProbe, () =>
         this.submitControl(probe.nodeRoutingId, parts)
       );

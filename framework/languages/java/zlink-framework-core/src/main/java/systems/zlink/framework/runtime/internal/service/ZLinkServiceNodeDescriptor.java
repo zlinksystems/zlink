@@ -30,7 +30,8 @@ public record ZLinkServiceNodeDescriptor(
      * revision string. Other runtimes reject v12-only descriptors before publishing a RouteMesh
      * peer.
      */
-    public static final String REQUIRED_CAPABILITY = ServiceWireValidator.CONSTANTS.requiredCapability;
+    public static final String REQUIRED_CAPABILITY =
+            ServiceWireValidator.CONSTANTS.requiredCapability;
 
     /**
      * Shared admission identity of the plaintext ROUTER transport. The MeshNode socket exposes no

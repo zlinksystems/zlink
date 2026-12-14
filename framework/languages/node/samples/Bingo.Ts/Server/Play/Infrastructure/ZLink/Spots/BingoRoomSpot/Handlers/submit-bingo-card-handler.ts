@@ -3,7 +3,7 @@ import { BingoRoomSpot } from '../bingo-room-spot';
 import { PlayerActor } from '../../../Actors/player-actor';
 import { PacketNames } from '../../../../../../../Shared/Contracts/messages';
 import type { ZLinkMessageContext, ZLinkSpotActorRequestHandler } from '@zlink-systems/framework';
-import type {
+import {
   SubmitBingoCardReq,
   SubmitBingoCardRes
 } from '../../../../../../../Shared/Contracts/messages';
@@ -19,6 +19,8 @@ class SubmitBingoCardHandler implements ZLinkSpotActorRequestHandler<
   SubmitBingoCardReq,
   SubmitBingoCardRes
 > {
+  static readonly messageType = () => SubmitBingoCardReq;
+
   async handle(
     spot: BingoRoomSpot,
     actor: PlayerActor,

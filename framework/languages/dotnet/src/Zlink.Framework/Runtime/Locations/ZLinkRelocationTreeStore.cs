@@ -68,16 +68,20 @@ internal static partial class ZLinkRelocationTreeStore
                 .ConfigureAwait(false);
 
         ArraySegment<byte> contiguous = default;
-        var path = envelope.CanonicalLogicalStream.IsSingleSegment
+        var path =
+            envelope.CanonicalLogicalStream.IsSingleSegment
             && envelope.CanonicalLogicalStream.Length is > 0 and <= ChunkBytes
             && MemoryMarshal.TryGetArray(envelope.CanonicalLogicalStream.First, out contiguous)
-            ? null
-            : Path.GetTempFileName();
+                ? null
+                : Path.GetTempFileName();
         try
         {
             await using Stream input = path is null
                 ? new MemoryStream(
-                    contiguous.Array!, contiguous.Offset, contiguous.Count, writable: false
+                    contiguous.Array!,
+                    contiguous.Offset,
+                    contiguous.Count,
+                    writable: false
                 )
                 : new FileStream(
                     path,
@@ -234,15 +238,24 @@ internal static partial class ZLinkRelocationTreeStore
         {
             var entry = manifest.Chunks[0];
             var chunk = await ReadChunkAsync(store, entry, cancellationToken).ConfigureAwait(false);
-            if (ZLinkRelocationEnvelopeCodec.IsVersionedEnvelope(chunk.Data.Span)
-                && entry.ChecksumCrc32c != manifest.LogicalChecksumCrc32c)
+            if (
+                ZLinkRelocationEnvelopeCodec.IsVersionedEnvelope(chunk.Data.Span)
+                && entry.ChecksumCrc32c != manifest.LogicalChecksumCrc32c
+            )
                 throw DataLost("Relocation logical stream checksum is invalid.");
             try
             {
-                return CreateReadResult(manifest, ZLinkRelocationEnvelopeCodec.DecodeOwned(
-                    chunk.Data, manifest.InventoryDigest, (manifest.LogicalLength, manifest.LogicalChecksumCrc32c)));
+                return CreateReadResult(
+                    manifest,
+                    ZLinkRelocationEnvelopeCodec.DecodeOwned(
+                        chunk.Data,
+                        manifest.InventoryDigest,
+                        (manifest.LogicalLength, manifest.LogicalChecksumCrc32c)
+                    )
+                );
             }
-            catch (Exception error) when (error is InvalidDataException or EndOfStreamException or OverflowException)
+            catch (Exception error)
+                when (error is InvalidDataException or EndOfStreamException or OverflowException)
             {
                 throw DataLost("Relocation logical stream is malformed.", error);
             }
@@ -283,7 +296,9 @@ internal static partial class ZLinkRelocationTreeStore
                         if (chunk.Order != manifest.Chunks[firstIndex + index].Order)
                             throw DataLost("Relocation chunk completion order is invalid.");
                         if (firstIndex == 0 && index == 0)
-                            versioned = ZLinkRelocationEnvelopeCodec.IsVersionedEnvelope(chunk.Data.Span);
+                            versioned = ZLinkRelocationEnvelopeCodec.IsVersionedEnvelope(
+                                chunk.Data.Span
+                            );
                         if (versioned)
                             ZLinkCrc32C.Append(ref crcState, chunk.Data.Span);
                         length = checked(length + (uint)chunk.Data.Length);
@@ -295,7 +310,10 @@ internal static partial class ZLinkRelocationTreeStore
                 }
                 await output.FlushAsync(cancellationToken).ConfigureAwait(false);
             }
-            if (versioned && (length != manifest.LogicalLength || ~crcState != manifest.LogicalChecksumCrc32c))
+            if (
+                versioned
+                && (length != manifest.LogicalLength || ~crcState != manifest.LogicalChecksumCrc32c)
+            )
                 throw DataLost("Relocation logical stream checksum is invalid.");
 
             ZLinkRelocationEnvelope envelope;
@@ -309,10 +327,15 @@ internal static partial class ZLinkRelocationTreeStore
                     FileOptions.SequentialScan
                 )
             )
-                envelope = ZLinkRelocationEnvelopeCodec.Decode(input, manifest.InventoryDigest, (manifest.LogicalLength, manifest.LogicalChecksumCrc32c));
+                envelope = ZLinkRelocationEnvelopeCodec.Decode(
+                    input,
+                    manifest.InventoryDigest,
+                    (manifest.LogicalLength, manifest.LogicalChecksumCrc32c)
+                );
             return CreateReadResult(manifest, envelope);
         }
-        catch (Exception error) when (error is InvalidDataException or EndOfStreamException or OverflowException)
+        catch (Exception error)
+            when (error is InvalidDataException or EndOfStreamException or OverflowException)
         {
             throw DataLost("Relocation logical stream is malformed.", error);
         }
@@ -537,13 +560,15 @@ internal static partial class ZLinkRelocationTreeStore
             InventoryDigestSha256 = ByteString.CopyFrom(inventoryDigest),
             Chunks = new(),
         };
-        body.Chunks.Items.AddRange(chunks.Select(static entry => new Pb.RelocationChunkEntryV1
-        {
-            Order = entry.Order,
-            Reference = entry.Reference,
-            Length = entry.Length,
-            ChecksumCrc32C = entry.ChecksumCrc32c,
-        }));
+        body.Chunks.Items.AddRange(
+            chunks.Select(static entry => new Pb.RelocationChunkEntryV1
+            {
+                Order = entry.Order,
+                Reference = entry.Reference,
+                Length = entry.Length,
+                ChecksumCrc32C = entry.ChecksumCrc32c,
+            })
+        );
         if (ServiceWireValidator.Validate(body) is { } error)
             throw ZLinkServiceDurableEnvelope.InvalidRecord(format, error);
         return ZLinkServiceDurableEnvelope.Encode(format, body);
@@ -555,11 +580,16 @@ internal static partial class ZLinkRelocationTreeStore
         Pb.RelocationManifestV2 body;
         try
         {
-            body = ZLinkServiceDurableEnvelope.Decode(format, encoded, Pb.RelocationManifestV2.Parser);
+            body = ZLinkServiceDurableEnvelope.Decode(
+                format,
+                encoded,
+                Pb.RelocationManifestV2.Parser
+            );
             if (ServiceWireValidator.Validate(body) is { } error)
                 throw ZLinkServiceDurableEnvelope.InvalidRecord(format, error);
         }
-        catch (Exception error) when (error is InvalidDataException or InvalidProtocolBufferException)
+        catch (Exception error)
+            when (error is InvalidDataException or InvalidProtocolBufferException)
         {
             throw DataLost("Relocation manifest frame is invalid.", error);
         }
@@ -574,14 +604,27 @@ internal static partial class ZLinkRelocationTreeStore
             var entry = entries[index];
             if (entry.Order != (uint)index)
                 throw DataLost("Relocation manifest chunk order is invalid.");
-            if (entry.Length > ChunkBytes || index < chunks.Length - 1 && entry.Length != ChunkBytes)
+            if (
+                entry.Length > ChunkBytes
+                || index < chunks.Length - 1 && entry.Length != ChunkBytes
+            )
                 throw DataLost("Relocation manifest chunk length is invalid.");
             total = checked(total + entry.Length);
-            chunks[index] = new ChunkEntry(entry.Order, entry.Reference, entry.Length, entry.ChecksumCrc32C);
+            chunks[index] = new ChunkEntry(
+                entry.Order,
+                entry.Reference,
+                entry.Length,
+                entry.ChecksumCrc32C
+            );
         }
         if (total != body.TotalLength)
             throw DataLost("Relocation manifest length is invalid.");
-        return new Manifest(body.TotalLength, body.TotalChecksumCrc32C, body.InventoryDigestSha256.Memory, chunks);
+        return new Manifest(
+            body.TotalLength,
+            body.TotalChecksumCrc32C,
+            body.InventoryDigestSha256.Memory,
+            chunks
+        );
     }
 
     private static byte[] EncodeChunk(uint order, ReadOnlyMemory<byte> data)
@@ -603,11 +646,16 @@ internal static partial class ZLinkRelocationTreeStore
         Pb.RelocationDataChunkV2 body;
         try
         {
-            body = ZLinkServiceDurableEnvelope.Decode(format, encoded.Span, Pb.RelocationDataChunkV2.Parser);
+            body = ZLinkServiceDurableEnvelope.Decode(
+                format,
+                encoded.Span,
+                Pb.RelocationDataChunkV2.Parser
+            );
             if (ServiceWireValidator.Validate(body) is { } error)
                 throw ZLinkServiceDurableEnvelope.InvalidRecord(format, error);
         }
-        catch (Exception error) when (error is InvalidDataException or InvalidProtocolBufferException)
+        catch (Exception error)
+            when (error is InvalidDataException or InvalidProtocolBufferException)
         {
             throw DataLost("Relocation chunk frame is invalid.", error);
         }
@@ -696,8 +744,10 @@ internal static partial class ZLinkRelocationTreeStore
         return result;
     }
 
-    private static ZLinkRelocationDataLostException DataLost(string message, Exception? error = null) =>
-        new(message, error);
+    private static ZLinkRelocationDataLostException DataLost(
+        string message,
+        Exception? error = null
+    ) => new(message, error);
 
     private sealed record Manifest(
         ulong LogicalLength,

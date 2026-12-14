@@ -1,7 +1,8 @@
 package systems.zlink.framework.runtime.internal.backend;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 
 import org.junit.jupiter.api.Test;
 
@@ -116,10 +117,12 @@ class ZLinkBackendRequestResultTest {
         //  failureCode 0 (absent) falls back to the coarse terminal.
         assertEquals(
                 ZLinkFrameworkErrorKind.UNAVAILABLE,
-                ZLinkBackendRequestResult.CONFLICT.toFrameworkErrorKind(FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE));
+                ZLinkBackendRequestResult.CONFLICT.toFrameworkErrorKind(
+                        FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE));
         assertEquals(
                 ZLinkFrameworkErrorKind.NOT_FOUND,
-                ZLinkBackendRequestResult.NOT_FOUND.toFrameworkErrorKind(FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE));
+                ZLinkBackendRequestResult.NOT_FOUND.toFrameworkErrorKind(
+                        FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE));
     }
 
     @Test
@@ -134,11 +137,12 @@ class ZLinkBackendRequestResultTest {
                 ZLinkBackendRequestResult.fromWireTerminal(107)
                         .toFrameworkErrorKind(
                                 FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE)); // conflict +
-                                                                                    // spotGenerationStale
+        // spotGenerationStale
         assertEquals(
                 ZLinkFrameworkErrorKind.INVALID_OPERATION,
                 ZLinkBackendRequestResult.fromWireTerminal(110)
-                        .toFrameworkErrorKind(FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE)); // invalidArgument
+                        .toFrameworkErrorKind(
+                                FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE)); // invalidArgument
         assertEquals(
                 ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                 ZLinkBackendRequestResult.fromWireTerminal(101)
@@ -146,12 +150,16 @@ class ZLinkBackendRequestResultTest {
         assertEquals(
                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                 ZLinkBackendRequestResult.fromWireTerminal(108)
-                        .toFrameworkErrorKind(FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE)); // busy: remote queue -> Unavailable
+                        .toFrameworkErrorKind(
+                                FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE)); // busy: remote queue ->
+        // Unavailable
         //  A generic conflict terminal carrying a remote-queue fine code stays
         //  Unavailable rather than collapsing.
         assertEquals(
                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                 ZLinkBackendRequestResult.fromWireTerminal(107)
-                        .toFrameworkErrorKind(FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE)); // conflict + workerQueueFull
+                        .toFrameworkErrorKind(
+                                FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE)); // conflict +
+        // workerQueueFull
     }
 }

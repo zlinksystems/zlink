@@ -15,7 +15,8 @@ inline service::v1::ServiceRecord decode_service_control (std::span<const std::u
     return record;
 }
 
-inline runtime::protocol::bound_session_bind_t decode_bound_session_bind (std::span<const std::uint8_t> bytes)
+inline runtime::protocol::bound_session_bind_t
+decode_bound_session_bind (std::span<const std::uint8_t> bytes)
 {
     const auto record = decode_service_control (bytes, 1);
     if (!record.has_bound_session_bind ())
@@ -23,7 +24,8 @@ inline runtime::protocol::bound_session_bind_t decode_bound_session_bind (std::s
     return runtime::protocol::read_bound_session_bind (record.bound_session_bind ());
 }
 
-inline runtime::protocol::bound_session_close_t decode_bound_session_close (std::span<const std::uint8_t> bytes)
+inline runtime::protocol::bound_session_close_t
+decode_bound_session_close (std::span<const std::uint8_t> bytes)
 {
     const auto record = decode_service_control (bytes, 1);
     if (!record.has_bound_session_close ())
@@ -31,7 +33,8 @@ inline runtime::protocol::bound_session_close_t decode_bound_session_close (std:
     return runtime::protocol::read_bound_session_close (record.bound_session_close ());
 }
 
-inline runtime::protocol::actor_create_header_t decode_actor_create_header (std::span<const std::uint8_t> bytes)
+inline runtime::protocol::actor_create_header_t
+decode_actor_create_header (std::span<const std::uint8_t> bytes)
 {
     const auto record = decode_service_control (bytes, 1);
     if (!record.has_actor_create ())
@@ -39,15 +42,18 @@ inline runtime::protocol::actor_create_header_t decode_actor_create_header (std:
     return runtime::protocol::read_actor_create (record.actor_create ());
 }
 
-inline runtime::protocol::session_relocation_sealed_t decode_session_relocation_sealed (std::span<const std::uint8_t> bytes)
+inline runtime::protocol::session_relocation_sealed_t
+decode_session_relocation_sealed (std::span<const std::uint8_t> bytes)
 {
     const auto record = decode_service_control (bytes, 1);
     if (!record.has_session_relocation_sealed ())
-        throw runtime::protocol::service_wire_error_t ("expected session_relocation_sealed command");
+        throw runtime::protocol::service_wire_error_t (
+          "expected session_relocation_sealed command");
     return runtime::protocol::read_session_relocation_sealed (record.session_relocation_sealed ());
 }
 
-inline runtime::protocol::reply_relay_ack_t decode_reply_relay_ack (std::span<const std::uint8_t> bytes)
+inline runtime::protocol::reply_relay_ack_t
+decode_reply_relay_ack (std::span<const std::uint8_t> bytes)
 {
     const auto record = decode_service_control (bytes, 1);
     if (!record.has_reply_relay_ack ())

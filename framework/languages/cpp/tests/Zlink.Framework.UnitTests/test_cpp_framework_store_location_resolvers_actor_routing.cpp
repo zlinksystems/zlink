@@ -453,16 +453,15 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadyAuthorityWithExpiredOwnerIsUnav
       zlink::framework::authority_snapshot_t{
         .store_version = "1",
         .payload = zlink::framework::test::spot_authority_fixture (
-          {zlink::framework::placement_object_kind_t::instance_spot, "expired-spot"},
-          "play", target, false),
+          {zlink::framework::placement_object_kind_t::instance_spot, "expired-spot"}, "play",
+          target, false),
         .object_generation = 1,
         .authority_owner_generation = 1,
         .owner = owner,
-        .allocation = {
-          .state = zlink::framework::placement_allocation_state_t::active,
-          .object_kind = zlink::framework::placement_object_kind_t::instance_spot,
-          .stable_type = "play",
-          .target = target}});
+        .allocation = {.state = zlink::framework::placement_allocation_state_t::active,
+                       .object_kind = zlink::framework::placement_object_kind_t::instance_spot,
+                       .stable_type = "play",
+                       .target = target}});
     std::this_thread::sleep_for (std::chrono::milliseconds (30));
 
     store_location_resolvers_t resolvers (store);

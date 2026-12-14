@@ -1,4 +1,3 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Security.Cryptography;
@@ -9,6 +8,7 @@ using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Actors;
 
@@ -67,15 +67,15 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 : null;
         var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
         var read = await store
-            .ReadTypedAuthorityAsync(
-                key,
-                cancellationToken
-            )
+            .ReadTypedAuthorityAsync(key, cancellationToken)
             .ConfigureAwait(false);
         if (
             read is not ZLinkAuthorityReadResult.Found found
             || found.Snapshot.Allocation.State != ZLinkPlacementAllocationState.Active
-            || !ZLinkActorAuthorityPayloadCodec.TryDecode(found.Snapshot.Payload.Span, out var authority)
+            || !ZLinkActorAuthorityPayloadCodec.TryDecode(
+                found.Snapshot.Payload.Span,
+                out var authority
+            )
             || authority.State != ZLinkActorAuthorityState.Ready
             || !await HasLiveOwnerAsync(found.Snapshot, cancellationToken).ConfigureAwait(false)
         )
@@ -112,15 +112,15 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         }
         var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
         var read = await store
-            .ReadTypedAuthorityAsync(
-                key,
-                cancellationToken
-            )
+            .ReadTypedAuthorityAsync(key, cancellationToken)
             .ConfigureAwait(false);
         if (
             read is not ZLinkAuthorityReadResult.Found found
             || found.Snapshot.Allocation.State != ZLinkPlacementAllocationState.Active
-            || !ZLinkActorAuthorityPayloadCodec.TryDecode(found.Snapshot.Payload.Span, out var authority)
+            || !ZLinkActorAuthorityPayloadCodec.TryDecode(
+                found.Snapshot.Payload.Span,
+                out var authority
+            )
             || authority.State != ZLinkActorAuthorityState.Ready
             || !await HasLiveOwnerAsync(found.Snapshot, cancellationToken).ConfigureAwait(false)
         )
@@ -185,9 +185,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         if (
             snapshot.Allocation.State != ZLinkPlacementAllocationState.Active
             || snapshot.Allocation.ObjectKind != ZLinkPlacementObjectKind.Actor
-            || !ZLinkActorAuthorityPayloadCodec.TryDecode(
-                snapshot.Payload.Span, out var authority
-            )
+            || !ZLinkActorAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var authority)
             || authority.State
                 is not (ZLinkActorAuthorityState.Ready or ZLinkActorAuthorityState.Closing)
         )
@@ -404,8 +402,6 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             encoded.ContentType,
             encoded.Payload.Bytes.Span
         );
-        var applicationHash = System.Security.Cryptography.SHA256.HashData(applicationPayload);
-        var contentReference = ZLinkInlineCreationIntentCodec.Encode(applicationPayload);
         var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
         var resolver =
             runtime.Services.GetService<ZLinkStoreLocationResolvers>()
@@ -476,9 +472,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                         ZLinkPlacementObjectKind.Actor,
                         key,
                         actorType,
-                        contentReference,
-                        applicationHash,
-                        applicationPayload.Length,
+                        applicationPayload,
                         new ZLinkMeshNodeDescriptorKey(selectedMesh, target.Rid),
                         target.LifecycleGeneration,
                         owner,
@@ -648,8 +642,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         error
             is ZLinkFrameworkException
             {
-                FrameworkFailureCode: (int)
-                    Pb.FrameworkErrorCode.RouteNotConnected,
+                FrameworkFailureCode: (int)Pb.FrameworkErrorCode.RouteNotConnected,
             };
 
     private static MeshOperationId CreateOperationId()
@@ -828,7 +821,10 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         return ProjectCreateResult(completion, reply);
     }
 
-    private static ZLinkActorCreateResult ProjectCreateResult(ActorCreateCompletion completion, ZLinkMessage? reply) =>
+    private static ZLinkActorCreateResult ProjectCreateResult(
+        ActorCreateCompletion completion,
+        ZLinkMessage? reply
+    ) =>
         completion.Result switch
         {
             ActorCreateResult.Existing => new ZLinkActorCreateResult.Existing(completion.Actor),
@@ -848,8 +844,11 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
     {
         var terminal = ZLinkActorCreationTerminalCodec.DecodeRetained(record, actorId);
         var result = ZLinkActorCreationTerminalCodec.Result(terminal);
-        if (result != RequestResult.Ok
-            || ZLinkActorCreationTerminalCodec.ProjectCompletion(terminal.Creation) is not { } retained)
+        if (
+            result != RequestResult.Ok
+            || ZLinkActorCreationTerminalCodec.ProjectCompletion(terminal.Creation)
+                is not { } retained
+        )
         {
             var failure = ZLinkActorCreationTerminalCodec.FailureCode(terminal);
             var kind = ZLinkBackendSpotNodeWrapper.MapLifecycleFailure((int)result, (int)failure);
@@ -865,7 +864,11 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 : new ActorRef(retained.ActorId, retained.ObjectGeneration, meshName, targetNodeRid)
         );
         var reply = terminal.PayloadDescriptor is { } descriptor
-            ? ZLinkMessage.FromEncoded(descriptor.ContentType, terminal.Payload.Memory, runtime.Registration.Codecs)
+            ? ZLinkMessage.FromEncoded(
+                descriptor.ContentType,
+                terminal.Payload.Memory,
+                runtime.Registration.Codecs
+            )
             : null;
         return ProjectCreateResult(completion, reply);
     }

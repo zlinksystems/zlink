@@ -1,10 +1,11 @@
 package systems.zlink.framework.runtime.internal.backend;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
-import static systems.zlink.framework.runtime.internal.service.ZLinkServiceReplyValidationFixture.validTerminalFailure;
 import static org.junit.jupiter.api.Assertions.*;
 
-import zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode;
+import static systems.zlink.framework.runtime.internal.service.ZLinkServiceReplyValidationFixture.validTerminalFailure;
+
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -12,6 +13,8 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+
+import zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode;
 
 final class ZLinkRequestFailureMappingTest {
     private static JsonNode fixture() throws Exception {
@@ -27,7 +30,8 @@ final class ZLinkRequestFailureMappingTest {
     private static int receivedCode(JsonNode row) {
         String name = row.get("code").asText().replaceAll("([a-z])([A-Z])", "$1_$2");
         return FrameworkErrorCode.valueOf(
-                "FRAMEWORK_ERROR_CODE_" + name.toUpperCase(java.util.Locale.ROOT)).getNumber();
+                        "FRAMEWORK_ERROR_CODE_" + name.toUpperCase(java.util.Locale.ROOT))
+                .getNumber();
     }
 
     private static int sendCode(JsonNode row) {
@@ -80,7 +84,8 @@ final class ZLinkRequestFailureMappingTest {
                     row.get("kind").asText());
             assertEquals(
                     codeOnly(row),
-                    ZLinkRequestFailureMapping.outgoingCode(kind(row), FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE),
+                    ZLinkRequestFailureMapping.outgoingCode(
+                            kind(row), FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE),
                     row.get("kind").asText());
         }
     }
@@ -97,18 +102,13 @@ final class ZLinkRequestFailureMappingTest {
             for (JsonNode send : fixture.get("send")) {
                 if (kind(send) == kind(row)) continue;
                 assertArrayEquals(
-                        new int[] {
-                            send.get("terminalResult").asInt(), sendCode(send)
-                        },
+                        new int[] {send.get("terminalResult").asInt(), sendCode(send)},
                         ZLinkRequestFailureMapping.outgoing(kind(send), code));
                 assertEquals(
-                        codeOnly(send),
-                        ZLinkRequestFailureMapping.outgoingCode(kind(send), code));
+                        codeOnly(send), ZLinkRequestFailureMapping.outgoingCode(kind(send), code));
             }
-            assertTrue(
-                    validTerminalFailure(row.get("terminalResult").asInt(), code));
-            assertFalse(
-                    validTerminalFailure(0, code));
+            assertTrue(validTerminalFailure(row.get("terminalResult").asInt(), code));
+            assertFalse(validTerminalFailure(0, code));
         }
         assertNull(ZLinkRequestFailureMapping.incoming(FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE));
         assertNull(ZLinkRequestFailureMapping.incoming(999));

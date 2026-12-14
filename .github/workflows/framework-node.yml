@@ -100,6 +100,9 @@ jobs:
         # PR-stage queue checks and main queue batches run linux-x64 only: batches share
         # 20 hosted-runner slots and arm64 left 10+ batch jobs waiting (2026-11-21). Hosted macOS arm64 capacity runs out often enough
         # to fail whole batches, so macOS runs in schedule, manual and release runs.
+        # When hosted macOS arm64 capacity is short, the job is cancelled with "not acquired" after 15 minutes
+        # ("Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
+        # runs 49018159913 and 49011654390 on 2026-12-12); judge a PR on Linux and Windows then and check macOS on main.
         target: ${{ fromJSON(inputs.single_worker && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"}]' || inputs.queue_checks_only && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","core_platform":"linux-arm64"},{"name":"darwin-arm64","runner":"macos-15","core_platform":"macos-arm64"}]') }}
         # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
         include: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only) && '[]' || '[{"node-version":20,"target":{"name":"win-x64","runner":"windows-latest","msvc_arch":"x64","core_platform":"windows-x64"}},{"node-version":22,"target":{"name":"win-x64","runner":"windows-latest","msvc_arch":"x64","core_platform":"windows-x64"}}]') }}
@@ -242,6 +245,15 @@ jobs:
         if: startsWith(matrix.target.name, 'linux-')
         uses: ./.github/actions/test-redis
 
+      - name: Install Redis for isolated tests
+        if: matrix.target.name == 'linux-arm64'
+        shell: bash
+        run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
+          sudo apt-get update
+          sudo apt-get install --yes redis-server
+          redis-server --version
+
       # STREAM connect token tests issue tokens with the Core UDP issuer through two Node-API
       # addons. Without ZLINK_UDP_NATIVE_DIR their suites skip, so build the issuer (shared;
       # OpenSSL on Linux and Windows, libsodium on macOS) and the addons here and point the
@@ -252,8 +264,10 @@ jobs:
         run: |
           temp="${RUNNER_TEMP}"
           if [ "${RUNNER_OS}" = Linux ]; then
+            bash scripts/ci/apt-drop-microsoft-source.sh
             sudo apt-get update
-            sudo apt-get install --yes libssl-dev
+            sudo apt-get install --yes libssl-dev redis-server
+            redis-server --version
           elif [ "${RUNNER_OS}" = Windows ]; then
             temp="$(cygpath -m "${RUNNER_TEMP}")"
           fi

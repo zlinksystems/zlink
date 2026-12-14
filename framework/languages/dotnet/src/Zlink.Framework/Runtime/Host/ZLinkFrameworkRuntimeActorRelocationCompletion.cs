@@ -1,5 +1,5 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Collections.Concurrent;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Host;
 
@@ -234,8 +234,11 @@ internal sealed partial class ZLinkFrameworkRuntime
         void OnOwnerLeaseRenewed(ZLinkOwnerLeaseRenewal _) =>
             RunDetached(
                 "renew accepted relocation reply rows",
-                token => new ZLinkRelocationCompletionStore(repository)
-                    .RenewWriterRowsAsync(acceptedRows, token)
+                token =>
+                    new ZLinkRelocationCompletionStore(repository).RenewWriterRowsAsync(
+                        acceptedRows,
+                        token
+                    )
             );
     }
 

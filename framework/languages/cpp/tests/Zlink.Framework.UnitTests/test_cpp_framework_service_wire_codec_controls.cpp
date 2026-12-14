@@ -21,11 +21,10 @@ void verify_service_control_goldens (std::optional<protocol::service_command_t> 
 {
     std::size_t canonical_count = 0;
     std::size_t reject_count = 0;
-    for (const auto *name : {"bound-session-replaced-v2.json", "bound-session-close-v2.json",
-                             "session-relocation-barrier-v2.json", "reply-relay-v2.json",
-                             "relocation-control-v2.json",
-                             "actor-create-v2.json", "user-spot-create-v2.json",
-                             "user-spot-close-v2.json"}) {
+    for (const auto *name :
+         {"bound-session-replaced-v2.json", "bound-session-close-v2.json",
+          "session-relocation-barrier-v2.json", "reply-relay-v2.json", "relocation-control-v2.json",
+          "actor-create-v2.json", "user-spot-create-v2.json", "user-spot-close-v2.json"}) {
         const auto fixture = load_service_golden (name);
         for (const auto &test : fixture.at ("canonical")) {
             assert (test.at ("message") == "ServiceRecord");
@@ -37,8 +36,8 @@ void verify_service_control_goldens (std::optional<protocol::service_command_t> 
             if (only && parsed.command_case () != *only)
                 continue;
             ++canonical_count;
-            auto payload = frames.size () == 2
-                             ? std::optional{zlink::message_t::from (frames[1])} : std::nullopt;
+            auto payload = frames.size () == 2 ? std::optional{zlink::message_t::from (frames[1])}
+                                               : std::nullopt;
             parsed = read_ingress_head (bytes, frames.size (),
                                         control_has_reply_token (parsed.command_case ()),
                                         payload ? std::optional{payload->size ()} : std::nullopt);
@@ -85,9 +84,10 @@ void verify_service_control_goldens (std::optional<protocol::service_command_t> 
                             == frames);
                     break;
                 case record_t::kBoundSessionReplaced:
-                    assert (protocol::encode_bound_session_replaced (
-                              protocol::read_bound_session_replaced (parsed.bound_session_replaced ()))
-                            == bytes);
+                    assert (
+                      protocol::encode_bound_session_replaced (
+                        protocol::read_bound_session_replaced (parsed.bound_session_replaced ()))
+                      == bytes);
                     break;
                 case record_t::kBoundSessionClose:
                     assert (protocol::encode_bound_session_close (
@@ -95,23 +95,27 @@ void verify_service_control_goldens (std::optional<protocol::service_command_t> 
                             == bytes);
                     break;
                 case record_t::kSessionRelocationSeal:
-                    assert (protocol::encode_session_relocation_seal (
-                              protocol::read_session_relocation_seal (parsed.session_relocation_seal ()))
-                            == bytes);
+                    assert (
+                      protocol::encode_session_relocation_seal (
+                        protocol::read_session_relocation_seal (parsed.session_relocation_seal ()))
+                      == bytes);
                     break;
                 case record_t::kSessionRelocationSealed:
                     assert (protocol::encode_session_relocation_sealed (
-                              protocol::read_session_relocation_sealed (parsed.session_relocation_sealed ()))
+                              protocol::read_session_relocation_sealed (
+                                parsed.session_relocation_sealed ()))
                             == bytes);
                     break;
                 case record_t::kSessionRelocationRoute:
                     assert (protocol::encode_session_relocation_route (
-                              protocol::read_session_relocation_route (parsed.session_relocation_route ()))
+                              protocol::read_session_relocation_route (
+                                parsed.session_relocation_route ()))
                             == bytes);
                     break;
                 case record_t::kReplyRelay:
                     assert (protocol::encode_reply_relay_service_record (
-                              protocol::read_reply_relay (parsed.reply_relay ()), nullptr).front ()
+                              protocol::read_reply_relay (parsed.reply_relay ()), nullptr)
+                              .front ()
                             == bytes);
                     break;
                 case record_t::kReplyRelayAck:
@@ -121,15 +125,18 @@ void verify_service_control_goldens (std::optional<protocol::service_command_t> 
                     break;
                 case record_t::kActorCreate:
                     assert (protocol::encode_actor_create_header (
-                              protocol::read_actor_create (parsed.actor_create ())) == bytes);
+                              protocol::read_actor_create (parsed.actor_create ()))
+                            == bytes);
                     break;
                 case record_t::kUserSpotCreate:
                     assert (protocol::encode_user_spot_create_header (
-                              protocol::read_user_spot_create (parsed.user_spot_create ())) == bytes);
+                              protocol::read_user_spot_create (parsed.user_spot_create ()))
+                            == bytes);
                     break;
                 case record_t::kUserSpotClose:
                     assert (protocol::encode_user_spot_close_header (
-                              protocol::read_user_spot_close (parsed.user_spot_close ())) == bytes);
+                              protocol::read_user_spot_close (parsed.user_spot_close ()))
+                            == bytes);
                     break;
                 default:
                     assert (false);
@@ -205,8 +212,9 @@ void verify_service_control_goldens (std::optional<protocol::service_command_t> 
         auto large = *recovery;
         large.payload.mutable_request ()->assign (1024u * 1024u + 1u, 0x5a);
         large.payload.mutable_reply ()->assign (1024u * 1024u + 1u, static_cast<char> (0xa5));
-        auto &operation = *large.header.mutable_body ()->mutable_join_relocation_saved_work ()
-                            ->mutable_operation ();
+        auto &operation = *large.header.mutable_body ()
+                             ->mutable_join_relocation_saved_work ()
+                             ->mutable_operation ();
         operation.set_high (std::uint64_t{1} << 63);
         operation.set_low (0);
         const auto [large_header, large_payload] = reencode (large);
@@ -220,23 +228,28 @@ void verify_service_control_goldens (std::optional<protocol::service_command_t> 
         assert (*protocol::decode_actor_join_recovery_saved_work (large_record) == large);
 
         const auto rejected = [] (const wire::pb::RelocationRecordHeader &header,
-                                   std::span<const std::byte> bytes, std::string_view rule) {
+                                  std::span<const std::byte> bytes, std::string_view rule) {
             wire::RelocationAttachment invalid;
             const auto error = wire::validate_relocation_record_payload (header, bytes, invalid);
             assert (error && error->rule == rule);
             assert (std::holds_alternative<std::monostate> (invalid));
         };
         auto wrong_descriptor = header;
-        auto *case15 =
-          wrong_descriptor.mutable_saved_work ()->mutable_record ()->mutable_body ()
-            ->mutable_join_relocation_saved_work ();
+        auto *case15 = wrong_descriptor.mutable_saved_work ()
+                         ->mutable_record ()
+                         ->mutable_body ()
+                         ->mutable_join_relocation_saved_work ();
         case15->mutable_payload_descriptor ()->set_content_type ("application/octet-stream");
         rejected (wrong_descriptor, payload_bytes, "join-relocation-saved-work");
         auto missing_operation = header;
-        missing_operation.mutable_saved_work ()->mutable_record ()->mutable_body ()
-          ->mutable_join_relocation_saved_work ()->clear_operation ();
+        missing_operation.mutable_saved_work ()
+          ->mutable_record ()
+          ->mutable_body ()
+          ->mutable_join_relocation_saved_work ()
+          ->clear_operation ();
         rejected (missing_operation, payload_bytes, "required");
-        rejected (header, payload_bytes.first (10), "relocation-saved-work-payload-length-matches-descriptor");
+        rejected (header, payload_bytes.first (10),
+                  "relocation-saved-work-payload-length-matches-descriptor");
         auto truncated_header = header;
         truncated_header.set_payload_length (payload_bytes.size () - 1);
         rejected (truncated_header, payload_bytes.first (payload_bytes.size () - 1),
@@ -255,7 +268,8 @@ void verify_actor_create_reply_canonical_union ()
     const auto golden = from_hex ("a201170801100122113a0f0a0d120b0a076163746f722d611005");
     const std::vector<std::uint8_t> expected_node_routing_id{'s', 'r', 'c'};
     const auto decoded = std::get<protocol::actor_create_reply_t> (
-      project_reply (protocol::service_command_t::kActorCreate, 1, golden, expected_node_routing_id).value);
+      project_reply (protocol::service_command_t::kActorCreate, 1, golden, expected_node_routing_id)
+        .value);
     assert (decoded.header.correlation == 1);
     assert (decoded.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
     assert (decoded.header.failure_code == wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED);
@@ -316,7 +330,8 @@ void verify_session_owner_identity_contract ()
               .retired_session,
             local),
           protocol::same_session_owner_identity (
-            ::zlink::framework::test::decode_bound_session_close (protocol::encode_bound_session_close (closed))
+            ::zlink::framework::test::decode_bound_session_close (
+              protocol::encode_bound_session_close (closed))
               .session,
             local)};
     };

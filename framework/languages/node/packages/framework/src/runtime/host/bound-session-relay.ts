@@ -10,7 +10,6 @@ import type {
   ZLinkRemoteBoundSessionPort,
   ZLinkStreamActorLookupPort
 } from '../streams/stream-binding-runtime-ports';
-import type { DefaultZLinkBoundSession } from '../streams/session-context';
 import type { MeshRouterResolver } from './mesh-router-resolver';
 import type { ZLinkAuthorityStore } from '../locations/internal-store-contracts';
 import {
@@ -40,7 +39,7 @@ export interface ZLinkBoundSessionRelayOptions {
   readonly authorityStore: () => ZLinkAuthorityStore | undefined;
   readonly destroyedActorRefs: ReadonlyMap<string, ActorRef>;
   readonly errorSink: () => { reportRuntimeTaskException(taskName: string, error: unknown): void };
-  readonly boundSessionFactory: (actorId: string) => DefaultZLinkBoundSession;
+  readonly flowCreationEnabled?: () => boolean;
 }
 
 export class ZLinkBoundSessionRelay {
@@ -57,8 +56,7 @@ export class ZLinkBoundSessionRelay {
       streamBindingRuntime: options.streamBindingRuntime,
       meshRouters: options.meshRouters,
       spotNodeRuntime: options.spotNodeRuntime,
-      detachedTaskRunner: options.detachedTaskRunner,
-
+      detachedTaskRunner: options.detachedTaskRunner
     });
     this.boundSessions = new ZLinkRemoteBoundSessionRelay({
       diagnosticLease: options.diagnosticLease,
@@ -71,7 +69,6 @@ export class ZLinkBoundSessionRelay {
       meshRouters: options.meshRouters,
       actorSessionNode: options.actorSessionNode,
       destroyedActorRefs: options.destroyedActorRefs,
-      boundSessionFactory: options.boundSessionFactory,
       updateRemoteActorPacketTarget: (actorId, value) =>
         this.actorPackets.updateRemoteActorPacketTarget(actorId, value),
       actorPacketTargetForState: (actorId) => this.actorPackets.actorPacketTargetForState(actorId),

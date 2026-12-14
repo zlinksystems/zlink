@@ -49,11 +49,10 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 import systems.zlink.framework.testsupport.ZLinkTestRedis;
-
-import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -597,14 +596,17 @@ final class ZLinkRedisStoreRecordGoldenConformanceTest {
                             ZLinkPlacementObjectKind.ACTOR,
                             authorityContractKey,
                             stableType,
-                            "creation-root",
                             new byte[32],
-                            32,
                             targetDescriptorKey,
                             descriptorLifecycleGeneration,
                             owner.token(),
-                            actorAuthority(ZLinkActorAuthorityPayloadCodec.State.CREATING, "user:42",
-                                    stableType, owner.token(), targetDescriptorKey, descriptorLifecycleGeneration),
+                            actorAuthority(
+                                    ZLinkActorAuthorityPayloadCodec.State.CREATING,
+                                    "user:42",
+                                    stableType,
+                                    owner.token(),
+                                    targetDescriptorKey,
+                                    descriptorLifecycleGeneration),
                             ZLinkPlacementCapacityBundle.actor(
                                     capacityNode.path("actors").asInt()));
             var reserved =
@@ -612,8 +614,14 @@ final class ZLinkRedisStoreRecordGoldenConformanceTest {
                             ZLinkObjectReserved.class,
                             repository.reserve(request, () -> false).toCompletableFuture().get());
 
-            byte[] payload = actorAuthority(ZLinkActorAuthorityPayloadCodec.State.READY, "user:42",
-                    stableType, owner.token(), targetDescriptorKey, descriptorLifecycleGeneration);
+            byte[] payload =
+                    actorAuthority(
+                            ZLinkActorAuthorityPayloadCodec.State.READY,
+                            "user:42",
+                            stableType,
+                            owner.token(),
+                            targetDescriptorKey,
+                            descriptorLifecycleGeneration);
             assertEquals(
                     ZLinkObjectCommitResult.COMMITTED,
                     repository
@@ -663,7 +671,6 @@ final class ZLinkRedisStoreRecordGoldenConformanceTest {
         JsonNode allocationNode = expectedRecord.path("allocation");
         JsonNode descriptorNode = allocationNode.path("descriptor");
         JsonNode capacityNode = allocationNode.path("capacity");
-        JsonNode pendingNode = expectedRecord.path("pendingCreation");
 
         String storePrefix = "goldenconf-authority-spot:" + UUID.randomUUID();
         try (var store =
@@ -711,9 +718,10 @@ final class ZLinkRedisStoreRecordGoldenConformanceTest {
                             ZLinkPlacementObjectKind.USER_SPOT,
                             authorityContractKey,
                             stableType,
-                            pendingNode.path("requestContentReference").asText(),
-                            HexFormat.of().parseHex(pendingNode.path("requestSha256").asText()),
-                            pendingNode.path("requestEncodedSize").asInt(),
+                            // Raw bytes covered by the golden pendingCreation digest and size.
+                            HexFormat.of()
+                                    .parseHex(
+                                            "7a6c696e6b2063726561746520726f6f6d3a312072657175657374fbffff"),
                             targetDescriptorKey,
                             descriptorLifecycleGeneration,
                             owner.token(),
@@ -744,7 +752,8 @@ final class ZLinkRedisStoreRecordGoldenConformanceTest {
                     "authorityOwnerGeneration", actual.path("authorityOwnerGeneration").asText());
             expected.put("ownerLeaseGeneration", Long.toString(owner.token().leaseGeneration()));
             ((ObjectNode) expected.path("pendingCreation"))
-                    .put("reservationId", reserved.reservation().reservationVersion());
+                    .put("reservationId", reserved.reservation().reservationVersion())
+                    .put("requestContentReference", "record-v1");
             // The fixture's authority-spot-normal vector pairs
             // allocation.state == "active" with a populated
             // pendingCreation to exercise the wire codec's field
@@ -769,11 +778,12 @@ final class ZLinkRedisStoreRecordGoldenConformanceTest {
         JsonNode fixture = readTree(sharedFixturePath());
         JsonNode keyVector = keyDerivationVector(fixture, "creation-terminal");
         String preimage = keyVector.path("preimagePrintable").asText().replace("\\u0000", "\0");
-        var terminalFixture = readTree(ZLinkWireFiles.golden("creation-operation-terminal-v2.json"));
+        var terminalFixture =
+                readTree(ZLinkWireFiles.golden("creation-operation-terminal-v2.json"));
         var terminalGolden = terminalFixture.required("canonical").required(0);
         assertEquals("creationTerminalEmpty", terminalGolden.required("name").asText());
-        byte[] envelope = HexFormat.of().parseHex(
-                terminalGolden.required("framesHex").required(0).asText());
+        byte[] envelope =
+                HexFormat.of().parseHex(terminalGolden.required("framesHex").required(0).asText());
         String storePrefix = "goldenconf-creation-terminal:" + UUID.randomUUID();
 
         try (var store =
@@ -817,15 +827,18 @@ final class ZLinkRedisStoreRecordGoldenConformanceTest {
                                                     ZLinkAuthorityKeyCodec.actor(
                                                             "creation-terminal-golden"),
                                                     "creation-terminal-actor",
-                                                    "creation-terminal-content",
-                                                    new byte[32],
-                                                    0,
+                                                    new byte[0],
                                                     descriptorKey,
                                                     1L,
                                                     owner.token(),
-                                                    actorAuthority(ZLinkActorAuthorityPayloadCodec.State.CREATING,
-                                                            "creation-terminal-golden", "creation-terminal-actor",
-                                                            owner.token(), descriptorKey, 1L),
+                                                    actorAuthority(
+                                                            ZLinkActorAuthorityPayloadCodec.State
+                                                                    .CREATING,
+                                                            "creation-terminal-golden",
+                                                            "creation-terminal-actor",
+                                                            owner.token(),
+                                                            descriptorKey,
+                                                            1L),
                                                     ZLinkPlacementCapacityBundle.actor(1)),
                                             () -> false)
                                     .toCompletableFuture()
@@ -844,11 +857,17 @@ final class ZLinkRedisStoreRecordGoldenConformanceTest {
             assertEquals(
                     ZLinkObjectCommitResult.COMMITTED,
                     repository
-                            .commit(reserved.reservation(),
-                                    actorAuthority(ZLinkActorAuthorityPayloadCodec.State.READY,
-                                            "creation-terminal-golden", "creation-terminal-actor",
-                                            owner.token(), descriptorKey, 1L),
-                                    terminal, () -> false)
+                            .commit(
+                                    reserved.reservation(),
+                                    actorAuthority(
+                                            ZLinkActorAuthorityPayloadCodec.State.READY,
+                                            "creation-terminal-golden",
+                                            "creation-terminal-actor",
+                                            owner.token(),
+                                            descriptorKey,
+                                            1L),
+                                    terminal,
+                                    () -> false)
                             .toCompletableFuture()
                             .get());
             var raw =
@@ -858,8 +877,12 @@ final class ZLinkRedisStoreRecordGoldenConformanceTest {
                                     .toCompletableFuture()
                                     .get());
             assertArrayEquals(envelope, raw.value().bytes());
-            var decoded = new ZLinkServiceM6BWireCodec().decodeCreationOperationTerminal(
-                    raw.value().bytes(), "canonical-mesh", RoutingId.from("canonical-node"));
+            var decoded =
+                    new ZLinkServiceM6BWireCodec()
+                            .decodeCreationOperationTerminal(
+                                    raw.value().bytes(),
+                                    "canonical-mesh",
+                                    RoutingId.from("canonical-node"));
             assertEquals("actor-a", decoded.creation().actor().actorId());
             assertEquals(1L, decoded.creation().actor().objectGeneration());
             assertInstanceOf(
@@ -870,12 +893,26 @@ final class ZLinkRedisStoreRecordGoldenConformanceTest {
         }
     }
 
-    private static byte[] actorAuthority(ZLinkActorAuthorityPayloadCodec.State state, String id,
-            String type, ZLinkLocationOwnerToken owner, ZLinkMeshNodeDescriptorKey descriptor,
+    private static byte[] actorAuthority(
+            ZLinkActorAuthorityPayloadCodec.State state,
+            String id,
+            String type,
+            ZLinkLocationOwnerToken owner,
+            ZLinkMeshNodeDescriptorKey descriptor,
             long generation) {
-        return new ZLinkActorAuthorityPayloadCodec().encode(
-                state, type, id, "entry", 1, 1, owner.ownerId(), owner.leaseGeneration(),
-                descriptor.meshName(), descriptor.rid(), generation);
+        return new ZLinkActorAuthorityPayloadCodec()
+                .encode(
+                        state,
+                        type,
+                        id,
+                        "entry",
+                        1,
+                        1,
+                        owner.ownerId(),
+                        owner.leaseGeneration(),
+                        descriptor.meshName(),
+                        descriptor.rid(),
+                        generation);
     }
 
     @Test

@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.binding;
 
-import zlink.framework.service.v1.ServiceWireV1;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
@@ -8,6 +7,8 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshBackendAdapter;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -88,11 +89,13 @@ public final class ZLinkActorIngressProbe {
                                                 }
 
                                                 @Override
-                                                public CompletionStage<ServiceWireV1.ServiceRecord> claimPrepare(
-                                                        RoutingId source,
-                                                        Long sequence,
-                                                        ServiceWireV1.RelocationPrepare command,
-                                                        Instant arrivedAt) {
+                                                public CompletionStage<ServiceWireV1.ServiceRecord>
+                                                        claimPrepare(
+                                                                RoutingId source,
+                                                                Long sequence,
+                                                                ServiceWireV1.RelocationPrepare
+                                                                        command,
+                                                                Instant arrivedAt) {
                                                     return handler.claimPrepare(
                                                             source, sequence, command, arrivedAt);
                                                 }
@@ -102,13 +105,22 @@ public final class ZLinkActorIngressProbe {
                                                         RoutingId source,
                                                         ServiceWireV1.ServiceRecord record,
                                                         byte[] payload,
-                                                        com.google.protobuf.ByteString frozenFieldBytes) {
-                                                    return handler.handleRecord(source, record, payload, frozenFieldBytes)
-                                                            .whenComplete((reply, failure) -> {
-                                                                if (failure == null && record.hasRelocationCutover()) {
-                                                                    published.complete(null);
-                                                                }
-                                                            });
+                                                        com.google.protobuf.ByteString
+                                                                frozenFieldBytes) {
+                                                    return handler.handleRecord(
+                                                                    source,
+                                                                    record,
+                                                                    payload,
+                                                                    frozenFieldBytes)
+                                                            .whenComplete(
+                                                                    (reply, failure) -> {
+                                                                        if (failure == null
+                                                                                && record
+                                                                                        .hasRelocationCutover()) {
+                                                                            published.complete(
+                                                                                    null);
+                                                                        }
+                                                                    });
                                                 }
                                             }
                                         };

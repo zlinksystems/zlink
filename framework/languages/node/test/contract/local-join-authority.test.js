@@ -1152,9 +1152,7 @@ async function membershipFailureFixture(backend) {
       key,
       intent: {
         stableType: kind === 'actor' ? 'Player' : 'Table',
-        requestContentReference: 'inline-v1:' + Buffer.from(`test:${id}`).toString('base64url'),
-        requestSha256: Buffer.alloc(32, 1),
-        requestEncodedSize: 1n
+        requestBytes: Buffer.alloc(1, 1)
       },
       target,
       creatingPayload:

@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
@@ -11,6 +10,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
 import systems.zlink.framework.spots.ZLinkInstanceSpotContext;
 import systems.zlink.framework.spots.ZLinkInstanceSpotHandlerRegistry;
@@ -345,19 +345,11 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
 
     @Override
     public CompletionStage<Void> enqueueDispatch(Supplier<CompletionStage<Void>> operation) {
-        return enqueueDispatch(0, operation);
-    }
-
-    @Override
-    public CompletionStage<Void> enqueueDispatch(
-            long payloadBytes, Supplier<CompletionStage<Void>> operation) {
-        return enqueueDispatch(payloadBytes, operation, null);
+        return enqueueDispatch(operation, null);
     }
 
     CompletionStage<Void> enqueueDispatch(
-            long payloadBytes,
-            Supplier<CompletionStage<Void>> operation,
-            CompletableFuture<Void> admission) {
+            Supplier<CompletionStage<Void>> operation, CompletableFuture<Void> admission) {
         return dispatchQueue.enqueue(() -> runLifecycleExecution(operation), admission);
     }
 
@@ -404,10 +396,6 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
                 received,
                 DefaultInstanceSpotContext::hasInstanceIntent,
                 acceptedRecord,
-                systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget.bytesOf(
-                        received.parts(),
-                        received.applicationMetadataSize(),
-                        received.acceptedJournalRecordSize()),
                 operation,
                 received::close,
                 admission);
@@ -427,7 +415,6 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
     @Override
     public CompletionStage<Void> enqueueActorDispatch(
             String actorId,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission,

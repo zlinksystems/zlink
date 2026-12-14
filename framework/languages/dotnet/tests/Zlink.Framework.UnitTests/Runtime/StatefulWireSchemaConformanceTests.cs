@@ -1,8 +1,8 @@
-using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Text.Json;
 using Google.Protobuf;
 using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -20,16 +20,26 @@ public sealed class StatefulWireSchemaConformanceTests
             var wire = Pb.ServiceRecord.Parser.ParseFrom(vector.Header);
             if ((int)wire.CommandCase != commandId)
                 continue;
-            Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                vector.Header, 2, out var parsed, out var error, vector.PayloadLength
-            ), error.ToString());
+            Assert.True(
+                ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                    vector.Header,
+                    2,
+                    out var parsed,
+                    out var error,
+                    vector.PayloadLength
+                ),
+                error.ToString()
+            );
             var record = ZLinkServiceWireCodec.ProjectStateful(parsed, "mesh");
             Assert.Equal((WireCommand)commandId, record.Command);
             Assert.Equal(new MeshOperationId(2, 3), record.OperationId);
             Assert.Equal(commandId is 22 or 25 ? 1UL : 0, record.Correlation);
             Assert.Equal(RoutingId.From("dst"), record.TargetNodeRid);
             Assert.Equal(0, record.MessageFollowHopCount);
-            Assert.Equal(vector.Name.Contains("metadata", StringComparison.Ordinal), record.HasMetadata);
+            Assert.Equal(
+                vector.Name.Contains("metadata", StringComparison.Ordinal),
+                record.HasMetadata
+            );
             if (commandId < 24)
             {
                 Assert.Equal("source", record.SourceSpotId);
@@ -46,14 +56,17 @@ public sealed class StatefulWireSchemaConformanceTests
             Assert.Equal(7UL, record.AuthorityOwnerGeneration);
             Assert.Equal(8UL, record.OwnerLeaseGeneration);
             Assert.Null(record.SourceActor);
-            Assert.Equal(vector.Header, ZLinkServiceWireCodec.EncodeApplicationRecord(
-                parsed, vector.PayloadLength
-            ));
+            Assert.Equal(
+                vector.Header,
+                ZLinkServiceWireCodec.EncodeApplicationRecord(parsed, vector.PayloadLength)
+            );
         }
 
-        using var legacy = JsonDocument.Parse(File.ReadAllText(
-            Common.FrameworkTestEnvironment.GetWirePath("golden/stateful-message-v1.json")
-        ));
+        using var legacy = JsonDocument.Parse(
+            File.ReadAllText(
+                Common.FrameworkTestEnvironment.GetWirePath("golden/stateful-message-v1.json")
+            )
+        );
         foreach (var section in new[] { "valid", "invalid" })
         foreach (var vector in legacy.RootElement.GetProperty(section).EnumerateArray())
         {
@@ -72,13 +85,29 @@ public sealed class StatefulWireSchemaConformanceTests
             var wire = Pb.ServiceRecord.Parser.ParseFrom(vector.Header);
             Compare(vector.Header, true);
             foreach (var (set, token) in FenceFields(wire))
-            foreach (var value in new[] { 0UL, 1UL, (ulong)long.MaxValue, (ulong)long.MaxValue + 1, ulong.MaxValue })
+            foreach (
+                var value in new[]
+                {
+                    0UL,
+                    1UL,
+                    (ulong)long.MaxValue,
+                    (ulong)long.MaxValue + 1,
+                    ulong.MaxValue,
+                }
+            )
             {
                 var changed = wire.Clone();
                 set(changed, value);
                 Compare(changed.ToByteArray(), value != 0 && (token || value <= long.MaxValue));
             }
-            foreach (var (high, low) in new[] { (0UL, 0UL), (0UL, ulong.MaxValue), (ulong.MaxValue, 0UL) })
+            foreach (
+                var (high, low) in new[]
+                {
+                    (0UL, 0UL),
+                    (0UL, ulong.MaxValue),
+                    (ulong.MaxValue, 0UL),
+                }
+            )
             {
                 var changed = wire.Clone();
                 var operation = Operation(changed);
@@ -108,13 +137,21 @@ public sealed class StatefulWireSchemaConformanceTests
 
             void Compare(byte[] head, bool expected)
             {
-                Assert.Equal(expected, ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                    head, 2, out var decoded, out _, vector.PayloadLength
-                ));
+                Assert.Equal(
+                    expected,
+                    ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                        head,
+                        2,
+                        out var decoded,
+                        out _,
+                        vector.PayloadLength
+                    )
+                );
                 if (expected)
-                    Assert.Equal(head, ZLinkServiceWireCodec.EncodeApplicationRecord(
-                        decoded, vector.PayloadLength
-                    ));
+                    Assert.Equal(
+                        head,
+                        ZLinkServiceWireCodec.EncodeApplicationRecord(decoded, vector.PayloadLength)
+                    );
             }
         }
     }
@@ -126,8 +163,10 @@ public sealed class StatefulWireSchemaConformanceTests
     [InlineData(25)]
     public void Runtime_encoder_rejects_values_outside_schema_bounds(int commandId)
     {
-        var vector = ReadCanonical().First(vector =>
-            (int)Pb.ServiceRecord.Parser.ParseFrom(vector.Header).CommandCase == commandId);
+        var vector = ReadCanonical()
+            .First(vector =>
+                (int)Pb.ServiceRecord.Parser.ParseFrom(vector.Header).CommandCase == commandId
+            );
         foreach (var invalid in new[] { 0UL, (ulong)long.MaxValue + 1, ulong.MaxValue })
         {
             var wire = Pb.ServiceRecord.Parser.ParseFrom(vector.Header);
@@ -136,7 +175,9 @@ public sealed class StatefulWireSchemaConformanceTests
                 var changed = wire.Clone();
                 set(changed, invalid);
                 if (token && invalid != 0)
-                    Assert.NotEmpty(ZLinkServiceWireCodec.EncodeApplicationRecord(changed, vector.PayloadLength));
+                    Assert.NotEmpty(
+                        ZLinkServiceWireCodec.EncodeApplicationRecord(changed, vector.PayloadLength)
+                    );
                 else
                     Assert.Throws<ArgumentException>(() =>
                         ZLinkServiceWireCodec.EncodeApplicationRecord(changed, vector.PayloadLength)
@@ -181,12 +222,21 @@ public sealed class StatefulWireSchemaConformanceTests
                 SetSource(wire, value);
                 if (accepted)
                 {
-                    var encoded = ZLinkServiceWireCodec.EncodeApplicationRecord(wire, vector.PayloadLength);
-                    Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                        encoded, 2, out var parsed, out _, vector.PayloadLength
-                    ));
+                    var encoded = ZLinkServiceWireCodec.EncodeApplicationRecord(
+                        wire,
+                        vector.PayloadLength
+                    );
+                    Assert.True(
+                        ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                            encoded,
+                            2,
+                            out var parsed,
+                            out _,
+                            vector.PayloadLength
+                        )
+                    );
                     var projected = ZLinkServiceWireCodec.ProjectStateful(parsed, "mesh");
-                Assert.Equal(value, projected.SourceActor?.ActorId ?? projected.SourceSpotId);
+                    Assert.Equal(value, projected.SourceActor?.ActorId ?? projected.SourceSpotId);
                 }
                 else
                 {
@@ -204,56 +254,99 @@ public sealed class StatefulWireSchemaConformanceTests
     public void Runtime_rejects_invalid_utf8_in_the_source_spot(string name)
     {
         var vector = ReadCanonical().Single(item => item.Name == name);
-        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
-            vector.Header, 2, out _, out _, vector.PayloadLength
-        ));
+        Assert.True(
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                vector.Header,
+                2,
+                out _,
+                out _,
+                vector.PayloadLength
+            )
+        );
         var offset = vector.Header.AsSpan().IndexOf("source"u8);
         Assert.True(offset >= 0);
         vector.Header[offset] = 0xff;
-        Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(
-            vector.Header, 2, out _, out _, vector.PayloadLength
-        ));
+        Assert.False(
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                vector.Header,
+                2,
+                out _,
+                out _,
+                vector.PayloadLength
+            )
+        );
     }
 
-    internal static IEnumerable<(byte[] Header, int PayloadLength, string Name)> ReadCanonical(int? commandId = null)
+    internal static IEnumerable<(byte[] Header, int PayloadLength, string Name)> ReadCanonical(
+        int? commandId = null
+    )
     {
-        using var fixture = JsonDocument.Parse(File.ReadAllText(
-            Common.FrameworkTestEnvironment.GetWirePath("golden/stateful-message-v2.json")
-        ));
+        using var fixture = JsonDocument.Parse(
+            File.ReadAllText(
+                Common.FrameworkTestEnvironment.GetWirePath("golden/stateful-message-v2.json")
+            )
+        );
         foreach (var vector in fixture.RootElement.GetProperty("canonical").EnumerateArray())
         {
             var frames = vector.GetProperty("framesHex");
             var header = Convert.FromHexString(frames[0].GetString()!);
             var command = (int)Pb.ServiceRecord.Parser.ParseFrom(header).CommandCase;
-            if ((command is (int)WireCommand.SpotSend or (int)WireCommand.SpotRequest
-                or (int)WireCommand.ActorSend or (int)WireCommand.ActorRequest)
-                && (commandId is null || command == commandId.Value))
-                yield return (header, frames[1].GetString()!.Length / 2, vector.GetProperty("name").GetString()!);
+            if (
+                (
+                    command
+                    is (int)WireCommand.SpotSend
+                        or (int)WireCommand.SpotRequest
+                        or (int)WireCommand.ActorSend
+                        or (int)WireCommand.ActorRequest
+                ) && (commandId is null || command == commandId.Value)
+            )
+                yield return (
+                    header,
+                    frames[1].GetString()!.Length / 2,
+                    vector.GetProperty("name").GetString()!
+                );
         }
     }
 
     [Fact]
     public void Reused_record_drops_failed_input_and_retains_independent_actor_command()
     {
-        var (actorHead, actorPayload, _) = ReadCanonical().Single(
-            vector => vector.Name == "actorSend-source-metadata");
-        var (spotHead, spotPayload, _) = ReadCanonical().Single(vector => vector.Name == "spotSend-plain");
+        var (actorHead, actorPayload, _) = ReadCanonical()
+            .Single(vector => vector.Name == "actorSend-source-metadata");
+        var (spotHead, spotPayload, _) = ReadCanonical()
+            .Single(vector => vector.Name == "spotSend-plain");
         // Field 15 is reserved in ServiceRecord and is retained by the protobuf parser.
         byte[] actorWithUnknownField = [.. actorHead, 0x78, 0x01];
         var scratch = ZLinkServiceWireCodec.TakeDecodeScratch();
         Pb.ActorSend retained;
         try
         {
-            Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                actorWithUnknownField, 2, out var decoded, out _, actorPayload, scratch: scratch));
+            Assert.True(
+                ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                    actorWithUnknownField,
+                    2,
+                    out var decoded,
+                    out _,
+                    actorPayload,
+                    scratch: scratch
+                )
+            );
             Assert.Equal(actorWithUnknownField, decoded.ToByteArray());
             retained = Assert.IsType<Pb.ActorSend>(ZLinkServiceWireCodec.ActorCommand(decoded));
             var nested = ZLinkServiceWireCodec.TakeDecodeScratch();
             try
             {
                 Assert.NotSame(scratch, nested);
-                Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                    [.. spotHead, 0], 2, out _, out _, spotPayload, scratch: nested));
+                Assert.False(
+                    ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                        [.. spotHead, 0],
+                        2,
+                        out _,
+                        out _,
+                        spotPayload,
+                        scratch: nested
+                    )
+                );
             }
             finally
             {
@@ -277,8 +370,16 @@ public sealed class StatefulWireSchemaConformanceTests
             {
                 Assert.Same(expected, reused);
                 Assert.Equal(WireCommand.None, reused.CommandCase);
-                Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                    spotHead, 2, out var decoded, out _, spotPayload, scratch: reused));
+                Assert.True(
+                    ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                        spotHead,
+                        2,
+                        out var decoded,
+                        out _,
+                        spotPayload,
+                        scratch: reused
+                    )
+                );
                 Assert.Equal(spotHead, decoded.ToByteArray());
             }
             finally
@@ -289,22 +390,38 @@ public sealed class StatefulWireSchemaConformanceTests
     }
 
     // Maxima in d66ai/allocation-measure-{1,2,3}.log. Original breakdown in d66ah/report.md, lines 67–75.
-    internal static int CanonicalDecodeBudget(string name) => name switch
-    {
-        "spotSend-plain" => 488, // 456 B generated decode plus 32 B RID copy.
-        "spotRequest-plain" => 496, // 464 B generated decode plus 32 B RID copy.
-        "actorSend-plain" => 464, // 432 B generated decode plus 32 B RID copy.
-        "actorRequest-plain" => 472, // 440 B generated decode plus 32 B RID copy.
-        "actorSend-source-metadata" => 720, // 688 B generated decode with source and metadata plus 32 B RID copy.
-        "actorRequest-source-metadata" => 728, // 696 B generated decode with source and metadata plus 32 B RID copy.
-        _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Missing measured decode budget."),
-    };
+    internal static int CanonicalDecodeBudget(string name) =>
+        name switch
+        {
+            "spotSend-plain" => 488, // 456 B generated decode plus 32 B RID copy.
+            "spotRequest-plain" => 496, // 464 B generated decode plus 32 B RID copy.
+            "actorSend-plain" => 464, // 432 B generated decode plus 32 B RID copy.
+            "actorRequest-plain" => 472, // 440 B generated decode plus 32 B RID copy.
+            "actorSend-source-metadata" => 720, // 688 B generated decode with source and metadata plus 32 B RID copy.
+            "actorRequest-source-metadata" => 728, // 696 B generated decode with source and metadata plus 32 B RID copy.
+            _ => throw new ArgumentOutOfRangeException(
+                nameof(name),
+                name,
+                "Missing measured decode budget."
+            ),
+        };
 
-    internal static (long Encode, long Decode, long EncodeOutput)
-        MeasureCanonicalHeader(byte[] header, int payloadLength, int calls, int warmup)
+    internal static (long Encode, long Decode, long EncodeOutput) MeasureCanonicalHeader(
+        byte[] header,
+        int payloadLength,
+        int calls,
+        int warmup
+    )
     {
-        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
-            header, 2, out var wire, out _, payloadLength));
+        Assert.True(
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                header,
+                2,
+                out var wire,
+                out _,
+                payloadLength
+            )
+        );
         Assert.Equal(header, ZLinkServiceWireCodec.EncodeApplicationRecord(wire, payloadLength));
         return (
             Allocated(() => ZLinkServiceWireCodec.EncodeApplicationRecord(wire, payloadLength)),
@@ -317,8 +434,16 @@ public sealed class StatefulWireSchemaConformanceTests
             var scratch = ZLinkServiceWireCodec.TakeDecodeScratch();
             try
             {
-                if (!ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                    header, 2, out var received, out _, payloadLength, scratch: scratch))
+                if (
+                    !ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                        header,
+                        2,
+                        out var received,
+                        out _,
+                        payloadLength,
+                        scratch: scratch
+                    )
+                )
                     throw new InvalidOperationException("The golden stateful record was rejected.");
                 return ZLinkServiceWireCodec.ProjectStateful(received, "mesh");
             }
@@ -332,7 +457,10 @@ public sealed class StatefulWireSchemaConformanceTests
         {
             T retained = default!;
             var bytes = PerCallAllocation.MinWindow(
-                () => retained = run(), calls, warmup: warmup, windows: 5
+                () => retained = run(),
+                calls,
+                warmup: warmup,
+                windows: 5
             );
             GC.KeepAlive(retained);
             return bytes;
@@ -345,18 +473,46 @@ public sealed class StatefulWireSchemaConformanceTests
     {
         if (wire.SpotSend is not null || wire.SpotRequest is not null)
         {
-            yield return (static (record, value) => SpotFence(record).SpotObjectGeneration = value, false);
-            yield return (static (record, value) => SpotFence(record).TargetNodeGeneration = value, true);
-            yield return (static (record, value) => SpotFence(record).ExpectedAuthorityOwnerGeneration = value, false);
-            yield return (static (record, value) => SpotFence(record).ExpectedOwnerLeaseGeneration = value, false);
+            yield return (
+                static (record, value) => SpotFence(record).SpotObjectGeneration = value,
+                false
+            );
+            yield return (
+                static (record, value) => SpotFence(record).TargetNodeGeneration = value,
+                true
+            );
+            yield return (
+                static (record, value) =>
+                    SpotFence(record).ExpectedAuthorityOwnerGeneration = value,
+                false
+            );
+            yield return (
+                static (record, value) => SpotFence(record).ExpectedOwnerLeaseGeneration = value,
+                false
+            );
             if (wire.SpotRequest is not null)
-                yield return (static (record, value) => record.SpotRequest.Correlation = value, false);
+                yield return (
+                    static (record, value) => record.SpotRequest.Correlation = value,
+                    false
+                );
             yield break;
         }
-        yield return (static (record, value) => ActorFence(record).ActorObjectGeneration = value, false);
-        yield return (static (record, value) => ActorFence(record).TargetNodeGeneration = value, true);
-        yield return (static (record, value) => ActorFence(record).ExpectedAuthorityOwnerGeneration = value, false);
-        yield return (static (record, value) => ActorFence(record).ExpectedOwnerLeaseGeneration = value, false);
+        yield return (
+            static (record, value) => ActorFence(record).ActorObjectGeneration = value,
+            false
+        );
+        yield return (
+            static (record, value) => ActorFence(record).TargetNodeGeneration = value,
+            true
+        );
+        yield return (
+            static (record, value) => ActorFence(record).ExpectedAuthorityOwnerGeneration = value,
+            false
+        );
+        yield return (
+            static (record, value) => ActorFence(record).ExpectedOwnerLeaseGeneration = value,
+            false
+        );
         if (wire.ActorRequest is not null)
             yield return (static (record, value) => record.ActorRequest.Correlation = value, false);
         yield return (static (record, value) => SetSource(record, "source", value), false);
@@ -369,8 +525,10 @@ public sealed class StatefulWireSchemaConformanceTests
         wire.ActorSend?.TargetActor ?? wire.ActorRequest.TargetActor;
 
     private static Pb.OperationId Operation(Pb.ServiceRecord wire) =>
-        wire.SpotSend?.Operation ?? wire.SpotRequest?.Operation
-        ?? wire.ActorSend?.Operation ?? wire.ActorRequest.Operation;
+        wire.SpotSend?.Operation
+        ?? wire.SpotRequest?.Operation
+        ?? wire.ActorSend?.Operation
+        ?? wire.ActorRequest.Operation;
 
     private static void SetSource(Pb.ServiceRecord wire, string source, ulong generation = 4)
     {
@@ -388,18 +546,24 @@ public sealed class StatefulWireSchemaConformanceTests
     {
         if (wire.SpotSend is { } spotSend)
         {
-            if (hop is { } value) spotSend.MessageFollowHopCount = value;
-            else spotSend.ClearMessageFollowHopCount();
+            if (hop is { } value)
+                spotSend.MessageFollowHopCount = value;
+            else
+                spotSend.ClearMessageFollowHopCount();
         }
         else if (wire.SpotRequest is { } spotRequest)
         {
-            if (hop is { } value) spotRequest.MessageFollowHopCount = value;
-            else spotRequest.ClearMessageFollowHopCount();
+            if (hop is { } value)
+                spotRequest.MessageFollowHopCount = value;
+            else
+                spotRequest.ClearMessageFollowHopCount();
         }
         else if (wire.ActorSend is { } actorSend)
         {
-            if (hop is { } value) actorSend.MessageFollowHopCount = value;
-            else actorSend.ClearMessageFollowHopCount();
+            if (hop is { } value)
+                actorSend.MessageFollowHopCount = value;
+            else
+                actorSend.ClearMessageFollowHopCount();
         }
         else if (hop is { } value)
             wire.ActorRequest.MessageFollowHopCount = value;

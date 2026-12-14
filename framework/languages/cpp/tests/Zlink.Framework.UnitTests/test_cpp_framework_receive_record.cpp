@@ -486,10 +486,10 @@ TEST_F (ReceiveRecord, EmptyLogicalSourceKeepsNativeContextButRejectsReplies)
     ASSERT_TRUE (record->reply_token ());
     record->source_routing_id.clear ();
     const auto retained = record->reply_source ();
-    const wire::user_spot_close_reply_t close_reply{
-      {*record->correlation, wire::pb::REQUEST_TERMINAL_RESULT_OK,
-       wire::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
-      false};
+    const wire::user_spot_close_reply_t close_reply{{*record->correlation,
+                                                     wire::pb::REQUEST_TERMINAL_RESULT_OK,
+                                                     wire::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                                                    false};
     const auto reply_payload = payload ();
     const auto check = [&] (mesh::service_mailbox_reply_view_t request) {
         EXPECT_FALSE (target.reply (request, reply_payload));
@@ -541,8 +541,7 @@ TEST_F (ReceiveRecord, LocalReplyDecisionsUseLogicalIdentityDespiteDifferentNati
             const auto source = retained ? record->reply_source () : nullptr;
             const auto request = source ? mesh::service_mailbox_reply_view_t (*source)
                                         : mesh::service_mailbox_reply_view_t (*record);
-            const wire::reply_header_t header{operation->low,
-                                              wire::pb::REQUEST_TERMINAL_RESULT_OK,
+            const wire::reply_header_t header{operation->low, wire::pb::REQUEST_TERMINAL_RESULT_OK,
                                               wire::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
             // Failed create replies encode only the header, so no object fields apply.
             const wire::reply_header_t rejected_header{
@@ -624,16 +623,16 @@ TEST (ReceiveRecordClassification, WholePartsReplacementReclassifiesAndBodyEdits
     EXPECT_EQ (record.application_kind (),
                zlink::framework::runtime::host::record_kind_t::node_request);
     EXPECT_EQ (probe.classifications, 2u);
-    record.replace_parts ({zlink::message_t::from (wire::encode_route_mesh_reply (
-      wire::service_command_t::kNodeRequest,
-      {17, wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR,
-       wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR}))});
+    record.replace_parts ({zlink::message_t::from (
+      wire::encode_route_mesh_reply (wire::service_command_t::kNodeRequest,
+                                     {17, wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR,
+                                      wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR}))});
     EXPECT_FALSE (record.classified_command ());
     // A free-standing mailbox record lacks the original request context.
     EXPECT_THROW ((void) record.service_header (), wire::service_wire_validation_error_t);
     const auto head = wire::message_bytes (record.parts ().front ());
-    const auto terminal = wire::decode_route_mesh_reply (
-      wire::service_command_t::kNodeRequest, 17, head, 1, std::nullopt);
+    const auto terminal = wire::decode_route_mesh_reply (wire::service_command_t::kNodeRequest, 17,
+                                                         head, 1, std::nullopt);
     EXPECT_EQ (terminal.terminal_result, wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR);
     EXPECT_FALSE (record.classified_command ());
     EXPECT_EQ (probe.classifications, 3u);
@@ -654,14 +653,16 @@ TEST_F (ReceiveRecord, ReplyCompletionUsesTheOriginalRequestContext)
       std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>;
     std::promise<completion_t> promise;
     auto completion = promise.get_future ();
-    ASSERT_TRUE (source.request_to_node (
-                         target.startup_descriptor ().node_routing_id, payload (), 3s,
-                         foundation::completion_sink_t::with_reply (
-                           [promise = std::move (promise)] (
-                             auto terminal, foundation::completion_payload_t reply) mutable {
-                               promise.set_value ({terminal, std::move (reply)});
-                           }))
-                   .result ().value ());
+    ASSERT_TRUE (
+      source
+        .request_to_node (target.startup_descriptor ().node_routing_id, payload (), 3s,
+                          foundation::completion_sink_t::with_reply (
+                            [promise = std::move (promise)] (
+                              auto terminal, foundation::completion_payload_t reply) mutable {
+                                promise.set_value ({terminal, std::move (reply)});
+                            }))
+        .result ()
+        .value ());
     const auto turn = target.begin_receive_turn ();
     ASSERT_EQ (target.receive_next (turn, now ()), mesh::raw_mesh_pump_result_t::application);
     auto claim = take ();
@@ -669,9 +670,8 @@ TEST_F (ReceiveRecord, ReplyCompletionUsesTheOriginalRequestContext)
     ASSERT_EQ (request.service_header ().kind, wire::service_command_t::kNodeRequest);
     ASSERT_TRUE (request.correlation);
     const auto correlation = *request.correlation;
-    ASSERT_TRUE (target.reply_failure (
-      request, wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR,
-      wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR));
+    ASSERT_TRUE (target.reply_failure (request, wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR,
+                                       wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR));
     ASSERT_TRUE (target.mailbox ().release (*claim));
 
     const auto deadline = now () + 3s;
@@ -754,7 +754,8 @@ TEST_F (ReceiveRecord, InstanceSpotFollowRejectsInvalidHopsAndReservedCommands)
     ASSERT_TRUE (wire::parse_service_record_head (head, command));
     const auto port = mesh::raw_mesh_node_owner_test_access_t::lease (source);
     const auto reject = [&] (std::vector<std::uint8_t> invalid) {
-        ASSERT_TRUE (port->send (remote.node_routing_id, {std::move (invalid), body}).result ().value ());
+        ASSERT_TRUE (
+          port->send (remote.node_routing_id, {std::move (invalid), body}).result ().value ());
         const auto turn = target.begin_receive_turn ();
         EXPECT_EQ (target.receive_next (turn, now ()),
                    mesh::raw_mesh_pump_result_t::protocol_error);
@@ -785,8 +786,8 @@ TEST_F (ReceiveRecord, MalformedPrefixTruncationAndPartCountsKeepProtocolError)
     const auto good_header =
       wire::encode_route_mesh_send (std::nullopt, payload (), body.size (), 17).to_bytes ();
     std::array<backend::raw_message_t, 5> bad{
-      backend::raw_message_t{{0, 0, 1, static_cast<std::uint8_t> (wire::service_command_t::kNodeRequest), 0},
-                             body},
+      backend::raw_message_t{
+        {0, 0, 1, static_cast<std::uint8_t> (wire::service_command_t::kNodeRequest), 0}, body},
       backend::raw_message_t{{'Z', 'M'}, body},
       backend::raw_message_t{
         std::vector<std::uint8_t> (good_header.begin (), good_header.end () - 1), body},
@@ -821,15 +822,17 @@ TEST_F (ReceiveRecord, MalformedPrefixTruncationAndPartCountsKeepProtocolError)
     EXPECT_EQ (terminal.failure_code,
                static_cast<std::uint32_t> (wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR));
     wire::pb::ServiceRecord malformed;
-    ASSERT_TRUE (malformed.ParseFromArray (good_header.data (), static_cast<int> (good_header.size ())));
+    ASSERT_TRUE (
+      malformed.ParseFromArray (good_header.data (), static_cast<int> (good_header.size ())));
     for (const auto invalid : {std::uint64_t{0}, std::uint64_t{1} << 63}) {
         malformed.mutable_node_request ()->set_correlation (invalid);
         const auto bytes = malformed.SerializeAsString ();
-        auto invalid_request = port->request (
-          target.startup_descriptor ().node_routing_id,
-          {std::vector<std::uint8_t> (bytes.begin (), bytes.end ()), body}, 1s);
+        auto invalid_request =
+          port->request (target.startup_descriptor ().node_routing_id,
+                         {std::vector<std::uint8_t> (bytes.begin (), bytes.end ()), body}, 1s);
         const auto turn = target.begin_receive_turn ();
-        EXPECT_EQ (target.receive_next (turn, now ()), mesh::raw_mesh_pump_result_t::protocol_error);
+        EXPECT_EQ (target.receive_next (turn, now ()),
+                   mesh::raw_mesh_pump_result_t::protocol_error);
         const auto deadline = now () + 3s;
         while (!invalid_request.await_ready () && now () < deadline)
             (void) port->poll (10ms);

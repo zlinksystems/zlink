@@ -1,8 +1,5 @@
 package systems.zlink.framework.runtime.channels;
 
-import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
-import zlink.framework.service.v1.ServiceWireV1.RejectReason;
-
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkCloseException;
 import systems.zlink.contracts.errors.ZlinkRequestException;
@@ -39,6 +36,9 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
 import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceLivenessRegistry.PeerState;
 import systems.zlink.framework.runtime.internal.transport.ZLinkListenerIdentity;
+import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
+
+import zlink.framework.service.v1.ServiceWireV1.RejectReason;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -1237,7 +1237,10 @@ final class ZLinkChannelSocketRegistry {
     boolean tryHandleClientServerControl(
             String channelName, ZLinkBackendRouterSocket router, ZLinkBackendReceived received) {
         return tryHandleClientServerControl(
-                channelName, router, received, clientServerServerPeersForChannel(channelName),
+                channelName,
+                router,
+                received,
+                clientServerServerPeersForChannel(channelName),
                 received.parts().size() > 1
                         && ZLinkChannelEnvelope.tryDecodeHeader(received.parts(), false) != null);
     }
@@ -1265,9 +1268,11 @@ final class ZLinkChannelSocketRegistry {
                 received.close();
                 return true;
             }
-            if (control instanceof ZLinkClientServerServiceWire.LivenessProbe probe && source != null) {
-                try (Message message = Message.from(
-                        ZLinkClientServerServiceWire.encodeLivenessAck(probe.probeId()))) {
+            if (control instanceof ZLinkClientServerServiceWire.LivenessProbe probe
+                    && source != null) {
+                try (Message message =
+                        Message.from(
+                                ZLinkClientServerServiceWire.encodeLivenessAck(probe.probeId()))) {
                     router.send(source, List.of(message));
                 }
                 received.close();
@@ -1279,7 +1284,9 @@ final class ZLinkChannelSocketRegistry {
                         || descriptor == null
                         || !hello.channelName().equals(channelName)
                         || !hello.securityIdentity().equals(descriptor.securityIdentity())) {
-                    reply = ZLinkClientServerServiceWire.encodeReject(RejectReason.REJECT_REASON_TOPOLOGY_MISMATCH);
+                    reply =
+                            ZLinkClientServerServiceWire.encodeReject(
+                                    RejectReason.REJECT_REASON_TOPOLOGY_MISMATCH);
                 } else {
                     reply =
                             ZLinkClientServerServiceWire.encodeAdmit(
@@ -1297,13 +1304,15 @@ final class ZLinkChannelSocketRegistry {
             return false;
         } catch (ZLinkClientServerServiceWire.UnsupportedVersion failure) {
             if (received.isRequest()) {
-                reply = ZLinkClientServerServiceWire.encodeReject(
-                        RejectReason.REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED);
+                reply =
+                        ZLinkClientServerServiceWire.encodeReject(
+                                RejectReason.REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED);
             }
         } catch (IllegalArgumentException failure) {
             if (received.isRequest()) {
-                reply = ZLinkClientServerServiceWire.encodeReject(
-                        RejectReason.REJECT_REASON_INVALID_DESCRIPTOR);
+                reply =
+                        ZLinkClientServerServiceWire.encodeReject(
+                                RejectReason.REJECT_REASON_INVALID_DESCRIPTOR);
             }
         }
         if (reply != null && received.isRequest()) {

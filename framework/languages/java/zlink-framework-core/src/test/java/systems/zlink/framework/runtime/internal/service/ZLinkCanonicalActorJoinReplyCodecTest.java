@@ -8,9 +8,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.CodedOutputStream;
+
 import org.junit.jupiter.api.Test;
+
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.io.ByteArrayOutputStream;
@@ -20,7 +23,8 @@ import java.util.Arrays;
 import java.util.HexFormat;
 
 final class ZLinkCanonicalActorJoinReplyCodecTest {
-    private static final int JOIN = ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_JOIN_VALUE;
+    private static final int JOIN =
+            ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_JOIN_VALUE;
 
     @Test
     void sharedCanonicalVectorsRoundTripByteForByte() throws Exception {
@@ -32,29 +36,45 @@ final class ZLinkCanonicalActorJoinReplyCodecTest {
             var legacy = byName(previous, name);
             long correlation = Long.parseUnsignedLong(legacy.path("correlation").asText());
             byte[] bytes = head(entry);
-            var reply = ZLinkServiceM6AWireCodec.readReply(ByteBuffer.wrap(bytes), 1, -1, JOIN, correlation);
+            var reply =
+                    ZLinkServiceM6AWireCodec.readReply(
+                            ByteBuffer.wrap(bytes), 1, -1, JOIN, correlation);
             var fields = legacy.path("decoded");
             var join = reply.getTail().getCase2().getJoin();
-            assertEquals(fields.path("joinResult").asText().equals("accepted"), join.hasCase1(), name);
+            assertEquals(
+                    fields.path("joinResult").asText().equals("accepted"), join.hasCase1(), name);
             assertEquals(correlation, reply.getCorrelation(), name);
             var spot = fields.path("spot");
             if (join.hasCase1()) {
                 assertEquals(spot.path("spotId").asText(), join.getCase1().getSpotId(), name);
-                assertEquals(Long.parseUnsignedLong(spot.path("generation").asText()),
-                        join.getCase1().getSpotObjectGeneration(), name);
-                assertEquals(Long.parseUnsignedLong(fields.path("membershipEpoch").asText()),
-                        join.getCase1().getMembershipEpoch(), name);
-                assertEquals(fields.path("receiveChunkLimitBytes").asLong(),
-                        join.getCase1().getReceiveChunkLimitBytes(), name);
+                assertEquals(
+                        Long.parseUnsignedLong(spot.path("generation").asText()),
+                        join.getCase1().getSpotObjectGeneration(),
+                        name);
+                assertEquals(
+                        Long.parseUnsignedLong(fields.path("membershipEpoch").asText()),
+                        join.getCase1().getMembershipEpoch(),
+                        name);
+                assertEquals(
+                        fields.path("receiveChunkLimitBytes").asLong(),
+                        join.getCase1().getReceiveChunkLimitBytes(),
+                        name);
             } else {
                 assertEquals(!spot.isMissingNode(), join.getCase2().hasSpot(), name);
                 if (join.getCase2().hasSpot()) {
-                    assertEquals(spot.path("spotId").asText(), join.getCase2().getSpot().getSpotId(), name);
-                    assertEquals(Long.parseUnsignedLong(spot.path("generation").asText()),
-                            join.getCase2().getSpot().getSpotObjectGeneration(), name);
+                    assertEquals(
+                            spot.path("spotId").asText(),
+                            join.getCase2().getSpot().getSpotId(),
+                            name);
+                    assertEquals(
+                            Long.parseUnsignedLong(spot.path("generation").asText()),
+                            join.getCase2().getSpot().getSpotObjectGeneration(),
+                            name);
                 }
             }
-            var encoded = ZLinkServiceM6AWireCodec.encodeReplyParts(correlation, reply.getTail(), JOIN, null);
+            var encoded =
+                    ZLinkServiceM6AWireCodec.encodeReplyParts(
+                            correlation, reply.getTail(), JOIN, null);
             try {
                 assertEquals(1, encoded.size(), name);
                 assertArrayEquals(bytes, encoded.getFirst().toByteArray(), name);
@@ -64,12 +84,13 @@ final class ZLinkCanonicalActorJoinReplyCodecTest {
             byte[] truncated = Arrays.copyOf(bytes, bytes.length - 1);
             assertThrows(IllegalArgumentException.class, () -> readReply(truncated), name);
         }
-
     }
 
     @Test
     void zeroReceiveChunkLimitRoundTripsProtobufAndFailsValidation() {
-        byte[] head = HexFormat.of().parseHex("a2011a08071001221412120a100a0e0a0673706f742d37100118012000");
+        byte[] head =
+                HexFormat.of()
+                        .parseHex("a2011a08071001221412120a100a0e0a0673706f742d37100118012000");
         var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head));
         var accepted = record.getReply().getTail().getCase2().getJoin().getCase1();
         assertEquals(0, accepted.getReceiveChunkLimitBytes());
@@ -86,14 +107,20 @@ final class ZLinkCanonicalActorJoinReplyCodecTest {
         assertEquals(6, fixture.path("reject").size());
         for (var entry : fixture.path("reject")) {
             byte[] bytes = head(entry);
-            var failure = assertThrows(IllegalArgumentException.class,
-                    () -> readReply(bytes), entry.path("name").asText());
+            var failure =
+                    assertThrows(
+                            IllegalArgumentException.class,
+                            () -> readReply(bytes),
+                            entry.path("name").asText());
             assertFalse(failure.getMessage().isEmpty());
         }
         byte[] valid = head(byName(fixture, "actorJoinAcceptedTypical"));
         long correlation = ServiceWireV1.ServiceRecord.parseFrom(valid).getReply().getCorrelation();
-        assertThrows(IllegalArgumentException.class, () -> ZLinkServiceM6AWireCodec.readReply(
-                ByteBuffer.wrap(valid), 2, 0, JOIN, correlation));
+        assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        ZLinkServiceM6AWireCodec.readReply(
+                                ByteBuffer.wrap(valid), 2, 0, JOIN, correlation));
         var message = ServiceWireV1.ServiceRecord.parseFrom(valid).getReply().toByteArray();
         var encoded = new ByteArrayOutputStream();
         var output = CodedOutputStream.newInstance(encoded);
@@ -105,7 +132,10 @@ final class ZLinkCanonicalActorJoinReplyCodecTest {
     }
 
     private static ServiceWireV1.Reply readReply(byte[] head) {
-        long correlation = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head)).getReply().getCorrelation();
+        long correlation =
+                ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head))
+                        .getReply()
+                        .getCorrelation();
         return ZLinkServiceM6AWireCodec.readReply(ByteBuffer.wrap(head), 1, -1, JOIN, correlation);
     }
 

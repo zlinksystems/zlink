@@ -369,8 +369,6 @@ struct bound_session_bind_operation_result_t
 
 struct bound_session_operations_t
 {
-    using delivery_capability_t =
-      std::function<task_t<stateful::stateful_error_t> (std::vector<zlink::message_t>)>;
     /* Session-Actor binding §4: the owner token of the Session owner's
      * admitted MeshNode descriptor of that lifecycle that passed the owner
      * lease check, or nullopt when there is none. */
@@ -385,8 +383,10 @@ struct bound_session_operations_t
       std::function<bool (
         std::uint32_t, std::uint32_t, std::optional<protocol::stream_bind_reply_tail_t>)>)>
       bind;
-    std::function<stateful::stateful_error_t (const protocol::bound_session_send_t &,
-                                              std::vector<zlink::message_t>)>
+    std::function<task_t<void> (const protocol::bound_session_send_t &,
+                                const stateful::stream_binding_t &,
+                                std::pair<detail::stream_header_t, zlink::message_t>,
+                                std::optional<message_flow_reason_t> *)>
       send;
     std::function<void (const protocol::bound_session_replaced_t &)> replaced;
     std::function<bool (const protocol::session_relocation_route_t &,
@@ -395,8 +395,6 @@ struct bound_session_operations_t
       commit_relocation_route;
     std::function<bool (const protocol::session_relocation_route_t &, std::uint64_t)>
       prepare_relocation_target_route;
-    std::function<std::optional<delivery_capability_t> (const protocol::bound_session_send_t &)>
-      capture_send;
 };
 
 using user_spot_create_completion_t =
@@ -820,17 +818,18 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                       std::chrono::steady_clock::time_point operation_deadline,
                                       session_relocation_journal_capture_t capture_journal,
                                       session_relocation_seal_completion_t completion);
-    task_t<bool> activate_instance_spot_remote (const zlink::routing_id_t &target_node,
-                                                protocol::instance_spot_activation_header_t request,
-                                                std::optional<std::map<std::string, std::string>> metadata,
-                                                protocol::application_payload_t application_payload,
-                                                std::chrono::milliseconds timeout,
-                                                instance_spot_activation_completion_t completion);
     task_t<bool>
-    send_instance_spot_activation_remote (const zlink::routing_id_t &target_node,
-                                          protocol::instance_spot_activation_header_t request,
-                                          std::optional<std::map<std::string, std::string>> metadata,
-                                          protocol::application_payload_t application_payload);
+    activate_instance_spot_remote (const zlink::routing_id_t &target_node,
+                                   protocol::instance_spot_activation_header_t request,
+                                   std::optional<std::map<std::string, std::string>> metadata,
+                                   protocol::application_payload_t application_payload,
+                                   std::chrono::milliseconds timeout,
+                                   instance_spot_activation_completion_t completion);
+    task_t<bool> send_instance_spot_activation_remote (
+      const zlink::routing_id_t &target_node,
+      protocol::instance_spot_activation_header_t request,
+      std::optional<std::map<std::string, std::string>> metadata,
+      protocol::application_payload_t application_payload);
     // failure_kind, when non-null, is set only for an exact-identity-fenced
     // explicit relocationFailed(53) reply (mapped from its wire failure_code
     // via the framework's typed classification) — left untouched for a
@@ -902,8 +901,9 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                         std::uint64_t expected_binding_generation,
                         std::uint64_t authority_owner_generation,
                         std::uint64_t owner_lease_generation,
-                        const std::vector<zlink::message_t> &parts,
-                        zlink::framework::detail::backend::raw_send_stage_trace_t trace = {});
+                        std::variant<protocol::application_payload_t, zlink::message_t> application,
+                        zlink::framework::detail::backend::raw_send_stage_trace_t trace = {},
+                        std::optional<std::uint8_t> channel = std::nullopt);
     task_t<zlink::submit_result_t> request_to_actor (
       const actor_ref_t &target,
       const std::vector<zlink::message_t> &parts,
@@ -1197,7 +1197,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                 std::function<void ()> before_application_handler,
                                 std::string actor_type,
                                 const mesh::service_mailbox_t::application_dispatch_t &dispatch);
-    task_t<bool> dispatch_bound_session_send (const mesh::service_mailbox_record_t &record);
+    task_t<bool> dispatch_bound_session_send (mesh::service_mailbox_record_t &record);
 
     host_options_t _options;
     // A local admission can report a drop after the host is gone; its callbacks share
@@ -1240,7 +1240,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::function<std::optional<location_owner_token_t> ()> _instance_spot_owner;
     std::function<std::optional<location_owner_token_t> ()> _session_route_owner_resolver;
     std::function<void (const protocol::message_follow_notice_t &)> _message_follow_handler;
-    bound_session_operations_t _bound_session_operations;
+    std::shared_ptr<const bound_session_operations_t> _bound_session_operations;
     std::function<void (const protocol::session_relocation_route_t &)>
       _late_session_route_update_reporter;
     std::shared_ptr<stateful::relocation_store_port_t> _session_relocations;
@@ -1276,12 +1276,12 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     struct relocation_target_attempt_t;
     task_t<bool> try_finalize_relocation_target (relocation_attempt_key_t key);
     void start_relocation_target_finalize (relocation_attempt_key_t key);
-    task_t<bool>
-    accept_relocated_instance_spot_send (const protocol::instance_spot_activation_header_t &header,
-                                         const std::optional<std::map<std::string, std::string>> &metadata,
-                                         const protocol::application_payload_t &payload,
-                                         const std::vector<std::uint8_t> &peer,
-                                         std::uint64_t peer_generation);
+    task_t<bool> accept_relocated_instance_spot_send (
+      const protocol::instance_spot_activation_header_t &header,
+      const std::optional<std::map<std::string, std::string>> &metadata,
+      const protocol::application_payload_t &payload,
+      const std::vector<std::uint8_t> &peer,
+      std::uint64_t peer_generation);
     static protocol::frozen_application_record_t
     freeze_ready_instance_spot (const protocol::instance_activation_recovery_t &command,
                                 protocol::request_source_fence_t source,

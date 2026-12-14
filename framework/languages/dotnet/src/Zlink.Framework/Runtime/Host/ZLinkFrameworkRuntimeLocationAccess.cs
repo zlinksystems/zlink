@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using Zlink.Framework.Runtime.Spots;
-
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Host;

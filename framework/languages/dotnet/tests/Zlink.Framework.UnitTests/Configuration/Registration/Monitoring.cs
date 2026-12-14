@@ -1,10 +1,10 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Zlink.Framework.AspNetCore;
-using Zlink.Framework.Codecs.Protobuf;
+using Zlink.Framework.Codecs;
 using Zlink.Framework.Runtime.Backend.Contracts;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -106,10 +106,7 @@ public sealed class MonitoringTests : RegistrationValidationSupport
                 CancellationToken.None
             );
             Assert.NotNull(absent);
-            Assert.Equal(
-                Pb.SessionSealResult.BindingAbsent,
-                absent.Value.SealResult
-            );
+            Assert.Equal(Pb.SessionSealResult.BindingAbsent, absent.Value.SealResult);
             var changed = seal with { Coordinator = seal.Coordinator with { OwnerId = "changed" } };
             await Assert.ThrowsAsync<InvalidDataException>(async () =>
                 await coordinator.SealCanonicalSessionRouteAsync(changed, CancellationToken.None)
@@ -129,10 +126,7 @@ public sealed class MonitoringTests : RegistrationValidationSupport
                 CancellationToken.None
             );
             Assert.NotNull(expired);
-            Assert.Equal(
-                Pb.SessionSealResult.BindingAbsent,
-                expired.Value.SealResult
-            );
+            Assert.Equal(Pb.SessionSealResult.BindingAbsent, expired.Value.SealResult);
             Assert.Equal(changed.Coordinator, expired.Value.Coordinator);
         }
         finally
@@ -229,7 +223,6 @@ public sealed class MonitoringTests : RegistrationValidationSupport
         services.AddZLinkFramework(options =>
         {
             options.DefaultRequestTimeout = TimeSpan.FromSeconds(5);
-            options.Codecs.Use(ZLinkProtobufCodec.Default);
             options.UseFilter<TestFilter>();
             options.UseTestLocationStore();
 

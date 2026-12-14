@@ -13,7 +13,10 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
     {
         using var stream = new MemoryStream();
         Zlink.Framework.Runtime.Locations.ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(
-            stream, 1, new(1, ZLinkActorRemoteJoinRecoveryCodec.Create(value)));
+            stream,
+            1,
+            new(1, ZLinkActorRemoteJoinRecoveryCodec.Create(value))
+        );
         return stream.ToArray();
     }
 
@@ -28,11 +31,19 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
         using var golden = JsonDocument.Parse(
             File.ReadAllText(Common.FrameworkTestEnvironment.GetWirePath("golden/zljr-v2.json"))
         );
-        var frames = golden.RootElement.GetProperty("canonical")[vectorIndex].GetProperty("framesHex");
+        var frames = golden
+            .RootElement.GetProperty("canonical")[vectorIndex]
+            .GetProperty("framesHex");
         var header = Convert.FromHexString(frames[0].GetString()!);
         var payload = Convert.FromHexString(frames[1].GetString()!);
         Assert.InRange(header.Length, 128, 16_383);
-        byte[] encoded = [(byte)(header.Length | 0x80), (byte)(header.Length >> 7), .. header, .. payload];
+        byte[] encoded =
+        [
+            (byte)(header.Length | 0x80),
+            (byte)(header.Length >> 7),
+            .. header,
+            .. payload,
+        ];
 
         var recovery = ZLinkActorRemoteJoinRecoveryCodec.Decode(encoded);
         Assert.Equal(completionRequested, recovery.CompletionRequested);
@@ -45,7 +56,13 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
 
         var invalid = Pb.RelocationRecordHeader.Parser.ParseFrom(header);
         var savedWork = invalid.SavedWork.Record.Body.JoinRelocationSavedWork;
-        foreach (var missingOrZero in new Pb.OperationId?[] { null, new() { High = 0, Low = 0 } })
+        foreach (
+            var missingOrZero in new Pb.OperationId?[]
+            {
+                null,
+                new() { High = 0, Low = 0 },
+            }
+        )
         {
             savedWork.Operation = missingOrZero;
             using var stream = new MemoryStream();

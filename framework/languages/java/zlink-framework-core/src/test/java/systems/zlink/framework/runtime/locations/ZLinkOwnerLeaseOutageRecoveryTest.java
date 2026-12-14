@@ -1,7 +1,8 @@
 package systems.zlink.framework.runtime.locations;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 import static org.junit.jupiter.api.Assertions.*;
+
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
@@ -120,14 +121,13 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                         calls.incrementAndGet();
                         return CompletableFuture.completedFuture(null);
                     };
-            get(actors.submitActorDispatch("standalone", 0, callback));
+            get(actors.submitActorDispatch("standalone", callback));
             assertEquals(1, calls.get(), "healthy control");
 
             f.expireAdmission();
             var admitted = new CompletableFuture<Void>();
             var completion =
-                    actors.submitActorDispatch(
-                            null, "standalone", 0, callback, admitted, null, null);
+                    actors.submitActorDispatch(null, "standalone", callback, admitted, null, null);
             assertAll(
                     () -> {
                         var rejection = assertThrows(ExecutionException.class, () -> get(admitted));

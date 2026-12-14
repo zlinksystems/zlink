@@ -218,7 +218,10 @@ namespace Zlink.Framework.UnitTests.Runtime
             }
         }
 
-        private static ZLinkServiceWireCodec.FrozenRecord CreateAcceptedFrozenRecord(TargetStage stage, string spotId)
+        private static ZLinkServiceWireCodec.FrozenRecord CreateAcceptedFrozenRecord(
+            TargetStage stage,
+            string spotId
+        )
         {
             var header = ZLinkEnvelopeCodec.EncodeHeader(
                 new(

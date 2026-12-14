@@ -62,7 +62,9 @@ internal sealed class ZLinkRelocationCompletionStore(IZLinkLocationRepository au
             catch (ZLinkRelocationDataLostException error)
             {
                 ZLinkLocationStoreFailure.ObserveDataLost(
-                    new ZLinkAuthorityKey(row.Entry.ObjectKey), error, row.Key.Value
+                    new ZLinkAuthorityKey(row.Entry.ObjectKey),
+                    error,
+                    row.Key.Value
                 );
             }
         }

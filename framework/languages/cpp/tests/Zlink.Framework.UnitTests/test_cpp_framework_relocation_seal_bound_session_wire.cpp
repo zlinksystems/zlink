@@ -82,8 +82,8 @@ TEST (FrameworkRelocationSealContract, malformed_command_42_records_invalid_fram
         return transport.pump_one (std::chrono::steady_clock::now ()).result ().value ()
                == mesh::raw_mesh_pump_result_t::protocol_error;
     }));
-    EXPECT_EQ (transport.mailbox ().pending_messages (mesh::service_mailbox_domain_t::infrastructure),
-               0u);
+    EXPECT_EQ (
+      transport.mailbox ().pending_messages (mesh::service_mailbox_domain_t::infrastructure), 0u);
 
     zlink::framework::test::acknowledge_delivery ();
     const auto errors = observations->snapshot ();

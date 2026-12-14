@@ -2674,7 +2674,8 @@ final class ZLinkChannelRuntimeTest {
                                         }),
                         requestAdmission);
             }
-            assertInstanceOf(ZLinkClientServerServiceWire.Hello.class,
+            assertInstanceOf(
+                    ZLinkClientServerServiceWire.Hello.class,
                     ZLinkClientServerServiceWire.decode(parts));
             admissionRequests++;
             Message response =
@@ -3364,7 +3365,9 @@ final class ZLinkChannelRuntimeTest {
         @Override
         public CompletionStage<Void> sendToChannel(
                 String channelName, MetadataFrame metadata, List<Message> parts) {
-            lastChannelMetadata = ZLinkChannelEnvelope.decodeHeader(parts.getFirst().dataBuffer(), false).metadata();
+            lastChannelMetadata =
+                    ZLinkChannelEnvelope.decodeHeader(parts.getFirst().dataBuffer(), false)
+                            .metadata();
             return CompletableFuture.completedFuture(null);
         }
 
@@ -3400,7 +3403,9 @@ final class ZLinkChannelRuntimeTest {
                                 new ZlinkSubmitException(requestFailureResult, 2)),
                         requestAdmission);
             }
-            lastChannelMetadata = ZLinkChannelEnvelope.decodeHeader(parts.getFirst().dataBuffer(), false).metadata();
+            lastChannelMetadata =
+                    ZLinkChannelEnvelope.decodeHeader(parts.getFirst().dataBuffer(), false)
+                            .metadata();
             return ZLinkTestAdmissionFactory.acceptedRequest(
                     CompletableFuture.completedFuture(
                             new ZLinkBackendReceived(

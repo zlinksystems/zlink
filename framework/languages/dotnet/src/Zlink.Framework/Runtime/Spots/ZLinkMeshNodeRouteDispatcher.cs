@@ -81,17 +81,16 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
     {
         var descriptors = BuildRouteDescriptors(spotNode);
         if (spotNode.Router is not null)
-            descriptors = descriptors
-                .Append(
-                    ToRouteDescriptor(
-                        ZLinkHandlerScanner.CreateExplicitRouteInterfaceDescriptor(
-                            typeof(ZLinkRemoteActorReplyRelayHandler),
-                            typeof(IZLinkRouteSendHandler<ZLinkRemoteActorReplyRelay>),
-                            ZLinkMessageKind.Command,
-                            ZLinkRemoteActorReplyProtocol.PacketName
-                        )
+            descriptors = descriptors.Append(
+                ToRouteDescriptor(
+                    ZLinkHandlerScanner.CreateExplicitRouteInterfaceDescriptor(
+                        typeof(ZLinkRemoteActorReplyRelayHandler),
+                        typeof(IZLinkRouteSendHandler<ZLinkRemoteActorReplyRelay>),
+                        ZLinkMessageKind.Command,
+                        ZLinkRemoteActorReplyProtocol.PacketName
                     )
-                );
+                )
+            );
         var routeDescriptors = descriptors.ToArray();
         var channelEndpoints = BuildChannelEndpoints(registration, spotNode).ToArray();
         if (routeDescriptors.Length == 0 && channelEndpoints.Length == 0)

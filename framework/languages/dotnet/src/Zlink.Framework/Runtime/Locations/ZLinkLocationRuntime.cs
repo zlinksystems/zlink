@@ -162,6 +162,9 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     internal ValueTask<ZLinkLocationOwnerToken> GetOwnerTokenAsync() =>
         _lane.RunAsync(RequireOwnerTokenOnLane);
 
+    internal ValueTask<ZLinkLocationOwnerToken?> GetOwnerTokenForCleanupAsync() =>
+        _lane.RunAsync(() => _ownerToken);
+
     internal ZLinkLocationOwnerToken AdmissionOwnerToken
     {
         get
@@ -1497,13 +1500,11 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     internal ZLinkFrameworkException OwnerAdmissionClosed(TimeSpan? remaining = null)
     {
         remaining ??= OwnerAdmissionRemaining();
-        var message = Volatile.Read(ref _disposeState) != 0
-            ? "The location runtime is stopping or stopped."
-            : remaining <= TimeSpan.Zero
-                ? "The owner lease admission deadline has expired."
-                : _lastSuccessfulLease is null
-                    ? "The owner lease admission is not open yet."
-                    : "The owner lease admission is closed.";
+        var message =
+            Volatile.Read(ref _disposeState) != 0 ? "The location runtime is stopping or stopped."
+            : remaining <= TimeSpan.Zero ? "The owner lease admission deadline has expired."
+            : _lastSuccessfulLease is null ? "The owner lease admission is not open yet."
+            : "The owner lease admission is closed.";
         return new ZLinkFrameworkException(ZLinkFrameworkErrorKind.ShuttingDown, message)
         {
             Origin = ZLinkErrorOrigin.Framework,

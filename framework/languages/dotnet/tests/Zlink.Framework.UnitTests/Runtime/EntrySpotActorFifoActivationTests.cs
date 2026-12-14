@@ -1,4 +1,3 @@
-using LegacyPhase = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RelocationPhase;
 using System.Buffers.Binary;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
@@ -10,6 +9,7 @@ using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
+using LegacyPhase = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RelocationPhase;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -318,9 +318,10 @@ public sealed partial class EntrySpotActorDispatchTests
                             RecoveryPayload = ZLinkCanonicalParticipantRecoveryCodec.Encode(
                                 recovery with
                                 {
-                                    OperationRecovery = ActorRemoteJoinRecoveryCodecBoundaryTests.EncodeSavedWork(
-                                        join
-                                    ),
+                                    OperationRecovery =
+                                        ActorRemoteJoinRecoveryCodecBoundaryTests.EncodeSavedWork(
+                                            join
+                                        ),
                                 }
                             ),
                         },

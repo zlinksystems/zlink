@@ -1,4 +1,3 @@
-using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -7,6 +6,7 @@ using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Service;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -741,15 +741,14 @@ public sealed class MeshReceiveHandoffTests
                 var header = result.Parts[0].AsReadOnlySpan();
                 if (
                     ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                        header, result.Parts.Count, out var record, out _,
+                        header,
+                        result.Parts.Count,
+                        out var record,
+                        out _,
                         result.Parts.Count == 2 ? result.Parts[1].Size : null
                     )
                     && record.CommandCase
-                        == (
-                            channelRequests
-                                ? WireCommand.ChannelRequest
-                                : WireCommand.NodeSend
-                        )
+                        == (channelRequests ? WireCommand.ChannelRequest : WireCommand.NodeSend)
                 )
                 {
                     // Match the ingress ordinal; the handler checks the decoded marker.

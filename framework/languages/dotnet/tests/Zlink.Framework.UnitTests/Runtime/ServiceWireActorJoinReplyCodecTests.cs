@@ -1,9 +1,9 @@
-using Google.Protobuf;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Text.Json;
+using Google.Protobuf;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -12,13 +12,18 @@ public sealed class ServiceWireActorJoinReplyCodecTests
     [Fact]
     public void Runtime_admits_generated_v2_join_request_vectors()
     {
-        using var document = JsonDocument.Parse(File.ReadAllText(
-            Common.FrameworkTestEnvironment.GetWirePath("golden/actor-join-request-v2.json")
-        ));
+        using var document = JsonDocument.Parse(
+            File.ReadAllText(
+                Common.FrameworkTestEnvironment.GetWirePath("golden/actor-join-request-v2.json")
+            )
+        );
         foreach (var vector in document.RootElement.GetProperty("canonical").EnumerateArray())
         {
-            var bytes = vector.GetProperty("framesHex").EnumerateArray()
-                .Select(static frame => Convert.FromHexString(frame.GetString()!)).ToArray();
+            var bytes = vector
+                .GetProperty("framesHex")
+                .EnumerateArray()
+                .Select(static frame => Convert.FromHexString(frame.GetString()!))
+                .ToArray();
             var frames = bytes.Select(static frame => Message.From(frame)).ToArray();
             try
             {
@@ -27,9 +32,13 @@ public sealed class ServiceWireActorJoinReplyCodecTests
                 Assert.Equal(1UL, decoded.Request.Request.Correlation);
                 Assert.Equal("actor", decoded.Request.Request.Actor.ActorId);
                 Assert.Equal("spot", decoded.Request.Request.TargetSpotId);
-                Assert.Equal(bytes[0], ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(
-                    decoded.Request.Request, decoded.Payload
-                ));
+                Assert.Equal(
+                    bytes[0],
+                    ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(
+                        decoded.Request.Request,
+                        decoded.Payload
+                    )
+                );
                 if (bytes.Length == 2)
                     Assert.Equal(bytes[1], decoded.Payload!.Value.Payload.ToArray());
                 else
@@ -45,25 +54,52 @@ public sealed class ServiceWireActorJoinReplyCodecTests
     [Fact]
     public void Runtime_request_codec_matches_the_golden_and_rejects_malformed_vectors()
     {
-        using var document = JsonDocument.Parse(File.ReadAllText(
-            Common.FrameworkTestEnvironment.GetWirePath("golden/actor-join-request-v2.json")
-        ));
+        using var document = JsonDocument.Parse(
+            File.ReadAllText(
+                Common.FrameworkTestEnvironment.GetWirePath("golden/actor-join-request-v2.json")
+            )
+        );
         var request = new ActorJoinRequest(
-            1, new ActorRef("actor", 2, "mesh", RoutingId.From(new byte[] { 1, 2 })),
-            3, 4, 5, Entry: true, "spot", 6, RoutingId.From(new byte[] { 7, 8 }), 9, 10, 11);
+            1,
+            new ActorRef("actor", 2, "mesh", RoutingId.From(new byte[] { 1, 2 })),
+            3,
+            4,
+            5,
+            Entry: true,
+            "spot",
+            6,
+            RoutingId.From(new byte[] { 7, 8 }),
+            9,
+            10,
+            11
+        );
 
         foreach (var vector in document.RootElement.GetProperty("canonical").EnumerateArray())
         {
-            var expected = vector.GetProperty("framesHex").EnumerateArray()
-                .Select(static frame => Convert.FromHexString(frame.GetString()!)).ToArray();
+            var expected = vector
+                .GetProperty("framesHex")
+                .EnumerateArray()
+                .Select(static frame => Convert.FromHexString(frame.GetString()!))
+                .ToArray();
             var application = vector.GetProperty("name").GetString() switch
             {
                 "no-payload" => (ZLinkApplicationPayloadEnvelope?)null,
-                "json-payload" => new("actor.join", "application/json", "{\"name\":\"Ada\"}"u8.ToArray()),
-                "non-json-payload" => new("join.bin", "application/x-zlink-test", new byte[] { 0, 255, 16 }),
+                "json-payload" => new(
+                    "actor.join",
+                    "application/json",
+                    "{\"name\":\"Ada\"}"u8.ToArray()
+                ),
+                "non-json-payload" => new(
+                    "join.bin",
+                    "application/x-zlink-test",
+                    new byte[] { 0, 255, 16 }
+                ),
                 _ => throw new InvalidDataException("Unknown actor join vector."),
             };
-            Assert.Equal(expected[0], ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request, application));
+            Assert.Equal(
+                expected[0],
+                ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request, application)
+            );
             if (application is { } payload)
                 Assert.Equal(expected[1], payload.Payload.ToArray());
             else
@@ -72,8 +108,11 @@ public sealed class ServiceWireActorJoinReplyCodecTests
 
         foreach (var vector in document.RootElement.GetProperty("reject").EnumerateArray())
         {
-            var frames = vector.GetProperty("framesHex").EnumerateArray()
-                .Select(static frame => Message.From(Convert.FromHexString(frame.GetString()!))).ToArray();
+            var frames = vector
+                .GetProperty("framesHex")
+                .EnumerateArray()
+                .Select(static frame => Message.From(Convert.FromHexString(frame.GetString()!)))
+                .ToArray();
             try
             {
                 Assert.Null(ZLinkMeshRecordAdapters.TryDecodeCanonicalActorJoin(frames, "mesh"));
@@ -85,8 +124,11 @@ public sealed class ServiceWireActorJoinReplyCodecTests
         }
 
         // protoc encoding of the golden request with the first actor_id character replaced by NUL.
-        using var nulInActorId = Message.From(Convert.FromHexString(
-            "e2013b0801121a0a050063746f7210021a02010221030000000000000028043005180122190a0473706f7410061a020708210900000000000000280a300b"));
+        using var nulInActorId = Message.From(
+            Convert.FromHexString(
+                "e2013b0801121a0a050063746f7210021a02010221030000000000000028043005180122190a0473706f7410061a020708210900000000000000280a300b"
+            )
+        );
         Assert.Null(ZLinkMeshRecordAdapters.TryDecodeCanonicalActorJoin([nulInActorId], "mesh"));
     }
 
@@ -152,7 +194,9 @@ public sealed class ServiceWireActorJoinReplyCodecTests
         );
         var frames = new[]
         {
-            Message.From(ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request, application)),
+            Message.From(
+                ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request, application)
+            ),
             Message.From(application.Payload),
         };
 
@@ -260,7 +304,10 @@ public sealed class ServiceWireActorJoinReplyCodecTests
         wire.ActorJoin.Actor.ActorId = new string((char)actorIdByte, 1);
         using var frame = Message.From(wire.ToByteArray());
         var valid = ZLinkServiceWireCodec.TryDecodeServiceRecord(
-            frame.AsReadOnlySpan(), 1, out var parsed, out var error
+            frame.AsReadOnlySpan(),
+            1,
+            out var parsed,
+            out var error
         );
         if (actorIdByte == 0)
         {
@@ -320,22 +367,28 @@ public sealed class ServiceWireActorJoinReplyCodecTests
             9_223_372_036_854_775_807UL,
             ZLinkServiceWireCodec.RelocationChunkBytesBound
         );
-
     }
 
     [Fact]
     public void Rejected_canonical_vectors_round_trip_field_for_field()
     {
-        foreach (var item in new (string Name, ulong Correlation, ActorJoinReplySpot? Spot)[]
-        {
-            ("actorJoinRejectedWithSpot", 8, new("spot-2", 7)),
-            ("actorJoinRejectedWithoutSpot", 9, null),
-        })
+        foreach (
+            var item in new (string Name, ulong Correlation, ActorJoinReplySpot? Spot)[]
+            {
+                ("actorJoinRejectedWithSpot", 8, new("spot-2", 7)),
+                ("actorJoinRejectedWithoutSpot", 9, null),
+            }
+        )
         {
             using var frame = Message.From(ReadGolden("canonical", item.Name));
-            Assert.True(ZLinkServiceWireCodec.TryDecodeActorJoinReply(
-                [frame], out var reply, out var completion, out var error
-            ));
+            Assert.True(
+                ZLinkServiceWireCodec.TryDecodeActorJoinReply(
+                    [frame],
+                    out var reply,
+                    out var completion,
+                    out var error
+                )
+            );
             Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
             Assert.Equal(item.Correlation, reply.Correlation);
             Assert.Equal((int)RequestResult.Ok, reply.TerminalResult);
@@ -344,27 +397,39 @@ public sealed class ServiceWireActorJoinReplyCodecTests
             Assert.Equal(item.Spot, completion.Spot);
             Assert.Equal(0UL, completion.MembershipEpoch);
             Assert.Equal(0U, completion.ReceiveChunkLimitBytes);
-            Assert.Equal(frame.ToArray(), ZLinkServiceWireCodec.EncodeActorJoinReply(
-                reply.Correlation, RequestResult.Ok, Pb.FrameworkErrorCode.Unspecified,
-                completion
-            ));
+            Assert.Equal(
+                frame.ToArray(),
+                ZLinkServiceWireCodec.EncodeActorJoinReply(
+                    reply.Correlation,
+                    RequestResult.Ok,
+                    Pb.FrameworkErrorCode.Unspecified,
+                    completion
+                )
+            );
         }
     }
 
     [Fact]
     public void Malformed_vectors_are_rejected_with_the_expected_error()
     {
-        using var document = JsonDocument.Parse(File.ReadAllText(
-            Common.FrameworkTestEnvironment.GetWirePath("golden/actor-join-reply-v2.json")
-        ));
+        using var document = JsonDocument.Parse(
+            File.ReadAllText(
+                Common.FrameworkTestEnvironment.GetWirePath("golden/actor-join-reply-v2.json")
+            )
+        );
         foreach (var vector in document.RootElement.GetProperty("reject").EnumerateArray())
         {
-            using var frame = Message.From(Convert.FromHexString(
-                vector.GetProperty("framesHex")[0].GetString()!
-            ));
-            Assert.False(ZLinkServiceWireCodec.TryDecodeActorJoinReply(
-                [frame], out _, out var completion, out var error
-            ));
+            using var frame = Message.From(
+                Convert.FromHexString(vector.GetProperty("framesHex")[0].GetString()!)
+            );
+            Assert.False(
+                ZLinkServiceWireCodec.TryDecodeActorJoinReply(
+                    [frame],
+                    out _,
+                    out var completion,
+                    out var error
+                )
+            );
             Assert.Null(completion);
             Assert.Equal(
                 vector.GetProperty("layer").GetString() == "parse"
@@ -376,24 +441,42 @@ public sealed class ServiceWireActorJoinReplyCodecTests
         var inconsistentLength = ReadGolden("canonical", "actorJoinAcceptedTypical");
         inconsistentLength[2]++;
         using var overlong = Message.From(inconsistentLength);
-        Assert.False(ZLinkServiceWireCodec.TryDecodeActorJoinReply(
-            [overlong], out _, out _, out var lengthError
-        ));
+        Assert.False(
+            ZLinkServiceWireCodec.TryDecodeActorJoinReply(
+                [overlong],
+                out _,
+                out _,
+                out var lengthError
+            )
+        );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, lengthError);
     }
 
     [Fact]
     public void Forbidden_flag_vector_is_rejected_by_the_outer_reply_decode()
     {
-        using var document = JsonDocument.Parse(File.ReadAllText(
-            Common.FrameworkTestEnvironment.GetWirePath("golden/actor-join-reply-v1.json")
-        ));
-        var vector = document.RootElement.GetProperty("malformed").EnumerateArray()
-            .Single(item => item.GetProperty("name").GetString() == "actorJoinAcceptedForbiddenFlag");
-        using var legacy = Message.From(Convert.FromHexString(vector.GetProperty("hex").GetString()!));
-        Assert.False(ZLinkServiceWireCodec.TryDecodeActorJoinReply(
-            [legacy], out _, out var completion, out var error
-        ));
+        using var document = JsonDocument.Parse(
+            File.ReadAllText(
+                Common.FrameworkTestEnvironment.GetWirePath("golden/actor-join-reply-v1.json")
+            )
+        );
+        var vector = document
+            .RootElement.GetProperty("malformed")
+            .EnumerateArray()
+            .Single(item =>
+                item.GetProperty("name").GetString() == "actorJoinAcceptedForbiddenFlag"
+            );
+        using var legacy = Message.From(
+            Convert.FromHexString(vector.GetProperty("hex").GetString()!)
+        );
+        Assert.False(
+            ZLinkServiceWireCodec.TryDecodeActorJoinReply(
+                [legacy],
+                out _,
+                out var completion,
+                out var error
+            )
+        );
         Assert.Null(completion);
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, error);
     }
@@ -447,7 +530,10 @@ public sealed class ServiceWireActorJoinReplyCodecTests
         using var frame = Message.From(golden);
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeActorJoinReply(
-                [frame], out var reply, out var completion, out var decodeError
+                [frame],
+                out var reply,
+                out var completion,
+                out var decodeError
             )
         );
         Assert.Equal(correlation, reply.Correlation);

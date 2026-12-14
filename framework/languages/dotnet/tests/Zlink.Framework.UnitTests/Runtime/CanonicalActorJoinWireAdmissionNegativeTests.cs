@@ -1,11 +1,11 @@
-using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
-using Google.Protobuf;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Diagnostics;
+using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Locations;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -80,11 +80,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
 
         var reply = await fixture.SendAsync(request);
 
-        AssertTerminal(
-            reply,
-            RequestResult.InvalidState,
-            Pb.FrameworkErrorCode.Unspecified
-        );
+        AssertTerminal(reply, RequestResult.InvalidState, Pb.FrameworkErrorCode.Unspecified);
     }
 
     [Fact]
@@ -102,11 +98,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
 
         var reply = await fixture.SendAsync(fixture.CreateRequest());
 
-        AssertTerminal(
-            reply,
-            RequestResult.Conflict,
-            Pb.FrameworkErrorCode.SpotTypeMismatch
-        );
+        AssertTerminal(reply, RequestResult.Conflict, Pb.FrameworkErrorCode.SpotTypeMismatch);
     }
 
     [Fact]
@@ -144,26 +136,17 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
         var correlation = request.Correlation;
         Pb.ServiceRecord invalid = (WireCommand)command switch
         {
-            WireCommand.NodeRequest => new()
-            {
-                NodeRequest = new() { Correlation = correlation },
-            },
+            WireCommand.NodeRequest => new() { NodeRequest = new() { Correlation = correlation } },
             WireCommand.ChannelRequest => new()
             {
                 ChannelRequest = new() { Correlation = correlation },
             },
-            WireCommand.SpotRequest => new()
-            {
-                SpotRequest = new() { Correlation = correlation },
-            },
+            WireCommand.SpotRequest => new() { SpotRequest = new() { Correlation = correlation } },
             WireCommand.ActorRequest => new()
             {
                 ActorRequest = new() { Correlation = correlation },
             },
-            WireCommand.ActorJoin => new()
-            {
-                ActorJoin = new() { Correlation = correlation },
-            },
+            WireCommand.ActorJoin => new() { ActorJoin = new() { Correlation = correlation } },
             _ => throw new ArgumentOutOfRangeException(nameof(command)),
         };
 
@@ -241,9 +224,14 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
                 output.WriteTag(command, WireFormat.WireType.LengthDelimited);
                 output.WriteBytes(ByteString.CopyFrom(new byte[] { 8, 1 }));
                 output.Flush();
-                Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                    stream.ToArray(), 1, out var record, out _
-                ));
+                Assert.False(
+                    ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                        stream.ToArray(),
+                        1,
+                        out var record,
+                        out _
+                    )
+                );
                 Assert.Equal(WireCommand.None, record.CommandCase);
             }
         }
@@ -277,7 +265,9 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
     )
     {
         var application = new ZLinkApplicationPayloadEnvelope(
-            "JoinRequest", "application/json", "{}"u8.ToArray()
+            "JoinRequest",
+            "application/json",
+            "{}"u8.ToArray()
         );
         using var head = Message.From(
             ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request, application)
@@ -303,9 +293,14 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
         try
         {
             Assert.Single(parts);
-            Assert.True(ZLinkServiceWireCodec.TryDecodeActorJoinReply(
-                parts, out var reply, out var completion, out var error
-            ));
+            Assert.True(
+                ZLinkServiceWireCodec.TryDecodeActorJoinReply(
+                    parts,
+                    out var reply,
+                    out var completion,
+                    out var error
+                )
+            );
             Assert.Null(completion);
             Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
             Assert.Equal((int)expectedResult, reply.TerminalResult);
@@ -349,8 +344,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
         private const string ActorType = "actor-type";
         private readonly IContext _sourceContext;
         private readonly IDealerSocket _source;
-        private readonly IPoller _sourcePoller;
-        private readonly PollEvent[] _sourceEvents = new PollEvent[1];
+        private readonly TestCompletionPollerDriver _sourceCompletions;
         private readonly ServiceProvider _services;
         private readonly RoutingId _sourceRid;
         private readonly RoutingId _targetRid;
@@ -372,8 +366,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
         {
             _sourceContext = sourceContext;
             _source = source;
-            _sourcePoller = Systems.Zlink.Zlink.CreatePoller();
-            _sourcePoller.Add(_source, PollEventFlags.PollCompletion, 1);
+            _sourceCompletions = new TestCompletionPollerDriver(_source);
             _services = services;
             Runtime = runtime;
             _sourceRid = sourceRid;
@@ -536,10 +529,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
                 );
                 Assert.Equal(WireCommand.LivenessProbe, liveness.Command);
                 using var ack = Message.From(
-                    ZLinkServiceWireCodec.EncodeLiveness(
-                        WireCommand.LivenessAck,
-                        liveness.ProbeId
-                    )
+                    ZLinkServiceWireCodec.EncodeLiveness(WireCommand.LivenessAck, liveness.ProbeId)
                 );
                 await source.Send().Message(ack).Async(CancellationToken.None).Admitted;
                 return new WireAdmissionFixture(
@@ -610,7 +600,9 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
         )
         {
             var application = new ZLinkApplicationPayloadEnvelope(
-                "JoinRequest", "application/json", "{}"u8.ToArray()
+                "JoinRequest",
+                "application/json",
+                "{}"u8.ToArray()
             );
             using var requestHead = Message.From(
                 head ?? ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request, application)
@@ -623,8 +615,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
                 .Timeout(TimeSpan.FromSeconds(2))
                 .Async(CancellationToken.None)
                 .Reply;
-            Assert.Equal(1, _sourcePoller.Wait(_sourceEvents, TimeSpan.FromSeconds(2)));
-            return await replyTask;
+            return await replyTask.WaitAsync(TimeSpan.FromSeconds(2));
         }
 
         internal async Task AssertDiscardedAsync(byte[] head, byte[] correlatedInvalid)
@@ -649,8 +640,9 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
                 .Timeout(TimeSpan.FromMilliseconds(20))
                 .Async(CancellationToken.None)
                 .Reply;
-            Assert.Equal(1, _sourcePoller.Wait(_sourceEvents, TimeSpan.FromSeconds(2)));
-            var failure = await Assert.ThrowsAsync<ZlinkRequestException>(() => pending);
+            var failure = await Assert.ThrowsAsync<ZlinkRequestException>(() =>
+                pending.WaitAsync(TimeSpan.FromSeconds(2))
+            );
             Assert.Equal(ZlinkRequestException.ErrorCode.TimedOut, failure.Result);
         }
 
@@ -669,7 +661,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
 
         public async ValueTask DisposeAsync()
         {
-            _sourcePoller.Dispose();
+            _sourceCompletions.Dispose();
             await _source.DisposeAsync();
             await _sourceContext.DisposeAsync();
             await Runtime.StopAsync(CancellationToken.None);

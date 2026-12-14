@@ -38,7 +38,7 @@ application의 decoder가 정한다. 메시지 종류를 자동 등록하는 기
 | ------------------------------------------------- | ----------------------------------- | ----------------------------------------------- |
 | `createZlinkStreamProtobufCodec(Type)`            | handler 등록, 없으면 factory 기본값 | 지정한 생성자의 `decode` 호출                   |
 | `createZlinkStreamProtobufEnvelopeCodec(options)` | handler 등록과 application decoder  | `options.decode(payload, messageType)`에 위임   |
-| `fromProto(payload, ReplyType)`                   | 호출할 때                           | 지정한 `ReplyType`으로 encoded payload를 읽는다 |
+| `fromProto(payload, ReplyType)`                   | 호출할 때                           | 지정한 `replyType`으로 encoded payload를 읽는다 |
 
 ## 2. 서버 packet 이름과 생성 클래스
 

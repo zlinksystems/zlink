@@ -179,6 +179,10 @@ record ZLinkStreamSessionSendCall(
 
     @Override
     public CompletionStage<Void> submit() {
+        if (unreliableChannel >= 0 && compressed) {
+            throw new IllegalArgumentException(
+                    "unreliable stream sends cannot request compression");
+        }
         CompletionStage<Void> duplicate = ZLinkOneWayCalls.beginOneWay(submitGate);
         if (duplicate != null) {
             return duplicate;

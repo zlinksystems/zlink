@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.binding;
 
-import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -10,6 +9,8 @@ import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.sockets.ReceiveFlowState;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
+
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.time.Duration;
 import java.util.List;
@@ -257,8 +258,7 @@ final class ZLinkJavaRawMeshNodeLivenessCloseTest {
             topology.observeChanges(node::publishPeerObservation);
             assertEquals(
                     ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
-                    topology.admit(
-                            descriptor(peer), "route:11", ServiceRecord.HELLO_FIELD_NUMBER));
+                    topology.admit(descriptor(peer), "route:11", ServiceRecord.HELLO_FIELD_NUMBER));
             var liveness = node.liveness;
             var retired = liveness.admit(peer, "route:11", 0);
             topology.bindLiveness(peer, retired);

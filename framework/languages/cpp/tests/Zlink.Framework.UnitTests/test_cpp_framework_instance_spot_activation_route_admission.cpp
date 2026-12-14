@@ -72,7 +72,8 @@ TEST (ZLinkFrameworkInstanceSpotActivation, MissingRequestRechecksPlacementBefor
         }
 
         fw::task_t<fw::authority_read_result_t>
-        read_authority_core (fw::authority_key_t key, std::stop_token cancellation) override
+        read_authority_core (fw::authority_key_t key,
+                             zlink::framework::location_store_cancellation_t cancellation) override
         {
             if (key.value == rt::spot_authority_key ("placement-room").value)
                 stale_view = false;
@@ -490,9 +491,8 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
              std::chrono::hours,
              std::chrono::steady_clock::time_point) override
         {
-            entered.set_value (
-              fw::runtime::protocol::decode_instance_activation_recovery (payload)
-                .activation.target.deadline_unix_ms);
+            entered.set_value (fw::runtime::protocol::decode_instance_activation_recovery (payload)
+                                 .activation.target.deadline_unix_ms);
             return fw::runtime::infrastructure_result ([&] { return release.task (); }).value ();
         }
         std::optional<std::vector<std::uint8_t>> get (const std::string &) override

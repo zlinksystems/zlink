@@ -103,6 +103,10 @@ export class ZLinkStatefulAuthorityRouteRuntime {
       await this.recoverScannedAuthority(() => this.options.recoverActor?.(actor, signal));
     }
 
+    // Instance activations need an Instance factory, which requires a Relocation Store. A node
+    // without one has no activation to resume or release.
+    if (this.options.relocationStore === undefined) return;
+
     for (const [meshName, node] of this.options.meshNodes) {
       const sink = asStatefulAuthorityRouteSink(node);
       if (sink === undefined) continue;
@@ -170,9 +174,9 @@ export class ZLinkStatefulAuthorityRouteRuntime {
     try {
       await operation();
     } catch (error) {
-      if (
-        !(error instanceof ZLinkFrameworkException && error.kind === ZLinkFrameworkErrorKind.DataLost)
-      ) {
+      if (!(
+        error instanceof ZLinkFrameworkException && error.kind === ZLinkFrameworkErrorKind.DataLost
+      )) {
         throw error;
       }
       this.options.reportError(error);

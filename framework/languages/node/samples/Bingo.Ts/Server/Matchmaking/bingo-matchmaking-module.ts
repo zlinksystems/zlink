@@ -1,5 +1,4 @@
 import { ZLinkModule, zlinkFramework, zlinkModule } from '@zlink-systems/nestjs';
-import { bingoFrameworkProtobuf } from '../../Shared/Contracts/protobuf-framework-codec';
 import {
   BINGO_SAMPLE_CONFIG,
   createBingoConfigurationModule
@@ -33,7 +32,6 @@ function createBingoMatchmakingModule() {
           builder.addLocationStore(createBingoLocationStore(config));
           builder.addRelocationStore(createBingoRelocationStore(config));
           bingoLocationOptions(builder.configureLocations());
-          builder.codecs().use(bingoFrameworkProtobuf);
           builder
             .addRouteMesh(SampleNames.matchmakingMeshName)
             .setRoutingIdPrefix('matchmaking')

@@ -117,46 +117,45 @@ void verify_remote_bound_session_bind_returns_terminal_fences ()
 
     const auto initial_route_resolutions = route_resolutions;
 
-    const auto request_and_reply = [&] (protocol::pb::RequestTerminalResult terminal,
-                                        protocol::pb::FrameworkErrorCode failure,
-                                        std::optional<protocol::stream_bind_reply_tail_t> accepted =
-                                          std::nullopt) {
-        auto result = std::async (std::launch::async, [&] {
-            return source
-              .bind_application_actor_session (
-                actor, zlink::routing_id_t::from ("bound-session-reply-session"), 1, route, 2s)
-              .result ();
-        });
-        const auto deadline = std::chrono::steady_clock::now () + 2s;
-        bool replied = false;
-        while (result.wait_for (0ms) != std::future_status::ready
-               && std::chrono::steady_clock::now () < deadline) {
-            const auto pump = target.native_node ()
-                                .transport ()
-                                .pump_one (mesh::service_liveness_registry_t::clock_t::now ())
-                                .result ()
-                                .value ();
-            assert (pump != mesh::raw_mesh_pump_result_t::protocol_error);
-            if (!replied && pump == mesh::raw_mesh_pump_result_t::infrastructure) {
-                auto claim = target.native_node ().transport ().mailbox ().try_claim (
-                  mesh::service_mailbox_domain_t::infrastructure, 1, 4096);
-                if (claim && claim->records.size () == 1) {
-                    assert (claim->records.front ()->service_header ().kind
-                            == protocol::service_command_t::kBoundSessionBind);
-                    assert (target.native_node ().transport ().reply_bound_session_bind (
-                      (*claim->records.front ()), static_cast<std::uint32_t> (terminal),
-                      static_cast<std::uint32_t> (failure), accepted));
-                    assert (target.native_node ().transport ().mailbox ().release (*claim));
-                    replied = true;
-                }
-            }
-            (void) source.dispatch_ready ([] (const auto &, const auto &, auto, auto) {});
-            std::this_thread::sleep_for (1ms);
-        }
-        assert (replied);
-        assert (result.wait_for (0ms) == std::future_status::ready);
-        return result.get ();
-    };
+    const auto request_and_reply =
+      [&] (protocol::pb::RequestTerminalResult terminal, protocol::pb::FrameworkErrorCode failure,
+           std::optional<protocol::stream_bind_reply_tail_t> accepted = std::nullopt) {
+          auto result = std::async (std::launch::async, [&] {
+              return source
+                .bind_application_actor_session (
+                  actor, zlink::routing_id_t::from ("bound-session-reply-session"), 1, route, 2s)
+                .result ();
+          });
+          const auto deadline = std::chrono::steady_clock::now () + 2s;
+          bool replied = false;
+          while (result.wait_for (0ms) != std::future_status::ready
+                 && std::chrono::steady_clock::now () < deadline) {
+              const auto pump = target.native_node ()
+                                  .transport ()
+                                  .pump_one (mesh::service_liveness_registry_t::clock_t::now ())
+                                  .result ()
+                                  .value ();
+              assert (pump != mesh::raw_mesh_pump_result_t::protocol_error);
+              if (!replied && pump == mesh::raw_mesh_pump_result_t::infrastructure) {
+                  auto claim = target.native_node ().transport ().mailbox ().try_claim (
+                    mesh::service_mailbox_domain_t::infrastructure, 1, 4096);
+                  if (claim && claim->records.size () == 1) {
+                      assert (claim->records.front ()->service_header ().kind
+                              == protocol::service_command_t::kBoundSessionBind);
+                      assert (target.native_node ().transport ().reply_bound_session_bind (
+                        (*claim->records.front ()), static_cast<std::uint32_t> (terminal),
+                        static_cast<std::uint32_t> (failure), accepted));
+                      assert (target.native_node ().transport ().mailbox ().release (*claim));
+                      replied = true;
+                  }
+              }
+              (void) source.dispatch_ready ([] (const auto &, const auto &, auto, auto) {});
+              std::this_thread::sleep_for (1ms);
+          }
+          assert (replied);
+          assert (result.wait_for (0ms) == std::future_status::ready);
+          return result.get ();
+      };
 
     const auto accepted = request_and_reply (protocol::pb::REQUEST_TERMINAL_RESULT_OK,
                                              protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
@@ -169,8 +168,8 @@ void verify_remote_bound_session_bind_returns_terminal_fences ()
         std::vector<zlink::message_t> frames;
         frames.push_back (zlink::message_t::from (bytes));
         return std::get<protocol::stream_bind_reply_t> (
-          protocol::complete_service_infrastructure_reply (protocol::service_command_t::kBoundSessionBind, 9,
-                                                           std::move (frames))
+          protocol::complete_service_infrastructure_reply (
+            protocol::service_command_t::kBoundSessionBind, 9, std::move (frames))
             .value);
     };
     const auto success_bytes = protocol::encode_service_binding_reply (
@@ -461,7 +460,11 @@ void verify_bind_handler_rejects_missing_session_owner_descriptor (bool test_sea
              using bind_result_t = host::bound_session_bind_operation_result_t;
              return task_t<bind_result_t> (result_t<bind_result_t>::success (bind_result_t{}));
          },
-       .send = [] (const auto &, auto) { return stateful::stateful_error_t::conflict; },
+       .send =
+         [] (const auto &, const auto &, auto, auto *) {
+             return task_t<void> (
+               result_t<void>::failure (framework_error_kind_t::unavailable, "no STREAM writer"));
+         },
        .replaced = [] (const auto &) {},
        .commit_relocation_route = [] (const auto &, const auto &, const auto &) { return false; },
        .prepare_relocation_target_route = [] (const auto &, std::uint64_t) { return false; }});

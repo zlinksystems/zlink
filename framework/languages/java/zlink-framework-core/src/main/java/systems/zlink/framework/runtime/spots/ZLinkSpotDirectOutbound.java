@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
-import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.framework.channels.ZLinkPublishCall;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
@@ -20,6 +19,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartV
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.util.List;
 import java.util.Map;
@@ -256,8 +257,7 @@ final class ZLinkSpotDirectOutbound {
                         metadata.values(),
                         captureOutboundFlow());
         CompletionStage<Void> result =
-                spot.publishAsync(
-                        channelName, topic, metadata.frame(), parts, SendFlags.DONT_WAIT);
+                spot.publishAsync(channelName, topic, metadata.frame(), parts, SendFlags.DONT_WAIT);
         result.whenComplete((ignored, failure) -> parts.forEach(Message::close));
         return ZLinkOneWayCalls.adaptOneWay(result);
     }

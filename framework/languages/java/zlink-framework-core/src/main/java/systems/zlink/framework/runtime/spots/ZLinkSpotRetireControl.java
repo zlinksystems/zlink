@@ -1,13 +1,15 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import com.google.protobuf.ByteString;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator.TargetIngressAuthority;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec;
-import zlink.framework.service.v1.ServiceWireV1;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.StreamPayload;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -15,7 +17,6 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -97,7 +98,6 @@ final class ZLinkSpotRetireControl {
         }
 
         CompletionStage<Void> abort(StageRequest request);
-
     }
 
     record TargetProfile(StageRequest request, long actorSpotGeneration, int actorSpotKind) {
@@ -286,7 +286,6 @@ final class ZLinkSpotRetireControl {
         public byte[] relocationPayload() {
             return payload.bytes();
         }
-
     }
 
     record SessionRouteFence(

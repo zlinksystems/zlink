@@ -7,6 +7,32 @@ parallel_args=()
 if [[ "${ZLINK_SINGLE_WORKER}" == "true" ]]; then
   parallel_args=(--parallel 1)
 fi
+
+# Dispatch input linux_test_regex (framework-cpp.yml): repeat only the chosen
+# tests until the first failure, instead of the PR test sets below.
+if [[ -n "${ZLINK_CPP_TEST_REGEX:-}" ]]; then
+  if [[ -n "${ZLINK_CPP_GTEST_FILTER:-}" ]]; then
+    export GTEST_FILTER="${ZLINK_CPP_GTEST_FILTER}"
+  fi
+  # A filter that selects no case passes silently in GoogleTest 1.14, so one
+  # verbose run must show every selected binary ran at least one case.
+  log="$(mktemp)"
+  ctest --preset linux-ninja-release "${parallel_args[@]}" \
+    -R "${ZLINK_CPP_TEST_REGEX}" --output-on-failure -V > "${log}" 2>&1 \
+    || { cat "${log}"; exit 1; }
+  binaries="$(grep -c 'Test command:' "${log}" || true)"
+  empty="$(grep -c '\[==========\] 0 tests from 0 test suites ran' "${log}" || true)"
+  echo "selected ${binaries} ctest test(s); ${empty} ran no GoogleTest case"
+  if [[ "${binaries}" -eq 0 || "${empty}" -ne 0 ]]; then
+    cat "${log}"
+    echo "linux_test_regex/linux_gtest_filter selected nothing to run" >&2
+    exit 1
+  fi
+  ctest --preset linux-ninja-release "${parallel_args[@]}" \
+    -R "${ZLINK_CPP_TEST_REGEX}" --output-on-failure \
+    --repeat "until-fail:${ZLINK_CPP_TEST_REPEAT:-1}"
+  exit 0
+fi
 ctest --preset linux-ninja-release "${parallel_args[@]}" \
   -L '^(unit|contract)$'
 

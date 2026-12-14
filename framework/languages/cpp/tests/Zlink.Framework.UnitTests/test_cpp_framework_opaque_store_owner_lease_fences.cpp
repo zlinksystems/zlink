@@ -415,14 +415,16 @@ TEST (CppFrameworkOpaqueLocationStore, ExpiredOwnerLeaseReclaimsReservedAuthorit
             : placement_capacity_bundle_t{
                 .spot_slots = 1, .spot_type = spot_type_capacity_delta_t{kind, stable_type, 1}};
         if (kind != placement_object_kind_t::actor)
-            request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
+            request.creating_payload =
+              zlink::framework::test::spot_authority_fixture (request, true);
         const auto original = source.reserve (request).result ().value ();
         ASSERT_NE (std::get_if<object_reserved_t> (&original), nullptr);
 
         request.target = {"expired-mesh", node_rid_t::from_string ("expired-target-node"), 1,
                           target_owner->token};
         if (kind != placement_object_kind_t::actor)
-            request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
+            request.creating_payload =
+              zlink::framework::test::spot_authority_fixture (request, true);
         const auto reserved = replacement.reserve (request).result ().value ();
         const auto *reclaimed = std::get_if<object_reserved_t> (&reserved);
         ASSERT_NE (reclaimed, nullptr);

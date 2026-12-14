@@ -810,6 +810,7 @@ public:
 
     spot_create_call_t &timeout(std::chrono::milliseconds timeout);
     task_t<spot_create_result_t> async();
+    spot_create_result_t submit();   // 동기 blocking; runtime 실행 문맥에서 InvalidOperation (F2-a)
     task_t<spot_create_result_t> yield();
 };
 

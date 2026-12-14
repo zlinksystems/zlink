@@ -128,7 +128,10 @@ final class ZLinkJavaLivenessNativeContractTest {
                     // next clock read before enqueuing the public connection-close request.
                     try (var packet = Message.from("BeforeCleanup");
                             var payload = Message.from("{}")) {
-                        expired.sendNode(sourceRid, MetadataFrame.getDefaultInstance(), List.of(packet, payload))
+                        expired.sendNode(
+                                        sourceRid,
+                                        MetadataFrame.getDefaultInstance(),
+                                        List.of(packet, payload))
                                 .toCompletableFuture()
                                 .get(5, TimeUnit.SECONDS);
                     }
@@ -174,10 +177,16 @@ final class ZLinkJavaLivenessNativeContractTest {
                 awaitAdmission(healthy, sourceRid, () -> {});
                 try (var packet = Message.from("LivenessAfterCleanup");
                         var payload = Message.from("{}")) {
-                    source.sendNode(healthyRid, MetadataFrame.getDefaultInstance(), List.of(packet, payload))
+                    source.sendNode(
+                                    healthyRid,
+                                    MetadataFrame.getDefaultInstance(),
+                                    List.of(packet, payload))
                             .toCompletableFuture()
                             .get(5, TimeUnit.SECONDS);
-                    healthy.sendNode(sourceRid, MetadataFrame.getDefaultInstance(), List.of(packet, payload))
+                    healthy.sendNode(
+                                    sourceRid,
+                                    MetadataFrame.getDefaultInstance(),
+                                    List.of(packet, payload))
                             .toCompletableFuture()
                             .get(5, TimeUnit.SECONDS);
                 }

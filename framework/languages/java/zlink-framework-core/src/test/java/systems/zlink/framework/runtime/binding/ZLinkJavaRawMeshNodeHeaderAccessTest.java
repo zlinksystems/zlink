@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.binding;
 
-import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -22,6 +21,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescript
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.util.AbstractList;
 import java.util.List;
@@ -83,8 +83,11 @@ final class ZLinkJavaRawMeshNodeHeaderAccessTest {
     @ValueSource(booleans = {false, true})
     void infrastructureRejectKeepsItsShapeValidationAndClosesAllOwnedParts(boolean extraPart)
             throws Exception {
-        byte[] reject = new ZLinkServiceM6AWireCodec().encodeReject(
-                zlink.framework.service.v1.ServiceWireV1.RejectReason.REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED);
+        byte[] reject =
+                new ZLinkServiceM6AWireCodec()
+                        .encodeReject(
+                                zlink.framework.service.v1.ServiceWireV1.RejectReason
+                                        .REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED);
         try (var context = Zlink.createContext();
                 var node = node(context);
                 var record = extraPart ? new Record(reject, new byte[] {1}) : new Record(reject)) {
@@ -102,13 +105,10 @@ final class ZLinkJavaRawMeshNodeHeaderAccessTest {
         var local = descriptor(RoutingId.from("header-local"), 1);
         var topology = new ZLinkServiceTopologyRegistry(local);
         topology.admit(
-                descriptor(SOURCE, 1),
-                admittedRoute ? "0" : "1",
-                ServiceRecord.HELLO_FIELD_NUMBER);
+                descriptor(SOURCE, 1), admittedRoute ? "0" : "1", ServiceRecord.HELLO_FIELD_NUMBER);
         byte[] update =
                 new ZLinkServiceM6AWireCodec()
-                        .encodeAdmission(
-                                ServiceRecord.UPDATE_FIELD_NUMBER, descriptor(SOURCE, 2));
+                        .encodeAdmission(ServiceRecord.UPDATE_FIELD_NUMBER, descriptor(SOURCE, 2));
         try (var context = Zlink.createContext();
                 var node = node(context, local, topology);
                 var record = new Record(update)) {
@@ -240,7 +240,8 @@ final class ZLinkJavaRawMeshNodeHeaderAccessTest {
     }
 
     private static byte[] nodeSendHead() {
-        return ZLinkRouteMeshApplicationWire.node(null, MetadataFrame.getDefaultInstance()).toByteArray();
+        return ZLinkRouteMeshApplicationWire.node(null, MetadataFrame.getDefaultInstance())
+                .toByteArray();
     }
 
     private static ZLinkServiceNodeDescriptor descriptor(RoutingId rid, long revision) {

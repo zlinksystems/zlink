@@ -39,8 +39,9 @@ public final class ZLinkNativeSessionRouteFixture implements AutoCloseable {
                         return pending;
                     }
                     // The receive frame owns the payload view until this callback returns.
-                    var retainedPayload = new ApplicationPayload(
-                            payload.packetName(), payload.contentType(), payload.payload());
+                    var retainedPayload =
+                            new ApplicationPayload(
+                                    payload.packetName(), payload.contentType(), payload.payload());
                     received.complete(new Push(source, generation, header, retainedPayload));
                     return CompletableFuture.completedFuture(true);
                 });
@@ -77,8 +78,8 @@ public final class ZLinkNativeSessionRouteFixture implements AutoCloseable {
     }
 
     /**
-     * Sends a command 36 push whose consumer keeps the borrowed payload view and settles later.
-     * The returned push carries the view exactly as the receive callback saw it, not a copy.
+     * Sends a command 36 push whose consumer keeps the borrowed payload view and settles later. The
+     * returned push carries the view exactly as the receive callback saw it, not a copy.
      */
     public Push deferredPush(String text, CompletableFuture<Boolean> settlement) throws Exception {
         deferredSettlement = settlement;

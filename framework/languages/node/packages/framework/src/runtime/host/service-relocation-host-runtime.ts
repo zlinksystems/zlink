@@ -186,12 +186,12 @@ import {
   type ServiceWireRelocationTarget,
   type ServiceWireRequestSourceFence
 } from '../foundation/service-stateful-wire-codec';
-import { serviceWireCase, ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants';
-import { ServiceWireProtocolError } from '../foundation/service-wire-m6a-codec';
 import {
-  encodeServiceRecord,
-  type ServiceWireValue
-} from '../foundation/service-wire-protobuf';
+  serviceWireCase,
+  ServiceWireFrameworkErrorCode
+} from '../foundation/service-wire-constants';
+import { ServiceWireProtocolError } from '../foundation/service-wire-m6a-codec';
+import { encodeServiceRecord, type ServiceWireValue } from '../foundation/service-wire-protobuf';
 import type { zlink } from '../protocol/generated/service-wire-v1';
 import {
   ZLinkFrameworkInternalErrorKind,
@@ -205,7 +205,7 @@ import {
   compareInventoryAuthorityKeys,
   encodeMembershipMutation,
   standaloneActorInventoryDigest,
-  ZLinkAggregateInventoryError,
+  isAggregateInventoryFailure,
   type StoredAggregateInventoryEntry
 } from '../locations/aggregate-inventory-store';
 import { decodeAuthorityKey, encodeAuthorityKey } from '../locations/authority-key-codec';
@@ -270,11 +270,13 @@ const RELOCATION_ABORTABLE_OPERATION_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const RELOCATION_OPERATION_TIMEOUT_MS = 30_000;
 
 type ActorLeftRecord = {
-  readonly [Field in Exclude<keyof zlink.framework.service.v1.ActorLeft.$Properties, '$unknowns'>]-?:
-    string extends zlink.framework.service.v1.ActorLeft.$Properties[Field] ? string : bigint;
+  readonly [
+    Field in Exclude<keyof zlink.framework.service.v1.ActorLeft.$Properties, '$unknowns'>
+  ]-?: string extends zlink.framework.service.v1.ActorLeft.$Properties[Field] ? string : bigint;
 };
 type PreviousActorMembership = Pick<
-  ActorLeftRecord, 'previousMembershipSpotId' | 'previousMembershipSpotObjectGeneration'
+  ActorLeftRecord,
+  'previousMembershipSpotId' | 'previousMembershipSpotObjectGeneration'
 >;
 
 const actorRetireCommand = serviceWireCase(COMMANDS.actor_left);
@@ -1118,7 +1120,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         record.sourceNodeRid === null ||
         record.sourceNodeGeneration === undefined ||
         record.sourceNodeGeneration === 0n
-      ) return false;
+      )
+        return false;
       return this.acceptActorJoinSourceLeave(
         meshName,
         record.sourceNodeRid,
@@ -3051,7 +3054,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           senderRole: 'source',
           object,
           boundaryRecordCount: BigInt(boundaryBatch.length),
-          boundaryChecksumCrc32c: computeBoundaryChecksum(boundaryBatch.map(({ recordBytes }) => recordBytes))
+          boundaryChecksumCrc32c: computeBoundaryChecksum(
+            boundaryBatch.map(({ recordBytes }) => recordBytes)
+          )
         });
         // The cutover submit result is not the authority result. The memory
         // copy of the boundary batch and cutover stays until the authority
@@ -4088,8 +4093,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const batchStart = staged.length - expectedCount;
     if (
       batchStart >= 0 &&
-      computeBoundaryChecksum(staged.slice(batchStart).map(({ frozenRecord }) => frozenRecord.recordBytes!)) ===
-        request.boundaryChecksumCrc32c
+      computeBoundaryChecksum(
+        staged.slice(batchStart).map(({ frozenRecord }) => frozenRecord.recordBytes!)
+      ) === request.boundaryChecksumCrc32c
     ) {
       staged.splice(0, batchStart);
       return;
@@ -4461,7 +4467,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         routingIdsEqual(profile.targetNodeRid, sender) &&
         profile.targetNodeGeneration === senderGeneration &&
         previous?.previousMembershipSpotId === membership.previousMembershipSpotId &&
-        previous.previousMembershipSpotObjectGeneration === membership.previousMembershipSpotObjectGeneration
+        previous.previousMembershipSpotObjectGeneration ===
+          membership.previousMembershipSpotObjectGeneration
       ) {
         return entry;
       }
@@ -5005,10 +5012,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       (slot !== undefined
         ? {
             relocationId: slot.aggregateId,
-            phase:
-              slot.phase === RELOCATION_CAPTURED_PHASE
-                ? 'captured'
-                : undefined,
+            phase: slot.phase === RELOCATION_CAPTURED_PHASE ? 'captured' : undefined,
             source: {
               ownerId: slot.sourceOwnerId,
               ownerLeaseGeneration: slot.sourceOwnerLeaseGeneration,
@@ -5706,7 +5710,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           signal
         );
       } catch (error) {
-        if (!(error instanceof ZLinkAggregateInventoryError)) throw error;
+        if (!isAggregateInventoryFailure(error)) throw error;
         throw new ServiceRelocationDataLostError(error.message);
       }
     }
@@ -6192,9 +6196,10 @@ function canonicalActorJoinRecovery(
 ): CanonicalActorJoinRecovery | undefined {
   const matches = participants.flatMap((participant) =>
     participant.queuedMessages.flatMap((message) => {
-      const recovery = message.payload instanceof Uint8Array
-        ? undefined
-        : projectCanonicalActorJoinRecovery(message.payload);
+      const recovery =
+        message.payload instanceof Uint8Array
+          ? undefined
+          : projectCanonicalActorJoinRecovery(message.payload);
       return recovery === undefined ? [] : [recovery];
     })
   );
@@ -6567,9 +6572,10 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
       hidden.replayPackets.push(frozen);
       return;
     }
-    const recovery = message.payload instanceof Uint8Array
-      ? undefined
-      : projectCanonicalActorJoinRecovery(message.payload);
+    const recovery =
+      message.payload instanceof Uint8Array
+        ? undefined
+        : projectCanonicalActorJoinRecovery(message.payload);
     if (recovery !== undefined) {
       if (recovery.request.actorId !== hidden.actor.context.actorId) {
         throw new Error('Canonical Actor Join recovery names a different staged Actor.');
@@ -6865,7 +6871,9 @@ export function decodeQueuedHandoffPacket(
     return decodeMultipartHandoffPacket(frozen, message.sequence, sourceOwnerId);
   }
   const value = JSON.parse(
-    Buffer.from(frozen?.applicationPayload?.bytes ?? message.payload as Uint8Array).toString('utf8')
+    Buffer.from(frozen?.applicationPayload?.bytes ?? (message.payload as Uint8Array)).toString(
+      'utf8'
+    )
   ) as Record<string, unknown>;
   const index = value.index;
   if (!Number.isSafeInteger(index) || (index as number) < 0) {
@@ -6996,12 +7004,8 @@ function canonicalizeCapturedHandoffBacklog(
 function previousActorMembership(
   authority: ZLinkAuthoritySnapshot
 ): PreviousActorMembership | undefined {
-  const source = decodeActorAuthorityIdentity(
-    authority.payload,
-    authority.objectGeneration
-  );
-  if (source.spotId === '' || source.spotGeneration === 0n)
-    return undefined;
+  const source = decodeActorAuthorityIdentity(authority.payload, authority.objectGeneration);
+  if (source.spotId === '' || source.spotGeneration === 0n) return undefined;
   return {
     previousMembershipSpotId: source.spotId,
     previousMembershipSpotObjectGeneration: source.spotGeneration

@@ -71,8 +71,7 @@ relocation_id_t actor_join_relocation_id (std::string_view handoff_id)
 
 std::string actor_join_handoff_id (const relocation_id_t &relocation)
 {
-    return compact_uuid (
-      relocation_text (relocation));
+    return compact_uuid (relocation_text (relocation));
 }
 
 std::uint64_t actor_join_reserved_payload_bytes (std::size_t request_bytes,
@@ -91,23 +90,28 @@ std::uint64_t actor_join_reserved_payload_bytes (std::size_t request_bytes,
     return base + request_bytes + (snapshot ? actor_join_snapshot_state_reservation_bytes : 0);
 }
 
-bool operator== (const actor_join_recovery_record_t &left, const actor_join_recovery_record_t &right)
+bool operator== (const actor_join_recovery_record_t &left,
+                 const actor_join_recovery_record_t &right)
 {
     using google::protobuf::util::MessageDifferencer;
     return MessageDifferencer::Equals (left.header, right.header)
            && MessageDifferencer::Equals (left.payload, right.payload);
 }
 
-bool operator== (const join_relocation_saved_work_t &left, const join_relocation_saved_work_t &right)
+bool operator== (const join_relocation_saved_work_t &left,
+                 const join_relocation_saved_work_t &right)
 {
     return left.recovery == right.recovery
            || (left.recovery && right.recovery && *left.recovery == *right.recovery);
 }
 
-actor_join_recovery_record_t make_actor_join_recovery_record (
-  const relocation_id_t &relocation, const relocation_id_t &handoff,
-  const wire_operation_id_t &operation, bool completion_requested,
-  const request_source_fence_t &source, const relocation_coordinator_fence_t &coordinator)
+actor_join_recovery_record_t
+make_actor_join_recovery_record (const relocation_id_t &relocation,
+                                 const relocation_id_t &handoff,
+                                 const wire_operation_id_t &operation,
+                                 bool completion_requested,
+                                 const request_source_fence_t &source,
+                                 const relocation_coordinator_fence_t &coordinator)
 {
     actor_join_recovery_record_t record;
     auto &origin = *record.header.mutable_source ()->mutable_case_1 ();

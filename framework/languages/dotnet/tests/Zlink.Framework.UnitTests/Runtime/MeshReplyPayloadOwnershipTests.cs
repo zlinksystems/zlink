@@ -1,13 +1,13 @@
 using System.Runtime.ExceptionServices;
 using System.Text;
 using Google.Protobuf;
-using Zlink.Framework.Codecs.Protobuf;
+using Zlink.Framework.Codecs;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Service;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using BytesValue = Google.Protobuf.WellKnownTypes.BytesValue;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -31,7 +31,6 @@ public sealed class MeshReplyPayloadOwnershipTests
     public void Protobuf_reply_decodes_from_view_and_owns_its_result()
     {
         var codecs = new ZLinkCodecRegistryBuilder();
-        codecs.Use(ZLinkProtobufCodec.Default);
         var expected = new BytesValue { Value = ByteString.CopyFrom(new byte[262144]) };
         var wire = Wire(expected, typeof(BytesValue), codecs);
         using var reply = Unpack(wire);
@@ -189,7 +188,8 @@ public sealed class MeshReplyPayloadOwnershipTests
                 },
             },
         };
-        return [
+        return
+        [
             Message.From(reply.ToByteArray()),
             Message.From(ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(parts)),
         ];

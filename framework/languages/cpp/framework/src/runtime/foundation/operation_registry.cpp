@@ -36,13 +36,14 @@ namespace zlink::framework::runtime::foundation
 {
 
 result_t<zlink::message_t> completion_sink_t::take_frame (operation_terminal_t &terminal,
-                                                        completion_payload_t payload)
+                                                          completion_payload_t payload)
 {
     if (terminal == operation_terminal_t::completed
         && (payload.reply_status () || payload.application () || payload.sealed ())) {
         terminal = operation_terminal_t::protocol_error;
         return result_t<zlink::message_t>::failure (
-          framework_error_kind_t::protocol_error, "Typed reply delivered to a frame-only completion");
+          framework_error_kind_t::protocol_error,
+          "Typed reply delivered to a frame-only completion");
     }
     return std::move (payload).take_frame ();
 }
@@ -119,9 +120,8 @@ class operation_registry_state_t : public std::enable_shared_from_this<operation
                    operation_terminal_t request_terminal = operation_terminal_t::completed);
     bool complete_async (const call_id_t &id, std::function<task_t<void> ()> before_dispatch);
     bool cancel (const call_id_t &id);
-    bool fail (const call_id_t &id,
-               operation_terminal_t terminal,
-               completion_payload_t payload = {});
+    bool
+    fail (const call_id_t &id, operation_terminal_t terminal, completion_payload_t payload = {});
     bool fail (const call_id_t &id,
                operation_terminal_t terminal,
                completion_payload_t payload,
@@ -415,14 +415,13 @@ void notify (completion_item_ptr_t completion,
 }
 }
 
-bool operation_registry_state_t::register_operation (
-  call_id_t id,
-  clock_t::time_point deadline,
-  callback_t &&callback,
-  std::vector<std::uint8_t> target_routing_id,
-  mesh_request_metric_t request_metric,
-  std::optional<request_identity_t> request,
-  std::stop_token cancellation)
+bool operation_registry_state_t::register_operation (call_id_t id,
+                                                     clock_t::time_point deadline,
+                                                     callback_t &&callback,
+                                                     std::vector<std::uint8_t> target_routing_id,
+                                                     mesh_request_metric_t request_metric,
+                                                     std::optional<request_identity_t> request,
+                                                     std::stop_token cancellation)
 {
     if (!callback) {
         throw std::invalid_argument ("operation callback is required");

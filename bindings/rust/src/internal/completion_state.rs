@@ -27,6 +27,7 @@ pub(crate) enum CompletionOutcome {
 
 pub(crate) struct EntryState {
     pub(crate) completion_id: u64,
+    pub(crate) waiters: usize,
     pub(crate) published: bool,
     pub(crate) captured: bool,
     pub(crate) settled: bool,

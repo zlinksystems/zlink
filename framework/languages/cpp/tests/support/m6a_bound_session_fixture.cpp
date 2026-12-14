@@ -42,8 +42,8 @@ void complete_bound_session_bind (
     }
     assert (claim && claim->records.size () == 1);
     const auto &record = (*claim->records.front ());
-    const auto decoded =
-      ::zlink::framework::test::decode_bound_session_bind (protocol::message_bytes (record.parts ().front ()));
+    const auto decoded = ::zlink::framework::test::decode_bound_session_bind (
+      protocol::message_bytes (record.parts ().front ()));
     assert (decoded.actor.actor_id == expected_actor);
     assert (record.correlation && decoded.correlation == *record.correlation);
     const auto accepted =

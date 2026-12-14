@@ -2,9 +2,6 @@ package systems.zlink.framework.runtime.spots;
 
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 
-import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
-
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RequestResult;
@@ -15,8 +12,9 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 
@@ -418,7 +416,10 @@ final class ZLinkSpotRelocationReplyRoutes {
                             return claimTerminal(route);
                         });
         return deliverTerminal(
-                selection, relay.parts(), RequestResult.OK.value(), FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
+                selection,
+                relay.parts(),
+                RequestResult.OK.value(),
+                FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
     }
 
     private RouteSelection claimTerminal(Route route) {
@@ -597,7 +598,8 @@ final class ZLinkSpotRelocationReplyRoutes {
         private boolean completedLocally;
 
         private LazyRegistration(
-                Supplier<WireRecord> recordSupplier, Function<WireRecord, Registration> registration) {
+                Supplier<WireRecord> recordSupplier,
+                Function<WireRecord, Registration> registration) {
             this.recordSupplier = Objects.requireNonNull(recordSupplier, "recordSupplier");
             this.registration = Objects.requireNonNull(registration, "registration");
         }

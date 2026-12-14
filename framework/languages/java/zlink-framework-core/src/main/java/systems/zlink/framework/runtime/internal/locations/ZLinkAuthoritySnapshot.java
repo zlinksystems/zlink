@@ -61,9 +61,11 @@ public record ZLinkAuthoritySnapshot(
     }
 
     public boolean steadyReady() {
-        if (pendingCreation.isPresent() || relocation != null
+        if (pendingCreation.isPresent()
+                || relocation != null
                 || allocation.state() != ZLinkPlacementAllocationState.ACTIVE
-                || ZLinkCanonicalRelocationAuthorityStateCodec.decode(payload) != null) return false;
+                || ZLinkCanonicalRelocationAuthorityStateCodec.decode(payload) != null)
+            return false;
         var actor = decodedAuthority.actor();
         if (allocation.objectKind() == ZLinkPlacementObjectKind.ACTOR)
             return actor != null && actor.state() == ZLinkActorAuthorityPayloadCodec.State.READY;
@@ -76,7 +78,8 @@ public record ZLinkAuthoritySnapshot(
     public boolean actorClosing() {
         var actor = decodedAuthority.actor();
         return allocation.state() == ZLinkPlacementAllocationState.ACTIVE
-                && actor != null && actor.state() == ZLinkActorAuthorityPayloadCodec.State.CLOSING;
+                && actor != null
+                && actor.state() == ZLinkActorAuthorityPayloadCodec.State.CLOSING;
     }
 
     public ZLinkActorAuthorityPayloadCodec.ActorAuthority requireActor(String actorId) {
@@ -97,12 +100,16 @@ public record ZLinkAuthoritySnapshot(
         public static DecodedAuthority read(
                 byte[] payload, ZLinkPlacementObjectKind kind, String key) {
             if (kind == ZLinkPlacementObjectKind.ACTOR) {
-                var actor = new ZLinkActorAuthorityPayloadCodec().decode(payload)
-                        .orElseThrow(() -> unreadable(key, null));
+                var actor =
+                        new ZLinkActorAuthorityPayloadCodec()
+                                .decode(payload)
+                                .orElseThrow(() -> unreadable(key, null));
                 return new DecodedAuthority(actor, null);
             }
-            var spot = new ZLinkServiceAuthorityPayloadCodec().decode(payload)
-                    .orElseThrow(() -> unreadable(key, null));
+            var spot =
+                    new ZLinkServiceAuthorityPayloadCodec()
+                            .decode(payload)
+                            .orElseThrow(() -> unreadable(key, null));
             return new DecodedAuthority(null, spot);
         }
     }
@@ -110,8 +117,13 @@ public record ZLinkAuthoritySnapshot(
     static ZLinkFrameworkException unreadable(String authorityKey, Throwable cause) {
         var identity = ZLinkAuthorityKeyCodec.decode(authorityKey);
         ZLinkStoreKey storeKey = ZLinkAuthorityKeyCodec.storeKey(authorityKey);
-        String message = "Unreadable authority record kind=" + identity.kind()
-                + " id=" + identity.id() + " storeKey=" + storeKey.value().replace("\0", "\\0");
+        String message =
+                "Unreadable authority record kind="
+                        + identity.kind()
+                        + " id="
+                        + identity.id()
+                        + " storeKey="
+                        + storeKey.value().replace("\0", "\\0");
         ZLinkTelemetryOwner.log(
                 null,
                 Logger.getLogger(ZLinkAuthoritySnapshot.class.getName()),

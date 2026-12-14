@@ -2,14 +2,14 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
@@ -20,17 +20,15 @@ import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.locations.*;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 
-import java.io.IOException;
-import java.security.MessageDigest;
 import java.time.*;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.*;
@@ -40,9 +38,10 @@ final class ZLinkUserSpotCreateCollisionTest {
     private static final AtomicInteger FACTORIES = new AtomicInteger();
 
     @Test
-    void unreadableStoredCreationContentLeavesUserSpotReservationAndNoTerminal() throws Exception {
+    void unreadableCreationRequestRecordPublishesFailedTerminalWithoutRunningFactory()
+            throws Exception {
         FACTORIES.set(0);
-        var store = new UnreadableReservationStore();
+        var store = new CorruptCreationRequestStore();
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         options.addRouteMesh("corrupt-create")
@@ -54,20 +53,33 @@ final class ZLinkUserSpotCreateCollisionTest {
         try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
             var creation = runtime.spotManager().create("room").submit().toCompletableFuture();
             var before = store.reservation.get(5, TimeUnit.SECONDS);
-            var failure = assertThrows(ExecutionException.class,
-                    () -> creation.get(5, TimeUnit.SECONDS));
-            assertEquals(ZLinkFrameworkErrorKind.DATA_LOST,
+            var failure =
+                    assertThrows(ExecutionException.class, () -> creation.get(5, TimeUnit.SECONDS));
+            assertEquals(
+                    ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
                     assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
-            var after = assertInstanceOf(ZLinkStoreReadFound.class,
-                    store.read(before.key(), () -> false).toCompletableFuture().get());
-            assertEquals(before.value().version(), after.value().version());
-            assertEquals("inline-v1:AA", store.json.readTree(after.value().bytes())
-                    .path("pendingCreation").path("requestContentReference").asText());
-            var terminals = assertInstanceOf(ZLinkStoreScanPageResult.class,
-                    store.scan(new ZLinkStoreScanRequest("creation-terminal\0", null, 10),
-                            () -> false).toCompletableFuture().get());
-            assertTrue(terminals.value().items().isEmpty());
+            var terminals =
+                    assertInstanceOf(
+                            ZLinkStoreScanPageResult.class,
+                            store.scan(
+                                            new ZLinkStoreScanRequest(
+                                                    "creation-terminal\0", null, 10),
+                                            () -> false)
+                                    .toCompletableFuture()
+                                    .get());
+            assertEquals(1, terminals.value().items().size());
+            var terminal =
+                    new ZLinkServiceM6BWireCodec()
+                            .decodeCreationOperationTerminal(
+                                    terminals.value().items().getFirst().value().bytes(),
+                                    "corrupt-create",
+                                    RoutingId.from("local-node"));
+            assertEquals(RequestResult.INTERNAL_ERROR.value(), terminal.terminalResult());
+            assertEquals(FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE, terminal.failureCode());
             assertEquals(0, FACTORIES.get());
+            assertInstanceOf(
+                    ZLinkStoreReadMissing.class,
+                    store.read(before.key(), () -> false).toCompletableFuture().get());
         }
     }
 
@@ -146,9 +158,7 @@ final class ZLinkUserSpotCreateCollisionTest {
                                                                 ZLinkPlacementObjectKind.USER_SPOT,
                                                                 key,
                                                                 "room",
-                                                                "inline-v1:test",
-                                                                new byte[32],
-                                                                4,
+                                                                new byte[4],
                                                                 new ZLinkMeshNodeDescriptorKey(
                                                                         target.meshName(),
                                                                         target.rid()),
@@ -237,17 +247,9 @@ final class ZLinkUserSpotCreateCollisionTest {
         }
     }
 
-    private static final class UnreadableReservationStore implements ZLinkLocationStore {
+    private static final class CorruptCreationRequestStore implements ZLinkLocationStore {
         private final ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
-        private final ObjectMapper json = new ObjectMapper();
-        private final String digest;
         private final CompletableFuture<ZLinkStoreScanItem> reservation = new CompletableFuture<>();
-
-        UnreadableReservationStore() throws Exception {
-            // One zero byte has a matching reference and digest but no application header.
-            digest = HexFormat.of().formatHex(
-                    MessageDigest.getInstance("SHA-256").digest(new byte[] {0}));
-        }
 
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(
@@ -259,33 +261,36 @@ final class ZLinkUserSpotCreateCollisionTest {
         public CompletionStage<ZLinkStoreWriteResult> write(
                 ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
             var mutations = new ArrayList<>(request.mutations());
+            ZLinkStoreKey authorityKey = null;
             for (int index = 0; index < mutations.size(); index++) {
-                if (!(mutations.get(index) instanceof ZLinkStorePut put)
-                        || !put.key().value().startsWith("authority\0spot\0")) {
-                    continue;
+                if (!(mutations.get(index) instanceof ZLinkStorePut put)) continue;
+                if (put.key().value().startsWith("creation-request\0")) {
+                    mutations.set(
+                            index, new ZLinkStorePut(put.key(), new byte[] {0}, put.retention()));
+                } else if (put.key().value().startsWith("authority\0spot\0")
+                        && !reservation.isDone()) {
+                    authorityKey = put.key();
                 }
-                try {
-                    var value = json.readTree(put.bytes());
-                    if (!(value.path("pendingCreation") instanceof ObjectNode pending)) continue;
-                    pending.put("requestContentReference", "inline-v1:AA");
-                    pending.put("requestSha256", digest);
-                    pending.put("requestEncodedSize", 1);
-                    mutations.set(index, new ZLinkStorePut(
-                            put.key(), json.writeValueAsBytes(value), put.retention()));
-                } catch (IOException failure) {
-                    throw new AssertionError(failure);
-                }
-                return store.write(new ZLinkStoreWriteRequest(request.conditions(), mutations),
-                                cancellation)
-                        .thenCompose(result -> store.read(put.key(), cancellation)
-                                .thenApply(read -> {
-                                    var found = assertInstanceOf(ZLinkStoreReadFound.class, read);
-                                    reservation.complete(new ZLinkStoreScanItem(
-                                            put.key(), found.value()));
-                                    return result;
-                                }));
             }
-            return store.write(request, cancellation);
+            var applied =
+                    store.write(
+                            new ZLinkStoreWriteRequest(request.conditions(), mutations),
+                            cancellation);
+            if (authorityKey == null) return applied;
+            var captured = authorityKey;
+            return applied.thenCompose(
+                    result ->
+                            store.read(captured, cancellation)
+                                    .thenApply(
+                                            read -> {
+                                                var found =
+                                                        assertInstanceOf(
+                                                                ZLinkStoreReadFound.class, read);
+                                                reservation.complete(
+                                                        new ZLinkStoreScanItem(
+                                                                captured, found.value()));
+                                                return result;
+                                            }));
         }
 
         @Override

@@ -1,8 +1,8 @@
 package systems.zlink.framework.runtime.actors;
 
-import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
-
 import static org.junit.jupiter.api.Assertions.*;
+
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
 
 import org.junit.jupiter.api.Test;
 
@@ -140,9 +140,20 @@ final class ZLinkActorRouteCacheTriggerTest {
 
     private static ZLinkAuthoritySnapshot row(String version, String node, long generation) {
         RoutingId nodeRid = RoutingId.from(node);
-        byte[] payload = new ZLinkActorAuthorityPayloadCodec().encode(
-                ZLinkActorAuthorityPayloadCodec.State.READY, "player", "actor", "entry",
-                1, 1, "owner", 1, "mesh", nodeRid, 1);
+        byte[] payload =
+                new ZLinkActorAuthorityPayloadCodec()
+                        .encode(
+                                ZLinkActorAuthorityPayloadCodec.State.READY,
+                                "player",
+                                "actor",
+                                "entry",
+                                1,
+                                1,
+                                "owner",
+                                1,
+                                "mesh",
+                                nodeRid,
+                                1);
         return authoritySnapshot(
                 version,
                 payload,

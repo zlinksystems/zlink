@@ -803,6 +803,7 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
                     row.Allocation,
                     -1
                 );
+                RemoveCreationRequest(row);
                 _authorities.Remove(pair.Key);
             }
             var removed = (long)owned.Length;

@@ -1,13 +1,15 @@
 package systems.zlink.framework.runtime.binding;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
-import static systems.zlink.framework.runtime.internal.service.ZLinkServiceReplyValidationFixture.validTerminalFailure;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import static systems.zlink.framework.runtime.internal.service.ZLinkServiceReplyValidationFixture.validTerminalFailure;
+
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -24,6 +26,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResul
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.charset.StandardCharsets;
@@ -41,14 +44,19 @@ import java.util.logging.Logger;
 final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
     @Test
     void malformedActorJoinTransferReportsProtocolError() {
-        var invalid = ServiceWireV1.ServiceRecord.newBuilder()
-                .setActorJoin(ServiceWireV1.ActorJoin.newBuilder().setCorrelation(42))
-                .build();
-        var failure = assertThrows(IllegalArgumentException.class,
-                () -> ZLinkServiceM6AWireCodec.validateRecord(invalid, 2, 0));
+        var invalid =
+                ServiceWireV1.ServiceRecord.newBuilder()
+                        .setActorJoin(ServiceWireV1.ActorJoin.newBuilder().setCorrelation(42))
+                        .build();
+        var failure =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> ZLinkServiceM6AWireCodec.validateRecord(invalid, 2, 0));
         int[] terminal = ZLinkJavaRawMeshNode.relayedFailurePair(failure);
-        assertEquals(ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
-                ZLinkBackendRequestResult.fromWireTerminal(terminal[0]).toFrameworkErrorKind(terminal[1]));
+        assertEquals(
+                ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                ZLinkBackendRequestResult.fromWireTerminal(terminal[0])
+                        .toFrameworkErrorKind(terminal[1]));
     }
 
     @Test
@@ -198,8 +206,7 @@ final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
                     reply.receiveChunkLimitBytes(),
                     "receiver owns the canonical admission reply chunk limit");
             assertEquals(
-                    withReply ? "application/x-zlink-multipart" : null,
-                    reply.replyContentType());
+                    withReply ? "application/x-zlink-multipart" : null, reply.replyContentType());
             if (withReply) {
                 assertEquals("target-reply", reply.applicationReply().getFirst().toUtf8String());
             } else {
@@ -211,7 +218,8 @@ final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
             assertEquals("actor-a", join.getActor().getActorId());
             assertEquals(source.lifecycleGeneration(), join.getActor().getTargetNodeGeneration());
             assertEquals("target-room", join.getTargetSpot().getSpotId());
-            assertEquals(target.lifecycleGeneration(), join.getTargetSpot().getTargetNodeGeneration());
+            assertEquals(
+                    target.lifecycleGeneration(), join.getTargetSpot().getTargetNodeGeneration());
             assertEquals(
                     "{\"transferId\":\"canonical-text\"}",
                     new String(body.get(), StandardCharsets.UTF_8));
@@ -376,10 +384,10 @@ final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.INVALID_OPERATION,
                                 "an unrelated invalid operation"));
-        assertArrayEquals(new int[] {111, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE}, unrelatedInvalidOperation);
+        assertArrayEquals(
+                new int[] {111, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE}, unrelatedInvalidOperation);
         assertTrue(
-                validTerminalFailure(
-                        unrelatedInvalidOperation[0], unrelatedInvalidOperation[1]));
+                validTerminalFailure(unrelatedInvalidOperation[0], unrelatedInvalidOperation[1]));
         assertEquals(
                 ZLinkFrameworkErrorKind.INVALID_OPERATION,
                 systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult

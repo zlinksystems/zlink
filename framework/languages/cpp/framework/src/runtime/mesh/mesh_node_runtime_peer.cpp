@@ -4,6 +4,7 @@
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/timers/async_delay.hpp"
 
+#include <exception>
 #include <cassert>
 #include <chrono>
 #include <condition_variable>
@@ -703,7 +704,7 @@ mesh_node_runtime_t::create_application_actor_async (std::string actor_type,
         _state->spot_state->actor_types_by_id[actor_id] = actor_type;
         _state->spot_state->mesh_runtime_owned_native_actor_ids.insert (actor_id);
     });
-    std::string failure;
+    std::exception_ptr failure;
     try {
         if (!_node)
             throw configuration_error ("MeshNode has not started");
@@ -713,18 +714,17 @@ mesh_node_runtime_t::create_application_actor_async (std::string actor_type,
                         runtime::stateful::object_kind_t::actor, actor_id, object_generation,
                         authority_owner_generation, descriptor.mesh_name,
                         zlink::routing_id_t::from (descriptor.node_routing_id).to_string ()});
-        co_await _state->spot_state->lane.run_task (
-          [&] { _state->spot_state->core_actor_membership_epochs.try_emplace (actor_id, 1); });
+        co_await spot_node_runtime_t (_state->spot_state).track_reserved_actor (native.ref ());
         co_return native.ref ();
     }
-    catch (const std::exception &error) {
-        failure = error.what ();
+    catch (...) {
+        failure = std::current_exception ();
     }
     // A handler cannot co_await; the registration is withdrawn after it.
     co_await _state->spot_state->lane.run_task ([&] {
         _state->spot_state->actor_types_by_id.erase (actor_id);
         _state->spot_state->mesh_runtime_owned_native_actor_ids.erase (actor_id);
     });
-    co_return result_t<actor_ref_t>::failure (framework_error_kind_t::internal_failure, failure);
+    co_return detail::result_access_t::failure<actor_ref_t> (failure);
 }
 } // namespace zlink::framework::detail

@@ -75,8 +75,9 @@ inline std::uint32_t relocation_chunk_count (std::uint64_t total_length,
     return static_cast<std::uint32_t> ((total_length + chunk_limit - 1) / chunk_limit);
 }
 
-inline relocation_payload_manifest_t plan_relocation_payload (
-  std::size_t payload_bytes, std::uint64_t chunk_limit, std::uint32_t checksum)
+inline relocation_payload_manifest_t plan_relocation_payload (std::size_t payload_bytes,
+                                                              std::uint64_t chunk_limit,
+                                                              std::uint32_t checksum)
 {
     return {payload_bytes, relocation_chunk_count (payload_bytes, chunk_limit), checksum};
 }

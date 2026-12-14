@@ -189,10 +189,7 @@ export interface ActorBindingControlPayload {
 }
 
 export type ReceiveKindData =
-  | ActorControlPayload
-  | ActorJoinCompletionPayload
-  | SendReadyPayload
-  | ActorBindingControlPayload;
+  ActorControlPayload | ActorJoinCompletionPayload | SendReadyPayload | ActorBindingControlPayload;
 
 export interface ReadyRecord {
   readonly ownerKind: number;

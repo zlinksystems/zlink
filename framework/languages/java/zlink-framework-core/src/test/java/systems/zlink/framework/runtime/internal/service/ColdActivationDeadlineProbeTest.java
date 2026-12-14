@@ -6,8 +6,8 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
-import zlink.framework.service.v1.ServiceWireV1;
 
+import zlink.framework.service.v1.ServiceWireV1;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.nio.ByteBuffer;
@@ -27,34 +27,55 @@ final class ColdActivationDeadlineProbeTest {
     @Test
     void targetAcceptsCanonicalColdActivationDeadline() {
         long deadline = 1_700_000_000_000L;
-        var cold = new ZLinkServiceM6BWireCodec.InstanceColdActivation(
-                RoutingId.from("owner"), 1, "spot", "mesh", "type", "descriptor", deadline);
-        var request = new ZLinkServiceM6BWireCodec.InstanceSpotMessage( cold, true, 1, RoutingId.from("source"), null, true, 1, 1, 1L);
+        var cold =
+                new ZLinkServiceM6BWireCodec.InstanceColdActivation(
+                        RoutingId.from("owner"), 1, "spot", "mesh", "type", "descriptor", deadline);
+        var request =
+                new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
+                        cold, true, 1, RoutingId.from("source"), null, true, 1, 1, 1L);
         try (var payload = Message.from("{}")) {
-            var frames = ZLinkRouteMeshApplicationWire.bytes(
-                    ZLinkRouteMeshApplicationWire.instance(request, MetadataFrame.getDefaultInstance()), List.of(payload));
+            var frames =
+                    ZLinkRouteMeshApplicationWire.bytes(
+                            ZLinkRouteMeshApplicationWire.instance(
+                                    request, MetadataFrame.getDefaultInstance()),
+                            List.of(payload));
             var hex = HexFormat.of();
-            byte[] expected = hex.parseHex(
-                    "ba029701" + ROUTE + "2803320b09010000000000000010013a020801" + DESCRIPTOR);
+            byte[] expected =
+                    hex.parseHex(
+                            "ba029701"
+                                    + ROUTE
+                                    + "2803320b09010000000000000010013a020801"
+                                    + DESCRIPTOR);
             assertArrayEquals(expected, frames.getFirst());
-            var record = assertDoesNotThrow(() -> read(expected, frames.get(1).length),
-                    "target decoder must accept canonical route case 2 carrying the activation deadline");
-            assertEquals(deadline, record.getInstanceSpot().getRoute().getCase2().getDeadlineUnixMs());
+            var record =
+                    assertDoesNotThrow(
+                            () -> read(expected, frames.get(1).length),
+                            "target decoder must accept canonical route case 2 carrying the activation deadline");
+            assertEquals(
+                    deadline, record.getInstanceSpot().getRoute().getCase2().getDeadlineUnixMs());
             var decodedRequest = ZLinkRouteMeshApplicationWire.instance(record.getInstanceSpot());
-            assertArrayEquals(expected,
-                    ZLinkRouteMeshApplicationWire.instance(decodedRequest, MetadataFrame.getDefaultInstance()).toByteArray());
+            assertArrayEquals(
+                    expected,
+                    ZLinkRouteMeshApplicationWire.instance(
+                                    decodedRequest, MetadataFrame.getDefaultInstance())
+                            .toByteArray());
 
-            byte[] send = hex.parseHex(
-                    "ba029301" + ROUTE + "2802320b0901000000000000001001" + DESCRIPTOR);
-            var decodedSend = ZLinkRouteMeshApplicationWire.instance(
-                    read(send, frames.get(1).length).getInstanceSpot());
+            byte[] send =
+                    hex.parseHex(
+                            "ba029301" + ROUTE + "2802320b0901000000000000001001" + DESCRIPTOR);
+            var decodedSend =
+                    ZLinkRouteMeshApplicationWire.instance(
+                            read(send, frames.get(1).length).getInstanceSpot());
             assertFalse(decodedSend.request());
             assertEquals(1, decodedSend.operationHigh());
             assertEquals(1, decodedSend.operationLow());
 
-            byte[] invalid = hex.parseHex(
-                    "ba029301" + ROUTE + "2802320b0900000000000000001000" + DESCRIPTOR);
-            assertThrows(ZLinkServiceWireException.class, () -> read(invalid, frames.get(1).length),
+            byte[] invalid =
+                    hex.parseHex(
+                            "ba029301" + ROUTE + "2802320b0900000000000000001000" + DESCRIPTOR);
+            assertThrows(
+                    ZLinkServiceWireException.class,
+                    () -> read(invalid, frames.get(1).length),
                     "cold send must retain a nonzero operation identity");
         }
     }

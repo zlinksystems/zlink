@@ -1,9 +1,9 @@
-using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Reflection;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -76,7 +76,8 @@ public sealed class MeshPermitHandoffTests
                         WireCommand.NodeSend,
                         0,
                         null,
-                        default, 9
+                        default,
+                        9
                     )
                 );
                 using var payload = Message.From(
@@ -407,7 +408,8 @@ public sealed class MeshPermitHandoffTests
         {
             Assert.True(
                 ZLinkServiceWireCodec.TryDecodeInstanceSpotReply(
-                    replied, out var terminal,
+                    replied,
+                    out var terminal,
                     Zlink.Framework.Runtime.Protocol.ServiceWireV1.MeshOperationKind.NodeRequest
                 )
             );
@@ -505,7 +507,8 @@ public sealed class MeshPermitHandoffTests
                     WireCommand.NodeSend,
                     0,
                     null,
-                    default, 9
+                    default,
+                    9
                 ),
                 index
             );
@@ -517,7 +520,8 @@ public sealed class MeshPermitHandoffTests
                     WireCommand.NodeRequest,
                     checked((ulong)correlation),
                     null,
-                    default, 9
+                    default,
+                    9
                 )
             );
             using var payload = Message.From(

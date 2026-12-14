@@ -397,9 +397,7 @@ public sealed partial class EntrySpotActorDispatchTests
                         ZLinkPlacementObjectKind.InstanceSpot,
                         key,
                         "Tests.InstanceSpot",
-                        "old-intent",
-                        SHA256.HashData(ready),
-                        ready.Length,
+                        ReadOnlyMemory<byte>.Empty,
                         new ZLinkMeshNodeDescriptorKey("entry", oldDescriptor.Rid),
                         oldDescriptor.LifecycleGeneration,
                         oldOwner,
@@ -414,6 +412,13 @@ public sealed partial class EntrySpotActorDispatchTests
                             )
                         )
                     )
+                    {
+                        ActivationRecovery = new(
+                            "old-intent",
+                            SHA256.HashData(ready),
+                            ready.Length
+                        ),
+                    }
                 )
             );
             var before = Assert

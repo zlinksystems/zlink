@@ -1,5 +1,3 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
-using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
@@ -7,6 +5,8 @@ using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Locations;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -1255,7 +1255,10 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         var caller = Task.Run(() =>
         {
             requestCalled = Stopwatch.GetTimestamp();
-            return fixture.Request();
+            // This case checks reply ordering. Leave the short native deadline to
+            // the withheld-reply case so scheduler load cannot expire this request;
+            // a non-positive budget selects the product's default request timeout.
+            return fixture.Request(budget: TimeSpan.Zero);
         });
         try
         {
@@ -1560,7 +1563,9 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
                 _wrapped is null ? _native : _wrapped,
                 MeshName,
                 deadlineTimeProvider: _clock,
-                receivePollerFactory: poller is null ? null : () => new CanonicalRequestPoller(poller),
+                receivePollerFactory: poller is null
+                    ? null
+                    : () => new CanonicalRequestPoller(poller),
                 peersByRid: new Dictionary<RoutingId, ZLinkMeshPeer> { [target] = _peer }
             );
             Node.SetRoutingId(RoutingId.From("late-physical-source"));
@@ -1711,7 +1716,9 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             if (
                 received.MessageType != ReceivedMessageType.Request
                 || !ServiceWireIngressTestDecoders.TryDecodeRelocationPrepare(
-                    received.Parts[0].AsReadOnlySpan(), out _, out _
+                    received.Parts[0].AsReadOnlySpan(),
+                    out _,
+                    out _
                 )
             )
                 return false;
@@ -2287,10 +2294,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             peer.Bind(EphemeralTcpEndpoint);
             var endpoint = peer.Options.LastEndpoint;
             intent = node.ConnectPeer(endpoint, rid);
-            Assert.Equal(
-                WireCommand.Hello,
-                await ReceiveAdmissionCommandAsync(peer)
-            );
+            Assert.Equal(WireCommand.Hello, await ReceiveAdmissionCommandAsync(peer));
             await SendAsync(
                 peer,
                 ZLinkServiceWireCodec.EncodeRouteAdmission(
@@ -2739,10 +2743,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             // Await the released scheduler batch before reading its socket output.
             node.PublishDraining();
             await scheduler.ReleaseAsync();
-            Assert.Equal(
-                WireCommand.Update,
-                await ReceiveAdmissionCommandAsync(peer)
-            );
+            Assert.Equal(WireCommand.Update, await ReceiveAdmissionCommandAsync(peer));
 
             Assert.True(
                 SpinWait.SpinUntil(
@@ -2942,8 +2943,14 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
 
         // If the sealed Hello mutates the descriptor to revision 99, the
         // following revision-4 Update cannot be accepted as the next revision.
-        await SendAsync(peer, Descriptor(WireCommand.Hello, 99, ZLinkFrameworkRuntimeState.Serving));
-        await SendAsync(peer, Descriptor(WireCommand.Update, 4, ZLinkFrameworkRuntimeState.Draining));
+        await SendAsync(
+            peer,
+            Descriptor(WireCommand.Hello, 99, ZLinkFrameworkRuntimeState.Serving)
+        );
+        await SendAsync(
+            peer,
+            Descriptor(WireCommand.Update, 4, ZLinkFrameworkRuntimeState.Draining)
+        );
         await WaitUntilAsync(() =>
             node.Peers()
                 .Any(remote =>
@@ -3184,9 +3191,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
 
     // Skips records that are not route admission records (liveness probes) and returns
     // the next admission command.
-    private static async Task<WireCommand> ReceiveAdmissionCommandAsync(
-        IDealerSocket socket
-    )
+    private static async Task<WireCommand> ReceiveAdmissionCommandAsync(IDealerSocket socket)
     {
         var deadlineTimeout = TimeSpan.FromSeconds(2);
         var deadlineStarted = Stopwatch.GetTimestamp();

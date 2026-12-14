@@ -5,7 +5,7 @@ import {
   ReportBingoResultRes
 } from '../../../Shared/Contracts/bingo-messages.generated';
 import { PacketNames } from '../../../Shared/Contracts/messages';
-import type { GetPlayerRecordReq, ReportBingoResultReq } from '../../../Shared/Contracts/messages';
+import { GetPlayerRecordReq, ReportBingoResultReq } from '../../../Shared/Contracts/messages';
 import type { ZLinkRequestHandler } from '@zlink-systems/framework';
 
 type PlayerRecord = { readonly wins: number; readonly losses: number };
@@ -33,6 +33,8 @@ class GetPlayerRecordHandler implements ZLinkRequestHandler<
   GetPlayerRecordReq,
   GetPlayerRecordRes
 > {
+  static readonly messageType = () => GetPlayerRecordReq;
+
   constructor(private readonly records: BingoPlayerRecordStore) {}
 
   async handle(request: GetPlayerRecordReq): Promise<GetPlayerRecordRes> {
@@ -48,6 +50,8 @@ class ReportBingoResultHandler implements ZLinkRequestHandler<
   ReportBingoResultReq,
   ReportBingoResultRes
 > {
+  static readonly messageType = () => ReportBingoResultReq;
+
   constructor(private readonly records: BingoPlayerRecordStore) {}
 
   async handle(request: ReportBingoResultReq): Promise<ReportBingoResultRes> {

@@ -5,7 +5,10 @@ import {
   RawServiceMeshRuntime,
   type RawServiceMeshRuntimeOptions
 } from '../../packages/framework/src/runtime/foundation/raw-service-mesh-runtime';
-import { SERVICE_WIRE_REQUIRED_CAPABILITY, ServiceWireCommand } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
+import {
+  SERVICE_WIRE_REQUIRED_CAPABILITY,
+  ServiceWireCommand
+} from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import {
   ApplicationJobQueue,
   resolveApplicationJobQueueConfiguration
@@ -60,7 +63,11 @@ export function admittedRouteMesh(
   );
   return {
     runtime,
-    async receive(parts: readonly Buffer[], requestSeq?: bigint, reply?: ZLinkRawReceivedRecord['reply']) {
+    async receive(
+      parts: readonly Buffer[],
+      requestSeq?: bigint,
+      reply?: ZLinkRawReceivedRecord['reply']
+    ) {
       const record = {
         sourceRid,
         sourceRoute: Buffer.from(sourceRid),

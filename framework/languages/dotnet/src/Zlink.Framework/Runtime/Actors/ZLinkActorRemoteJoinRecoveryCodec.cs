@@ -1,15 +1,17 @@
 using System.Buffers.Binary;
 using Google.Protobuf;
 using Zlink.Framework.Runtime.Locations;
-using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Actors;
 
 internal static class ZLinkActorRemoteJoinRecoveryCodec
 {
-    internal static ZLinkServiceWireCodec.FrozenRecord Create(ZLinkActorRelocationRecoveryRecord value)
+    internal static ZLinkServiceWireCodec.FrozenRecord Create(
+        ZLinkActorRelocationRecoveryRecord value
+    )
     {
         ArgumentNullException.ThrowIfNull(value);
         var request = value.Request;
@@ -63,7 +65,9 @@ internal static class ZLinkActorRemoteJoinRecoveryCodec
                 {
                     CoordinatorOwnerId = request.RelocationCoordinatorOwnerId ?? "",
                     CoordinatorLeaseGeneration = request.RelocationCoordinatorLeaseGeneration,
-                    CoordinatorNodeRid = ByteString.CopyFrom(request.RelocationCoordinatorNodeRid ?? []),
+                    CoordinatorNodeRid = ByteString.CopyFrom(
+                        request.RelocationCoordinatorNodeRid ?? []
+                    ),
                     CoordinatorNodeGeneration = request.RelocationCoordinatorNodeGeneration,
                     ExpectedAuthorityStoreVersion =
                         request.RelocationCoordinatorExpectedAuthorityStoreVersion ?? "",
@@ -133,8 +137,9 @@ internal static class ZLinkActorRemoteJoinRecoveryCodec
             RelocationCoordinatorLeaseGeneration: metadata.Coordinator.CoordinatorLeaseGeneration,
             RelocationCoordinatorNodeRid: metadata.Coordinator.CoordinatorNodeRid.ToByteArray(),
             RelocationCoordinatorNodeGeneration: metadata.Coordinator.CoordinatorNodeGeneration,
-            RelocationCoordinatorExpectedAuthorityStoreVersion:
-                metadata.Coordinator.ExpectedAuthorityStoreVersion,
+            RelocationCoordinatorExpectedAuthorityStoreVersion: metadata
+                .Coordinator
+                .ExpectedAuthorityStoreVersion,
             ActorNodeGeneration: metadata.ActorNodeGeneration,
             ExpectedOwnerLeaseGeneration: metadata.ExpectedOwnerLeaseGeneration
         );
@@ -159,18 +164,26 @@ internal static class ZLinkActorRemoteJoinRecoveryCodec
         );
     }
 
-    internal static (ZLinkServiceWireCodec.FrozenRecord Record, Pb.JoinRelocationSavedWorkPayload Attachment)
-        ReadSavedWork(ReadOnlySpan<byte> encoded)
+    internal static (
+        ZLinkServiceWireCodec.FrozenRecord Record,
+        Pb.JoinRelocationSavedWorkPayload Attachment
+    ) ReadSavedWork(ReadOnlySpan<byte> encoded)
     {
         try
         {
             using var input = new CodedInputStream(encoded.ToArray());
             var headerLength = input.ReadLength();
             var offset = checked((int)input.Position);
-            if (headerLength is <= 0 or > ServiceWireValidator.BOUNDS.relocationRecordHeaderBytes
-                || headerLength > encoded.Length - offset)
-                throw new InvalidDataException("Canonical Actor Join recovery record framing is invalid.");
-            var header = Pb.RelocationRecordHeader.Parser.ParseFrom(encoded.Slice(offset, headerLength));
+            if (
+                headerLength is <= 0 or > ServiceWireValidator.BOUNDS.relocationRecordHeaderBytes
+                || headerLength > encoded.Length - offset
+            )
+                throw new InvalidDataException(
+                    "Canonical Actor Join recovery record framing is invalid."
+                );
+            var header = Pb.RelocationRecordHeader.Parser.ParseFrom(
+                encoded.Slice(offset, headerLength)
+            );
             var payload = encoded[(offset + headerLength)..];
             if (header.SavedWork?.Record?.Body?.JoinRelocationSavedWork is null)
                 throw new InvalidDataException("Canonical Actor Join recovery record is missing.");
@@ -178,7 +191,10 @@ internal static class ZLinkActorRemoteJoinRecoveryCodec
         }
         catch (InvalidProtocolBufferException error)
         {
-            throw new InvalidDataException("Canonical Actor Join recovery record framing is invalid.", error);
+            throw new InvalidDataException(
+                "Canonical Actor Join recovery record framing is invalid.",
+                error
+            );
         }
     }
 
@@ -187,9 +203,17 @@ internal static class ZLinkActorRemoteJoinRecoveryCodec
         ReadOnlySpan<byte> payload
     )
     {
-        if (ServiceWireValidator.ValidateRelocationRecordPayload(header, payload, out var attachment)
-            is { } error)
-            throw new InvalidDataException($"Invalid Actor Join recovery at {error.Field} ({error.Rule}).");
+        if (
+            ServiceWireValidator.ValidateRelocationRecordPayload(
+                header,
+                payload,
+                out var attachment
+            ) is
+            { } error
+        )
+            throw new InvalidDataException(
+                $"Invalid Actor Join recovery at {error.Field} ({error.Rule})."
+            );
         return attachment.JoinRelocationSavedWorkPayload!;
     }
 

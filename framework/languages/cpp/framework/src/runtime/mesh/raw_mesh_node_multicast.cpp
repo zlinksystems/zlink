@@ -10,7 +10,9 @@ namespace zlink::framework::runtime::mesh
 {
 
 std::array<zlink::message_t, 2> raw_mesh_node_owner_t::prepare_logical_multicast (
-  const std::string &channel_name, const std::string &topic, const std::string &source_spot_id,
+  const std::string &channel_name,
+  const std::string &topic,
+  const std::string &source_spot_id,
   const protocol::application_payload_t &application_payload,
   const std::map<std::string, std::string> &metadata)
 {
@@ -32,9 +34,9 @@ std::array<zlink::message_t, 2> raw_mesh_node_owner_t::prepare_logical_multicast
     return {std::move (head), std::move (body)};
 }
 
-task_t<zlink::submit_result_t> raw_mesh_node_owner_t::send_logical_multicast (
-  const std::vector<std::uint8_t> &target_routing_id,
-  const std::array<zlink::message_t, 2> &prepared)
+task_t<zlink::submit_result_t>
+raw_mesh_node_owner_t::send_logical_multicast (const std::vector<std::uint8_t> &target_routing_id,
+                                               const std::array<zlink::message_t, 2> &prepared)
 {
     std::array parts{prepared[0].copy (), prepared[1].copy ()};
     return submit_owned_send_result (target_routing_id, parts, {});

@@ -1,7 +1,7 @@
 using Google.Protobuf;
 using Zlink.Framework.Runtime.Locations;
-using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Actors;
@@ -90,9 +90,7 @@ internal static class ZLinkActorCreationTerminalCodec
         ZLinkServiceWireCodec.FromWireRequestResult(terminal.TerminalResult);
 
     internal static Pb.FrameworkErrorCode FailureCode(Pb.CreationOperationTerminalV2 terminal) =>
-        terminal.HasFailureCode
-            ? terminal.FailureCode
-            : Pb.FrameworkErrorCode.Unspecified;
+        terminal.HasFailureCode ? terminal.FailureCode : Pb.FrameworkErrorCode.Unspecified;
 
     internal static Pb.ActorCreateTerminal ToWireCompletion(ActorCreateCompletion completion) =>
         completion.Result switch
@@ -121,10 +119,14 @@ internal static class ZLinkActorCreationTerminalCodec
         wire switch
         {
             { Case1: { } existing } => new(
-                ActorCreateResult.Existing, existing.ActorId, existing.ActorObjectGeneration
+                ActorCreateResult.Existing,
+                existing.ActorId,
+                existing.ActorObjectGeneration
             ),
             { Case2: { } created } => new(
-                ActorCreateResult.Created, created.ActorId, created.ActorObjectGeneration
+                ActorCreateResult.Created,
+                created.ActorId,
+                created.ActorObjectGeneration
             ),
             { Case3: not null } => new(ActorCreateResult.Rejected, string.Empty, 0),
             _ => null,

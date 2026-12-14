@@ -185,7 +185,9 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.Equal(target.LocalNodeRid, committed.Allocation.Descriptor.Rid);
             Assert.Equal(original.ObjectGeneration, committed.ObjectGeneration);
             Assert.Empty(
-                await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(store, committed.Relocation!.RelocationId,
+                await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(
+                    store,
+                    committed.Relocation!.RelocationId,
                     default
                 )
             );
@@ -325,10 +327,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         var moving = Assert.IsType<ZLinkFrameworkException>(error);
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, moving.Kind);
         Assert.Equal(ZLinkRetryAdvice.RetryAfterBackoff, moving.RetryAdvice);
-        Assert.Equal(
-            (int)Pb.FrameworkErrorCode.SpotMoving,
-            moving.FrameworkFailureCode
-        );
+        Assert.Equal((int)Pb.FrameworkErrorCode.SpotMoving, moving.FrameworkFailureCode);
     }
 }
 

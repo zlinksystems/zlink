@@ -231,8 +231,8 @@ int close_exact_session_binding_uses_physical_terminal ()
     const wire::retired_bound_session_route_fence_t fence{
       owner.to_bytes (), 13, owner.to_string (), 13, rid.to_bytes (), binding.binding_generation};
     const wire::bound_session_close_t request{23, actor.key, actor.object_generation, fence};
-    const auto decoded =
-      ::zlink::framework::test::decode_bound_session_close (wire::encode_bound_session_close (request));
+    const auto decoded = ::zlink::framework::test::decode_bound_session_close (
+      wire::encode_bound_session_close (request));
     if (decoded.actor_id != request.actor_id || decoded.session != fence)
         return 2;
     auto stale = request;

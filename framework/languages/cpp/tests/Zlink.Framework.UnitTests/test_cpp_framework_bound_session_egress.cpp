@@ -4,6 +4,7 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/stream_session_registry.hpp"
 #include <zlink/framework.hpp>
@@ -76,42 +77,45 @@ int close_follows_session_delivery_submission ()
             return task_t<host::bound_session_bind_operation_result_t> (
               result_t<host::bound_session_bind_operation_result_t>::success ({}));
         };
-        operations.send = [] (const auto &, auto) {
-            return runtime::stateful::stateful_error_t::conflict;
-        };
         operations.replaced = [] (const auto &) {};
         operations.commit_relocation_route = [] (const auto &, const auto &, const auto &) {
             return false;
         };
         operations.prepare_relocation_target_route = [] (const auto &, auto) { return false; };
-        operations.capture_send = [&] (const runtime::protocol::bound_session_send_t &)
-          -> std::optional<host::bound_session_operations_t::delivery_capability_t> {
-            return [&] (std::vector<zlink::message_t>) {
-                // Register close while delivery has begun but Core submission has not.
-                std::thread register_close (
-                  [&] { pending_close.emplace (sessions.close_current (close, fence)); });
-                register_close.join ();
-                overtaken = overtaken || closes != 0;
-                ++submissions;
-                return task_t<runtime::stateful::stateful_error_t> (
-                  result_t<runtime::stateful::stateful_error_t>::success (
-                    runtime::stateful::stateful_error_t::none));
-            };
+        operations.send = [&] (const auto &, const auto &, auto, auto *) {
+            // Register close while delivery has begun but Core submission has not.
+            std::thread register_close (
+              [&] { pending_close.emplace (sessions.close_current (close, fence)); });
+            register_close.join ();
+            overtaken = overtaken || closes != 0;
+            ++submissions;
+            return task_t<void> (result_t<void>::success ());
         };
         owner->configure_bound_session_operations (std::move (operations));
         const runtime::protocol::bound_session_send_t send{{actor.key, actor.object_generation,
                                                             actor_rid.to_bytes (), 17,
                                                             actor.authority_owner_generation, 19},
                                                            binding.binding_generation};
-        const runtime::protocol::application_payload_t application{
-          std::string (runtime::protocol::framework_multipart_packet_name_text ()),
-          std::string (runtime::protocol::framework_multipart_content_type_text ()),
-          {0, 0, 0, 1, 0, 0, 0, 2, 0x7b, 0x7d}};
-        if (!owner->transport ().mailbox ().try_enqueue (
-              runtime::mesh::service_mailbox_record_t::from_parts (
-                "bound-session:" + actor.key, runtime::mesh::service_mailbox_domain_t::application,
-                zlink::framework::test::stateful_route_frames (send, application),
-                actor_rid.to_bytes (), std::nullopt, 17)))
+        const stream_header_t header (stream_message_kind_t::send, stream_codec_t::raw,
+                                      stream_header_flags_t::none, std::nullopt, "push");
+        const auto frame =
+          stream_runtime_t::encode_frame_message (header, zlink::message_t::from ("{}"));
+        if (!frame)
+            return 2;
+        const auto application =
+          runtime::protocol::application_payload_t::from_parts ({frame.value ().copy ()});
+        auto queued = runtime::mesh::service_mailbox_record_t::from_parts (
+          "bound-session:" + actor.key, runtime::mesh::service_mailbox_domain_t::application,
+          zlink::framework::test::stateful_route_frames (send, application), actor_rid.to_bytes (),
+          std::nullopt, 17);
+        runtime::protocol::service_control_record_t control;
+        if (!runtime::protocol::parse_service_record_head (
+              runtime::protocol::message_bytes (queued.parts ().front ()), control.record)
+            || !control.record.has_bound_session_send ())
+            return 2;
+        queued.service_control =
+          std::make_shared<const runtime::protocol::service_control_record_t> (std::move (control));
+        if (!owner->transport ().mailbox ().try_enqueue (std::move (queued)))
             return 2;
         const auto dispatched =
           owner
@@ -564,18 +568,24 @@ int captured_delivery_owns_pending_sink ()
     auto admitted = std::make_shared<task_completion_source_t<void>> ();
     auto alive = std::make_shared<std::atomic_bool> (true);
     auto resource = std::make_shared<sink_resource_t> (alive);
-    if (!gateway.bind_session_sink (actor, [resource, admitted, alive] (std::string, stream_codec_t,
-                                                                        const zlink::message_t &) {
-            return finish_captured_delivery (admitted->task (), alive);
-        }))
-        return 1;
+    auto builder = test::runtime_failure_builder ();
+    builder.stream ("lifetime").bind ("tcp://127.0.0.1:0");
+    auto streams = stream_runtime_t::from (builder);
+    auto stream = streams.open_session ("lifetime");
+    streams.attach_transport_writer (
+      stream, [resource, admitted, alive] (const stream_header_t &, const zlink::message_t &) {
+          return finish_captured_delivery (admitted->task (), alive);
+      });
+    gateway.bind_session_stream ("lifetime-actor", stream, stream_codec_t::raw,
+                                 stream.session_id (), 1, actor);
     resource.reset ();
-    auto delivery = gateway.admit_bound_session_delivery (actor, 0);
-    if (!delivery)
-        return 2;
-    auto pending = (*delivery) ("push", stream_codec_t::raw, zlink::message_t::from ("payload"));
+    const runtime::stateful::stream_binding_t binding{
+      .binding_generation = 1,
+      .actor = {runtime::stateful::object_kind_t::actor, "lifetime-actor", 7}};
+    auto pending = gateway.submit_session_owner_push (
+      binding, "push", stream_codec_t::raw, zlink::message_t::from ("payload"), std::nullopt);
     gateway.unbind_session_stream ("lifetime-actor");
-    delivery.reset ();
+    streams.attach_transport_writer (stream, stream_state_t::transport_writer_t{});
     admitted->complete (result_t<void>::success ());
     const auto terminal = pending.result ();
     std::cerr << "captured sink lifetime: " << (terminal ? "pass" : terminal.error ()->what ())

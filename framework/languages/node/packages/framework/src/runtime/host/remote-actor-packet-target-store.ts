@@ -1,8 +1,4 @@
-import {
-  type ActorRef,
-  type RoutingId,
-  ZLinkSpotKind
-} from '../../contracts';
+import { type ActorRef, type RoutingId, ZLinkSpotKind } from '../../contracts';
 
 import type { DefaultZLinkActorManager, ZLinkRemoteActorPacketTarget } from '../actors';
 import { decodeRemoteActorPacketTarget } from '../actors/actor-packet-relay-wire';

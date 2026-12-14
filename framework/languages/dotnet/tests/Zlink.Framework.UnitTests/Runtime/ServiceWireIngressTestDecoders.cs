@@ -6,7 +6,9 @@ namespace Zlink.Framework.UnitTests;
 internal static class ServiceWireIngressTestDecoders
 {
     internal static bool TryDecodeLiveness(
-        ReadOnlySpan<byte> bytes, out LivenessRecord record, out DecodeError error
+        ReadOnlySpan<byte> bytes,
+        out LivenessRecord record,
+        out DecodeError error
     )
     {
         record = default;
@@ -145,10 +147,16 @@ internal static class ServiceWireIngressTestDecoders
     {
         record = null!;
         error = DecodeError.InvalidField;
-        if (frames.Count == 0 || !TryDecodeServiceRecord(
-            frames[0].Span, frames.Count, out var wire, out error,
-            frames.Count == 2 ? frames[1].Length : null
-        ))
+        if (
+            frames.Count == 0
+            || !TryDecodeServiceRecord(
+                frames[0].Span,
+                frames.Count,
+                out var wire,
+                out error,
+                frames.Count == 2 ? frames[1].Length : null
+            )
+        )
             return false;
         if (wire.RelocationData is not { } data)
         {
@@ -196,7 +204,9 @@ internal static class ServiceWireIngressTestDecoders
     }
 
     internal static bool TryDecodeSessionRelocationSeal(
-        ReadOnlySpan<byte> bytes, out SessionRelocationSealRecord record, out DecodeError error
+        ReadOnlySpan<byte> bytes,
+        out SessionRelocationSealRecord record,
+        out DecodeError error
     )
     {
         record = default;
@@ -212,7 +222,9 @@ internal static class ServiceWireIngressTestDecoders
     }
 
     internal static bool TryDecodeSessionRelocationSealed(
-        ReadOnlySpan<byte> bytes, out SessionRelocationSealedRecord record, out DecodeError error
+        ReadOnlySpan<byte> bytes,
+        out SessionRelocationSealedRecord record,
+        out DecodeError error
     )
     {
         record = default;
@@ -228,7 +240,9 @@ internal static class ServiceWireIngressTestDecoders
     }
 
     internal static bool TryDecodeSessionRelocationRoute(
-        ReadOnlySpan<byte> bytes, out SessionRelocationRouteRecord record, out DecodeError error
+        ReadOnlySpan<byte> bytes,
+        out SessionRelocationRouteRecord record,
+        out DecodeError error
     )
     {
         record = default;

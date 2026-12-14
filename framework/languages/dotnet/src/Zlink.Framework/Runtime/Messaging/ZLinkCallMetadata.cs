@@ -19,8 +19,7 @@ internal sealed class ZLinkCallMetadata
     private static ZLinkCallMetadata GetOrCreate(ref ZLinkCallMetadata? metadata) =>
         metadata ??= new ZLinkCallMetadata();
 
-    internal static Pb.MetadataFrame? Encode(ZLinkCallMetadata? metadata) =>
-        metadata?.Encode();
+    internal static Pb.MetadataFrame? Encode(ZLinkCallMetadata? metadata) => metadata?.Encode();
 
     internal static ZLinkMessageMetadata Snapshot(ZLinkCallMetadata? metadata) =>
         metadata?.Snapshot() ?? ZLinkMessageMetadata.Empty;
@@ -62,7 +61,9 @@ internal sealed class ZLinkCallMetadata
 
     public ZlinkStreamMetadata ToStreamMetadata()
     {
-        ZLinkMeshMetadataCodec.ValidateWireMetadata(ZLinkMeshMetadataCodec.CreateWireMetadata(Snapshot()));
+        ZLinkMeshMetadataCodec.ValidateWireMetadata(
+            ZLinkMeshMetadataCodec.CreateWireMetadata(Snapshot())
+        );
         var metadata = ZlinkStreamMetadata.Empty;
         if (_values is null)
             return metadata;

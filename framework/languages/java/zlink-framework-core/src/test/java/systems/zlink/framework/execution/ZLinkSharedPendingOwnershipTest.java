@@ -1,8 +1,9 @@
 package systems.zlink.framework.execution;
 
-import static systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess.fixtureRecord;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import static systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess.fixtureRecord;
 
 import org.junit.jupiter.api.Test;
 
@@ -171,11 +172,19 @@ final class ZLinkSharedPendingOwnershipTest {
                                                                             new ZLinkSerialExecutionQueue
                                                                                     .QueuedRecord(
                                                                                     1,
-                                                                                    fixtureRecord(new byte[] {1})),
+                                                                                    fixtureRecord(
+                                                                                            new byte
+                                                                                                    [] {
+                                                                                                1
+                                                                                            })),
                                                                             new ZLinkSerialExecutionQueue
                                                                                     .QueuedRecord(
                                                                                     2,
-                                                                                    fixtureRecord(new byte[] {2}))),
+                                                                                    fixtureRecord(
+                                                                                            new byte
+                                                                                                    [] {
+                                                                                                2
+                                                                                            }))),
                                                                     (record, terminal) ->
                                                                             () ->
                                                                                     CompletableFuture
@@ -336,7 +345,11 @@ final class ZLinkSharedPendingOwnershipTest {
                                                                 List.of(
                                                                         new ZLinkSerialExecutionQueue
                                                                                 .QueuedRecord(
-                                                                                1, fixtureRecord(new byte[] {1}))),
+                                                                                1,
+                                                                                fixtureRecord(
+                                                                                        new byte[] {
+                                                                                            1
+                                                                                        }))),
                                                                 (record, terminal) ->
                                                                         () -> {
                                                                             if (change

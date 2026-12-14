@@ -41,7 +41,7 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
                 null
             ),
             CancellationToken.None,
-            static (_, _) => ValueTask.FromResult(false),
+            static (_, _, _) => ValueTask.FromResult(false),
             static (_, _, _, _) => ValueTask.CompletedTask,
             startFrozen: true,
             scheduler: scheduler
@@ -116,7 +116,7 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
                     null
                 ),
                 CancellationToken.None,
-                (_, _) =>
+                (_, _, _) =>
                 {
                     onTick();
                     return ValueTask.FromResult(false);
@@ -159,7 +159,7 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
                     null
                 ),
                 CancellationToken.None,
-                (_, _) =>
+                (_, _, _) =>
                 {
                     Interlocked.Increment(ref count);
                     return ValueTask.FromResult(false);
@@ -231,7 +231,7 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
             typeof(TestTimerHandler),
             typeof(TestTimerSpot),
             CancellationToken.None,
-            static (_, _, _) =>
+            static (_, _, _, _) =>
                 ValueTask.FromException<bool>(
                     new InvalidOperationException("timer handler failed")
                 ),
@@ -281,7 +281,7 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
         await using var timer = new ZLinkTimer(
             snapshot,
             CancellationToken.None,
-            (tick, _) =>
+            (tick, _, _) =>
             {
                 delivered.TrySetResult(tick);
                 return ValueTask.FromResult(false);
@@ -392,7 +392,7 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
             typeof(TestTimerHandler),
             typeof(TestTimerSpot),
             CancellationToken.None,
-            async (_, tick, _) =>
+            async (_, tick, _, _) =>
             {
                 tickStarted.TrySetResult(tick);
                 await releaseTick.Task.ConfigureAwait(false);
@@ -471,7 +471,7 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
                 null
             ),
             CancellationToken.None,
-            async (value, _) =>
+            async (value, _, _) =>
             {
                 tickStarted.TrySetResult(value);
                 await releaseDispatch.Task.ConfigureAwait(false);
@@ -493,6 +493,136 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
         Assert.Equal(started, suppressed.PendingTick);
         Assert.Equal<ulong>(0, suppressed.DeliveryIndex);
         await timer.DisposeAsync();
+    }
+
+    [Fact]
+    public Task Failed_timer_is_terminal_before_the_next_spot_turn() =>
+        AssertTimerTerminalBeforeNextSpotTurnAsync(failHandler: true);
+
+    [Fact]
+    public Task Cancelled_timer_is_terminal_before_the_next_spot_turn() =>
+        AssertTimerTerminalBeforeNextSpotTurnAsync(failHandler: false);
+
+    private static async Task AssertTimerTerminalBeforeNextSpotTurnAsync(bool failHandler)
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        var period = TimeSpan.FromSeconds(1);
+        var time = new ControllableTimeProvider();
+        using var errorSink = new ZLinkRuntimeErrorSink();
+        await using var executor = new ZLinkSpotSerialExecutor(
+            null!,
+            static () => false,
+            CancellationToken.None,
+            errorSink,
+            executionMode: ZLinkUserSpotExecutionMode.SpotWide
+        );
+        await using var scheduler = new ZLinkTimerScheduler(time);
+        await using var registry = new ZLinkSpotTimerRegistry(
+            static () => false,
+            scheduler: scheduler
+        );
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseHandler = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseDispatch = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var handlerFailure = new InvalidOperationException("timer handler failed");
+        var reportedFailure = new TaskCompletionSource<(Exception Error, bool Stopped)>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var deadlineArmed = time.WaitForNextTimerAsync(period);
+        var timer = await registry.AddAsync(
+            "terminal-before-turn",
+            period,
+            new ZLinkTimerOptions { StopOnUnhandledException = true },
+            typeof(TestTimerHandler),
+            typeof(TestTimerSpot),
+            CancellationToken.None,
+            async (descriptor, _, runInTurnAsync, ct) =>
+            {
+                try
+                {
+                    await executor.ExecuteTimerAsync(
+                        descriptor.Name,
+                        async (_, _, executionToken) =>
+                            await runInTurnAsync(
+                                    async _ =>
+                                    {
+                                        started.SetResult();
+                                        await releaseHandler.Task.ConfigureAwait(false);
+                                        if (failHandler)
+                                            throw handlerFailure;
+                                        return true;
+                                    },
+                                    executionToken
+                                )
+                                .ConfigureAwait(false),
+                        0,
+                        ct
+                    );
+                    return true;
+                }
+                finally
+                {
+                    // Keep the timer's dispatch caller from processing the queue result
+                    // until the next Spot turn has sampled the generation.
+                    await releaseDispatch.Task.ConfigureAwait(false);
+                }
+            },
+            (_, _, error, stopped, _) =>
+            {
+                reportedFailure.SetResult((error, stopped));
+                return ValueTask.CompletedTask;
+            },
+            CancellationToken.None
+        );
+
+        try
+        {
+            await deadlineArmed.WaitAsync(timeout);
+            time.Advance(period);
+            await started.Task.WaitAsync(timeout);
+            Task? pendingCancel = null;
+            if (!failHandler)
+            {
+                pendingCancel = timer.CancelAsync().AsTask();
+                Assert.False(pendingCancel.IsCompleted);
+                Assert.True(timer.IsDisposed);
+            }
+
+            (bool Disposed, bool CancelDone, bool? PendingCancelDone) observed = default;
+            var nextTurn = executor
+                .ExecuteLifecycleAsync(
+                    (_, _) =>
+                    {
+                        var disposed = timer.IsDisposed;
+                        var pendingCancelDone = pendingCancel?.IsCompleted;
+                        observed = (disposed, timer.CancelAsync().IsCompleted, pendingCancelDone);
+                        return ValueTask.CompletedTask;
+                    },
+                    CancellationToken.None
+                )
+                .AsTask();
+            Assert.False(nextTurn.IsCompleted, "timer callback still owns the Spot turn");
+
+            releaseHandler.SetResult();
+            await nextTurn.WaitAsync(timeout);
+            Assert.True(
+                observed.Disposed && observed.CancelDone && observed.PendingCancelDone != false,
+                $"Next Spot turn: disposed={observed.Disposed}, cancel completed={observed.CancelDone}, "
+                    + $"pending cancel completed={observed.PendingCancelDone?.ToString() ?? "n/a"}"
+            );
+            if (failHandler)
+                Assert.Equal((handlerFailure, true), await reportedFailure.Task.WaitAsync(timeout));
+        }
+        finally
+        {
+            releaseHandler.TrySetResult();
+            releaseDispatch.TrySetResult();
+            await timer.CancelAsync().AsTask().WaitAsync(timeout);
+        }
     }
 
     [Fact]
@@ -642,7 +772,7 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
         target.RestoreRelocation(
             relocation,
             CancellationToken.None,
-            static (_, _, _) => ValueTask.FromResult(true),
+            static (_, _, _, _) => ValueTask.FromResult(true),
             static (_, _, _, _, _) => ValueTask.CompletedTask
         );
         var restored = target.FreezeRelocation();
@@ -682,7 +812,7 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
             typeof(TestTimerHandler),
             typeof(TestTimerSpot),
             CancellationToken.None,
-            (_, tick, _) =>
+            (_, tick, _, _) =>
             {
                 var attempt = Interlocked.Increment(ref attempts);
                 if (Volatile.Read(ref admissionOpen) == 0)
@@ -736,7 +866,7 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
             typeof(TestTimerHandler),
             typeof(TestTimerSpot),
             CancellationToken.None,
-            (_, tick, _) =>
+            (_, tick, _, _) =>
             {
                 source.Freeze();
                 sourceTick.TrySetResult(tick);
@@ -760,7 +890,7 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
         target.RestoreRelocation(
             relocation,
             CancellationToken.None,
-            (_, tick, _) =>
+            (_, tick, _, _) =>
             {
                 Interlocked.Increment(ref targetDeliveries);
                 target.Freeze();
@@ -820,19 +950,23 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
             typeof(TestTimerHandler),
             typeof(TestTimerSpot),
             CancellationToken.None,
-            async (_, tick, ct) =>
+            async (_, tick, runInTurnAsync, ct) =>
             {
                 var delivered = false;
                 try
                 {
                     await executor.ExecuteTimerAsync(
                         "spot-seal-target",
-                        (_, _, _) =>
-                        {
-                            Interlocked.Increment(ref sourceRuns);
-                            delivered = true;
-                            return ValueTask.CompletedTask;
-                        },
+                        async (_, _, executionToken) =>
+                            delivered = await runInTurnAsync(
+                                    _ =>
+                                    {
+                                        Interlocked.Increment(ref sourceRuns);
+                                        return ValueTask.FromResult(true);
+                                    },
+                                    executionToken
+                                )
+                                .ConfigureAwait(false),
                         0,
                         ct
                     );
@@ -868,7 +1002,7 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
         target.RestoreRelocation(
             relocation,
             CancellationToken.None,
-            (_, tick, _) =>
+            (_, tick, _, _) =>
             {
                 Interlocked.Increment(ref targetDeliveries);
                 target.Freeze();
@@ -909,7 +1043,7 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
             relocation,
             typeof(TestTimerSpot),
             CancellationToken.None,
-            (_, _, _) =>
+            (_, _, _, _) =>
             {
                 Interlocked.Increment(ref deliveries);
                 return ValueTask.FromResult(true);
@@ -927,7 +1061,7 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
             typeof(TestTimerHandler),
             typeof(TestTimerSpot),
             CancellationToken.None,
-            (_, _, _) =>
+            (_, _, _, _) =>
             {
                 Interlocked.Increment(ref deliveries);
                 return ValueTask.FromResult(true);
@@ -1020,7 +1154,7 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
             typeof(TestTimerHandler),
             typeof(TestTimerSpot),
             CancellationToken.None,
-            static (_, _, _) => ValueTask.FromResult(true),
+            static (_, _, _, _) => ValueTask.FromResult(true),
             static (_, _, _, _, _) => ValueTask.CompletedTask,
             CancellationToken.None
         );

@@ -291,9 +291,10 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
                     ZLinkChannelEnvelope.decodeDispatchPacket(record.parts(), envelope)
                             .packetName();
             String contentType = envelope.contentType();
-            Map<String, String> metadata = !envelope.metadata().isEmpty()
-                    ? envelope.metadata()
-                    : ZLinkApplicationMetadata.values(record.applicationMetadata());
+            Map<String, String> metadata =
+                    !envelope.metadata().isEmpty()
+                            ? envelope.metadata()
+                            : ZLinkApplicationMetadata.values(record.applicationMetadata());
             switch (kind) {
                 case NODE_SEND, CHANNEL_SEND ->
                         dispatchSend(record, namespace, packetName, metadata, contentType, claim);

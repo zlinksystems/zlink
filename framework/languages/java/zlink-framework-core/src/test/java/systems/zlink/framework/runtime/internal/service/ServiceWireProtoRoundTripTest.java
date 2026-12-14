@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -19,51 +20,73 @@ import java.util.HexFormat;
 
 final class ServiceWireProtoRoundTripTest {
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final int JOIN = ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_JOIN.getNumber();
+    private static final int JOIN =
+            ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_JOIN.getNumber();
 
     @Test
     void actorJoinAcceptedAtRelocationChunkLimitBound() throws Exception {
-        byte[] head = golden("actor-join-reply-v2.json", "canonical",
-                "actorJoinAcceptedAtRelocationChunkLimitBound");
+        byte[] head =
+                golden(
+                        "actor-join-reply-v2.json",
+                        "canonical",
+                        "actorJoinAcceptedAtRelocationChunkLimitBound");
         var record = ServiceWireV1.ServiceRecord.parseFrom(head);
-        var context = new ServiceWireValidator.ValidatorContext(1, -1, false, 0, JOIN,
-                ServiceWireValidator.NO_CONTEXT);
+        var context =
+                new ServiceWireValidator.ValidatorContext(
+                        1, -1, false, 0, JOIN, ServiceWireValidator.NO_CONTEXT);
         assertNull(ServiceWireValidator.validate(record, context));
         var reply = record.getReply();
         var join = reply.getTail().getCase2().getJoin();
         var accepted = join.getCase1();
         assertEquals(Long.MAX_VALUE, reply.getCorrelation());
-        assertEquals(ServiceWireValidator.BOUNDS.relocationChunkBytes, accepted.getReceiveChunkLimitBytes());
+        assertEquals(
+                ServiceWireValidator.BOUNDS.relocationChunkBytes,
+                accepted.getReceiveChunkLimitBytes());
         assertArrayEquals(head, record.toByteArray());
     }
 
     @Test
     void boundedApplicationVersionAcceptsMaximumAndRejectsNegative() throws Exception {
-        byte[] good = golden("protobuf-operation-boundaries-v2.json", "canonical",
-                "boundary-integer-accept");
+        byte[] good =
+                golden(
+                        "protobuf-operation-boundaries-v2.json",
+                        "canonical",
+                        "boundary-integer-accept");
         var accepted = ServiceWireV1.DescriptorExtension.parseFrom(good);
         assertEquals(Long.MAX_VALUE, accepted.getApplicationVersion());
         assertNull(ServiceWireValidator.validate(accepted));
         assertArrayEquals(good, accepted.toByteArray());
 
-        byte[] bad = golden("protobuf-operation-boundaries-v2.json", "reject",
-                "boundary-integer-reject");
+        byte[] bad =
+                golden(
+                        "protobuf-operation-boundaries-v2.json",
+                        "reject",
+                        "boundary-integer-reject");
         var rejected = ServiceWireV1.DescriptorExtension.parseFrom(bad);
         assertEquals(-1L, rejected.getApplicationVersion());
-        assertEquals(new ServiceWireValidator.ValidationError("application-version", "applicationVersion"),
+        assertEquals(
+                new ServiceWireValidator.ValidationError(
+                        "application-version", "applicationVersion"),
                 ServiceWireValidator.validate(rejected));
     }
 
     @Test
     void operationIdRetainsBothUnsignedHalves() throws Exception {
-        var record = ServiceWireV1.ServiceRecord.parseFrom(
-                golden("stateful-message-v2.json", "canonical", "actorSend-plain"));
+        var record =
+                ServiceWireV1.ServiceRecord.parseFrom(
+                        golden("stateful-message-v2.json", "canonical", "actorSend-plain"));
         var actor = record.getActorSend().toBuilder();
         actor.getOperationBuilder().setHigh(Long.MIN_VALUE).setLow(-1L);
         byte[] head = record.toBuilder().setActorSend(actor).build().toByteArray();
         var decoded = ServiceWireV1.ServiceRecord.parseFrom(head);
-        var context = new ServiceWireValidator.ValidatorContext(
-                2, 2, false, 0, ServiceWireValidator.NO_CONTEXT, ServiceWireValidator.NO_CONTEXT);
+        var context =
+                new ServiceWireValidator.ValidatorContext(
+                        2,
+                        2,
+                        false,
+                        0,
+                        ServiceWireValidator.NO_CONTEXT,
+                        ServiceWireValidator.NO_CONTEXT);
         assertNull(ServiceWireValidator.validate(decoded, context));
         assertEquals(Long.MIN_VALUE, decoded.getActorSend().getOperation().getHigh());
         assertEquals(-1L, decoded.getActorSend().getOperation().getLow());
@@ -75,7 +98,8 @@ final class ServiceWireProtoRoundTripTest {
         final String fixture = "creation-operation-terminal-v2.json";
         var codec = new ZLinkServiceM6BWireCodec();
         var target = RoutingId.from("target");
-        for (String caseName : new String[] {"creationTerminalEmpty", "creationTerminalWithInlinePayload"}) {
+        for (String caseName :
+                new String[] {"creationTerminalEmpty", "creationTerminalWithInlinePayload"}) {
             byte[] encoded = golden(fixture, "canonical", caseName);
             var value = codec.decodeCreationOperationTerminal(encoded, "game", target);
             assertEquals("actor-a", value.creation().actor().actorId());
@@ -83,12 +107,16 @@ final class ServiceWireProtoRoundTripTest {
             assertArrayEquals(encoded, codec.encodeCreationOperationTerminal(value));
         }
         byte[] old = golden(fixture, "reject", "legacyV1VersionByte");
-        var error = assertThrows(systems.zlink.framework.errors.ZLinkFrameworkException.class,
-                () -> codec.decodeCreationOperationTerminal(old, "game", target));
-        assertEquals(systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST, error.kind());
+        var error =
+                assertThrows(
+                        systems.zlink.framework.errors.ZLinkFrameworkException.class,
+                        () -> codec.decodeCreationOperationTerminal(old, "game", target));
+        assertEquals(
+                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST, error.kind());
     }
 
-    private static byte[] golden(String name, String disposition, String caseName) throws IOException {
+    private static byte[] golden(String name, String disposition, String caseName)
+            throws IOException {
         JsonNode rows = JSON.readTree(ZLinkWireFiles.golden(name).toFile()).required(disposition);
         for (JsonNode row : rows) {
             if (caseName.equals(row.required("name").asText())) {

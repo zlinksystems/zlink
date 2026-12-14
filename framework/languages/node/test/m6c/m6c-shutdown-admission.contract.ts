@@ -12,7 +12,10 @@ import {
   type ZLinkMeshDispatchAdmission
 } from '../../packages/framework/src/runtime/admission';
 import { ZLinkBufferMessage } from '../../packages/framework/src/runtime/backend/runtime-message';
-import { RequestResult, SubmitResult } from '../../packages/framework/src/runtime/backend/runtime-values';
+import {
+  RequestResult,
+  SubmitResult
+} from '../../packages/framework/src/runtime/backend/runtime-values';
 import {
   OperationKind,
   ReadyDomain,
@@ -166,7 +169,10 @@ for (const kind of [ReceiveKind.ActorSend, ReceiveKind.ActorRequest]) {
     const record = actorRecord('application-message', kind);
     try {
       const response = await host.dispatch(record);
-      assert.deepEqual(response, kind === ReceiveKind.ActorRequest ? { delivered: true } : undefined);
+      assert.deepEqual(
+        response,
+        kind === ReceiveKind.ActorRequest ? { delivered: true } : undefined
+      );
       assert.equal(host.delivered(), 1);
       host.admission.close();
       await assert.rejects(async () => host.dispatch(record), {
@@ -183,7 +189,10 @@ for (const kind of [ReceiveKind.ActorSend, ReceiveKind.ActorRequest]) {
 test('shutdown keeps an infrastructure Node record progressing', async () => {
   const host = hostFixture();
   host.admission.close();
-  const record = { ...actorRecord('unused', ReceiveKind.NodeRequest), domain: ReadyDomain.Infrastructure };
+  const record = {
+    ...actorRecord('unused', ReceiveKind.NodeRequest),
+    domain: ReadyDomain.Infrastructure
+  };
   try {
     await host.dispatch(record);
     assert.equal(host.delivered(), 1);

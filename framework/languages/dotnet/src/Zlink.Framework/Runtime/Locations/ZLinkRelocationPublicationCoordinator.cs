@@ -51,8 +51,10 @@ internal sealed record ZLinkRelocationManifestReference(
     ReadOnlyMemory<byte> InventoryDigest
 );
 
-internal sealed class ZLinkRelocationDataLostException(string message, Exception? innerException = null)
-    : IOException(message, innerException)
+internal sealed class ZLinkRelocationDataLostException(
+    string message,
+    Exception? innerException = null
+) : IOException(message, innerException)
 {
     internal bool IsMissingInventoryRecord { get; init; }
 }
@@ -113,10 +115,13 @@ internal sealed class ZLinkRelocationPublicationCoordinator(
         }
     }
 
-    internal ValueTask DiscardPreparedAsync(ZLinkPreparedRelocation prepared)
+    internal ValueTask DiscardPreparedAsync(
+        ZLinkPreparedRelocation prepared,
+        CancellationToken stopDeadline = default
+    )
     {
         ArgumentNullException.ThrowIfNull(prepared);
-        return DeleteOrphanAsync(prepared.Relocation.Reference);
+        return DeleteOrphanAsync(prepared.Relocation.Reference, stopDeadline);
     }
 
     internal async ValueTask<ZLinkPublishedRelocation> PublishPreparedAsync(
@@ -340,13 +345,21 @@ internal sealed class ZLinkRelocationPublicationCoordinator(
         return envelope;
     }
 
-    private async ValueTask DeleteOrphanAsync(string reference)
+    private async ValueTask DeleteOrphanAsync(
+        string reference,
+        CancellationToken stopDeadline = default
+    )
     {
         try
         {
+            stopDeadline.ThrowIfCancellationRequested();
             await ZLinkRelocationTreeStore
-                .DeleteTreeAsync(relocationStore, reference, CancellationToken.None)
+                .DeleteTreeAsync(relocationStore, reference, stopDeadline)
                 .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stopDeadline.IsCancellationRequested)
+        {
+            // Retention expires the unreferenced relocation data.
         }
         catch (Exception exception)
         {

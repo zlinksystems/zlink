@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static systems.zlink.framework.runtime.spots.SpotActivationBase.unwrapCompletion;
 import static systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor.SPOT_LANE;
 
@@ -18,6 +17,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceRouteFence;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
@@ -1556,7 +1556,8 @@ final class ZLinkUserSpotAggregateStagingOwner {
                     confirmation);
         }
 
-        private static Function<PreparedSpot, Supplier<WireRecord>> frozenRecord(WireRecord record) {
+        private static Function<PreparedSpot, Supplier<WireRecord>> frozenRecord(
+                WireRecord record) {
             return ignored -> () -> record;
         }
     }

@@ -13,7 +13,6 @@
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
-#include "runtime/locations/pending_creation_projection.hpp"
 #include "runtime/locations/sha256.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
 #include "runtime/messaging/request_deadline.hpp"
@@ -180,19 +179,21 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         return output;
     };
     const auto decode_current_authority =
-      [&request, &authority_key] (const authority_read_result_t &read)
-        -> std::optional<instance_spot_authority_payload_t> {
+      [&request, &authority_key] (
+        const authority_read_result_t &read) -> std::optional<instance_spot_authority_payload_t> {
         const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
         if (!snapshot || snapshot->allocation.object_kind != placement_object_kind_t::instance_spot)
             return std::nullopt;
         auto decoded = decode_instance_spot_authority_payload (snapshot->payload);
         const bool reserved = snapshot->allocation.state == placement_allocation_state_t::reserved;
-        if (!decoded || reserved != (decoded->state == instance_spot_authority_state_t::cold_activating)
+        if (!decoded
+            || reserved != (decoded->state == instance_spot_authority_state_t::cold_activating)
             || decoded->stable_type != snapshot->allocation.stable_type
             || decoded->spot_id != request.target.spot_id)
             throw framework_exception_t (framework_error_kind_t::data_lost,
-                                         "Unreadable Instance Spot authority " + request.target.spot_id
-                                           + " at Location Store key " + authority_key.value);
+                                         "Unreadable Instance Spot authority "
+                                           + request.target.spot_id + " at Location Store key "
+                                           + authority_key.value);
         return decoded;
     };
     const auto validate_retransmission =

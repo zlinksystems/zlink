@@ -1,4 +1,3 @@
-
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Backend.Contracts;
@@ -452,15 +451,17 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
     );
 
     SubmitResult SendBoundSessionToNode(
-        RoutingId target, ulong generation, IReadOnlyList<ReadOnlyMemory<byte>> wire
+        RoutingId target,
+        ulong generation,
+        IReadOnlyList<ReadOnlyMemory<byte>> wire
     ) => throw new NotSupportedException();
 
     ValueTask SendBoundSessionToNodeAsync(
-        RoutingId target, ulong generation, IReadOnlyList<ReadOnlyMemory<byte>> wire,
+        RoutingId target,
+        ulong generation,
+        IReadOnlyList<ReadOnlyMemory<byte>> wire,
         CancellationToken cancellationToken
     ) => throw new NotSupportedException();
-
-    void OnBoundSessionSend(Func<Pb.BoundSessionSend, byte[], ValueTask> handler) { }
 }
 
 internal interface IZLinkBackendRelocationReplyRelay
@@ -661,8 +662,7 @@ internal interface IZLinkBackendSpot : IAsyncDisposable
         SendFlags flags,
         CancellationToken cancellationToken,
         Pb.MetadataFrame? metadata = default,
-        Pb.InstanceRouteV1.Types.Case1? readyRoute =
-            null
+        Pb.InstanceRouteV1.Types.Case1? readyRoute = null
     ) =>
         ValueTask.FromException(
             new NotSupportedException("This Spot backend does not support direct Spot sends.")
@@ -677,8 +677,7 @@ internal interface IZLinkBackendSpot : IAsyncDisposable
         TimeSpan timeout,
         CancellationToken cancellationToken,
         Pb.MetadataFrame? metadata = default,
-        Pb.InstanceRouteV1.Types.Case1? readyRoute =
-            null,
+        Pb.InstanceRouteV1.Types.Case1? readyRoute = null,
         ZLinkRequestAdmission? requestAdmission = null
     ) =>
         ValueTask.FromException<ZLinkBackendRouteReceived>(

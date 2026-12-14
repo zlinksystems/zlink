@@ -1,4 +1,3 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
@@ -21,6 +20,7 @@ using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -617,9 +617,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
                         ZLinkPlacementObjectKind.UserSpot,
                         key,
                         SpotCloseHost.SpotType,
-                        ZLinkInlineCreationIntentCodec.Encode(Array.Empty<byte>()),
-                        System.Security.Cryptography.SHA256.HashData(Array.Empty<byte>()),
-                        0,
+                        Array.Empty<byte>(),
                         new ZLinkMeshNodeDescriptorKey(
                             expiredDescriptor.MeshName,
                             expiredDescriptor.Rid
@@ -909,7 +907,8 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
             RequestWireFailureTableTests.ValidateCompletion(
                 ZLinkServiceWireCodec.ToWireRequestResult(actual.Result),
                 actual.FailureCode == Pb.FrameworkErrorCode.Unspecified ? null : actual.FailureCode
-            ) is null
+            )
+                is null
         );
     }
 
@@ -1240,11 +1239,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         ZLinkFrameworkErrorKind.InvalidOperation,
         (int)Pb.FrameworkErrorCode.SpotGenerationStale
     )]
-    [InlineData(
-        false,
-        ZLinkFrameworkErrorKind.Unavailable,
-        (int)Pb.FrameworkErrorCode.SpotMoving
-    )]
+    [InlineData(false, ZLinkFrameworkErrorKind.Unavailable, (int)Pb.FrameworkErrorCode.SpotMoving)]
     public async Task Close_owner_preserves_known_failure_code(
         bool staleGeneration,
         ZLinkFrameworkErrorKind kind,

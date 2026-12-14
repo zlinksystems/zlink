@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.internal.service;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.util.ArrayList;
@@ -120,7 +121,8 @@ public final class ZLinkServiceTopologyRegistry {
                 current != null
                         && current.descriptor().lifecycleGeneration()
                                 == descriptor.lifecycleGeneration();
-        if (!sameLifecycle && (sameConnection || command == ServiceWireV1.ServiceRecord.UPDATE_FIELD_NUMBER))
+        if (!sameLifecycle
+                && (sameConnection || command == ServiceWireV1.ServiceRecord.UPDATE_FIELD_NUMBER))
             return AdmissionResult.STALE_DESCRIPTOR;
         if (sameLifecycle) {
             var previous = current.descriptor();
@@ -141,7 +143,8 @@ public final class ZLinkServiceTopologyRegistry {
                 sameConnection
                         ? new Peer(descriptor, connectionId, current.liveness())
                         : new Peer(descriptor, connectionId));
-        if (command == ServiceWireV1.ServiceRecord.ADMIT_FIELD_NUMBER || sameConnection && isReady(current)) {
+        if (command == ServiceWireV1.ServiceRecord.ADMIT_FIELD_NUMBER
+                || sameConnection && isReady(current)) {
             readyConnections.put(descriptor.nodeRoutingId(), connectionId);
         } else {
             readyConnections.remove(descriptor.nodeRoutingId());

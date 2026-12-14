@@ -60,8 +60,7 @@ public final class ZLinkEnvelopePartViewAllocationTest {
                                 ZLinkServiceM6AWireCodec.encodeMultipartPayload(
                                         List.of(referenceHeader, referenceBody))) {
                     var parts = ZLinkChannelEnvelope.encode(header, Message.from(new byte[size]));
-                    try (Message actual =
-                            ZLinkServiceM6AWireCodec.encodeMultipartPayload(parts)) {
+                    try (Message actual = ZLinkServiceM6AWireCodec.encodeMultipartPayload(parts)) {
                         assertArrayEquals(reference.toByteArray(), actual.toByteArray());
                         byte[] actualHeader = new byte[expectedHeader.length];
                         ZLinkFrameworkMultipartView.buffer(parts, 0).get(actualHeader);

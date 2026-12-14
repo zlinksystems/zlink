@@ -100,25 +100,39 @@ final class ZLinkRelocationReplyRowRenewalTest {
         UUID relocationId = new UUID(1, 2);
         var store = new ZLinkInMemoryProviderLocationStore();
         var source = new ZLinkRelocationReplyRow.Source("source", 1, "61", 1);
-        var key = ZLinkRelocationReplyRow.key(relocationId, source,
-                "00000000000000000000000000000001");
+        var key =
+                ZLinkRelocationReplyRow.key(
+                        relocationId, source, "00000000000000000000000000000001");
         byte[] unreadable = {'{'};
         try (var host = ZLinkFrameworkRuntimeTestAccess.start(options(store))) {
             var location = ZLinkFrameworkRuntimeTestAccess.locationRuntime(host);
             var retire =
                     (ZLinkUserSpotRetireRuntime) ZLinkFrameworkRuntimeTestAccess.spotRetire(host);
-            store.write(new ZLinkStoreWriteRequest(List.of(),
-                            List.of(new ZLinkStorePut(key, unreadable, Duration.ofHours(1)))),
-                    () -> false).toCompletableFuture().join();
-            var before = assertInstanceOf(ZLinkStoreReadFound.class,
-                    store.read(key, () -> false).toCompletableFuture().join()).value();
+            store.write(
+                            new ZLinkStoreWriteRequest(
+                                    List.of(),
+                                    List.of(
+                                            new ZLinkStorePut(
+                                                    key, unreadable, Duration.ofHours(1)))),
+                            () -> false)
+                    .toCompletableFuture()
+                    .join();
+            var before =
+                    assertInstanceOf(
+                                    ZLinkStoreReadFound.class,
+                                    store.read(key, () -> false).toCompletableFuture().join())
+                            .value();
 
-            retire.stateMachines.getFirst()
+            retire.stateMachines
+                    .getFirst()
                     .registerReplyRetention(relocationId, location.currentOwnerToken());
             retire.renewReplyRows(before.storeNow()).toCompletableFuture().join();
 
-            var after = assertInstanceOf(ZLinkStoreReadFound.class,
-                    store.read(key, () -> false).toCompletableFuture().join()).value();
+            var after =
+                    assertInstanceOf(
+                                    ZLinkStoreReadFound.class,
+                                    store.read(key, () -> false).toCompletableFuture().join())
+                            .value();
             assertArrayEquals(unreadable, after.bytes());
             assertEquals(before.expiresAt(), after.expiresAt());
             assertEquals(before.version(), after.version());
@@ -134,28 +148,45 @@ final class ZLinkRelocationReplyRowRenewalTest {
         var store = new ZLinkInMemoryProviderLocationStore();
         try (var host = ZLinkFrameworkRuntimeTestAccess.start(options(store))) {
             var location = ZLinkFrameworkRuntimeTestAccess.locationRuntime(host);
-            var retire = (ZLinkUserSpotRetireRuntime) ZLinkFrameworkRuntimeTestAccess.spotRetire(host);
+            var retire =
+                    (ZLinkUserSpotRetireRuntime) ZLinkFrameworkRuntimeTestAccess.spotRetire(host);
             var writer = location.currentOwnerToken();
             // The reply field contains valid base64 for one byte, which cannot hold a frame count.
-            byte[] row = ("""
+            byte[] row =
+                    ("""
                     {"formatVersion":"1","objectKey":"zla1:s:4:room","operationId":"%s","relocationId":"%s",
                     "reply":"AA==","replyRouteId":"1",
                     "source":{"leaseGeneration":"1","nodeGeneration":"1","nodeRid":"61","ownerId":"source"},
                     "state":"pending","writer":{"leaseGeneration":"%s","ownerId":"%s"}}
-                    """).replace("\n", "").formatted(
-                            operation, relocationId, Long.toUnsignedString(writer.leaseGeneration()),
-                            writer.ownerId()).getBytes(StandardCharsets.UTF_8);
-            store.write(new ZLinkStoreWriteRequest(List.of(),
-                            List.of(new ZLinkStorePut(key, row, Duration.ofHours(1)))),
-                    () -> false).toCompletableFuture().join();
-            var before = assertInstanceOf(ZLinkStoreReadFound.class,
-                    store.read(key, () -> false).toCompletableFuture().join()).value();
+                    """)
+                            .replace("\n", "")
+                            .formatted(
+                                    operation,
+                                    relocationId,
+                                    Long.toUnsignedString(writer.leaseGeneration()),
+                                    writer.ownerId())
+                            .getBytes(StandardCharsets.UTF_8);
+            store.write(
+                            new ZLinkStoreWriteRequest(
+                                    List.of(),
+                                    List.of(new ZLinkStorePut(key, row, Duration.ofHours(1)))),
+                            () -> false)
+                    .toCompletableFuture()
+                    .join();
+            var before =
+                    assertInstanceOf(
+                                    ZLinkStoreReadFound.class,
+                                    store.read(key, () -> false).toCompletableFuture().join())
+                            .value();
 
             retire.stateMachines.getFirst().registerReplyRetention(relocationId, writer);
             retire.renewReplyRows(before.storeNow()).toCompletableFuture().join();
 
-            var renewed = assertInstanceOf(ZLinkStoreReadFound.class,
-                    store.read(key, () -> false).toCompletableFuture().join()).value();
+            var renewed =
+                    assertInstanceOf(
+                                    ZLinkStoreReadFound.class,
+                                    store.read(key, () -> false).toCompletableFuture().join())
+                            .value();
             assertArrayEquals(row, renewed.bytes());
             assertNotEquals(before.version(), renewed.version());
             assertTrue(renewed.expiresAt().isAfter(before.expiresAt()));
@@ -163,49 +194,81 @@ final class ZLinkRelocationReplyRowRenewalTest {
             assertEquals(ZLinkRelocationReplyRow.State.PENDING, pending.state());
 
             var relays = new AtomicInteger();
-            var peer = ZLinkUserSpotRetireTargetFixture.recoveryNode(
-                    new ZLinkServiceM6BWireCodec(), List.of(), relays,
-                    new java.util.ArrayList<>(), new java.util.ArrayList<>(), new java.util.ArrayList<>());
-            ZLinkLocationRepository repository = new ZLinkUserSpotRetireTargetFixture.AuthorityState().proxy();
-            var endpoint = new ZLinkUserSpotRetireTargetEndpoint(
-                    RoutingId.from("target"), 1, new ZLinkAggregateRelocationCoordinator(repository),
-                    new ZLinkUserSpotAggregateStagingOwner(
-                            new ZLinkUserSpotRetireTargetFixture.FakeStagingBackend()),
-                    ignored -> ZLinkUserSpotRetireTargetFixture.TestSpot.class, null, null,
-                    Duration.ofSeconds(1), ignored -> CompletableFuture.completedFuture(null),
-                    null, ZLinkSpotRetireControl.client(peer), repository, null);
-            var send = ZLinkUserSpotRetireTargetEndpoint.class.getDeclaredMethod(
-                    "sendStored", ZLinkRelocationReplyRow.class);
+            var peer =
+                    ZLinkUserSpotRetireTargetFixture.recoveryNode(
+                            new ZLinkServiceM6BWireCodec(),
+                            List.of(),
+                            relays,
+                            new java.util.ArrayList<>(),
+                            new java.util.ArrayList<>(),
+                            new java.util.ArrayList<>());
+            ZLinkLocationRepository repository =
+                    new ZLinkUserSpotRetireTargetFixture.AuthorityState().proxy();
+            var endpoint =
+                    new ZLinkUserSpotRetireTargetEndpoint(
+                            RoutingId.from("target"),
+                            1,
+                            new ZLinkAggregateRelocationCoordinator(repository),
+                            new ZLinkUserSpotAggregateStagingOwner(
+                                    new ZLinkUserSpotRetireTargetFixture.FakeStagingBackend()),
+                            ignored -> ZLinkUserSpotRetireTargetFixture.TestSpot.class,
+                            null,
+                            null,
+                            Duration.ofSeconds(1),
+                            ignored -> CompletableFuture.completedFuture(null),
+                            null,
+                            ZLinkSpotRetireControl.client(peer),
+                            repository,
+                            null);
+            var send =
+                    ZLinkUserSpotRetireTargetEndpoint.class.getDeclaredMethod(
+                            "sendStored", ZLinkRelocationReplyRow.class);
             send.setAccessible(true);
-            var failure = assertThrows(InvocationTargetException.class, () -> send.invoke(endpoint, pending));
-            assertEquals(ZLinkFrameworkErrorKind.DATA_LOST,
+            var failure =
+                    assertThrows(
+                            InvocationTargetException.class, () -> send.invoke(endpoint, pending));
+            assertEquals(
+                    ZLinkFrameworkErrorKind.DATA_LOST,
                     assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
             assertEquals(0, relays.get());
-            var retained = assertInstanceOf(ZLinkStoreReadFound.class,
-                    store.read(key, () -> false).toCompletableFuture().join()).value();
+            var retained =
+                    assertInstanceOf(
+                                    ZLinkStoreReadFound.class,
+                                    store.read(key, () -> false).toCompletableFuture().join())
+                            .value();
             assertEquals(renewed.version(), retained.version());
             assertArrayEquals(row, retained.bytes());
         }
     }
 
-    private static void awaitStartupLeasePublication(ZLinkLocationRuntime runtime) throws Exception {
+    private static void awaitStartupLeasePublication(ZLinkLocationRuntime runtime)
+            throws Exception {
         // The host can signal Serving before the Location runtime settles its startup publication.
         // Wait outside the state lane so the tested renewal owns a fresh publication.
         var stateLane = ZLinkLocationRuntime.class.getDeclaredField("stateLane");
         stateLane.setAccessible(true);
         var recovery = ZLinkLocationRuntime.class.getDeclaredField("ownerLeaseRecoveryOperation");
         recovery.setAccessible(true);
-        var publication = ((ZLinkStateLane) stateLane.get(runtime)).runAsync(() -> {
-            try {
-                var operation = recovery.get(runtime);
-                if (operation == null) return CompletableFuture.completedFuture(null);
-                var completion = operation.getClass().getDeclaredMethod("completion");
-                completion.setAccessible(true);
-                return (CompletionStage<?>) completion.invoke(operation);
-            } catch (ReflectiveOperationException failure) {
-                throw new AssertionError(failure);
-            }
-        }).toCompletableFuture().get(5, TimeUnit.SECONDS);
+        var publication =
+                ((ZLinkStateLane) stateLane.get(runtime))
+                        .runAsync(
+                                () -> {
+                                    try {
+                                        var operation = recovery.get(runtime);
+                                        if (operation == null)
+                                            return CompletableFuture.completedFuture(null);
+                                        var completion =
+                                                operation
+                                                        .getClass()
+                                                        .getDeclaredMethod("completion");
+                                        completion.setAccessible(true);
+                                        return (CompletionStage<?>) completion.invoke(operation);
+                                    } catch (ReflectiveOperationException failure) {
+                                        throw new AssertionError(failure);
+                                    }
+                                })
+                        .toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS);
         publication.toCompletableFuture().get(5, TimeUnit.SECONDS);
     }
 

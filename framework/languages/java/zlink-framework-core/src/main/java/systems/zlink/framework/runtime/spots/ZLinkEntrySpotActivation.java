@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.framework.actors.ZLinkActor;
@@ -16,6 +15,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessage
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
@@ -24,6 +24,7 @@ import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.charset.StandardCharsets;
@@ -55,21 +56,26 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
 
     @SuppressWarnings({"rawtypes", "unchecked"})
     CompletionStage<ZLinkActorCreateResponse> notifyActorCreated(
-            ZLinkActor actor, ZLinkMessage createRequest, Object createContext) {
+            ZLinkActor actor,
+            ZLinkMessage createRequest,
+            Object createContext,
+            long deadlineUnixMs) {
         ZLinkEntrySpot rawEntrySpot = entrySpot;
+        Supplier<CompletionStage<ZLinkActorCreateResponse>> callback =
+                () ->
+                        ZLinkObjectCreationDeadline.runWithinDeadline(
+                                deadlineUnixMs,
+                                () ->
+                                        ZLinkObjectCreationDeadline.invokeApplication(
+                                                deadlineUnixMs,
+                                                () ->
+                                                        rawEntrySpot.onCreateActor(
+                                                                actor, createRequest)));
         if (createContext == context) {
-            return ZLinkHandlerStages.fromStageSupplier(
-                    () -> rawEntrySpot.onCreateActor(actor, createRequest));
+            return callback.get();
         }
         CompletableFuture<ZLinkActorCreateResponse> response = new CompletableFuture<>();
-        context.enqueueDispatch(
-                        () ->
-                                ZLinkHandlerStages.fromStageSupplier(
-                                                () ->
-                                                        (CompletionStage<ZLinkActorCreateResponse>)
-                                                                rawEntrySpot.onCreateActor(
-                                                                        actor, createRequest))
-                                        .thenAccept(response::complete))
+        context.enqueueDispatch(() -> callback.get().thenAccept(response::complete))
                 .whenComplete(
                         (ignored, error) -> {
                             if (error != null) {
@@ -88,18 +94,9 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
     @Override
     CompletionStage<Void> appendSpotHandler(
             CompletionStage<Void> tail,
-            long payloadBytes,
-            Supplier<CompletionStage<Void>> operation) {
-        return context.enqueueDispatch(payloadBytes, operation);
-    }
-
-    @Override
-    CompletionStage<Void> appendSpotHandler(
-            CompletionStage<Void> tail,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             CompletableFuture<Void> admission) {
-        return context.enqueueDispatch(payloadBytes, operation, admission);
+        return context.enqueueDispatch(operation, admission);
     }
 
     CompletionStage<Void> handleDispatchEvent(ZLinkBackendSpotDispatchInfo info) {
@@ -344,7 +341,6 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
                         ? Message.from(new byte[0])
                         : Message.from(read.bodyPart().message());
         return context.enqueueDispatch(
-                payloadCopy.size(),
                 () ->
                         dispatchRemoteJoinedActorPacket(
                                 actor, route.actorRef(), packetHeader, headerCopy, payloadCopy),

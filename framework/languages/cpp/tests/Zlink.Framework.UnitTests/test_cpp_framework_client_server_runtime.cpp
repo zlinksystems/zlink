@@ -1392,8 +1392,8 @@ void verify_invalid_metadata_never_dispatches (const std::string &endpoint)
     zlink::received_t probe;
     assert (source.recv (probe) == 0);
     assert (probe.parts ().size () == 1);
-    const auto liveness = protocol::service_liveness (
-      zlink::framework::test::decode_service_control (
+    const auto liveness =
+      protocol::service_liveness (zlink::framework::test::decode_service_control (
         protocol::message_bytes (probe.parts ().front ())));
     assert (liveness.kind == protocol::service_command_t::kLivenessProbe && liveness.probe_id != 0);
     (void) source.send ()

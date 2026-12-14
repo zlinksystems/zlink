@@ -65,8 +65,9 @@ final class ZLinkPayloadOwnershipConformanceTest {
 
     @Test
     void metadataCopiesOnlyAtAdmissionAndAccessorsReturnOwnerViews() {
-        var routeSource = MetadataFrame.newBuilder()
-                .addItems(MetadataEntry.newBuilder().setKey("trace").setValue("7"));
+        var routeSource =
+                MetadataFrame.newBuilder()
+                        .addItems(MetadataEntry.newBuilder().setKey("trace").setValue("7"));
         ZLinkBackendReceived route =
                 new ZLinkBackendReceived(
                         ZLinkBackendRequestResult.OK,
@@ -77,8 +78,9 @@ final class ZLinkPayloadOwnershipConformanceTest {
                         List.of(Message.from("route")),
                         null,
                         () -> {});
-        var topicSource = MetadataFrame.newBuilder()
-                .addItems(MetadataEntry.newBuilder().setKey("trace").setValue("9"));
+        var topicSource =
+                MetadataFrame.newBuilder()
+                        .addItems(MetadataEntry.newBuilder().setKey("trace").setValue("9"));
         ZLinkBackendTopicMessage topic =
                 new ZLinkBackendTopicMessage(
                         Optional.empty(),

@@ -289,7 +289,7 @@ internal sealed class Poller : NativeOwner, IPoller
                     if (itemIndex >= 0 && _items[itemIndex].OwnsCompletion)
                     {
                         var drained = _items[itemIndex].CompletionOwner!.Drain();
-                        if (completionReady && drained.RequestCount == 0)
+                        if (completionReady && drained.TotalCount == 0)
                             nativeEvent.Events &= unchecked(
                                 (short)~(short)PollEventFlags.PollCompletion);
                     }
@@ -301,9 +301,8 @@ internal sealed class Poller : NativeOwner, IPoller
             if (written != 0 || timeoutMs == 0)
                 return written;
 
-            // A WRITABLE-only completion can be consumed while the caller only
-            // requested POLLCOMPLETION. That internal progress is not a timeout;
-            // continue the same wait for its remaining deadline.
+            // Only an empty drain (the records were consumed elsewhere) is a
+            // false wake-up; continue the same wait for its remaining deadline.
             if (timeoutMs > 0)
             {
                 var remaining = deadline - Environment.TickCount64;

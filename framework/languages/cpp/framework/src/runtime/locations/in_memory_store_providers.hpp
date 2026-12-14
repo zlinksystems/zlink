@@ -240,7 +240,8 @@ class in_memory_location_store_t final : public location_store_t
     std::map<std::string, store_value_t> _values;
     std::map<std::uint64_t, std::vector<store_scan_item_t>> _snapshots;
     static constexpr std::size_t max_scan_snapshots = 128;
-    static constexpr std::size_t max_scan_page_bytes = protocol::service_wire::CONSTANTS.descriptorPageBytes;
+    static constexpr std::size_t max_scan_page_bytes =
+      protocol::service_wire::CONSTANTS.descriptorPageBytes;
     const std::uint64_t _scan_epoch = make_scan_epoch ();
     std::uint64_t _next_version = 0;
     std::uint64_t _next_snapshot = 0;

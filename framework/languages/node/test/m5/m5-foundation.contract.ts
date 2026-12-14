@@ -48,10 +48,16 @@ test('liveness records retain their protobuf command and reject invalid frames',
     assert.equal(value.command, command);
     assert.deepEqual(value[command], { probeId: 1n });
     assert.deepEqual(encodeServiceRecord(command, { probeId: 1n }), frame);
-    assert.throws(() => decodeServiceWireRecord([frame, Buffer.alloc(0)]), ServiceWireValidationError);
+    assert.throws(
+      () => decodeServiceWireRecord([frame, Buffer.alloc(0)]),
+      ServiceWireValidationError
+    );
     assert.throws(() => decodeServiceWireRecord([frame.subarray(0, -1)]), ServiceWireParseError);
   }
-  assert.throws(() => decodeServiceWireRecord([Buffer.from('2a00', 'hex')]), ServiceWireValidationError);
+  assert.throws(
+    () => decodeServiceWireRecord([Buffer.from('2a00', 'hex')]),
+    ServiceWireValidationError
+  );
 });
 
 class ManualClock implements OperationClock {

@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.google.protobuf.ByteString;
+
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -90,8 +91,12 @@ final class StoredInstanceActivationTest {
                             null,
                             System.currentTimeMillis() + 5000,
                             field.equals("metadataBytes")
-                                    ? ServiceWireV1.MetadataFrame.newBuilder().addItems(
-                                            ServiceWireV1.MetadataEntry.newBuilder().setKey("k").setValue("v")).build()
+                                    ? ServiceWireV1.MetadataFrame.newBuilder()
+                                            .addItems(
+                                                    ServiceWireV1.MetadataEntry.newBuilder()
+                                                            .setKey("k")
+                                                            .setValue("v"))
+                                            .build()
                                     : metadata,
                             application.descriptor(),
                             ByteString.copyFrom(application.payloadForCodec()));
@@ -114,9 +119,7 @@ final class StoredInstanceActivationTest {
                                     + (field.equals("deadline") || field.equals("operation")
                                             ? 1
                                             : 0),
-                            field.equals("metadataBytes")
-                                    ? metadata
-                                    : envelope.metadata(),
+                            field.equals("metadataBytes") ? metadata : envelope.metadata(),
                             envelope.payloadDescriptor(),
                             envelope.payload());
             byte[] encoded = new ZLinkInstanceActivationRecoveryCodec().encode(stored);
@@ -246,18 +249,26 @@ final class StoredInstanceActivationTest {
     }
 
     private static byte[] withEmptyMetadataField(byte[] encoded) throws Exception {
-        var body = ServiceWireV1.InstanceActivationRecoveryV2.parser().parseFrom(
-                encoded, ServiceWireValidator.DURABLE_BODY_OFFSET,
-                encoded.length - ServiceWireValidator.DURABLE_OVERHEAD);
-        byte[] invalidBody = body.toBuilder()
-                .setMetadata(ServiceWireV1.MetadataFrame.getDefaultInstance())
-                .build()
-                .toByteArray();
+        var body =
+                ServiceWireV1.InstanceActivationRecoveryV2.parser()
+                        .parseFrom(
+                                encoded,
+                                ServiceWireValidator.DURABLE_BODY_OFFSET,
+                                encoded.length - ServiceWireValidator.DURABLE_OVERHEAD);
+        byte[] invalidBody =
+                body.toBuilder()
+                        .setMetadata(ServiceWireV1.MetadataFrame.getDefaultInstance())
+                        .build()
+                        .toByteArray();
         byte[] invalid = new byte[invalidBody.length + ServiceWireValidator.DURABLE_OVERHEAD];
-        assertNull(ServiceWireValidator.sealDurable(
-                ServiceWireValidator.DURABLE.InstanceActivationRecoveryV2,
-                invalidBody, 0, invalidBody.length, invalid, 0));
+        assertNull(
+                ServiceWireValidator.sealDurable(
+                        ServiceWireValidator.DURABLE.InstanceActivationRecoveryV2,
+                        invalidBody,
+                        0,
+                        invalidBody.length,
+                        invalid,
+                        0));
         return invalid;
     }
-
 }

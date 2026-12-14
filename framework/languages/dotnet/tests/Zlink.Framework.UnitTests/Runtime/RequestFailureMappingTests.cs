@@ -1,7 +1,7 @@
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Service;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using FailureCode = Zlink.Framework.Runtime.Protocol.ServiceWireV1.FrameworkErrorCode;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -577,11 +577,19 @@ public sealed class RequestFailureMappingTests
     [InlineData((int)Pb.RequestTerminalResult.InternalError, (int)FailureCode.RequestFailed, true)]
     [InlineData((int)Pb.RequestTerminalResult.InternalError, (int)FailureCode.WorkerTimedOut, true)]
     [InlineData((int)Pb.RequestTerminalResult.Rejected, (int)FailureCode.WorkerQueueFull, true)]
-    [InlineData((int)Pb.RequestTerminalResult.ProtocolError, (int)FailureCode.RequestProtocolError, true)]
+    [InlineData(
+        (int)Pb.RequestTerminalResult.ProtocolError,
+        (int)FailureCode.RequestProtocolError,
+        true
+    )]
     [InlineData((int)Pb.RequestTerminalResult.Conflict, (int)FailureCode.SpotGenerationStale, true)]
     [InlineData((int)Pb.RequestTerminalResult.Busy, null, true)]
     [InlineData((int)Pb.RequestTerminalResult.Backpressured, null, true)]
-    [InlineData((int)Pb.RequestTerminalResult.ProtocolError, (int)FailureCode.ActorAlreadyExists, false)]
+    [InlineData(
+        (int)Pb.RequestTerminalResult.ProtocolError,
+        (int)FailureCode.ActorAlreadyExists,
+        false
+    )]
     [InlineData((int)Pb.RequestTerminalResult.NotFound, (int)FailureCode.WorkerQueueFull, false)]
     [InlineData((int)Pb.RequestTerminalResult.Busy, (int)FailureCode.SpotCreateFailed, false)]
     [InlineData((int)Pb.RequestTerminalResult.Ok, (int)FailureCode.HandlerNotFound, false)]
@@ -598,8 +606,10 @@ public sealed class RequestFailureMappingTests
         Assert.Equal(
             valid,
             RequestWireFailureTableTests.ValidateCompletion(
-                (Pb.RequestTerminalResult)terminal, (FailureCode?)failureCode
-            ) is null
+                (Pb.RequestTerminalResult)terminal,
+                (FailureCode?)failureCode
+            )
+                is null
         );
     }
 
@@ -608,18 +618,36 @@ public sealed class RequestFailureMappingTests
     {
         var payload = new Pb.PayloadDescriptor { PacketName = "packet", ContentType = "content" };
 
-        Assert.Null(RequestWireFailureTableTests.ValidateCompletion(Pb.RequestTerminalResult.Ok, null, payload));
-        Assert.Null(RequestWireFailureTableTests.ValidateCompletion(
-            Pb.RequestTerminalResult.InternalError, FailureCode.WorkerTimedOut
-        ));
-        Assert.Equal("failureCode", RequestWireFailureTableTests.ValidateCompletion(
-            Pb.RequestTerminalResult.TimedOut, FailureCode.WorkerTimedOut
-        )?.Field);
-        Assert.Equal("payloadDescriptor", RequestWireFailureTableTests.ValidateCompletion(
-            Pb.RequestTerminalResult.InternalError, FailureCode.WorkerTimedOut, payload
-        )?.Field);
+        Assert.Null(
+            RequestWireFailureTableTests.ValidateCompletion(
+                Pb.RequestTerminalResult.Ok,
+                null,
+                payload
+            )
+        );
+        Assert.Null(
+            RequestWireFailureTableTests.ValidateCompletion(
+                Pb.RequestTerminalResult.InternalError,
+                FailureCode.WorkerTimedOut
+            )
+        );
+        Assert.Equal(
+            "failureCode",
+            RequestWireFailureTableTests
+                .ValidateCompletion(Pb.RequestTerminalResult.TimedOut, FailureCode.WorkerTimedOut)
+                ?.Field
+        );
+        Assert.Equal(
+            "payloadDescriptor",
+            RequestWireFailureTableTests
+                .ValidateCompletion(
+                    Pb.RequestTerminalResult.InternalError,
+                    FailureCode.WorkerTimedOut,
+                    payload
+                )
+                ?.Field
+        );
     }
-
 }
 
 public sealed class RequestWireFailureTableTests
@@ -648,12 +676,13 @@ public sealed class RequestWireFailureTableTests
                 ValidateCompletion(
                     ZLinkServiceWireCodec.ToWireRequestResult(mapping.Result),
                     mapping.Code == FailureCode.Unspecified ? null : mapping.Code
-                ) is null,
+                )
+                    is null,
                 $"{mapping.Kind}: {mapping.Result}/{mapping.Code}"
             );
-        Assert.NotNull(ValidateCompletion(
-            Pb.RequestTerminalResult.Conflict, FailureCode.ActorCreateRejected
-        ));
+        Assert.NotNull(
+            ValidateCompletion(Pb.RequestTerminalResult.Conflict, FailureCode.ActorCreateRejected)
+        );
     }
 
     [Theory]
@@ -810,7 +839,9 @@ public sealed class RequestWireFailureTableTests
             var incoming = Assert.IsType<ZLinkFrameworkException>(
                 ZLinkRequestFailureMapper.CreateCompletionException(terminal, code, "fixture")
             );
-            var (receivedTerminal, receivedCode) = ZLinkRequestFailureMapper.TargetFailureReply(incoming);
+            var (receivedTerminal, receivedCode) = ZLinkRequestFailureMapper.TargetFailureReply(
+                incoming
+            );
             Assert.Equal((terminal, code), (receivedTerminal, (int)receivedCode));
             Assert.Equal(code, (int)ZLinkRequestFailureMapper.TargetFailureCode(incoming));
             foreach (var target in fixture.RootElement.GetProperty("send").EnumerateArray())
@@ -825,9 +856,10 @@ public sealed class RequestWireFailureTableTests
                             (RequestResult)target.GetProperty("terminalResult").GetInt32(),
                             wireCodes[target.GetProperty("failureCode").GetInt32()]
                         );
-                var (forwardedTerminal, forwardedCode) = ZLinkRequestFailureMapper.TargetFailureReply(
-                    new ZLinkFrameworkException(targetKind, "forward", innerException: incoming)
-                );
+                var (forwardedTerminal, forwardedCode) =
+                    ZLinkRequestFailureMapper.TargetFailureReply(
+                        new ZLinkFrameworkException(targetKind, "forward", innerException: incoming)
+                    );
                 Assert.Equal(expected, (forwardedTerminal, (int)forwardedCode));
             }
         }
@@ -839,9 +871,11 @@ public sealed class RequestWireFailureTableTests
                 "fixture"
             );
             Assert.Equal(
-                wireCodes[row.TryGetProperty("codeOnlyFailureCode", out var codeOnly)
-                    ? codeOnly.GetInt32()
-                    : row.GetProperty("failureCode").GetInt32()],
+                wireCodes[
+                    row.TryGetProperty("codeOnlyFailureCode", out var codeOnly)
+                        ? codeOnly.GetInt32()
+                        : row.GetProperty("failureCode").GetInt32()
+                ],
                 (int)ZLinkRequestFailureMapper.TargetFailureCode(error)
             );
             var (sentTerminal, sentCode) = ZLinkRequestFailureMapper.TargetFailureReply(error);

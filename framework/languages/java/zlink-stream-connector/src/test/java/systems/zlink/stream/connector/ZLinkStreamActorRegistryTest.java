@@ -324,6 +324,101 @@ final class ZLinkStreamActorRegistryTest {
         }
     }
 
+    private static byte[] generationControl(int slot, int generation) {
+        return ByteBuffer.allocate(5)
+                .put((byte) 1)
+                .putShort((short) slot)
+                .putShort((short) generation)
+                .array();
+    }
+
+    private static byte[] kindSixActorPacket(String name, int slot, int generation) {
+        byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
+        return ByteBuffer.allocate(8 + nameBytes.length + 2)
+                .put((byte) 0xF2)
+                .put((byte) 6)
+                .put((byte) 0)
+                .put((byte) ZLinkStreamWireProtocol.FLAG_HAS_ACTOR_SLOT)
+                .put((byte) 3)
+                .putShort((short) generation)
+                .put((byte) nameBytes.length)
+                .put(nameBytes)
+                .putShort((short) slot)
+                .array();
+    }
+
+    @Test
+    void actorSlotKindSixIsAcceptedOnlyForTheCurrentBindingGeneration() throws Exception {
+        try (TcpStreamConnectorTestServer server = new TcpStreamConnectorTestServer()) {
+            ZLinkStreamConnector connector =
+                    ZLinkStreamConnectorFactory.create(
+                            server.options(ZLinkStreamDispatchMode.IMMEDIATE));
+            try {
+                ConnectorTestAwait.await(connector.connect());
+                server.sendAsync(
+                                controlHeader(ZLinkStreamActorRegistry.BOUND),
+                                boundControl(7, "player-a"))
+                        .join();
+                TcpStreamConnectorTestServer.awaitCondition(
+                        () -> connector.actor("player-a").isPresent());
+                List<String> received = new java.util.concurrent.CopyOnWriteArrayList<>();
+                connector
+                        .actor("player-a")
+                        .orElseThrow()
+                        .on(
+                                "Pushed",
+                                message -> {
+                                    received.add("seen");
+                                    message.payload().payload().close();
+                                    return CompletableFuture.completedFuture(null);
+                                });
+                byte[] body = new byte[] {1};
+                // before $zlink.actor.generation: no generation to match, dropped
+                server.sendRawAsync(kindSixActorPacket("Pushed", 7, 1), body).join();
+                server.sendAsync(
+                                controlHeader(ZLinkStreamActorRegistry.GENERATION),
+                                generationControl(7, 1))
+                        .join();
+                server.sendRawAsync(kindSixActorPacket("Pushed", 7, 1), body).join(); // accepted
+                server.sendRawAsync(kindSixActorPacket("Pushed", 7, 2), body).join(); // other value
+                server.sendRawAsync(kindSixActorPacket("Pushed", 9, 1), body)
+                        .join(); // unknown slot
+                // a reliable Send after them proves the earlier ones were judged, in order
+                server.sendAsync(actorPacketHeader(7, "Pushed"), body).join();
+                TcpStreamConnectorTestServer.awaitCondition(() -> received.size() == 2);
+                assertEquals(2, received.size());
+                assertEquals(ZLinkStreamConnectionState.CONNECTED, connector.state());
+
+                // unbound clears the generation: a later bind of the slot starts without one
+                server.sendAsync(controlHeader(ZLinkStreamActorRegistry.UNBOUND), unboundControl(7))
+                        .join();
+                server.sendAsync(
+                                controlHeader(ZLinkStreamActorRegistry.BOUND),
+                                boundControl(7, "player-b"))
+                        .join();
+                TcpStreamConnectorTestServer.awaitCondition(
+                        () -> connector.actor("player-b").isPresent());
+                connector
+                        .actor("player-b")
+                        .orElseThrow()
+                        .on(
+                                "Pushed",
+                                message -> {
+                                    received.add("b");
+                                    message.payload().payload().close();
+                                    return CompletableFuture.completedFuture(null);
+                                });
+                server.sendRawAsync(kindSixActorPacket("Pushed", 7, 1), body)
+                        .join(); // no generation yet
+                server.sendAsync(actorPacketHeader(7, "Pushed"), body).join();
+                TcpStreamConnectorTestServer.awaitCondition(() -> received.size() == 3);
+                assertEquals(List.of("seen", "seen", "b"), received);
+            } finally {
+                ConnectorTestAwait.await(connector.close());
+            }
+        }
+    }
+
     private static byte[] boundControl(int slot, String actorId) {
         byte[] id = actorId.getBytes(StandardCharsets.UTF_8);
         return ByteBuffer.allocate(4 + id.length)

@@ -21,12 +21,22 @@ internal sealed class ZLinkRouteHandlerInvoker(
     {
         var decoded = payloadView is { } view
             ? scope.TryDecode(
-                view, descriptor.MessageType, header.ContentType, codecs, dispatchErrors,
-                ZLinkDispatchErrorAction.Drop, out var message
+                view,
+                descriptor.MessageType,
+                header.ContentType,
+                codecs,
+                dispatchErrors,
+                ZLinkDispatchErrorAction.Drop,
+                out var message
             )
             : scope.TryDecode(
-                parts, descriptor.MessageType, header.ContentType, codecs, dispatchErrors,
-                ZLinkDispatchErrorAction.Drop, out message
+                parts,
+                descriptor.MessageType,
+                header.ContentType,
+                codecs,
+                dispatchErrors,
+                ZLinkDispatchErrorAction.Drop,
+                out message
             );
         if (!decoded)
             return;

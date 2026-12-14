@@ -1,9 +1,8 @@
 package systems.zlink.framework.runtime.binding;
 
-import com.google.protobuf.ByteString;
-import zlink.framework.service.v1.ServiceWireV1;
-
 import static org.junit.jupiter.api.Assertions.*;
+
+import com.google.protobuf.ByteString;
 
 import org.junit.jupiter.api.Test;
 
@@ -11,6 +10,8 @@ import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.service.*;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.util.*;
 import java.util.concurrent.*;

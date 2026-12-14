@@ -4,6 +4,7 @@
 #include <map>
 
 #include <zlink/framework/contracts/dispatch/task.hpp>
+#include <zlink/framework/contracts/streams/stream.hpp>
 #include <atomic>
 #include <cstddef>
 #include <chrono>
@@ -39,6 +40,7 @@ struct service_control_record_t;
 
 namespace zlink::framework::service::v1
 {
+class BoundSessionSend;
 class ServiceRecord;
 }
 
@@ -88,6 +90,24 @@ class service_mailbox_t;
 class service_mailbox_application_t
 {
   public:
+    struct bound_session_push_t
+    {
+        detail::stream_header_t header;
+        // Offsets survive moves of the received message.
+        std::size_t payload_offset;
+        std::size_t payload_size;
+    };
+
+    bound_session_push_t *bound_session_push () noexcept
+    {
+        return std::get_if<bound_session_push_t> (&_original);
+    }
+
+    void emplace_bound_session_push (bound_session_push_t push)
+    {
+        _original.emplace<bound_session_push_t> (std::move (push));
+    }
+
     service_mailbox_application_t () = default;
     service_mailbox_application_t (host::local_application_dispatch_t &&original) :
         _original (std::move (original))
@@ -164,7 +184,8 @@ class service_mailbox_application_t
 
     std::variant<std::monostate,
                  host::local_application_dispatch_t,
-                 std::shared_ptr<host::local_application_dispatch_t>>
+                 std::shared_ptr<host::local_application_dispatch_t>,
+                 bound_session_push_t>
       _original;
 };
 
@@ -275,6 +296,8 @@ struct service_mailbox_record_t
         return record;
     }
     const std::vector<zlink::message_t> &parts () const { return _received.parts (); }
+    bool decode_bound_session_push (const service::v1::BoundSessionSend &send, bool capture_flow);
+    std::pair<detail::stream_header_t, zlink::message_t> take_bound_session_frame ();
     // The service prefix stays immutable between whole-parts replacements.
     std::span<zlink::message_t> body_parts ()
     {
@@ -289,11 +312,10 @@ struct service_mailbox_record_t
         application_route.reset ();
         _service_header.reset ();
         _application_kind.reset ();
+        if (application.bound_session_push ())
+            application.reset ();
     }
-    std::vector<zlink::message_t> take_parts ()
-    {
-        return std::exchange (_received.parts (), {});
-    }
+    std::vector<zlink::message_t> take_parts () { return std::exchange (_received.parts (), {}); }
     const std::optional<zlink::routing_id_t> &routing_id () const noexcept
     {
         return _received.routing_id ();
@@ -389,7 +411,7 @@ class service_mailbox_t
     using application_prepare_t = std::function<void (service_mailbox_record_t &)>;
     using application_ready_t = std::function<void (const std::string &)>;
     using application_dispatch_t = std::function<void (const host::ready_record_t &,
-                                                       const host::receive_record_t &,
+                                                       host::receive_record_t &,
                                                        std::vector<zlink::message_t>,
                                                        application_job_queue_t::permit_t)>;
     using stateful_take_t = std::function<bool (const application_dispatch_t &)>;

@@ -1575,8 +1575,7 @@ TEST (RequestCallAllocations, CsitesRequestCompletionKeepsStorageUntilEveryTermi
                                                : mode == 3 ? terminal_t::shutdown
                                                            : terminal_t::completed);
                           auto descriptors = fw::runtime::protocol::decode_service_multipart_views (
-                            fw::runtime::protocol::message_bytes (wire),
-                            complete.resource ());
+                            fw::runtime::protocol::message_bytes (wire), complete.resource ());
                           EXPECT_EQ (descriptors.size (), 2u);
                           EXPECT_EQ (descriptors.at (1).size (), 1024u);
                           ++deliveries;
@@ -1648,9 +1647,8 @@ TEST (RequestCallAllocations, CsitesReplyDescriptorsUseRequestStorageUntilProjec
         });
         EXPECT_EQ (before.total, 0u) << before.diagnostics;
         const auto ordinary = fw::tests::count_allocations ([&] {
-            auto descriptors =
-              protocol::decode_service_multipart_views (protocol::message_bytes (encoded),
-                                                        std::pmr::get_default_resource ());
+            auto descriptors = protocol::decode_service_multipart_views (
+              protocol::message_bytes (encoded), std::pmr::get_default_resource ());
             EXPECT_EQ (descriptors.size (), 2u);
         });
         EXPECT_EQ (ordinary, 1u);

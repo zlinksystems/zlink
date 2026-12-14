@@ -3,14 +3,15 @@ package systems.zlink.framework.runtime.internal.service;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.InvalidProtocolBufferException;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.util.Objects;
 import java.util.Optional;
-
 
 /** Durable ZLIA v2 framing and projection for Instance activation recovery. */
 public final class ZLinkInstanceActivationRecoveryCodec {
@@ -18,25 +19,32 @@ public final class ZLinkInstanceActivationRecoveryCodec {
             ServiceWireValidator.DURABLE.InstanceActivationRecoveryV2;
 
     public byte[] encode(RecoveryEnvelope envelope) {
-        var value = ServiceWireV1.InstanceActivationRecoveryV2.newBuilder()
-                .setTargetSpotId(envelope.targetSpotId())
-                .setStableType(envelope.stableType())
-                .setTargetMeshName(envelope.targetMeshName())
-                .setTargetNodeRid(ByteString.copyFrom(envelope.targetNodeRid().toBytes()))
-                .setTargetNodeGeneration(envelope.targetNodeGeneration())
-                .setTargetDescriptorVersion(envelope.descriptorVersion())
-                .setSourceNodeRid(ByteString.copyFrom(envelope.sourceNodeRid().toBytes()))
-                .setSourceNodeGeneration(envelope.sourceNodeGeneration())
-                .setOperationKind(envelope.request()
-                        ? ServiceWireV1.InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST
-                        : ServiceWireV1.InstanceOperationKind.INSTANCE_OPERATION_KIND_SEND)
-                .setOperation(ServiceWireV1.OperationId.newBuilder()
-                        .setHigh(envelope.operationHigh()).setLow(envelope.operationLow()))
-                .setDeadlineUnixMs(envelope.deadlineUnixMs());
+        var value =
+                ServiceWireV1.InstanceActivationRecoveryV2.newBuilder()
+                        .setTargetSpotId(envelope.targetSpotId())
+                        .setStableType(envelope.stableType())
+                        .setTargetMeshName(envelope.targetMeshName())
+                        .setTargetNodeRid(ByteString.copyFrom(envelope.targetNodeRid().toBytes()))
+                        .setTargetNodeGeneration(envelope.targetNodeGeneration())
+                        .setTargetDescriptorVersion(envelope.descriptorVersion())
+                        .setSourceNodeRid(ByteString.copyFrom(envelope.sourceNodeRid().toBytes()))
+                        .setSourceNodeGeneration(envelope.sourceNodeGeneration())
+                        .setOperationKind(
+                                envelope.request()
+                                        ? ServiceWireV1.InstanceOperationKind
+                                                .INSTANCE_OPERATION_KIND_REQUEST
+                                        : ServiceWireV1.InstanceOperationKind
+                                                .INSTANCE_OPERATION_KIND_SEND)
+                        .setOperation(
+                                ServiceWireV1.OperationId.newBuilder()
+                                        .setHigh(envelope.operationHigh())
+                                        .setLow(envelope.operationLow()))
+                        .setDeadlineUnixMs(envelope.deadlineUnixMs());
         envelope.sourceSpotId().ifPresent(value::setSourceSpotId);
         if (envelope.replyRouteId() != null) {
-            value.setReplyRoute(ServiceWireV1.InstanceReplyRoute.newBuilder()
-                    .setReplyRouteId(envelope.replyRouteId()));
+            value.setReplyRoute(
+                    ServiceWireV1.InstanceReplyRoute.newBuilder()
+                            .setReplyRouteId(envelope.replyRouteId()));
         }
         if (envelope.metadata().getItemsCount() != 0) {
             value.setMetadata(envelope.metadata());
@@ -50,15 +58,23 @@ public final class ZLinkInstanceActivationRecoveryCodec {
         int bodySize = body.getSerializedSize();
         byte[] encoded = new byte[ServiceWireValidator.DURABLE_OVERHEAD + bodySize];
         try {
-            var output = CodedOutputStream.newInstance(
-                    encoded, ServiceWireValidator.DURABLE_BODY_OFFSET, bodySize);
+            var output =
+                    CodedOutputStream.newInstance(
+                            encoded, ServiceWireValidator.DURABLE_BODY_OFFSET, bodySize);
             body.writeTo(output);
             output.checkNoSpaceLeft();
         } catch (java.io.IOException impossible) {
-            throw new IllegalStateException("Cannot write Instance activation recovery body", impossible);
+            throw new IllegalStateException(
+                    "Cannot write Instance activation recovery body", impossible);
         }
-        requireValid(ServiceWireValidator.sealDurable(
-                FORMAT, encoded, ServiceWireValidator.DURABLE_BODY_OFFSET, bodySize, encoded, 0));
+        requireValid(
+                ServiceWireValidator.sealDurable(
+                        FORMAT,
+                        encoded,
+                        ServiceWireValidator.DURABLE_BODY_OFFSET,
+                        bodySize,
+                        encoded,
+                        0));
         return encoded;
     }
 
@@ -66,9 +82,12 @@ public final class ZLinkInstanceActivationRecoveryCodec {
         final ServiceWireV1.InstanceActivationRecoveryV2 value;
         try {
             requireValid(ServiceWireValidator.openDurable(FORMAT, encoded, 0, encoded.length));
-            value = ServiceWireV1.InstanceActivationRecoveryV2.parser().parseFrom(
-                    encoded, ServiceWireValidator.DURABLE_BODY_OFFSET,
-                    encoded.length - ServiceWireValidator.DURABLE_OVERHEAD);
+            value =
+                    ServiceWireV1.InstanceActivationRecoveryV2.parser()
+                            .parseFrom(
+                                    encoded,
+                                    ServiceWireValidator.DURABLE_BODY_OFFSET,
+                                    encoded.length - ServiceWireValidator.DURABLE_OVERHEAD);
             validate(value);
         } catch (InvalidProtocolBufferException | IllegalArgumentException failure) {
             throw new ZLinkFrameworkException(
@@ -77,13 +96,19 @@ public final class ZLinkInstanceActivationRecoveryCodec {
                     failure);
         }
         return new RecoveryEnvelope(
-                value.getTargetSpotId(), value.getStableType(), value.getTargetMeshName(),
-                RoutingId.from(value.getTargetNodeRid().toByteArray()), value.getTargetNodeGeneration(),
-                value.getTargetDescriptorVersion(), RoutingId.from(value.getSourceNodeRid().toByteArray()),
+                value.getTargetSpotId(),
+                value.getStableType(),
+                value.getTargetMeshName(),
+                RoutingId.from(value.getTargetNodeRid().toByteArray()),
+                value.getTargetNodeGeneration(),
+                value.getTargetDescriptorVersion(),
+                RoutingId.from(value.getSourceNodeRid().toByteArray()),
                 value.getSourceNodeGeneration(),
                 value.hasSourceSpotId() ? Optional.of(value.getSourceSpotId()) : Optional.empty(),
-                value.getOperationKind() == ServiceWireV1.InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST,
-                value.getOperation().getHigh(), value.getOperation().getLow(),
+                value.getOperationKind()
+                        == ServiceWireV1.InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST,
+                value.getOperation().getHigh(),
+                value.getOperation().getLow(),
                 value.hasReplyRoute() ? value.getReplyRoute().getReplyRouteId() : null,
                 value.getDeadlineUnixMs(),
                 value.getMetadata(),
@@ -97,8 +122,8 @@ public final class ZLinkInstanceActivationRecoveryCodec {
 
     private static void requireValid(ServiceWireValidator.ValidationError error) {
         if (error != null) {
-            throw new IllegalArgumentException("Invalid Instance activation recovery: "
-                    + error.rule() + " " + error.field());
+            throw new IllegalArgumentException(
+                    "Invalid Instance activation recovery: " + error.rule() + " " + error.field());
         }
     }
 

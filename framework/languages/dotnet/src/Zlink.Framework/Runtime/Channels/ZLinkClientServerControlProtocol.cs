@@ -29,29 +29,34 @@ internal static class ZLinkClientServerControlProtocol
     );
 
     internal static Message EncodeHello(Hello hello) =>
-        Encode(new Pb.ServiceRecord
-        {
-            Hello = new()
+        Encode(
+            new Pb.ServiceRecord
             {
-                WireMajor = ServiceWireValidator.CONSTANTS.wireMajor,
-                Admission = new()
+                Hello = new()
                 {
-                    Case2 = new()
+                    WireMajor = ServiceWireValidator.CONSTANTS.wireMajor,
+                    Admission = new()
                     {
-                        ClientServer = new()
+                        Case2 = new()
                         {
-                            Case1 = new()
+                            ClientServer = new()
                             {
-                                ChannelName = hello.ChannelName,
-                                Direction = Pb.ClientServerDirection.ClientToServer,
-                                SecurityIdentity = ToWireSecurityIdentity(hello.SecurityIdentity),
-                                NormalizedEffectiveMaxMessageBytes = hello.NormalizedEffectiveMaxMessageBytes,
+                                Case1 = new()
+                                {
+                                    ChannelName = hello.ChannelName,
+                                    Direction = Pb.ClientServerDirection.ClientToServer,
+                                    SecurityIdentity = ToWireSecurityIdentity(
+                                        hello.SecurityIdentity
+                                    ),
+                                    NormalizedEffectiveMaxMessageBytes =
+                                        hello.NormalizedEffectiveMaxMessageBytes,
+                                },
                             },
                         },
                     },
                 },
-            },
-        });
+            }
+        );
 
     internal static Message EncodeAdmission(Admission admission) =>
         Encode(new Pb.ServiceRecord { Admit = new() { Admission = ToWireAdmission(admission) } });
@@ -70,8 +75,13 @@ internal static class ZLinkClientServerControlProtocol
 
     private static Message Encode(Pb.ServiceRecord record)
     {
-        if (ServiceWireValidator.Validate(record, new ValidatorContext { FrameCount = 1 }) is { } error)
-            throw new ArgumentException($"Invalid ClientServer control record at {error.Field} ({error.Rule}).");
+        if (
+            ServiceWireValidator.Validate(record, new ValidatorContext { FrameCount = 1 }) is
+            { } error
+        )
+            throw new ArgumentException(
+                $"Invalid ClientServer control record at {error.Field} ({error.Rule})."
+            );
 
         var encoded = Message.Allocate(record.CalculateSize());
         try
@@ -106,13 +116,14 @@ internal static class ZLinkClientServerControlProtocol
                             ZLinkFrameworkRuntimeState.Preparing => Pb.RuntimeState.Preparing,
                             ZLinkFrameworkRuntimeState.Serving => Pb.RuntimeState.Serving,
                             ZLinkFrameworkRuntimeState.Relocating
-                                or ZLinkFrameworkRuntimeState.Draining => Pb.RuntimeState.Draining,
+                            or ZLinkFrameworkRuntimeState.Draining => Pb.RuntimeState.Draining,
                             ZLinkFrameworkRuntimeState.Stopped => Pb.RuntimeState.Stopped,
                             ZLinkFrameworkRuntimeState.Error => Pb.RuntimeState.Error,
                             _ => throw new ArgumentOutOfRangeException(nameof(value)),
                         },
                         SecurityIdentity = ToWireSecurityIdentity(value.SecurityIdentity),
-                        NormalizedEffectiveMaxMessageBytes = value.NormalizedEffectiveMaxMessageBytes,
+                        NormalizedEffectiveMaxMessageBytes =
+                            value.NormalizedEffectiveMaxMessageBytes,
                         AdvertisedEndpoint = value.AdvertisedEndpoint,
                     },
                 },
@@ -120,20 +131,32 @@ internal static class ZLinkClientServerControlProtocol
         };
 
     internal static bool TryDecodeRecord(
-        IReadOnlyList<Message> parts, [NotNullWhen(true)] out Pb.ServiceRecord? record
+        IReadOnlyList<Message> parts,
+        [NotNullWhen(true)] out Pb.ServiceRecord? record
     )
     {
         record = null;
-        if (parts.Count == 0 || parts[0].Size is 0 or > ServiceWireValidator.BOUNDS.descriptorEnvelopeBytes)
+        if (
+            parts.Count == 0
+            || parts[0].Size is 0 or > ServiceWireValidator.BOUNDS.descriptorEnvelopeBytes
+        )
             return false;
         return ZLinkServiceWireCodec.TryDecodeServiceRecord(
-            parts[0].AsReadOnlySpan(), parts.Count, out record, out _, discardUnknownFields: true
+            parts[0].AsReadOnlySpan(),
+            parts.Count,
+            out record,
+            out _,
+            discardUnknownFields: true
         );
     }
 
     internal static Hello? ReadHello(Pb.ServiceRecord? record) =>
         record?.Hello?.Admission?.Case2?.ClientServer?.Case1 is { } value
-            ? new Hello(value.ChannelName, value.SecurityIdentity, value.NormalizedEffectiveMaxMessageBytes)
+            ? new Hello(
+                value.ChannelName,
+                value.SecurityIdentity,
+                value.NormalizedEffectiveMaxMessageBytes
+            )
             : null;
 
     internal static Admission? ReadAdmission(Pb.ServiceAdmission? admission)
@@ -164,8 +187,16 @@ internal static class ZLinkClientServerControlProtocol
     internal static bool SecurityIdentityMatches(string expected, string actual) =>
         string.Equals(expected, actual, StringComparison.Ordinal)
         || (
-            string.Equals(expected, ZLinkTransportSecurityIdentity.Plaintext, StringComparison.Ordinal)
-            && string.Equals(actual, ZLinkServiceSecurityIdentity.Plaintext, StringComparison.Ordinal)
+            string.Equals(
+                expected,
+                ZLinkTransportSecurityIdentity.Plaintext,
+                StringComparison.Ordinal
+            )
+            && string.Equals(
+                actual,
+                ZLinkServiceSecurityIdentity.Plaintext,
+                StringComparison.Ordinal
+            )
         );
 
     private static string ToWireSecurityIdentity(string identity) =>
@@ -174,5 +205,7 @@ internal static class ZLinkClientServerControlProtocol
     internal static uint NormalizeMaximumMessageBytes(long configured) =>
         configured <= 0
             ? ZLinkServiceRuntimeRules.MaximumCompleteMessageBytes
-            : checked((uint)Math.Min(configured, ZLinkServiceRuntimeRules.MaximumCompleteMessageBytes));
+            : checked(
+                (uint)Math.Min(configured, ZLinkServiceRuntimeRules.MaximumCompleteMessageBytes)
+            );
 }

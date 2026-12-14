@@ -215,7 +215,12 @@ final class RouteSendCall
         try {
             if (local) {
                 return ZLinkOneWayCalls.closeAfterAdmission(
-                                submitLocal(node, target, MetadataFrame.getDefaultInstance(), sendParts), sendParts)
+                                submitLocal(
+                                        node,
+                                        target,
+                                        MetadataFrame.getDefaultInstance(),
+                                        sendParts),
+                                sendParts)
                         .thenCompose(ZLinkOneWayCalls::oneWayStatus);
             }
             Optional<Integer> classified = node.classifyNodeSendTarget(target);
@@ -223,8 +228,7 @@ final class RouteSendCall
                 ZLinkFrameworkMultipartView.closeAll(sendParts);
                 return ZLinkOneWayCalls.oneWayStatus(classified.orElseThrow());
             }
-            CompletionStage<Void> submission =
-                    node.sendToNode(target, metadata.frame(), sendParts);
+            CompletionStage<Void> submission = node.sendToNode(target, metadata.frame(), sendParts);
             return ZLinkOneWayCalls.adaptOneWay(
                     ZLinkOneWayCalls.closeAfterAdmission(submission, sendParts));
         } catch (RuntimeException | Error failure) {
@@ -253,7 +257,10 @@ final class RouteSendCall
     }
 
     private static CompletionStage<Integer> submitLocal(
-            ZLinkInternalSpotNode node, RoutingId target, MetadataFrame metadata, List<Message> parts) {
+            ZLinkInternalSpotNode node,
+            RoutingId target,
+            MetadataFrame metadata,
+            List<Message> parts) {
         return node.submitLocalNodeSend(target, metadata, parts)
                 .orElseGet(
                         () ->
@@ -827,7 +834,8 @@ final class ChannelSendCall
                         metadata.values());
         try {
             return ZLinkOneWayCalls.closeAfterAdmission(
-                    node.sendToChannel(channelName, MetadataFrame.getDefaultInstance(), parts), parts);
+                    node.sendToChannel(channelName, MetadataFrame.getDefaultInstance(), parts),
+                    parts);
         } catch (RuntimeException | Error failure) {
             ZLinkFrameworkMultipartView.closeAll(parts);
             return CompletableFuture.failedFuture(failure);

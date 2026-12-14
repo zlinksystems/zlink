@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.binding;
 
-import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -21,6 +20,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicatio
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
+
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -196,7 +197,10 @@ final class ZLinkJavaRawMeshNodeEndedRouteClaimTest {
                 send(
                         source,
                         ZLinkRouteMeshApplicationWire.bytes(
-                                ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("orders"), null), List.of(message)));
+                                ZLinkRouteMeshApplicationWire.channel(
+                                        com.google.protobuf.ByteString.copyFromUtf8("orders"),
+                                        null),
+                                List.of(message)));
             }
         }
 

@@ -78,8 +78,10 @@ public final class ZLinkActorSpotRoutePackets {
             throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.PROTOCOL_ERROR, "invalid routed actor packet");
         }
-        var acceptedJournal = parts.size() <= ACCEPTED_JOURNAL_PART
-                ? null : decodeAcceptedJournal(parts.get(ACCEPTED_JOURNAL_PART));
+        var acceptedJournal =
+                parts.size() <= ACCEPTED_JOURNAL_PART
+                        ? null
+                        : decodeAcceptedJournal(parts.get(ACCEPTED_JOURNAL_PART));
         return new ActorPacket(
                 decodeActorRef(parts.get(1)),
                 decodeReplyRoute(parts.get(2)),
@@ -106,7 +108,8 @@ public final class ZLinkActorSpotRoutePackets {
         try {
             if (frames.size() != 2) {
                 throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.PROTOCOL_ERROR, "invalid accepted Actor journal frames");
+                        ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                        "invalid accepted Actor journal frames");
             }
             var headBytes = ByteString.copyFrom(frames.getFirst().dataBuffer());
             var head = ServiceWireV1.FrozenRecord.parseFrom(headBytes);
@@ -119,12 +122,15 @@ public final class ZLinkActorSpotRoutePackets {
             var accepted = new WireRecord(head, frames.get(1).toByteArray(), headBytes);
             if (!ZLinkServiceFrozenRecordCodec.isActorRecord(accepted)) {
                 throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.PROTOCOL_ERROR, "invalid accepted Actor journal body");
+                        ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                        "invalid accepted Actor journal body");
             }
             return accepted;
         } catch (InvalidProtocolBufferException error) {
             throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.PROTOCOL_ERROR, "invalid accepted Actor journal header", error);
+                    ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                    "invalid accepted Actor journal header",
+                    error);
         } finally {
             frames.forEach(Message::close);
         }

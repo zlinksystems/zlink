@@ -196,9 +196,9 @@ final class ZLinkRelocationPayloadTransfer {
     }
 
     /**
-     * Validates command 52 chunks in transport order (spec 28 §4.3). The decoder
-     * projects records as they arrive and publishes them together after the final
-     * length and CRC checks. Exact wire bytes stay in owned, segmented chunks.
+     * Validates command 52 chunks in transport order (spec 28 §4.3). The decoder projects records
+     * as they arrive and publishes them together after the final length and CRC checks. Exact wire
+     * bytes stay in owned, segmented chunks.
      */
     static final class Assembler {
         private final ZLinkCanonicalRelocationProtocol.Manifest manifest;
@@ -216,19 +216,23 @@ final class ZLinkRelocationPayloadTransfer {
         }
 
         /**
-         * Accepts one state chunk. Identical duplicates are idempotent.
-         * An ordinal gap or a conflicting duplicate fails the assembly.
+         * Accepts one state chunk. Identical duplicates are idempotent. An ordinal gap or a
+         * conflicting duplicate fails the assembly.
          */
         synchronized void accept(long chunkOrdinal, byte[] chunkData) {
             Objects.requireNonNull(chunkData, "chunkData");
             if (assembled.isDone()) return;
             if (chunkOrdinal < 0 || chunkOrdinal >= manifest.chunkCount()) {
-                fail(new IllegalStateException("relocation state chunk ordinal is outside the manifest"));
+                fail(
+                        new IllegalStateException(
+                                "relocation state chunk ordinal is outside the manifest"));
                 return;
             }
             if (chunkOrdinal < reader.chunkCount()) {
                 if (!reader.matchesChunk((int) chunkOrdinal, chunkData)) {
-                    fail(new IllegalStateException("relocation state chunk conflicts with an already staged chunk"));
+                    fail(
+                            new IllegalStateException(
+                                    "relocation state chunk conflicts with an already staged chunk"));
                 }
                 return;
             }

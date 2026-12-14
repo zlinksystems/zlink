@@ -67,9 +67,7 @@ export function reserveRequest(globalId: string, placement: ZLinkObjectCreationT
     key: { kind: 'user_spot' as const, globalId },
     intent: {
       stableType: 'room',
-      requestContentReference: 'inline-v1:' + Buffer.from(`request:${globalId}`).toString('base64url'),
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 10n
+      requestBytes: Buffer.alloc(10, 1)
     },
     target: placement,
     creatingPayload: userSpotAuthorityPayload(globalId, placement, 'creating'),

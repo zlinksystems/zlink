@@ -186,13 +186,17 @@ public sealed class EntrySpotIdentityStoreTests
             objectKind,
             ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(EntrySpotId),
             "match",
-            "inline-v1:",
-            new byte[32],
-            0,
+            ReadOnlyMemory<byte>.Empty,
             new ZLinkMeshNodeDescriptorKey("play", RoutingId.From(nodeRid)),
             1,
             owner,
             new byte[] { 1 },
             new ZLinkCapacityVector(0, 1, new ZLinkSpotTypeCapacityDelta(objectKind, "match", 1))
-        );
+        )
+        {
+            ActivationRecovery =
+                objectKind == ZLinkPlacementObjectKind.InstanceSpot
+                    ? new("fixture-recovery", new byte[32], 0)
+                    : null,
+        };
 }

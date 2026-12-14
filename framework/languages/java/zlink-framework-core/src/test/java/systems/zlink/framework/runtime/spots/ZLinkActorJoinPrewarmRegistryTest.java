@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
 import static systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationProtocolTest.opaqueJournal;
 
 import org.junit.jupiter.api.Test;
@@ -393,7 +394,9 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         registry.parkOrDeliver(
                 ACTOR_ID,
                 OBJECT_GENERATION,
-                () -> new ZLinkActorJoinPrewarmRegistry.ParkedMessage(opaqueJournal(new byte[] {1}), null, null));
+                () ->
+                        new ZLinkActorJoinPrewarmRegistry.ParkedMessage(
+                                opaqueJournal(new byte[] {1}), null, null));
 
         //  A retried admission round trip (or the PREPARE-time lookup)
         //  for the exact same RelocationId must observe the same
@@ -408,7 +411,10 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         //  migrated by the same completeMigration call below.
         List<byte[]> delivered = new ArrayList<>();
         registry.completeMigration(
-                relocationId, parked -> delivered.add(parked.record().payload()), () -> {}, () -> {});
+                relocationId,
+                parked -> delivered.add(parked.record().payload()),
+                () -> {},
+                () -> {});
         assertEquals(1, delivered.size());
         assertArrayEquals(new byte[] {1}, delivered.getFirst());
     }
@@ -541,11 +547,15 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         registry.parkOrDeliver(
                 ACTOR_ID,
                 OBJECT_GENERATION,
-                () -> new ZLinkActorJoinPrewarmRegistry.ParkedMessage(opaqueJournal(new byte[] {1}), null, null));
+                () ->
+                        new ZLinkActorJoinPrewarmRegistry.ParkedMessage(
+                                opaqueJournal(new byte[] {1}), null, null));
         registry.parkOrDeliver(
                 ACTOR_ID,
                 OBJECT_GENERATION,
-                () -> new ZLinkActorJoinPrewarmRegistry.ParkedMessage(opaqueJournal(new byte[] {2}), null, null));
+                () ->
+                        new ZLinkActorJoinPrewarmRegistry.ParkedMessage(
+                                opaqueJournal(new byte[] {2}), null, null));
 
         List<String> transitions = new ArrayList<>();
         registry.completeMigration(

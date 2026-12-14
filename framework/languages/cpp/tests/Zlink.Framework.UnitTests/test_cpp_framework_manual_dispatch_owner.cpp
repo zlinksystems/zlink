@@ -401,7 +401,7 @@ struct native_manual_fixture_t
         held = dynamic_cast<fw::test::manual_internal_scheduler_t *> (executor);
         server = std::make_unique<fw::runtime::manual_channel_server_test_access_t> (
           builder.message_bus (), runtime.channel_snapshots ().front (), provider, serializers,
-          handlers, stopping, context, jobs, listeners, std::move (worker));
+          handlers, stopping, jobs, listeners, std::move (worker));
         client = std::make_unique<zlink::dealer_socket_t> (*context);
         completions = std::make_unique<fw::test::completion_poller_driver_t> (*client);
         client->connect (listeners->find (fw::listener_kind_t::client_server, "manual")->endpoint);
@@ -665,10 +665,10 @@ TEST (ManualDispatchOwner, NativeFailureMatrixSettlesPermitsScopesAndOriginalRep
     auto admitted = admission.result ();
     ASSERT_TRUE (admitted);
     ASSERT_EQ (1u, admitted.value ().size ());
-    EXPECT_EQ ("manual",
-               protocol::decode_client_server_server_admission (
-                 protocol::message_bytes (admitted.value ().front ()), protocol::service_command_t::kAdmit)
-                 .channel_name);
+    EXPECT_EQ ("manual", protocol::decode_client_server_server_admission (
+                           protocol::message_bytes (admitted.value ().front ()),
+                           protocol::service_command_t::kAdmit)
+                           .channel_name);
     fixture.client->options ().recv_timeout (2s);
     zlink::received_t initial_probe;
     ASSERT_EQ (0, fixture.client->recv (initial_probe));
@@ -694,8 +694,7 @@ TEST (ManualDispatchOwner, NativeFailureMatrixSettlesPermitsScopesAndOriginalRep
     ASSERT_TRUE (marker_reply);
     ASSERT_EQ (1u, marker_reply.value ().size ());
     const auto marker_ack = protocol::service_liveness (
-      fw::test::decode_service_control (
-        protocol::message_bytes (marker_reply.value ().front ())));
+      fw::test::decode_service_control (protocol::message_bytes (marker_reply.value ().front ())));
     ASSERT_EQ (protocol::service_command_t::kLivenessAck, marker_ack.kind);
     ASSERT_EQ (marker_probe_id, marker_ack.probe_id);
     ASSERT_EQ (6u, fixture.jobs->snapshot ().queued_application_jobs);

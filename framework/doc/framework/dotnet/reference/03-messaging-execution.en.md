@@ -161,14 +161,15 @@ services.AddZLinkFramework(options =>
 
 | Modifier | Default | Meaning |
 | --- | --- | --- |
-| `.Use(IZLinkCodecExtension)` | JSON if unset | registers a business payload serializer. Call it multiple times to register multiple content types |
+| `.Use(IZLinkCodecExtension)` | None | registers a custom or additional business payload serializer. Call it multiple times to register multiple content types |
 
 **Completion.** Registers synchronously with no return value. Call it only before the host
 starts — a call after startup is outside the contract.
 
-**When to use it.** Use it when the content type is not JSON (MessagePack, Protobuf, etc.).
-Besides the official `ZLinkMessagePackCodec.Default`/`ZLinkProtobufCodec.Default`, a custom
-serializer can also be registered by implementing `IZLinkCodecExtension` directly.
+**When to use it.** Generated `Google.Protobuf.IMessage` payloads use
+`application/x-protobuf` by default and need no registration. Register the MessagePack codec from
+`Zlink.Framework.Codecs.MessagePack` when needed. Other content types can be registered by
+implementing `IZLinkCodecExtension`.
 
 The wire codec for a STREAM connection is a separate contract
 (`IZlinkStreamCodecRegistration`, owned by the Stream Connector). This entry covers only the

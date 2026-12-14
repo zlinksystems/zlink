@@ -16,7 +16,7 @@ ChannelName membership, manual peer와 runtime option의 정확한 시그니처�
 | `Zlink.Framework` | handler, context, call을 포함한 Server application contract와 [RouteMesh](../../../00-foundation/02-glossary.ko.md#routemesh), Spot, Actor, STREAM session, location runtime |
 | `Zlink.Framework.Contracts` | Server와 HTTP client가 함께 사용하는 codec·오류 contract |
 | `Zlink.Framework.AspNetCore` | `IServiceCollection` 등록과 host lifecycle 연결 |
-| `Zlink.Framework.Codecs.Protobuf` | 선택 Protobuf codec extension |
+| `Zlink.Framework.Codecs.Protobuf` | Stream Connector용 Protobuf codec extension(서버는 내장 codec 사용) |
 | `Zlink.Framework.Codecs.MessagePack` | 선택 MessagePack codec extension |
 | `Zlink.Framework.Locations.Redis` | Redis location store extension |
 
@@ -109,8 +109,8 @@ Manual peer도 [MeshName](../../../00-foundation/02-glossary.ko.md#meshname), RI
 ## 6. Codec
 
 Typed handler와 client는 업무 객체를 주고받는다. Framework는 JSON serializer를 기본으로 제공하므로 JSON을
-사용하기 위한 message-specific registration API는 없다. Protobuf, MessagePack과 사용자 codec은 root의
-codec registry에 extension 단위로 한 번 등록한다.
+사용하기 위한 message-specific registration API는 없다. Protobuf codec도 내장이라 등록하지 않는다. MessagePack과 사용자
+codec은 root의 codec registry에 extension 단위로 한 번 등록한다.
 
 Codec은 payload와 업무 객체의 변환만 담당한다. Packet name, metadata, routing과 reply correlation은
 Framework가 소유한다. [Packet name](../../../00-foundation/02-glossary.ko.md#packet-name)은 handler registration descriptor에서 결정하며 codec을 바꾸어도

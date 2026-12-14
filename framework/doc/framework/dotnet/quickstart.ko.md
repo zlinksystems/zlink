@@ -51,7 +51,7 @@ dotnet add package Zlink.Framework.AspNetCore
 | package | 언제 추가하나 |
 | --- | --- |
 | `Zlink.Framework.Locations.Redis` | Redis location store로 자동 연결을 사용할 때([Location](guide/server/25-location.ko.md)) |
-| `Zlink.Framework.Codecs.Protobuf` · `.MessagePack` | 기본 JSON codec 대신 사용할 때([Handler와 메시지 처리](guide/server/31-handler-dispatch.ko.md#3-codec--payload를-바이트로-바꾼다)) |
+| `.MessagePack` | 기본 JSON codec 대신 사용할 때([Handler와 메시지 처리](guide/server/31-handler-dispatch.ko.md#3-codec--payload를-바이트로-바꾼다)) |
 | `Zlink.Stream.Connector` | 외부 client(게임 client·모바일)를 만들 때([STREAM](guide/server/23-stream.ko.md)) |
 | `Zlink.HttpClient` | 서버에서 HTTP를 호출할 때([HTTP Client 가이드](guide/http-client/README.ko.md)) |
 

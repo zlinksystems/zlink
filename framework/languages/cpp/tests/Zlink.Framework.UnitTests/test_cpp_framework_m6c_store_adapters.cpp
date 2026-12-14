@@ -410,14 +410,16 @@ void test_public_authority_store_adapter (test_context_t &test)
         runtime::store_location_resolvers_t other (spots);
         const auto other_result = other.resolve_spot_address ("mesh", "other-spot").result ();
         test.require (!other_result
-                        && other_result.error_kind () == zlink::framework::framework_error_kind_t::data_lost,
+                        && other_result.error_kind ()
+                             == zlink::framework::framework_error_kind_t::data_lost,
                       "relocation metadata must not authorize a different Spot ID");
         spots.snapshot->payload.pop_back ();
         runtime::store_location_resolvers_t malformed (spots);
         const auto malformed_result =
           malformed.resolve_spot_address ("mesh", "matchmaking").result ();
         test.require (!malformed_result
-                        && malformed_result.error_kind () == zlink::framework::framework_error_kind_t::data_lost,
+                        && malformed_result.error_kind ()
+                             == zlink::framework::framework_error_kind_t::data_lost,
                       "truncated relocation authority must not produce a Spot address");
     }
 

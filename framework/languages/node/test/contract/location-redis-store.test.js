@@ -5,7 +5,7 @@ const { spawnSync } = require('node:child_process');
 const { goldenPath } = require('../../scripts/wire-paths');
 const path = require('node:path');
 const test = require('node:test');
-const { testRedisUrl, connectTestRedis } = require('./helpers/test-redis');
+const { testRedisUrl, connectTestRedis, startIsolatedRedis } = require('./helpers/test-redis');
 const {
   aggregateDescriptor,
   actorAuthorityPayload,
@@ -247,20 +247,21 @@ test('redis Store serializes concurrent first-use connection', async (t) => {
 });
 
 test('redis Location Store reuses a Lua script and recovers after SCRIPT FLUSH', async (t) => {
-  const fixture = await redisFixture(t);
-  if (fixture === undefined) return;
+  const redis = await startIsolatedRedis(t);
+  if (redis === undefined) return;
+  t.after(() => redis.stop());
+  const client = await redis.connect();
   const prefix = testPrefix('script-cache');
-  const store = new redisLocations.ZLinkRedisLocationStore({ url: fixture.url, keyPrefix: prefix });
+  const store = new redisLocations.ZLinkRedisLocationStore({ url: redis.url, keyPrefix: prefix });
   const subject = key('script-cache/subject');
   const put = bytes => store.write({
     conditions: [], mutations: [{ kind: 'put', key: subject, bytes }]
   });
   const scriptCalls = async () => {
-    const stats = await fixture.client.info('commandstats');
-    return {
-      eval: Number(/^cmdstat_eval:calls=(\d+)/m.exec(stats)?.[1] ?? 0),
-      evalsha: Number(/^cmdstat_evalsha:calls=(\d+)/m.exec(stats)?.[1] ?? 0)
-    };
+    const stats = await client.info('commandstats');
+    const calls = command =>
+      Number(stats.match(new RegExp(`^cmdstat_${command}:calls=(\\d+),`, 'm'))?.[1] ?? 0);
+    return { eval: calls('eval'), evalsha: calls('evalsha') };
   };
   const assertCalls = async (phase, before, expected) => {
     const after = await scriptCalls();
@@ -277,21 +278,23 @@ test('redis Location Store reuses a Lua script and recovers after SCRIPT FLUSH',
     }
     await assertCalls('warm cache', warm, { eval: 0, evalsha: 3 });
 
-    await fixture.client.scriptFlush('SYNC');
+    await client.scriptFlush('SYNC');
     const cold = await scriptCalls();
     const payload = Buffer.from([0, 255, 17]);
     assert.equal((await put(payload)).kind, 'applied');
     await assertCalls('after SCRIPT FLUSH', cold, { eval: 1, evalsha: 1 });
-    assert.equal(await fixture.client.get(`${prefix}:{zlink-location-v3}:opaque:sequence`), '5');
+    assert.equal(await client.get(`${prefix}:{zlink-location-v3}:opaque:sequence`), '5');
     assert.deepEqual(Buffer.from((await store.read(subject)).value.bytes), payload);
 
     const rewarmed = await scriptCalls();
     assert.equal((await put(payload)).kind, 'applied');
     await assertCalls('repopulated cache', rewarmed, { eval: 0, evalsha: 1 });
   } finally {
-    await store.dispose();
-    await cleanup(fixture.client, prefix);
-    await fixture.client.quit();
+    try {
+      await store.dispose();
+    } finally {
+      if (client.isOpen) await client.quit();
+    }
   }
 });
 
@@ -476,7 +479,7 @@ test('redis Location Store persists and validates a 10,100-participant inventory
     const pages = values.filter(item => item.key.value.includes(':page:'));
     assert.ok(pages.length > 1);
     for (const item of pages) {
-      assert.ok(item.value.bytes.byteLength <= 1024 * 1024);
+      assert.ok(item.value.bytes.byteLength <= frameworkInternal.ZLINK_PROVIDER_MAX_VALUE_BYTES);
       const decoded = JSON.parse(Buffer.from(item.value.bytes).toString('utf8'));
       assert.ok(decoded.entries.length <= 1_024);
       assert.ok(decoded.children.length <= 1_024);
@@ -1202,7 +1205,7 @@ test('redis Store validates exact public bounds', async () => {
   await assert.rejects(
     location.write({
       conditions: [],
-      mutations: [{ kind: 'put', key: key('large'), bytes: new Uint8Array(1024 * 1024 + 1) }]
+      mutations: [{ kind: 'put', key: key('large'), bytes: new Uint8Array(frameworkInternal.ZLINK_PROVIDER_MAX_VALUE_BYTES + 1) }]
     }),
     /1 MiB/
   );
@@ -1291,9 +1294,7 @@ test('redis-backed repository writes the golden canonical authority allocation e
       key: { kind: 'actor', globalId: 'user:42' },
       intent: {
         stableType: vector.decoded.allocation.stableType,
-        requestContentReference: 'inline-v1:' + Buffer.from('golden-authority-request').toString('base64url'),
-        requestSha256: Buffer.alloc(32, 1),
-        requestEncodedSize: 16n
+        requestBytes: Buffer.alloc(16, 1)
       },
       target,
       creatingPayload: actorAuthorityPayload(actorId, target, 'creating', stableType),
@@ -1390,9 +1391,7 @@ test('redis-backed repository completes Actor creation from a canonical authorit
       key: { kind: 'actor', globalId: 'actor-canonical' },
       intent: {
         stableType: 'player',
-        requestContentReference: 'inline-v1:' + Buffer.from('creation-request').toString('base64url'),
-        requestSha256: Buffer.alloc(32, 1),
-        requestEncodedSize: 16n
+        requestBytes: Buffer.alloc(16, 1)
       },
       target,
       creatingPayload: actorAuthorityPayload('actor-canonical', target, 'creating'),
@@ -1541,9 +1540,7 @@ for (const liveMember of [false, true]) {
         key: { kind: 'user_spot', globalId: spotId },
         intent: {
           stableType: 'lobby',
-          requestContentReference: 'inline-v1:' + Buffer.from(`request:${spotId}`).toString('base64url'),
-          requestSha256: Buffer.alloc(32, 1),
-          requestEncodedSize: 16n
+          requestBytes: Buffer.alloc(16, 1)
         },
         target,
         creatingPayload: userSpotAuthorityPayload(spotId, target, 'creating'),
@@ -1573,9 +1570,7 @@ for (const liveMember of [false, true]) {
         key: { kind: 'actor', globalId: 'member' },
         intent: {
           stableType: 'player',
-          requestContentReference: 'inline-v1:' + Buffer.from('request:member').toString('base64url'),
-          requestSha256: Buffer.alloc(32, 2),
-          requestEncodedSize: 16n
+          requestBytes: Buffer.alloc(16, 2)
         },
         target: memberTarget,
         creatingPayload: actorAuthorityPayload('member', memberTarget, 'creating'),
@@ -1982,9 +1977,7 @@ test('immediately resolved capacity Conflict terminates at the original operatio
     key,
     intent: {
       stableType: 'lobby',
-      requestContentReference: 'inline-v1:' + Buffer.from('request:1304-negative').toString('base64url'),
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 16n
+      requestBytes: Buffer.alloc(16, 1)
     },
     target,
     creatingPayload: userSpotAuthorityPayload(key.globalId, target, 'creating'),
@@ -2048,9 +2041,7 @@ test('immediately resolved reservation Abort Conflict terminates at the original
     key,
     intent: {
       stableType: 'lobby',
-      requestContentReference: 'inline-v1:' + Buffer.from('request:1304-negative').toString('base64url'),
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 16n
+      requestBytes: Buffer.alloc(16, 1)
     },
     target,
     creatingPayload: userSpotAuthorityPayload(key.globalId, target, 'creating'),

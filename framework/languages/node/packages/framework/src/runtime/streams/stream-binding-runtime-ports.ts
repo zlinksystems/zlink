@@ -3,6 +3,7 @@ import type { ZLinkBackendActorSessionNode } from '../backend';
 import type { ZLinkSubmitResult } from '../messaging/submission-result';
 import type { DefaultZLinkSessionActor } from './session-context';
 import type { ZLinkBoundSessionResponseTarget } from './bound-session-response-target';
+import type { ZLinkStreamFrameMessageFactory } from './stream-frame-factory';
 import type { ServiceStreamSessionBinding } from '../foundation/service-runtime-contracts';
 
 export interface ZLinkStreamActorLookupPort {
@@ -85,17 +86,13 @@ export interface ZLinkSessionBindingIdentity {
 }
 
 export interface ZLinkRemoteBoundSessionPort extends ZLinkStreamActorLifecyclePort {
+  createJsonFrameMessage: ZLinkStreamFrameMessageFactory['createJsonFrameMessage'];
+  sendLocalBoundSessionFrame(actorId: string, frame: Buffer): Promise<boolean>;
   closeSessionBinding(
     actorId: string,
     expected: ZLinkSessionBindingIdentity,
     signal?: AbortSignal
   ): Promise<void>;
-  sendLocalBoundSession(
-    actorId: string,
-    message: unknown,
-    packetName: string | undefined,
-    metadata: ReadonlyMap<string, string>
-  ): Promise<boolean>;
   sendLocalBoundSessionResponse(
     actorId: string,
     packetName: string,
@@ -140,12 +137,7 @@ export interface ZLinkNativeFallbackBoundSessionPort {
     signal?: AbortSignal
   ): Promise<void>;
   disconnectBoundSession(actorId: string, signal?: AbortSignal): Promise<void>;
-  sendLocalBoundSession(
-    actorId: string,
-    message: unknown,
-    packetName: string | undefined,
-    metadata: ReadonlyMap<string, string>
-  ): Promise<boolean>;
+  createJsonFrameMessage: ZLinkStreamFrameMessageFactory['createJsonFrameMessage'];
   submitLocalBoundSession(
     actorId: string,
     message: unknown,

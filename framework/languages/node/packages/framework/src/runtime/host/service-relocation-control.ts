@@ -6,7 +6,8 @@ import {
 } from '../foundation/service-stateful-wire-codec';
 
 export type ZLinkServiceRelocationControlRequest = Exclude<
-  ServiceMaintenanceRelocationControl, ServiceMaintenanceRelocationData
+  ServiceMaintenanceRelocationControl,
+  ServiceMaintenanceRelocationData
 >;
 export type ZLinkServiceRelocationControlResponse = ServiceMaintenanceRelocationControl;
 

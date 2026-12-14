@@ -3,6 +3,7 @@
 #include "../support/spot_authority_fixture.hpp"
 #include "../support/authority_aggregate_relocation_case.hpp"
 #include "runtime/locations/base64.hpp"
+#include "runtime/locations/location_store_limits.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/provider_relocation_repository.hpp"
@@ -260,7 +261,8 @@ TEST (AuthorityAggregateRelocation, AuthorityReadCasesUseCommittedAggregateAutho
         source_record["payload"] = base64_encode (source_payload);
         ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
           provider.write ({{}, {store_put_t{{original_key}, bytes (source_record.dump ()), {}}}})
-            .result ().value ()));
+            .result ()
+            .value ()));
 
         const auto read = repository.read_authority (authority_key).result ().value ();
         const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
@@ -300,8 +302,8 @@ TEST (AuthorityAggregateRelocation, AuthorityReadCasesUseCommittedAggregateAutho
         {
             SCOPED_TRACE ("committed participant payload missing");
             const store_key_t authority_row{original_key};
-            const auto before = std::get<store_found_t> (
-              provider.read (authority_row).result ().value ()).value;
+            const auto before =
+              std::get<store_found_t> (provider.read (authority_row).result ().value ()).value;
             const auto &payload_row = item.at ("participantPayloadRow");
             const store_key_t payload_key{payload_row.at ("key").get<std::string> ()};
             ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
@@ -309,20 +311,26 @@ TEST (AuthorityAggregateRelocation, AuthorityReadCasesUseCommittedAggregateAutho
             const auto missing = repository.read_authority (authority_key).result ();
             ASSERT_FALSE (missing);
             EXPECT_EQ (missing.error_kind (), framework_error_kind_t::data_lost);
-            const auto deleted = repository.compare_exchange_authority (
-              authority_key, before.version.value, authority_delete_t{}).result ();
+            const auto deleted = repository
+                                   .compare_exchange_authority (authority_key, before.version.value,
+                                                                authority_delete_t{})
+                                   .result ();
             ASSERT_FALSE (deleted);
             EXPECT_EQ (deleted.error_kind (), framework_error_kind_t::data_lost);
-            const auto after = std::get<store_found_t> (
-              provider.read (authority_row).result ().value ()).value;
+            const auto after =
+              std::get<store_found_t> (provider.read (authority_row).result ().value ()).value;
             EXPECT_EQ (before.version.value, after.version.value);
             EXPECT_EQ (before.bytes, after.bytes);
 
             ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
-              provider.write ({{}, {store_put_t{
-                payload_key, zlink::framework::tests::from_hex (
-                               payload_row.at ("hex").get<std::string> ()), {}}}})
-                .result ().value ()));
+              provider
+                .write ({{},
+                         {store_put_t{payload_key,
+                                      zlink::framework::tests::from_hex (
+                                        payload_row.at ("hex").get<std::string> ()),
+                                      {}}}})
+                .result ()
+                .value ()));
         }
         {
             SCOPED_TRACE ("after v11 conversion");
@@ -381,17 +389,17 @@ TEST (AuthorityAggregateRelocation, ForeignPrecommitHoldsItsOriginalSourceFence)
         provider_location_repository_t repository (provider);
         public_authority_store_adapter_t adapter (repository);
         const store_key_t key{std::string{"authority\0actor\0golden-actor", 28}};
-        const auto payload = encode_actor_authority_payload ({
-          .stable_type = "Game.Actor",
-          .actor_id = "golden-actor",
-          .current_spot_id = "entry",
-          .current_spot_generation = 3,
-          .current_spot_kind = actor_authority_spot_kind_t::entry,
-          .owner_id = "owner-src",
-          .owner_lease_generation = 7,
-          .mesh_name = "mesh",
-          .node_rid = node_rid_t::from_string (std::string ("\x0a\x0b", 2)),
-          .node_generation = 3});
+        const auto payload = encode_actor_authority_payload (
+          {.stable_type = "Game.Actor",
+           .actor_id = "golden-actor",
+           .current_spot_id = "entry",
+           .current_spot_generation = 3,
+           .current_spot_kind = actor_authority_spot_kind_t::entry,
+           .owner_id = "owner-src",
+           .owner_lease_generation = 7,
+           .mesh_name = "mesh",
+           .node_rid = node_rid_t::from_string (std::string ("\x0a\x0b", 2)),
+           .node_generation = 3});
         nlohmann::json row = {
           {"recordVersion", 1},
           {"payload", base64_encode (payload)},
@@ -471,17 +479,17 @@ TEST (AuthorityAggregateRelocation, ForeignCommittedRecordFencesItsTargetAttempt
     // The storage codec accepts a full-range record token. The repository's
     // live owner lease counter is bounded, so use a live counter value here.
     aggregate["relocation"]["target"]["ownerLeaseGeneration"] = "8";
-    const auto payload = encode_actor_authority_payload ({
-      .stable_type = "Game.Actor",
-      .actor_id = "golden-actor",
-      .current_spot_id = "entry",
-      .current_spot_generation = 5,
-      .current_spot_kind = actor_authority_spot_kind_t::entry,
-      .owner_id = "owner-tgt",
-      .owner_lease_generation = 8,
-      .mesh_name = "mesh",
-      .node_rid = node_rid_t::from_string (std::string ("\x0c\x0d", 2)),
-      .node_generation = 5});
+    const auto payload = encode_actor_authority_payload (
+      {.stable_type = "Game.Actor",
+       .actor_id = "golden-actor",
+       .current_spot_id = "entry",
+       .current_spot_generation = 5,
+       .current_spot_kind = actor_authority_spot_kind_t::entry,
+       .owner_id = "owner-tgt",
+       .owner_lease_generation = 8,
+       .mesh_name = "mesh",
+       .node_rid = node_rid_t::from_string (std::string ("\x0c\x0d", 2)),
+       .node_generation = 5});
     aggregate["authorityPayloadSha256"] = aggregate_inventory::digest_hex (payload);
     const auto id = aggregate.at ("aggregateId").get<std::string> ();
     const auto generation = aggregate.at ("aggregateGeneration").get<std::string> ();

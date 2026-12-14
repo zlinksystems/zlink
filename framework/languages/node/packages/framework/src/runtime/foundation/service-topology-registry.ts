@@ -9,10 +9,7 @@ import {
 } from '../../contracts/Configuration/RegistrationBuilderPolicy';
 import { descriptorConnectionNotRequired } from './route-mesh-connection-policy';
 import { SmoothWeightedSelection } from './service-weighted-selection';
-import {
-  SERVICE_WIRE_REQUIRED_CAPABILITY,
-  ServiceWireCommand
-} from './service-wire-constants';
+import { SERVICE_WIRE_REQUIRED_CAPABILITY, ServiceWireCommand } from './service-wire-constants';
 import { compareServiceWireText } from './service-wire-binary-primitives';
 
 export type ServiceNodeState =
@@ -82,7 +79,6 @@ export type PeerAdmissionResult =
   'admitted' | 'notRequired' | 'meshMismatch' | 'invalidDescriptor' | 'staleDescriptor';
 
 export type ServiceObjectPlacementStatus = 'available' | 'unsupported' | 'capacity' | 'unavailable';
-
 
 interface ServiceSelectionCacheEntry {
   readonly selection: SmoothWeightedSelection<unknown>;
@@ -549,7 +545,9 @@ export class ServiceTopologyRegistry {
       (descriptor) =>
         descriptor.state === 'serving' &&
         descriptor.objectRole === 'server' &&
-        descriptor.statefulCapabilities?.some((capability) => capability.stableType === stableType) === true
+        descriptor.statefulCapabilities?.some(
+          (capability) => capability.stableType === stableType
+        ) === true
     );
     if (supported.length === 0) return { status: 'unsupported', eligible: [] };
     const withCapacity = supported.filter(
@@ -737,8 +735,18 @@ export function sameServiceNodeDescriptor(
   right: ServiceNodeDescriptor
 ): boolean {
   return isDeepStrictEqual(
-    { ...left, maintenanceWave: left.maintenanceWave, spotTypes: left.spotTypes ?? [], statefulCapabilities: left.statefulCapabilities ?? [] },
-    { ...right, maintenanceWave: right.maintenanceWave, spotTypes: right.spotTypes ?? [], statefulCapabilities: right.statefulCapabilities ?? [] }
+    {
+      ...left,
+      maintenanceWave: left.maintenanceWave,
+      spotTypes: left.spotTypes ?? [],
+      statefulCapabilities: left.statefulCapabilities ?? []
+    },
+    {
+      ...right,
+      maintenanceWave: right.maintenanceWave,
+      spotTypes: right.spotTypes ?? [],
+      statefulCapabilities: right.statefulCapabilities ?? []
+    }
   );
 }
 

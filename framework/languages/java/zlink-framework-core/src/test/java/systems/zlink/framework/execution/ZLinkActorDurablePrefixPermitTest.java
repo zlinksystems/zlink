@@ -1,7 +1,8 @@
 package systems.zlink.framework.execution;
 
-import static systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess.fixtureRecord;
 import static org.junit.jupiter.api.Assertions.*;
+
+import static systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess.fixtureRecord;
 
 import org.junit.jupiter.params.ParameterizedTest;
 
@@ -179,7 +180,9 @@ final class ZLinkActorDurablePrefixPermitTest {
             var seal = source.trySealRelocation().toCompletableFuture().join().orElseThrow();
             assertEquals(
                     List.of(1, 2),
-                    seal.captured().stream().map(record -> (int) record.payload().payload()[0]).toList());
+                    seal.captured().stream()
+                            .map(record -> (int) record.payload().payload()[0])
+                            .toList());
             assertEquals(0, jobs.snapshot().capacityWaiters());
             var next =
                     ZLinkSpotCloseCallAccess.admitDurablePrefix(
@@ -328,7 +331,11 @@ final class ZLinkActorDurablePrefixPermitTest {
                                                                 List.of(
                                                                         new ZLinkSerialExecutionQueue
                                                                                 .QueuedRecord(
-                                                                                1, fixtureRecord(new byte[] {1}))),
+                                                                                1,
+                                                                                fixtureRecord(
+                                                                                        new byte[] {
+                                                                                            1
+                                                                                        }))),
                                                                 (record, terminal) ->
                                                                         () -> {
                                                                             ZLinkApplicationJobContext
@@ -411,7 +418,11 @@ final class ZLinkActorDurablePrefixPermitTest {
                                                                             new ZLinkSerialExecutionQueue
                                                                                     .QueuedRecord(
                                                                                     1,
-                                                                                    fixtureRecord(new byte[] {1}))),
+                                                                                    fixtureRecord(
+                                                                                            new byte
+                                                                                                    [] {
+                                                                                                1
+                                                                                            }))),
                                                                     (record, terminalResult) ->
                                                                             () -> {
                                                                                 ZLinkApplicationJobContext
@@ -737,9 +748,11 @@ final class ZLinkActorDurablePrefixPermitTest {
                                                                             .enter(permit)) {
                                                                 accepted.set(
                                                                         actor.enqueueRelocatable(
-                                                                                        fixtureRecord(new byte[] {
-                                                                                            1
-                                                                                        }),
+                                                                                        fixtureRecord(
+                                                                                                new byte
+                                                                                                        [] {
+                                                                                                    1
+                                                                                                }),
                                                                                         () -> {
                                                                                             ZLinkApplicationJobContext
                                                                                                     .beforeFirstApplicationInstruction();

@@ -1330,9 +1330,10 @@ int main ()
     gate.require (
       codec_has ("std::vector<std::uint8_t> encode_service_binding_reply (",
                  "validate_application_reply (record, service_command_t::kBoundSessionBind,")
-        && codec_has ("operation_reply_t complete_service_infrastructure_reply (",
+        && codec_has ("operation_reply_t\ncomplete_service_infrastructure_reply (",
                       "validate_application_reply (\n      record, request,")
-        && codec_has ("void validate_application_reply (", "service_wire::validate (record, context)")
+        && codec_has ("void validate_application_reply (",
+                      "service_wire::validate (record, context)")
         && generated_has ("const pb::ServiceRecord& m,", "validate(m.reply(), c)")
         && generated_has ("const pb::Reply& m,", "validate(m.tail(), c, nested)")
         && generated_has ("const pb::RequestSpecificTail& m, [[maybe_unused]]",
@@ -1346,8 +1347,9 @@ int main ()
         && codec_has ("void validate_service_record (", "service_wire::validate (record, context)")
         && generated_has ("const pb::ServiceRecord& m,", "validate(m.instance_spot(), c)")
         && generated_has ("const pb::InstanceSpot& m,", "validate(m.metadata(), c)")
-        && generated_has ("const pb::MetadataFrame& m,",
-                          "total > BOUNDS.metadataBytes) return fail(\"metadata-entry-total\", \"items\")"),
+        && generated_has (
+          "const pb::MetadataFrame& m,",
+          "total > BOUNDS.metadataBytes) return fail(\"metadata-entry-total\", \"items\")"),
       "CPP-WIRE-006", "RouteMesh ingress bypasses the generated Instance Spot metadata byte total");
     gate.require (
       wire_schema.find ("enum RequestTerminalResult") != std::string::npos
@@ -1550,9 +1552,11 @@ int main ()
     gate.require (
       std::regex_search (
         stream_host_session,
-        std::regex (R"(constexpr auto session_replacement_close_delay\s*=\s*std::chrono::milliseconds\s*\(\s*protocol::service_wire::CONSTANTS\.actor_binding_replacement_close_delay_ms\s*\);)"))
+        std::regex (
+          R"(constexpr auto session_replacement_close_delay\s*=\s*std::chrono::milliseconds\s*\(\s*protocol::service_wire::CONSTANTS\.actor_binding_replacement_close_delay_ms\s*\);)"))
         && zlink::framework::runtime::protocol::service_wire::CONSTANTS
-               .actor_binding_replacement_close_delay_ms == 100
+               .actor_binding_replacement_close_delay_ms
+             == 100
         && replacement_timer < replacement_expiry && replacement_expiry < replacement_wait
         && replacement_wait != std::string::npos
         && replacement_source.find ("std::this_thread::sleep_for") == std::string::npos

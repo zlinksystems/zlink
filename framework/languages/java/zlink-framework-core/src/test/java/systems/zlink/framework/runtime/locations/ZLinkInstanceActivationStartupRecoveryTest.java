@@ -1,13 +1,12 @@
 package systems.zlink.framework.runtime.locations;
 
-import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
-
-import com.google.protobuf.ByteString;
-import zlink.framework.service.v1.ServiceWireV1;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
+import com.google.protobuf.ByteString;
 
 import org.junit.jupiter.api.Test;
 
@@ -23,6 +22,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityPut;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityStored;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
+import systems.zlink.framework.runtime.internal.locations.ZLinkPendingObjectCreation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
@@ -32,6 +32,8 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationStore;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
@@ -75,7 +77,7 @@ final class ZLinkInstanceActivationStartupRecoveryTest {
         var node = new RecordedNode();
         var runtime =
                 new ZLinkInstanceActivationStartupRecovery(
-                        store, null, Map.of(MESH_NAME, node.proxy()));
+                        store, unusedRelocationStore(), Map.of(MESH_NAME, node.proxy()));
         var startup = runtime.start().toCompletableFuture();
         assertFalse(startup.isDone());
         var codec = new ZLinkServiceAuthorityPayloadCodec();
@@ -106,6 +108,79 @@ final class ZLinkInstanceActivationStartupRecoveryTest {
     }
 
     @Test
+    void startupWithoutRelocationStoreIgnoresOtherNodeActivations() throws Exception {
+        var otherRid = RoutingId.from("node-b");
+        var codec = new ZLinkServiceAuthorityPayloadCodec();
+        var pendingSpot = "other-pending";
+        var readySpot = "other-ready";
+        var pending =
+                entry(
+                        ZLinkAuthorityKeyCodec.spot(pendingSpot),
+                        "pending-v1",
+                        ZLinkPlacementAllocationState.PENDING,
+                        otherRid,
+                        Optional.of(
+                                new ZLinkPendingObjectCreation(
+                                        "reservation-b", "other-root", new byte[32], 1)),
+                        codec.encodeInstance(
+                                ZLinkServiceAuthorityPayloadCodec.State.CREATING,
+                                STABLE_TYPE,
+                                pendingSpot,
+                                OWNER_ID,
+                                OWNER_LEASE_GENERATION,
+                                MESH_NAME,
+                                otherRid,
+                                NODE_GENERATION));
+        var ready =
+                entry(
+                        ZLinkAuthorityKeyCodec.spot(readySpot),
+                        "ready-v1",
+                        ZLinkPlacementAllocationState.ACTIVE,
+                        otherRid,
+                        Optional.empty(),
+                        codec.encodeInstance(
+                                ZLinkServiceAuthorityPayloadCodec.State.READY,
+                                STABLE_TYPE,
+                                readySpot,
+                                OWNER_ID,
+                                OWNER_LEASE_GENERATION,
+                                MESH_NAME,
+                                otherRid,
+                                NODE_GENERATION,
+                                Optional.of(
+                                        new ZLinkServiceAuthorityPayloadCodec
+                                                .ActivationRecoveryState(
+                                                "other-ready-root", new byte[32], 1, 1, 0))));
+        var releases = new AtomicInteger();
+        var store =
+                (ZLinkLocationRepository)
+                        Proxy.newProxyInstance(
+                                getClass().getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (proxy, method, arguments) -> {
+                                    if (method.getName().equals("list")) {
+                                        return CompletableFuture.completedFuture(
+                                                new ZLinkAuthorityPage(
+                                                        List.of(pending, ready), Optional.empty()));
+                                    }
+                                    if (method.getName().equals("releaseEndedReservation")) {
+                                        releases.incrementAndGet();
+                                        return CompletableFuture.completedFuture(true);
+                                    }
+                                    throw new UnsupportedOperationException(method.getName());
+                                });
+        var node = new RecordedNode();
+        var runtime =
+                new ZLinkInstanceActivationStartupRecovery(
+                        store, null, Map.of(MESH_NAME, node.proxy()));
+        runtime.start().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        assertEquals(0, releases.get());
+        assertTrue(node.remembered.isEmpty());
+        assertTrue(node.registered.isEmpty());
+        assertTrue(node.recovered.isEmpty());
+    }
+
+    @Test
     void startupScanExpiryFailsAdmission() {
         var store =
                 (ZLinkLocationRepository)
@@ -116,7 +191,9 @@ final class ZLinkInstanceActivationStartupRecoveryTest {
                                         CompletableFuture.completedFuture(
                                                 new systems.zlink.framework.runtime.internal
                                                         .locations.ZLinkAuthorityScanExpired()));
-        var runtime = new ZLinkInstanceActivationStartupRecovery(store, null, Map.of());
+        var runtime =
+                new ZLinkInstanceActivationStartupRecovery(
+                        store, unusedRelocationStore(), Map.of());
         var failure =
                 org.junit.jupiter.api.Assertions.assertThrows(
                         java.util.concurrent.CompletionException.class,
@@ -134,7 +211,9 @@ final class ZLinkInstanceActivationStartupRecoveryTest {
                                 new Class<?>[] {ZLinkLocationRepository.class},
                                 (proxy, method, arguments) ->
                                         CompletableFuture.failedFuture(storeFailure));
-        var recovery = new ZLinkInstanceActivationStartupRecovery(store, null, Map.of());
+        var recovery =
+                new ZLinkInstanceActivationStartupRecovery(
+                        store, unusedRelocationStore(), Map.of());
         var failure =
                 org.junit.jupiter.api.Assertions.assertThrows(
                         java.util.concurrent.CompletionException.class,
@@ -227,6 +306,16 @@ final class ZLinkInstanceActivationStartupRecoveryTest {
 
     private static ZLinkAuthorityEntry entry(
             String storeVersion, ZLinkPlacementAllocationState state, byte[] payload) {
+        return entry(AUTHORITY_KEY, storeVersion, state, NODE_RID, Optional.empty(), payload);
+    }
+
+    private static ZLinkAuthorityEntry entry(
+            String key,
+            String storeVersion,
+            ZLinkPlacementAllocationState state,
+            RoutingId targetRid,
+            Optional<ZLinkPendingObjectCreation> pendingCreation,
+            byte[] payload) {
         return new ZLinkAuthorityEntry(
                 AUTHORITY_KEY,
                 authoritySnapshot(
@@ -240,10 +329,11 @@ final class ZLinkInstanceActivationStartupRecoveryTest {
                                 state,
                                 ZLinkPlacementObjectKind.INSTANCE_SPOT,
                                 STABLE_TYPE,
-                                new ZLinkMeshNodeDescriptorKey(MESH_NAME, NODE_RID),
+                                new ZLinkMeshNodeDescriptorKey(MESH_NAME, targetRid),
                                 NODE_GENERATION,
                                 ZLinkPlacementCapacityBundle.spot(
                                         ZLinkPlacementObjectKind.INSTANCE_SPOT, STABLE_TYPE, 1)),
+                        pendingCreation,
                         Instant.EPOCH));
     }
 
@@ -349,6 +439,16 @@ final class ZLinkInstanceActivationStartupRecoveryTest {
                         });
     }
 
+    private static ZLinkRelocationStore unusedRelocationStore() {
+        return (ZLinkRelocationStore)
+                Proxy.newProxyInstance(
+                        ZLinkRelocationStore.class.getClassLoader(),
+                        new Class<?>[] {ZLinkRelocationStore.class},
+                        (proxy, method, arguments) -> {
+                            throw new UnsupportedOperationException(method.getName());
+                        });
+    }
+
     private static ZLinkRelocationStore relocationStore(byte[] envelope, List<String> events) {
         return (ZLinkRelocationStore)
                 Proxy.newProxyInstance(
@@ -377,14 +477,29 @@ final class ZLinkInstanceActivationStartupRecoveryTest {
     }
 
     private static byte[] recoveryEnvelope() {
-        var application = new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                "packet", "application/json", "{}".getBytes(StandardCharsets.UTF_8));
-        return new ZLinkInstanceActivationRecoveryCodec().encode(
-                new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
-                        SPOT_RID.toString(), STABLE_TYPE, MESH_NAME, NODE_RID, NODE_GENERATION,
-                        "41", RoutingId.from("source-node"), 19, Optional.empty(),
-                        false, 1, 2, null, 1000, ServiceWireV1.MetadataFrame.getDefaultInstance(),
-                        application.descriptor(), ByteString.copyFrom(application.payloadForCodec())));
+        var application =
+                new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                        "packet", "application/json", "{}".getBytes(StandardCharsets.UTF_8));
+        return new ZLinkInstanceActivationRecoveryCodec()
+                .encode(
+                        new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
+                                SPOT_RID.toString(),
+                                STABLE_TYPE,
+                                MESH_NAME,
+                                NODE_RID,
+                                NODE_GENERATION,
+                                "41",
+                                RoutingId.from("source-node"),
+                                19,
+                                Optional.empty(),
+                                false,
+                                1,
+                                2,
+                                null,
+                                1000,
+                                ServiceWireV1.MetadataFrame.getDefaultInstance(),
+                                application.descriptor(),
+                                ByteString.copyFrom(application.payloadForCodec())));
     }
 
     private static void assertFence(ZLinkServiceM6BWireCodec.InstanceRouteFence fence) {

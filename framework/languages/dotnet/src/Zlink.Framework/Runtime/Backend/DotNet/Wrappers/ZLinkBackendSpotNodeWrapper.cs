@@ -2,7 +2,6 @@ using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Spots;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
-
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
@@ -25,6 +24,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         IZLinkBackendMessageFollowNotifications,
         IZLinkBackendBoundSessionReplacementNotifications,
         IZLinkBackendBoundSessionClose,
+        IZLinkBackendBoundSessionSend,
         IZLinkBackendBoundSessionBind
 {
     private readonly ZLinkManagedMeshNode _node;
@@ -73,11 +73,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
     ) => _node.BindBoundSessionAsync(request, timeout, cancellationToken);
 
     public void SetBoundSessionCloseHandler(
-        Func<
-            Pb.BoundSessionClose,
-            CancellationToken,
-            ValueTask
-        > handler
+        Func<Pb.BoundSessionClose, CancellationToken, ValueTask> handler
     ) => _node.SetBoundSessionCloseHandler(handler);
 
     public ValueTask CloseBoundSessionAsync(
@@ -85,6 +81,24 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         TimeSpan timeout,
         CancellationToken cancellationToken
     ) => _node.CloseBoundSessionAsync(request, timeout, cancellationToken);
+
+    public void SetBoundSessionSendHandler(
+        Func<RoutingId, Pb.BoundSessionSend, byte[], ValueTask> handler
+    ) => _node.SetBoundSessionSendHandler(handler);
+
+    public SubmitResult SendBoundSession(
+        RoutingId sessionNodeRid,
+        Pb.BoundSessionSend record,
+        byte[] frame,
+        CancellationToken cancellationToken
+    ) => _node.SendBoundSession(sessionNodeRid, record, frame, cancellationToken);
+
+    public ValueTask SendBoundSessionAsync(
+        RoutingId sessionNodeRid,
+        Pb.BoundSessionSend record,
+        byte[] frame,
+        CancellationToken cancellationToken
+    ) => _node.SendBoundSessionDirectAsync(sessionNodeRid, record, frame, cancellationToken);
 
     internal ZLinkManagedMeshNode NativeNode => _node;
     public ZLinkManagedMeshNode RequestOperations => _node;
@@ -568,10 +582,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                         record.FailureErrno
                     );
                     terminal.TrySetException(
-                        new ZLinkFrameworkException(
-                            createKind,
-                            "Remote User Spot create failed."
-                        )
+                        new ZLinkFrameworkException(createKind, "Remote User Spot create failed.")
                         {
                             FrameworkFailureCode = record.FailureErrno,
                         }
@@ -1371,10 +1382,17 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         TimeSpan timeout,
         Func<byte[]?, Exception?, ValueTask>? complete,
         CancellationToken cancellationToken
-    ) => _node.SubmitActorPacketAsync(
-        targetNodeRid, targetNodeGeneration, wire, parts, correlation, timeout, complete,
-        cancellationToken
-    );
+    ) =>
+        _node.SubmitActorPacketAsync(
+            targetNodeRid,
+            targetNodeGeneration,
+            wire,
+            parts,
+            correlation,
+            timeout,
+            complete,
+            cancellationToken
+        );
 
     public ValueTask SendToActorAsync(
         ZLinkBackendActorRef actor,
@@ -1523,16 +1541,17 @@ internal sealed class ZLinkBackendSpotNodeWrapper
     }
 
     public SubmitResult SendBoundSessionToNode(
-        RoutingId target, ulong generation, IReadOnlyList<ReadOnlyMemory<byte>> wire
+        RoutingId target,
+        ulong generation,
+        IReadOnlyList<ReadOnlyMemory<byte>> wire
     ) => _node.SendBoundSessionToNode(target, generation, wire);
 
     public ValueTask SendBoundSessionToNodeAsync(
-        RoutingId target, ulong generation, IReadOnlyList<ReadOnlyMemory<byte>> wire,
+        RoutingId target,
+        ulong generation,
+        IReadOnlyList<ReadOnlyMemory<byte>> wire,
         CancellationToken cancellationToken
     ) => _node.SendBoundSessionToNodeAsync(target, generation, wire, cancellationToken);
-
-    public void OnBoundSessionSend(Func<Pb.BoundSessionSend, byte[], ValueTask> handler) =>
-        _node.SetBoundSessionSendHandler(handler);
 
     public ValueTask DisposeAsync() =>
         new(
@@ -1658,7 +1677,9 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                 backendParts[index] = new ZLinkBackendActorPart(
                     actor,
                     ingress.SourceNodeRid,
-                    ingress.BoundSession is { } bound ? RoutingId.From(bound.SourceSessionRid.Span) : default,
+                    ingress.BoundSession is { } bound
+                        ? RoutingId.From(bound.SourceSessionRid.Span)
+                        : default,
                     ingress.ReplyRouteId,
                     flags,
                     parts[index],

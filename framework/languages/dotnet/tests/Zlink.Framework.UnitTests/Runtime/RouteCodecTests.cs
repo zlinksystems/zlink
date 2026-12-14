@@ -114,10 +114,16 @@ public sealed class RouteCodecTests
         callMetadata.Set("tenant", "sample");
 
         var encoded = ZLinkServiceWireCodec.EncodeApplicationRecord(
-            Command.NodeSend, 0, null, callMetadata.Encode(), payloadBytes: 0
+            Command.NodeSend,
+            0,
+            null,
+            callMetadata.Encode(),
+            payloadBytes: 0
         );
 
-        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(encoded, 2, out var wire, out _, 0));
+        Assert.True(
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(encoded, 2, out var wire, out _, 0)
+        );
         var decoded = ZLinkMeshMetadataCodec.ProjectWireMetadata(wire.NodeSend.Metadata);
         Assert.Equal("last", decoded.Find("trace-id"));
         Assert.Equal("sample", decoded.Find("tenant"));

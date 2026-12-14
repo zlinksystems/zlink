@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.internal.service;
 
-import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.params.ParameterizedTest;
@@ -9,6 +8,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
+
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.util.List;
 import java.util.stream.Stream;

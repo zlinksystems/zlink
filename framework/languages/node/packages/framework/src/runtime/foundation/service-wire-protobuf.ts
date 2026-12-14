@@ -15,12 +15,15 @@ export type ServiceWireValue = Record<string, unknown>;
 
 /** Required fields of a validated protobuf projection with longs converted to bigint. */
 export type RequiredServiceWireFields<T> = {
-  [Field in Exclude<keyof T, '$unknowns'>]-?:
-    NonNullable<T[Field]> extends number | Long
-      ? Long extends NonNullable<T[Field]> ? bigint : NonNullable<T[Field]>
-      : NonNullable<T[Field]> extends Uint8Array ? Uint8Array
-        : NonNullable<T[Field]> extends object ? RequiredServiceWireFields<NonNullable<T[Field]>>
-          : NonNullable<T[Field]>;
+  [Field in Exclude<keyof T, '$unknowns'>]-?: NonNullable<T[Field]> extends number | Long
+    ? Long extends NonNullable<T[Field]>
+      ? bigint
+      : NonNullable<T[Field]>
+    : NonNullable<T[Field]> extends Uint8Array
+      ? Uint8Array
+      : NonNullable<T[Field]> extends object
+        ? RequiredServiceWireFields<NonNullable<T[Field]>>
+        : NonNullable<T[Field]>;
 };
 
 interface MessageCodec {
@@ -70,7 +73,9 @@ for (const name of [
   };
 }
 
-export function receivedServiceWireBytes(message: object | null | undefined): Uint8Array | undefined {
+export function receivedServiceWireBytes(
+  message: object | null | undefined
+): Uint8Array | undefined {
   return message == null ? undefined : receivedMessages.get(message);
 }
 
@@ -79,7 +84,9 @@ class ServiceWireFieldWriter extends Writer {
   private readonly forks: number[] = [];
   private readonly fields = new Map<string, { start: number; length: number }>();
 
-  constructor(readonly fieldTypes: readonly ServiceWireMessage[]) { super(); }
+  constructor(readonly fieldTypes: readonly ServiceWireMessage[]) {
+    super();
+  }
 
   capture(name: ServiceWireMessage, encode: () => void): void {
     const start = this.pos;
@@ -108,7 +115,8 @@ class ServiceWireFieldWriter extends Writer {
 
   fieldBytes(name: ServiceWireMessage, head: Uint8Array): Uint8Array {
     const field = this.fields.get(name);
-    return field === undefined ? head.subarray(0, 0)
+    return field === undefined
+      ? head.subarray(0, 0)
       : head.subarray(field.start, field.start + field.length);
   }
 
@@ -119,7 +127,11 @@ class ServiceWireFieldWriter extends Writer {
 
 const encodedSizeFields = ['ServiceAdmission', 'DescriptorExtension'] as const;
 
-for (const name of ['FrozenRecord', 'JoinRelocationSavedWorkMetadata', ...encodedSizeFields] as const) {
+for (const name of [
+  'FrozenRecord',
+  'JoinRelocationSavedWorkMetadata',
+  ...encodedSizeFields
+] as const) {
   const codec = messageCodec(name);
   const { encode } = codec;
   codec.encode = (message, writer, depth) => {
@@ -156,7 +168,8 @@ export function encodeValidatedServiceWireMessage(
   serviceWireWriter(name, value, writer);
   validateServiceWireMessage(name, value, {
     ...context,
-    serializedSize: (type) => type === name ? writer.pos : writer.fieldLength(type) ?? Number.NaN
+    serializedSize: (type) =>
+      type === name ? writer.pos : (writer.fieldLength(type) ?? Number.NaN)
   });
   return finishServiceWireWriter(writer);
 }
@@ -269,7 +282,8 @@ export function serviceApplicationPayload(
   payload: Uint8Array
 ): ServiceApplicationPayload {
   const { packetName, contentType } = body.payloadDescriptor as Pick<
-    ServiceApplicationPayload, 'packetName' | 'contentType'
+    ServiceApplicationPayload,
+    'packetName' | 'contentType'
   >;
   return { packetName, contentType, payload };
 }

@@ -1,12 +1,12 @@
-using Google.Protobuf;
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
+using Google.Protobuf;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Messaging;
-using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Locations;
@@ -24,7 +24,8 @@ internal sealed record ZLinkRelocationQueuedJob(
     internal bool IsJoinRecovery => FrozenRecord?.Head.Body.JoinRelocationSavedWork is not null;
 
     internal ZLinkServiceWireCodec.FrozenRecord RequireFrozenRecord() =>
-        FrozenRecord ?? throw new InvalidDataException("The queued relocation work has no frozen record.");
+        FrozenRecord
+        ?? throw new InvalidDataException("The queued relocation work has no frozen record.");
 
     internal ZLinkCanonicalRequestSourceFence? RequestSource { get; init; }
     internal ZLinkCanonicalAcceptedRequest? CanonicalRequest { get; init; }
@@ -554,13 +555,19 @@ internal static class ZLinkRelocationEnvelopeCodec
     )
     {
         if (expectedStream is not { } manifest)
-            throw new InvalidDataException("Canonical relocation requires its logical stream manifest.");
+            throw new InvalidDataException(
+                "Canonical relocation requires its logical stream manifest."
+            );
         var projection = new CanonicalStreamProjection();
         using var validator = new ServiceWireValidator.RelocationStreamValidator(
-            manifest.Length, manifest.Checksum, onRecord: projection.Add
+            manifest.Length,
+            manifest.Checksum,
+            onRecord: projection.Add
         );
         if ((validator.Push(encoded.Span) ?? validator.Finish()) is { } error)
-            throw new InvalidDataException($"Invalid relocation logical stream at {error.Field} ({error.Rule}).");
+            throw new InvalidDataException(
+                $"Invalid relocation logical stream at {error.Field} ({error.Rule})."
+            );
         return projection.Complete(inventoryDigest) with { CanonicalLogicalStream = new(encoded) };
     }
 
@@ -583,7 +590,9 @@ internal static class ZLinkRelocationEnvelopeCodec
         private Participant GetParticipant(ulong id) =>
             _participants.TryGetValue(id, out var participant)
                 ? participant
-                : throw new InvalidDataException("The relocation record participant is outside its inventory.");
+                : throw new InvalidDataException(
+                    "The relocation record participant is outside its inventory."
+                );
 
         internal void Add(
             Pb.RelocationRecordHeader header,
@@ -604,48 +613,69 @@ internal static class ZLinkRelocationEnvelopeCodec
                     _identity = ZLinkServiceWireCodec.ProjectRelocationObject(_root.Object);
                     break;
                 case Pb.RelocationRecordHeader.RecordOneofCase.ApplicationState:
-                    _participants.Add(header.ApplicationState.ParticipantId, new Participant(payload));
+                    _participants.Add(
+                        header.ApplicationState.ParticipantId,
+                        new Participant(payload)
+                    );
                     break;
                 case Pb.RelocationRecordHeader.RecordOneofCase.SavedWork:
                     var work = header.SavedWork;
-                    var frozen = new ZLinkServiceWireCodec.FrozenRecord(
-                        work.Record,
-                        payload
-                    );
-                    var job = ProjectSavedWork(work.Order, frozen, _identity!, out var operation) with
+                    var frozen = new ZLinkServiceWireCodec.FrozenRecord(work.Record, payload);
+                    var job = ProjectSavedWork(
+                        work.Order,
+                        frozen,
+                        _identity!,
+                        out var operation
+                    ) with
                     {
                         JoinRecovery = attachment.JoinRelocationSavedWorkPayload,
                     };
                     if (operation is { } exactOperation && !_operations.Add(exactOperation))
-                        throw new InvalidDataException("The relocation saved work contains a duplicate operation identity.");
+                        throw new InvalidDataException(
+                            "The relocation saved work contains a duplicate operation identity."
+                        );
                     GetParticipant(work.ParticipantId).Jobs.Add(job);
                     break;
                 case Pb.RelocationRecordHeader.RecordOneofCase.TimerRegistration:
                     var timer = header.TimerRegistration;
-                    GetParticipant(timer.ParticipantId).Timers.Add(timer.Name, new CanonicalTimerProjection(
-                        timer.Name,
-                        checked((long)timer.NextScheduledAtUnixMilliseconds),
-                        checked((long)timer.PeriodMilliseconds),
-                        timer.HandlerType,
-                        (byte)ZLinkServiceWireCodec.FromWireTimerOverrunPolicy(timer.OverrunPolicy),
-                        timer.MaxCatchUpTicks,
-                        timer.StopOnUnhandledException,
-                        timer.LastCompletedDeliveryIndex,
-                        timer.LastCompletedScheduledIndex,
-                        checked((long)timer.NextScheduledAtUnixMilliseconds)
-                    ));
+                    GetParticipant(timer.ParticipantId)
+                        .Timers.Add(
+                            timer.Name,
+                            new CanonicalTimerProjection(
+                                timer.Name,
+                                checked((long)timer.NextScheduledAtUnixMilliseconds),
+                                checked((long)timer.PeriodMilliseconds),
+                                timer.HandlerType,
+                                (byte)
+                                    ZLinkServiceWireCodec.FromWireTimerOverrunPolicy(
+                                        timer.OverrunPolicy
+                                    ),
+                                timer.MaxCatchUpTicks,
+                                timer.StopOnUnhandledException,
+                                timer.LastCompletedDeliveryIndex,
+                                timer.LastCompletedScheduledIndex,
+                                checked((long)timer.NextScheduledAtUnixMilliseconds)
+                            )
+                        );
                     break;
                 case Pb.RelocationRecordHeader.RecordOneofCase.PendingTimerTick:
                     var pending = header.PendingTimerTick;
-                    if (!GetParticipant(pending.ParticipantId).Timers.TryGetValue(pending.TimerName, out var registration))
-                        throw new InvalidDataException("The pending relocation timer registration is missing.");
-                    registration.AppendPendingTick(new(
-                        pending.Order,
-                        pending.DeliveryIndex,
-                        pending.ScheduledIndex,
-                        checked((long)pending.ScheduledAtUnixMilliseconds),
-                        pending.SkippedTicks
-                    ));
+                    if (
+                        !GetParticipant(pending.ParticipantId)
+                            .Timers.TryGetValue(pending.TimerName, out var registration)
+                    )
+                        throw new InvalidDataException(
+                            "The pending relocation timer registration is missing."
+                        );
+                    registration.AppendPendingTick(
+                        new(
+                            pending.Order,
+                            pending.DeliveryIndex,
+                            pending.ScheduledIndex,
+                            checked((long)pending.ScheduledAtUnixMilliseconds),
+                            pending.SkippedTicks
+                        )
+                    );
                     break;
                 case Pb.RelocationRecordHeader.RecordOneofCase.SessionBinding:
                     var binding = header.SessionBinding;
@@ -657,42 +687,64 @@ internal static class ZLinkRelocationEnvelopeCodec
         internal ZLinkRelocationEnvelope Complete(ReadOnlyMemory<byte> inventoryDigest)
         {
             if (_root is null || _identity is null || _participants.Count == 0)
-                throw new InvalidDataException("The relocation envelope identity or inventory is empty.");
+                throw new InvalidDataException(
+                    "The relocation envelope identity or inventory is empty."
+                );
 
             var objectKind = (ZLinkPlacementObjectKind)_identity.Kind;
             // Instance roots carry their owner generation through the Store inventory.
-            var ownerGeneration = objectKind == ZLinkPlacementObjectKind.InstanceSpot
-                ? 1UL
-                : _identity.ExpectedAuthorityOwnerGeneration;
+            var ownerGeneration =
+                objectKind == ZLinkPlacementObjectKind.InstanceSpot
+                    ? 1UL
+                    : _identity.ExpectedAuthorityOwnerGeneration;
             var authorityKey = objectKind switch
             {
-                ZLinkPlacementObjectKind.Actor => ZLinkAuthorityKeyCodec.EncodeActor(_identity.ObjectId),
+                ZLinkPlacementObjectKind.Actor => ZLinkAuthorityKeyCodec.EncodeActor(
+                    _identity.ObjectId
+                ),
                 ZLinkPlacementObjectKind.UserSpot or ZLinkPlacementObjectKind.InstanceSpot =>
                     ZLinkAuthorityKeyCodec.EncodeSpot(_identity.ObjectId),
                 _ => throw new InvalidDataException("The relocation object kind is invalid."),
             };
-            var participants = _participants.Select((entry, index) =>
-                new ZLinkRelocationParticipantEnvelope(
-                    index == 0 ? authorityKey : new($"{authorityKey.Value}#participant:{entry.Key}"),
-                    objectKind,
-                    _identity.ObjectGeneration,
-                    ownerGeneration,
-                    entry.Value.State,
-                    entry.Value.Jobs,
-                    entry.Value.Timers.Values.Select(static timer => timer.ToRelocationTimer()).ToArray(),
-                    RecoveryPayload: ReadOnlyMemory<byte>.Empty,
-                    CompletionPayload: ReadOnlyMemory<byte>.Empty
+            var participants = _participants
+                .Select(
+                    (entry, index) =>
+                        new ZLinkRelocationParticipantEnvelope(
+                            index == 0
+                                ? authorityKey
+                                : new($"{authorityKey.Value}#participant:{entry.Key}"),
+                            objectKind,
+                            _identity.ObjectGeneration,
+                            ownerGeneration,
+                            entry.Value.State,
+                            entry.Value.Jobs,
+                            entry
+                                .Value.Timers.Values.Select(static timer =>
+                                    timer.ToRelocationTimer()
+                                )
+                                .ToArray(),
+                            RecoveryPayload: ReadOnlyMemory<byte>.Empty,
+                            CompletionPayload: ReadOnlyMemory<byte>.Empty
+                        )
+                        {
+                            CanonicalParticipantId = entry.Key,
+                            SessionBinding = entry.Value.Binding,
+                        }
                 )
-                {
-                    CanonicalParticipantId = entry.Key,
-                    SessionBinding = entry.Value.Binding,
-                }).ToArray();
+                .ToArray();
             var digest = inventoryDigest.IsEmpty
                 ? new byte[System.Security.Cryptography.SHA256.HashSizeInBytes]
                 : inventoryDigest.ToArray();
             var relocation = _root.Relocation;
-            var fence = ZLinkAggregateInventory.RelocationFence(RelocationGuid(relocation.High, relocation.Low));
-            var result = new ZLinkRelocationEnvelope(fence.AggregateId, fence.AggregateGeneration, digest, participants)
+            var fence = ZLinkAggregateInventory.RelocationFence(
+                RelocationGuid(relocation.High, relocation.Low)
+            );
+            var result = new ZLinkRelocationEnvelope(
+                fence.AggregateId,
+                fence.AggregateGeneration,
+                digest,
+                participants
+            )
             {
                 CanonicalRelocationHigh = relocation.High,
                 CanonicalRelocationLow = relocation.Low,
@@ -722,8 +774,17 @@ internal static class ZLinkRelocationEnvelopeCodec
         header.PayloadLength = checked((ulong)payload.Length);
         if (projection is not null)
         {
-            if (ServiceWireValidator.ValidateRelocationRecordPayload(header, payload.Span, out var attachment) is { } error)
-                throw new InvalidDataException($"Invalid relocation record at {error.Field} ({error.Rule}).");
+            if (
+                ServiceWireValidator.ValidateRelocationRecordPayload(
+                    header,
+                    payload.Span,
+                    out var attachment
+                ) is
+                { } error
+            )
+                throw new InvalidDataException(
+                    $"Invalid relocation record at {error.Field} ({error.Rule})."
+                );
             projection.AddOwned(header, payload, attachment);
         }
         header.WriteDelimitedTo(stream);
@@ -740,57 +801,80 @@ internal static class ZLinkRelocationEnvelopeCodec
     {
         Span<byte> id = stackalloc byte[16];
         aggregateId.TryWriteBytes(id, bigEndian: true, out _);
-        WriteStreamRecord(stream, new()
-        {
-            Root = new()
+        WriteStreamRecord(
+            stream,
+            new()
             {
-                Relocation = new()
+                Root = new()
                 {
-                    High = BinaryPrimitives.ReadUInt64BigEndian(id[..8]),
-                    Low = BinaryPrimitives.ReadUInt64BigEndian(id[8..]),
+                    Relocation = new()
+                    {
+                        High = BinaryPrimitives.ReadUInt64BigEndian(id[..8]),
+                        Low = BinaryPrimitives.ReadUInt64BigEndian(id[8..]),
+                    },
+                    Object = ZLinkServiceWireCodec.ToWireRelocationObject(identity),
+                    ApplicationVersion = applicationVersion,
                 },
-                Object = ZLinkServiceWireCodec.ToWireRelocationObject(identity),
-                ApplicationVersion = applicationVersion,
             },
-        }, default, projection);
+            default,
+            projection
+        );
     }
 
     internal static void WriteStreamBinding(
-        Stream stream, ulong participantId, Pb.RelocationSessionBinding binding,
+        Stream stream,
+        ulong participantId,
+        Pb.RelocationSessionBinding binding,
         CanonicalStreamProjection? projection = null
     ) =>
-        WriteStreamRecord(stream, new()
-        {
-            SessionBinding = new()
+        WriteStreamRecord(
+            stream,
+            new()
             {
-                ParticipantId = participantId,
-                SessionOwnerNodeRid = binding.SessionOwnerNodeRid,
-                SessionOwnerNodeGeneration = binding.SessionOwnerNodeGeneration,
-                SessionOwnerId = binding.SessionOwnerId,
-                SessionOwnerLeaseGeneration = binding.SessionOwnerLeaseGeneration,
-                SessionRid = binding.SessionRid,
-                BindingGeneration = binding.BindingGeneration,
+                SessionBinding = new()
+                {
+                    ParticipantId = participantId,
+                    SessionOwnerNodeRid = binding.SessionOwnerNodeRid,
+                    SessionOwnerNodeGeneration = binding.SessionOwnerNodeGeneration,
+                    SessionOwnerId = binding.SessionOwnerId,
+                    SessionOwnerLeaseGeneration = binding.SessionOwnerLeaseGeneration,
+                    SessionRid = binding.SessionRid,
+                    BindingGeneration = binding.BindingGeneration,
+                },
             },
-        }, default, projection);
+            default,
+            projection
+        );
 
     internal static void WriteStreamSavedWork(
-        Stream stream, ulong participantId, ZLinkRelocationQueuedJob job,
+        Stream stream,
+        ulong participantId,
+        ZLinkRelocationQueuedJob job,
         CanonicalStreamProjection? projection = null
     )
     {
         var work = job.RequireFrozenRecord();
-        WriteStreamRecord(stream, new()
-        {
-            SavedWork = new() { ParticipantId = participantId, Order = job.AcceptedSequence, Record = work.Head },
-        }, work.Payload.GetValueOrDefault(), projection);
+        WriteStreamRecord(
+            stream,
+            new()
+            {
+                SavedWork = new()
+                {
+                    ParticipantId = participantId,
+                    Order = job.AcceptedSequence,
+                    Record = work.Head,
+                },
+            },
+            work.Payload.GetValueOrDefault(),
+            projection
+        );
     }
 
     internal static ZLinkRelocationQueuedJob ProjectSavedWork(
         ulong order,
         ZLinkServiceWireCodec.FrozenRecord work,
         ZLinkServiceWireCodec.RelocationObjectRecord identity
-    ) =>
-        ProjectSavedWork(order, work, identity, out _);
+    ) => ProjectSavedWork(order, work, identity, out _);
 
     private static ZLinkRelocationQueuedJob ProjectSavedWork(
         ulong order,
@@ -802,11 +886,37 @@ internal static class ZLinkRelocationEnvelopeCodec
         var head = work.Head;
         var (owner, lease, rid, generation, sourceSpot) = head.Source switch
         {
-            { Case1: { } source } => (source.SourceOwnerId, source.SourceOwnerLeaseGeneration, source.SourceNodeRid, source.SourceNodeGeneration, (string?)null),
-            { Case2: { } source } => (source.SourceOwnerId, source.SourceOwnerLeaseGeneration, source.SourceNodeRid, source.SourceNodeGeneration, source.SourceSpotId),
-            { Case3: { } source } => (source.SourceOwnerId, source.SourceOwnerLeaseGeneration, source.SourceNodeRid, source.SourceNodeGeneration, (string?)null),
-            { Case4: { } source } => (source.SourceOwnerId, source.SourceOwnerLeaseGeneration, source.SourceNodeRid, source.SourceNodeGeneration, (string?)null),
-            _ => throw new InvalidDataException("The relocation saved work source kind is invalid."),
+            { Case1: { } source } => (
+                source.SourceOwnerId,
+                source.SourceOwnerLeaseGeneration,
+                source.SourceNodeRid,
+                source.SourceNodeGeneration,
+                (string?)null
+            ),
+            { Case2: { } source } => (
+                source.SourceOwnerId,
+                source.SourceOwnerLeaseGeneration,
+                source.SourceNodeRid,
+                source.SourceNodeGeneration,
+                source.SourceSpotId
+            ),
+            { Case3: { } source } => (
+                source.SourceOwnerId,
+                source.SourceOwnerLeaseGeneration,
+                source.SourceNodeRid,
+                source.SourceNodeGeneration,
+                (string?)null
+            ),
+            { Case4: { } source } => (
+                source.SourceOwnerId,
+                source.SourceOwnerLeaseGeneration,
+                source.SourceNodeRid,
+                source.SourceNodeGeneration,
+                (string?)null
+            ),
+            _ => throw new InvalidDataException(
+                "The relocation saved work source kind is invalid."
+            ),
         };
         var sourceNode = RoutingId.From(rid.Span).ToHex();
         var high = head.OperationId?.High ?? 0;
@@ -817,36 +927,77 @@ internal static class ZLinkRelocationEnvelopeCodec
         var spot = head.Body.Case5?.TargetSpot ?? head.Body.Case6?.TargetSpot;
         var instance = head.Body.Case14;
         var ready = instance?.Route.Case1;
-        if (instance is not null &&
-            (ready is null || identity.Kind != (byte)ZLinkPlacementObjectKind.InstanceSpot
+        if (
+            instance is not null
+            && (
+                ready is null
+                || identity.Kind != (byte)ZLinkPlacementObjectKind.InstanceSpot
                 || ready.TargetSpotId != identity.ObjectId
-                || ready.Authority.ObjectGeneration != identity.ObjectGeneration))
-            throw new InvalidDataException("The accepted Instance Spot work addresses another incarnation.");
+                || ready.Authority.ObjectGeneration != identity.ObjectGeneration
+            )
+        )
+            throw new InvalidDataException(
+                "The accepted Instance Spot work addresses another incarnation."
+            );
         if (actor is null && spot is null && ready is null)
             return job;
 
-        var descriptor = head.Body.Case9?.PayloadDescriptor ?? head.Body.Case10?.PayloadDescriptor
-            ?? head.Body.Case5?.PayloadDescriptor ?? head.Body.Case6?.PayloadDescriptor
+        var descriptor =
+            head.Body.Case9?.PayloadDescriptor
+            ?? head.Body.Case10?.PayloadDescriptor
+            ?? head.Body.Case5?.PayloadDescriptor
+            ?? head.Body.Case6?.PayloadDescriptor
             ?? instance!.PayloadDescriptor;
         var targetId = actor?.ActorId ?? spot?.SpotId ?? ready!.TargetSpotId;
-        var targetGeneration = actor?.ActorObjectGeneration ?? spot?.SpotObjectGeneration ?? ready!.Authority.ObjectGeneration;
+        var targetGeneration =
+            actor?.ActorObjectGeneration
+            ?? spot?.SpotObjectGeneration
+            ?? ready!.Authority.ObjectGeneration;
         var targetRid = actor?.TargetNodeRid ?? spot?.TargetNodeRid ?? ready!.TargetNodeRid;
-        var targetNodeGeneration = actor?.TargetNodeGeneration ?? spot?.TargetNodeGeneration ?? ready!.TargetNodeGeneration;
-        var targetOwnerGeneration = actor?.ExpectedAuthorityOwnerGeneration ?? spot?.ExpectedAuthorityOwnerGeneration ?? ready!.Authority.AuthorityOwnerGeneration;
-        var targetLease = actor?.ExpectedOwnerLeaseGeneration ?? spot?.ExpectedOwnerLeaseGeneration ?? ready!.Authority.LeaseGeneration;
-        var reply = head.ReplyRoute?.Case3?.ReplyRouteId
+        var targetNodeGeneration =
+            actor?.TargetNodeGeneration
+            ?? spot?.TargetNodeGeneration
+            ?? ready!.TargetNodeGeneration;
+        var targetOwnerGeneration =
+            actor?.ExpectedAuthorityOwnerGeneration
+            ?? spot?.ExpectedAuthorityOwnerGeneration
+            ?? ready!.Authority.AuthorityOwnerGeneration;
+        var targetLease =
+            actor?.ExpectedOwnerLeaseGeneration
+            ?? spot?.ExpectedOwnerLeaseGeneration
+            ?? ready!.Authority.LeaseGeneration;
+        var reply =
+            head.ReplyRoute?.Case3?.ReplyRouteId
             ?? head.ReplyRoute?.Case4?.ReplyRouteId
             ?? head.ReplyRoute?.Case5?.ReplyRouteId
             ?? 0;
-        var requestSource = new ZLinkCanonicalRequestSourceFence(owner, lease, sourceNode, generation);
+        var requestSource = new ZLinkCanonicalRequestSourceFence(
+            owner,
+            lease,
+            sourceNode,
+            generation
+        );
         return job with
         {
             RequestSource = requestSource,
             CanonicalRequest = new(
-                requestSource, sourceSpot, high, low, reply, targetId, targetGeneration,
-                RoutingId.From(targetRid.Span).ToHex(), targetNodeGeneration, targetOwnerGeneration,
-                targetLease, head.Metadata,
-                new(descriptor.PacketName, descriptor.ContentType, work.Payload.GetValueOrDefault()),
+                requestSource,
+                sourceSpot,
+                high,
+                low,
+                reply,
+                targetId,
+                targetGeneration,
+                RoutingId.From(targetRid.Span).ToHex(),
+                targetNodeGeneration,
+                targetOwnerGeneration,
+                targetLease,
+                head.Metadata,
+                new(
+                    descriptor.PacketName,
+                    descriptor.ContentType,
+                    work.Payload.GetValueOrDefault()
+                ),
                 ready?.InstanceIntent ?? false
             ),
         };

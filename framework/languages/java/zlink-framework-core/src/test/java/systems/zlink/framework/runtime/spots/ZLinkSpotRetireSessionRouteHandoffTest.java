@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
-import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -38,6 +36,7 @@ import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
@@ -54,6 +53,8 @@ import systems.zlink.framework.streams.ZLinkSession;
 import systems.zlink.framework.streams.ZLinkSessionContext;
 import systems.zlink.framework.streams.ZLinkStreamError;
 import systems.zlink.framework.testsupport.ZLinkProgressClearGate;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.lang.reflect.Proxy;
 import java.net.Socket;
@@ -353,42 +354,77 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                 var readyReply = new AtomicReference<ServiceWireV1.ServiceRecord>();
                 var sourceMachine = new AtomicReference<ZLinkCanonicalRelocationStateMachine>();
                 var targetMachine = new AtomicReference<ZLinkCanonicalRelocationStateMachine>();
-                sourceMachine.set(new ZLinkCanonicalRelocationStateMachine(
-                        relocationNode(sourceDescriptor.rid(), sourceDescriptor.lifecycleGeneration(),
-                                targetMachine, readyReply),
-                        MESH, SPOT_ID, repository, sourceCoordinator, endpoint));
-                targetMachine.set(new ZLinkCanonicalRelocationStateMachine(
-                        relocationNode(TARGET_RID, targetDescriptor.lifecycleGeneration(),
-                                sourceMachine, readyReply),
-                        MESH, SPOT_ID, repository, targetCoordinator, endpoint));
-                sourceMachine.get()
-                        .stage(TARGET_RID, request, Duration.ofSeconds(10), Instant.now().plusSeconds(10))
+                sourceMachine.set(
+                        new ZLinkCanonicalRelocationStateMachine(
+                                relocationNode(
+                                        sourceDescriptor.rid(),
+                                        sourceDescriptor.lifecycleGeneration(),
+                                        targetMachine,
+                                        readyReply),
+                                MESH,
+                                SPOT_ID,
+                                repository,
+                                sourceCoordinator,
+                                endpoint));
+                targetMachine.set(
+                        new ZLinkCanonicalRelocationStateMachine(
+                                relocationNode(
+                                        TARGET_RID,
+                                        targetDescriptor.lifecycleGeneration(),
+                                        sourceMachine,
+                                        readyReply),
+                                MESH,
+                                SPOT_ID,
+                                repository,
+                                targetCoordinator,
+                                endpoint));
+                sourceMachine
+                        .get()
+                        .stage(
+                                TARGET_RID,
+                                request,
+                                Duration.ofSeconds(10),
+                                Instant.now().plusSeconds(10))
                         .toCompletableFuture()
                         .get(10, TimeUnit.SECONDS);
                 var ready = readyReply.get();
                 assertNotNull(ready, "target stage must return READY");
-                assertEquals(ServiceWireV1.ServiceRecord.CommandCase.RELOCATION_READY, ready.getCommandCase());
-                var readyFence = ZLinkCanonicalRelocationProtocol.projectReady(ready.getRelocationReady());
+                assertEquals(
+                        ServiceWireV1.ServiceRecord.CommandCase.RELOCATION_READY,
+                        ready.getCommandCase());
+                var readyFence =
+                        ZLinkCanonicalRelocationProtocol.projectReady(ready.getRelocationReady());
                 assertEquals(request.fence().aggregateId(), readyFence.id());
-                assertEquals(request.fence().aggregateGeneration(), readyFence.targetAttemptGeneration());
+                assertEquals(
+                        request.fence().aggregateGeneration(),
+                        readyFence.targetAttemptGeneration());
                 assertEquals(TARGET_RID, readyFence.target().nodeRid());
-                assertEquals(targetDescriptor.lifecycleGeneration(), readyFence.target().nodeGeneration());
+                assertEquals(
+                        targetDescriptor.lifecycleGeneration(),
+                        readyFence.target().nodeGeneration());
 
                 prepared.relayCapturedIngress(sourceMachine.get(), Duration.ofSeconds(3))
                         .toCompletableFuture()
                         .get(10, TimeUnit.SECONDS);
-                sourceMachine.get().publish(TARGET_RID, request.fence(), Duration.ofSeconds(10))
+                sourceMachine
+                        .get()
+                        .publish(TARGET_RID, request.fence(), Duration.ofSeconds(10))
                         .toCompletableFuture()
                         .get(10, TimeUnit.SECONDS);
                 targetCommitted.set(true);
                 // CUTOVER is one-way. The published authority carries the commit result.
-                var committed = assertInstanceOf(ZLinkAuthoritySnapshot.class,
-                        repository.read(ZLinkAuthorityKeyCodec.spot(SPOT_ID), NEVER)
-                                .toCompletableFuture().get(10, TimeUnit.SECONDS));
+                var committed =
+                        assertInstanceOf(
+                                ZLinkAuthoritySnapshot.class,
+                                repository
+                                        .read(ZLinkAuthorityKeyCodec.spot(SPOT_ID), NEVER)
+                                        .toCompletableFuture()
+                                        .get(10, TimeUnit.SECONDS));
                 assertEquals(targetOwner.ownerId(), committed.ownerId());
                 assertEquals(targetOwner.leaseGeneration(), committed.ownerLeaseGeneration());
                 assertEquals(TARGET_RID, committed.allocation().descriptor().rid());
-                assertEquals(targetDescriptor.lifecycleGeneration(),
+                assertEquals(
+                        targetDescriptor.lifecycleGeneration(),
                         committed.allocation().descriptorLifecycleGeneration());
                 assertEquals(2, routes.size());
                 assertEquals(
@@ -397,9 +433,12 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                 .map(value -> value.command().actor().actorId())
                                 .collect(Collectors.toSet()));
 
-                var routeFences = request.sessionRoutes().stream()
-                        .collect(Collectors.toMap(ZLinkSpotRetireControl.SessionRouteFence::actorId,
-                                Function.identity()));
+                var routeFences =
+                        request.sessionRoutes().stream()
+                                .collect(
+                                        Collectors.toMap(
+                                                ZLinkSpotRetireControl.SessionRouteFence::actorId,
+                                                Function.identity()));
                 var participantOrder = List.of(FIRST_ACTOR_ID, SECOND_ACTOR_ID);
                 for (int index = 0; index < participantOrder.size(); index++) {
                     var expected = routeFences.get(participantOrder.get(index));
@@ -588,7 +627,9 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                         new Class<?>[] {ZLinkInternalMeshNode.class},
                         (proxy, method, arguments) -> {
                             if (method.getName().equals("sealSessionRelocation")) {
-                                var seal = (ZLinkServiceM6BWireCodec.SessionRelocationSeal) arguments[1];
+                                var seal =
+                                        (ZLinkServiceM6BWireCodec.SessionRelocationSeal)
+                                                arguments[1];
                                 if (sessionHost != null) {
                                     sealCommands.add(seal);
                                     if (dropSecondSeal && sealCommands.size() == 2) {
@@ -616,14 +657,15 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                 var reply =
                                         ZLinkServiceM6BWireCodec.SessionRelocationSealed.replyTo(
                                                 seal,
-                                                ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED);
+                                                ServiceWireV1.SessionSealResult
+                                                        .SESSION_SEAL_RESULT_SEALED);
                                 seals.add(reply);
-                                return CompletableFuture.completedFuture(
-                                        reply);
+                                return CompletableFuture.completedFuture(reply);
                             }
                             if (method.getName().equals("sendSessionRelocationRoute")) {
                                 var route =
-                                        (ZLinkServiceM6BWireCodec.SessionRelocationRoute) arguments[1];
+                                        (ZLinkServiceM6BWireCodec.SessionRelocationRoute)
+                                                arguments[1];
                                 routes.add(new SubmittedRoute((RoutingId) arguments[0], route));
                                 if (sessionHost != null) {
                                     return beforeAbort
@@ -655,31 +697,64 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
     }
 
     private static ZLinkInternalMeshNode relocationNode(
-            RoutingId localRid, long generation,
+            RoutingId localRid,
+            long generation,
             AtomicReference<ZLinkCanonicalRelocationStateMachine> remote,
             AtomicReference<ServiceWireV1.ServiceRecord> readyReply) {
-        MeshNodeStatus status = new MeshNodeStatus(MeshNodeState.READY, localRid, MESH, "",
-                generation, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0);
-        return (ZLinkInternalMeshNode) Proxy.newProxyInstance(
-                ZLinkInternalMeshNode.class.getClassLoader(),
-                new Class<?>[] {ZLinkInternalMeshNode.class},
-                (proxy, method, arguments) -> switch (method.getName()) {
-                    case "status" -> status;
-                    case "observePeerRoute" -> new ZLinkInternalMeshNode.PeerRouteObservation(1, true);
-                    case "secureSessionOwnerRoute" -> CompletableFuture.completedFuture(null);
-                    case "requestCanonicalRelocationPrepare" -> {
-                        var pending = remote.get().claimPrepare(
-                                localRid, 1L, (ServiceWireV1.RelocationPrepare) arguments[1], null);
-                        ((CompletableFuture<?>) arguments[3]).complete(null);
-                        yield pending.thenApply(reply -> {
-                            readyReply.set(reply);
-                            return reply;
-                        });
-                    }
-                    case "sendCanonicalRelocationControl" -> ZLinkCanonicalRelocationProtocolTest.deliverControl(
-                            remote.get(), localRid, ZLinkCanonicalRelocationProtocolTest.wireFrames(arguments));
-                    default -> throw new UnsupportedOperationException(method.getName());
-                });
+        MeshNodeStatus status =
+                new MeshNodeStatus(
+                        MeshNodeState.READY,
+                        localRid,
+                        MESH,
+                        "",
+                        generation,
+                        1,
+                        0,
+                        1,
+                        1,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0);
+        return (ZLinkInternalMeshNode)
+                Proxy.newProxyInstance(
+                        ZLinkInternalMeshNode.class.getClassLoader(),
+                        new Class<?>[] {ZLinkInternalMeshNode.class},
+                        (proxy, method, arguments) ->
+                                switch (method.getName()) {
+                                    case "status" -> status;
+                                    case "observePeerRoute" ->
+                                            new ZLinkInternalMeshNode.PeerRouteObservation(1, true);
+                                    case "secureSessionOwnerRoute" ->
+                                            CompletableFuture.completedFuture(null);
+                                    case "requestCanonicalRelocationPrepare" -> {
+                                        var pending =
+                                                remote.get()
+                                                        .claimPrepare(
+                                                                localRid,
+                                                                1L,
+                                                                (ServiceWireV1.RelocationPrepare)
+                                                                        arguments[1],
+                                                                null);
+                                        ((CompletableFuture<?>) arguments[3]).complete(null);
+                                        yield pending.thenApply(
+                                                reply -> {
+                                                    readyReply.set(reply);
+                                                    return reply;
+                                                });
+                                    }
+                                    case "sendCanonicalRelocationControl" ->
+                                            ZLinkCanonicalRelocationProtocolTest.deliverControl(
+                                                    remote.get(),
+                                                    localRid,
+                                                    ZLinkCanonicalRelocationProtocolTest.wireFrames(
+                                                            arguments));
+                                    default ->
+                                            throw new UnsupportedOperationException(
+                                                    method.getName());
+                                });
     }
 
     private static final class TestStagingBackend implements StagingBackend {

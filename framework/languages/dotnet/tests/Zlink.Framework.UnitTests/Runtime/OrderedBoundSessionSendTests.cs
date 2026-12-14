@@ -1,10 +1,7 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
-using Zlink.Framework.Runtime.Actors;
-using Google.Protobuf;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
-using Zlink.Framework.Runtime.Service;
 using System.Threading.Channels;
+using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Systems.Zlink.Stream.Connector.Contracts;
@@ -14,10 +11,13 @@ using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Dispatch;
 using Zlink.Framework.Contracts.Handlers;
 using Zlink.Framework.Contracts.Spots;
+using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.BoundSessionDisconnect;
 
@@ -126,8 +126,11 @@ public sealed class OrderedBoundSessionSendTests
             // This send follows the stale relay on the same connection and Actor tail.
             await actor.Send(new OrderedSend(3)).Async();
             Assert.Equal(3, await probe.Handled.Reader.ReadAsync(token));
-            var terminal = await actor.Request(new OrderedRequest(4))
-                .Async<OrderedReply>().AsTask().WaitAsync(token);
+            var terminal = await actor
+                .Request(new OrderedRequest(4))
+                .Async<OrderedReply>()
+                .AsTask()
+                .WaitAsync(token);
             Assert.Equal(4, terminal.Number);
         }
         finally
@@ -137,6 +140,7 @@ public sealed class OrderedBoundSessionSendTests
             await owner.StopAsync();
         }
     }
+
     [Theory]
     [InlineData("authority")]
     [InlineData("lease")]
@@ -144,113 +148,169 @@ public sealed class OrderedBoundSessionSendTests
     [InlineData("hop")]
     public async Task ActorRequest_RejectsInvalidRouteFence(string mismatch)
     {
-        await WithActorRouteAsync(async (target, source, actor, route, token) =>
-        {
-            var operationId = source.AllocateOperationId();
-            using var header = RequestHeader();
-            using var payload = Message.From("{}");
-            var parts = new[] { header, payload };
-            var wire = CreateRequest(actor, route, operationId, parts, tail: null);
-            var fence = wire.ActorRequest.TargetActor;
-            switch (mismatch)
+        await WithActorRouteAsync(
+            async (target, source, actor, route, token) =>
             {
-                case "authority":
-                    fence.ExpectedAuthorityOwnerGeneration++;
-                    break;
-                case "lease":
-                    fence.ExpectedOwnerLeaseGeneration++;
-                    break;
-                case "initial-node":
-                    wire.ActorRequest.MessageFollowHopCount = 0;
-                    fence.TargetNodeGeneration ^= 1UL << 63;
-                    break;
-                case "hop":
-                    wire.ActorRequest.MessageFollowHopCount = 9;
-                    break;
-            }
+                var operationId = source.AllocateOperationId();
+                using var header = RequestHeader();
+                using var payload = Message.From("{}");
+                var parts = new[] { header, payload };
+                var wire = CreateRequest(actor, route, operationId, parts, tail: null);
+                var fence = wire.ActorRequest.TargetActor;
+                switch (mismatch)
+                {
+                    case "authority":
+                        fence.ExpectedAuthorityOwnerGeneration++;
+                        break;
+                    case "lease":
+                        fence.ExpectedOwnerLeaseGeneration++;
+                        break;
+                    case "initial-node":
+                        wire.ActorRequest.MessageFollowHopCount = 0;
+                        fence.TargetNodeGeneration ^= 1UL << 63;
+                        break;
+                    case "hop":
+                        wire.ActorRequest.MessageFollowHopCount = 9;
+                        break;
+                }
 
-            var reply = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            await source.SubmitActorPacketAsync(
-                target.RoutingId, route.TargetNodeGeneration, wire, parts,
-                operationId.Low, TimeSpan.FromSeconds(2),
-                (_, error) => { reply.TrySetResult(error); return ValueTask.CompletedTask; }, token
-            );
-            var failure = Assert.IsType<ZLinkRequestTerminalException>(await reply.Task.WaitAsync(token));
-            Assert.Equal(
-                mismatch == "hop" ? RequestResult.ProtocolError : RequestResult.Conflict,
-                failure.Result
-            );
-        });
+                var reply = new TaskCompletionSource<Exception?>(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                await source.SubmitActorPacketAsync(
+                    target.RoutingId,
+                    route.TargetNodeGeneration,
+                    wire,
+                    parts,
+                    operationId.Low,
+                    TimeSpan.FromSeconds(2),
+                    (_, error) =>
+                    {
+                        reply.TrySetResult(error);
+                        return ValueTask.CompletedTask;
+                    },
+                    token
+                );
+                var failure = Assert.IsType<ZLinkRequestTerminalException>(
+                    await reply.Task.WaitAsync(token)
+                );
+                Assert.Equal(
+                    mismatch == "hop" ? RequestResult.ProtocolError : RequestResult.Conflict,
+                    failure.Result
+                );
+            }
+        );
     }
 
     [Fact]
     public async Task ActorRequest_RejectsStalePeerLifecycleAndWrongBoundSessionRid()
     {
-        await WithActorRouteAsync(async (target, source, actor, route, token) =>
-        {
-            var failureFlow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var listener = new ActivityListener
+        await WithActorRouteAsync(
+            async (target, source, actor, route, token) =>
             {
-                ShouldListenTo = static activitySource => activitySource.Name == "Zlink.Framework",
-                Sample = static (ref ActivityCreationOptions<ActivityContext> _) =>
-                    ActivitySamplingResult.AllData,
-                ActivityStopped = activity =>
+                var failureFlow = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                using var listener = new ActivityListener
                 {
-                    if (activity.OperationName == "zlink.dispatch_error"
-                        && Equals(activity.GetTagItem("actor_id"), actor.ActorId)
-                        && Equals(activity.GetTagItem("reason"), "stale_target")
-                        && activity.GetTagItem("error_message") is string message
-                        && message.Contains("session relay authority identity is stale", StringComparison.Ordinal))
-                        failureFlow.TrySetResult();
-                },
-            };
-            ActivitySource.AddActivityListener(listener);
+                    ShouldListenTo = static activitySource =>
+                        activitySource.Name == "Zlink.Framework",
+                    Sample = static (ref ActivityCreationOptions<ActivityContext> _) =>
+                        ActivitySamplingResult.AllData,
+                    ActivityStopped = activity =>
+                    {
+                        if (
+                            activity.OperationName == "zlink.dispatch_error"
+                            && Equals(activity.GetTagItem("actor_id"), actor.ActorId)
+                            && Equals(activity.GetTagItem("reason"), "stale_target")
+                            && activity.GetTagItem("error_message") is string message
+                            && message.Contains(
+                                "session relay authority identity is stale",
+                                StringComparison.Ordinal
+                            )
+                        )
+                            failureFlow.TrySetResult();
+                    },
+                };
+                ActivitySource.AddActivityListener(listener);
 
-            var operationId = source.AllocateOperationId();
-            using var header = RequestHeader();
-            using var body = Message.From("{}");
-            var parts = new[] { header, body };
-            var wire = CreateRequest(actor, route, operationId, parts, new()
-            {
-                SourceSessionRid = ByteString.CopyFromUtf8("wrong-session"),
-                SourceBindingGeneration = 1,
-                SourceSessionSequence = 1,
-            });
-            wire.ActorRequest.MessageFollowHopCount = 0;
-            var stalePeer = await Assert.ThrowsAsync<ZlinkSubmitException>(() =>
-                source.SubmitActorPacketAsync(
-                    target.RoutingId, route.TargetNodeGeneration ^ 1UL << 63, wire,
-                    parts, operationId.Low, TimeSpan.FromSeconds(2), null, token
-                ).AsTask()
-            );
-            Assert.Equal(ZlinkSubmitException.ErrorCode.NotConnected, stalePeer.Result);
+                var operationId = source.AllocateOperationId();
+                using var header = RequestHeader();
+                using var body = Message.From("{}");
+                var parts = new[] { header, body };
+                var wire = CreateRequest(
+                    actor,
+                    route,
+                    operationId,
+                    parts,
+                    new()
+                    {
+                        SourceSessionRid = ByteString.CopyFromUtf8("wrong-session"),
+                        SourceBindingGeneration = 1,
+                        SourceSessionSequence = 1,
+                    }
+                );
+                wire.ActorRequest.MessageFollowHopCount = 0;
+                var stalePeer = await Assert.ThrowsAsync<ZlinkSubmitException>(() =>
+                    source
+                        .SubmitActorPacketAsync(
+                            target.RoutingId,
+                            route.TargetNodeGeneration ^ 1UL << 63,
+                            wire,
+                            parts,
+                            operationId.Low,
+                            TimeSpan.FromSeconds(2),
+                            null,
+                            token
+                        )
+                        .AsTask()
+                );
+                Assert.Equal(ZlinkSubmitException.ErrorCode.NotConnected, stalePeer.Result);
 
-            var reply = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            await source.SubmitActorPacketAsync(
-                target.RoutingId, route.TargetNodeGeneration, wire, parts,
-                operationId.Low, TimeSpan.FromSeconds(2),
-                (frame, error) =>
-                {
-                    if (error is null)
-                        reply.TrySetResult(frame);
-                    else
-                        reply.TrySetException(error);
-                    return ValueTask.CompletedTask;
-                }, token
-            );
-            var frame = Assert.IsType<byte[]>(await reply.Task.WaitAsync(token));
-            Assert.Equal(ZlinkStreamMessageKind.Error,
-                ZLinkStreamProtocolDefaults.DecodeHeader(
-                    frame.AsMemory(6, BinaryPrimitives.ReadUInt16BigEndian(frame))
-                ).Kind);
-            Assert.Contains("unavailable", System.Text.Encoding.UTF8.GetString(frame));
-            await failureFlow.Task.WaitAsync(token);
-        });
+                var reply = new TaskCompletionSource<byte[]?>(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                await source.SubmitActorPacketAsync(
+                    target.RoutingId,
+                    route.TargetNodeGeneration,
+                    wire,
+                    parts,
+                    operationId.Low,
+                    TimeSpan.FromSeconds(2),
+                    (frame, error) =>
+                    {
+                        if (error is null)
+                            reply.TrySetResult(frame);
+                        else
+                            reply.TrySetException(error);
+                        return ValueTask.CompletedTask;
+                    },
+                    token
+                );
+                var frame = Assert.IsType<byte[]>(await reply.Task.WaitAsync(token));
+                Assert.Equal(
+                    ZlinkStreamMessageKind.Error,
+                    ZLinkStreamProtocolDefaults
+                        .DecodeHeader(
+                            frame.AsMemory(6, BinaryPrimitives.ReadUInt16BigEndian(frame))
+                        )
+                        .Kind
+                );
+                Assert.Contains("unavailable", System.Text.Encoding.UTF8.GetString(frame));
+                await failureFlow.Task.WaitAsync(token);
+            }
+        );
     }
 
     private static async Task WithActorRouteAsync(
-        Func<IZLinkBackendSpotNode, IZLinkBackendSpotNode, ActorRef, ZLinkActorBoundSession,
-            CancellationToken, Task> verify
+        Func<
+            IZLinkBackendSpotNode,
+            IZLinkBackendSpotNode,
+            ActorRef,
+            ZLinkActorBoundSession,
+            CancellationToken,
+            Task
+        > verify
     )
     {
         var locations = new ZLinkInMemoryProviderLocationStore();
@@ -262,11 +322,17 @@ public sealed class OrderedBoundSessionSendTests
         try
         {
             var actorId = $"actor-wire:{Guid.NewGuid()}";
-            var created = Assert.IsType<ZLinkActorCreateResult.Created>(await owner.Services
-                .GetRequiredService<IZLinkActorManager>().GetOrCreate(actorId, "actor")
-                .InMesh("disconnect").Async(token));
-            var endpoint = gateway.Services.GetRequiredService<IZLinkFrameworkRuntime>()
-                .GetListenerStatus(ZLinkListenerKind.Stream, "clients").Endpoint;
+            var created = Assert.IsType<ZLinkActorCreateResult.Created>(
+                await owner
+                    .Services.GetRequiredService<IZLinkActorManager>()
+                    .GetOrCreate(actorId, "actor")
+                    .InMesh("disconnect")
+                    .Async(token)
+            );
+            var endpoint = gateway
+                .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+                .GetListenerStatus(ZLinkListenerKind.Stream, "clients")
+                .Endpoint;
             await using var client = ZlinkStreamConnectorFactory.Create(
                 new() { Endpoint = new(endpoint), DispatchMode = ZlinkStreamDispatchMode.Immediate }
             );
@@ -275,8 +341,10 @@ public sealed class OrderedBoundSessionSendTests
             var runtime = owner.Services.GetRequiredService<ZLinkFrameworkRuntime>();
             Assert.True(runtime.TryGetActorBoundSessionForOutbound(actorId, out var route));
             var target = runtime.GetMeshNodeRuntime("disconnect").Node;
-            var source = gateway.Services.GetRequiredService<ZLinkFrameworkRuntime>()
-                .GetMeshNodeRuntime("disconnect").Node;
+            var source = gateway
+                .Services.GetRequiredService<ZLinkFrameworkRuntime>()
+                .GetMeshNodeRuntime("disconnect")
+                .Node;
             await verify(target, source, created.Actor, route, token);
         }
         finally
@@ -286,21 +354,44 @@ public sealed class OrderedBoundSessionSendTests
         }
     }
 
-    private static Message RequestHeader() => Message.From(ZLinkStreamProtocolDefaults.EncodeHeader(
-        new ZlinkStreamHeader(ZlinkStreamMessageKind.Request, ZlinkStreamCodec.Json,
-            ZlinkStreamHeaderFlags.HasRequestSeq, new(1), nameof(OrderedSend), ZlinkStreamMetadata.Empty)
-    ));
+    private static Message RequestHeader() =>
+        Message.From(
+            ZLinkStreamProtocolDefaults.EncodeHeader(
+                new ZlinkStreamHeader(
+                    ZlinkStreamMessageKind.Request,
+                    ZlinkStreamCodec.Json,
+                    ZlinkStreamHeaderFlags.HasRequestSeq,
+                    new(1),
+                    nameof(OrderedSend),
+                    ZlinkStreamMetadata.Empty
+                )
+            )
+        );
 
     private static Pb.ServiceRecord CreateRequest(
-        ActorRef actor, ZLinkActorBoundSession route, MeshOperationId operationId,
-        IReadOnlyList<Message> parts, Pb.BoundSessionTail? tail
-    ) => ZLinkServiceWireCodec.CreateActorRecord(
-        true, operationId.Low, operationId, actor, route.TargetNodeGeneration,
-        route.AuthorityOwnerGeneration, route.OwnerLeaseGeneration,
-        ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(parts), 1, tail
-    );
+        ActorRef actor,
+        ZLinkActorBoundSession route,
+        MeshOperationId operationId,
+        IReadOnlyList<Message> parts,
+        Pb.BoundSessionTail? tail
+    ) =>
+        ZLinkServiceWireCodec.CreateActorRecord(
+            true,
+            operationId.Low,
+            operationId,
+            actor,
+            route.TargetNodeGeneration,
+            route.AuthorityOwnerGeneration,
+            route.OwnerLeaseGeneration,
+            ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(parts),
+            1,
+            tail
+        );
 
-    private static IHost BuildOwner(ZLinkInMemoryProviderLocationStore locations, OrderedSendProbe probe)
+    private static IHost BuildOwner(
+        ZLinkInMemoryProviderLocationStore locations,
+        OrderedSendProbe probe
+    )
     {
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton(probe);
@@ -322,7 +413,6 @@ public sealed class OrderedBoundSessionSendTests
         });
         return builder.Build();
     }
-
 }
 
 public sealed record OrderedSend(int Number);
@@ -333,8 +423,10 @@ public sealed record OrderedReply(int Number);
 
 public sealed class OrderedSendProbe
 {
-    internal TaskCompletionSource FirstStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    internal TaskCompletionSource ReleaseFirst { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource FirstStarted { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource ReleaseFirst { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Channel<int> Handled { get; } = Channel.CreateUnbounded<int>();
 }
 
@@ -377,7 +469,6 @@ public sealed class OrderedSendHandler(OrderedSendProbe probe)
         probe.Handled.Writer.TryWrite(message.Number);
     }
 }
-
 
 public sealed class OrderedRequestHandler
     : IZLinkEntrySpotActorRequestHandler<OrderedSendEntry, DActor, OrderedRequest, OrderedReply>

@@ -214,10 +214,9 @@ public sealed record DeliverZoneStateMsg(
 public sealed record DeliverZoneChangedMsg(string PlayerId, string ZoneId);
 
 /// <summary>
-/// Zone spot -> player actor. Bots receive no instance of this message because they
-/// do not have a bound client session.
+/// Zone spot -> player actor. ZoneId identifies the sending zone.
 /// </summary>
-public sealed record DeliverWorldAnnounceMsg(string AnnouncementId, string Text);
+public sealed record DeliverWorldAnnounceMsg(string AnnouncementId, string Text, string ZoneId);
 
 /// <summary>
 /// Runner-only Actor request used after relocation to verify that Message Follow

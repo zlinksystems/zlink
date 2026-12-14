@@ -1,6 +1,6 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Backend.Contracts;
 
@@ -333,11 +333,7 @@ internal readonly record struct ZLinkBackendSocketMonitorEvent(
 internal interface IZLinkBackendBoundSessionClose
 {
     void SetBoundSessionCloseHandler(
-        Func<
-            Pb.BoundSessionClose,
-            CancellationToken,
-            ValueTask
-        > handler
+        Func<Pb.BoundSessionClose, CancellationToken, ValueTask> handler
     );
     ValueTask CloseBoundSessionAsync(
         Pb.BoundSessionClose request,
@@ -361,6 +357,25 @@ internal interface IZLinkBackendBoundSessionBind
     ValueTask<Pb.RequestSpecificTail.Types.Case3?> BindBoundSessionAsync(
         Pb.BoundSessionBind request,
         TimeSpan timeout,
+        CancellationToken cancellationToken
+    );
+}
+
+internal interface IZLinkBackendBoundSessionSend
+{
+    void SetBoundSessionSendHandler(
+        Func<RoutingId, Pb.BoundSessionSend, byte[], ValueTask> handler
+    );
+    SubmitResult SendBoundSession(
+        RoutingId sessionNodeRid,
+        Pb.BoundSessionSend record,
+        byte[] frame,
+        CancellationToken cancellationToken
+    );
+    ValueTask SendBoundSessionAsync(
+        RoutingId sessionNodeRid,
+        Pb.BoundSessionSend record,
+        byte[] frame,
         CancellationToken cancellationToken
     );
 }

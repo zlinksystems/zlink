@@ -117,12 +117,14 @@ TEST_P (NewOwnerRecoveryTest, SourceDescriptorAndLeaseDoNotOwnTargetCommit)
         if (!reservation)
             return authority_snapshot_t{};
         const auto committed =
-          repository.commit ({request.key, reservation->fence,
-                              kind == placement_object_kind_t::actor
-                                ? ready_actor_record (request.key.global_id, request.intent.stable_type,
-                                                      "source-entry", source_placement)
-                                : spot_authority_fixture (request, false)})
-            .result ().value ();
+          repository
+            .commit ({request.key, reservation->fence,
+                      kind == placement_object_kind_t::actor
+                        ? ready_actor_record (request.key.global_id, request.intent.stable_type,
+                                              "source-entry", source_placement)
+                        : spot_authority_fixture (request, false)})
+            .result ()
+            .value ();
         const auto *ready = std::get_if<object_committed_t> (&committed);
         EXPECT_NE (ready, nullptr);
         return ready ? ready->ready : authority_snapshot_t{};
@@ -149,11 +151,12 @@ TEST_P (NewOwnerRecoveryTest, SourceDescriptorAndLeaseDoNotOwnTargetCommit)
         request.aggregate_generation = 1;
         request.participants = {
           {actor_authority_key ("actor"), actor.store_version,
-           authority_generation_transition_t::new_owner, ready_actor_record ("actor", "player", "target-entry", target_placement)},
+           authority_generation_transition_t::new_owner,
+           ready_actor_record ("actor", "player", "target-entry", target_placement)},
           {spot_authority_key ("spot"), spot.store_version,
            authority_generation_transition_t::new_owner,
-           spot_authority_fixture ({placement_object_kind_t::user_spot, "spot"},
-                                   "room", target_placement, false)}};
+           spot_authority_fixture ({placement_object_kind_t::user_spot, "spot"}, "room",
+                                   target_placement, false)}};
         request.target_owner = target;
         request.target_descriptor = {"new-owner-recovery",
                                      zlink::routing_id_t::from (std::string ("target-node"))};
@@ -177,8 +180,11 @@ TEST_P (NewOwnerRecoveryTest, SourceDescriptorAndLeaseDoNotOwnTargetCommit)
               repository.release_owner_lease (target).result ().value ()));
         const auto moved =
           repository
-            .compare_exchange_authority (actor_authority_key ("actor"), actor.store_version,
-                                         authority_retarget_t{ready_actor_record ("actor", "player", "target-entry", target_placement), target_placement})
+            .compare_exchange_authority (
+              actor_authority_key ("actor"), actor.store_version,
+              authority_retarget_t{
+                ready_actor_record ("actor", "player", "target-entry", target_placement),
+                target_placement})
             .result ()
             .value ();
         EXPECT_EQ (std::holds_alternative<authority_stored_t> (moved), target_live);
@@ -367,10 +373,10 @@ TEST (CppFrameworkOpaqueLocationStore,
     const auto *actor_fence = std::get_if<object_reserved_t> (&actor_reserved);
     ASSERT_NE (actor_fence, nullptr);
     const auto actor_committed =
-      repository.commit ({actor_request.key, actor_fence->fence,
-                          ready_actor_record (actor_request.key.global_id,
-                                              actor_request.intent.stable_type, "entry",
-                                              source_target)})
+      repository
+        .commit ({actor_request.key, actor_fence->fence,
+                  ready_actor_record (actor_request.key.global_id, actor_request.intent.stable_type,
+                                      "entry", source_target)})
         .result ()
         .value ();
     const auto *actor = std::get_if<object_committed_t> (&actor_committed);
@@ -389,9 +395,11 @@ TEST (CppFrameworkOpaqueLocationStore,
     const auto *spot_fence = std::get_if<object_reserved_t> (&spot_reserved);
     ASSERT_NE (spot_fence, nullptr);
     const auto spot_committed =
-      repository.commit ({spot_request.key, spot_fence->fence,
-                          zlink::framework::test::spot_authority_fixture (spot_request, false)})
-        .result ().value ();
+      repository
+        .commit ({spot_request.key, spot_fence->fence,
+                  zlink::framework::test::spot_authority_fixture (spot_request, false)})
+        .result ()
+        .value ();
     const auto *spot = std::get_if<object_committed_t> (&spot_committed);
     ASSERT_NE (spot, nullptr);
 
@@ -404,17 +412,17 @@ TEST (CppFrameworkOpaqueLocationStore,
     aggregate_prepare_request_t aggregate;
     aggregate.aggregate_id.value[15] = std::byte{0x44};
     aggregate.aggregate_generation = 1;
-    aggregate.participants = {{actor_authority_key (actor_request.key.global_id),
-                               actor->ready.store_version,
-                               authority_generation_transition_t::new_owner,
-                               ready_actor_record (actor_request.key.global_id, "player", "target-entry",
-                                                   source_target),
-                               {}},
-                              {spot_authority_key (spot_request.key.global_id),
-                               spot->ready.store_version,
-                               authority_generation_transition_t::new_owner,
-                               zlink::framework::test::spot_authority_fixture (spot_request, false),
-                               {}}};
+    aggregate.participants = {
+      {actor_authority_key (actor_request.key.global_id),
+       actor->ready.store_version,
+       authority_generation_transition_t::new_owner,
+       ready_actor_record (actor_request.key.global_id, "player", "target-entry", source_target),
+       {}},
+      {spot_authority_key (spot_request.key.global_id),
+       spot->ready.store_version,
+       authority_generation_transition_t::new_owner,
+       zlink::framework::test::spot_authority_fixture (spot_request, false),
+       {}}};
     aggregate.target_descriptor = {target_descriptor.mesh_name, target_descriptor.rid};
     aggregate.target_descriptor_lifecycle_generation = 1;
     aggregate.capacity_bundle.actor_slots = 1;
@@ -504,7 +512,8 @@ TEST (CppFrameworkOpaqueLocationStore, AggregateCommitRechecksFenceAfterTransien
             if (kind == placement_object_kind_t::actor) {
                 request.capacity_bundle.actor_slots = 1;
             } else {
-                request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
+                request.creating_payload =
+                  zlink::framework::test::spot_authority_fixture (request, true);
                 request.capacity_bundle.spot_slots = 1;
                 request.capacity_bundle.spot_type = spot_type_capacity_delta_t{kind, "room", 1};
             }
@@ -512,24 +521,24 @@ TEST (CppFrameworkOpaqueLocationStore, AggregateCommitRechecksFenceAfterTransien
             const auto *reservation = std::get_if<object_reserved_t> (&reserved);
             ASSERT_NE (reservation, nullptr);
             const auto committed =
-              repository.commit ({request.key, reservation->fence,
-                                  kind == placement_object_kind_t::actor
-                                    ? ready_actor_record (id, "player", "entry", target)
-                                    : zlink::framework::test::spot_authority_fixture (request, false)})
+              repository
+                .commit ({request.key, reservation->fence,
+                          kind == placement_object_kind_t::actor
+                            ? ready_actor_record (id, "player", "entry", target)
+                            : zlink::framework::test::spot_authority_fixture (request, false)})
                 .result ()
                 .value ();
             const auto *ready = std::get_if<object_committed_t> (&committed);
             ASSERT_NE (ready, nullptr);
-            aggregate.participants.push_back ({kind == placement_object_kind_t::actor
-                                                 ? actor_authority_key (id)
-                                                 : spot_authority_key (id),
-                                               ready->ready.store_version,
-                                               authority_generation_transition_t::new_owner,
-                                               kind == placement_object_kind_t::actor
-                                                 ? ready_actor_record (id, "player", "target-entry", target)
-                                                 : zlink::framework::test::spot_authority_fixture (
-                                                     request, false),
-                                               {}});
+            aggregate.participants.push_back (
+              {kind == placement_object_kind_t::actor ? actor_authority_key (id)
+                                                      : spot_authority_key (id),
+               ready->ready.store_version,
+               authority_generation_transition_t::new_owner,
+               kind == placement_object_kind_t::actor
+                 ? ready_actor_record (id, "player", "target-entry", target)
+                 : zlink::framework::test::spot_authority_fixture (request, false),
+               {}});
         }
         provider.phase = phase;
         if (phase == phase_t::marker || phase == phase_t::prepare_capacity)
@@ -625,9 +634,11 @@ TEST (CppFrameworkOpaqueLocationStore, AggregateCommitUsesBoundedBatches)
         const auto *fence = std::get_if<object_reserved_t> (&reserved);
         ASSERT_NE (fence, nullptr);
         const auto committed =
-          repository.commit ({request.key, fence->fence,
-                              ready_actor_record (global_id, "player", "entry", target)})
-            .result ().value ();
+          repository
+            .commit ({request.key, fence->fence,
+                      ready_actor_record (global_id, "player", "entry", target)})
+            .result ()
+            .value ();
         const auto *ready = std::get_if<object_committed_t> (&committed);
         ASSERT_NE (ready, nullptr);
         participants.push_back ({actor_authority_key (global_id),
@@ -650,9 +661,11 @@ TEST (CppFrameworkOpaqueLocationStore, AggregateCommitUsesBoundedBatches)
     const auto *spot_fence = std::get_if<object_reserved_t> (&spot_reserved);
     ASSERT_NE (spot_fence, nullptr);
     const auto spot_committed =
-      repository.commit ({spot_request.key, spot_fence->fence,
-                          zlink::framework::test::spot_authority_fixture (spot_request, false)})
-        .result ().value ();
+      repository
+        .commit ({spot_request.key, spot_fence->fence,
+                  zlink::framework::test::spot_authority_fixture (spot_request, false)})
+        .result ()
+        .value ();
     const auto *spot_ready = std::get_if<object_committed_t> (&spot_committed);
     ASSERT_NE (spot_ready, nullptr);
     const auto large_spot_key = spot_authority_key ("spot-large");

@@ -305,7 +305,7 @@ is diagnostic compatibility text, not a command that is decoded or sent.
 | 33 | `replyRelay` | infrastructure | optional | — | `send` | Terminal completion relay |
 | 34 | `relocationCutover` | infrastructure | none | — | `send` | One-way control reporting all pre-boundary relay sent |
 | 35 | reserved (`relocationComplete`) | — | — | — | — | Removed target-completion-reply command |
-| 36 | `boundSessionSend` | application | required | — | `send` | Bound egress on a [STREAM session](../00-foundation/02-glossary.en.md#stream-session) — the server execution unit kept from accepting one STREAM client connection until it closes |
+| 36 | `boundSessionSend` | application | required | — | `send` | Bound egress on a [STREAM session](../00-foundation/02-glossary.en.md#stream-session) — the server execution unit kept from accepting one STREAM client connection until it closes. A present `channel` field denotes an unreliable send (latest per channel); an absent field denotes a reliable send. For an unreliable send the receiving node forwards it on that session connection's unreliable path ([stream-connector §5.1](../../stream-connector/32-stream-connector.en.md#51-message-kind)) |
 | 37 | reserved (`actorJoined`) | — | — | — | — | Removed in 0.38.0: at most one language used it and it had no semantic contract |
 | 38 | `boundSessionBind` | infrastructure | none | — | `request` | Session binding request; Session–Actor binding §6 owns the duplicate-bind content decision, and a rejection message returns in command 20's `streamBind` rejection tail |
 | 39 | `instanceSpot` | application | required | allowed | `operationKind` | Logical Instance Spot operation |

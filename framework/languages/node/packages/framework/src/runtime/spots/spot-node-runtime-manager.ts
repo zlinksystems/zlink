@@ -1,3 +1,4 @@
+import { creationPreparationError } from '../creation-preparation-error';
 import { resolveSpotNodeObjectRole } from '../../contracts/Configuration/RegistrationNormalizers';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import { startActorTeardown } from '../actors/actor-runtime-state';
@@ -407,7 +408,9 @@ export class ZLinkSpotNodeRuntimeManager {
           statefulCapabilities: [
             ...actors.map(([type, factory]) => objectCapability('actor', type, factory)),
             ...userSpots.map(([type, factory]) => objectCapability('user_spot', type, factory)),
-            ...instanceSpots.map(([type, factory]) => objectCapability('instance_spot', type, factory))
+            ...instanceSpots.map(([type, factory]) =>
+              objectCapability('instance_spot', type, factory)
+            )
           ],
           spotTypes: [
             ...userSpots.map(([type]) => type),
@@ -891,7 +894,11 @@ export class ZLinkSpotNodeRuntimeManager {
         if (!routingIdsEqual(node.status().routingId, nodeRid)) continue;
         if (this.options.registration.spotNodes.get(meshName)?.entrySpotType === undefined)
           continue;
-        await this.ensureEntryActivation(meshName);
+        try {
+          await this.ensureEntryActivation(meshName);
+        } catch (error) {
+          throw creationPreparationError(error);
+        }
         activation = this.entryActivations.get(meshName);
         break;
       }
