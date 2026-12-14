@@ -62,6 +62,7 @@ set(unittests
     unittest_raw_decoder
     unittest_msg_auxiliary
     unittest_msg_view
+    unittest_msg_relocation
     unittest_ctx_runtime
     unittest_connect_io_thread_choice
     unittest_socket_runtime
