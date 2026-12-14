@@ -1,26 +1,30 @@
-// Binding STREAM comparison: the binding owns the echo send; raw TCP peers
-// provide the same framed peer used by the existing multi STREAM benchmark.
+// The binding is the client role: it sends on a bound STREAM socket to a
+// separate raw TCP server process. STREAM exposes bind, not connect.
 #include "../multi/common/perf_common.hpp"
+#include "../multi/common/perf_stream_frame.hpp"
 
 #include <nlohmann/json.hpp>
 
 #include <arpa/inet.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <spawn.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
-#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
-#include <deque>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
 #include <vector>
+
+extern char **environ;
 
 namespace
 {
@@ -54,312 +58,363 @@ std::string payload_pattern (int size)
     return out;
 }
 
-std::string encoded_frame (const std::string &body)
-{
-    std::string frame (6, '\0');
-    const uint32_t length = htonl (static_cast<uint32_t> (body.size ()));
-    std::memcpy (frame.data () + 2, &length, 4);
-    frame += body;
-    return frame;
-}
-
-zlink::message_t message_frame (const std::string &body)
-{
-    zlink::message_t packet (6 + body.size ());
-    if (!packet.valid ())
-        return packet;
-    auto *data = reinterpret_cast<unsigned char *> (packet.data ());
-    data[0] = data[1] = 0;
-    const uint32_t length = htonl (static_cast<uint32_t> (body.size ()));
-    std::memcpy (data + 2, &length, 4);
-    std::memcpy (data + 6, body.data (), body.size ());
-    return packet;
-}
-
-struct run_state_t
-{
-    run_state_t (zlink::stream_socket_t &server_,
-                 std::string mode_,
-                 int concurrency_,
-                 int warmup_,
-                 int duration_,
-                 std::string payload_) :
-        server (server_),
-        mode (std::move (mode_)),
-        concurrency (concurrency_),
-        warmup_seconds (warmup_),
-        duration_seconds (duration_),
-        payload (std::move (payload_))
-    {
-    }
-
-    zlink::stream_socket_t &server;
-    std::atomic<uint64_t> send_count{0};
-    std::atomic<uint64_t> request_count{0};
-    std::atomic<uint64_t> warmup_count{0};
-    std::atomic<uint64_t> errors{0};
-    std::atomic<uint64_t> admission_errors{0};
-    std::string first_admission_error;
-    std::string first_client_error;
-    std::string first_server_error;
-    std::atomic<bool> connected{false};
-    std::atomic<bool> finished{false};
-    std::atomic<int> in_flight{0};
-    std::atomic<int64_t> measure_start{0};
-    std::atomic<int64_t> measure_end{0};
-    std::string mode;
-    int concurrency;
-    int warmup_seconds;
-    int duration_seconds;
-    std::string payload;
-};
-
-perf::detached_async_task_t admit_echo (std::shared_ptr<run_state_t> state,
-                                        zlink::routing_id_t route,
-                                        zlink::message_t frame,
-                                        bool measured)
-{
-    try {
-        auto submission = state->server.send (route).message (frame).async ();
-        co_await std::move (submission.admitted);
-        const int64_t now = ticks ();
-        if (measured && now >= state->measure_start.load () && now < state->measure_end.load ()
-            && state->mode == "send")
-            ++state->send_count; // send-admission completion boundary
-        else if (!measured)
-            ++state->warmup_count;
-    }
-    catch (const std::exception &error) {
-        if (state->admission_errors++ == 0)
-            state->first_admission_error = error.what ();
-        ++state->errors;
-    }
-    --state->in_flight;
-}
-
-void peer (std::shared_ptr<run_state_t> state, int port)
-{
-    int fd = ::socket (AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) {
-        state->first_client_error = std::strerror (errno);
-        ++state->errors;
-        state->finished = true;
-        return;
-    }
-    const int one = 1;
-    ::setsockopt (fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
-    address.sin_port = htons (static_cast<uint16_t> (port));
-    if (::connect (fd, reinterpret_cast<sockaddr *> (&address), sizeof address) != 0) {
-        state->first_client_error = std::strerror (errno);
-        ++state->errors;
-        ::close (fd);
-        state->finished = true;
-        return;
-    }
-    std::vector<uint64_t> sequences (static_cast<size_t> (state->concurrency), 0);
-    std::unordered_map<std::string, json> outstanding;
-    std::deque<std::string> outbound;
-    std::deque<int> ready_streams;
-    std::string transmit;
-    size_t transmitted = 0;
-    std::string receive;
-    auto enqueue = [&] (int client_id) {
-        const int64_t started = ticks ();
-        if (started >= state->measure_end.load ())
-            return;
-        const std::string seq = std::to_string (++sequences[static_cast<size_t> (client_id)]);
-        const json request = {
-          {"runId", "binding-cpp"},
-          {"cellId", state->mode + "-" + std::to_string (state->payload.size ())},
-          {"resetSeq", "1"},
-          {"phase", started >= state->measure_start.load () ? "measure" : "warmup"},
-          {"clientId", client_id},
-          {"sequence", seq},
-          {"correlationId", std::to_string (client_id) + ":" + seq},
-          {"sentTicks", std::to_string (started)},
-          {"clockDomainId", "binding-cpp-steady"},
-          {"returnSpotId", nullptr},
-          {"returnChannel", nullptr},
-          {"payload", state->payload}};
-        outstanding.emplace (request.at ("correlationId").get<std::string> (), request);
-        outbound.push_back (encoded_frame (request.dump ()));
-    };
-    for (int i = 0; i < state->concurrency; ++i)
-        ready_streams.push_back (i);
-    state->connected = true;
-    while (state->measure_end.load () == 0 && state->errors.load () == 0)
-        std::this_thread::yield ();
-    // All logical streams are ready; the existing multi STREAM HWM bounds
-    // simultaneous raw packets on this one physical route.
-    const size_t route_capacity =
-      std::min<size_t> (static_cast<size_t> (state->concurrency),
-                        perf::multi::resolve_multi_default_hwm ("STREAM", 1));
-    for (size_t i = 0; i < route_capacity; ++i) {
-        const int client_id = ready_streams.front ();
-        ready_streams.pop_front ();
-        enqueue (client_id);
-    }
-    while (state->errors.load () == 0
-           && (!outstanding.empty () || ticks () < state->measure_end.load ())) {
-        if (transmit.empty () && !outbound.empty ()) {
-            transmit = std::move (outbound.front ());
-            outbound.pop_front ();
-            transmitted = 0;
-        }
-        pollfd item{fd, static_cast<short> (POLLIN | (!transmit.empty () ? POLLOUT : 0)), 0};
-        const int ready = ::poll (&item, 1, 100);
-        if (ready < 0 || (item.revents & (POLLERR | POLLHUP | POLLNVAL))) {
-            state->first_client_error = "peer poll failed";
-            ++state->errors;
-            break;
-        }
-        if (ready == 0)
-            continue;
-        if ((item.revents & POLLOUT) && !transmit.empty ()) {
-            const ssize_t sent =
-              ::send (fd, transmit.data () + transmitted, transmit.size () - transmitted,
-                      MSG_NOSIGNAL | MSG_DONTWAIT);
-            if (sent > 0) {
-                transmitted += static_cast<size_t> (sent);
-                if (transmitted == transmit.size ())
-                    transmit.clear ();
-            } else if (sent != -1 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
-                state->first_client_error = std::strerror (errno);
-                ++state->errors;
-                break;
-            }
-        }
-        if (item.revents & POLLIN) {
-            char buffer[65536];
-            const ssize_t size = ::recv (fd, buffer, sizeof buffer, MSG_DONTWAIT);
-            if (size <= 0) {
-                if (size == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
-                    state->first_client_error = size == 0 ? "peer closed" : std::strerror (errno);
-                    ++state->errors;
-                    break;
-                }
-            } else
-                receive.append (buffer, static_cast<size_t> (size));
-            try {
-                while (receive.size () >= 6) {
-                    if (receive[0] || receive[1])
-                        throw std::runtime_error ("invalid echo frame header");
-                    uint32_t network_length;
-                    std::memcpy (&network_length, receive.data () + 2, 4);
-                    const uint32_t length = ntohl (network_length);
-                    if (length == 0 || length > 65536)
-                        throw std::runtime_error ("invalid echo frame length");
-                    if (receive.size () < 6 + length)
-                        break;
-                    const json reply = json::parse (receive.substr (6, length));
-                    receive.erase (0, 6 + length);
-                    const std::string correlation = reply.at ("correlationId").get<std::string> ();
-                    auto pending = outstanding.find (correlation);
-                    if (pending == outstanding.end ())
-                        throw std::runtime_error ("unknown echo correlation");
-                    const json &request = pending->second;
-                    for (const char *key : {"runId", "cellId", "resetSeq", "phase", "clientId",
-                                            "sequence", "correlationId"}) {
-                        if (reply.at (key) != request.at (key))
-                            throw std::runtime_error ("echo identity mismatch");
-                    }
-                    if (reply.at ("payload") != state->payload
-                        || reply.at ("clockDomainId").get<std::string> ().empty ())
-                        throw std::runtime_error ("echo payload mismatch");
-                    (void) std::stoll (reply.at ("receivedTicks").get<std::string> ());
-                    const int64_t completed = ticks ();
-                    if (request.at ("phase") == "measure" && completed < state->measure_end.load ()
-                        && state->mode == "request")
-                        ++state->request_count; // typed-echo validation boundary
-                    const int client_id = request.at ("clientId").get<int> ();
-                    outstanding.erase (pending);
-                    ready_streams.push_back (client_id);
-                    if (ticks () < state->measure_end.load ()) {
-                        const int next_id = ready_streams.front ();
-                        ready_streams.pop_front ();
-                        enqueue (next_id);
-                    }
-                }
-            }
-            catch (const std::exception &error) {
-                state->first_client_error = error.what ();
-                ++state->errors;
-                break;
-            }
-        }
-    }
-    ::close (fd);
-    state->finished = true;
-}
-
-void run_server (std::shared_ptr<run_state_t> state)
-{
-    zlink::poller_t poller;
-    poller.add (state->server,
-                zlink::poll_event_flag_t::pollin | zlink::poll_event_flag_t::pollcompletion, 0);
-    while (!state->finished.load () || state->in_flight.load () != 0) {
-        zlink::poll_event_t event;
-        try {
-            if (poller.wait (&event, 1, std::chrono::milliseconds (10)) == 0)
-                continue;
-            if ((static_cast<short> (event.revents)
-                 & static_cast<short> (zlink::poll_event_flag_t::pollin))
-                == 0)
-                continue;
-            for (;;) {
-                zlink::stream_packet_t packet;
-                if (!state->server.recv_packet (packet, zlink::recv_flags_t::dontwait))
-                    break;
-                if (!packet.routing_id () || packet.routing_id ()->size () == 0)
-                    continue; // STREAM connect/disconnect notification
-                const std::string body (reinterpret_cast<const char *> (packet.body ().data ()),
-                                        packet.body ().size ());
-                const json request = json::parse (body);
-                json reply = {{"runId", request.at ("runId")},
-                              {"cellId", request.at ("cellId")},
-                              {"resetSeq", request.at ("resetSeq")},
-                              {"phase", request.at ("phase")},
-                              {"clientId", request.at ("clientId")},
-                              {"sequence", request.at ("sequence")},
-                              {"correlationId", request.at ("correlationId")},
-                              {"receivedTicks", std::to_string (ticks ())},
-                              {"clockDomainId", "binding-cpp-steady"},
-                              {"payload", request.at ("payload")}};
-                auto frame = message_frame (reply.dump ());
-                if (!frame.valid ())
-                    throw std::runtime_error ("echo frame allocation failed");
-                ++state->in_flight;
-                admit_echo (state, *packet.routing_id (), std::move (frame),
-                            request.at ("phase") == "measure");
-            }
-        }
-        catch (const std::exception &error) {
-            state->first_server_error = error.what ();
-            ++state->errors;
-            break;
-        }
-    }
-}
-
 int positive_int (const char *value, bool allow_zero)
 {
     const std::string text (value);
-    const size_t digits = text.find_first_not_of ("0123456789");
-    if (text.empty () || digits != std::string::npos)
+    if (text.empty () || text.find_first_not_of ("0123456789") != std::string::npos)
         throw std::runtime_error ("invalid numeric argument");
     const int number = std::stoi (text);
     if (number < (allow_zero ? 0 : 1))
         throw std::runtime_error ("invalid numeric argument");
     return number;
 }
+
+// The peer has no binding runtime, JSON work, or reply traffic in send mode.
+// In request mode it echoes the typed request fields through the same frame.
+int raw_peer (int port, bool request_mode, int lifetime_ms)
+{
+    const auto settings = perf::multi::resolve_multi_bench_settings ();
+    const auto connect_deadline =
+      clock_t::now () + std::chrono::milliseconds (settings.connect_ready_timeout_ms);
+    int fd = ::socket (AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return 1;
+    const int one = 1;
+    ::setsockopt (fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
+    address.sin_port = htons (static_cast<uint16_t> (port));
+    while (::connect (fd, reinterpret_cast<sockaddr *> (&address), sizeof address) != 0) {
+        if (errno != ECONNREFUSED || clock_t::now () >= connect_deadline) {
+            ::close (fd);
+            return 1;
+        }
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    }
+    char ready_frame[] = {'\0', '\0', '\0', '\0', '\0', '\0', 'R', 'E', 'A', 'D', 'Y'};
+    perf::multi::write_stream_frame_header (reinterpret_cast<unsigned char *> (ready_frame), 0, 5);
+    if (::send (fd, ready_frame, sizeof ready_frame, MSG_NOSIGNAL) != sizeof ready_frame) {
+        ::close (fd);
+        return 1;
+    }
+    const auto deadline = clock_t::now () + std::chrono::milliseconds (lifetime_ms);
+    std::string received;
+    std::string outbound;
+    size_t offset = 0;
+    while (clock_t::now () < deadline) {
+        pollfd item{fd, static_cast<short> (POLLIN | (!outbound.empty () ? POLLOUT : 0)), 0};
+        const int ready = ::poll (&item, 1, perf::multi::stream_poll_interval.count ());
+        if (ready < 0 || (item.revents & (POLLERR | POLLNVAL)))
+            break;
+        if (item.revents & POLLIN) {
+            char buffer[65536]; // Raw read buffer; frame size is validated below.
+            const ssize_t size = ::recv (fd, buffer, sizeof buffer, MSG_DONTWAIT);
+            if (size == 0)
+                break;
+            if (size < 0) {
+                if (errno != EAGAIN && errno != EWOULDBLOCK)
+                    break;
+            } else if (request_mode) {
+                received.append (buffer, static_cast<size_t> (size));
+                while (received.size () >= 6) {
+                    if (received[0] || received[1])
+                        return 2;
+                    uint32_t network_length;
+                    std::memcpy (&network_length, received.data () + 2, 4);
+                    const uint32_t length = ntohl (network_length);
+                    // The request's canonical 4096-byte payload encodes to 5464 bytes.
+                    if (length == 0 || length > perf::multi::stream_max_frame_body_size)
+                        return 2;
+                    if (received.size () < 6 + length)
+                        break;
+                    const json request = json::parse (received.substr (6, length));
+                    received.erase (0, 6 + length);
+                    const json reply = {{"runId", request.at ("runId")},
+                                        {"cellId", request.at ("cellId")},
+                                        {"resetSeq", request.at ("resetSeq")},
+                                        {"phase", request.at ("phase")},
+                                        {"clientId", request.at ("clientId")},
+                                        {"sequence", request.at ("sequence")},
+                                        {"correlationId", request.at ("correlationId")},
+                                        {"receivedTicks", std::to_string (ticks ())},
+                                        {"clockDomainId", "binding-cpp-steady"},
+                                        {"payload", request.at ("payload")}};
+                    const std::string body = reply.dump ();
+                    std::string frame (6 + body.size (), '\0');
+                    perf::multi::write_stream_frame_header (
+                      reinterpret_cast<unsigned char *> (frame.data ()), 0, body.size ());
+                    std::memcpy (frame.data () + 6, body.data (), body.size ());
+                    outbound += frame;
+                }
+            }
+        }
+        if ((item.revents & POLLOUT) && !outbound.empty ()) {
+            const ssize_t sent = ::send (fd, outbound.data () + offset, outbound.size () - offset,
+                                         MSG_NOSIGNAL | MSG_DONTWAIT);
+            if (sent > 0) {
+                offset += static_cast<size_t> (sent);
+                if (offset == outbound.size ()) {
+                    outbound.clear ();
+                    offset = 0;
+                }
+            } else if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+                break;
+        }
+    }
+    ::close (fd);
+    return 0;
+}
+
+struct run_state_t
+{
+    explicit run_state_t (zlink::stream_socket_t &client_) : client (client_) {}
+
+    zlink::stream_socket_t &client;
+    perf::application_ready_queue_t ready_queue;
+    std::optional<zlink::routing_id_t> route;
+    std::string mode;
+    std::string payload;
+    std::vector<uint64_t> sequences;
+    std::unordered_map<std::string, json> outstanding;
+    int64_t measure_start = 0;
+    int64_t measure_end = 0;
+    uint64_t send_count = 0;
+    uint64_t request_count = 0;
+    uint64_t warmup_count = 0;
+    uint64_t errors = 0;
+    int active = 0;
+    std::string first_error;
+};
+
+perf::detached_async_task_t submit (run_state_t *state, int stream)
+{
+    ++state->active;
+    do {
+        co_await state->ready_queue.schedule ();
+        const int64_t started = ticks ();
+        if (started >= state->measure_end || state->errors)
+            break;
+        const std::string seq = std::to_string (++state->sequences[static_cast<size_t> (stream)]);
+        const json request = {
+          {"runId", "binding-cpp"},
+          {"cellId", state->mode + "-" + std::to_string (state->payload.size ())},
+          {"resetSeq", "1"},
+          {"phase", started >= state->measure_start ? "measure" : "warmup"},
+          {"clientId", stream},
+          {"sequence", seq},
+          {"correlationId", std::to_string (stream) + ":" + seq},
+          {"sentTicks", std::to_string (started)},
+          {"clockDomainId", "binding-cpp-steady"},
+          {"returnSpotId", nullptr},
+          {"returnChannel", nullptr},
+          {"payload", state->payload}};
+        auto frame = perf::multi::stream_frame (request.dump ());
+        if (!frame.valid ()) {
+            state->first_error = "frame allocation failed";
+            ++state->errors;
+            break;
+        }
+        if (state->mode == "request")
+            state->outstanding.emplace (request.at ("correlationId").get<std::string> (), request);
+        try {
+            auto submission = state->client.send (*state->route).message (frame).async ();
+            co_await std::move (submission.admitted);
+            const int64_t completed = ticks ();
+            if (state->mode == "send") {
+                if (started >= state->measure_start && completed < state->measure_end)
+                    ++state->send_count;
+                else if (started < state->measure_start)
+                    ++state->warmup_count;
+            }
+        }
+        catch (const std::exception &error) {
+            state->first_error = error.what ();
+            ++state->errors;
+            break;
+        }
+        if (state->mode == "request")
+            break; // The reply restarts this stream without limiting other streams.
+    } while (true);
+    --state->active;
+}
+
+void receive_reply (run_state_t &state, zlink::stream_packet_t &packet)
+{
+    const std::string body (reinterpret_cast<const char *> (packet.body ().data ()),
+                            packet.body ().size ());
+    const json reply = json::parse (body);
+    const std::string correlation = reply.at ("correlationId").get<std::string> ();
+    auto pending = state.outstanding.find (correlation);
+    if (pending == state.outstanding.end ())
+        throw std::runtime_error ("unknown echo correlation");
+    const json &request = pending->second;
+    for (const char *key :
+         {"runId", "cellId", "resetSeq", "phase", "clientId", "sequence", "correlationId"}) {
+        if (reply.at (key) != request.at (key))
+            throw std::runtime_error ("echo identity mismatch");
+    }
+    if (reply.at ("payload") != state.payload
+        || reply.at ("clockDomainId").get<std::string> ().empty ())
+        throw std::runtime_error ("echo payload mismatch");
+    (void) std::stoll (reply.at ("receivedTicks").get<std::string> ());
+    const int stream = request.at ("clientId").get<int> ();
+    if (request.at ("phase") == "measure" && ticks () < state.measure_end)
+        ++state.request_count;
+    else if (request.at ("phase") == "warmup")
+        ++state.warmup_count;
+    state.outstanding.erase (pending);
+    if (ticks () < state.measure_end)
+        submit (&state, stream);
+}
+
+int run (const char *self,
+         const std::string &mode,
+         int payload_size,
+         int concurrency,
+         int warmup,
+         int duration)
+{
+    const auto settings = perf::multi::resolve_multi_bench_settings ();
+    perf::multi::ctx_guard_t context;
+    zlink::stream_socket_t client (context.ctx ());
+    auto options = client.options ();
+    options.recv_mode (zlink::stream_recv_mode_t::packet);
+    options.tcp_no_delay (true);
+    options.linger (std::chrono::milliseconds (0));
+    if (!perf::multi::recalculate_auto_hwm (context))
+        throw std::runtime_error ("STREAM auto HWM setup failed");
+    // One operation per logical stream may await admission; no 1000-packet
+    // route cap is applied to the 10000-stream Framework cell.
+    options.send_hwm (zlink::byte_count_t::bytes (static_cast<uint64_t> (concurrency)
+                                                  * static_cast<uint64_t> (payload_size * 2)));
+    perf::multi::connect_monitor_t monitor;
+    if (!perf::multi::open_connect_monitor (client, settings.monitor_hwm, monitor))
+        throw std::runtime_error ("STREAM monitor failed");
+    client.bind ("tcp://127.0.0.1:0");
+    const std::string endpoint = options.last_endpoint ();
+    const std::string port = endpoint.substr (endpoint.rfind (':') + 1);
+    const std::string lifetime =
+      std::to_string ((warmup + duration) * 1000 + settings.connect_ready_timeout_ms
+                      + settings.send_drain_timeout_ms);
+    const std::string peer_mode = mode == "request" ? "request" : "send";
+    char *const peer_args[] = {const_cast<char *> (self),
+                               const_cast<char *> ("--peer"),
+                               const_cast<char *> (port.c_str ()),
+                               const_cast<char *> (peer_mode.c_str ()),
+                               const_cast<char *> (lifetime.c_str ()),
+                               nullptr};
+    pid_t peer_pid = 0;
+    if (posix_spawn (&peer_pid, self, nullptr, nullptr, peer_args, environ) != 0)
+        throw std::runtime_error ("raw peer spawn failed");
+    int peer_status = 0;
+    try {
+        if (!perf::multi::wait_connect_ready_count (monitor, 1, settings.connect_ready_timeout_ms))
+            throw std::runtime_error ("raw peer connection not ready");
+        perf::multi::close_connect_monitor (monitor);
+        if (!perf::multi::recalculate_auto_hwm (context))
+            throw std::runtime_error ("STREAM auto HWM refresh failed");
+        options.send_hwm (zlink::byte_count_t::bytes (static_cast<uint64_t> (concurrency)
+                                                      * static_cast<uint64_t> (payload_size * 2)));
+        run_state_t state (client);
+        const auto route_deadline =
+          clock_t::now () + std::chrono::milliseconds (settings.connect_ready_timeout_ms);
+        while (clock_t::now () < route_deadline && !state.route) {
+            zlink::stream_packet_t packet;
+            if (client.recv_packet (packet, zlink::recv_flags_t::dontwait) && packet.routing_id ()
+                && packet.routing_id ()->size () > 0 && packet.body ().size () == 5
+                && std::memcmp (packet.body ().data (), "READY", 5) == 0)
+                state.route = *packet.routing_id ();
+            else
+                std::this_thread::sleep_for (std::chrono::milliseconds (1));
+        }
+        if (!state.route)
+            throw std::runtime_error ("STREAM route not ready");
+        state.mode = mode;
+        state.payload = payload_pattern (payload_size);
+        state.sequences.resize (static_cast<size_t> (concurrency));
+        zlink::poller_t poller;
+        poller.add (client,
+                    zlink::poll_event_flag_t::pollin | zlink::poll_event_flag_t::pollcompletion, 0);
+        const auto start = ticks ();
+        state.measure_start = start + static_cast<int64_t> (warmup) * 1000000000LL;
+        state.measure_end = state.measure_start + static_cast<int64_t> (duration) * 1000000000LL;
+        const int64_t drain_deadline =
+          state.measure_end + static_cast<int64_t> (settings.send_drain_timeout_ms) * 1000000LL;
+        for (int stream = 0; stream < concurrency; ++stream)
+            submit (&state, stream);
+        while (ticks () < drain_deadline) {
+            state.ready_queue.run_ready_round (static_cast<size_t> (concurrency));
+            if (ticks () >= state.measure_end && state.active == 0
+                && (mode == "send" || state.outstanding.empty ()))
+                break;
+            zlink::poll_event_t event;
+            try {
+                if (poller.wait (&event, 1, perf::multi::stream_poll_interval) == 0)
+                    continue;
+                if (!state.errors && mode == "request"
+                    && (static_cast<short> (event.revents)
+                        & static_cast<short> (zlink::poll_event_flag_t::pollin))) {
+                    for (;;) {
+                        zlink::stream_packet_t packet;
+                        if (!client.recv_packet (packet, zlink::recv_flags_t::dontwait))
+                            break;
+                        if (packet.routing_id () && packet.routing_id ()->size () > 0)
+                            receive_reply (state, packet);
+                    }
+                }
+            }
+            catch (const std::exception &error) {
+                state.first_error = error.what ();
+                ++state.errors;
+            }
+            if (state.errors && state.active == 0)
+                break;
+        }
+        if (!state.errors && (state.active || (mode == "request" && !state.outstanding.empty ()))) {
+            state.first_error = "send drain timeout";
+            ++state.errors;
+        }
+        poller.close ();
+        const uint64_t count = mode == "send" ? state.send_count : state.request_count;
+        const json artifact = {
+          {"mode", mode},
+          {"payloadSize", payload_size},
+          {"concurrency", concurrency},
+          {"warmupSeconds", warmup},
+          {"durationSeconds", duration},
+          {"completed", count},
+          {"warmupCompleted", state.warmup_count},
+          {"errors", state.errors},
+          {"firstError", state.first_error},
+          {"completionBoundary", mode == "send" ? "send-admission" : "typed-echo"}};
+        std::cout << artifact.dump (2) << std::endl;
+        // Never destroy a socket while a suspended admission still owns it.
+        if (state.active) {
+            ::kill (peer_pid, SIGTERM);
+            ::waitpid (peer_pid, nullptr, 0);
+            std::_Exit (1);
+        }
+        if (state.errors || !count)
+            peer_status = 1;
+    }
+    catch (...) {
+        ::kill (peer_pid, SIGTERM);
+        ::waitpid (peer_pid, nullptr, 0);
+        throw;
+    }
+    ::kill (peer_pid, SIGTERM);
+    ::waitpid (peer_pid, nullptr, 0);
+    return peer_status;
+}
 } // namespace
 
 int main (int argc, char **argv)
 {
     try {
+        if (argc == 5 && std::string (argv[1]) == "--peer")
+            return raw_peer (positive_int (argv[2], false), std::string (argv[3]) == "request",
+                             positive_int (argv[4], false));
         if (argc != 6)
             throw std::runtime_error (
               "usage: MODE PAYLOAD_SIZE CONCURRENCY WARMUP_SECONDS DURATION_SECONDS");
@@ -370,51 +425,7 @@ int main (int argc, char **argv)
         const int duration = positive_int (argv[5], false);
         if ((mode != "send" && mode != "request") || (payload_size != 1024 && payload_size != 4096))
             throw std::runtime_error ("unsupported comparison cell");
-        perf::multi::ctx_guard_t context;
-        zlink::stream_socket_t server (context.ctx ());
-        auto options = server.options ();
-        options.recv_mode (zlink::stream_recv_mode_t::packet);
-        options.tcp_no_delay (true);
-        options.linger (std::chrono::milliseconds (0));
-        if (!perf::multi::recalculate_auto_hwm (context))
-            throw std::runtime_error ("STREAM auto HWM setup failed");
-        server.bind ("tcp://127.0.0.1:0");
-        const std::string endpoint = options.last_endpoint ();
-        const int port = std::stoi (endpoint.substr (endpoint.rfind (':') + 1));
-        auto state = std::make_shared<run_state_t> (server, mode, concurrency, warmup, duration,
-                                                    payload_pattern (payload_size));
-        std::thread server_thread ([state] { run_server (state); });
-        std::thread client_thread ([state, port] { peer (state, port); });
-        const int64_t ready_deadline = ticks () + 10000000000LL;
-        while (!state->connected.load () && state->errors.load () == 0 && ticks () < ready_deadline)
-            std::this_thread::sleep_for (std::chrono::milliseconds (1));
-        if (!state->connected.load ())
-            ++state->errors;
-        if (!perf::multi::recalculate_auto_hwm (context))
-            ++state->errors;
-        const int64_t start = ticks () + static_cast<int64_t> (warmup) * 1000000000LL;
-        state->measure_start.store (start);
-        state->measure_end.store (start + static_cast<int64_t> (duration) * 1000000000LL);
-        client_thread.join ();
-        server_thread.join ();
-        const uint64_t count =
-          mode == "send" ? state->send_count.load () : state->request_count.load ();
-        const json artifact = {
-          {"mode", mode},
-          {"payloadSize", payload_size},
-          {"concurrency", concurrency},
-          {"warmupSeconds", warmup},
-          {"durationSeconds", duration},
-          {"completed", count},
-          {"warmupCompleted", state->warmup_count.load ()},
-          {"errors", state->errors.load ()},
-          {"admissionErrors", state->admission_errors.load ()},
-          {"firstAdmissionError", state->first_admission_error},
-          {"firstClientError", state->first_client_error},
-          {"firstServerError", state->first_server_error},
-          {"completionBoundary", mode == "send" ? "send-admission" : "typed-echo"}};
-        std::cout << artifact.dump (2) << std::endl;
-        return state->errors.load () == 0 && count > 0 ? 0 : 1;
+        return run (argv[0], mode, payload_size, concurrency, warmup, duration);
     }
     catch (const std::exception &error) {
         std::cerr << error.what () << std::endl;

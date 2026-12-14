@@ -111,9 +111,17 @@ add_cpp_multi_server_bench(cpp_comp_src_stream_server
 configure_perf_target(cpp_comp_src_stream_server "multi")
 
 if(UNIX AND NOT APPLE)
+  find_package(nlohmann_json 3.11.3 CONFIG QUIET)
+  if(NOT nlohmann_json_FOUND)
+    include(FetchContent)
+    FetchContent_Declare(nlohmann_json
+      URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
+    FetchContent_MakeAvailable(nlohmann_json)
+  endif()
   add_executable(cpp_binding_stream_comparison
     "${PERF_ROOT_DIR}/comparison/stream_comparison.cpp")
   configure_perf_target(cpp_binding_stream_comparison "comparison")
+  target_link_libraries(cpp_binding_stream_comparison PRIVATE nlohmann_json::nlohmann_json)
   set_target_properties(cpp_binding_stream_comparison PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 endif()

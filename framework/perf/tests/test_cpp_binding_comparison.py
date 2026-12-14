@@ -25,13 +25,15 @@ class CppBindingComparisonTests(unittest.TestCase):
                 artifact = Path(folder) / "result.json.artifact.json"
                 args = driver.parse_args(["--mode", mode, "--payload-size", "1024",
                                           "--concurrency", "2", "--warmup-seconds", "2",
-                                          "--duration-seconds", "5", "--output", str(output)])
+                                          "--duration-seconds", "5", "--output", str(output),
+                                          "--binary", str(DRIVER)])
                 artifact.write_text(json.dumps({"mode": mode, "payloadSize": 1024,
                                                 "concurrency": 2, "warmupSeconds": 2,
                                                 "durationSeconds": 5, "completed": 25,
                                                 "errors": 0, "completionBoundary":
                                                 "send-admission" if mode == "send" else "typed-echo"}))
-                result = driver.result_from_artifact(args, "comparison command", artifact)
+                result = driver.result_from_artifact(args, "comparison command", artifact,
+                                                     "binary-digest", "source-commit")
                 output.write_text(json.dumps(result))
                 loaded = read_binding_result(output, "cpp", mode,
                                              {"payloadSize": 1024, "logicalStreams": 2,
@@ -39,6 +41,8 @@ class CppBindingComparisonTests(unittest.TestCase):
                 self.assertEqual(loaded["observation"]["operationsPerSecond"], 5)
                 self.assertEqual(result["provenance"]["artifactSha256"],
                                  hashlib.sha256(artifact.read_bytes()).hexdigest())
+                self.assertEqual(result["provenance"]["binarySha256"], "binary-digest")
+                self.assertEqual(result["provenance"]["sourceCommit"], "source-commit")
                 result["completionBoundary"] = "typed-echo" if mode == "send" else "send-admission"
                 output.write_text(json.dumps(result))
                 with self.assertRaises(ValueError):

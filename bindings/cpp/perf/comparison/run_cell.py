@@ -3,13 +3,12 @@
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import shlex
 import subprocess
 
 
-def result_from_artifact(args, command, artifact_path):
+def result_from_artifact(args, command, artifact_path, binary_sha256, source_commit):
     raw = artifact_path.read_bytes()
     observation = json.loads(raw)
     if observation["errors"] or observation["completed"] <= 0:
@@ -27,7 +26,8 @@ def result_from_artifact(args, command, artifact_path):
         "completionBoundary": observation["completionBoundary"], "unit": "operations/s",
         "operationsPerSecond": observation["completed"] / args.duration_seconds,
         "provenance": {"command": command, "sourceFile": str(artifact_path.resolve()),
-                       "artifactSha256": hashlib.sha256(raw).hexdigest()},
+                       "artifactSha256": hashlib.sha256(raw).hexdigest(),
+                       "binarySha256": binary_sha256, "sourceCommit": source_commit},
     }
 
 
@@ -39,6 +39,7 @@ def parse_args(argv=None):
     parser.add_argument("--warmup-seconds", required=True, type=int)
     parser.add_argument("--duration-seconds", required=True, type=int)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--binary", required=True, type=Path)
     args = parser.parse_args(argv)
     if args.concurrency <= 0 or args.warmup_seconds < 0 or args.duration_seconds <= 0:
         parser.error("concurrency and duration must be positive; warmup must be nonnegative")
@@ -47,17 +48,23 @@ def parse_args(argv=None):
 
 def main(argv=None):
     args = parse_args(argv)
-    default_binary = (Path(__file__).resolve().parents[1] / "build-i56bind" / "bin" /
-                      "cpp_binding_stream_comparison")
-    binary = Path(os.environ.get("ZLINK_CPP_COMPARISON_BINARY", str(default_binary)))
+    binary = args.binary.resolve(strict=True)
+    binary_sha256 = hashlib.sha256(binary.read_bytes()).hexdigest()
+    source_commit = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[4],
+        text=True).strip()
     command = [str(binary), args.mode, str(args.payload_size), str(args.concurrency),
                str(args.warmup_seconds), str(args.duration_seconds)]
     artifact = args.output.with_name(args.output.name + ".artifact.json")
     artifact.parent.mkdir(parents=True, exist_ok=True)
-    with artifact.open("wb") as file:
+    if args.output.exists() or artifact.exists():
+        raise FileExistsError("comparison output or original artifact already exists")
+    with artifact.open("xb") as file:
         subprocess.run(command, stdout=file, check=True)
-    result = result_from_artifact(args, shlex.join(command), artifact)
-    args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    result = result_from_artifact(args, shlex.join(command), artifact,
+                                  binary_sha256, source_commit)
+    with args.output.open("x", encoding="utf-8") as file:
+        file.write(json.dumps(result, indent=2) + "\n")
 
 
 if __name__ == "__main__":
