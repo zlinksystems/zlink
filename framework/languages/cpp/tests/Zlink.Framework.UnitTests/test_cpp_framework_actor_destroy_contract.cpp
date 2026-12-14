@@ -146,7 +146,12 @@ class ActorDestroyContract : public testing::Test
         identify_authority ();
     }
 
-    void TearDown () override { store->reject_delete = false; }
+    // Host shutdown removes the remaining authority row; a held Delete would block that sweep.
+    void TearDown () override
+    {
+        store->reject_delete = false;
+        store->authority_delete_gate.release ();
+    }
 
     void identify_authority ()
     {
