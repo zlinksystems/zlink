@@ -188,10 +188,7 @@ test('STREAM packet socket with UDP configured accepts unreliable TCP submission
     client.write(frame);
     await receivePacket(stream, packet);
     assert.equal(packet.unreliable, undefined);
-    assert.equal(
-      stream.sendUnreliable(packet.routingId, 0, 0, header.length, unreliableBody),
-      true
-    );
+    stream.sendUnreliable(packet.routingId, 0, 0, header.length, unreliableBody);
 
     const chunks: Buffer[] = [];
     let receivedLength = 0;

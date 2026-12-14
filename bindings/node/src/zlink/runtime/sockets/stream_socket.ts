@@ -95,13 +95,12 @@ export class StreamSocket extends SocketBase {
         previousKey === undefined ? undefined : view(previousKey), protocolId, publicAddress));
   }
 
-  /** Returns false when Core reports NotSupported for an unreliable submission. */
   sendUnreliable(
     routingId: RoutingId, channel: number, bindingGeneration: number,
     headerLength: number, body: Uint8Array
-  ): boolean {
+  ): void {
     try {
-      return native.socketStreamSendUnreliable(
+      native.socketStreamSendUnreliable(
         getNativeHandle(this), Buffer.from(normalizeRoutingId(routingId)), channel,
         bindingGeneration, headerLength, Buffer.from(body.buffer, body.byteOffset, body.byteLength));
     } catch (error) {

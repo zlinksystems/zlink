@@ -49,6 +49,8 @@ const streamSend: zlink.SendSubmission = stream.send(routingId).message('stream'
 const streamSync: void = stream.send(routingId).message('stream').submit_sync();
 void pairSend; void pairSync; void dealerSend; void dealerSync;
 void routerSend; void routerSync; void streamSend; void streamSync;
+const unreliableSubmit: void = stream.sendUnreliable(routingId, 0, 0, 1, Buffer.from('packet'));
+void unreliableSubmit;
 
 const dealerRequest: zlink.RequestSubmission = dealer.request()
   .message('request').timeout(1000).submit();

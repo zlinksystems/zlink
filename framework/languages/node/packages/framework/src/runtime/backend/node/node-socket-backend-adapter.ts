@@ -338,7 +338,7 @@ export function wrapSocket<T extends { close(): void }>(
       generation: number,
       headerLength: number,
       body: Uint8Array
-    ): boolean {
+    ): void {
       const stream = nativeInstance as T & {
         sendUnreliable?: (
           rid: unknown,
@@ -346,19 +346,13 @@ export function wrapSocket<T extends { close(): void }>(
           generation: number,
           headerLength: number,
           body: Uint8Array
-        ) => boolean;
+        ) => void;
       };
       if (stream.sendUnreliable === undefined) {
         throw new Error('The installed ZLink binding does not support STREAM unreliable send.');
       }
       try {
-        return stream.sendUnreliable(
-          toNativeRoutingId(rid),
-          channel,
-          generation,
-          headerLength,
-          body
-        );
+        stream.sendUnreliable(toNativeRoutingId(rid), channel, generation, headerLength, body);
       } catch (error) {
         throw translateBindingResultError(error, 'submit');
       }

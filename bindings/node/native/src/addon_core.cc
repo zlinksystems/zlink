@@ -3158,11 +3158,11 @@ napi_value socket_stream_send_unreliable (napi_env env, napi_callback_info info)
     const int result = zlink_stream_send_unreliable (
       socket, &rid, static_cast<uint8_t> (channel), static_cast<uint16_t> (generation),
       static_cast<uint16_t> (header_size), body, body_size);
-    if (result != ZLINK_SUBMIT_OK && result != ZLINK_SUBMIT_NOT_SUPPORTED)
+    if (result != ZLINK_SUBMIT_OK)
         return throw_result_error (env, "STREAM unreliable send failed", result);
-    napi_value accepted;
-    napi_get_boolean (env, result == ZLINK_SUBMIT_OK, &accepted);
-    return accepted;
+    napi_value out;
+    napi_get_undefined (env, &out);
+    return out;
 }
 
 napi_value socket_stream_recv_packet (napi_env env, napi_callback_info info)

@@ -72,7 +72,6 @@ test('UDP binding submits the generation immediately after bound', async () => {
     },
     sendUnreliable(_rid, _channel, _generation, length, body) {
       frames.push(['unreliable', decodeStreamHeader(body.subarray(0, length)).actorSlot]);
-      return true;
     }
   }, 'session');
   stream.updateAddresses('udp://127.0.0.1:1', 'peer');
@@ -164,25 +163,25 @@ test('UDP options precede primary and alternate binds and use the verification s
   ]);
 });
 
-test('unreliable STREAM sends exact header and payload and never lowers an unsupported connection to reliable', async () => {
+test('unreliable STREAM sends exact header and payload and propagates a disconnected route', async () => {
   const frame = { header: header(), payload: Buffer.from('{}') };
   const bytes = encodeStreamFrame(frame.header, frame.payload);
   const received = [];
   const reliable = [];
-  let supported = true;
+  let failure;
   const stream = new ZLinkManagedStream({
     sendUnreliable(rid, channel, generation, headerLength, body) {
       received.push([rid, channel, generation, headerLength, Buffer.from(body)]);
-      return supported;
+      if (failure) throw failure;
     },
     async submit(_rid, message) { reliable.push(message.data()); }
   }, 'session');
   stream.updateAddresses('udp://127.0.0.1:1', 'peer');
   assert.equal((await stream.submitUnreliableFrame(frame, 0)).status, ZLinkSubmitStatus.Submitted);
-  supported = false;
-  await assert.rejects(() => stream.submitUnreliableFrame(frame, 255), (error) =>
-    error.cause?.result === SubmitResult.NotSupported
-  );
+  failure = new ZLinkBackendResultError('submit', SubmitResult.NotConnected, constants.errno.ENOTCONN);
+  assert.deepEqual(await stream.submitUnreliableFrame(frame, 255), {
+    status: ZLinkSubmitStatus.RouteNotConnected
+  });
   const { header: wireHeader } = decodeStreamFrame(bytes);
   assert.deepEqual(received, [
     ['session', 0, 0, wireHeader.length, Buffer.from(bytes.subarray(6))],
@@ -471,7 +470,6 @@ test('local bound Send uses the generation announced by its binding', async () =
     },
     sendUnreliable(_rid, channel, generation, headerLength, body) {
       datagrams.push([channel, generation, decodeStreamHeader(body.subarray(0, headerLength)).actorSlot]);
-      return true;
     }
   }, 'session');
   stream.updateAddresses('udp://127.0.0.1:1', 'peer');

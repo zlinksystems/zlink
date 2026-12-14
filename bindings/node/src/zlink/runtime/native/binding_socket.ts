@@ -60,7 +60,7 @@ export interface SocketNativeBinding {
   socketStreamSendUnreliable: (
     socket: NativeHandle, routingId: Buffer, channel: number,
     bindingGeneration: number, headerLength: number, body: Buffer
-  ) => boolean;
+  ) => void;
   socketStreamRecvPacket: (
     socket: NativeHandle,
     flags: number,

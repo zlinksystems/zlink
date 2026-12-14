@@ -26,13 +26,13 @@ export interface StreamSocket extends Socket {
    * Submit header bytes followed by payload bytes to Core's per-connection
    * unreliable queue. UDP adds the unreliable prefix. TCP, TLS, WS, WSS, and IPC
    * send an ordinary length-prefixed packet.
-   * Returns true when queued and false when Core reports NotSupported.
-   * Throws SubmitError with NotConnected when the peer is gone or closing.
+   * Returns once queued. Throws SubmitError with the Core failure, including
+   * NotConnected when the peer is gone or closing.
    */
   sendUnreliable(
     routingId: RoutingId, channel: number, bindingGeneration: number,
     headerLength: number, body: Uint8Array
-  ): boolean;
+  ): void;
   /** Receive a message into `result`; false when `RecvFlags.DontWait` is set and none is available. */
   recv(result: Received, flags?: RecvFlags): boolean;
   /** Receive one packet into reusable storage; false for non-blocking no-data. */

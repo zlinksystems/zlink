@@ -456,7 +456,7 @@ test('a bound push still waiting in the Session FIFO fails after binding replace
 
 for (const path of ['relayed', 'local reliable', 'local unreliable']) {
   test(`${path} push rejects a binding replaced after selection and before submission`, async (t) => {
-    const sendUnreliable = t.mock.fn(() => true);
+    const sendUnreliable = t.mock.fn();
     const { registry, context, factory, frames } = await fixture(undefined, (socket) => {
       const stream = new ZLinkManagedStream({ ...socket, sendUnreliable }, 'session');
       stream.updateAddresses('udp://local', 'udp://peer');

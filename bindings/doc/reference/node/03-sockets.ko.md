@@ -307,6 +307,7 @@ packet.close();
 | --- | --- |
 | `options` | `StreamSocketOptions` |
 | `send(routingId)` | 공유 `SendOperation`을 그 peer로 향해 시작 |
+| `sendUnreliable(routingId: RoutingId, channel: number, bindingGeneration: number, headerLength: number, body: Uint8Array): void` | 비신뢰 packet을 큐에 넣는다. 제출이 실패하면 `SubmitError`를 던진다. |
 | `recv(result: Received, flags?: RecvFlags)` | 다음 RAW-mode record를 pull |
 | `recvPacket(result: StreamPacket, flags?: RecvFlags)` | 다음 PACKET-mode header/body를 재사용 storage로 pull |
 | `setRoutingId(routingId)` / `getRoutingId()` | 이 socket 자신의 routing id를 지정/조회, peer가 connect 시 관찰 |

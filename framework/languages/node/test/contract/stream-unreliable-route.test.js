@@ -30,7 +30,7 @@ function recordingSocket(accept = true) {
     reliable,
     sendUnreliable(rid, channel, generation, headerLength, body) {
       unreliable.push({ rid, channel, generation, headerLength, body: Buffer.from(body) });
-      return accept;
+      if (!accept) throw new ZLinkBackendResultError('submit', SubmitResult.NotSupported);
     },
     async submit(_rid, message) { reliable.push(message.data()); }
   };

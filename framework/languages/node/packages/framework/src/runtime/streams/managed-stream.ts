@@ -94,8 +94,7 @@ export enum ZLinkStreamRoute {
   /** UDP or QUIC: a `Send` header and the Core unreliable prefix. */
   Datagram = 1,
   /**
-   * TCP, TLS, WS, WSS, IPC or INPROC: an `Unreliable` (kind 6) header in Core's queue. An INPROC
-   * peer has no Core unreliable queue, so Core answers its sends with NotSupported.
+   * TCP, TLS, WS, WSS, IPC or INPROC: an `Unreliable` (kind 6) header in Core's queue.
    */
   ByteStream = 2
 }
@@ -328,16 +327,13 @@ export class ZLinkManagedStream implements ZLinkStream {
       );
     }
     const frame = encodeStreamWireFrame(encodedHeader, payload);
-    if (
-      !this.socket.sendUnreliable(
-        this.backendRoutingId(),
-        channel,
-        generation,
-        encodedHeader.length,
-        frame.subarray(ZLINK_STREAM_FRAME_PREFIX_BYTES)
-      )
-    )
-      throw new ZLinkBackendResultError('submit', SubmitResult.NotSupported);
+    this.socket.sendUnreliable(
+      this.backendRoutingId(),
+      channel,
+      generation,
+      encodedHeader.length,
+      frame.subarray(ZLINK_STREAM_FRAME_PREFIX_BYTES)
+    );
   }
 
   async submitBoundActor(actorId: string, parts: readonly Message[]): Promise<ZLinkSubmitResult> {

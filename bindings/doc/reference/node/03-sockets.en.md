@@ -287,6 +287,7 @@ packet.close();
 | --- | --- |
 | `options` | `StreamSocketOptions` |
 | `send(routingId)` | starts the shared `SendOperation`, addressed to that peer |
+| `sendUnreliable(routingId: RoutingId, channel: number, bindingGeneration: number, headerLength: number, body: Uint8Array): void` | queues an unreliable packet and throws `SubmitError` if submission fails |
 | `recv(result: Received, flags?: RecvFlags)` | pulls the next RAW-mode record |
 | `recvPacket(result: StreamPacket, flags?: RecvFlags)` | pulls the next PACKET-mode header/body pair into reusable storage |
 | `setRoutingId(routingId)` / `getRoutingId()` | assigns/reads this socket's own routing id, observed by peers on connect |

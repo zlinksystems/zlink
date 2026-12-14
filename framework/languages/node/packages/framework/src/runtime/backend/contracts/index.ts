@@ -753,14 +753,14 @@ export interface ZLinkBackendStreamSocket extends ZLinkBackendSocket {
     protocolId: bigint,
     publicAddress: string
   ): void;
-  /** False when Core reports the connection has no unreliable queue (INPROC): a failure, not a fallback. */
+  /** Queues the packet or throws the Core submit error. */
   sendUnreliable(
     rid: RoutingId,
     channel: number,
     generation: number,
     headerLength: number,
     body: Uint8Array
-  ): boolean;
+  ): void;
   recvPacket(packet: ZLinkBackendStreamPacket, flags?: ZLinkBackendRecvFlags): boolean;
   send(
     routingId: RoutingId,
