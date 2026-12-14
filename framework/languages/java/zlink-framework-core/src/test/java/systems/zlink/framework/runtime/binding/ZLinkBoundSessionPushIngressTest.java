@@ -108,6 +108,13 @@ final class ZLinkBoundSessionPushIngressTest {
     }
 
     @Test
+    void reliablePushWithOneNonStreamPartReportsOneProtocolError() throws Exception {
+        try (var part = Message.from("first-push")) {
+            assertOneProtocolError(goldenHead(-1), List.of(part));
+        }
+    }
+
+    @Test
     void compressedUnreliablePushReportsOneProtocolError() throws Exception {
         try (var frame = streamFrame(true)) {
             assertOneProtocolError(goldenHead(0), List.of(frame));

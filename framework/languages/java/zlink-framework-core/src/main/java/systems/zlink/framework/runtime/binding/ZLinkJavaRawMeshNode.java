@@ -800,7 +800,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                 () ->
                                                         new IllegalStateException(
                                                                 "local MeshNode authority"
-                                                                        + " descriptor is not live"))));
+                                                                    + " descriptor is not live"))));
     }
 
     ZLinkInternalMeshNode.PeerAuthorityFence localAuthorityFence() {
@@ -9111,9 +9111,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     throw new IllegalArgumentException(
                             "bound Session push requires one STREAM frame");
                 }
-                if (push.header().channel() >= 0
-                        && ZLinkStreamFrameCodec.payloadCompressed(
-                                ZLinkFrameworkMultipartView.buffer(parts, 0))) {
+                var frame = ZLinkFrameworkMultipartView.buffer(parts, 0);
+                if (push.header().channel() < 0) {
+                    ZLinkStreamFrameCodec.requireHeaderLength(frame);
+                } else if (ZLinkStreamFrameCodec.payloadCompressed(frame)) {
                     throw new IllegalArgumentException(
                             "unreliable bound Session push requires an uncompressed STREAM frame");
                 }

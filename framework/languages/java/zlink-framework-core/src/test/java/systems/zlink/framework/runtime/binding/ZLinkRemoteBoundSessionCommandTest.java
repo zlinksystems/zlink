@@ -15,7 +15,9 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -39,7 +41,10 @@ final class ZLinkRemoteBoundSessionCommandTest {
             var parts = ZLinkServiceM6AWireCodec.decodeFrameworkMultipart(push.payload());
             try {
                 assertEquals(1, parts.size());
-                assertEquals("first-push", parts.getFirst().toUtf8String());
+                var frame =
+                        ZLinkStreamFrameCodec.tryDecode(parts.getFirst().toByteArray())
+                                .orElseThrow();
+                assertEquals("first-push", new String(frame.body(), StandardCharsets.UTF_8));
             } finally {
                 parts.forEach(Message::close);
             }
@@ -85,12 +90,9 @@ final class ZLinkRemoteBoundSessionCommandTest {
             try (var parts = ZLinkServiceM6AWireCodec.viewFrameworkMultipart(push.payload())) {
                 assertEquals(1, parts.size());
                 var frame =
-                        systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec.tryDecode(
-                                        parts.getFirst().toByteArray())
+                        ZLinkStreamFrameCodec.tryDecode(parts.getFirst().toByteArray())
                                 .orElseThrow();
-                assertEquals(
-                        "first-push",
-                        new String(frame.body(), java.nio.charset.StandardCharsets.UTF_8));
+                assertEquals("first-push", new String(frame.body(), StandardCharsets.UTF_8));
             }
         }
     }
