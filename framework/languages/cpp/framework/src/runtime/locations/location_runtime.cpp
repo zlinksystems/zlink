@@ -1414,7 +1414,12 @@ task_t<void> location_runtime_t::drain_repository_operations () const
 {
     for (;;) {
         auto collect = [this] { return std::exchange (*_repository_operations, {}); };
-        auto operations = _lane->is_on_lane () ? collect () : co_await _lane->run_task (collect);
+        // GCC-COAWAIT-01: keep the suspension out of a conditional operand.
+        decltype (collect ()) operations;
+        if (_lane->is_on_lane ())
+            operations = collect ();
+        else
+            operations = co_await _lane->run_task (collect);
         if (operations.empty ())
             co_return;
         for (const auto &operation : operations)
