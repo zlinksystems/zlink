@@ -128,7 +128,7 @@ public final class ZLinkStreamBindingIndex {
     public CompletionStage<Boolean> submit(
             ZLinkBoundSessionPushCodec.Header command,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
-        return lane.runNowOrQueue(() -> submitOnLane(command, payload, null, null))
+        return lane.runNowOrQueue(() -> submitOnLane(command, payload, null, null, false))
                 .thenCompose(terminal -> terminal);
     }
 
@@ -136,7 +136,8 @@ public final class ZLinkStreamBindingIndex {
             ZLinkBoundSessionPushCodec.Header command,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload,
             ZLinkMessageFlowTracer flow,
-            RoutingId sourceNodeRid) {
+            RoutingId sourceNodeRid,
+            boolean remoteIngress) {
         var actor = command.actor().actor();
         Binding current = byActor.get(actor.actorId());
         // §5 and §8.1: relocation preserves this binding identity and seals ingress only.
@@ -160,7 +161,12 @@ public final class ZLinkStreamBindingIndex {
                             if (!(cause instanceof ZlinkSubmitException submit)) {
                                 throw new CompletionException(cause);
                             }
-                            if (flow != null) {
+                            // §5: local unreliable capability refusal reaches the caller
+                            // as InvalidOperation without a drop trace.
+                            if (flow != null
+                                    && (remoteIngress
+                                            || command.channel() < 0
+                                            || submit.getResult() != SubmitResult.NOT_SUPPORTED)) {
                                 flow.traceBoundSessionPushDrop(
                                         sourceNodeRid,
                                         actor.actorId(),

@@ -986,7 +986,7 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                 long sourceNodeGeneration,
                 ZLinkBoundSessionPushCodec.Header command,
                 ZLinkServiceM6AWireCodec.ApplicationPayload payload,
-                boolean traceDrops);
+                boolean remoteIngress);
     }
 
     @FunctionalInterface

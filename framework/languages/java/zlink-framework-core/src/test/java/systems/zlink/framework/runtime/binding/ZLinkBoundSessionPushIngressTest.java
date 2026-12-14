@@ -2,7 +2,9 @@ package systems.zlink.framework.runtime.binding;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -17,6 +19,7 @@ import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
+import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
@@ -39,6 +42,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -264,7 +268,25 @@ final class ZLinkBoundSessionPushIngressTest {
     }
 
     @Test
-    void staleSameNodePushIsUnavailableWithoutADropTrace() {
+    void staleSameNodePushIsUnavailableWithOneStaleTargetTrace() throws Exception {
+        var traces = new LinkedBlockingQueue<String>();
+        var logger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
+        Handler observer =
+                new Handler() {
+                    @Override
+                    public void publish(LogRecord record) {
+                        if (record.getMessage().contains(" actor=retired-actor")) {
+                            traces.add(record.getMessage());
+                        }
+                    }
+
+                    @Override
+                    public void flush() {}
+
+                    @Override
+                    public void close() {}
+                };
+        logger.addHandler(observer);
         try (var fixture = new ZLinkStreamBoundPushTestFixture();
                 var frame = streamFrame(false)) {
             withNode(
@@ -294,8 +316,13 @@ final class ZLinkBoundSessionPushIngressTest {
                         assertEquals(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                 ((ZLinkFrameworkException) failure.getCause()).kind());
-                        assertEquals(0, fixture.flow.tracedCount(), "same-node stale binding");
+                        assertEquals(1, fixture.flow.tracedCount(), "same-node stale binding");
                     });
+            var trace = traces.poll(5, TimeUnit.SECONDS);
+            assertNotNull(trace);
+            assertTrue(trace.contains(" reason=stale_target"), trace);
+        } finally {
+            logger.removeHandler(observer);
         }
     }
 

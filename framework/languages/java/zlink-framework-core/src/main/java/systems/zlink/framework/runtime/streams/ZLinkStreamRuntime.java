@@ -1069,10 +1069,9 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             long sourceNodeGeneration,
             ZLinkBoundSessionPushCodec.Header command,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload,
-            boolean traceDrops) {
-        var dropTrace = traceDrops ? flow : null;
+            boolean remoteIngress) {
         if (stateLane.isOnLane()) {
-            return bindingIndex.submitOnLane(command, payload, dropTrace, sourceNodeRid);
+            return bindingIndex.submitOnLane(command, payload, flow, sourceNodeRid, remoteIngress);
         }
         // Keep the mesh receive reservation until the queued STREAM turn starts.
         var permit = ZLinkApplicationJobContext.transferToQueuedJob();
@@ -1083,7 +1082,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             () -> {
                                 if (permit != null) permit.close();
                                 return bindingIndex.submitOnLane(
-                                        command, payload, dropTrace, sourceNodeRid);
+                                        command, payload, flow, sourceNodeRid, remoteIngress);
                             });
         } catch (RuntimeException | Error failure) {
             if (permit != null) permit.close();
