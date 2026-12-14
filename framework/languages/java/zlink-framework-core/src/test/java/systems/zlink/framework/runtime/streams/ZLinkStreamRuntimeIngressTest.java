@@ -205,6 +205,70 @@ final class ZLinkStreamRuntimeIngressTest {
         assertEquals(List.of("reconnected"), reconnected.packetNames);
     }
 
+    @Test
+    void command44KeepsDuplicateRidAndSealedSessionLookupSemantics() throws Exception {
+        var stream = new FakeStream();
+        var sessions = new HashMap<String, Map<RoutingId, ZLinkStreamRuntime.SessionState>>();
+        var firstStreamSessions = new HashMap<RoutingId, ZLinkStreamRuntime.SessionState>();
+        var secondStreamSessions = new HashMap<RoutingId, ZLinkStreamRuntime.SessionState>();
+        sessions.put("stream", firstStreamSessions);
+        sessions.put("second", secondStreamSessions);
+        var stateLane = new ZLinkStateLane();
+        var runtime =
+                startDeterministic(stream, new AtomicLong(), ignored -> {}, stateLane, sessions);
+
+        stream.enqueue(PEER_A, frame("command44-lookup", "{}"));
+        awaitCondition(() -> firstStreamSessions.containsKey(PEER_A), "Session was not registered");
+        var state = firstStreamSessions.get(PEER_A);
+        secondStreamSessions.put(PEER_A, state);
+
+        var actor = new ZLinkBackendActorRef(RoutingId.from("actor-node"), "route-actor", 1);
+        var route =
+                sessionAbort(
+                        sessionSeal(
+                                new ZLinkServiceM6BWireCodec.RelocationIdentity(26, 44),
+                                actor,
+                                PEER_A,
+                                1));
+        var codec = new ZLinkServiceM6BWireCodec();
+        try {
+            var duplicateFailure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    runtime.handleSessionRelocationRoute(
+                                                    route.coordinator().nodeRid(),
+                                                    codec.encodeSessionRelocationRoute(route))
+                                            .toCompletableFuture()
+                                            .join());
+            assertEquals(
+                    "command 44 requires one exact local Session",
+                    duplicateFailure.getCause().getMessage());
+
+            assertTrue(state.serials().sealAdmission());
+            stateLane.awaitTurn(() -> firstStreamSessions.remove(PEER_A));
+            var sealedFailure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    runtime.handleSessionRelocationRoute(
+                                                    route.coordinator().nodeRid(),
+                                                    codec.encodeSessionRelocationRoute(route))
+                                            .toCompletableFuture()
+                                            .join());
+            assertEquals(
+                    "command 44 requires one exact local Session",
+                    sealedFailure.getCause().getMessage());
+        } finally {
+            stateLane.awaitTurn(
+                    () -> {
+                        firstStreamSessions.remove(PEER_A);
+                        secondStreamSessions.remove(PEER_A);
+                        return null;
+                    });
+        }
+    }
+
     @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
     void udpStartupConfiguresTokenOptionsBeforeBindingBothEndpoints(boolean explicitFallbackBind) {
