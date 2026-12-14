@@ -73,6 +73,7 @@ def main():
     parser.add_argument("status", type=Path)
     parser.add_argument("triplet")
     parser.add_argument("--with-etcd", action="store_true", help="require the vcpkg gRPC override")
+    parser.add_argument("--with-postgresql", action="store_true", help="require libpq")
     args = parser.parse_args()
 
     installed = installed_packages(args.status, args.triplet)
@@ -80,8 +81,12 @@ def main():
     required = {"abseil", "protobuf", "yyjson"}
     if args.with_etcd:
         required.add("grpc")
+    if args.with_postgresql:
+        required.add("libpq")
 
     failures = []
+    if args.with_postgresql and "libpq" not in installed:
+        failures.append("libpq")
     for pin in read_json(manifest_path)["overrides"]:
         name = pin["name"]
         if name in installed or name in required:

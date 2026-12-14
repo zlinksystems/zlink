@@ -58,6 +58,7 @@ case "${1:-}" in
       bash scripts/ci/vcpkg-install.sh \
       --x-manifest-root=framework/languages/cpp \
       --x-feature=etcd \
+      --x-feature=postgresql \
       --triplet="${ZLINK_VCPKG_TRIPLET}" \
       --overlay-triplets="${VCPKG_OVERLAY_TRIPLETS}" \
       --host-triplet="${ZLINK_VCPKG_HOST_TRIPLET}" \
@@ -66,7 +67,7 @@ case "${1:-}" in
     ;;
   verify)
     python3 scripts/ci/framework-cpp-verify-dependencies.py \
-      "${VCPKG_INSTALLED_DIR}/vcpkg/status" "${ZLINK_VCPKG_TRIPLET}" --with-etcd
+      "${VCPKG_INSTALLED_DIR}/vcpkg/status" "${ZLINK_VCPKG_TRIPLET}" --with-etcd --with-postgresql
     ;;
   *)
     echo "Usage: $0 {resolve [release|sanitizer]|install|verify}" >&2
