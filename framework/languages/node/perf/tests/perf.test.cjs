@@ -113,6 +113,30 @@ test('request streams wait for the previous admission before starting another ca
   assert.equal(started, 2);
 });
 
+test('comparison request slots stay occupied through typed echo validation', async () => {
+  let issued = 0;
+  let outstanding = 0;
+  let peak = 0;
+  let release;
+  const reply = new Promise(resolve => { release = resolve; });
+  const running = runRequestStreams(2, () => issued < 4, () => {
+    issued++;
+    peak = Math.max(peak, ++outstanding);
+    return {
+      admitted: Promise.resolve(),
+      completed: reply.then(() => { outstanding--; })
+    };
+  }, error => { throw error; }, true);
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  const beforeReply = issued;
+  release();
+  await running;
+  assert.equal(beforeReply, 2);
+  assert.equal(issued, 4);
+  assert.ok(peak <= 2, `in-flight peak ${peak} exceeded two slots`);
+});
+
 test('request admission failure records one reply outcome without a second diagnostic', async () => {
   const error = new Error('admission failed');
   const outcomes = [];
