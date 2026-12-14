@@ -22,6 +22,11 @@ using clock_type = std::chrono::steady_clock;
 const char alpn[] = "zlink-stream/1";
 const char bind_address[] = "udp://127.0.0.1:*";
 constexpr int wait_ms = 3000;
+// Send keepalive PINGs every 5 s, one sixth of MsQuic's 30 s default idle
+// (core/third_party/msquic/src/core/quicdef.h:330), during sequential fill and drain.
+constexpr uint32_t limit_keepalive_ms = 5000;
+
+enum class idle_probe_t { off, with_keepalive, without_keepalive };
 
 QUIC_BUFFER protocol (const char *name_)
 {
@@ -73,6 +78,7 @@ HQUIC registration;
 client_t clients[2];
 std::deque<client_t> limit_clients;
 int connection_limit = 32;
+idle_probe_t idle_probe = idle_probe_t::off;
 tls_test_files_t tls_files;
 uint16_t port;
 fd_t relay;
@@ -123,17 +129,17 @@ void terminate_context ()
 }
 
 void open_client_configuration (client_t &client_, const char *alpn_,
-                                bool datagrams_, uint32_t version_)
+                                bool datagrams_, uint32_t version_,
+                                QUIC_SETTINGS settings_ = {})
 {
     auto name = protocol (alpn_);
-    QUIC_SETTINGS settings = {};
-    settings.IsSet.DatagramReceiveEnabled = TRUE;
-    settings.DatagramReceiveEnabled = datagrams_;
-    settings.IsSet.SendBufferingEnabled = TRUE;
-    settings.SendBufferingEnabled = FALSE;
+    settings_.IsSet.DatagramReceiveEnabled = TRUE;
+    settings_.DatagramReceiveEnabled = datagrams_;
+    settings_.IsSet.SendBufferingEnabled = TRUE;
+    settings_.SendBufferingEnabled = FALSE;
     TEST_ASSERT_EQUAL_UINT (
       QUIC_STATUS_SUCCESS,
-      quic->ConfigurationOpen (registration, &name, 1, &settings, sizeof settings,
+      quic->ConfigurationOpen (registration, &name, 1, &settings_, sizeof settings_,
                                nullptr, &client_.configuration));
     if (version_) {
         const QUIC_VERSION_SETTINGS versions = {
@@ -454,7 +460,11 @@ void test_connection_limit_reclaims_resources ()
 {
     bind_server (0, connection_limit);
     auto &configuration = clients[0].configuration;
-    open_client_configuration (clients[0], alpn, true, 0);
+    QUIC_SETTINGS settings = {};
+    settings.IsSet.KeepAliveIntervalMs = TRUE;
+    settings.KeepAliveIntervalMs =
+      idle_probe == idle_probe_t::without_keepalive ? 0 : limit_keepalive_ms;
+    open_client_configuration (clients[0], alpn, true, 0, settings);
     limit_clients.resize (connection_limit);
     std::vector<zlink_routing_id_t> routes (limit_clients.size ());
     const size_t cold_handles = test_process_handle_count ();
@@ -487,6 +497,20 @@ void test_connection_limit_reclaims_resources ()
         TEST_ASSERT_FALSE (overflow.connected);
         expect_quiet ();
         reset_client (overflow);
+
+        if (wave == 0 && idle_probe != idle_probe_t::off) {
+            // Leave the full cohort idle past the 30 s default before draining.
+            constexpr int probe_delay_ms = 35000;
+            msleep (probe_delay_ms);
+            const auto &first = limit_clients.front ();
+            const bool stopped = first.stopped.load ();
+            printf ("QUIC idle probe wave=0 delay_ms=%d keepalive_ms=%u "
+                    "first_stopped=%d first_transport_status=0x%08x\n",
+                    probe_delay_ms,
+                    static_cast<unsigned> (settings.KeepAliveIntervalMs), stopped,
+                    static_cast<unsigned> (stopped ? first.transport_error
+                                                     : QUIC_STATUS_SUCCESS));
+        }
 
         for (size_t i = 0; i < limit_clients.size (); ++i) {
             TEST_ASSERT_FALSE (limit_clients[i].stopped);
@@ -769,7 +793,15 @@ int main (int argc_, char **argv_)
         RUN_TEST (exit_with_live_quic_connection);
         return UNITY_END ();
     }
-    if (argc_ == 2 && strcmp (argv_[1], "--connection-limit-1000") == 0) {
+    if (argc_ >= 2 && strcmp (argv_[1], "--connection-limit-1000") == 0) {
+        if (argc_ == 3 && strcmp (argv_[2], "--idle-probe") == 0)
+            idle_probe = idle_probe_t::with_keepalive;
+        else if (argc_ == 3 && strcmp (argv_[2], "--idle-probe-no-keepalive") == 0)
+            idle_probe = idle_probe_t::without_keepalive;
+        else if (argc_ != 2) {
+            fprintf (stderr, "Expected --idle-probe or --idle-probe-no-keepalive\n");
+            return EXIT_FAILURE;
+        }
         connection_limit = 1000;
         const auto initial_kib = test_process_resident_kib ();
         RUN_TEST (test_connection_limit_reclaims_resources);
