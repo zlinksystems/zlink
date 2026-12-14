@@ -169,7 +169,10 @@ function stringifyWithSchema(
             frame.seen!.add(key);
             if (frame.error === undefined) {
               path = `${frame.path}.${key}`;
-              const property: unknown = Object.hasOwn(holderSchema.properties, key)
+              const property: unknown = Object.prototype.hasOwnProperty.call(
+                holderSchema.properties,
+                key
+              )
                 ? holderSchema.properties[key]
                 : undefined;
               expected = property as ZLinkJsonSchema | undefined;
@@ -431,7 +434,7 @@ function visitJsonWireValue(
       for (let index = 0; index < fields.length; index++) {
         const field = fields[index]!;
         const name = typeof field === 'string' ? field : field[0];
-        const hasPropertySchema = Object.hasOwn(properties, name);
+        const hasPropertySchema = Object.prototype.hasOwnProperty.call(properties, name);
         const propertySchema: unknown = hasPropertySchema ? properties[name] : undefined;
         if (!hasPropertySchema || propertySchema === undefined) {
           if (schema.additionalProperties === false) {

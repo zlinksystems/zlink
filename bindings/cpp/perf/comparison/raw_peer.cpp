@@ -1,5 +1,6 @@
 // One raw TCP peer for every binding comparison client.
 #include "../multi/common/perf_stream_frame.hpp"
+#include "comparison_wire.hpp"
 #include <nlohmann/json.hpp>
 #include <arpa/inet.h>
 #include <netinet/tcp.h>
@@ -7,37 +8,23 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <charconv>
 #include <string_view>
 #include <cstring>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
 namespace
 {
 using json = nlohmann::json;
+using perf::comparison::consume;
+using perf::comparison::payload_pattern;
 using clock_t = std::chrono::steady_clock;
-std::string payload_pattern (int size)
-{
-    static constexpr char alphabet[] =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    for (int i = 0; i < size; i += 3) {
-        const auto byte = [] (int n) {
-            return static_cast<unsigned> ((31 * n + 17 * (n / 251) + 29) % 256);
-        };
-        const unsigned value = (byte (i) << 16) | (i + 1 < size ? byte (i + 1) << 8 : 0)
-                               | (i + 2 < size ? byte (i + 2) : 0);
-        out += alphabet[(value >> 18) & 63];
-        out += alphabet[(value >> 12) & 63];
-        out += i + 1 < size ? alphabet[(value >> 6) & 63] : '=';
-        out += i + 2 < size ? alphabet[value & 63] : '=';
-    }
-    return out;
-}
 double cpu_seconds ()
 {
     rusage usage{};
@@ -46,6 +33,18 @@ double cpu_seconds ()
     return usage.ru_utime.tv_sec + usage.ru_stime.tv_sec
            + (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1000000.0;
 }
+
+struct fd_t
+{
+    explicit fd_t (int value_) : value (value_) {}
+    ~fd_t ()
+    {
+        if (value >= 0)
+            ::close (value);
+    }
+    const int value;
+};
+
 void send_all (int fd, const std::string &data)
 {
     size_t sent = 0;
@@ -67,65 +66,40 @@ std::string frame (const std::string &body)
 struct verified_t
 {
     bool measured;
-    int client;
-    std::string sequence;
+    std::string_view client, sequence, correlation;
 };
-verified_t
-validate (std::string_view raw, const std::string &mode, int size, const std::string &payload)
+
+std::optional<verified_t> validate (std::string_view raw,
+                                    std::string_view expected_cell,
+                                    std::string_view payload,
+                                    std::string_view escaped_payload)
 {
-    if (raw.find ('\\') != std::string_view::npos) {
-        std::string normalized;
-        normalized.reserve (raw.size ());
-        for (size_t i = 0; i < raw.size (); ++i) {
-            if (raw[i] != '\\') {
-                normalized += raw[i];
-                continue;
-            }
-            if (i + 5 >= raw.size () || raw[i + 1] != 'u' || raw[i + 2] != '0' || raw[i + 3] != '0')
-                throw std::runtime_error ("invalid JSON escape in peer request");
-            const auto hex = [] (char c) -> int {
-                if (c >= '0' && c <= '9')
-                    return c - '0';
-                if (c >= 'A' && c <= 'F')
-                    return c - 'A' + 10;
-                if (c >= 'a' && c <= 'f')
-                    return c - 'a' + 10;
-                return -1;
-            };
-            const int high = hex (raw[i + 4]), low = hex (raw[i + 5]);
-            if (high < 0 || low < 0 || (high * 16 + low) < 0x20 || (high * 16 + low) >= 0x7f)
-                throw std::runtime_error ("invalid JSON escape in peer request");
-            normalized += static_cast<char> (high * 16 + low);
-            i += 5;
-        }
-        return validate (normalized, mode, size, payload);
-    }
-    std::string_view run, cell, reset, phase, sequence, correlation, ticks, domain, body_payload;
+    std::string_view run, cell, reset, phase, sequence, correlation, ticks, domain;
     int client = -1;
+    bool payload_matches = false;
     bool return_spot_null = false, return_channel_null = false;
     size_t position = 0;
-    const auto fail = [] { throw std::runtime_error ("invalid peer request identity or payload"); };
     const auto spaces = [&] {
         while (position < raw.size () && (raw[position] == ' ' || raw[position] == '\n'))
             ++position;
     };
-    const auto quoted = [&] () -> std::string_view {
+    const auto quoted = [&] () -> std::optional<std::string_view> {
         spaces ();
         if (position >= raw.size () || raw[position++] != '"')
-            fail ();
+            return std::nullopt;
         const size_t start = position;
         while (position < raw.size () && raw[position] != '"') {
             if (raw[position] == '\\' || static_cast<unsigned char> (raw[position]) < 0x20)
-                fail ();
+                return std::nullopt;
             ++position;
         }
         if (position == raw.size ())
-            fail ();
+            return std::nullopt;
         return raw.substr (start, position++ - start);
     };
     spaces ();
     if (position >= raw.size () || raw[position++] != '{')
-        fail ();
+        return std::nullopt;
     bool first = true;
     for (;;) {
         spaces ();
@@ -135,17 +109,19 @@ validate (std::string_view raw, const std::string &mode, int size, const std::st
         }
         if (!first) {
             if (position >= raw.size () || raw[position++] != ',')
-                fail ();
+                return std::nullopt;
         }
         first = false;
-        const std::string_view key = quoted ();
+        const auto key = quoted ();
+        if (!key)
+            return std::nullopt;
         spaces ();
         if (position >= raw.size () || raw[position++] != ':')
-            fail ();
+            return std::nullopt;
         if (key == "returnSpotId" || key == "returnChannel") {
             spaces ();
             if (raw.substr (position, 4) != "null")
-                fail ();
+                return std::nullopt;
             position += 4;
             (key == "returnSpotId" ? return_spot_null : return_channel_null) = true;
         } else if (key == "clientId") {
@@ -153,53 +129,178 @@ validate (std::string_view raw, const std::string &mode, int size, const std::st
             const char *start = raw.data () + position;
             const auto parsed = std::from_chars (start, raw.data () + raw.size (), client);
             if (parsed.ec != std::errc{} || parsed.ptr == start)
-                fail ();
+                return std::nullopt;
             position = static_cast<size_t> (parsed.ptr - raw.data ());
+        } else if (key == "payload") {
+            spaces ();
+            auto remaining = raw.substr (position);
+            if (!consume (remaining, "\"")
+                || (!consume (remaining, payload) && !consume (remaining, escaped_payload))
+                || !consume (remaining, "\""))
+                return std::nullopt;
+            position = raw.size () - remaining.size ();
+            payload_matches = true;
         } else {
-            const std::string_view value = quoted ();
+            const auto value = quoted ();
+            if (!value)
+                return std::nullopt;
             if (key == "runId")
-                run = value;
+                run = *value;
             else if (key == "cellId")
-                cell = value;
+                cell = *value;
             else if (key == "resetSeq")
-                reset = value;
+                reset = *value;
             else if (key == "phase")
-                phase = value;
+                phase = *value;
             else if (key == "sequence")
-                sequence = value;
+                sequence = *value;
             else if (key == "correlationId")
-                correlation = value;
+                correlation = *value;
             else if (key == "sentTicks")
-                ticks = value;
+                ticks = *value;
             else if (key == "clockDomainId")
-                domain = value;
-            else if (key == "payload")
-                body_payload = value;
+                domain = *value;
             else
-                fail ();
+                return std::nullopt;
         }
     }
     spaces ();
+    const bool measured = phase == "measured";
     if (position != raw.size () || run != "binding-comparison" || client < 0 || sequence.empty ()
         || ticks.empty () || domain.empty () || !return_spot_null || !return_channel_null
-        || body_payload != payload || cell != mode + "-" + std::to_string (size)
-        || (phase != "warmup" && phase != "measured") || reset != (phase == "warmup" ? "0" : "1")
-        || correlation
-             != std::string (cell) + "/" + std::string (phase) + "/" + std::to_string (client) + "/"
-                  + std::string (sequence))
-        fail ();
+        || !payload_matches || cell != expected_cell || (!measured && phase != "warmup")
+        || reset != (measured ? "1" : "0"))
+        return std::nullopt;
+    char digits[16];
+    const auto end = std::to_chars (digits, digits + sizeof digits, client).ptr;
+    const std::string_view client_id (digits, end);
+    auto remaining = correlation;
+    if (!consume (remaining, cell) || !consume (remaining, "/") || !consume (remaining, phase)
+        || !consume (remaining, "/") || !consume (remaining, client_id) || !consume (remaining, "/")
+        || remaining != sequence)
+        return std::nullopt;
+    const auto client_offset = cell.size () + phase.size () + 2;
     for (char digit : sequence)
         if (digit < '0' || digit > '9')
-            fail ();
+            return std::nullopt;
     for (char digit : ticks)
         if (digit < '0' || digit > '9')
-            fail ();
-    return {phase == "measured", client, std::string (sequence)};
+            return std::nullopt;
+    return verified_t{measured, correlation.substr (client_offset, client_id.size ()), sequence,
+                      correlation};
 }
+// Keep the existing ASCII Unicode escape support for other JSON spellings.
+void normalize_ascii_escapes (std::string_view raw, std::string &normalized)
+{
+    normalized.clear ();
+    normalized.reserve (raw.size ());
+    for (size_t i = 0; i < raw.size (); ++i) {
+        if (raw[i] != '\\') {
+            normalized += raw[i];
+            continue;
+        }
+        if (i + 5 >= raw.size () || raw[i + 1] != 'u' || raw[i + 2] != '0' || raw[i + 3] != '0')
+            throw std::runtime_error ("invalid JSON escape in peer request");
+        const auto hex = [] (char c) -> int {
+            if (c >= '0' && c <= '9')
+                return c - '0';
+            if (c >= 'A' && c <= 'F')
+                return c - 'A' + 10;
+            if (c >= 'a' && c <= 'f')
+                return c - 'a' + 10;
+            return -1;
+        };
+        const int high = hex (raw[i + 4]), low = hex (raw[i + 5]);
+        if (high < 0 || low < 0 || (high * 16 + low) < 0x20 || (high * 16 + low) >= 0x7f)
+            throw std::runtime_error ("invalid JSON escape in peer request");
+        normalized += static_cast<char> (high * 16 + low);
+        i += 5;
+    }
+}
+
+// System.Text.Json's default encoder emits '+' as \u002B. Precompute that
+// common payload spelling so .NET frames also use a bulk byte comparison.
+std::string escape_payload_plus (std::string_view payload)
+{
+    std::string escaped;
+    escaped.reserve (payload.size ());
+    for (char byte : payload) {
+        if (byte == '+')
+            escaped += "\\u002B";
+        else
+            escaped += byte;
+    }
+    return escaped;
+}
+
+struct request_codec_t
+{
+    request_codec_t (const std::string &mode, int size) :
+        cell (mode + "-" + std::to_string (size)),
+        payload (payload_pattern (size)),
+        escaped_payload (escape_payload_plus (payload)),
+        warmup_prefix (reply_prefix ("0", "warmup")),
+        measured_prefix (reply_prefix ("1", "measured")),
+        reply_suffix ("\",\"clockDomainId\":\"binding-cpp-steady\",\"payload\":\"" + payload
+                      + "\"}")
+    {
+    }
+
+    verified_t verify (std::string_view body)
+    {
+        if (const auto request = validate (body, cell, payload, escaped_payload))
+            return *request;
+        if (body.find ('\\') != std::string_view::npos) {
+            normalize_ascii_escapes (body, normalized);
+            if (const auto request = validate (normalized, cell, payload, payload))
+                return *request;
+        }
+        throw std::runtime_error ("invalid peer request identity or payload");
+    }
+
+    void append_reply (std::string &out, const verified_t &request, clock_t::time_point now) const
+    {
+        const auto offset = out.size ();
+        out.append (6, '\0');
+        out += request.measured ? measured_prefix : warmup_prefix;
+        out += request.client;
+        out += ",\"sequence\":\"";
+        out += request.sequence;
+        out += "\",\"correlationId\":\"";
+        out += request.correlation;
+        out += "\",\"receivedTicks\":\"";
+        char stamp[32];
+        const auto nanos =
+          std::chrono::duration_cast<std::chrono::nanoseconds> (now.time_since_epoch ()).count ();
+        const auto end = std::to_chars (stamp, stamp + sizeof stamp, nanos).ptr;
+        out.append (stamp, end);
+        out += reply_suffix;
+        perf::multi::write_stream_frame_header (
+          reinterpret_cast<unsigned char *> (out.data () + offset), 0, out.size () - offset - 6);
+    }
+
+  private:
+    std::string reply_prefix (std::string_view reset, std::string_view phase) const
+    {
+        std::string prefix = "{\"runId\":\"binding-comparison\",\"cellId\":\"" + cell;
+        prefix += "\",\"resetSeq\":\"";
+        prefix += reset;
+        prefix += "\",\"phase\":\"";
+        prefix += phase;
+        prefix += "\",\"clientId\":";
+        return prefix;
+    }
+
+    const std::string cell, payload, escaped_payload, warmup_prefix, measured_prefix, reply_suffix;
+    // A verified request borrows from the input or this buffer until the next verify.
+    std::string normalized;
+};
+
 int run (int port, const std::string &mode, int size, int lifetime, int duration)
 {
     const auto deadline = clock_t::now () + std::chrono::seconds (lifetime);
-    const int fd = ::socket (AF_INET, SOCK_STREAM, 0);
+    const fd_t socket (::socket (AF_INET, SOCK_STREAM, 0));
+    const int fd = socket.value;
     if (fd < 0)
         throw std::runtime_error ("peer socket failed");
     const int one = 1;
@@ -214,9 +315,11 @@ int run (int port, const std::string &mode, int size, int lifetime, int duration
         ::poll (nullptr, 0, 1);
     }
     send_all (fd, frame ("READY"));
-    const std::string payload = payload_pattern (size);
-    std::string incoming;
-    size_t in_offset = 0;
+    request_codec_t codec (mode, size);
+    const bool echo = mode == "request";
+    // Leave room for a maximum-sized partial frame and the next socket read.
+    std::array<char, 6 + perf::multi::stream_max_frame_body_size + 65536> incoming;
+    size_t buffered = 0;
     std::string outgoing;
     size_t out_offset = 0;
     uint64_t received = 0, measured = 0, measured_bytes = 0;
@@ -225,85 +328,19 @@ int run (int port, const std::string &mode, int size, int lifetime, int duration
     double cpu_start = 0;
     double cpu_end = 0;
     bool stopped = false;
-    while (clock_t::now () < deadline && !stopped) {
+    while (clock_t::now () < deadline && (!stopped || !outgoing.empty ())) {
         if (measure_start != clock_t::time_point{} && measure_end == clock_t::time_point{}
             && clock_t::now () - measure_start >= std::chrono::seconds (duration)) {
             measure_end = clock_t::now ();
             cpu_end = cpu_seconds ();
         }
-        pollfd item{fd, static_cast<short> (POLLIN | (outgoing.empty () ? 0 : POLLOUT)), 0};
+        const auto events =
+          static_cast<short> ((stopped ? 0 : POLLIN) | (outgoing.empty () ? 0 : POLLOUT));
+        pollfd item{fd, events, 0};
         const int ready = ::poll (&item, 1, perf::multi::stream_poll_interval.count ());
         if (ready < 0 || (item.revents & (POLLERR | POLLNVAL)))
             throw std::runtime_error ("peer poll failed");
-        if (item.revents & POLLIN) {
-            char buffer[65536];
-            const ssize_t count = ::recv (fd, buffer, sizeof buffer, 0);
-            if (count < 0)
-                throw std::runtime_error ("peer receive failed");
-            if (count == 0) {
-                stopped = true;
-                break;
-            }
-            if (in_offset == incoming.size ()) {
-                incoming.clear ();
-                in_offset = 0;
-            } else if (in_offset != 0) {
-                incoming.erase (0, in_offset);
-                in_offset = 0;
-            }
-            incoming.append (buffer, static_cast<size_t> (count));
-            while (incoming.size () - in_offset >= 6) {
-                if (incoming[in_offset] || incoming[in_offset + 1])
-                    throw std::runtime_error ("invalid STREAM header");
-                uint32_t network_length;
-                std::memcpy (&network_length, incoming.data () + in_offset + 2, 4);
-                const uint32_t length = ntohl (network_length);
-                if (length == 0 || length > perf::multi::stream_max_frame_body_size)
-                    throw std::runtime_error ("invalid STREAM frame length");
-                if (incoming.size () - in_offset < 6 + length)
-                    break;
-                const std::string_view body_text (incoming.data () + in_offset + 6, length);
-                in_offset += 6 + length;
-                if (body_text == "{\"stop\":true}") {
-                    stopped = true;
-                    break;
-                }
-                const auto verified = validate (body_text, mode, size, payload);
-                ++received;
-                if (verified.measured) {
-                    if (measure_start == clock_t::time_point{}) {
-                        measure_start = clock_t::now ();
-                        cpu_start = cpu_seconds ();
-                    }
-                    if (measure_end == clock_t::time_point{}
-                        && clock_t::now () - measure_start < std::chrono::seconds (duration)) {
-                        ++measured;
-                        measured_bytes += 6 + length;
-                    }
-                }
-                if (mode == "request") {
-                    const std::string cell = mode + "-" + std::to_string (size);
-                    const std::string phase = verified.measured ? "measured" : "warmup";
-                    const std::string client = std::to_string (verified.client);
-                    const std::string stamp =
-                      std::to_string (std::chrono::duration_cast<std::chrono::nanoseconds> (
-                                        clock_t::now ().time_since_epoch ())
-                                        .count ());
-                    std::string reply;
-                    reply.reserve (payload.size () + 250);
-                    reply += "{\"runId\":\"binding-comparison\",\"cellId\":\"" + cell;
-                    reply += "\",\"resetSeq\":\"" + std::string (verified.measured ? "1" : "0");
-                    reply += "\",\"phase\":\"" + phase + "\",\"clientId\":" + client;
-                    reply += ",\"sequence\":\"" + verified.sequence;
-                    reply += "\",\"correlationId\":\"" + cell + "/" + phase + "/" + client + "/"
-                             + verified.sequence;
-                    reply += "\",\"receivedTicks\":\"" + stamp;
-                    reply += "\",\"clockDomainId\":\"binding-cpp-steady\",\"payload\":\"" + payload
-                             + "\"}";
-                    outgoing += frame (reply);
-                }
-            }
-        }
+        // Flush writable replies before decoding the next input batch.
         if ((item.revents & POLLOUT) && !outgoing.empty ()) {
             const ssize_t count =
               ::send (fd, outgoing.data () + out_offset, outgoing.size () - out_offset,
@@ -317,9 +354,54 @@ int run (int port, const std::string &mode, int size, int lifetime, int duration
             } else if (count < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
                 throw std::runtime_error ("peer reply send failed");
         }
+        if (!stopped && (item.revents & (POLLIN | POLLHUP))) {
+            const ssize_t count =
+              ::recv (fd, incoming.data () + buffered, incoming.size () - buffered, 0);
+            if (count < 0)
+                throw std::runtime_error ("peer receive failed");
+            if (count == 0)
+                stopped = true;
+            buffered += static_cast<size_t> (count);
+            size_t in_offset = 0;
+            while (buffered - in_offset >= 6) {
+                if (incoming[in_offset] || incoming[in_offset + 1])
+                    throw std::runtime_error ("invalid STREAM header");
+                uint32_t network_length;
+                std::memcpy (&network_length, incoming.data () + in_offset + 2, 4);
+                const uint32_t length = ntohl (network_length);
+                if (length == 0 || length > perf::multi::stream_max_frame_body_size)
+                    throw std::runtime_error ("invalid STREAM frame length");
+                if (buffered - in_offset < 6 + length)
+                    break;
+                const std::string_view body_text (incoming.data () + in_offset + 6, length);
+                in_offset += 6 + length;
+                if (body_text == "{\"stop\":true}") {
+                    stopped = true;
+                    break;
+                }
+                const auto verified = codec.verify (body_text);
+                const auto now = clock_t::now ();
+                ++received;
+                if (verified.measured) {
+                    if (measure_start == clock_t::time_point{}) {
+                        measure_start = now;
+                        cpu_start = cpu_seconds ();
+                    }
+                    if (measure_end == clock_t::time_point{}
+                        && now - measure_start < std::chrono::seconds (duration)) {
+                        ++measured;
+                        measured_bytes += 6 + length;
+                    }
+                }
+                if (echo)
+                    codec.append_reply (outgoing, verified, now);
+            }
+            buffered -= in_offset;
+            if (buffered != 0 && in_offset != 0)
+                std::memmove (incoming.data (), incoming.data () + in_offset, buffered);
+        }
     }
-    ::close (fd);
-    if (!stopped || incoming.size () != in_offset || !outgoing.empty () || received == 0
+    if (!stopped || buffered != 0 || !outgoing.empty () || received == 0
         || measure_start == clock_t::time_point{})
         throw std::runtime_error ("peer stopped before verified drain");
     if (measure_end == clock_t::time_point{}) {
@@ -327,8 +409,9 @@ int run (int port, const std::string &mode, int size, int lifetime, int duration
         cpu_end = cpu_seconds ();
     }
     const double wall = std::chrono::duration<double> (measure_end - measure_start).count ();
+    const double cores = (cpu_end - cpu_start) / wall;
     std::cout << json{{"peerMeasurementSeconds", wall},
-                      {"peerCpuCores", (cpu_end - cpu_start) / wall},
+                      {"peerCpuCores", cores},
                       {"peerFramesReceived", measured},
                       {"peerFramesTotal", received},
                       {"peerBytesReceived", measured_bytes},

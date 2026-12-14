@@ -43,7 +43,6 @@ class asio_raw_engine_t ZLINK_FINAL : public asio_engine_t
     int pull_stream_msg (msg_t *msg_);
 
     std::shared_ptr<stream_unreliable_outbox_t> _unreliable;
-    bool _unreliable_turn = false;
 
 #if defined ZLINK_HAVE_ASIO_SSL
     std::unique_ptr<boost::asio::ssl::context> _ssl_context;
