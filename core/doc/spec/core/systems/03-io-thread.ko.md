@@ -103,8 +103,9 @@ sequenceDiagram
 - **Write 완료** → send pipe에서 꺼낸 message를 encode해 보낸 뒤, 남은 data가 있으면 다음
   비동기 write operation(`async_write_some()` 또는 `async_writev()`)을 건다.
 
-`asio_poller`의 `async_wait` readiness 경로는 네트워크 data가 아니라 mailbox command
-wakeup에만 쓴다.
+네트워크 data는 위의 비동기 read·write 완료로 처리한다. `asio_poller`의 fd 등록(`add_fd`)과 `async_wait`
+readiness 경로는 지금 운영 코드가 쓰지 않으며, mailbox command도 이 경로가 아니라 §3.3의 post된 handler로
+처리한다.
 
 ### 3.3 Command 처리
 
