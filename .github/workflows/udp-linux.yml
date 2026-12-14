@@ -340,9 +340,7 @@ jobs:
           cd framework/languages/node
           npm ci
           npm run use:bindings-source
-          npm run check:channel-header
-          node node_modules/typescript/bin/tsc -b tsconfig.build.json
-          node scripts/generate-channel-header.mjs --dist
+          npm run build
       - name: Run Framework Node.js QUIC tests
         if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
         shell: bash
