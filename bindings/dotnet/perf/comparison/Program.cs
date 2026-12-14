@@ -25,6 +25,7 @@ string payload = Convert.ToBase64String(
 string cellId = $"{mode}-{size}";
 const long Nanoseconds = 1_000_000_000;
 const int ReadyTimeoutMs = 10000;
+
 // bindings/cpp/perf/multi/common/perf_stream_frame.hpp:14 (stream_poll_interval).
 const int STREAM_POLL_INTERVAL_MS = 10;
 using var drainLimit = new StreamReader(
@@ -45,6 +46,9 @@ Console.Out.Flush();
 using var packet = StreamPacket.Create();
 long readyDeadline = Stopwatch.GetTimestamp() + ReadyTimeoutMs * Stopwatch.Frequency / 1000;
 RoutingId route;
+using var poller = Zlink.CreatePoller();
+poller.Add(socket, PollEventFlags.PollIn | PollEventFlags.PollCompletion, 0);
+var events = new PollEvent[1];
 while (true)
 {
     if (socket.RecvPacket(packet, RecvFlags.DontWait))
@@ -57,12 +61,10 @@ while (true)
     }
     if (Stopwatch.GetTimestamp() >= readyDeadline)
         throw new TimeoutException("STREAM connection readiness deadline exceeded");
-    await Task.Delay(1);
+    poller.Wait(events, TimeSpan.FromMilliseconds(STREAM_POLL_INTERVAL_MS));
 }
 context.RecalculateAutoHwm();
-using var poller = Zlink.CreatePoller();
-poller.Add(socket, PollEventFlags.PollIn | PollEventFlags.PollCompletion, 0);
-var events = new PollEvent[1];
+ulong sendHwmBytes = socket.Options.SendHighWaterMark;
 
 // All logical streams are registered before the warmup clock starts.
 long[] sequences = new long[concurrency];
@@ -82,15 +84,15 @@ int peakInFlight = 0;
 void Submit(int slot)
 {
     long now = Stopwatch.GetTimestamp();
-    string phase = now < measuredStart ? "warmup" : "measure";
+    string phase = now < measuredStart ? "warmup" : "measured";
     long sequence = ++sequences[slot];
-    string correlation = $"{slot}:{sequence}";
+    string correlation = $"{cellId}/{phase}/{slot}/{sequence}";
     byte[] body = JsonSerializer.SerializeToUtf8Bytes(
         new
         {
             runId = "binding-comparison",
             cellId,
-            resetSeq = "1",
+            resetSeq = phase == "warmup" ? "0" : "1",
             phase,
             clientId = slot,
             sequence = sequence.ToString(CultureInfo.InvariantCulture),
@@ -138,7 +140,7 @@ try
             if (mode == "send")
             {
                 inFlight--;
-                if (admission.phase == "measure" && now >= measuredStart && now < measuredEnd)
+                if (admission.phase == "measured" && now >= measuredStart && now < measuredEnd)
                     completed++;
                 else if (admission.phase == "warmup" && now < measuredStart)
                     warmupCompleted++;
@@ -166,7 +168,7 @@ try
                         {
                             "runId" => "binding-comparison",
                             "cellId" => cellId,
-                            "resetSeq" => "1",
+                            "resetSeq" => sent.phase == "warmup" ? "0" : "1",
                             "phase" => sent.phase,
                             "sequence" => sent.sequence.ToString(CultureInfo.InvariantCulture),
                             "correlationId" => correlation,
@@ -201,7 +203,7 @@ try
                         );
                     now = Stopwatch.GetTimestamp();
                     inFlight--;
-                    if (sent.phase == "measure" && now >= measuredStart && now < measuredEnd)
+                    if (sent.phase == "measured" && now >= measuredStart && now < measuredEnd)
                         completed++;
                     else if (sent.phase == "warmup" && now < measuredStart)
                         warmupCompleted++;
@@ -215,7 +217,7 @@ try
             }
         }
         if (!progressed)
-            await Task.Delay(STREAM_POLL_INTERVAL_MS);
+            poller.Wait(events, TimeSpan.FromMilliseconds(STREAM_POLL_INTERVAL_MS));
     }
 }
 finally
@@ -240,6 +242,7 @@ Console.WriteLine(
             payloadSize = size,
             concurrency,
             peakInFlight,
+            sendHwmBytes,
             warmupSeconds = warmup,
             durationSeconds = duration,
             completed,

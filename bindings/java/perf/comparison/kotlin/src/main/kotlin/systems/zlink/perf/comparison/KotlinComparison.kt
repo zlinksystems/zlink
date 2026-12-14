@@ -9,7 +9,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -40,7 +39,6 @@ private data class Cell(
     val concurrency: Int,
     val warmupSeconds: Int,
     val durationSeconds: Int,
-    val port: Int,
 )
 
 private data class EchoRequest(
@@ -72,22 +70,13 @@ private data class EchoReply(
 )
 
 private fun parse(args: Array<String>): Cell {
-    require(args.size == 6) {
-        "usage: MODE PAYLOAD_SIZE CONCURRENCY WARMUP_SECONDS DURATION_SECONDS PORT"
+    require(args.size == 5) {
+        "usage: MODE PAYLOAD_SIZE CONCURRENCY WARMUP_SECONDS DURATION_SECONDS"
     }
-    val cell =
-        Cell(
-            args[0],
-            args[1].toInt(),
-            args[2].toInt(),
-            args[3].toInt(),
-            args[4].toInt(),
-            args[5].toInt(),
-        )
+    val cell = Cell(args[0], args[1].toInt(), args[2].toInt(), args[3].toInt(), args[4].toInt())
     require(cell.mode == "send" || cell.mode == "request")
     require(cell.payloadSize == 1024 || cell.payloadSize == 4096)
     require(cell.concurrency > 0 && cell.warmupSeconds >= 0 && cell.durationSeconds > 0)
-    require(cell.port in 1..65535)
     return cell
 }
 
@@ -106,20 +95,27 @@ private fun receive(socket: StreamSocket, packet: StreamPacket): Boolean =
 private suspend fun ready(socket: StreamSocket): systems.zlink.contracts.core.RoutingId {
     val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(READY_TIMEOUT_MS)
     StreamPacket().use { packet ->
-        while (System.nanoTime() < deadline) {
-            if (receive(socket, packet)) {
-                check(
-                    packet
-                        .body()
-                        .toByteArray()
-                        .contentEquals("READY".toByteArray(StandardCharsets.US_ASCII))
-                ) {
-                    "invalid STREAM ready packet"
+        PerfSocketPollSet.fromSockets(
+                listOf(socket),
+                PollEventFlags.POLLIN,
+                PollEventFlags.POLLCOMPLETION,
+            )
+            .use { poller ->
+                while (System.nanoTime() < deadline) {
+                    if (receive(socket, packet)) {
+                        check(
+                            packet
+                                .body()
+                                .toByteArray()
+                                .contentEquals("READY".toByteArray(StandardCharsets.US_ASCII))
+                        ) {
+                            "invalid STREAM ready packet"
+                        }
+                        return packet.routingId().orElseThrow()
+                    }
+                    poller.poll(STREAM_POLL_INTERVAL_MS)
                 }
-                return packet.routingId().orElseThrow()
             }
-            delay(1)
-        }
     }
     error("STREAM route not ready")
 }
@@ -133,13 +129,14 @@ private fun request(
     body: String,
 ): EchoRequest =
     EchoRequest(
-        runId = "binding-kotlin",
+        runId = "binding-comparison",
         cellId = "${cell.mode}-${cell.payloadSize}",
-        resetSeq = "1",
-        phase = if (started >= measureStart) "measure" else "warmup",
+        resetSeq = if (started >= measureStart) "1" else "0",
+        phase = if (started >= measureStart) "measured" else "warmup",
         clientId = stream,
         sequence = sequence.toString(),
-        correlationId = "$stream:$sequence",
+        correlationId =
+            "${cell.mode}-${cell.payloadSize}/${if (started >= measureStart) "measured" else "warmup"}/$stream/$sequence",
         sentTicks = started.toString(),
         clockDomainId = "binding-kotlin-steady",
         returnSpotId = null,
@@ -178,16 +175,23 @@ private suspend fun run(cell: Cell): Map<String, Any> {
     Zlink.createContext().use { context ->
         context.createStreamSocket().use { socket ->
             socket.options().recvMode(StreamRecvMode.PACKET)
-            socket.bind("tcp://127.0.0.1:${cell.port}")
+            socket.options().tcpNoDelay(true)
+            context.recalculateAutoHwm()
+            socket.bind("tcp://127.0.0.1:0")
+            println(socket.options().lastEndpoint())
+            System.out.flush()
             Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
                 return withContext(dispatcher) {
                     val route = ready(socket)
+                    context.recalculateAutoHwm()
+                    val sendHwmBytes = socket.options().sendHwm()
                     val start = System.nanoTime()
                     val measureStart = start + cell.warmupSeconds * NANOS_PER_SECOND
                     val measureEnd = measureStart + cell.durationSeconds * NANOS_PER_SECOND
                     val drainDeadline = measureEnd + TimeUnit.MILLISECONDS.toNanos(drainMs)
                     val pending = mutableMapOf<String, CompletableDeferred<EchoReply>>()
                     var completed = 0L
+                    var startedStreams = 0
                     var warmupCompleted = 0L
                     var receiving = true
                     PerfSocketPollSet.fromSockets(
@@ -204,7 +208,9 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                                             if (System.nanoTime() >= drainDeadline)
                                                 error("STREAM completion drain timeout")
                                             val readyCount =
-                                                poller.poll(if (workedLast) 0 else STREAM_POLL_INTERVAL_MS)
+                                                poller.poll(
+                                                    if (workedLast) 0 else STREAM_POLL_INTERVAL_MS
+                                                )
                                             var didWork = readyCount > 0
                                             if (
                                                 cell.mode == "request" &&
@@ -234,6 +240,7 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                                             var sequence = 0L
                                             while (System.nanoTime() < measureEnd) {
                                                 val started = System.nanoTime()
+                                                if (sequence == 0L) startedStreams++
                                                 val req =
                                                     request(
                                                         cell,
@@ -266,6 +273,7 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                                                 )
                                                     completed++
                                                 else if (started < measureStart) warmupCompleted++
+                                                yield()
                                             }
                                         }
                                     }
@@ -279,10 +287,15 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                             }
                         }
                     check(completed > 0) { "no measured completions" }
+                    check(startedStreams == cell.concurrency) {
+                        "requested and started stream counts differ"
+                    }
                     mapOf(
                         "mode" to cell.mode,
                         "payloadSize" to cell.payloadSize,
                         "concurrency" to cell.concurrency,
+                        "peakInFlight" to startedStreams,
+                        "sendHwmBytes" to sendHwmBytes,
                         "warmupSeconds" to cell.warmupSeconds,
                         "durationSeconds" to cell.durationSeconds,
                         "completionBoundary" to

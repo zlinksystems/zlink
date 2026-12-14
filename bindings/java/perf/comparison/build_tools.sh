@@ -4,18 +4,27 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 perf_dir="$(dirname "$script_dir")"
 repo_dir="$(git -C "$perf_dir" rev-parse --show-toplevel)"
 cd "$perf_dir"
+source_state_json="$(python3 - "$repo_dir" <<'PY'
+import json
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]) / "bindings/perf/comparison"))
+from provenance import source_state
+print(json.dumps(source_state()))
+PY
+)"
 taskset -c 8-31 nice -n 10 ../gradlew --no-daemon :comparison-java:installDist :comparison-kotlin:installDist
-python3 - "$repo_dir" "$perf_dir" <<'PY'
+python3 - "$repo_dir" "$perf_dir" "$source_state_json" <<'PY'
 import hashlib
 import json
 from pathlib import Path
 import subprocess
 import sys
+sys.path.insert(0, str(Path(sys.argv[1]) / "bindings/perf/comparison"))
+from provenance import source_state, runtime_hashes
 
 repo = Path(sys.argv[1])
 perf = Path(sys.argv[2])
-commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
-dirty = bool(subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=normal"], cwd=repo))
 for name in ("java", "kotlin"):
     jars = list((perf / "comparison" / name / "build" / "install" /
                  f"zlink-binding-comparison-{name}" / "lib").glob("*.jar"))
@@ -24,7 +33,9 @@ for name in ("java", "kotlin"):
         raise RuntimeError(f"expected one {name} comparison jar: {jars}")
     jar = own[0]
     jar.with_suffix(jar.suffix + ".source.json").write_text(json.dumps({
-        "sourceCommit": commit, "sourceDirty": dirty,
+        **json.loads(sys.argv[3]),
         "jarSha256": hashlib.sha256(jar.read_bytes()).hexdigest(),
+        "runtimeSha256": runtime_hashes([jar, jar.with_name("zlink-java-perf.jar"),
+            str(jar.with_name("zlink-java-perf.jar")) + "!native/linux-x64/libzlink.so.0"]),
     }) + "\n")
 PY

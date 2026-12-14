@@ -36,11 +36,12 @@ case "$language" in
     exit 2
     ;;
 esac
+peer_binary="${ZLINK_CPP_PEER_BINARY:?set ZLINK_CPP_PEER_BINARY}"
 mkdir -p "$output_dir"
 for mode in send request; do
   for payload in 1024 4096; do
     python3 "$script_dir/run_cell.py" --language "$language" \
-      --launcher "$launcher" --binary "$binary" --build-provenance "$sidecar" \
+      --launcher "$launcher" --peer-binary "$peer_binary" --binary "$binary" --build-provenance "$sidecar" \
       --mode "$mode" --payload-size "$payload" --concurrency "$streams" \
       --warmup-seconds 2 --duration-seconds 5 \
       --output "$output_dir/$language-$mode-$payload.json"

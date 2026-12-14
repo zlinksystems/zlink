@@ -59,9 +59,9 @@ public final class JavaComparison {
             String payload) {}
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 6) {
+        if (args.length != 5) {
             throw new IllegalArgumentException(
-                    "mode payload-size concurrency warmup-seconds duration-seconds port");
+                    "mode payload-size concurrency warmup-seconds duration-seconds");
         }
         String mode = args[0];
         if (!mode.equals("send") && !mode.equals("request"))
@@ -70,13 +70,12 @@ public final class JavaComparison {
         int concurrency = Integer.parseInt(args[2]);
         int warmup = Integer.parseInt(args[3]);
         int duration = Integer.parseInt(args[4]);
-        int port = Integer.parseInt(args[5]);
         if (size <= 0 || concurrency <= 0 || warmup < 0 || duration <= 0) {
             throw new IllegalArgumentException("invalid workload");
         }
         String payload = payload(size);
         int drainTimeoutMs = PerfStreamTimeout.drainTimeoutMs();
-        String runId = "binding-java-" + Long.toUnsignedString(System.nanoTime());
+        String runId = "binding-comparison";
         long[] sequence = new long[concurrency];
         @SuppressWarnings("unchecked")
         CompletableFuture<Void>[] admission = new CompletableFuture[concurrency];
@@ -84,33 +83,47 @@ public final class JavaComparison {
         EchoRequest[] requests = new EchoRequest[concurrency];
         long[] startedAt = new long[concurrency];
         long completed = 0;
+        int startedStreams = 0;
         long measurementStart;
         long measurementEnd;
+        long sendHwmBytes;
         try (var context = Zlink.createContext();
                 var socket = context.createStreamSocket();
                 var packet = new StreamPacket()) {
             socket.options().recvMode(StreamRecvMode.PACKET);
-            socket.bind("tcp://127.0.0.1:" + port);
+            socket.options().tcpNoDelay(true);
+            context.recalculateAutoHwm();
+            socket.bind("tcp://127.0.0.1:0");
+            System.out.println(socket.options().lastEndpoint());
+            System.out.flush();
             long readyDeadline =
                     System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(READY_TIMEOUT_MS);
             RoutingId route;
-            while (true) {
-                if (receive(socket, packet)) {
-                    if (!"READY"
-                            .equals(
-                                    new String(
-                                            packet.body().toByteArray(),
-                                            StandardCharsets.US_ASCII))) {
-                        throw new IllegalStateException("invalid peer readiness");
+            try (var readyPoller =
+                    PerfSocketPollSet.fromSockets(
+                            List.of(socket),
+                            PollEventFlags.POLLIN,
+                            PollEventFlags.POLLCOMPLETION)) {
+                while (true) {
+                    if (receive(socket, packet)) {
+                        if (!"READY"
+                                .equals(
+                                        new String(
+                                                packet.body().toByteArray(),
+                                                StandardCharsets.US_ASCII))) {
+                            throw new IllegalStateException("invalid peer readiness");
+                        }
+                        route = packet.routingId().orElseThrow();
+                        packet.close();
+                        break;
                     }
-                    route = packet.routingId().orElseThrow();
-                    packet.close();
-                    break;
+                    if (System.nanoTime() >= readyDeadline)
+                        throw new IllegalStateException("peer readiness timeout");
+                    readyPoller.poll(STREAM_POLL_INTERVAL_MS);
                 }
-                if (System.nanoTime() >= readyDeadline)
-                    throw new IllegalStateException("peer readiness timeout");
-                Thread.sleep(1);
             }
+            context.recalculateAutoHwm();
+            sendHwmBytes = socket.options().sendHwm();
             try (var poller =
                     PerfSocketPollSet.fromSockets(
                             List.of(socket),
@@ -137,15 +150,26 @@ public final class JavaComparison {
                                 || awaitingReply[stream]) continue;
                         long started = System.nanoTime();
                         if (started >= measurementEnd) continue;
+                        if (sequence[stream] == 0) startedStreams++;
                         EchoRequest request =
                                 new EchoRequest(
                                         runId,
                                         mode + "-" + size,
-                                        "0",
-                                        started < measurementStart ? "warmup" : "measure",
+                                        started < measurementStart ? "0" : "1",
+                                        started < measurementStart ? "warmup" : "measured",
                                         stream,
                                         Long.toString(++sequence[stream]),
-                                        stream + ":" + sequence[stream],
+                                        mode
+                                                + "-"
+                                                + size
+                                                + "/"
+                                                + (started < measurementStart
+                                                        ? "warmup"
+                                                        : "measured")
+                                                + "/"
+                                                + stream
+                                                + "/"
+                                                + sequence[stream],
                                         Long.toString(started),
                                         "binding-java",
                                         null,
@@ -212,10 +236,14 @@ public final class JavaComparison {
             }
         }
         if (completed == 0) throw new IllegalStateException("no completed operations");
+        if (startedStreams != concurrency)
+            throw new IllegalStateException("requested and started stream counts differ");
         ObjectNode artifact = JSON.createObjectNode();
         artifact.put("mode", mode);
         artifact.put("payloadSize", size);
         artifact.put("concurrency", concurrency);
+        artifact.put("peakInFlight", startedStreams);
+        artifact.put("sendHwmBytes", sendHwmBytes);
         artifact.put("warmupSeconds", warmup);
         artifact.put("durationSeconds", duration);
         artifact.put("completionBoundary", mode.equals("send") ? "send-admission" : "typed-echo");
