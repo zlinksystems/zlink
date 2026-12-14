@@ -99,6 +99,44 @@ check(
     })
 );
 
+check(
+  'PostgreSQL Location Store rejects non-positive and non-integer retention',
+  async ({ location }) => {
+    for (const retentionMs of [1.5, 0, -1, Infinity, NaN]) {
+      await assert.rejects(
+        write(location, [put(`invalid-retention-${String(retentionMs)}`, 'value', retentionMs)]),
+        RangeError
+      );
+    }
+    const accepted = await write(location, [put('integer-retention', 'value', 2)]);
+    assert.equal(accepted.kind, 'applied');
+  }
+);
+
+check(
+  'PostgreSQL Relocation Store rejects non-positive and non-integer retention',
+  async ({ relocation }) => {
+    for (const retentionMs of [1.5, 0, -1, Infinity, NaN]) {
+      await assert.rejects(
+        relocation.put(
+          key(`invalid-retention-${String(retentionMs)}`),
+          Buffer.from('value'),
+          retentionMs
+        ),
+        RangeError
+      );
+      await assert.rejects(
+        relocation.renew(key(`invalid-retention-${String(retentionMs)}`), retentionMs),
+        RangeError
+      );
+    }
+    const stored = await relocation.put(key('integer-retention'), Buffer.from('value'), 2);
+    assert.equal(stored.kind, 'stored');
+    const renewed = await relocation.renew(key('integer-retention'), 3);
+    assert.equal(renewed.kind, 'renewed');
+  }
+);
+
 // PostgreSQL provider 08 §9:297,302-305 defines the expiry update for identical bytes.
 check(
   'PostgreSQL identical Relocation Put updates expiry (08 §9:297,302-305)',

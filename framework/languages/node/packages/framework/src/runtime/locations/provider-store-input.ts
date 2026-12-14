@@ -55,11 +55,19 @@ export function storeExpiryMs(now: number, duration: number): number {
   return expiry;
 }
 
-export function roundStoreRetentionMs(milliseconds: number): number {
-  if (typeof milliseconds !== 'number' || !(milliseconds > 0)) {
+function requireStoreRetentionMs(milliseconds: number): number {
+  if (
+    typeof milliseconds !== 'number' ||
+    !Number.isSafeInteger(milliseconds) ||
+    milliseconds <= 0
+  ) {
     throw new RangeError('Invalid Store retention.');
   }
-  return storeExpiryMs(0, Math.ceil(milliseconds));
+  return milliseconds;
+}
+
+export function roundStoreRetentionMs(milliseconds: number): number {
+  return storeExpiryMs(0, requireStoreRetentionMs(milliseconds));
 }
 
 /** Resolves expiring puts once the provider has observed StoreNow. */
@@ -71,7 +79,10 @@ export function storeWriteExpiries(
   for (const mutation of mutations) {
     if (mutation.kind === 'put' && mutation.retentionMs !== undefined) {
       expiries ??= new Map();
-      expiries.set(mutation.key.value, storeExpiryMs(storeNow, Math.ceil(mutation.retentionMs)));
+      expiries.set(
+        mutation.key.value,
+        storeExpiryMs(storeNow, requireStoreRetentionMs(mutation.retentionMs))
+      );
     }
   }
   return expiries;

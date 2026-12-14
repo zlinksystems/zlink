@@ -15,6 +15,7 @@ import type { DatabaseRecord } from './storage-format';
 
 const snapshotLifetime = 5 * 60 * 1000;
 const maxSnapshots = 4;
+const maxFetchRows = 64;
 const expired = { kind: 'expired' } as const;
 
 interface Snapshot {
@@ -124,7 +125,7 @@ export class Snapshots {
       const sql =
         `SELECT key,value,version,expires_ms FROM ${this.store.records} WHERE namespace=$1 AND key>=$2 AND key>$3` +
         (upper === undefined ? ' ORDER BY key LIMIT $4' : ' AND key<$4 ORDER BY key LIMIT $5');
-      const fetchLimit = Math.min(limit + 1, 64);
+      const fetchLimit = Math.min(limit + 1, maxFetchRows);
       for (;;) {
         let count = 0;
         const parameters =
