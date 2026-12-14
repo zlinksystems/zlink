@@ -47,7 +47,8 @@ final class ZLinkJavaMeshNodeIsolationTest {
                 .listen(LOOPBACK + 0)
                 .setRoutingId(TARGET)
                 .addRouteSendHandler(MessageLiteSink.class, StringValue.class)
-                .addRouteRequestHandler(MessageLiteEcho.class, StringValue.class, StringValue.class);
+                .addRouteRequestHandler(
+                        MessageLiteEcho.class, StringValue.class, StringValue.class);
         var targetNodes = new ConcurrentHashMap<String, ZLinkInternalMeshNode>();
         try (var target =
                 ZLinkFrameworkRuntimeTestAccess.start(targetOptions, capturingNodes(targetNodes))) {
@@ -75,8 +76,7 @@ final class ZLinkJavaMeshNodeIsolationTest {
                         .toCompletableFuture()
                         .join();
                 assertEquals(
-                        sent,
-                        MESSAGE_LITE_RECEIVED.poll(GUARD.toMillis(), TimeUnit.MILLISECONDS));
+                        sent, MESSAGE_LITE_RECEIVED.poll(GUARD.toMillis(), TimeUnit.MILLISECONDS));
 
                 var request = StringValue.of("built-in-request");
                 assertEquals(
@@ -271,8 +271,7 @@ final class ZLinkJavaMeshNodeIsolationTest {
 
     public static final class MessageLiteSink implements ZLinkRouteSendHandler<StringValue> {
         @Override
-        public CompletionStage<Void> handle(
-                StringValue message, ZLinkRouteMessageContext context) {
+        public CompletionStage<Void> handle(StringValue message, ZLinkRouteMessageContext context) {
             MESSAGE_LITE_RECEIVED.offer(message);
             return CompletableFuture.completedFuture(null);
         }

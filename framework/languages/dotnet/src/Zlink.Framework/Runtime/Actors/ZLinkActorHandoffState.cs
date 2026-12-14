@@ -385,6 +385,9 @@ internal sealed class ZLinkActorHandoffState(
         }
     }
 
+    internal bool IsSourceRetired =>
+        AwaitStateLane(_lane.RunAsync(() => _sourcePhase == ZLinkActorSourceHandoffPhase.Retired));
+
     public bool RetainsSourceTombstone
     {
         get { return AwaitStateLane(_lane.RunAsync(() => _staleSourceActor is not null)); }

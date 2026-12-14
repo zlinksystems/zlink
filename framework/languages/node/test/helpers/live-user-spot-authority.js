@@ -70,9 +70,7 @@ async function liveUserSpotAuthority(store, meshName, spotId, objectGeneration) 
       key,
       intent: {
         stableType: 'game',
-        requestContentReference: `fixture:${spotId}:${generation}`,
-        requestSha256: Buffer.alloc(32, 1),
-        requestEncodedSize: 1n
+        requestBytes: Buffer.alloc(1, 1)
       },
       target,
       capacity: { actors: 0, spots: 1 },

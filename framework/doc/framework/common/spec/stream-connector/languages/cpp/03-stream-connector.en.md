@@ -219,7 +219,7 @@ request_call_t& metadata(metadata_t metadata);
 request_call_t& timeout(std::chrono::milliseconds timeout);
 request_call_t& compress();
 template <typename TReply>
-result_t<TReply> submit(); // waits for a matching-correlation reply and decodes it as TReply.
+result_t<TReply> submit(); // synchronous request terminator: waits for a matching-correlation reply and decodes it as TReply (call sites: common §7).
 template <typename TReply>
 void submit(std::function<void(result_t<TReply>)> callback);
 ```

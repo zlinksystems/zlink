@@ -193,8 +193,8 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
         }
         const auto found = _state->spot_factories.find (spot_name);
         if (found == _state->spot_factories.end ()) {
-            throw framework_exception_t (framework_error_kind_t::internal_failure,
-                                         "spot factory is not registered");
+            throw detail::make_framework_origin_exception (framework_error_kind_t::internal_failure,
+                                                           "spot factory is not registered");
         }
 
         creation_plan_t result;
@@ -390,6 +390,9 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
                 const auto claimed =
                   co_await plan.location_lifecycle->claim_spot (std::move (location));
                 if (claimed.status != location_write_status_t::stored) {
+                    if (preparation_terminal && !context_state->is_instance_spot ())
+                        throw detail::make_framework_origin_exception (
+                          framework_error_kind_t::unavailable, "User Spot location claim failed");
                     created.emplace (local_spot_create_result_t{
                       spot_id, spot_create_state_t::rejected, std::nullopt, std::move (context)});
                     break;
@@ -418,6 +421,9 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
                 if (location_claimed && plan.location_lifecycle)
                     (void) co_await plan.location_lifecycle->release_spot_async (
                       spot_location_key_t{id_value});
+                if (preparation_terminal && !context_state->is_instance_spot ())
+                    throw detail::make_framework_origin_exception (
+                      framework_error_kind_t::unavailable, "User Spot context publication failed");
                 created.emplace (local_spot_create_result_t{spot_id, spot_create_state_t::rejected,
                                                             std::nullopt, std::move (context)});
                 break;
@@ -521,6 +527,17 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
         std::shared_ptr<task_completion_source_t<void>> completion;
         std::uint64_t reservation = 0;
     };
+    const auto qualify_generation = [&] (std::uint64_t generation) {
+        if (object_generation == 0 || generation == object_generation)
+            return;
+        // Instance admission validates Store authority. During Reincarnate the old
+        // context still addresses the retained FIFO while the new incarnation initializes.
+        const auto &instance_types = state->snapshot.instance_spot_names;
+        if (std::find (instance_types.begin (), instance_types.end (), spot_name)
+            == instance_types.end ())
+            throw detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
+                                                           "Spot creation has another incarnation");
+    };
     auto admission = co_await state->lane.run_task ([&] {
         auto same_spot_type = [&] (const std::string &existing_name) {
             const auto existing_factory = state->spot_factories.find (existing_name);
@@ -532,6 +549,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
         creation_admission_t result;
         if (const auto existing = state->spot_contexts_by_id.find (id_value);
             existing != state->spot_contexts_by_id.end ()) {
+            qualify_generation (existing->second._state->object_generation);
             const auto existing_name = state->spot_names_by_id.find (id_value);
             if (existing_name != state->spot_names_by_id.end ()
                 && !same_spot_type (existing_name->second)) {
@@ -545,6 +563,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
         }
         if (const auto pending = state->pending_spot_creations_by_id.find (id_value);
             pending != state->pending_spot_creations_by_id.end ()) {
+            qualify_generation (pending->second.object_generation);
             if (!same_spot_type (pending->second.spot_name)) {
                 throw framework_exception_t (framework_error_kind_t::type_mismatch,
                                              "spot id is already bound to a different spot type");
@@ -560,7 +579,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
         result.reservation = state->next_pending_spot_creation_reservation++;
         const auto inserted = state->pending_spot_creations_by_id.emplace (
           id_value, detail::spot_node_builder_state_t::pending_spot_creation_t{
-                      spot_name, result.completion, result.reservation});
+                      spot_name, result.completion, result.reservation, object_generation});
         if (!inserted.second) {
             throw framework_exception_t (framework_error_kind_t::internal_failure,
                                          "spot creation reservation was not acquired");
@@ -579,6 +598,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
                   framework_error_kind_t::internal_failure,
                   "concurrent spot creation completed without a context");
             }
+            qualify_generation (created->second._state->object_generation);
             return std::make_shared<local_spot_create_result_t> (
               local_spot_create_result_t{spot_id_t (id_value), spot_create_state_t::existing,
                                          std::nullopt, spot_context_t (created->second._state)});

@@ -541,6 +541,7 @@ internal sealed class ZLinkActorRuntimeState(
             $"actor_state_native_bound actor={ActorId} generation={actorRef.Generation} node={actorRef.NodeRid} previous_generation={Diagnostics.ZLinkFrameworkDebugLog.OrAbsent(NativeActorRef?.Generation)}"
         );
         NativeActorRef = actorRef;
+        RetiredLocalActorRef = null;
     }
 
     public bool BindActorInstance(IZLinkActor actor)
@@ -1238,29 +1239,55 @@ internal sealed class ZLinkActorRuntimeState(
 
     internal bool TryGetBoundSessionForOutbound(out ZLinkActorBoundSession session)
     {
-        var result = RunState(() =>
+        var (route, _) = ResolveBoundSessionPush(close: false);
+        session = route.GetValueOrDefault();
+        return route.HasValue;
+    }
+
+    private ZLinkActorBoundSession? GetBoundSessionForOutboundOnLane()
+    {
+        // A committed target can push before its staged route is promoted.
+        if (
+            _pendingSessionRoute is
+            { TargetActor: not null, TargetAuthorityOwnerGeneration: > 0 } pending
+        )
+            return CreateCommittedRelocationSession(pending);
+        return _boundSession;
+    }
+
+    internal (
+        ZLinkActorBoundSession? Route,
+        ZLinkFrameworkErrorKind Failure
+    ) ResolveBoundSessionPush(bool close) =>
+        RunState(() =>
         {
-            // After the target authority commits, _boundSession keeps the
-            // source projection until the target has submitted the one-way
-            // Session route update (relocation flow §4.6; no reply follows).
-            // Outbound pushes in that interval use the committed target
-            // projection; otherwise the first target push is fenced as a
-            // stale source push.
-            if (
-                _pendingSessionRoute is
-                { TargetActor: not null, TargetAuthorityOwnerGeneration: > 0 } pending
-            )
-            {
-                return (true, CreateCommittedRelocationSession(pending));
-            }
-            if (_boundSession is { } current)
-            {
-                return (true, current);
-            }
-            return (false, default(ZLinkActorBoundSession));
+            var route = close ? _boundSession : GetBoundSessionForOutboundOnLane();
+            var failure = BoundSessionPushFailureOnLane(route.HasValue);
+            return (failure.HasValue ? null : route, failure.GetValueOrDefault());
         });
-        session = result.Item2;
-        return result.Item1;
+
+    internal ZLinkFrameworkErrorKind? BoundSessionPushFailure() =>
+        RunState(() => BoundSessionPushFailureOnLane(hasRoute: false));
+
+    private ZLinkFrameworkErrorKind? BoundSessionPushFailureOnLane(bool hasRoute)
+    {
+        if (Handoff.IsSourceRetired)
+            return ZLinkFrameworkErrorKind.Unavailable;
+        if (hasRoute)
+            return null;
+        if (
+            (ZLinkObjectExecutionStatus)Volatile.Read(ref _contextInvalidated)
+            == ZLinkObjectExecutionStatus.OwnershipLost
+        )
+            return ZLinkFrameworkErrorKind.Unavailable;
+        return
+            NativeActorRef is not null
+            || RetiredLocalActorRef is not null
+            || Actor is not null
+            || _boundSession is not null
+            || _pendingSessionRoute is not null
+            ? ZLinkFrameworkErrorKind.InvalidOperation
+            : ZLinkFrameworkErrorKind.NotFound;
     }
 
     internal bool TryGetBoundSessionForInbound(out ZLinkActorBoundSession session)
@@ -1478,6 +1505,12 @@ internal sealed class ZLinkActorRuntimeState(
             .ConfigureAwait(false);
     }
 
+    internal void CompleteRetiredNativeActorDestroy(ZLinkBackendActorRef actor)
+    {
+        if (RetiredLocalActorRef == actor)
+            RetiredLocalActorRef = null;
+    }
+
     private void PrepareForTransferredActivationCore()
     {
         if (Actor is not null || IsConfigured)
@@ -1496,12 +1529,6 @@ internal sealed class ZLinkActorRuntimeState(
         _dispatchMailbox.ReopenAdmission();
         _terminalLifecycleCompletion = null;
         _handlerActivationClosed = false;
-    }
-
-    public void ClearRetiredLocalActorRef(ZLinkBackendActorRef actor)
-    {
-        if (RetiredLocalActorRef == actor)
-            RetiredLocalActorRef = null;
     }
 
     internal async ValueTask WaitForPriorDestroyAsync(

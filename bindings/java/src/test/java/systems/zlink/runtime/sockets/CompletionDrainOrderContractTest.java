@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import systems.zlink.TestSupport;
 import systems.zlink.contracts.core.*;
@@ -37,16 +36,15 @@ class CompletionDrainOrderContractTest {
                 core.requestResult(core.submissions.getLast(), RequestResult.TIMED_OUT);
                 core.attempts.add(new CompletionNativeFixture.Attempt(SubmitResult.OK, 0, request ? 23 : 0));
                 core.order.clear();
-                AtomicReference<Thread> completionThread = new AtomicReference<>();
-                second.whenComplete((ignored, failure) ->
-                    completionThread.set(Thread.currentThread()));
+                var completionThread = second.handle((ignored, failure) ->
+                    Thread.currentThread());
                 Thread drainThread = Thread.currentThread();
                 assertEquals(2, owner.drain());
                 assertEquals(List.of("recv:21", "recv:22", "recv:NO_DATA", "submit:" + (request ? 23 : 0)), core.order);
-                assertTrue(second.isDone(),
-                    "public drain must settle terminal completions before returning");
-                assertSame(drainThread, completionThread.get(),
-                    "public completion owner must settle on its drain thread");
+                assertNotSame(drainThread, completionThread.get(
+                    TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS),
+                    "public completion strand must run off the drain thread");
+                assertTrue(second.isDone(), "public drain must settle the terminal completion");
                 assertEquals(RequestResult.TIMED_OUT,
                     assertInstanceOf(ZlinkRequestException.class, CompletionNativeFixture.failure(second)).getResult());
                 if (request) {

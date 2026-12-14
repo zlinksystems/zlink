@@ -1,9 +1,7 @@
 import type {
   ZlinkStreamCodec,
   ZlinkStreamConnectionState,
-  ZlinkStreamErrorCode,
-  ZlinkStreamHeaderFlags,
-  ZlinkStreamMessageKind
+  ZlinkStreamErrorCode
 } from './ZlinkStreamEnums';
 import type { ZlinkStreamMetadata } from './ZlinkStreamMetadata';
 
@@ -39,17 +37,6 @@ export interface ZlinkStreamReplyReceivedContext {
   readonly reply?: ZlinkStreamMessage<ZlinkStreamEncodedPayload>;
   readonly error?: ZlinkStreamError;
   readonly elapsed: number;
-}
-
-export interface ZlinkStreamHeader {
-  readonly kind: ZlinkStreamMessageKind;
-  readonly codec: ZlinkStreamCodec;
-  readonly flags: ZlinkStreamHeaderFlags;
-  readonly requestSeq?: bigint;
-  readonly name: string;
-  readonly metadata: ZlinkStreamMetadata;
-  readonly correlationId?: string;
-  readonly actorSlot?: number;
 }
 
 export interface ZlinkStreamError {

@@ -12,10 +12,14 @@ import {
 } from '../../Contracts';
 
 import { ZlinkStreamHeaderFlags } from '../../Contracts/ZlinkStreamEnums';
-import type { ZlinkStreamHeader } from '../../Contracts/ZlinkStreamModels';
 import { compressPayload, decompressIfNeeded } from './Compression/ZlinkStreamCompressionCodec';
 import { splitZlinkStreamFrames, ZlinkStreamFrameCodec } from './ZlinkStreamFrameCodec';
-import { buildHeader, ZlinkStreamHeaderCodec } from './ZlinkStreamHeaderCodec';
+import {
+  buildHeader,
+  ZlinkStreamHeaderCodec,
+  type ZlinkStreamHeader,
+  type ZlinkStreamUnreliableFields
+} from './ZlinkStreamHeaderCodec';
 import { ADMISSION_TICKET } from './ZlinkStreamAdmissionQueue';
 
 export const ZLINK_STREAM_HEARTBEAT_PING = ZlinkStreamControlPacket.HeartbeatPing;
@@ -32,7 +36,8 @@ export class ZlinkStreamFrameProtocol {
     compress: boolean,
     requestSeq: bigint | undefined,
     correlationId?: string,
-    actorSlot?: number
+    actorSlot?: number,
+    unreliable?: ZlinkStreamUnreliableFields
   ): Uint8Array {
     const payloadBytes = compress
       ? compressPayload(payload.payload, this.options.compression, this.options.compressionCodec)
@@ -45,7 +50,8 @@ export class ZlinkStreamFrameProtocol {
       compress,
       requestSeq,
       correlationId,
-      actorSlot
+      actorSlot,
+      unreliable
     );
     return this.encodeFrame(header, payloadBytes);
   }

@@ -551,6 +551,9 @@ void test_relocation_ready_completion_runs_once_on_spot_turn (test_context_t &te
                                                     [&] { context.relocation_ready ().defer (); });
     state->complete_relocation_ready (spot_relocation_ready_outcome_t::relocated);
     state->complete_relocation_ready (spot_relocation_ready_outcome_t::continued);
+    // The repeated call no longer waits behind the first completion, so let the queue settle
+    // before counting: the same assertion below still requires exactly one more completion.
+    state->serial_queue->drain ();
     test.require (prepared_deferred && completions.load () == 2
                     && outcomes.back () == spot_relocation_ready_outcome_t::relocated,
                   "prepared relocation must consume the boundary and complete "

@@ -59,8 +59,8 @@ struct codec_traits<T>
     static T decode (const std::vector<std::uint8_t> &payload)
     {
         T value;
-        const auto bytes = std::as_bytes (
-          std::span<const std::uint8_t> (payload.data (), payload.size ()));
+        const auto bytes =
+          std::as_bytes (std::span<const std::uint8_t> (payload.data (), payload.size ()));
         zlink::detail::protobuf::parse_protobuf (value, bytes);
         return value;
     }

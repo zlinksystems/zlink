@@ -6,6 +6,7 @@ const { Injectable, Module, Scope } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
 const nest = require('../../packages/nestjs/dist');
+const { isDeadlineExceededError } = require('../../packages/framework/dist/runtime/abort');
 const { zlinkStreamConnectorFactory } = require('../../packages/stream-connector/dist');
 const { createBrowserSafeStreamApp } = require('./helpers/browser-safe-stream-app');
 
@@ -97,8 +98,10 @@ test(
   testOptions,
   async (t) => {
     const closing = heldCallback();
+    const closingDeadline = deferred();
     class Spot {
-      async onClosing() {
+      async onClosing(context) {
+        closingDeadline.resolve(context.deadline);
         await closing.wait();
       }
     }
@@ -117,13 +120,15 @@ test(
       const { records } = captureDeadlineDiagnostics(t);
       const shutdown = app.get(nest.ZLINK_FRAMEWORK_RUNTIME).shutdown({ deadlineMs });
       await closing.entered;
-      await setTimeout(deadlineMs);
+      const deadline = await closingDeadline.promise;
+      await setTimeout(Math.max(0, deadline.getTime() - Date.now()));
       closing.release();
-      await assertDeadline(shutdown, records, [
-        [meshDrain],
-        meshShutdown,
-        ['owner_cleanup.spots', meshName]
-      ]);
+      assert.deepEqual(await shutdown, {
+        outcome: framework.ZLinkFrameworkTerminationOutcome.ForceStopped,
+        reason: framework.ZLinkFrameworkTerminationReason.DeadlineExceeded
+      });
+      assert.ok(Date.now() >= deadline.getTime(), 'shutdown completed before its absolute deadline');
+      assert.equal(records.length, 1, 'expected one terminal deadline diagnostic');
     } finally {
       closing.release();
       await app.close();
@@ -204,7 +209,12 @@ async function unexpectedBlobOperation() {
   assert.fail('shutdown of an idle host must not access relocation blobs');
 }
 
-for (const mode of ['timer', 'late completion', 'disabled']) {
+for (const [mode, enabled, timerFirst] of [
+  ['timer', true, true],
+  ['late completion', true, false],
+  ['disabled, timer first', false, true],
+  ['disabled, late completion', false, false]
+]) {
   test(`shutdown deadline diagnostics for host teardown (${mode})`, testOptions, async (t) => {
     const disposal = heldCallback();
     const store = {
@@ -216,17 +226,20 @@ for (const mode of ['timer', 'late completion', 'disabled']) {
     };
     const app = await createApp(nest.zlinkFramework().addRelocationStore(store));
     try {
-      const enabled = mode !== 'disabled';
       const { records } = captureDeadlineDiagnostics(t, enabled);
-      let clockOffset = 0;
-      if (mode === 'late completion') {
-        const monotonicNow = performance.now.bind(performance);
-        t.mock.method(performance, 'now', () => monotonicNow() + clockOffset);
-      }
-      const shutdown = app.get(nest.ZLINK_FRAMEWORK_RUNTIME).shutdown({ deadlineMs });
+      const runtime = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+      const abort = t.mock.method(AbortController.prototype, 'abort');
+      const shutdown = runtime.shutdown({ deadlineMs });
+      const deadline = runtime.status.deadline.getTime();
       await disposal.entered;
-      if (mode === 'late completion') clockOffset = deadlineMs + 1;
-      else await setTimeout(deadlineMs);
+      if (timerFirst) t.mock.timers.tick(deadline - Date.now());
+      else t.mock.timers.setTime(deadline);
+      assert.equal(Date.now(), deadline);
+      assert.equal(
+        abort.mock.calls.some(({ arguments: [reason] }) => isDeadlineExceededError(reason)),
+        timerFirst
+      );
       disposal.release();
       await assertDeadline(
         shutdown,

@@ -153,7 +153,6 @@ bool configure_client_socket (void *ctx,
 
 bool run_reqrep_case (perf_multi_socket_reqrep::client_state_t *state,
                       const multi_bench_settings_t &settings,
-                      bool websocket_transport,
                       const child_command_t &command,
                       double window_seconds,
                       perf_multi_measurement::schedule_t *schedule,
@@ -170,7 +169,7 @@ bool run_reqrep_case (perf_multi_socket_reqrep::client_state_t *state,
     config.server_has_routing_id = true;
     config.server_routing_id = k_server_routing_id;
     const bool ran = perf_multi_socket_reqrep::run_measurement_window (
-      config, state, settings, websocket_transport, command.run_id,
+      config, state, settings, command.run_id,
       static_cast<size_t> (command.msg_size), window_seconds, &received, &latency, schedule);
     result->paced_received = state->paced_received_count;
     state->schedule = NULL;
@@ -310,8 +309,8 @@ int child_main (int index,
         const bool ran =
           prepared
           && (is_reqrep ()
-                ? run_reqrep_case (&reqrep_state, settings, transport == "ws" || transport == "wss",
-                                   command, window_seconds, phase_schedule, accepted_out, &result)
+                ? run_reqrep_case (&reqrep_state, settings, command, window_seconds,
+                                   phase_schedule, accepted_out, &result)
                 : run_sendsend_case (socket, transport, settings, command, window_seconds,
                                      phase_schedule, accepted_out, &result));
         if (!ran) {

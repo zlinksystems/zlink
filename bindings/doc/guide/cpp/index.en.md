@@ -122,11 +122,21 @@ Request uses the same two terminal styles: `submit()` blocks until the reply,
 while `async()` returns an awaitable completed from the socket completion queue.
 The reply is returned by that terminal; it is not DATA received separately.
 
-Core owns retry for an accepted pre-admission operation. Do not add a caller
-retry queue or resubmit the same payload. The shared native
-`ZLINK_OPT_PENDING_MAX_MSGS/BYTES` limits apply to pending SEND and REQUEST;
-there are no send-only pending option names. Completion means local admission,
-not peer delivery or an application acknowledgement.
+Core keeps no payload before admission. When a submit returns `BACKPRESSURED` with a
+wait token, the binding keeps the payload and resubmits the same operation after
+WRITABLE, so do not add a caller retry queue or resubmit the same payload.
+`ZLINK_OPT_PENDING_MAX_MSGS/BYTES` only store the value set for ABI compatibility
+and limit no pending work. Completion means local admission, not peer delivery or
+an application acknowledgement.
+
+The binding sets no separate cap on the total state that asynchronous submissions
+retain. Submissions in flight are bounded by Core's per-socket completion reservation;
+when it is full, a new submission fails at once without waiting. Results that finished
+in Core but are not yet taken (`async_result_t`) and completions waiting for slow
+follow-up work do not count against that bound and stay in memory until consumed or
+dropped. If you need a memory bound, pace submissions by waiting for the previous
+submission's admission (`admitted`). Contract: [Submit result
+projection](../../spec/README.en.md#submit-result-projection).
 
 Destroying an unconsumed `async_result_t` detaches only the caller waiter. Before
 Core submit, abandon the language operation without calling Core; after a

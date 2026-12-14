@@ -32,23 +32,14 @@ public final class ZLinkActorSerialExecutor {
 
     public CompletionStage<Void> executeActor(
             Supplier<CompletionStage<Void>> operation, CompletableFuture<Void> admission) {
-        return queue.enqueueWithPayloadBytes(0, operation, admission);
+        return ZLinkSpotCloseCallAccess.enqueueApplication(queue, operation, admission);
     }
 
     public CompletionStage<Void> executeActor(
-            long payloadBytes,
-            Supplier<CompletionStage<Void>> operation,
-            CompletableFuture<Void> admission) {
-        return executeActor(payloadBytes, operation, () -> {}, admission);
-    }
-
-    public CompletionStage<Void> executeActor(
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission) {
-        return ZLinkSpotCloseCallAccess.enqueueActorWithPayloadBytes(
-                queue, payloadBytes, operation, release, admission);
+        return ZLinkSpotCloseCallAccess.enqueueActor(queue, operation, release, admission);
     }
 
     public CompletionStage<Void> executeActor(

@@ -1388,6 +1388,15 @@ IDs, part consumption, and wait-token conditions belong to
 - **The binding delivers a WRITABLE found by socket-local context and token to its waiter without rechecking Core's guaranteed submit RID echo.**
   The [Core completion record contract](../../../core/doc/spec/core/socket/README.en.md#completion-pull-and-ownership)
   owns that RID echo.
+- **The binding sets no separate cap on the total state that asynchronous submissions retain.** The
+  [Core per-socket completion reservation](../../../core/doc/spec/core/socket/README.en.md#whole-message-send-and-pending-admission)
+  bounds how many REQUESTs and wait tokens are in flight at once; when it is full, a new submission ends at once
+  as the "submit failure without a wait token" row above. State that the caller has not yet consumed after it
+  leaves Core — admission and reply results not yet taken, language Futures or awaitables held but not driven,
+  completions waiting for the caller's continuation — does not use that reservation and stays in memory until the
+  caller consumes or drops it. A caller that needs a memory bound paces submissions by waiting for the previous
+  submission's admission (the same boundary as
+  [Framework submit and completion](../../../framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.en.md#request-admitted-stage)).
 
 Completion consumption and submit races follow the [async execution model's join contract](async-execution-model.en.md#5-joining-submit-results-and-completions).
 

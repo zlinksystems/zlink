@@ -24,9 +24,7 @@ test('capacity reservations survive descriptor lifecycle changes and release on 
     key: { kind: 'actor', globalId },
     intent: {
       stableType: 'Player',
-      requestContentReference: `request:${globalId}`,
-      requestSha256: Buffer.alloc(32),
-      requestEncodedSize: 1n
+      requestBytes: Buffer.alloc(1)
     },
     target: {
       meshName: descriptor.meshName,
@@ -78,9 +76,7 @@ test('capacity underflow leaves earlier counters and the reservation unchanged',
     key: { kind: 'actor', globalId: 'underflow' },
     intent: {
       stableType: 'Player',
-      requestContentReference: 'request:underflow',
-      requestSha256: Buffer.alloc(32),
-      requestEncodedSize: 1n
+      requestBytes: Buffer.alloc(1)
     },
     target: {
       meshName: descriptor.meshName,

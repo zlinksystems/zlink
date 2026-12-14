@@ -246,6 +246,12 @@ class ZLinkLocationStoreResolverTest {
         }
 
         @Override
+        public CompletionStage<Optional<byte[]>> readCreationRequest(
+                String reservationId, ZLinkStoreCancellation cancellation) {
+            return authority.readCreationRequest(reservationId, cancellation);
+        }
+
+        @Override
         public CompletionStage<ZLinkCreationTerminalReadResult> readCreationTerminal(
                 ZLinkCreationOperationIdentity operation, ZLinkStoreCancellation cancellation) {
             return authority.readCreationTerminal(operation, cancellation);

@@ -362,12 +362,10 @@ task_t<bool> spot_node_runtime_t::relocation_ready_async () const
     return state->lane.run_task ([state] {
         for (const auto &[_, context] : state->spot_contexts_by_id) {
             const auto state = context._state;
-            if (!state || state->is_entry_spot () || state->is_instance_spot ()
-                || state->execution_mode != user_spot_execution_mode_t::spot_wide
-                || state->relocation_coordination_mode
-                     != spot_relocation_coordination_mode_t::application_signaled)
+            if (!state || !state->uses_application_readiness ())
                 continue;
-            if (!state->relocation_ready_deferred)
+            // A target Spot that waits for its commit is not a source readiness.
+            if (state->relocation_ready.phase != relocation_ready_phase_t::source_registered)
                 return false;
         }
         return true;

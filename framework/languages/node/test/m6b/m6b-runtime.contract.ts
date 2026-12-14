@@ -6525,7 +6525,10 @@ test('production Instance authority adapter writes schema ColdActivating then Re
   let recordedRequestReference: string | undefined;
   const reserve = store.reserve.bind(store);
   store.reserve = async (request, signal) => {
-    recordedRequestReference = request.intent.requestContentReference;
+    recordedRequestReference =
+      'requestContentReference' in request.intent
+        ? request.intent.requestContentReference
+        : undefined;
     return await reserve(request, signal);
   };
   let storedRequest: Uint8Array | undefined;
@@ -7105,12 +7108,17 @@ test('raw backend dispatches Spot requests and Actor sends through M6B owners', 
       'resumed-session-message'
     ]);
 
-    // Each typed close terminal requests the existing monitor-driven lifecycle.
-    for (const terminal of [
-      SubmitResult.NotConnected,
-      SubmitResult.NotFound,
-      SubmitResult.Terminated
-    ]) {
+    // A lost peer route (NotConnected, or Core NotFound for a removed RID) is
+    // reported as NotConnected: route loss is Unavailable, not target absence
+    // (01-submit-and-completion §7 :296). It requests the existing
+    // monitor-driven close. A local Terminated socket is shutting down, is
+    // returned as is and needs no peer disconnect (:297, #30, #265).
+    for (const [terminal, expected, disconnects] of [
+      [SubmitResult.NotConnected, SubmitResult.NotConnected, 1],
+      [SubmitResult.NotFound, SubmitResult.NotConnected, 1],
+      [SubmitResult.Terminated, SubmitResult.Terminated, 0]
+    ] as const) {
+      const before = streamState.disconnectCount;
       streamState.nextSubmitError = new SubmitError(terminal);
       assert.equal(
         await backend.sendActorBoundSession(
@@ -7118,13 +7126,19 @@ test('raw backend dispatches Spot requests and Actor sends through M6B owners', 
           binding.bindingGeneration,
           boundSessionFrame(`close-terminal-${terminal}`)
         ),
-        terminal
+        expected,
+        `result after ${terminal}`
+      );
+      assert.equal(
+        streamState.disconnectCount - before,
+        disconnects,
+        `disconnects after ${terminal}`
       );
     }
-    assert.equal(streamState.disconnectCount, 3);
 
     // Non-terminal/programming errors are not converted into session close.
     const unknownDeliveryError = new Error('unknown STREAM delivery failure');
+    const disconnectsBeforeUnknownError = streamState.disconnectCount;
     streamState.nextSubmitError = unknownDeliveryError;
     await assert.rejects(
       backend.sendActorBoundSession(
@@ -7134,7 +7148,7 @@ test('raw backend dispatches Spot requests and Actor sends through M6B owners', 
       ),
       (error) => error === unknownDeliveryError
     );
-    assert.equal(streamState.disconnectCount, 3);
+    assert.equal(streamState.disconnectCount, disconnectsBeforeUnknownError);
     assert.equal(
       await backend.sendActorBoundSession(
         actor,

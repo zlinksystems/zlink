@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.locations;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
 
@@ -22,6 +23,79 @@ final class ZLinkInMemoryDescriptorAdmissionTest {
     private static final Instant NOW = Instant.parse("2026-07-23T00:00:00Z");
     private static final RoutingId SOURCE_RID = RoutingId.from("source-node");
     private static final RoutingId TARGET_RID = RoutingId.from("target-node");
+
+    @Test
+    void oversizedAuthorityWritesLeaveTheReservationAndCapacityUnchanged() throws Exception {
+        var store = store();
+        var owner = claim(store, "size-owner");
+        var descriptor =
+                descriptor(
+                        SOURCE_RID,
+                        11,
+                        1,
+                        owner,
+                        ZLinkFrameworkRuntimeState.SERVING,
+                        2,
+                        4,
+                        4,
+                        true);
+        publish(store, descriptor, ZLinkLocationWriteIntent.NEW_CLAIM);
+        var valid = creation("sized-player", descriptor, owner, "player");
+        byte[] oversized = new byte[800_000];
+        var invalid =
+                new ZLinkObjectReservationRequest(
+                        valid.objectKind(),
+                        valid.authorityKey(),
+                        valid.stableType(),
+                        valid.creationRequest(),
+                        valid.targetDescriptor(),
+                        valid.targetDescriptorLifecycleGeneration(),
+                        owner,
+                        oversized,
+                        valid.capacityBundle());
+
+        assertThrows(IllegalArgumentException.class, () -> store.reserve(invalid, () -> false));
+        assertInstanceOf(
+                ZLinkAuthorityMissing.class,
+                store.read(valid.authorityKey(), () -> false).toCompletableFuture().get());
+        assertEquals(actorCapacity(0, 0, 2), capacity(store, SOURCE_RID));
+
+        var reservation = reserve(store, valid);
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> store.commit(reservation, oversized, () -> false));
+        assertEquals(actorCapacity(0, 1, 2), capacity(store, SOURCE_RID));
+        assertEquals(
+                ZLinkObjectCommitResult.COMMITTED,
+                store.commit(reservation, new byte[] {2}, () -> false).toCompletableFuture().get());
+
+        var ready =
+                assertInstanceOf(
+                        ZLinkAuthoritySnapshot.class,
+                        store.read(valid.authorityKey(), () -> false).toCompletableFuture().get());
+        assertInstanceOf(
+                IllegalArgumentException.class,
+                assertThrows(
+                                java.util.concurrent.ExecutionException.class,
+                                () ->
+                                        store.compareExchange(
+                                                        valid.authorityKey(),
+                                                        new ZLinkAuthorityExpectFound(
+                                                                ready.storeVersion()),
+                                                        new ZLinkAuthorityPut(oversized),
+                                                        () -> false)
+                                                .toCompletableFuture()
+                                                .get())
+                        .getCause());
+        assertEquals(
+                ready.storeVersion(),
+                assertInstanceOf(
+                                ZLinkAuthoritySnapshot.class,
+                                store.read(valid.authorityKey(), () -> false)
+                                        .toCompletableFuture()
+                                        .get())
+                        .storeVersion());
+    }
 
     @Test
     void creationAdmissionUsesExactCapabilityProfileAndNodeTypeLimits() throws Exception {
@@ -152,9 +226,7 @@ final class ZLinkInMemoryDescriptorAdmissionTest {
                                 ZLinkPlacementObjectKind.USER_SPOT,
                                 "zla1:s:lobby-1",
                                 "lobby",
-                                "creation-root",
                                 new byte[32],
-                                32,
                                 descriptorKey(descriptor),
                                 descriptor.lifecycleGeneration(),
                                 owner,
@@ -250,9 +322,7 @@ final class ZLinkInMemoryDescriptorAdmissionTest {
                 ZLinkPlacementObjectKind.ACTOR,
                 authorityKey,
                 stableType,
-                "creation-root",
                 new byte[32],
-                32,
                 descriptorKey(descriptor),
                 descriptor.lifecycleGeneration(),
                 owner,

@@ -1,6 +1,6 @@
 {
   "name": "zlink",
-  "version": "1.30.0",
+  "version": "1.31.0",
   "description": "High-performance asynchronous messaging library",
   "homepage": "https://github.com/zlinksystems/zlink",
   "license": "MPL-2.0",

@@ -42,6 +42,7 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationAdapter;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload;
@@ -489,12 +490,61 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             ZLinkStateLane stateLane,
             Map<String, Map<RoutingId, SessionState>> sessions,
             Supplier<ScheduledExecutorService> replyRetryExecutorFactory) {
+        this(
+                backendFactory,
+                adapterOptions,
+                registration,
+                spotNodes,
+                meshNodes,
+                serializer,
+                actors,
+                handlerFactory,
+                spots,
+                executor ->
+                        new ZLinkMessageFlowTracer(
+                                registration.dispatchOptions(),
+                                handlerFactory,
+                                executor,
+                                eventDispatcher),
+                context,
+                ownsContext,
+                admission,
+                nanoTime,
+                livenessExecutorFactory,
+                new ZLinkStreamBindingIndex(Objects.requireNonNull(stateLane, "stateLane")),
+                sessions,
+                replyRetryExecutorFactory);
+    }
+
+    ZLinkStreamRuntime(
+            ZLinkBackendAdapterProvider backendFactory,
+            ZLinkBackendAdapterOptions adapterOptions,
+            ZLinkFrameworkRegistration registration,
+            Map<String, ZLinkInternalSpotNode> spotNodes,
+            Map<String, ZLinkInternalMeshNode> meshNodes,
+            ZLinkMessageSerializer serializer,
+            ZLinkActorRuntime actors,
+            ZLinkHandlerActivator handlerFactory,
+            ZLinkSpotRuntime spots,
+            Function<Executor, ZLinkMessageFlowTracer> flowFactory,
+            ZLinkBackendContext context,
+            boolean ownsContext,
+            BiFunction<
+                            ZLinkBackendObject,
+                            ZLinkBackendAdmissionKey,
+                            BiFunction<Supplier<Boolean>, Runnable, CompletionStage<Void>>>
+                    admission,
+            LongSupplier nanoTime,
+            Supplier<ScheduledExecutorService> livenessExecutorFactory,
+            ZLinkStreamBindingIndex bindingIndex,
+            Map<String, Map<RoutingId, SessionState>> sessions,
+            Supplier<ScheduledExecutorService> replyRetryExecutorFactory) {
         if (registration.streamNodes().isEmpty()) {
             throw new ZLinkConfigurationException("at least one stream node is required");
         }
         this.sessions = Objects.requireNonNull(sessions, "sessions");
-        this.stateLane = Objects.requireNonNull(stateLane, "stateLane");
-        this.bindingIndex = new ZLinkStreamBindingIndex(stateLane);
+        this.bindingIndex = bindingIndex;
+        this.stateLane = bindingIndex.stateLane();
         this.registration = Objects.requireNonNull(registration, "registration");
         this.authenticationAdmission =
                 new ZLinkStreamAuthenticationAdmission(
@@ -513,12 +563,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 ZLinkFlowContext.propagating(
                         Objects.requireNonNull(registration.handlerExecutor(), "handlerExecutor"));
         this.serialExecutor = registration.serialExecutor();
-        this.flow =
-                new ZLinkMessageFlowTracer(
-                        registration.dispatchOptions(),
-                        handlerFactory,
-                        this.handlerExecutor,
-                        eventDispatcher);
+        this.flow = flowFactory.apply(handlerExecutor);
         this.suspendHandlerInvokers = registration.suspendHandlerInvokers();
         this.defaultCodec = defaultCodec(registration);
         this.compressionCodec = registration.streamCompressionCodec();
@@ -1016,64 +1061,38 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
 
     /**
      * Routes command 36 to the one Session whose current binding it names. The transport boundary
-     * has already authenticated the source peer; the Session owner decides admission from the
-     * binding identity alone (Session-Actor binding §3 item 3, §8.1).
+     * has already authenticated the source peer; the STREAM binding index decides admission from
+     * the binding identity alone (Session-Actor binding §3 item 3, §8.1).
      */
     public CompletionStage<Boolean> handleBoundSessionSend(
             RoutingId sourceNodeRid,
             long sourceNodeGeneration,
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
-            ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
-        return dispatchBoundSessionSend(bindingIndex, flow, sourceNodeRid, command, payload);
-    }
-
-    static CompletionStage<Boolean> dispatchBoundSessionSend(
-            ZLinkStreamBindingIndex bindingIndex,
-            ZLinkMessageFlowTracer flow,
-            RoutingId sourceNodeRid,
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
-            ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
-        CompletionStage<Boolean> accepted = bindingIndex.submit(command, payload);
-        return accepted.thenApply(
-                admitted -> {
-                    if (!admitted) {
-                        traceRejectedBoundSessionSend(flow, sourceNodeRid, command, payload);
-                    }
-                    return admitted;
-                });
-    }
-
-    //  Session-Actor binding §3 item 4: a push refused as not current is recorded with the
-    //  closed message-flow vocabulary instead of disappearing.
-    private static void traceRejectedBoundSessionSend(
-            ZLinkMessageFlowTracer flow,
-            RoutingId sourceNodeRid,
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
-            ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
-        ZLinkMessageFlowTracer.TracePoint tracePoint =
-                flow == null ? null : flow.begin(ZLinkMessageFlowOutcome.DROPPED);
-        if (tracePoint == null) {
-            return;
+            ZLinkBoundSessionPushCodec.Header command,
+            ZLinkServiceM6AWireCodec.ApplicationPayload payload,
+            boolean remoteIngress) {
+        if (stateLane.isOnLane()) {
+            return bindingIndex.submitOnLane(command, payload, flow, sourceNodeRid, remoteIngress);
         }
-        tracePoint.trace(
-                new ZLinkMessageFlowEvent(
-                        ZLinkMessageFlowOutcome.DROPPED,
-                        ZLinkDispatchErrorSurface.STREAM_SESSION,
-                        ZLinkDispatchMessageKind.SEND,
-                        payload.packetName(),
-                        null,
-                        null,
-                        null,
-                        sourceNodeRid.toString(),
-                        null,
-                        command.actor().actor().actorId(),
-                        null,
-                        ZLinkDispatchErrorReason.STALE_TARGET,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null));
+        // Keep the mesh receive reservation until the queued STREAM turn starts.
+        var permit = ZLinkApplicationJobContext.transferToQueuedJob();
+        CompletionStage<CompletionStage<Boolean>> ordered;
+        try {
+            ordered =
+                    stateLane.runAsync(
+                            () -> {
+                                if (permit != null) permit.close();
+                                return bindingIndex.submitOnLane(
+                                        command, payload, flow, sourceNodeRid, remoteIngress);
+                            });
+        } catch (RuntimeException | Error failure) {
+            if (permit != null) permit.close();
+            throw failure;
+        }
+        return ordered.whenComplete(
+                        (turn, failure) -> {
+                            if (failure != null && permit != null) permit.close();
+                        })
+                .thenCompose(Function.identity());
     }
 
     public CompletionStage<java.util.OptionalLong> refreshSessionActorFence(
@@ -1562,8 +1581,22 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 ZLinkStreamHeader header =
                         ZLinkStreamHeaderCodec.decodeOrPlain(received.header().toByteArray());
                 var info = received.udpMessageInfo();
+                boolean corePrefix = info != null && info.unreliable();
+                // A kind 6 packet on a UDP connection is a decode error. With the Core prefix it
+                // came
+                // over UDP; without it the session judges it once its route is known (see
+                // enqueueSessionPacket).
+                if (corePrefix) {
+                    ZLinkStreamHeaderCodec.rejectUnreliableOnDatagram(header);
+                }
+                // Binding generation of an unreliable packet: the Core prefix on UDP, the kind 6
+                // header elsewhere. Both are judged the same way when the session dispatches.
                 int udpGeneration =
-                        info != null && info.unreliable() ? info.bindingGeneration() : -1;
+                        corePrefix
+                                ? info.bindingGeneration()
+                                : header.unreliable()
+                                        .map(ZLinkStreamHeader.Unreliable::bindingGeneration)
+                                        .orElse(-1);
                 if (udpGeneration >= 0
                         && (header.kind() != ZLinkStreamMessageKind.SEND
                                 || ZLinkStreamAdmissionQueueSupport.ENQUEUE_PACKET.equals(
@@ -2034,6 +2067,27 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                                         return CompletableFuture.completedFuture(
                                                                 null);
                                                     }
+                                                    if (dispatchHeader.unreliable().isPresent()
+                                                            && state.reader
+                                                                            .stream
+                                                                            .route(routingId)
+                                                                            .orElse(null)
+                                                                    == ZLinkStreamRoute.DATAGRAM) {
+                                                        // Kind 6 without the Core prefix on a UDP
+                                                        // connection
+                                                        // (spec 5.1): a decode error closing the
+                                                        // connection.
+                                                        try {
+                                                            ZLinkStreamHeaderCodec
+                                                                    .rejectUnreliableOnDatagram(
+                                                                            dispatchHeader);
+                                                        } catch (RuntimeException decodeError) {
+                                                            state.reader.isolatePeer(
+                                                                    routingId, decodeError);
+                                                            return CompletableFuture
+                                                                    .completedFuture(null);
+                                                        }
+                                                    }
                                                     traceStreamPhase(
                                                             dispatchHeader,
                                                             incomingFlow,
@@ -2170,6 +2224,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     private boolean sealSessionOnLane(SessionState state) {
         if (!state.serials().sealAdmission()) return false;
         if (state.actorRuntime() != null) state.actorRuntime().retireBoundSessionPushes();
+        if (!state.routeEstablished) state.serials().discardPending();
+        state.routeClosing.complete(null);
         return true;
     }
 
@@ -2616,14 +2672,65 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         }
     }
 
+    /** The Session's first turn waits for Core readiness or the existing close path. */
     private void dispatchConnected(SessionState state) {
+        var ready =
+                state.stream()
+                        .routeReady(state.routingId, state.routeClosing)
+                        .toCompletableFuture();
+        if (ready.isDone() && !ready.isCompletedExceptionally()) {
+            establishRouteOnLane(state, ready.join());
+        } else {
+            state.serials()
+                    .executeControl(
+                            () ->
+                                    ready.handleAsync(
+                                            (reported, failure) -> {
+                                                if (failure != null) {
+                                                    closeForRoute(state, failure);
+                                                } else {
+                                                    inStateLane(
+                                                            () -> {
+                                                                establishRouteOnLane(
+                                                                        state, reported);
+                                                                return null;
+                                                            });
+                                                }
+                                                return null;
+                                            },
+                                            ZLinkExecutionSubmission.infrastructureExecutor()));
+        }
         state.serials()
                 .executeControl(
                         () ->
-                                executeHandler(
-                                        () ->
-                                                ZLinkHandlerStages.fromStageSupplier(
-                                                        state.session()::onConnected)));
+                                state.routeEstablished
+                                        ? executeHandler(
+                                                () ->
+                                                        ZLinkHandlerStages.fromStageSupplier(
+                                                                state.session()::onConnected))
+                                        : CompletableFuture.completedFuture(null));
+    }
+
+    private void establishRouteOnLane(SessionState state, boolean reported) {
+        state.routeEstablished = reported && !state.serials().admissionSealed();
+    }
+
+    private void closeForRoute(SessionState state, Throwable failure) {
+        SessionState sealed =
+                inStateLane(
+                        () ->
+                                findSessionState(state.streamNode.name(), state.routingId) == state
+                                        ? sealSessionAdmissionOnLane(
+                                                state.streamNode, state.routingId)
+                                        : null);
+        if (sealed == null) return;
+        recordSessionClosed(sealed, "transport_error");
+        ZLinkStreamError error =
+                new ZLinkStreamError(
+                        ZLinkStreamSessionError.TRANSPORT_ERROR,
+                        failure.getMessage(),
+                        Optional.empty());
+        disconnectSession(sealed, () -> transportErrorDisconnectSessionStage(sealed, error));
     }
 
     private SessionState findSessionState(String streamName, RoutingId routingId) {
@@ -3053,6 +3160,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         private final Map<String, String> metricTags;
         private final AtomicBoolean closeMetricRecorded = new AtomicBoolean();
         private final CompletableFuture<Void> closed = new CompletableFuture<>();
+        private final CompletableFuture<Void> routeClosing = new CompletableFuture<>();
+        private boolean routeEstablished;
         private long lastApplicationNanos;
         private long lastInboundNanos;
 

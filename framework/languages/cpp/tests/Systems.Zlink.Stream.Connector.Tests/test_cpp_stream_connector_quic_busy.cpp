@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/transport/quic_connection.hpp"
 
@@ -43,9 +43,17 @@ zlink_quic_client *zlink_quic_client_create (const zlink_quic_client_config *)
 {
     return native_client;
 }
-int zlink_quic_client_connect (zlink_quic_client *) { return 0; }
-int zlink_quic_client_close (zlink_quic_client *) { return 0; }
-void zlink_quic_event_release (zlink_quic_event *) {}
+int zlink_quic_client_connect (zlink_quic_client *)
+{
+    return 0;
+}
+int zlink_quic_client_close (zlink_quic_client *)
+{
+    return 0;
+}
+void zlink_quic_event_release (zlink_quic_event *)
+{
+}
 
 void zlink_quic_client_destroy (zlink_quic_client **client)
 {
@@ -77,8 +85,9 @@ int zlink_quic_client_wait (zlink_quic_client *client, std::uint32_t timeout)
     return client->connected_event ? 1 : 0;
 }
 
-std::size_t zlink_quic_client_poll_packet (zlink_quic_client *client, zlink_quic_packet_event *packet,
-                                          std::size_t)
+std::size_t zlink_quic_client_poll_packet (zlink_quic_client *client,
+                                           zlink_quic_packet_event *packet,
+                                           std::size_t)
 {
     std::lock_guard lock (client->mutex);
     if (!std::exchange (client->connected_event, false))
@@ -97,8 +106,12 @@ int zlink_quic_client_send (zlink_quic_client *client, const std::uint8_t *data,
     return 0;
 }
 
-zlink_quic_submit_result zlink_quic_client_send_unreliable (
-  zlink_quic_client *, std::uint8_t, std::uint16_t, std::uint16_t, const std::uint8_t *, std::size_t)
+zlink_quic_submit_result zlink_quic_client_send_unreliable (zlink_quic_client *,
+                                                            std::uint8_t,
+                                                            std::uint16_t,
+                                                            std::uint16_t,
+                                                            const std::uint8_t *,
+                                                            std::size_t)
 {
     return ZLINK_QUIC_SUBMIT_OK;
 }
@@ -133,13 +146,12 @@ void busy_write_waits_for_ack ()
         }
     } guard;
     auto &connection = guard.connection;
-    detail::connect_quic_async (
-      io, {"localhost", 1}, sc::connector_options_t{},
-      std::make_shared<detail::transport_connect_control_t> (),
-      [&] (auto error, auto connected) {
-          require (!error, "connect fake QUIC transport");
-          connection = std::move (connected);
-      });
+    detail::connect_quic_async (io, {"localhost", 1}, sc::connector_options_t{},
+                                std::make_shared<detail::transport_connect_control_t> (),
+                                [&] (auto error, auto connected) {
+                                    require (!error, "connect fake QUIC transport");
+                                    connection = std::move (connected);
+                                });
     require (io.run_one_for (1s) == 1 && connection, "hand off connected QUIC transport");
 
     connection->async_read_packet (0, [&] (auto, auto, auto) { ++reads; });

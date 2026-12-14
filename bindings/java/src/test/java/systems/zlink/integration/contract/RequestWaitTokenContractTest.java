@@ -11,7 +11,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -58,15 +60,26 @@ final class RequestWaitTokenContractTest {
                 }
             }
 
+            Set<Integer> receivedPayloads = new HashSet<>();
+            // Core completion order is not submit or per-target wire order; callers distinguish requests by ID or context.
+            // The binding contract requires each request to complete with its own corresponding reply.
             for (int sequence = 0; sequence < REQUEST_COUNT; sequence++) {
                 try (Received request = new Received()) {
                     assertTrue(server.recv(request, RecvFlags.NONE));
-                    assertArrayEquals(requestPayload(sequence),
-                        request.singlePartOrThrow().toByteArray());
-                    try (Message reply = Message.from("reply-" + sequence)) {
+                    byte[] bytes = request.singlePartOrThrow().toByteArray();
+                    int payload = ByteBuffer.wrap(bytes).getInt();
+                    assertArrayEquals(requestPayload(payload), bytes);
+                    assertTrue(receivedPayloads.add(payload),
+                        "duplicate request payload: " + payload);
+                    try (Message reply = Message.from("reply-" + payload)) {
                         request.reply().message(reply).submit();
                     }
                 }
+            }
+            assertEquals(REQUEST_COUNT, receivedPayloads.size());
+            for (int sequence = 0; sequence < REQUEST_COUNT; sequence++) {
+                assertTrue(receivedPayloads.contains(sequence),
+                    "missing request payload: " + sequence);
                 List<Message> reply = replies.get(sequence).get(
                     TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
                 try {

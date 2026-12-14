@@ -373,9 +373,10 @@ internal static class ZLinkActorBoundSessionRelay
                     ZLinkRetryAdvice.RetryAfterBackoff
                 )
             : ZLinkActorBoundSessionBindingToken.Native(sourceSessionRid);
+        var shutdown = runtime.BoundSessionShutdownToken;
         using var terminal = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
-            runtime.ShutdownToken
+            shutdown
         );
         using var frameMessage = Message.From(frame);
         try
@@ -390,7 +391,7 @@ internal static class ZLinkActorBoundSessionRelay
                 .EnsureAcceptedAsync("Actor request reply relay")
                 .ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (runtime.ShutdownToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
         {
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.ShuttingDown,

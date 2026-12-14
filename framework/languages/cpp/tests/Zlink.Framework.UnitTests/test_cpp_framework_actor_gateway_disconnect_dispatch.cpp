@@ -372,7 +372,8 @@ int physical_disconnect_submits_all_before_waiting_for_terminal ()
               }
               co_return;
           });
-        auto pending = session_actor_manager_access_t::disconnect_async (manager);
+        auto pending = session_actor_manager_access_t::disconnect_async (
+          manager, bound_session_stop_reason_t::binding_lost);
         const bool all_started =
           started == std::vector<std::string>{"first", "second"} && !pending.await_ready ();
         release->complete (result_t<void>::success ());
@@ -448,17 +449,18 @@ int session_disconnect_dispatcher_preserves_identity_snapshot ()
         std::optional<task_t<void>> pending;
         bool closed_exactly = true;
         if (physical) {
-            pending.emplace (session_actor_manager_access_t::disconnect_async (manager, [&] {
-                auto closed = registry.close (connection);
-                closed_exactly =
-                  closed && closed.bindings == std::vector<sf::stream_binding_t>{original}
-                  && !registry.current_binding (target.key) && !registry.close (connection);
-                // Force logical capture into the exact gap after canonical
-                // removal and before physical snapshot dispatch.
-                if (mode == 4)
-                    logical.emplace (bound.notify_disconnected ());
-                return std::move (closed.bindings);
-            }));
+            pending.emplace (session_actor_manager_access_t::disconnect_async (
+              manager, bound_session_stop_reason_t::binding_lost, [&] {
+                  auto closed = registry.close (connection);
+                  closed_exactly =
+                    closed && closed.bindings == std::vector<sf::stream_binding_t>{original}
+                    && !registry.current_binding (target.key) && !registry.close (connection);
+                  // Force logical capture into the exact gap after canonical
+                  // removal and before physical snapshot dispatch.
+                  if (mode == 4)
+                      logical.emplace (bound.notify_disconnected ());
+                  return std::move (closed.bindings);
+              }));
         } else
             pending.emplace (bound.notify_disconnected ());
         bool route_changed = true;

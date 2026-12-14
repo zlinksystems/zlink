@@ -4,9 +4,6 @@ const {
   encodeAuthorityKey
 } = require('../../../packages/framework/dist/runtime/locations/authority-key-codec');
 const {
-  SHA256_DIGEST_BYTES
-} = require('../../../packages/framework/dist/runtime/foundation/actor-join-recovery-codec');
-const {
   encodeServiceUserSpotAuthorityPayload
 } = require('../../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
 
@@ -79,9 +76,7 @@ function userSpotReserveRequest(spotId, target) {
     key: { kind: 'user_spot', globalId: spotId },
     intent: {
       stableType: 'lobby',
-      requestContentReference: `request:${spotId}`,
-      requestSha256: Buffer.alloc(SHA256_DIGEST_BYTES, 1),
-      requestEncodedSize: 16n
+      requestBytes: Buffer.alloc(16, 1)
     },
     target,
     creatingPayload: Buffer.from(`creating-${spotId}`),

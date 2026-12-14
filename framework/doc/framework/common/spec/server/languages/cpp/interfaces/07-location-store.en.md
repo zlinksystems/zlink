@@ -568,7 +568,43 @@ option `namespace`. The constructor throws `std::invalid_argument` before connec
 those conditions are violated. Public headers don't expose gRPC or etcd client types. The
 [official etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.en.md) owns the rest of the behavior.
 
-## 8. Types Not Made Public
+## 8. PostgreSQL Extension
+
+```cpp
+namespace zlink::framework::postgresql {
+
+struct postgresql_location_options_t {
+    std::string connection_string;                       // libpq connection string (keyword/value or URI)
+    std::string schema{"zlink"};
+    std::string key_namespace;
+    std::chrono::milliseconds operation_timeout{5000};
+};
+
+class postgresql_location_store_t final : public location_store_t {
+public:
+    explicit postgresql_location_store_t(postgresql_location_options_t options);
+    ~postgresql_location_store_t() override;
+};
+
+class postgresql_relocation_store_t final : public relocation_store_t {
+public:
+    explicit postgresql_relocation_store_t(postgresql_location_options_t options);
+    ~postgresql_relocation_store_t() override;
+};
+
+} // namespace zlink::framework::postgresql
+```
+
+The provider surface of the official PostgreSQL package (header `<zlink/locations/postgresql.hpp>`, CMake target
+`zlink::framework_locations_postgresql`) is the options and one Location Store and one Relocation Store
+implementation class. Both Stores take the same options and are registered separately with `add_location_store`
+and `add_relocation_store` (§1). The meaning and conditions of each option are owned by the
+[common options](../../../05-location-relocation/08-location-store-postgresql.en.md#12-public-options); `key_namespace` is the common `namespace` option. `connection_string` is a
+connection string that libpq parses. The constructor throws `std::invalid_argument` before it connects to the
+database when an option violates those conditions. The public header exposes no database client type. The
+[official PostgreSQL provider](../../../05-location-relocation/08-location-store-postgresql.en.md) owns the remaining behavior.
+
+## 9. Types Not Made Public
 
 The following types and operations are Framework-private records or
 Redis implementation details.

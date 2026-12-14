@@ -233,31 +233,32 @@ struct inbound_frame_t
     std::vector<std::uint8_t> payload;
 };
 
-result_t<dispatch_envelope_t>
+result_t<std::optional<dispatch_envelope_t>>
 decode_packet (connector_state_t &state,
                const stream_header_t &header,
                std::vector<std::uint8_t> payload_bytes,
-               const std::shared_ptr<stream_connection_t> &observed_connection)
+               const std::shared_ptr<stream_connection_t> &observed_connection,
+               std::optional<std::uint16_t> datagram_generation = std::nullopt)
 {
+    using decoded_packet_t = result_t<std::optional<dispatch_envelope_t>>;
     auto payload = std::move (payload_bytes);
     std::function<void ()> actor_event;
     const bool compressed = has_flag (header.flags, header_flags_t::payload_compressed);
     if (compressed) {
         if (!state.compression_codec) {
-            return result_t<dispatch_envelope_t>::failure (
+            return decoded_packet_t::failure (
               error_code_t::decompression_failed,
               "stream connector compression codec is not configured");
         }
         if (state.options.compression == compression_t::lz4 && !state.lz4_enabled) {
-            return result_t<dispatch_envelope_t>::failure (error_code_t::decompression_failed,
-                                                           "LZ4 compression is not enabled");
+            return decoded_packet_t::failure (error_code_t::decompression_failed,
+                                              "LZ4 compression is not enabled");
         }
         try {
             payload = state.compression_codec->decompress (payload);
         }
         catch (const std::exception &ex) {
-            return result_t<dispatch_envelope_t>::failure (error_code_t::decompression_failed,
-                                                           ex.what ());
+            return decoded_packet_t::failure (error_code_t::decompression_failed, ex.what ());
         }
     }
     // Only state application holds the transport lock. The codec above can
@@ -266,8 +267,8 @@ decode_packet (connector_state_t &state,
     if (observed_connection
         && (state.connection != observed_connection || state.close_requested.load ()
             || !is_transport_connected (state))) {
-        return result_t<dispatch_envelope_t>::failure (
-          error_code_t::disconnected, "stream connection ended during payload decode");
+        return decoded_packet_t::failure (error_code_t::disconnected,
+                                          "stream connection ended during payload decode");
     }
     if (header.kind == message_kind_t::control && header.name == heartbeat_ping_name) {
         /* Server liveness ping (graceful-drain-handoff §7.2): answer with a
@@ -281,7 +282,7 @@ decode_packet (connector_state_t &state,
      * protocol error. */
         auto closing = session_closing_codec_t::decode (payload);
         if (!closing) {
-            return result_t<dispatch_envelope_t>::failure (
+            return decoded_packet_t::failure (
               closing.error_code ().value_or (error_code_t::frame_decode_failed),
               closing.error ()->message);
         }
@@ -290,8 +291,7 @@ decode_packet (connector_state_t &state,
                && header.name == actor_binding_control_codec_t::bound_name) {
         auto bound = actor_binding_control_codec_t::decode_bound (payload);
         if (!bound)
-            return result_t<dispatch_envelope_t>::failure (bound.error ()->code,
-                                                           bound.error ()->message);
+            return decoded_packet_t::failure (bound.error ()->code, bound.error ()->message);
         std::shared_ptr<actor_t> actor;
         std::vector<std::uint64_t> handler_ids;
         {
@@ -300,8 +300,8 @@ decode_packet (connector_state_t &state,
                   state.actors_by_slot.begin (), state.actors_by_slot.end (),
                   [&] (const auto &entry) { return entry.slot == bound.value ().actor_slot; })
                 || state.actors_by_id.contains (bound.value ().actor_id)) {
-                return result_t<dispatch_envelope_t>::failure (
-                  error_code_t::frame_decode_failed, "Actor bound control is duplicated.");
+                return decoded_packet_t::failure (error_code_t::frame_decode_failed,
+                                                  "Actor bound control is duplicated.");
             }
             actor = actor_access_t::create (state.shared_from_this (), bound.value ().actor_id,
                                             bound.value ().actor_slot);
@@ -318,8 +318,7 @@ decode_packet (connector_state_t &state,
                && header.name == actor_binding_control_codec_t::unbound_name) {
         auto slot = actor_binding_control_codec_t::decode_unbound (payload);
         if (!slot)
-            return result_t<dispatch_envelope_t>::failure (slot.error ()->code,
-                                                           slot.error ()->message);
+            return decoded_packet_t::failure (slot.error ()->code, slot.error ()->message);
         std::shared_ptr<actor_t> actor;
         std::vector<std::uint64_t> handler_ids;
         {
@@ -328,8 +327,8 @@ decode_packet (connector_state_t &state,
               std::find_if (state.actors_by_slot.begin (), state.actors_by_slot.end (),
                             [&] (const auto &entry) { return entry.slot == slot.value (); });
             if (found == state.actors_by_slot.end ()) {
-                return result_t<dispatch_envelope_t>::failure (
-                  error_code_t::frame_decode_failed, "Actor unbound slot is not registered.");
+                return decoded_packet_t::failure (error_code_t::frame_decode_failed,
+                                                  "Actor unbound slot is not registered.");
             }
             actor = found->actor;
             actor_access_t::close (actor);
@@ -342,44 +341,67 @@ decode_packet (connector_state_t &state,
             schedule_actor_delivery (connector_state, &connector_state_t::actor_unbound_handlers,
                                      std::move (handler_ids), std::move (actor));
         };
-    } else if (header.kind == message_kind_t::control && header.name == "$zlink.actor.generation") {
-        if (payload.size () != 5 || payload[0] != 1) {
-            return result_t<dispatch_envelope_t>::failure (
-              error_code_t::frame_decode_failed, "Invalid Actor binding generation control.");
-        }
-        const auto slot = static_cast<std::uint16_t> ((payload[1] << 8) | payload[2]);
-        const auto generation = static_cast<std::uint16_t> ((payload[3] << 8) | payload[4]);
-        std::lock_guard<std::mutex> lifecycle (state.lifecycle_mutex);
-        const auto actor = std::find_if (state.actors_by_slot.begin (), state.actors_by_slot.end (),
+    } else if (header.kind == message_kind_t::control
+               && header.name == actor_binding_control_codec_t::generation_name) {
+        auto generation = actor_binding_control_codec_t::decode_generation (payload);
+        if (!generation)
+            return decoded_packet_t::failure (generation.error ()->code,
+                                              generation.error ()->message);
+        const auto [slot, value] = generation.value ();
+        std::lock_guard<std::mutex> lock (state.lifecycle_mutex);
+        const auto found = std::find_if (state.actors_by_slot.begin (), state.actors_by_slot.end (),
                                          [slot] (const auto &entry) { return entry.slot == slot; });
-        if (actor == state.actors_by_slot.end () || generation == 0) {
-            return result_t<dispatch_envelope_t>::failure (
-              error_code_t::frame_decode_failed, "Invalid Actor binding generation or slot.");
-        }
-        actor->binding_generation = generation;
+        if (found == state.actors_by_slot.end ())
+            return decoded_packet_t::failure (error_code_t::frame_decode_failed,
+                                              "Actor generation slot is not registered.");
+        found->binding_generation = value;
+        return decoded_packet_t::success (std::nullopt);
     } else if (header.kind == message_kind_t::control
                && !header.name.starts_with (
                  zlink::detail::stream_wire::reserved_packet_name_prefix)) {
-        return result_t<dispatch_envelope_t>::failure (error_code_t::frame_decode_failed,
-                                                       "Unknown stream control packet.");
+        return decoded_packet_t::failure (error_code_t::frame_decode_failed,
+                                          "Unknown stream control packet.");
+    }
+    auto received_generation = datagram_generation;
+    if (header.unreliable) {
+        received_generation = header.unreliable->binding_generation;
+    }
+    std::optional<std::string> actor_id;
+    if (header.actor_slot || received_generation) {
+        std::lock_guard<std::mutex> lock (state.lifecycle_mutex);
+        const auto end = state.actors_by_slot.end ();
+        const auto actor =
+          header.actor_slot
+            ? std::find_if (state.actors_by_slot.begin (), end,
+                            [&] (const auto &entry) { return entry.slot == *header.actor_slot; })
+            : end;
+        if (received_generation) {
+            const bool current = header.actor_slot
+                                   ? *received_generation != 0 && actor != end
+                                       && actor->binding_generation == *received_generation
+                                   : *received_generation == 0;
+            if (!current) {
+                ++state.stale_unreliable_drops;
+                if (datagram_generation) {
+                    trace_connector_write (state, "datagram-drop", [] {
+                        return std::string ("reason=binding-generation");
+                    });
+                }
+                return decoded_packet_t::success (std::nullopt);
+            }
+        }
+        if (header.actor_slot && actor == end) {
+            return decoded_packet_t::failure (error_code_t::frame_decode_failed,
+                                              "Packet Actor slot is not registered.");
+        }
+        if (actor != end)
+            actor_id = actor->actor->actor_id ();
     }
     packet_t packet{header.name, header.metadata, header.codec, compressed, std::move (payload)};
-    std::optional<std::uint16_t> actor_slot;
-    if (header.actor_slot) {
-        std::lock_guard<std::mutex> lock (state.lifecycle_mutex);
-        const auto actor =
-          std::find_if (state.actors_by_slot.begin (), state.actors_by_slot.end (),
-                        [&] (const auto &entry) { return entry.slot == *header.actor_slot; });
-        if (actor == state.actors_by_slot.end ()) {
-            return result_t<dispatch_envelope_t>::failure (error_code_t::frame_decode_failed,
-                                                           "Packet Actor slot is not registered.");
-        }
-        packet.actor_id = actor->actor->actor_id ();
-        actor_slot = *header.actor_slot;
-    }
-    dispatch_envelope_t envelope{std::move (packet), actor_slot};
+    packet.actor_id = std::move (actor_id);
+    dispatch_envelope_t envelope{std::move (packet), header.actor_slot};
     envelope.actor_event = std::move (actor_event);
-    return result_t<dispatch_envelope_t>::success (std::move (envelope));
+    return decoded_packet_t::success (std::move (envelope));
 }
 
 result_t<std::vector<std::uint8_t>>
@@ -657,19 +679,18 @@ take_matching_queued_packet (connector_state_t &state,
     return matched;
 }
 
-std::optional<result_t<inbound_frame_t>> try_take_inbound_frame (connector_state_t &state,
-                                                                 const std::vector<std::uint8_t> &buffer,
-                                                                 std::size_t &consumed)
+std::optional<result_t<inbound_frame_t>> try_take_inbound_frame (
+  connector_state_t &state, const std::vector<std::uint8_t> &buffer, std::size_t &consumed)
 {
     if (buffer.size () - consumed < frame_codec_t::prefix_size) {
         return std::nullopt;
     }
-    const auto header_size = static_cast<std::size_t> ((buffer[consumed] << 8) | buffer[consumed + 1]);
-    const auto payload_size =
-      (static_cast<std::size_t> (buffer[consumed + 2]) << 24)
-      | (static_cast<std::size_t> (buffer[consumed + 3]) << 16)
-      | (static_cast<std::size_t> (buffer[consumed + 4]) << 8)
-      | static_cast<std::size_t> (buffer[consumed + 5]);
+    const auto header_size =
+      static_cast<std::size_t> ((buffer[consumed] << 8) | buffer[consumed + 1]);
+    const auto payload_size = (static_cast<std::size_t> (buffer[consumed + 2]) << 24)
+                              | (static_cast<std::size_t> (buffer[consumed + 3]) << 16)
+                              | (static_cast<std::size_t> (buffer[consumed + 4]) << 8)
+                              | static_cast<std::size_t> (buffer[consumed + 5]);
     const auto payload_offset = frame_codec_t::prefix_size + header_size;
     const auto available = buffer.size () - consumed;
     if (available < payload_offset || available - payload_offset < payload_size) {
@@ -1248,7 +1269,8 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
         }
         // A DATAGRAM is already a complete PACKET and uses its own buffer.
         if (!datagram_generation) {
-            state->inbound_buffer.insert (state->inbound_buffer.end (), bytes.begin (), bytes.end ());
+            state->inbound_buffer.insert (state->inbound_buffer.end (), bytes.begin (),
+                                          bytes.end ());
         }
         auto &inbound = datagram_generation ? bytes : state->inbound_buffer;
         state->state_changed.notify_all ();
@@ -1285,32 +1307,18 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
             }
             auto &value = frame->value ();
             const auto &header = value.header;
-            if (datagram_generation) {
-                if (header.kind != message_kind_t::send
+            if (datagram_generation
+                && (header.kind != message_kind_t::send
                     || has_flag (header.flags, header_flags_t::payload_compressed)
-                    || header.name.starts_with (zlink::detail::stream_wire::reserved_packet_name_prefix))
-                    continue;
-                // Slot generations come from the reliable control on this connection.
-                std::lock_guard<std::mutex> lifecycle (state->lifecycle_mutex);
-                const auto actor = std::find_if (
-                  state->actors_by_slot.begin (), state->actors_by_slot.end (),
-                  [&] (const auto &entry) { return entry.slot == header.actor_slot; });
-                const bool valid = header.actor_slot
-                                     ? actor != state->actors_by_slot.end ()
-                                         && *datagram_generation != 0
-                                         && actor->binding_generation == *datagram_generation
-                                     : *datagram_generation == 0;
-                if (!valid) {
-                    trace_connector_write (*state, "datagram-drop", [] {
-                        return std::string ("reason=binding-generation");
-                    });
-                    continue;
-                }
+                    || header.name.starts_with (
+                      zlink::detail::stream_wire::reserved_packet_name_prefix))) {
+                continue;
             }
             const auto attempt = header.request_seq.value_or (0);
-            const auto push = header.kind == message_kind_t::send
-                                ? admission_push_kind (header.name)
-                                : std::nullopt;
+            const auto push =
+              header.kind == message_kind_t::send && !datagram_generation && !header.unreliable
+                ? admission_push_kind (header.name)
+                : std::nullopt;
             const bool reply =
               header.kind == message_kind_t::response || header.kind == message_kind_t::error;
             const bool enqueue_reply =
@@ -1341,12 +1349,13 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
             // Request submission cannot start another reader while the codec runs.
             const auto payload_bytes = value.payload.size ();
             lock.unlock ();
-            auto packet = decode_inbound_packet (*state, header, std::move (value.payload),
-                                                 observed_connection);
+            auto packet = decode_packet (*state, header, std::move (value.payload),
+                                         observed_connection, datagram_generation);
             std::optional<admission_update_t> admission_update;
-            if (packet && (push || (enqueue_reply && header.kind == message_kind_t::response))) {
+            if (packet && packet.value ()
+                && (push || (enqueue_reply && header.kind == message_kind_t::response))) {
                 admission_update = decode_admission_update (
-                  packet.value ().packet.payload, push.value_or (admission_update_kind_t::either));
+                  packet.value ()->packet.payload, push.value_or (admission_update_kind_t::either));
             }
             lock.lock ();
             if (state->connection != observed_connection || state->close_requested.load ()
@@ -1360,6 +1369,8 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
                 state->read_state = read_state_t::ending;
                 break;
             }
+            if (packet && !packet.value ())
+                continue;
             trace_connector_write (*state, "read-dispatch", [&] {
                 return std::string (
                   "seq="
@@ -1391,7 +1402,7 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
                         break;
                     }
                     if (packet && header.kind == message_kind_t::error) {
-                        auto remote = decode_remote_error (packet.value ().packet);
+                        auto remote = decode_remote_error (packet.value ()->packet);
                         if (remote) {
                             failure = {error_code_t::remote_error,
                                        std::move (remote.value ().message)};
@@ -1429,9 +1440,9 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
                     completed_requests.emplace_back (
                       request_id, attempt,
                       result_t<request_reply_t>::success (
-                        request_reply_t{std::move (packet.value ().packet)}));
+                        request_reply_t{std::move (packet.value ()->packet)}));
                 } else {
-                    auto decision = classify_request_error (packet.value ().packet);
+                    auto decision = classify_request_error (packet.value ()->packet);
                     if (auto *error = std::get_if<error_t> (&decision)) {
                         completed_requests.emplace_back (
                           request_id, attempt,
@@ -1462,17 +1473,18 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
                     }
                 }
             } else if (header.kind == message_kind_t::error) {
-                auto remote_error = decode_remote_error (packet.value ().packet);
+                auto remote_error = decode_remote_error (packet.value ()->packet);
                 stream_errors.push_back (
                   remote_error
                     ? error_t{error_code_t::remote_error, std::move (remote_error.value ().message)}
                     : *remote_error.error ());
             } else if (header.kind != message_kind_t::response) {
-                pushed_packets.push_back (std::move (packet.value ()));
+                pushed_packets.push_back (std::move (*packet.value ()));
             }
         }
         if (!datagram_generation) {
-            inbound.erase (inbound.begin (), inbound.begin () + static_cast<std::ptrdiff_t> (consumed));
+            inbound.erase (inbound.begin (),
+                           inbound.begin () + static_cast<std::ptrdiff_t> (consumed));
         }
         reschedule =
           is_transport_connected (*state) && !state->close_requested.load () && !transport_error;
@@ -1563,16 +1575,17 @@ void schedule_request_pump (std::shared_ptr<connector_state_t> state)
         connection = state->connection;
     }
     trace_connector_write (*state, "read-start", [] { return std::string (); });
-    connection->async_read_packet (
-      transport_read_chunk_size, [state, connection] (boost::system::error_code error,
-                                                      std::vector<std::uint8_t> bytes,
-                                                      std::optional<std::uint16_t> generation) {
-          trace_connector_write (*state, "read-completion", [&] {
-              return std::string (error ? "result=failure error=" + error.message ()
-                                        : "result=success bytes=" + std::to_string (bytes.size ()));
-          });
-          process_inbound_buffer (state, error, std::move (bytes), connection, generation);
-      });
+    auto complete = [state, connection] (boost::system::error_code error,
+                                         std::vector<std::uint8_t> bytes,
+                                         std::optional<std::uint16_t> generation) {
+        trace_connector_write (*state, "read-completion", [&] {
+            return std::string (error ? "result=failure error=" + error.message ()
+                                      : "result=success bytes=" + std::to_string (bytes.size ()));
+        });
+        callback_scope_t scope (*state, callback_scope_t::kind_t::receive);
+        process_inbound_buffer (state, error, std::move (bytes), connection, generation);
+    };
+    connection->async_read_packet (transport_read_chunk_size, std::move (complete));
 }
 
 void start_next_async_write (std::shared_ptr<connector_state_t> state);
@@ -1786,12 +1799,12 @@ void start_next_async_write (std::shared_ptr<connector_state_t> state)
                     // QUIC may reject a write while its terminal receive event
                     // is queued. The read pump owns the native close reason.
                     const auto ended = state->close_requested.load ()
-                                       || error == boost::system::errc::make_error_code (
-                                         boost::system::errc::not_connected);
+                                       || error
+                                            == boost::system::errc::make_error_code (
+                                              boost::system::errc::not_connected);
                     finish_async_write (state, write_id, connection,
-                                        result_t<void>::failure (ended
-                                                                   ? error_code_t::disconnected
-                                                                   : error_code_t::send_failed,
+                                        result_t<void>::failure (ended ? error_code_t::disconnected
+                                                                       : error_code_t::send_failed,
                                                                  state->close_requested.load ()
                                                                    ? "stream connector is closed"
                                                                    : error.message ()));
@@ -1844,7 +1857,7 @@ void deliver_received_packet (connector_state_t &state, packet_t packet)
                           dispatch_envelope_t{std::move (packet), std::nullopt});
 }
 
-result_t<dispatch_envelope_t>
+result_t<std::optional<dispatch_envelope_t>>
 decode_inbound_packet (connector_state_t &state,
                        const stream_header_t &header,
                        std::vector<std::uint8_t> payload,
@@ -2027,9 +2040,9 @@ result_t<void> send_unreliable (connector_state_t &state,
         connection = state.connection;
         if (binding) {
             std::lock_guard<std::mutex> lifecycle (state.lifecycle_mutex);
-            const auto actor = std::find_if (
-              state.actors_by_slot.begin (), state.actors_by_slot.end (),
-              [&] (const auto &entry) { return entry.slot == binding->slot; });
+            const auto actor =
+              std::find_if (state.actors_by_slot.begin (), state.actors_by_slot.end (),
+                            [&] (const auto &entry) { return entry.slot == binding->slot; });
             if (actor == state.actors_by_slot.end () || actor->binding_generation == 0) {
                 return result_t<void>::failure (error_code_t::validation_failed,
                                                 "Actor binding generation is not available.");
@@ -2046,7 +2059,8 @@ result_t<void> send_unreliable (connector_state_t &state,
     const auto error = connection->send_unreliable (channel, generation, header_size, body);
     if (!error)
         return result_t<void>::success ();
-    if (error == boost::system::errc::message_size || error == boost::system::errc::invalid_argument)
+    if (error == boost::system::errc::message_size
+        || error == boost::system::errc::invalid_argument)
         return result_t<void>::failure (error_code_t::validation_failed, error.message ());
     if (error == boost::system::errc::not_connected)
         return result_t<void>::failure (error_code_t::disconnected, error.message ());
@@ -2156,6 +2170,17 @@ result_t<request_reply_t> submit_request (std::shared_ptr<void> state_handle,
                                           std::chrono::milliseconds timeout,
                                           std::optional<actor_binding_ref_t> actor_binding)
 {
+    if (state_handle) {
+        if (auto validation = callback_scope_t::validate_blocking_request (); !validation) {
+            return result_t<request_reply_t>::failure (validation.error ()->code,
+                                                       validation.error ()->message);
+        }
+        request_sending_context_t sending{
+          packet.name,
+          actor_binding ? std::optional<std::string> (actor_binding->actor_id) : std::nullopt,
+          packet.metadata};
+        run_request_sending (state_handle, sending);
+    }
     auto promise = std::make_shared<std::promise<result_t<request_reply_t>>> ();
     auto future = promise->get_future ();
     submit_request_async (std::move (state_handle), std::move (packet), timeout,

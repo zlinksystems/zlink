@@ -207,22 +207,13 @@ outcome command (std::uint8_t id,
                   return codec::encode_actorJoin_28_frames (value, context);
               },
               frames);
-        case 36: {
-            if (frames.size () != 1)
-                return {false, codec::error_code::constraint};
-            // The shared command 36 vectors carry only the header.
-            codec::reader_t reader{frames.front ()};
-            codec::boundSessionSend_36_t value{};
-            const auto decoded = codec::decode_head_boundSessionSend_36 (reader, value);
-            if (decoded != codec::error_code::ok)
-                return {false, decoded};
-            codec::writer_t writer{};
-            const auto encoded = codec::encode_head_boundSessionSend_36 (writer, value);
-            if (encoded != codec::error_code::ok)
-                return {false, encoded, true};
-            const auto matches = writer.data == frames.front ();
-            return {matches, matches ? codec::error_code::ok : codec::error_code::constraint, true};
-        }
+        case 36:
+            return exact_frames (
+              codec::decode_boundSessionSend_36_frames (frames, context),
+              [&] (const auto &value) {
+                  return codec::encode_boundSessionSend_36_frames (value, context);
+              },
+              frames);
         case 47:
             return exact_frames (codec::decode_userSpotCreate_47_frames (frames),
                                  codec::encode_userSpotCreate_47_frames, frames);
@@ -758,16 +749,28 @@ int main ()
         }
     }
 
-    for (const auto &entry : index.at ("fixtures")) {
+    const auto &fixtures = index.at ("fixtures");
+    if (fixtures.size () != 10) {
+        std::cerr << "Expected 10 indexed service-wire fixtures, found " << fixtures.size () << '\n';
+        passed = false;
+    }
+    const auto applicationPayload = from_hex (
+      load_json (protocolRoot / "golden/actor-join-request-v1.json")
+        .at ("valid").at (1).at ("framesHex").at (1).get<std::string> ());
+    std::size_t fixturesExercised{};
+    for (const auto &entry : fixtures) {
         const auto fixture =
           load_json (protocolRoot / entry.at ("goldenFixture").get<std::string> ());
         const auto kind = entry.at ("kind").get<std::string> ();
         const auto &surface = entry.at ("surface");
         const auto verify = [&] (const nlohmann::json &item, bool expected) {
-            const auto input = bytes (fixture, item);
-            const auto result =
-              kind == "command"
-                ? command (surface.at ("commandId").get<std::uint8_t> (), input, context)
+            auto input = bytes (fixture, item);
+            const auto commandId = kind == "command" ? surface.at ("commandId").get<std::uint8_t> () : 0;
+            // The command 36 golden supplies only the head.
+            if (commandId == 36)
+                input.push_back (applicationPayload);
+            const auto result = kind == "command"
+                ? command (commandId, input, context)
                 : (input.size () == 1
                      ? type (surface.at ("type").get<std::string> (), input.front (), context)
                      : outcome{false, codec::error_code::trailing});
@@ -791,6 +794,7 @@ int main ()
             verify (item, true);
         for (const auto &item : entry.at ("malformed"))
             verify (item, false);
+        ++fixturesExercised;
     }
 
     std::map<std::string, unsigned> boundaryPairs;
@@ -839,5 +843,8 @@ int main ()
             passed = false;
         }
     }
+    if (passed)
+        std::cout << "Service-wire conformance exercised " << fixturesExercised
+                  << " indexed fixtures (command 36 head and payload)\n";
     return passed ? 0 : 1;
 }

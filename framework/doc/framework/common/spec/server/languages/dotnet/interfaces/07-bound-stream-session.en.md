@@ -24,6 +24,7 @@ public interface IZLinkBoundSessionSendCall
 {
     IZLinkBoundSessionSendCall Unreliable(byte channel);
     ValueTask Async();
+    void Submit();
 }
 ```
 

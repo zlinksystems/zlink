@@ -22,9 +22,7 @@ class async_write_connection_t final : public zlink::stream_connector::detail::s
   public:
     explicit async_write_connection_t (bool fail_write = false) : _fail_write (fail_write) {}
 
-    void async_read_some (std::size_t,
-                          std::function<void (boost::system::error_code, std::vector<std::uint8_t>)>
-                            completion) override
+    void async_read_packet (std::size_t, packet_read_completion_t completion) override
     {
         std::lock_guard lock (_mutex);
         _read_completion = std::move (completion);
@@ -57,11 +55,11 @@ class async_write_connection_t final : public zlink::stream_connector::detail::s
   private:
     mutable std::mutex _mutex;
     std::vector<std::vector<std::uint8_t>> _written;
-    std::function<void (boost::system::error_code, std::vector<std::uint8_t>)> _read_completion;
+    packet_read_completion_t _read_completion;
     bool _fail_write = false;
 };
 
-/* Serves a scripted byte stream to async_read_some. Once the script is
+/* Serves a scripted byte stream to async_read_packet. Once the script is
  * consumed, an idle async read stays pending like a real socket; with
  * eof_after, the stream ends with EOF after the script. */
 class scripted_read_connection_t final : public zlink::stream_connector::detail::stream_connection_t
@@ -72,9 +70,7 @@ class scripted_read_connection_t final : public zlink::stream_connector::detail:
     {
     }
 
-    void async_read_some (std::size_t,
-                          std::function<void (boost::system::error_code, std::vector<std::uint8_t>)>
-                            completion) override
+    void async_read_packet (std::size_t, packet_read_completion_t completion) override
     {
         std::unique_lock<std::mutex> lock (_mutex);
         if (_offset < _bytes.size () || (_eof_after && !_eof_reported)) {
@@ -87,7 +83,7 @@ class scripted_read_connection_t final : public zlink::stream_connector::detail:
                 _eof_reported = true;
             }
             lock.unlock ();
-            completion (error, std::move (rest));
+            completion (error, std::move (rest), std::nullopt);
             return;
         }
         _pending_read = std::move (completion);
@@ -96,7 +92,7 @@ class scripted_read_connection_t final : public zlink::stream_connector::detail:
     /* Completes the held idle read with EOF, as a socket that ends later. */
     bool fail_pending_read ()
     {
-        std::function<void (boost::system::error_code, std::vector<std::uint8_t>)> completion;
+        packet_read_completion_t completion;
         {
             std::lock_guard<std::mutex> lock (_mutex);
             completion = std::move (_pending_read);
@@ -105,7 +101,7 @@ class scripted_read_connection_t final : public zlink::stream_connector::detail:
         if (!completion) {
             return false;
         }
-        completion (boost::asio::error::eof, {});
+        completion (boost::asio::error::eof, {}, std::nullopt);
         return true;
     }
 
@@ -128,16 +124,14 @@ class scripted_read_connection_t final : public zlink::stream_connector::detail:
     std::size_t _offset = 0;
     bool _eof_after = false;
     bool _eof_reported = false;
-    std::function<void (boost::system::error_code, std::vector<std::uint8_t>)> _pending_read;
+    packet_read_completion_t _pending_read;
 };
 
 class held_async_write_connection_t final
     : public zlink::stream_connector::detail::stream_connection_t
 {
   public:
-    void async_read_some (std::size_t,
-                          std::function<void (boost::system::error_code, std::vector<std::uint8_t>)>
-                            completion) override
+    void async_read_packet (std::size_t, packet_read_completion_t completion) override
     {
         std::lock_guard lock (_mutex);
         _read_completion = std::move (completion);
@@ -217,7 +211,7 @@ class held_async_write_connection_t final
     mutable std::condition_variable _write_started;
     bool _overlapped = false;
     std::vector<std::vector<std::uint8_t>> _written;
-    std::function<void (boost::system::error_code, std::vector<std::uint8_t>)> _read_completion;
+    packet_read_completion_t _read_completion;
     std::function<void (boost::system::error_code)> _write_completion;
 };
 
@@ -226,9 +220,7 @@ class held_async_write_connection_t final
 class fed_read_connection_t final : public zlink::stream_connector::detail::stream_connection_t
 {
   public:
-    void async_read_some (std::size_t,
-                          std::function<void (boost::system::error_code, std::vector<std::uint8_t>)>
-                            completion) override
+    void async_read_packet (std::size_t, packet_read_completion_t completion) override
     {
         std::unique_lock lock (_mutex);
         if (_inbound.empty ()) {
@@ -238,7 +230,7 @@ class fed_read_connection_t final : public zlink::stream_connector::detail::stre
         auto bytes = std::move (_inbound);
         _inbound.clear ();
         lock.unlock ();
-        completion ({}, std::move (bytes));
+        completion ({}, std::move (bytes), std::nullopt);
     }
 
     /* Completes the pending read with `bytes` on the calling thread, as the
@@ -259,7 +251,7 @@ class fed_read_connection_t final : public zlink::stream_connector::detail::stre
         auto completion = std::move (_pending_read);
         _pending_read = {};
         lock.unlock ();
-        completion ({}, std::move (bytes));
+        completion ({}, std::move (bytes), std::nullopt);
     }
 
     /* Completes the pending read with EOF, as a peer that closed the socket. */
@@ -270,7 +262,7 @@ class fed_read_connection_t final : public zlink::stream_connector::detail::stre
         _pending_read = {};
         lock.unlock ();
         if (completion) {
-            completion (boost::asio::error::eof, {});
+            completion (boost::asio::error::eof, {}, std::nullopt);
         }
     }
 
@@ -314,6 +306,6 @@ class fed_read_connection_t final : public zlink::stream_connector::detail::stre
     std::condition_variable _write_started;
     std::vector<std::uint8_t> _inbound;
     std::vector<std::vector<std::uint8_t>> _written;
-    std::function<void (boost::system::error_code, std::vector<std::uint8_t>)> _pending_read;
+    packet_read_completion_t _pending_read;
 };
 } // namespace stream_connector_fixture

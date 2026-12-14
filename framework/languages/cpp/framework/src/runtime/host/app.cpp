@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/host/app_internal.hpp"
+#include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/listener_status_registry.hpp"
@@ -8,6 +9,7 @@
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/dispatch/host_capacity_runtime.hpp"
 #include "runtime/execution/task_result.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/host/app_test_access.hpp"
 #include "runtime/host/hosted_service_lifecycle.hpp"
 #include "runtime/streams/stream_host_ingress.hpp"
@@ -63,7 +65,7 @@ app_state_t::~app_state_t ()
     const bool trace_enabled = trace_value != nullptr && std::string_view (trace_value) != "0"
                                && std::string_view (trace_value) != "";
     if (trace_enabled) {
-        std::cerr << "zlink-cpp-host-stop stage=before-app-state-destroy-services" << std::endl;
+        submit_diagnostic_stderr ("zlink-cpp-host-stop stage=before-app-state-destroy-services");
     }
     hosted_services.clear ();
     {
@@ -78,7 +80,7 @@ app_state_t::~app_state_t ()
             context->term ();
     });
     if (trace_enabled) {
-        std::cerr << "zlink-cpp-host-stop stage=after-app-state-destroy-services" << std::endl;
+        submit_diagnostic_stderr ("zlink-cpp-host-stop stage=after-app-state-destroy-services");
     }
 }
 
@@ -132,15 +134,25 @@ void app_state_t::stop_hosted_services (const std::vector<hosted_service_t *> &s
     const char *trace_value = std::getenv ("ZLINK_CPP_HOST_STOP_TRACE");
     const bool trace_enabled = trace_value != nullptr && std::string_view (trace_value) != "0"
                                && std::string_view (trace_value) != "";
-    auto stop_service = [trace_enabled] (hosted_service_t *service) {
+    const auto registration = trace_enabled && framework_options
+                                ? dispatch_options_access_t::telemetry_registration (
+                                    framework_options->configure_dispatch ())
+                                : 0;
+    auto stop_service = [trace_enabled, registration] (hosted_service_t *service) {
         if (trace_enabled) {
-            std::cerr << "zlink-cpp-host-stop stage=before service=" << typeid (*service).name ()
-                      << std::endl;
+            format_diagnostic_stderr (
+              [&] (std::ostream &line) {
+                  line << "zlink-cpp-host-stop stage=before service=" << typeid (*service).name ();
+              },
+              registration);
         }
         service->stop ();
         if (trace_enabled) {
-            std::cerr << "zlink-cpp-host-stop stage=after service=" << typeid (*service).name ()
-                      << std::endl;
+            format_diagnostic_stderr (
+              [&] (std::ostream &line) {
+                  line << "zlink-cpp-host-stop stage=after service=" << typeid (*service).name ();
+              },
+              registration);
         }
     };
     std::vector<hosted_service_t *> request_order (started.rbegin (), started.rend ());
@@ -368,6 +380,20 @@ app_t &app_t::use_metric_provider (runtime::metric_provider_t provider)
     return *this;
 }
 
+static int report_run_failure (detail::app_state_t &state, const std::string &message)
+{
+    state.runtime_state.store (framework_runtime_state_t::error, std::memory_order_release);
+    // run() reports its final error on the caller after teardown.
+    std::cerr << message << '\n';
+    try {
+        state.logging.create_logger ("zlink.framework.host").critical (message);
+    }
+    catch (const std::exception &logging_error) {
+        std::cerr << "zlink application failure logging failed: " << logging_error.what () << '\n';
+    }
+    return 1;
+}
+
 int app_t::run (int argc, char **argv)
 try {
     {
@@ -441,6 +467,12 @@ try {
         _state->termination_teardown_changed.wait (
           lock, [&] { return _state->stop_requested.load (std::memory_order_acquire); });
     }
+    if (provider) {
+        _state->monitoring->runtime_failures->capture ([&] {
+            if (auto gateway = provider->get<detail::actor_gateway_runtime_t> ())
+                gateway->get ().stop_bound_session_sends ();
+        });
+    }
     _state->delays.stop_and_join ();
     _state->wait_relocation_cleanup ();
     _state->stop_hosted_services (started);
@@ -470,28 +502,10 @@ try {
     return 0;
 }
 catch (const std::exception &error) {
-    _state->runtime_state.store (framework_runtime_state_t::error, std::memory_order_release);
-    const auto message = std::string ("zlink application failed: ") + error.what ();
-    std::cerr << message << '\n';
-    try {
-        _state->logging.create_logger ("zlink.framework.host").critical (message);
-    }
-    catch (const std::exception &logging_error) {
-        std::cerr << "zlink application failure logging failed: " << logging_error.what () << '\n';
-    }
-    return 1;
+    return report_run_failure (*_state, std::string ("zlink application failed: ") + error.what ());
 }
 catch (...) {
-    _state->runtime_state.store (framework_runtime_state_t::error, std::memory_order_release);
-    constexpr std::string_view message = "zlink application failed with an unknown exception";
-    std::cerr << message << '\n';
-    try {
-        _state->logging.create_logger ("zlink.framework.host").critical (std::string (message));
-    }
-    catch (const std::exception &logging_error) {
-        std::cerr << "zlink application failure logging failed: " << logging_error.what () << '\n';
-    }
-    return 1;
+    return report_run_failure (*_state, "zlink application failed with an unknown exception");
 }
 
 bool app_t::is_ready () const noexcept

@@ -32,7 +32,12 @@ internal static class ZLinkSpotClosingInvocation
                 "The SPOT closing deadline elapsed before the lifecycle callback started."
             );
 
-        using var cleanupSource = new CancellationTokenSource(remaining, timeProvider);
+        using var cleanupSource = new CancellationTokenSource();
+        using var timer = ZLinkDeadlineDelay.ScheduleUtcCancellation(
+            deadline,
+            timeProvider,
+            cleanupSource
+        );
         try
         {
             await callback(new ZLinkSpotClosingContext(reason, deadline), cleanupSource.Token)

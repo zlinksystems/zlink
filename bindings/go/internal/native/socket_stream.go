@@ -10,7 +10,6 @@ package native
 import "C"
 
 import (
-	"context"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -206,9 +205,7 @@ func (s *StreamSocket) RoutingID() (RoutingID, error) {
 }
 
 func (s *StreamSocket) SendTo(target RoutingID) SendOp {
-	return newSendBuilder(func(ctx context.Context, parts []sendBuilderPart) (SendSubmission, error) {
-		return submitManagedSend(ctx, s.core.socketCore, &target, parts)
-	})
+	return newManagedSendBuilder(s.core.socketCore, &target)
 }
 
 // Recv stores the received packet in out so callers can reuse the same

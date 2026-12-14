@@ -15,9 +15,18 @@ import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.contracts.errors.ZlinkException;
 import systems.zlink.perf.PerfControl;
+import systems.zlink.perf.PerfErrno;
 import systems.zlink.perf.PerfSocketPollSet;
 import systems.zlink.perf.PerfStopToken;
 import systems.zlink.perf.PerfUtil;
+import systems.zlink.perf.multi.PerfMultiPacing.PhaseControl;
+import systems.zlink.perf.multi.PerfMultiPacing.Schedule;
+
+import static systems.zlink.perf.multi.PerfMultiPacing.NS_PER_SECOND;
+import static systems.zlink.perf.multi.PerfMultiPacing.SETTLE_NS;
+import static systems.zlink.perf.PerfUtil.PHASE_ACTIVE;
+import static systems.zlink.perf.PerfUtil.PHASE_LATENCY;
+import static systems.zlink.perf.PerfUtil.PHASE_WARMUP;
 import java.util.ArrayList;
 import java.time.Duration;
 import java.util.List;
@@ -29,9 +38,13 @@ final class PerfMultiDealerDealer {
     }
 
     static PerfUtil.Result runServer(PerfUtil.Config config) {
+        long activeNs = config.durationSeconds() * NS_PER_SECOND;
+        long pacedNs = SETTLE_NS + PerfMultiPacing.latencyDurationNs(config);
         try (Context ctx = PerfUtil.newContext(config);
              DealerSocket server = ctx.createDealerSocket();
-             PerfSocketPollSet pollSet = PerfSocketPollSet.fromSockets(List.of(server), PollEventFlags.POLLIN)) {
+             PerfSocketPollSet pollSet = PerfSocketPollSet.fromSockets(List.of(server),
+                 PollEventFlags.POLLIN);
+             Received received = new Received()) {
             PerfUtil.applySocketOptions(server, config);
             PerfUtil.configureServerTls(server, config.transport());
             server.bind(config.endpoint());
@@ -41,113 +54,67 @@ final class PerfMultiDealerDealer {
             PerfUtil.printMultiSocketAutoHwm(config, server, "server",
                 "server", SocketType.DEALER);
             PerfUtil.Metrics metrics = new PerfUtil.Metrics(config);
-            Received received = new Received();
-            // C parity: the active window advances only when socket readiness
-            // wakes the poller. The stop token wakes a final drain but does
-            // not determine the measured interval.
-            long measureDeadline = System.nanoTime()
-                + config.durationSeconds() * 1_000_000_000L;
-            while (true) {
-                long now = System.nanoTime();
-                if (now >= measureDeadline) {
-                    break;
-                }
-                pollSet.setEvents(0, PollEventFlags.POLLIN);
-                // The configured active deadline owns phase termination even
-                // when no traffic arrives. A wire stop wakes the poller but
-                // does not replace this bounded measurement wait.
-                int timeoutMs = remainingTimeoutMs(measureDeadline, now);
-                int readyCount = pollSet.poll(timeoutMs);
-                if (readyCount <= 0
-                    || !pollSet.readyHasEventAt(0, PollEventFlags.POLLIN)) {
-                    continue;
-                }
-                drainCounted(server, received, config, metrics,
-                    measureDeadline);
-                if (System.nanoTime() >= measureDeadline) {
-                    break;
-                }
+            receivePhase(server, received, pollSet, config, metrics, PHASE_ACTIVE, activeNs);
+            if (metrics.eventCount() == 0) {
+                throw new IllegalStateException("dealer_dealer_no_active_messages");
             }
-            // Tail drain after the measure deadline: receive any remaining
-            // in-flight messages WITHOUT counting them so stale traffic does
-            // not spill into the next size case (C drain_phase_until_idle,
-            // count_message=false / collect_latency=false).
-            drainTailUncounted(server, received, pollSet);
-            received.close();
+            System.out.println("PHASE_DRAINED," + config.size() + "," + metrics.eventCount());
+            long pacedReceived =
+                receivePhase(server, received, pollSet, config, metrics, PHASE_LATENCY, pacedNs);
+            PerfMultiPacing.requireSamples(metrics);
+            System.out.println("PHASE_COMPLETE," + config.size() + "," + pacedReceived);
             return metrics.finishMulti(config);
         }
     }
 
-    private static void drainCounted(DealerSocket server, Received received,
-                                     PerfUtil.Config config,
-                                     PerfUtil.Metrics metrics,
-                                     long measureDeadline) {
-        // C receives one message after a readiness wake, then checks the
-        // deadline before draining further. This keeps the active boundary
-        // from counting an already queued post-deadline tail.
-        if (!PerfUtil.recvNoWait(server, received)) {
-            return;
-        }
-        recordCounted(received, config, metrics);
-        if (System.nanoTime() >= measureDeadline) {
-            return;
-        }
-        while (true) {
-            if (System.nanoTime() >= measureDeadline) {
-                return;
-            }
+    private static long drainNs(int size, long phaseNs) {
+        // Match the C DD receive window's size-dependent drain bound.
+        return size >= 65536 ? Math.max(10 * NS_PER_SECOND, phaseNs * 2)
+            : Math.max(2 * NS_PER_SECOND, phaseNs);
+    }
+
+    private static long receivePhase(DealerSocket server, Received received,
+                                     PerfSocketPollSet pollSet, PerfUtil.Config config,
+                                     PerfUtil.Metrics metrics, int phase, long phaseNs) {
+        long epoch = System.nanoTime();
+        long measureEnd = epoch + phaseNs;
+        long sampleStart = epoch + SETTLE_NS;
+        long drainEnd = measureEnd + drainNs(config.size(), phaseNs);
+        long pacedReceived = 0;
+        int stops = 0;
+        while (System.nanoTime() < drainEnd) {
             if (!PerfUtil.recvNoWait(server, received)) {
-                return;
-            }
-            recordCounted(received, config, metrics);
-        }
-    }
-
-    private static void recordCounted(Received received,
-                                      PerfUtil.Config config,
-                                      PerfUtil.Metrics metrics) {
-        if (received.parts().size() == 1
-            && PerfStopToken.isStopTokenMessage(received.firstPart())) {
-            return;
-        }
-        Message payload = PerfUtil.measurementPayload(received.parts());
-        if (payload != null) {
-            PerfUtil.recordActiveLatency(metrics, payload, config.size(), false);
-        }
-    }
-
-    private static int remainingTimeoutMs(long deadline, long now) {
-        long remainingNs = Math.max(1L, deadline - now);
-        return (int) Math.min(Integer.MAX_VALUE,
-            (remainingNs + 999_999L) / 1_000_000L);
-    }
-
-    private static void drainTailUncounted(DealerSocket server,
-                                            Received received,
-                                            PerfSocketPollSet pollSet) {
-        // Bounded idle-based tail drain (C drain_phase_until_idle: 2s max,
-        // 50ms idle window) so a quiet socket does not block teardown.
-        long maxDeadline = System.nanoTime() + 2_000_000_000L;
-        long idleDeadline = System.nanoTime() + 50_000_000L;
-        while (System.nanoTime() < maxDeadline
-            && System.nanoTime() < idleDeadline) {
-            boolean progressed = false;
-            while (true) {
-                if (System.nanoTime() >= maxDeadline) {
-                    return;
-                }
-                if (!PerfUtil.recvNoWait(server, received)) {
-                    break;
-                }
-                progressed = true;
-            }
-            if (progressed) {
-                idleDeadline = System.nanoTime() + 50_000_000L;
+                pollSet.poll(PerfMultiPacing.waitMillis(System.nanoTime(), drainEnd));
                 continue;
             }
-            pollSet.setEvents(0, PollEventFlags.POLLIN);
-            pollSet.poll(50);
+            long receivedAt = System.nanoTime();
+            if (received.parts().size() == 1
+                && PerfStopToken.isStopTokenMessage(received.firstPart())) {
+                if (++stops == config.clients()) {
+                    return pacedReceived;
+                }
+                continue;
+            }
+
+            Message payload = PerfUtil.measurementPayload(received.parts());
+            if (phase == PHASE_ACTIVE) {
+                if (receivedAt < measureEnd
+                    && PerfUtil.headerPhase(payload, config.size()) == PHASE_ACTIVE) {
+                    metrics.recordEvent();
+                }
+            } else {
+                // The sender marks the stamp window; samples may arrive during drain.
+                PerfUtil.Header header = PerfUtil.decodeHeader(payload, config.size(), receivedAt);
+                if (header != null) {
+                    if (receivedAt >= sampleStart && receivedAt < measureEnd
+                        && (header.phase() == PHASE_LATENCY || header.phase() == PHASE_WARMUP)) {
+                        pacedReceived++;
+                    }
+                    PerfMultiPacing.recordLatencySample(metrics, header, receivedAt);
+                }
+            }
         }
+        throw new IllegalStateException("dealer_dealer_drain_timeout,phase=" + phase);
     }
 
     static PerfUtil.Result runClient(PerfUtil.Config config) {
@@ -181,25 +148,52 @@ final class PerfMultiDealerDealer {
             }
             PerfControl.emitClientReady(config.size());
             PerfControl.awaitStart(config.size(), "dealer/dealer client");
-            long activeEnd = System.nanoTime()
-                + config.durationSeconds() * 1_000_000_000L;
+            PhaseControl control = new PhaseControl("dealer_dealer", config.size());
+            long activeNs = config.durationSeconds() * NS_PER_SECOND;
+            long latencyNs = PerfMultiPacing.latencyDurationNs(config);
+            long pacedNs = SETTLE_NS + latencyNs;
+            long activeEnd = System.nanoTime() + activeNs;
             List<systems.zlink.contracts.sockets.Socket> completionSockets =
                 new ArrayList<>(clients);
             try (PerfSocketPollSet completionPoller =
                      PerfSocketPollSet.fromSockets(completionSockets,
                          PollEventFlags.POLLCOMPLETION)) {
-                PerfMultiRoutedSendCoordinator.runAdmissions(clients.size(),
+                var active = PerfMultiRoutedSendCoordinator.runAdmissions(clients.size(),
                     activeEnd, completionPoller::poll,
-                    index -> sendOneActive(clients.get(index), config.size(),
-                        payloadBuffers[index],
-                        activeEnd),
+                    index -> sendOne(clients.get(index), config.size(),
+                        payloadBuffers[index], PHASE_ACTIVE, System.nanoTime()),
                     PerfMultiRoutedSendCoordinator.sendDrainTimeout(),
                     "multi dealer/dealer async sends");
-            }
-            // C parity: send one wire-level stop token on every client socket
-            // so the server's signal-driven receive loop is guaranteed to wake.
-            for (DealerSocket client : clients) {
-                sendStopTokenBlocking(client);
+                sendPhaseStops(clients);
+
+                long controlSlack = config.connectReadyTimeoutMs() * PerfMultiPacing.NS_PER_MS;
+                long activeReceived = control.await("PHASE_PACED",
+                    drainNs(config.size(), activeNs) + controlSlack).value();
+                if (activeReceived <= 0) {
+                    throw new IllegalStateException("dealer_dealer_invalid_paced_count");
+                }
+                long epoch = System.nanoTime();
+                long sampleStart = epoch + SETTLE_NS;
+                long pacedEnd = epoch + pacedNs;
+                var schedule = new Schedule(epoch,
+                    PerfMultiPacing.targetRate(activeReceived, config.durationSeconds()));
+                var paced = PerfMultiRoutedSendCoordinator.runAdmissions(clients.size(),
+                    pacedEnd, completionPoller::poll,
+                    index -> {
+                        long now = System.nanoTime();
+                        int phase = now >= sampleStart && now < pacedEnd
+                            ? PHASE_LATENCY : PHASE_WARMUP;
+                        return sendOne(clients.get(index), config.size(),
+                            payloadBuffers[index], phase, now);
+                    },
+                    PerfMultiRoutedSendCoordinator.sendDrainTimeout(),
+                    "multi dealer/dealer paced sends", schedule);
+                long pacedDrain = drainNs(config.size(), pacedNs);
+                sendPhaseStops(clients);
+                long pacedReceived = control.await("PHASE_COMPLETE", pacedDrain + controlSlack).value();
+                PerfMultiPacing.printDiagnostics(config, active.admittedCount(), schedule.rate(),
+                    paced.admittedCount(), paced.lateCount(), activeReceived, pacedReceived,
+                    (int) (latencyNs / NS_PER_SECOND));
             }
             PerfControl.emitClientDone(config.size());
             return PerfUtil.Result.silent(config);
@@ -231,51 +225,45 @@ final class PerfMultiDealerDealer {
         }
     }
 
-    private static SendSubmission sendOneActive(DealerSocket socket,
-                                                int size,
-                                                byte[] payloadBuffer,
-                                                long activeEnd) {
+    private static SendSubmission sendOne(DealerSocket socket, int size,
+                                          byte[] payloadBuffer, int phase, long now) {
         try (Message payload = PerfUtil.payload(payloadBuffer, size,
-                 (byte) PerfUtil.PHASE_ACTIVE, PerfUtil.nextSequence(),
-                 System.nanoTime());
+                 (byte) phase, PerfUtil.nextSequence(), now);
              Message tail = PerfUtil.measurementPartCount() == 2
                  ? PerfUtil.measurementTail() : null) {
-            if (PerfUtil.measurementPartCount() == 2) {
-                return socket.send().message(payload)
-                    .message(tail)
-                    .submit();
+            if (tail != null) {
+                return socket.send().message(payload).message(tail).submit();
             }
-            return socket.send().message(payload)
-                .submit();
+            return socket.send().message(payload).submit();
+        }
+    }
+
+    private static void sendPhaseStops(List<DealerSocket> clients) {
+        for (DealerSocket client : clients) {
+            sendStopTokenBlocking(client);
         }
     }
 
     private static void sendStopTokenBlocking(DealerSocket socket) {
-        // C send_stop_token uses ZLINK_SEND_FLAGS_NONE, not a DONT_WAIT
-        // retry loop. The socket send timeout bounds each retry under the
-        // benchmark policy. Waiting forever for POLLOUT after the server's
-        // measurement deadline can otherwise keep this process alive after
-        // the peer stopped draining its queue.
-        while (true) {
+        socket.options().sendTimeout(PerfStopToken.SEND_TIMEOUT);
+        for (int attempt = 0; attempt < PerfStopToken.SEND_MAX_ATTEMPTS; attempt++) {
             try (Message stop = PerfStopToken.newMessage()) {
                 socket.send().message(stop).submit_sync();
                 return;
-            } catch (ZlinkSubmitException ex) {
-                if (!isTransient(ex)) {
-                    throw ex;
-                }
             } catch (ZlinkException ex) {
                 if (!isTransient(ex)) {
                     throw ex;
                 }
             }
         }
+        throw new IllegalStateException("dealer_dealer_stop_send_timeout");
     }
 
     private static boolean isTransient(ZlinkException ex) {
-        if (ex instanceof ZlinkSubmitException submit) {
-            return submit.getResult() == SubmitResult.BACKPRESSURED;
-        }
-        return ex.getNativeErrno() == 11 || ex.getNativeErrno() == 4;
+        int errno = ex.getNativeErrno();
+        return errno == PerfErrno.EINTR || errno == PerfErrno.EAGAIN
+            || errno == PerfErrno.EWOULDBLOCK_WIN || errno == PerfErrno.ETIMEDOUT
+            || (ex instanceof ZlinkSubmitException submit
+                && submit.getResult() == SubmitResult.BACKPRESSURED);
     }
 }

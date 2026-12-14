@@ -926,6 +926,8 @@ internal sealed class SealStageDebugCapture : IDisposable
     public void Dispose()
     {
         Console.SetError(original);
+        if (writer is not null)
+            global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
         writer?.Dispose();
     }
 }

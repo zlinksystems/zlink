@@ -1,6 +1,7 @@
 'use strict';
 // The process lifecycle and native MeshNode setup follow the repository's
 // test/contract/fixtures/user-spot-native-process.js harness.
+const { inspect } = require('node:util');
 const flow = require('../helpers/telemetry-log-capture');
 const { testRedisUrl } = require('../helpers/test-redis');
 const { inspectRuntime } = require('../../../packages/framework/dist/runtime/internal-observation');
@@ -33,7 +34,7 @@ class Move {
     this.target = target;
   }
 }
-let preparedResolve, resumeResolve, pendingDelivery;
+let resumeDelivery, pendingDelivery;
 let releasePublication;
 const deliveryGate = { async waitBeforeSubmit() {} };
 class Notice {
@@ -136,10 +137,12 @@ let app, spots, actors, actorClient, routeMesh, current;
 async function start() {
   const b = n.zlinkFramework();
   b.configureDispatch().messageFlow('detailed');
+  // These scenarios exercise membership and route caching with a live owner.
+  // Use the default lease TTL for the live-owner scenarios. Keep short polling,
+  // renewal and fixed-RID startup fencing intervals for the child fixture.
   b.configureLocations()
     .pollingIntervalMs(20)
     .ownerLeaseRenewIntervalMs(100)
-    .ownerLeaseTtlMs(5000)
     .ownerLeaseFencingMarginMs(500)
     .ownerLeaseRenewTimeoutMs(500);
   b.addLocationStore(
@@ -275,28 +278,40 @@ async function execute(action) {
       return await actors.getOrCreate('alice', 'player').inMesh(meshName).submit();
     case 'prepareAsk':
     case 'prepareNotice': {
+      let markPrepared;
       const prepared = new Promise((resolve) => {
-        preparedResolve = resolve;
+        markPrepared = resolve;
       });
       const resume = new Promise((resolve) => {
-        resumeResolve = resolve;
+        resumeDelivery = () => {
+          deliveryGate.waitBeforeSubmit = async () => {};
+          resolve();
+        };
       });
       deliveryGate.waitBeforeSubmit = async () => {
-        preparedResolve();
+        markPrepared();
         await resume;
       };
-      pendingDelivery =
-        action === 'prepareAsk'
-          ? actorClient.requestToActor('alice', new Ask()).submit()
-          : actorClient.sendToActor('alice', new Notice()).submit();
-      await prepared;
-      return true;
+      try {
+        pendingDelivery =
+          action === 'prepareAsk'
+            ? actorClient.requestToActor('alice', new Ask()).submit()
+            : actorClient.sendToActor('alice', new Notice()).submit();
+        await Promise.race([
+          prepared,
+          pendingDelivery.then(() => {
+            throw new Error('Actor delivery completed before reaching the transport gate.');
+          })
+        ]);
+        return true;
+      } catch (error) {
+        resumeDelivery();
+        throw error;
+      }
     }
-    case 'resumeDelivery': {
-      deliveryGate.waitBeforeSubmit = async () => {};
-      resumeResolve();
+    case 'resumeDelivery':
+      resumeDelivery();
       return await pendingDelivery;
-    }
     case 'join':
       return await actorClient.requestToActor('alice', new Move(id)).submit();
     case 'entry':
@@ -327,7 +342,7 @@ async function onMessage(message) {
           e instanceof f.ZLinkFrameworkException ? internalFrameworkErrorKind(e) : undefined,
         message: e.message,
         stack: e.stack,
-        cause: e.cause?.stack
+        cause: e.cause === undefined ? undefined : inspect(e.cause)
       })
     });
   }
@@ -341,6 +356,6 @@ async function stop() {
   process.exit(0);
 }
 start().catch((e) => {
-  send({ type: 'fatal', message: e.stack });
-  process.exit(1);
+  if (!process.connected) process.exit(1);
+  process.send({ type: 'fatal', message: inspect(e) }, () => process.exit(1));
 });

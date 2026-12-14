@@ -94,7 +94,8 @@ export class ZLinkSpotLocationClaims {
   async release(
     meshName: string,
     spotId: RoutingId,
-    expectedObjectGeneration?: bigint
+    expectedObjectGeneration?: bigint,
+    hostShutdown = false
   ): Promise<void> {
     const key = { meshName, spotId };
     const canonical = ZLinkLocationKeyCodec.encodeSpotKey(key);
@@ -117,7 +118,7 @@ export class ZLinkSpotLocationClaims {
       this.invalidateSpotRoute?.(tracked.row.spotId);
       return;
     }
-    await this.releaseAuthority(tracked);
+    await this.releaseAuthority(tracked, hostShutdown);
     if (this.spots.get(canonical) === tracked) {
       this.forget(canonical);
     }
@@ -333,7 +334,10 @@ export class ZLinkSpotLocationClaims {
     }
   }
 
-  private async releaseAuthority(tracked: TrackedAuthoritySpot): Promise<void> {
+  private async releaseAuthority(
+    tracked: TrackedAuthoritySpot,
+    hostShutdown: boolean
+  ): Promise<void> {
     const store = this.authorityStore;
     if (store === undefined) return;
     const key = encodeAuthorityKey('instance_spot', String(tracked.spotId));
@@ -364,6 +368,14 @@ export class ZLinkSpotLocationClaims {
     ) {
       return;
     }
+    if (
+      hostShutdown &&
+      result.kind === 'conflict' &&
+      result.current.kind === 'snapshot' &&
+      matchesTrackedAuthority(result.current, tracked)
+    ) {
+      return;
+    }
     if (result.kind === 'generationExhausted') {
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.InvalidOperation,
@@ -372,7 +384,7 @@ export class ZLinkSpotLocationClaims {
     }
     throw createInternalFrameworkException(
       ZLinkFrameworkInternalErrorKind.InvalidOperation,
-      `Instance Spot '${String(tracked.spotId)}' authority is owned by another runtime.`,
+      `Instance Spot '${String(tracked.spotId)}' authority fence does not match.`,
       true
     );
   }

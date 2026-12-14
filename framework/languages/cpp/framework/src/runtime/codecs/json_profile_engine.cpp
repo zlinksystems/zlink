@@ -26,20 +26,21 @@ sax_event read_value (yyjson_val *value)
         case YYJSON_TYPE_OBJ:
             return {sax_kind::object};
         case YYJSON_TYPE_ARR:
-            return {sax_kind::array};
+            return {.kind = sax_kind::array, .array_size = yyjson_arr_size (value)};
         case YYJSON_TYPE_STR:
         case YYJSON_TYPE_STR | YYJSON_SUBTYPE_NOESC:
-            return {
-              sax_kind::string, false, 0, 0, 0, {yyjson_get_str (value), yyjson_get_len (value)}};
+            return {.kind = sax_kind::string,
+                    .text = {yyjson_get_str (value), yyjson_get_len (value)}};
         case YYJSON_TYPE_NUM | YYJSON_SUBTYPE_UINT:
-            return {sax_kind::unsigned_integer, false, 0, yyjson_get_uint (value)};
+            return {.kind = sax_kind::unsigned_integer,
+                    .unsigned_integer = yyjson_get_uint (value)};
         case YYJSON_TYPE_NUM | YYJSON_SUBTYPE_SINT:
-            return {sax_kind::integer, false, yyjson_get_sint (value)};
+            return {.kind = sax_kind::integer, .integer = yyjson_get_sint (value)};
         case YYJSON_TYPE_NUM | YYJSON_SUBTYPE_REAL:
-            return {sax_kind::floating, false, 0, 0, yyjson_get_real (value)};
+            return {.kind = sax_kind::floating, .floating = yyjson_get_real (value)};
         case YYJSON_TYPE_BOOL | YYJSON_SUBTYPE_TRUE:
         case YYJSON_TYPE_BOOL | YYJSON_SUBTYPE_FALSE:
-            return {sax_kind::boolean, yyjson_get_bool (value)};
+            return {.kind = sax_kind::boolean, .boolean = yyjson_get_bool (value)};
         default:
             return {sax_kind::null};
     }

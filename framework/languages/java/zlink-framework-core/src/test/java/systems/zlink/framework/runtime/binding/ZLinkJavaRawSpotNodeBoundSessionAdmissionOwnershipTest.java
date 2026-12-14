@@ -51,31 +51,49 @@ final class ZLinkJavaRawSpotNodeBoundSessionAdmissionOwnershipTest {
             RoutingId owner = RoutingId.from("local-push-owner");
             node.setRoutingId(owner);
             var spot = node.spotNode();
-            var actors = new ZLinkActorRuntime(
-                    spot,
-                    Map.of("probe", ProbeFactory.class),
-                    Duration.ofSeconds(1),
-                    new ZLinkJsonMessageSerializer());
-            var actor = actors.getOrCreateLocalActor("retired-push", ZLinkActor.class)
-                    .toCompletableFuture().join().orElseThrow();
+            var actors =
+                    new ZLinkActorRuntime(
+                            spot,
+                            Map.of("probe", ProbeFactory.class),
+                            Duration.ofSeconds(1),
+                            new ZLinkJsonMessageSerializer());
+            var actor =
+                    actors.getOrCreateLocalActor("retired-push", ZLinkActor.class)
+                            .toCompletableFuture()
+                            .join()
+                            .orElseThrow();
             var ref = new ZLinkBackendActorRef(owner, "retired-push", 1);
             // Model a binding retired after local route selection, before owner admission.
-            var selected = (ZLinkInternalSpotNode) Proxy.newProxyInstance(
-                    ZLinkInternalSpotNode.class.getClassLoader(),
-                    new Class<?>[] {ZLinkInternalSpotNode.class},
-                    (proxy, method, args) -> switch (method.getName()) {
-                        case "routingId" -> owner;
-                        case "hasRemoteActorBoundSessionRoute" -> false;
-                        case "hasLocalActorBoundSessionRoute" -> true;
-                        case "sendLocalActorBoundSessionAsync" ->
-                                spot.sendLocalActorBoundSessionAsync(ref, (List<Message>) args[1]);
-                        default -> throw new AssertionError(method.getName());
-                    });
+            var selected =
+                    (ZLinkInternalSpotNode)
+                            Proxy.newProxyInstance(
+                                    ZLinkInternalSpotNode.class.getClassLoader(),
+                                    new Class<?>[] {ZLinkInternalSpotNode.class},
+                                    (proxy, method, args) ->
+                                            switch (method.getName()) {
+                                                case "routingId" -> owner;
+                                                case "hasRemoteActorBoundSessionRoute" -> false;
+                                                case "hasLocalActorBoundSessionRoute" -> true;
+                                                case "sendLocalActorBoundSessionAsync" ->
+                                                        spot.sendLocalActorBoundSessionAsync(
+                                                                ref, (List<Message>) args[1]);
+                                                default ->
+                                                        throw new AssertionError(method.getName());
+                                            });
             actors.bindNativeSession(actor, selected, ref, owner, RoutingId.from("retired-session"))
-                    .toCompletableFuture().join();
+                    .toCompletableFuture()
+                    .join();
 
-            var failure = assertThrows(CompletionException.class, () ->
-                    actor.context().boundSession().send("payload").submit().toCompletableFuture().join());
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    actor.context()
+                                            .boundSession()
+                                            .send("payload")
+                                            .submit()
+                                            .toCompletableFuture()
+                                            .join());
             var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
             assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, error.kind());
             var submitFailure = assertInstanceOf(ZlinkSubmitException.class, error.getCause());

@@ -3,6 +3,7 @@ import {
   createInternalFrameworkException
 } from '../framework-errors-internal';
 import { createHash } from 'node:crypto';
+import { ZLINK_PROVIDER_MAX_VALUE_BYTES } from '../../contracts/Locations/Stores';
 import type {
   ZLinkLocationOwnerToken,
   ZLinkBlobReference,
@@ -47,7 +48,6 @@ import {
 } from '../foundation/service-instance-activation-recovery-codec';
 
 const CREATION_REQUEST_RETENTION_MS = 24 * 60 * 60 * 1_000;
-const MAX_CREATION_REQUEST_BYTES = 1024 * 1024;
 
 interface PendingReservation {
   readonly reservationId: string;
@@ -186,7 +186,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       ...activation,
       targetMeshName: this.options.meshName
     });
-    if (requestBytes.byteLength > MAX_CREATION_REQUEST_BYTES) {
+    if (requestBytes.byteLength > ZLINK_PROVIDER_MAX_VALUE_BYTES) {
       throw new RangeError('Encoded Instance activation request exceeds 1 MiB.');
     }
     const relocationStore = this.options.relocationStore;

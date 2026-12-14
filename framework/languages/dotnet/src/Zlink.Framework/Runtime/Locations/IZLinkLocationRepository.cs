@@ -121,6 +121,11 @@ internal interface IZLinkLocationRepository
         CancellationToken cancellationToken = default
     );
 
+    ValueTask<ReadOnlyMemory<byte>?> ReadCreationRequestAsync(
+        string reservationId,
+        CancellationToken cancellationToken = default
+    );
+
     ValueTask<bool> ReleaseEndedReservationAsync(
         ZLinkAuthorityKey key,
         string expectedStoreVersion,

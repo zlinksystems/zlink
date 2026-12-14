@@ -331,7 +331,7 @@ public sealed class ActorClientTests
     }
 
     [Fact]
-    public void ActorSendCall_Has_One_Async_Terminal()
+    public void ActorSendCall_Has_One_Async_And_One_Blocking_Submit_Terminal()
     {
         var submit = Assert.Single(
             typeof(IZLinkActorSendCall).GetMethods(),
@@ -339,21 +339,17 @@ public sealed class ActorClientTests
         );
         Assert.Equal(typeof(ValueTask), submit.ReturnType);
         Assert.Empty(submit.GetParameters());
-        Assert.Empty(
-            typeof(IZLinkActorSendCall)
-                .GetMethods()
-                .Where(static method => method.Name is "Submit" or "SubmitAsync" or "TrySubmit")
-        );
+        var methods = typeof(IZLinkActorSendCall).GetMethods();
+        Assert.Single(methods, static method => method.Name == "Submit");
+        Assert.Empty(methods.Where(static method => method.Name is "SubmitAsync" or "TrySubmit"));
     }
 
     [Fact]
-    public void ActorRequestCall_Has_No_Submit_Terminal()
+    public void ActorRequestCall_Has_One_Blocking_Submit_Terminal()
     {
-        Assert.Empty(
-            typeof(IZLinkActorRequestCall)
-                .GetMethods()
-                .Where(static method => method.Name == "Submit")
-        );
+        var methods = typeof(IZLinkActorRequestCall).GetMethods();
+        Assert.Single(methods, static method => method.Name == "Submit");
+        Assert.Empty(methods.Where(static method => method.Name is "SubmitAsync" or "TrySubmit"));
     }
 
     [Fact]
@@ -394,8 +390,9 @@ public sealed class ActorClientTests
             "actor",
             new OneWayMessage("actor")
         );
+        runtime.TryGetActorState("actor", out var boundSessionActorState);
         IZLinkBoundSessionSendCall boundSessionSend = new ZLinkBoundSessionService(runtime)
-            .Create("actor")
+            .Create(boundSessionActorState)
             .Send(new OneWayMessage("bound-session"));
         IZLinkSessionSendCall sessionSend = session.Client.Send(new OneWayMessage("session"));
         IZLinkSessionReplyCall sessionReply = session.Client.Reply(new OneWayMessage("reply"));

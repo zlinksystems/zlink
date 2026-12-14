@@ -29,6 +29,7 @@
 
 #include "core/signaler.hpp"
 #include "core/poller_test_hook.hpp"
+#include "utils/fork_generation.hpp"
 #include "utils/likely.hpp"
 #include "utils/stdint.hpp"
 #include "utils/config.hpp"
@@ -121,7 +122,7 @@ zlink::signaler_t::signaler_t (bool event_only_)
         unblock_socket (_r);
     }
 #ifdef HAVE_FORK
-    pid = getpid ();
+    _fork_generation = fork_generation::capture ();
 #endif
 }
 
@@ -201,7 +202,7 @@ void zlink::signaler_t::reset_event ()
 void zlink::signaler_t::send ()
 {
 #if defined HAVE_FORK
-    if (unlikely (pid != getpid ())) {
+    if (unlikely (_fork_generation != fork_generation::current ())) {
         return; // do not send anything in forked child context
     }
 #endif
@@ -257,7 +258,7 @@ void zlink::signaler_t::send ()
         if (_coalescing && nbytes == -1 && (errno == EAGAIN || errno == EWOULDBLOCK))
             return;
 #if defined(HAVE_FORK)
-        if (unlikely (pid != getpid ())) {
+        if (unlikely (_fork_generation != fork_generation::current ())) {
             errno = EINTR;
             break;
         }
@@ -274,7 +275,7 @@ void zlink::signaler_t::send ()
         if (_coalescing && nbytes == -1 && (errno == EAGAIN || errno == EWOULDBLOCK))
             return;
 #if defined(HAVE_FORK)
-        if (unlikely (pid != getpid ())) {
+        if (unlikely (_fork_generation != fork_generation::current ())) {
             errno = EINTR;
             break;
         }
@@ -288,7 +289,7 @@ void zlink::signaler_t::send ()
 int zlink::signaler_t::wait (int timeout_) const
 {
 #ifdef HAVE_FORK
-    if (unlikely (pid != getpid ())) {
+    if (unlikely (_fork_generation != fork_generation::current ())) {
         // we have forked and the file descriptor is closed. Emulate an interrupt
         // response.
 
@@ -328,7 +329,7 @@ int zlink::signaler_t::wait (int timeout_) const
         return -1;
     }
 #ifdef HAVE_FORK
-    if (unlikely (pid != getpid ())) {
+    if (unlikely (_fork_generation != fork_generation::current ())) {
         // we have forked and the file descriptor is closed. Emulate an interrupt
         // response.
         errno = EINTR;

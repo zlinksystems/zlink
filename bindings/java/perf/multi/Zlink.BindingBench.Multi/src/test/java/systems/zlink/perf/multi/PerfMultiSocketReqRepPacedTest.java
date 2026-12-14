@@ -31,7 +31,7 @@ class PerfMultiSocketReqRepPacedTest {
 
     @Test
     void reqrepRunsPacedPhaseAndWritesLatencyResults() throws Exception {
-        String result = runReqrep(1);
+        String result = runReqrep(1, 1, List.of());
         assertTrue(result.contains(RESULT_PREFIX + "throughput,"), result);
         var diag = BENCH_DIAG.matcher(result);
         assertTrue(diag.find(), "missing BENCH_DIAG with target_sender_rate and latency_sends\n" + result);
@@ -44,13 +44,22 @@ class PerfMultiSocketReqRepPacedTest {
 
     @Test
     void reqrepWithAnEmptySampleWindowExitsWithFailureAfterDiagnostics() throws Exception {
-        String output = runReqrep(0);
+        String output = runReqrep(0, 1, List.of());
         assertTrue(BENCH_DIAG.matcher(output).find(), output);
         assertFalse(output.contains(RESULT_PREFIX), output);
         assertFalse(output.contains("CLIENT_DONE,"), output);
     }
 
-    private String runReqrep(int latencySeconds) throws Exception {
+    @Test
+    void manyRequestersFinishPacedMeasurementWithSmallClientHeap() throws Exception {
+        String result = runReqrep(1, 100, List.of("-Xmx96m"));
+        var p99 = P99.matcher(result);
+        assertTrue(p99.find(), result);
+        assertTrue(Double.parseDouble(p99.group(1)) > 0, result);
+    }
+
+    private String runReqrep(int latencySeconds, int clients, List<String> clientJvmOptions)
+        throws Exception {
         int port;
         try (ServerSocket probe = new ServerSocket(0)) {
             port = probe.getLocalPort();
@@ -59,13 +68,13 @@ class PerfMultiSocketReqRepPacedTest {
         Path serverLog = logs.resolve("reqrep-server.log");
         Path clientLog = logs.resolve("reqrep-client.log");
         Process server = start(List.of("--multi-server", "DEALER_ROUTER_REQREP",
-            "tcp", "64", "--endpoint", endpoint, "--clients", "1",
-            "--duration", "1"), latencySeconds, serverLog);
+            "tcp", "64", "--endpoint", endpoint, "--clients", Integer.toString(clients),
+            "--duration", "1"), List.of(), latencySeconds, serverLog);
         try {
             readUntil(server, serverLog, "READY,", Duration.ofSeconds(10));
             Process client = start(List.of("--multi-client", "DEALER_ROUTER_REQREP",
-                "tcp", "64", "--endpoint", endpoint, "--clients", "1",
-                "--duration", "1"), latencySeconds, clientLog);
+                "tcp", "64", "--endpoint", endpoint, "--clients", Integer.toString(clients),
+                "--duration", "1"), clientJvmOptions, latencySeconds, clientLog);
             try {
                 if (latencySeconds == 0) {
                     assertTrue(client.waitFor(20, TimeUnit.SECONDS), "client did not exit");
@@ -99,11 +108,13 @@ class PerfMultiSocketReqRepPacedTest {
         }
     }
 
-    private static Process start(List<String> args, int latencySeconds, Path log)
+    private static Process start(List<String> args, List<String> jvmOptions,
+                                 int latencySeconds, Path log)
         throws Exception {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         ProcessBuilder builder = new ProcessBuilder();
         builder.command().add(java);
+        builder.command().addAll(jvmOptions);
         builder.command().add("--enable-native-access=ALL-UNNAMED");
         builder.command().add("-cp");
         builder.command().add(System.getProperty("java.class.path"));
@@ -111,6 +122,10 @@ class PerfMultiSocketReqRepPacedTest {
         builder.command().addAll(args);
         builder.environment().put("PERF_MULTI_LATENCY_DURATION_SECONDS",
             Integer.toString(latencySeconds));
+        if (!jvmOptions.isEmpty()) {
+            builder.environment().remove("PERF_MULTI_LATENCY_SAMPLE_CAP");
+            builder.environment().remove("PERF_MULTI_REQREP_HEAVY_CONTINUATION_MS");
+        }
         builder.redirectErrorStream(true);
         return builder.redirectOutput(log.toFile()).start();
     }

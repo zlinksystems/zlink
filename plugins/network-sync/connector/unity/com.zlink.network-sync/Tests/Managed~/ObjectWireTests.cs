@@ -93,10 +93,31 @@ public sealed class ObjectWireTests
         await transport.ReceiveObjects(Packet(5, 1, [new SnapshotRecord(7, "14"u8.ToArray())]));
         Assert.True(client.Objects.TryGet(new NetworkSyncObjectId(7), out var returned));
         Assert.Equal(14, returned.To);
+        Assert.Equal(14, returned.From);
         Assert.Empty(appeared);
         Assert.Empty(removed);
         await client.Advance(TimeSpan.Zero, 0);
         Assert.Equal(new uint[] { 7, 8, 7 }, appeared);
+        Assert.Equal(new uint[] { 7 }, removed);
+    }
+
+    [Fact]
+    public async Task RepeatedRemovalOfAnAbsentObjectRaisesRemovedOnce()
+    {
+        var (connector, transport) = TestConnector.Create();
+        using var client = new NetworkSyncClient<int, int, int>();
+        client.Attach(connector, "match");
+        var removed = new List<uint>();
+        client.Objects.Removed += id => removed.Add(id.Value);
+
+        await transport.ReceiveObjects(Packet(3, 0, [new SnapshotRecord(7, "11"u8.ToArray())]));
+        await client.Advance(TimeSpan.Zero, 0);
+        // A removal resent at a later opportunity can reach a client that already applied it.
+        await transport.ReceiveObjects(Packet(4, 0, [], [7], reliable: true));
+        await transport.ReceiveObjects(Packet(5, 0, [], [7], reliable: true));
+        await client.Advance(TimeSpan.Zero, 0);
+
+        Assert.False(client.Objects.TryGet(new NetworkSyncObjectId(7), out _));
         Assert.Equal(new uint[] { 7 }, removed);
     }
 

@@ -617,9 +617,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
                         ZLinkPlacementObjectKind.UserSpot,
                         key,
                         SpotCloseHost.SpotType,
-                        ZLinkInlineCreationIntentCodec.Encode(Array.Empty<byte>()),
-                        System.Security.Cryptography.SHA256.HashData(Array.Empty<byte>()),
-                        0,
+                        Array.Empty<byte>(),
                         new ZLinkMeshNodeDescriptorKey(
                             expiredDescriptor.MeshName,
                             expiredDescriptor.Rid

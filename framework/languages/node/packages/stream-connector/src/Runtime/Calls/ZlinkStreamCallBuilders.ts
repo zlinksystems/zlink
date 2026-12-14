@@ -28,6 +28,15 @@ interface ZlinkStreamConnectorSubmitter {
     correlationId?: string,
     actorSlot?: number
   ): Promise<void>;
+  sendUnreliableEncoded(
+    name: string,
+    payload: ZlinkStreamEncodedPayload,
+    metadata: ZlinkStreamMetadata,
+    compress: boolean,
+    channel: number,
+    signal?: AbortSignal,
+    actorSlot?: number
+  ): void;
   requestEncoded(
     name: string,
     payload: ZlinkStreamEncodedPayload,
@@ -84,6 +93,7 @@ class ZlinkStreamCallBuilderState {
 
 export class ZlinkStreamSendBuilder implements ZlinkStreamSendCall {
   private readonly state: ZlinkStreamCallBuilderState;
+  private unreliableChannel: number | undefined;
 
   constructor(
     private readonly connector: ZlinkStreamConnectorSubmitter,
@@ -116,9 +126,32 @@ export class ZlinkStreamSendBuilder implements ZlinkStreamSendCall {
     return this;
   }
 
+  unreliable(channel: number): this {
+    if (!Number.isInteger(channel) || channel < 0 || channel > 255) {
+      throw connectorError(
+        ZlinkStreamErrorCode.ValidationFailed,
+        'Unreliable channel must be an integer from 0 to 255.'
+      );
+    }
+    this.unreliableChannel = channel;
+    return this;
+  }
+
   async submit(signal?: AbortSignal): Promise<void> {
     throwIfAborted(signal);
     this.state.ensureNotExecuted();
+    if (this.unreliableChannel !== undefined) {
+      this.connector.sendUnreliableEncoded(
+        this.state.resolveMessageName(),
+        this.payload,
+        this.state.metadata,
+        this.state.compress,
+        this.unreliableChannel,
+        signal,
+        this.state.actorSlot
+      );
+      return;
+    }
     await this.connector.sendEncoded(
       ZlinkStreamMessageKind.Send,
       this.state.resolveMessageName(),
