@@ -241,11 +241,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         );
         using var flow = flowPath is null ? null : new TestHostMessageFlowListener(flowPath);
         var actorId = $"rollback-actor-{Guid.NewGuid():N}";
-        var trace = new RelocationBehaviorTrace
-        {
-            ActorId = actorId,
-            ExpectedJoinAccepted = null,
-        };
+        var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = null };
         var transport = new CanonicalRelocationTransportProbe(trace, holdTargetReady: true);
         var store = new ZLinkInMemoryProviderLocationStore();
         var roots = new SynchronizedRelocationStore();
@@ -310,9 +306,11 @@ public sealed partial class BoundSessionReplacementLifecycleTests
             Assert.Equal(target.LocalNodeRid, staged.NativeActorRef!.Value.NodeRid);
             var authority = target.Runtime.Registration.Locations.ResolveStore()!;
             var authorityKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
-            var prepared = Assert.IsType<ZLinkAuthorityReadResult.Found>(
-                await authority.ReadAuthorityAsync(authorityKey)
-            ).Snapshot;
+            var prepared = Assert
+                .IsType<ZLinkAuthorityReadResult.Found>(
+                    await authority.ReadAuthorityAsync(authorityKey)
+                )
+                .Snapshot;
             Assert.Equal(source.LocalNodeRid, prepared.Allocation.Descriptor.Rid);
             Assert.Equal(transport.RelocationId, prepared.Relocation!.RelocationId);
             Assert.True(staged.TryGetAnyStagedRelocationSessionRoute(out var stagedRoute));
@@ -324,9 +322,11 @@ public sealed partial class BoundSessionReplacementLifecycleTests
             await transport.TargetRollbackDestroyCompleted.Task.WaitAsync(TimeSpan.FromSeconds(3));
             await WaitUntilAsync(() => !target.Runtime.TryGetActorState(actorId, out _));
             Assert.False(transport.CutoverSendStarted.Task.IsCompleted);
-            var restored = Assert.IsType<ZLinkAuthorityReadResult.Found>(
-                await authority.ReadAuthorityAsync(authorityKey)
-            ).Snapshot;
+            var restored = Assert
+                .IsType<ZLinkAuthorityReadResult.Found>(
+                    await authority.ReadAuthorityAsync(authorityKey)
+                )
+                .Snapshot;
             Assert.Equal(source.LocalNodeRid, restored.Allocation.Descriptor.Rid);
 
             var sendsBeforePush = session.Socket.SendCount;
