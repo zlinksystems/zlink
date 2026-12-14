@@ -7,7 +7,13 @@ import type {
   ZLinkSendHandler
 } from '@zlink-systems/framework';
 import { PerfClock } from '../shared/clock';
-import { DecimalText, PerfEchoReply, PerfEchoRequest, RoleConfig } from '../shared/contracts';
+import {
+  DecimalText,
+  PerfEchoReply,
+  PerfEchoRequest,
+  RoleConfig,
+  waitForRequestCompletion
+} from '../shared/contracts';
 import { Measurement } from '../shared/measurement';
 import { PayloadPattern } from '../shared/payload';
 import { ObjectsReadiness } from '../server-support/server-application';
@@ -101,7 +107,7 @@ export class ChannelEchoOnlyScenario {
       () => this.measurement.canIssue,
       (stream) => this.loop(stream),
       (error) => this.measurement.recordDiagnostic(error),
-      this.config.scenario === 'stream-clientserver-comparison' && this.config.mode === 'request'
+      waitForRequestCompletion(this.config)
     );
 
   private loop(stream: number) {

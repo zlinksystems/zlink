@@ -204,6 +204,25 @@ test('STREAM comparison Channel source reuses each slot only after its typed ech
   }
 });
 
+test('shared measurement records window occupancy for a regular request scenario', (t) => {
+  let now = 1000n;
+  t.mock.method(PerfClock, 'now', () => now);
+  const measurement = openMeasurement(config({ scenario: 'channel-echo-only' }));
+  measurement.end = now + 100n;
+  now += 10n;
+  const first = measurement.beginOperation();
+  now += 20n;
+  const second = measurement.beginOperation();
+  now += 20n;
+  assert.equal(measurement.completeOperation(first), true);
+  now = measurement.end + 25n;
+  const atEnd = measurement.snapshot(null).metrics;
+  assert.equal(atEnd['load.inflight.max'], '2');
+  assert.equal(atEnd['load.inflight.mean'], 1.1);
+  assert.equal(measurement.completeOperation(second), false);
+  assert.equal(measurement.snapshot(null).metrics['load.inflight.mean'], 1.1);
+});
+
 test('request admission failure records one reply outcome without a second diagnostic', async () => {
   const error = new Error('admission failed');
   const outcomes = [];

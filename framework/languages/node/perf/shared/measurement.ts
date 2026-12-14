@@ -80,7 +80,6 @@ export class Measurement {
   private inflight = 0;
   private maxInflight = 0;
   private inflightArea = 0n;
-  private readonly trackInflightMean: boolean;
   private activeHandlers = 0;
   private drainWaiter: (() => void) | undefined;
   private start = 0n;
@@ -118,7 +117,6 @@ export class Measurement {
     private readonly primary: boolean
   ) {
     this.pattern = new PayloadPattern(config.workload.payloadSize);
-    this.trackInflightMean = primary && config.scenario === 'stream-clientserver-comparison';
   }
 
   get phase(): string {
@@ -411,7 +409,7 @@ export class Measurement {
     this.inflight++;
     this.maxInflight = Math.max(this.maxInflight, this.inflight);
     // Each depth change contributes over the remaining part of the phase window.
-    if (this.trackInflightMean) this.inflightArea += this.end - started;
+    this.inflightArea += this.end - started;
     this.increment(this.directional, direction);
     return started;
   }
@@ -423,7 +421,7 @@ export class Measurement {
     this.inflight--;
     if (this.drainWaiter !== undefined) this.notifyDrained();
     if (completed >= this.end) return false;
-    if (this.trackInflightMean) this.inflightArea -= this.end - completed;
+    this.inflightArea -= this.end - completed;
     if (error !== undefined && error !== null) {
       this.recordError(error, true);
       return false;
@@ -586,8 +584,19 @@ export class Measurement {
       metrics[`applicationPayloadBytes.${direction}`] = String(count * workload.payloadSize);
     }
     const windowTicks = Number(this.end - this.start);
-    if (this.trackInflightMean && windowTicks > 0 && PerfClock.now() >= this.end)
+    if (this.primary && windowTicks > 0 && PerfClock.now() >= this.end)
       metrics['load.inflight.mean'] = Number(this.inflightArea) / windowTicks;
+    else
+      MetricCatalog.setNull(
+        metrics,
+        reasons,
+        'metrics',
+        'load.inflight.mean',
+        this.primary ? 'PHASE_NOT_STARTED' : 'NOT_APPLICABLE',
+        this.primary
+          ? 'No completed measurement window is available.'
+          : 'This process has no applicable source load observation.'
+      );
     const seconds = this.start === 0n ? null : windowTicks / 1e9;
     const applicationCount = [...this.directional.values()].reduce((a, b) => a + b, 0);
     metrics['throughput.kops'] =
