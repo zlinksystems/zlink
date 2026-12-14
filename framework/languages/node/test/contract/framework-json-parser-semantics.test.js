@@ -23,6 +23,52 @@ test('an invalid escaped value stops scanning before the next property callback'
   assert.deepEqual(rejectedNames, ['first']);
 });
 
+test('escaped __proto__ materializes as an own property without changing the prototype', () => {
+  // The backslash selects the escaped-document value-building path.
+  const result = frameworkJson.parseFrameworkJsonV1('{"\\u005f_proto__":1,"k":"\\n"}');
+
+  assert.equal(Object.hasOwn(result, '__proto__'), true);
+  assert.equal(result.__proto__, 1);
+  assert.equal(Object.getPrototypeOf(result), Object.prototype);
+  assert.equal(result.k, '\n');
+});
+
+test('a raw control character is rejected even after an escaped string', () => {
+  // The escaped newline selects the escaped-document value-building path.
+  assert.throws(() => frameworkJson.parseFrameworkJsonV1('{"a":"\\n","b":"x\u0001"}'), SyntaxError);
+});
+
+test('escaped strings preserve lone surrogates and reject mixed raw controls', () => {
+  // Both documents contain a backslash and select the escaped-document value-building path.
+  const loneSurrogate = frameworkJson.parseFrameworkJsonV1('{"a":"\\uD800"}');
+  assert.equal(loneSurrogate.a.length, 1);
+  assert.equal(loneSurrogate.a.charCodeAt(0), 0xd800);
+  assert.throws(
+    () => frameworkJson.parseFrameworkJsonV1('{"a":"\\n and raw \u0001"}'),
+    SyntaxError
+  );
+});
+
+test('escaped-document typed DTO preserves negative zero', () => {
+  // The newline escape selects the escaped-document value-building path.
+  const schema = {
+    type: 'object',
+    properties: { a: { type: 'string' }, n: { type: 'number' } },
+    required: ['a', 'n'],
+    additionalProperties: false
+  };
+  const result = frameworkJson.parseFrameworkJsonV1('{"a":"\\n","n":-0}', {}, schema);
+
+  assert.ok(Object.is(result.n, -0));
+});
+
+test('additionalProperties false rejects inherited Object.prototype names', () => {
+  const schema = { type: 'object', properties: {}, required: [], additionalProperties: false };
+
+  assert.throws(() => frameworkJson.parseFrameworkJsonV1('{"constructor":1}', {}, schema));
+  assert.throws(() => frameworkJson.parseFrameworkJsonV1('{"__proto__":{}}', {}, schema));
+});
+
 test('raw control characters in property names reach the property callback before native rejection', () => {
   const rejectedNames = [];
 

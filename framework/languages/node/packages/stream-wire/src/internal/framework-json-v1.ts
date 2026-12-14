@@ -429,8 +429,9 @@ function visitJsonWireValue(
       for (let index = 0; index < fields.length; index++) {
         const field = fields[index]!;
         const name = typeof field === 'string' ? field : field[0];
-        const propertySchema: unknown = properties[name];
-        if (propertySchema === undefined) {
+        const hasPropertySchema = Object.hasOwn(properties, name);
+        const propertySchema: unknown = hasPropertySchema ? properties[name] : undefined;
+        if (!hasPropertySchema || propertySchema === undefined) {
           if (schema.additionalProperties === false) {
             throw additionalPropertyError(`${path}.${name}`);
           }
