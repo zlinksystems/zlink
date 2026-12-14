@@ -1,3 +1,5 @@
+import type { ZLinkBoundSessionActorOwner } from '../actors/actor-runtime-contracts';
+import type { ZLinkActorRuntimeState } from '../actors/actor-runtime-state';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException
@@ -73,6 +75,31 @@ export interface ZLinkBoundSessionServiceOptions {
   readonly actorBindTimeoutMs?: number;
   readonly nativeActorMeshNameProvider?: () => string | undefined;
   readonly dispatchErrors?: ZLinkDispatchErrorReporter;
+}
+
+/**
+ * A bound push must name the Actor owner that acquired it. Relocation
+ * detaches that owner from the live Actor registry while Message Follow
+ * retains the inbound relay. The retained relay cannot admit outbound push.
+ */
+export function requireBoundSessionPushOwner(
+  actorId: string,
+  current: ZLinkActorRuntimeState | undefined,
+  expected: ZLinkBoundSessionActorOwner
+): void {
+  if (expected.context.authorityAbsent) {
+    throw createInternalFrameworkException(
+      ZLinkFrameworkInternalErrorKind.RequestTargetNotFound,
+      `Actor '${actorId}' has no authority.`
+    );
+  }
+  if (current !== expected.state || !current.ownsContext(expected.context)) {
+    throw createInternalFrameworkException(
+      ZLinkFrameworkInternalErrorKind.ActorLocationStale,
+      `Actor '${actorId}' no longer owns this bound Session push.`,
+      true
+    );
+  }
 }
 
 export class ZLinkBoundSessionService {

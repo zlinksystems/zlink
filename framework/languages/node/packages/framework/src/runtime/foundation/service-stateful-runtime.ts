@@ -4704,7 +4704,10 @@ export class ServiceStatefulRuntime {
       const delivered = await this.enqueueBoundSessionSubmission(delivery, () =>
         delivery.deliver(sessionRid, payloadFrame)
       );
-      if (!delivered) return 'protocolError';
+      if (!delivered) {
+        this.traceRejectedBoundSessionSend(ingress, record, payloadFrame);
+        return 'protocolError';
+      }
     } catch (error) {
       // Remote command 36 is one-way: its source transport admission has
       // already completed, so a later client delivery terminal is local to

@@ -59,6 +59,8 @@ export class ZLinkActorCreationCoordinator {
             return;
           }
           if (state.actor !== undefined) lifecycle.discardExecution(state.actor);
+          // Execution discard can already have cleared the Actor and its creation.
+          if (!state.hasActorOrCreation) return;
           try {
             await this.options.actorDestroyedCleanup?.(actorId);
           } finally {
