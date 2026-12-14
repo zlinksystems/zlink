@@ -1,4 +1,4 @@
-import { ZLINK_RELOCATION_MAX_BLOB_REFERENCE_BYTES } from './framework-internal';
+import { framework } from './framework-internal';
 import type {
   ZLinkBlobPutResult,
   ZLinkBlobReadResult,
@@ -15,6 +15,8 @@ import {
   BLOB_RENEW_SCRIPT
 } from './opaque-redis-scripts';
 import { asArray, asString, toNumber } from './redis-values';
+
+const { ZLINK_RELOCATION_MAX_BLOB_REFERENCE_BYTES } = framework;
 
 // Relocation Store Redis spec §3 (03-relocation-store-redis.ko.md:138-141) adds a 23-byte envelope.
 const MAX_ENCODED_BLOB_BYTES = 64 * 1024 * 1024 + 23;

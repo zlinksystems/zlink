@@ -12,15 +12,10 @@ import type {
 import {
   ZLINK_PROVIDER_MAX_KEY_BYTES,
   ZLINK_PROVIDER_MAX_ENCODED_PAGE_BYTES,
-  ZLINK_PROVIDER_MAX_PAGE_SIZE,
   ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES
 } from '../../contracts/Locations/Stores';
-import {
-  addStoreCounter,
-  readStoreCounter,
-  sumStoreCounters,
-  validateStoreWriteRequest
-} from './provider-write-request';
+import { validateStoreScanLimit, validateStoreWriteRequest } from './provider-store-input';
+import { addStoreCounter, readStoreCounter, sumStoreCounters } from './provider-write-request';
 
 export const PROVIDER_STORAGE_NAMESPACE_PREFIX = 'zlink:v11:';
 
@@ -237,13 +232,5 @@ function requireScanRequest(request: ZLinkStoreScanRequest): void {
       `Location Store scan prefix exceeds ${ZLINK_PROVIDER_MAX_KEY_BYTES.toLocaleString('en-US')} UTF-8 bytes.`
     );
   }
-  if (
-    !Number.isSafeInteger(request.limit) ||
-    request.limit < 1 ||
-    request.limit > ZLINK_PROVIDER_MAX_PAGE_SIZE
-  ) {
-    throw new RangeError(
-      `Location Store scan limit must be in 1..${ZLINK_PROVIDER_MAX_PAGE_SIZE}.`
-    );
-  }
+  validateStoreScanLimit(request.limit);
 }
