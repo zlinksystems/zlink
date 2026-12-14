@@ -137,6 +137,8 @@ def result_from_artifact(args, command, artifact, build):
         "runtimeSha256": build["runtimeSha256"],
         "loadedCoreFile": str(loaded_core), "loadedCoreSha256": loaded_core_sha,
     }
+    if args.language == "dotnet" and "gc" in observation:
+        provenance["gc"] = observation["gc"]
     if args.language == "node":
         provenance["clientScriptSha256"] = build["clientScriptSha256"]
     result = {

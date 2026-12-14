@@ -378,7 +378,9 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
         "clients": client_files, "servers": server_files,
         "processes": [{"sourceFile": name, "pid": value["provenance"]["pid"], "clock": value["clock"],
                        "resources": {key: value["metrics"][key] for key in value["metrics"] if key.startswith(("process.", "gc."))},
-                       "publicStatusFile": name, **({"fanoutDelivery": delivery[name]} if name in delivery else {})}
+                       "publicStatusFile": name,
+                       **({"provenance": {"gc": value["provenance"]["gc"]}} if "gc" in value["provenance"] else {}),
+                       **({"fanoutDelivery": delivery[name]} if name in delivery else {})}
                       for name, value in originals.items()],
     }
     if binding is not None:
