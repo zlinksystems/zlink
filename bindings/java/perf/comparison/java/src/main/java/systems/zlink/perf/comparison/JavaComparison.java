@@ -1,0 +1,242 @@
+package systems.zlink.perf.comparison;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.core.Zlink;
+import systems.zlink.contracts.errors.ZlinkRecvException;
+import systems.zlink.contracts.eventing.PollEventFlags;
+import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.StreamPacket;
+import systems.zlink.contracts.sockets.RecvFlags;
+import systems.zlink.contracts.sockets.RecvResult;
+import systems.zlink.contracts.sockets.StreamRecvMode;
+import systems.zlink.contracts.sockets.StreamSocket;
+import systems.zlink.perf.PerfSocketPollSet;
+import systems.zlink.perf.PerfStreamTimeout;
+
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+
+/** One STREAM comparison cell. Each logical stream has at most one outstanding operation. */
+public final class JavaComparison {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final int READY_TIMEOUT_MS = 10000; // PerfArgs multi default.
+
+    private JavaComparison() {}
+
+    private record EchoRequest(
+            String runId,
+            String cellId,
+            String resetSeq,
+            String phase,
+            int clientId,
+            String sequence,
+            String correlationId,
+            String sentTicks,
+            String clockDomainId,
+            String returnSpotId,
+            String returnChannel,
+            String payload) {}
+
+    private record EchoReply(
+            String runId,
+            String cellId,
+            String resetSeq,
+            String phase,
+            int clientId,
+            String sequence,
+            String correlationId,
+            String receivedTicks,
+            String clockDomainId,
+            String payload) {}
+
+    public static void main(String[] args) throws Exception {
+        if (args.length != 6) {
+            throw new IllegalArgumentException(
+                    "mode payload-size concurrency warmup-seconds duration-seconds port");
+        }
+        String mode = args[0];
+        if (!mode.equals("send") && !mode.equals("request"))
+            throw new IllegalArgumentException("mode");
+        int size = Integer.parseInt(args[1]);
+        int concurrency = Integer.parseInt(args[2]);
+        int warmup = Integer.parseInt(args[3]);
+        int duration = Integer.parseInt(args[4]);
+        int port = Integer.parseInt(args[5]);
+        if (size <= 0 || concurrency <= 0 || warmup < 0 || duration <= 0) {
+            throw new IllegalArgumentException("invalid workload");
+        }
+        String payload = payload(size);
+        int drainTimeoutMs = PerfStreamTimeout.drainTimeoutMs();
+        String runId = "binding-java-" + Long.toUnsignedString(System.nanoTime());
+        long[] sequence = new long[concurrency];
+        @SuppressWarnings("unchecked")
+        CompletableFuture<Void>[] admission = new CompletableFuture[concurrency];
+        boolean[] awaitingReply = new boolean[concurrency];
+        EchoRequest[] requests = new EchoRequest[concurrency];
+        long[] startedAt = new long[concurrency];
+        long completed = 0;
+        long measurementStart;
+        long measurementEnd;
+        try (var context = Zlink.createContext();
+                var socket = context.createStreamSocket();
+                var packet = new StreamPacket()) {
+            socket.options().recvMode(StreamRecvMode.PACKET);
+            socket.bind("tcp://127.0.0.1:" + port);
+            long readyDeadline =
+                    System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(READY_TIMEOUT_MS);
+            RoutingId route;
+            while (true) {
+                if (receive(socket, packet)) {
+                    if (!"READY"
+                            .equals(
+                                    new String(
+                                            packet.body().toByteArray(),
+                                            StandardCharsets.US_ASCII))) {
+                        throw new IllegalStateException("invalid peer readiness");
+                    }
+                    route = packet.routingId().orElseThrow();
+                    packet.close();
+                    break;
+                }
+                if (System.nanoTime() >= readyDeadline)
+                    throw new IllegalStateException("peer readiness timeout");
+                Thread.sleep(1);
+            }
+            try (var poller =
+                    PerfSocketPollSet.fromSockets(
+                            List.of(socket),
+                            PollEventFlags.POLLIN,
+                            PollEventFlags.POLLCOMPLETION)) {
+                measurementStart = System.nanoTime() + TimeUnit.SECONDS.toNanos(warmup);
+                measurementEnd = measurementStart + TimeUnit.SECONDS.toNanos(duration);
+                long drainEnd = measurementEnd + TimeUnit.MILLISECONDS.toNanos(drainTimeoutMs);
+                while (true) {
+                    long now = System.nanoTime();
+                    boolean worked = false;
+                    for (int stream = 0; stream < concurrency; stream++) {
+                        if (admission[stream] != null && admission[stream].isDone()) {
+                            admission[stream].join();
+                            admission[stream] = null;
+                            if (mode.equals("send")) {
+                                if (startedAt[stream] >= measurementStart
+                                        && System.nanoTime() < measurementEnd) completed++;
+                            }
+                            worked = true;
+                        }
+                        if (now >= measurementEnd
+                                || admission[stream] != null
+                                || awaitingReply[stream]) continue;
+                        long started = System.nanoTime();
+                        if (started >= measurementEnd) continue;
+                        EchoRequest request =
+                                new EchoRequest(
+                                        runId,
+                                        mode + "-" + size,
+                                        "0",
+                                        started < measurementStart ? "warmup" : "measure",
+                                        stream,
+                                        Long.toString(++sequence[stream]),
+                                        stream + ":" + sequence[stream],
+                                        Long.toString(started),
+                                        "binding-java",
+                                        null,
+                                        null,
+                                        payload);
+                        byte[] body = JSON.writeValueAsBytes(request);
+                        byte[] frame =
+                                ByteBuffer.allocate(6 + body.length)
+                                        .putShort((short) 0)
+                                        .putInt(body.length)
+                                        .put(body)
+                                        .array();
+                        admission[stream] =
+                                socket.send(route)
+                                        .message(Message.from(frame))
+                                        .submit()
+                                        .admitted()
+                                        .toCompletableFuture();
+                        if (mode.equals("request")) awaitingReply[stream] = true;
+                        requests[stream] = request;
+                        startedAt[stream] = started;
+                        worked = true;
+                    }
+                    if (mode.equals("request")) {
+                        while (receive(socket, packet)) {
+                            EchoReply reply =
+                                    JSON.readValue(packet.body().toByteArray(), EchoReply.class);
+                            int stream = reply.clientId();
+                            if (stream < 0 || stream >= concurrency || !awaitingReply[stream]) {
+                                throw new IllegalStateException("unexpected reply stream");
+                            }
+                            EchoRequest expected = requests[stream];
+                            if (!expected.runId().equals(reply.runId())
+                                    || !expected.cellId().equals(reply.cellId())
+                                    || !expected.resetSeq().equals(reply.resetSeq())
+                                    || !expected.phase().equals(reply.phase())
+                                    || expected.clientId() != reply.clientId()
+                                    || !expected.sequence().equals(reply.sequence())
+                                    || !expected.correlationId().equals(reply.correlationId())
+                                    || !expected.payload().equals(reply.payload())
+                                    || reply.clockDomainId() == null
+                                    || reply.clockDomainId().isEmpty()) {
+                                throw new IllegalStateException("typed echo mismatch");
+                            }
+                            Long.parseLong(reply.receivedTicks());
+                            awaitingReply[stream] = false;
+                            if (startedAt[stream] >= measurementStart
+                                    && System.nanoTime() < measurementEnd) completed++;
+                            packet.close();
+                            worked = true;
+                        }
+                    }
+                    if (now >= measurementEnd) {
+                        boolean pending = false;
+                        for (int stream = 0; stream < concurrency; stream++) {
+                            pending |= admission[stream] != null || awaitingReply[stream];
+                        }
+                        if (!pending) break;
+                        if (now >= drainEnd)
+                            throw new IllegalStateException("comparison drain timeout");
+                    }
+                    if (!worked) poller.poll(1);
+                }
+            }
+        }
+        if (completed == 0) throw new IllegalStateException("no completed operations");
+        ObjectNode artifact = JSON.createObjectNode();
+        artifact.put("mode", mode);
+        artifact.put("payloadSize", size);
+        artifact.put("concurrency", concurrency);
+        artifact.put("warmupSeconds", warmup);
+        artifact.put("durationSeconds", duration);
+        artifact.put("completionBoundary", mode.equals("send") ? "send-admission" : "typed-echo");
+        artifact.put("completed", completed);
+        artifact.put("errors", 0);
+        artifact.put("drainTimeoutMs", drainTimeoutMs);
+        System.out.println(JSON.writeValueAsString(artifact));
+    }
+
+    private static String payload(int size) {
+        byte[] bytes = new byte[size];
+        for (int i = 0; i < size; i++) bytes[i] = (byte) ((31 * i + 17 * (i / 251) + 29) & 255);
+        return Base64.getEncoder().encodeToString(bytes);
+    }
+
+    private static boolean receive(StreamSocket socket, StreamPacket packet) {
+        try {
+            return socket.recvPacket(packet, RecvFlags.DONT_WAIT);
+        } catch (ZlinkRecvException error) {
+            if (error.getResult() == RecvResult.NO_DATA || error.getResult() == RecvResult.BUSY) {
+                return false;
+            }
+            throw error;
+        }
+    }
+}
