@@ -288,16 +288,6 @@ class quic_connection_t final : public stream_connection_t
 
     ~quic_connection_t () override { _waiter->close (); }
 
-    void async_read_some (std::size_t max_size,
-                          std::function<void (boost::system::error_code, std::vector<std::uint8_t>)>
-                            completion) override
-    {
-        async_read_packet (max_size,
-                           [completion = std::move (completion)] (auto error, auto bytes, auto) {
-                               completion (error, std::move (bytes));
-                           });
-    }
-
     void async_read_packet (std::size_t, packet_read_completion_t completion) override
     {
         // Native MESSAGE already contains a framed PACKET. Keep it whole so

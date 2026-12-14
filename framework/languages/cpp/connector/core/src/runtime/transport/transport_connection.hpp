@@ -107,18 +107,10 @@ class stream_connection_t : public std::enable_shared_from_this<stream_connectio
       boost::system::error_code, std::vector<std::uint8_t>, std::optional<std::uint16_t>)>;
 
     virtual ~stream_connection_t () = default;
-    virtual void async_read_some (
-      std::size_t max_size,
-      std::function<void (boost::system::error_code, std::vector<std::uint8_t>)> completion) = 0;
+    // A generation is present only for a complete DATAGRAM PACKET.
+    virtual void async_read_packet (std::size_t max_size, packet_read_completion_t completion) = 0;
     virtual void async_write (std::vector<std::uint8_t> bytes,
                               std::function<void (boost::system::error_code)> completion) = 0;
-    // A generation is present only for a complete DATAGRAM PACKET.
-    virtual void async_read_packet (std::size_t max_size, packet_read_completion_t completion)
-    {
-        async_read_some (max_size, [completion = std::move (completion)] (auto error, auto bytes) {
-            completion (error, std::move (bytes), std::nullopt);
-        });
-    }
     virtual boost::system::error_code
     send_unreliable (std::uint8_t, std::uint16_t, std::uint16_t, std::span<const std::uint8_t>)
     {

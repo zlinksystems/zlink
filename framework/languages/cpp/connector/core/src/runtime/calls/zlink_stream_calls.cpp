@@ -1575,17 +1575,17 @@ void schedule_request_pump (std::shared_ptr<connector_state_t> state)
         connection = state->connection;
     }
     trace_connector_write (*state, "read-start", [] { return std::string (); });
-    connection->async_read_packet (
-      transport_read_chunk_size,
-      [state, connection] (boost::system::error_code error, std::vector<std::uint8_t> bytes,
-                           std::optional<std::uint16_t> generation) {
-          trace_connector_write (*state, "read-completion", [&] {
-              return std::string (error ? "result=failure error=" + error.message ()
-                                        : "result=success bytes=" + std::to_string (bytes.size ()));
-          });
-          callback_scope_t scope (*state, callback_scope_t::kind_t::receive);
-          process_inbound_buffer (state, error, std::move (bytes), connection, generation);
-      });
+    auto complete = [state, connection] (boost::system::error_code error,
+                                         std::vector<std::uint8_t> bytes,
+                                         std::optional<std::uint16_t> generation) {
+        trace_connector_write (*state, "read-completion", [&] {
+            return std::string (error ? "result=failure error=" + error.message ()
+                                      : "result=success bytes=" + std::to_string (bytes.size ()));
+        });
+        callback_scope_t scope (*state, callback_scope_t::kind_t::receive);
+        process_inbound_buffer (state, error, std::move (bytes), connection, generation);
+    };
+    connection->async_read_packet (transport_read_chunk_size, std::move (complete));
 }
 
 void start_next_async_write (std::shared_ptr<connector_state_t> state);
