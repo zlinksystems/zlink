@@ -256,6 +256,12 @@ static_assert (!has_routed_send_t<zlink::stream_socket_t>::value,
                "stream_socket_t must not expose direct routed send");
 static_assert (has_routed_send_builder_t<zlink::stream_socket_t>::value,
                "stream_socket_t must expose routed send builder");
+static_assert (std::is_same_v<decltype (&zlink::stream_socket_t::send_unreliable),
+                             void (zlink::stream_socket_t::*) (const zlink::routing_id_t &,
+                                                               uint8_t,
+                                                               uint16_t,
+                                                               uint16_t,
+                                                               std::span<const uint8_t>)>);
 static_assert (has_receive_t<zlink::stream_socket_t>::value, "stream_socket_t must expose recv");
 static_assert (!has_connect_t<zlink::stream_socket_t>::value,
                "stream_socket_t must not expose connect");

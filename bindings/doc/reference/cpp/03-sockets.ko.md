@@ -287,6 +287,7 @@ bool ok = stream.recv_packet (packet, zlink::recv_flags_t::none);
 | --- | --- | --- |
 | `explicit stream_socket_t(context_t&)` | — | 그 context에 묶인 socket을 생성 |
 | `send(const routing_id_t&)` | — | 그 peer로 향하는 공유 `send_operation_t` 시작 |
+| `void send_unreliable(const routing_id_t&, uint8_t, uint16_t, uint16_t, std::span<const uint8_t>)` | — | 비신뢰 packet을 큐에 넣는다. 제출이 실패하면 `submit_error_t`를 던진다. |
 | `recv(received_t&, recv_flags_t)` | `recv_flags_t::none` | `stream_recv_mode_t::raw`에서 다음 raw record pull |
 | `recv_packet(stream_packet_t&, recv_flags_t)` | `recv_flags_t::none` | `stream_recv_mode_t::packet`에서 source RID와 header/body packet 하나 pull |
 | `set_routing_id(const routing_id_t&)` / `get_routing_id(routing_id_t&) const` | — | 이 socket 자신의 routing id를 지정/읽음, peer가 connect 시 관찰 |

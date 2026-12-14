@@ -28,7 +28,7 @@ send_operation_t stream_socket_t::send (const routing_id_t &target_rid_)
     return send_operation_t (std::move (state_ptr));
 }
 
-bool stream_socket_t::send_unreliable (const routing_id_t &target_rid_,
+void stream_socket_t::send_unreliable (const routing_id_t &target_rid_,
                                        uint8_t channel_,
                                        uint16_t binding_generation_,
                                        uint16_t header_length_,
@@ -40,11 +40,8 @@ bool stream_socket_t::send_unreliable (const routing_id_t &target_rid_,
     const auto rid = detail::routing_id_native_value (target_rid_);
     const auto result = static_cast<submit_result_t> (zlink_stream_send_unreliable (
       call.handle (), &rid, channel_, binding_generation_, header_length_, body_.data (), body_.size ()));
-    if (result == submit_result_t::not_supported)
-        return false;
     if (result != submit_result_t::ok)
         throw submit_error_t (result, zlink_errno ());
-    return true;
 }
 
 std::optional<stream_udp_message_info_t> stream_packet_t::udp_message_info () const

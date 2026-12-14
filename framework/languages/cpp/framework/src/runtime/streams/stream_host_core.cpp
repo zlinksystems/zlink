@@ -224,12 +224,10 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
 #endif
             if (header.unreliable) {
                 using codec = detail::stream_runtime_t;
-                if (!_core_socket->send_unreliable (rid, header.unreliable->channel,
-                                                    header.unreliable->binding_generation,
-                                                    codec::frame_header_length (encoded_frame),
-                                                    std::span<const std::uint8_t> (encoded_frame)
-                                                      .subspan (codec::frame_prefix_size)))
-                    throw zlink::submit_error_t (zlink::submit_result_t::not_supported, ENOTSUP);
+                _core_socket->send_unreliable (
+                  rid, header.unreliable->channel, header.unreliable->binding_generation,
+                  codec::frame_header_length (encoded_frame),
+                  std::span<const std::uint8_t> (encoded_frame).subspan (codec::frame_prefix_size));
                 co_return;
             }
             auto frame = zlink::message_t::from (std::move (encoded_frame));

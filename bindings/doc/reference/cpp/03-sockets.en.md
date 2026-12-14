@@ -281,6 +281,7 @@ bool ok = stream.recv_packet (packet, zlink::recv_flags_t::none);
 | --- | --- | --- |
 | `explicit stream_socket_t(context_t&)` | — | constructs the socket, bound to that context |
 | `send(const routing_id_t&)` | — | starts the shared `send_operation_t`, addressed to that peer |
+| `void send_unreliable(const routing_id_t&, uint8_t, uint16_t, uint16_t, std::span<const uint8_t>)` | — | queues an unreliable packet and throws `submit_error_t` if submission fails |
 | `recv(received_t&, recv_flags_t)` | `recv_flags_t::none` | pulls the next raw record in `stream_recv_mode_t::raw` |
 | `recv_packet(stream_packet_t&, recv_flags_t)` | `recv_flags_t::none` | pulls one header/body packet with source RID in `stream_recv_mode_t::packet` |
 | `set_routing_id(const routing_id_t&)` / `get_routing_id(routing_id_t&) const` | — | assigns/reads this socket's own routing id, observed by peers on connect |
