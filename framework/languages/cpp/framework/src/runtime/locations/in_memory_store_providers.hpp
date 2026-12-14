@@ -127,7 +127,6 @@ class in_memory_location_store_t final : public location_store_t
             location_store_limits::validate_scan_cursor (request.cursor->value);
 
         return _lane.run_task ([this, request = std::move (request)] {
-            const auto now = std::chrono::system_clock::now ();
             std::uint64_t snapshot_id = 0;
             std::size_t offset = 0;
             if (request.cursor) {
@@ -155,37 +154,42 @@ class in_memory_location_store_t final : public location_store_t
                 if (_snapshots.size () >= max_scan_snapshots)
                     _snapshots.erase (_snapshots.begin ());
                 snapshot_id = ++_next_snapshot;
-                auto &snapshot = _snapshots[snapshot_id];
+                const auto now = std::chrono::system_clock::now ();
+                scan_snapshot_t snapshot{now, {}};
                 for (auto iterator = _values.begin (); iterator != _values.end ();) {
                     if (expired (iterator->second, now)) {
                         iterator = _values.erase (iterator);
                         continue;
                     }
-                    if (iterator->first.starts_with (request.prefix))
-                        snapshot.push_back ({{iterator->first}, iterator->second});
+                    if (iterator->first.starts_with (request.prefix)) {
+                        snapshot.items.push_back ({{iterator->first}, iterator->second});
+                        snapshot.items.back ().value.store_now = snapshot.store_now;
+                    }
                     ++iterator;
                 }
+                _snapshots.emplace (snapshot_id, std::move (snapshot));
             }
 
             const auto snapshot = _snapshots.find (snapshot_id);
-            if (snapshot == _snapshots.end () || offset > snapshot->second.size ())
+            if (snapshot == _snapshots.end () || offset > snapshot->second.items.size ())
                 return completed<store_scan_result_t> (store_scan_expired_t{});
 
+            const auto &items = snapshot->second.items;
             store_scan_page_t page;
-            page.store_now = now;
+            page.store_now = snapshot->second.store_now;
             auto end = offset;
             std::size_t encoded_size = 0;
-            while (end < snapshot->second.size () && end - offset < request.limit) {
-                const auto item_size = encoded_scan_item_size (snapshot->second[end]);
+            while (end < items.size () && end - offset < request.limit) {
+                const auto item_size = encoded_scan_item_size (items[end]);
                 if (end != offset && encoded_size + item_size > max_scan_page_bytes)
                     break;
                 encoded_size += item_size;
                 ++end;
             }
             page.items.insert (page.items.end (),
-                               snapshot->second.begin () + static_cast<std::ptrdiff_t> (offset),
-                               snapshot->second.begin () + static_cast<std::ptrdiff_t> (end));
-            if (end < snapshot->second.size ())
+                               items.begin () + static_cast<std::ptrdiff_t> (offset),
+                               items.begin () + static_cast<std::ptrdiff_t> (end));
+            if (end < items.size ())
                 page.next_cursor =
                   store_scan_cursor_t{std::to_string (_scan_epoch) + ":"
                                       + std::to_string (snapshot_id) + ":" + std::to_string (end)};
@@ -196,6 +200,12 @@ class in_memory_location_store_t final : public location_store_t
     }
 
   private:
+    struct scan_snapshot_t
+    {
+        std::chrono::system_clock::time_point store_now;
+        std::vector<store_scan_item_t> items;
+    };
+
     template <typename T> static task_t<T> completed (T value)
     {
         return task_t<T> (result_t<T>::success (std::move (value)));
@@ -241,7 +251,7 @@ class in_memory_location_store_t final : public location_store_t
 
     state_lane_t _lane;
     std::map<std::string, store_value_t> _values;
-    std::map<std::uint64_t, std::vector<store_scan_item_t>> _snapshots;
+    std::map<std::uint64_t, scan_snapshot_t> _snapshots;
     static constexpr std::size_t max_scan_snapshots = 128;
     static constexpr std::size_t max_scan_page_bytes = protocol::descriptorPageBytes;
     const std::uint64_t _scan_epoch = make_scan_epoch ();
