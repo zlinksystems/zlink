@@ -23,9 +23,10 @@ use std::task::{Context as TaskContext, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 use zlink::{
-    AutoHwmProfile, Context, DealerSocket, Message, Monitorable, PairSocket, PollEvent, Poller,
-    PubSocket, Received, RecvFlags, RouterSocket, SocketMonitor, SocketMonitorEventMask,
-    SocketMonitorOpenOptions, StreamSocket, SubSocket, SubmitError, SubmitResult, ZlinkError,
+    AutoHwmProfile, Context, DealerSocket, Message, Monitorable, POLLCOMPLETION, POLLIN,
+    PairSocket, PollEvent, Poller, PubSocket, Received, RecvFlags, RecvResult, RouterSocket,
+    SocketMonitor, SocketMonitorEventMask, SocketMonitorOpenOptions, StreamSocket, SubSocket,
+    SubmitError, SubmitResult, ZlinkError,
 };
 
 const DEFAULT_TIMEOUT_MS: usize = 200;
@@ -341,12 +342,28 @@ macro_rules! perf_submit_measurement_async {
 
 type RoutedReplyFuture = Pin<Box<dyn Future<Output = Result<(), SubmitError>> + Send>>;
 pub(crate) type RoutedReplySubmit =
-    dyn FnMut(Received) -> Result<Option<RoutedReplyFuture>, Received>;
+    dyn FnMut(&Received) -> Result<Option<RoutedReplyFuture>, SubmitError>;
+
+struct RoutedReplyAdmission {
+    admitted: RoutedReplyFuture,
+    received: Option<Received>,
+}
+
+impl Future for RoutedReplyAdmission {
+    type Output = (Received, Result<(), SubmitError>);
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        self.admitted
+            .as_mut()
+            .poll(cx)
+            .map(|result| (self.received.take().expect("active routed reply"), result))
+    }
+}
 
 /// Submits every received reply immediately and tracks backpressured
 /// admissions independently through the shared completion poller.
 pub struct RoutedReplySender {
-    active: ConcurrentTasks<RoutedReplyFuture>,
+    active: ConcurrentTasks<RoutedReplyAdmission>,
     reservation_full: Option<Received>,
     submit: Box<RoutedReplySubmit>,
 }
@@ -365,18 +382,45 @@ impl RoutedReplySender {
     }
 
     pub fn enqueue(&mut self, received: Received) {
-        self.submit_or_retain(received);
+        match (self.submit)(&received) {
+            Ok(Some(admitted)) => {
+                // The binding consumes its packet on terminal failure. Keep the
+                // original until admission in case its retry runs out of tokens.
+                self.active.push(RoutedReplyAdmission {
+                    admitted,
+                    received: Some(received),
+                });
+            }
+            Ok(None) => {}
+            Err(error) => Self::handle_error(&mut self.reservation_full, received, error),
+        }
     }
 
     pub fn advance(&mut self) {
-        let completed = self.active.poll_ready();
-        let made_progress = !completed.is_empty();
-        for (_, result) in completed {
-            Self::check_result(result);
+        let retained = &mut self.reservation_full;
+        self.active.poll_ready_with(|_, (received, result)| {
+            if let Err(error) = result {
+                Self::handle_error(retained, received, error);
+            }
+        });
+    }
+
+    pub fn process_poll(&mut self, revents: i16, mut receive: impl FnMut() -> Option<Received>) {
+        // Poller::wait has already drained completions. Retry woken admissions
+        // before receiving new replies that could take the released reservations.
+        let retained = if revents & POLLCOMPLETION != 0 {
+            self.reservation_full.take()
+        } else {
+            None
+        };
+        self.advance();
+        if let Some(received) = retained {
+            self.enqueue(received);
         }
-        if made_progress {
-            if let Some(received) = self.reservation_full.take() {
-                self.submit_or_retain(received);
+        if revents & POLLIN != 0 {
+            while self.can_receive() {
+                let Some(received) = receive() else { break };
+                self.enqueue(received);
             }
         }
     }
@@ -385,24 +429,11 @@ impl RoutedReplySender {
         self.reservation_full.is_none()
     }
 
-    fn submit_or_retain(&mut self, received: Received) {
-        match (self.submit)(received) {
-            Ok(Some(admitted)) => {
-                self.active.push(admitted);
-            }
-            Ok(None) => {}
-            Err(received) => {
-                if self.reservation_full.replace(received).is_some() {
-                    panic!("routed reply failed: second tokenless Backpressured submission");
-                }
-            }
-        }
+    fn poll_interest(&self) -> i16 {
+        POLLCOMPLETION | if self.can_receive() { POLLIN } else { 0 }
     }
 
-    fn submit(
-        received: Received,
-    ) -> Result<Option<Pin<Box<dyn Future<Output = Result<(), SubmitError>> + Send>>>, Received>
-    {
+    fn submit(received: &Received) -> Result<Option<RoutedReplyFuture>, SubmitError> {
         let send = received.send();
         let mut parts = received
             .parts()
@@ -413,33 +444,109 @@ impl RoutedReplySender {
         for part in parts {
             operation = operation.message(part);
         }
-        match operation.submit() {
-            Ok(submission) if submission.result == SubmitResult::Ok => Ok(None),
-            Ok(submission) => Ok(Some(submission.admitted)),
-            Err(error) => {
-                if error.code() == SubmitResult::Backpressured {
-                    return Err(received);
-                }
-                Self::check_result(Err(error));
-                Ok(None)
-            }
-        }
+        let submission = operation.submit()?;
+        Ok((submission.result != SubmitResult::Ok).then_some(submission.admitted))
     }
 
-    fn check_result(result: Result<(), SubmitError>) {
-        match result {
-            Ok(()) => {}
-            Err(error)
-                if matches!(
-                    error.code(),
-                    SubmitResult::NotConnected | SubmitResult::NotFound
-                ) => {}
-            Err(error) => panic!("routed reply failed: {error}"),
+    fn handle_error(retained: &mut Option<Received>, received: Received, error: SubmitError) {
+        match error.code() {
+            SubmitResult::Backpressured => {
+                if retained.replace(received).is_some() {
+                    panic!("routed reply failed: second tokenless Backpressured submission");
+                }
+            }
+            SubmitResult::NotConnected | SubmitResult::NotFound => {}
+            _ => panic!("routed reply failed: {error}"),
         }
     }
 
     pub fn any_pending(&self) -> bool {
         self.active.any_pending() || self.reservation_full.is_some()
+    }
+}
+
+pub fn run_routed_relay(
+    router: &RouterSocket,
+    ctx: &Context,
+    args: &MultiArgs,
+    stop: &AtomicBool,
+    send_timeout_ms: i32,
+) {
+    let poller = Poller::new().expect("poller");
+    let mut replies = RoutedReplySender::new();
+    let mut registered = replies.poll_interest();
+    poller
+        .add_socket(router, registered, 0)
+        .expect("poller add");
+    let mut events = [PollEvent::default()];
+    let mut wait = |timeout| match poller.wait(&mut events, timeout) {
+        Ok(0) => 0,
+        Ok(_) => events[0].revents,
+        Err(error) => panic!("poller wait failed: {error}"),
+    };
+    let mut received = Received::empty();
+    let mut auto_hwm_printed = false;
+    let mut revents = 0;
+    while !stop.load(Ordering::Acquire) {
+        let interest = replies.poll_interest();
+        if interest != registered {
+            poller
+                .modify_socket(router, interest)
+                .expect("poller modify");
+            registered = interest;
+        }
+        // Bound idle waits so the stdin thread can stop an idle relay.
+        revents = wait(100);
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        replies.process_poll(revents, || {
+            loop {
+                match router.recv(&mut received, RecvFlags::DONT_WAIT) {
+                    Ok(true) => {
+                        if !auto_hwm_printed {
+                            ctx.recalculate_auto_hwm().expect("recalculate auto hwm");
+                            print_multi_auto_hwm_detail(
+                                router,
+                                "endpoint",
+                                &args.transport,
+                                args.msg_size,
+                                "router",
+                            );
+                            auto_hwm_printed = true;
+                        }
+                        if received.routing_id().is_some()
+                            && !message_payload(received.parts()).is_empty()
+                        {
+                            return Some(std::mem::take(&mut received));
+                        }
+                    }
+                    Ok(false) => return None,
+                    Err(error) if error.code() == RecvResult::NoData => return None,
+                    Err(error) => panic!("router recv failed: {error}"),
+                }
+            }
+        });
+        revents = 0;
+    }
+
+    // During STOP, service pending admissions up to the send deadline.
+    if replies.any_pending() && registered != POLLCOMPLETION {
+        poller
+            .modify_socket(router, POLLCOMPLETION)
+            .expect("poller modify for drain");
+    }
+    let deadline = Instant::now() + Duration::from_millis(send_timeout_ms.max(1) as u64);
+    while replies.any_pending() {
+        replies.process_poll(revents & POLLCOMPLETION, || None);
+        if !replies.any_pending() || Instant::now() >= deadline {
+            break;
+        }
+        let wait_ms = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .clamp(1, i64::MAX as u128) as i64;
+        revents = wait(wait_ms);
     }
 }
 
