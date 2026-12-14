@@ -850,7 +850,7 @@ connector는 **테스트에서 push를 관측하는 대기 표면**을 공개 AP
 수신 메시지 큐(§10)를 관측해야만 판정할 수 있는 것. connector 인스턴스의 메서드다.
 
 아래 표면은 packet 이름의 두 형태를 모두 둔다(§5). 정확한 인자와 overload, 완료 종결자
-(`.Async`/`.submit`/`.run`)는 각 언어 문서가 소유하며, 나머지 조건은 builder 체이닝으로 좁힌다.
+(`.Async`/`.submit`/`.run`)는 각 언어 문서가 소유하며, 나머지 조건은 builder 체이닝으로 좁힌다. Builder 메서드는 그 builder 자체를 바꾸고 같은 builder를 돌려준다. 반환값을 쓰지 않아도 바뀐 조건이 그 실행에 들어간다(서버 call 객체와 같은 규칙, [Interaction model §2](../server/00-foundation/04-interaction-model.ko.md), 2026-12-15 사용자 결정, #29).
 
 | 표면 | 계약 | 실패 |
 |------|------|------|
