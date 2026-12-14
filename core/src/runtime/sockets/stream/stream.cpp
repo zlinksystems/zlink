@@ -273,8 +273,8 @@ void zlink::stream_t::xpipe_terminated (pipe_t *pipe_)
     pipe_->close_stream_route ();
     //  The engine may still be tearing down on its io thread; no later
     //  submit may queue a slot for this connection.
-    if (pipe_->unreliable_outbox)
-        pipe_->unreliable_outbox->close ();
+    if (pipe_->engine_unreliable_outbox)
+        pipe_->engine_unreliable_outbox->close ();
 
     std::vector<route_snapshot_t> retired_snapshots;
     {
@@ -1182,10 +1182,8 @@ int zlink::stream_t::send_unreliable (
         return -1;
     }
     socket_public_api_lock_scope_t guard (lifecycle_coordinator ());
-    if (is_ctx_terminated ()) {
-        errno = ETERM;
+    if (process_submit_commands () != 0)
         return -1;
-    }
     if (!target_ || target_->size != sizeof (uint32_t)) {
         errno = ENOTCONN;
         return -1;
@@ -1196,7 +1194,7 @@ int zlink::stream_t::send_unreliable (
         errno = ENOTCONN;
         return -1;
     }
-    stream_unreliable_outbox_t *const outbox = route->unreliable_outbox.get ();
+    stream_unreliable_outbox_t *const outbox = route->stream_unreliable_outbox ();
     if (!outbox) {
         errno = ENOTSUP;
         return -1;

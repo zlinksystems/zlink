@@ -7,13 +7,26 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
 
-record ZLinkStreamConnectorSendCall(
-        DefaultZLinkStreamConnector connector,
-        ZLinkStreamEncodedPayload payload,
-        boolean compressed,
-        ZLinkStreamActorRegistry.DefaultActor actor)
-        implements ZLinkStreamSendCall {
+final class ZLinkStreamConnectorSendCall implements ZLinkStreamSendCall {
+    private final DefaultZLinkStreamConnector connector;
+    private ZLinkStreamEncodedPayload payload;
+    private boolean compressed;
+    private final ZLinkStreamActorRegistry.DefaultActor actor;
+    private final ZLinkStreamCallSubmission submission = new ZLinkStreamCallSubmission();
+
+    ZLinkStreamConnectorSendCall(
+            DefaultZLinkStreamConnector connector,
+            ZLinkStreamEncodedPayload payload,
+            boolean compressed,
+            ZLinkStreamActorRegistry.DefaultActor actor) {
+        this.connector = connector;
+        this.payload = payload;
+        this.compressed = compressed;
+        this.actor = actor;
+    }
+
     ZLinkStreamConnectorSendCall(
             DefaultZLinkStreamConnector connector,
             ZLinkStreamEncodedPayload payload,
@@ -23,8 +36,8 @@ record ZLinkStreamConnectorSendCall(
 
     @Override
     public ZLinkStreamSendCall packetName(String name) {
-        return new ZLinkStreamConnectorSendCall(
-                connector, ZLinkStreamCallPayload.withPacketName(payload, name), compressed, actor);
+        payload = ZLinkStreamCallPayload.withPacketName(payload, name);
+        return this;
     }
 
     @Override
@@ -36,35 +49,46 @@ record ZLinkStreamConnectorSendCall(
 
     @Override
     public ZLinkStreamSendCall metadata(Map<String, String> metadata) {
-        return new ZLinkStreamConnectorSendCall(
-                connector,
-                new ZLinkStreamEncodedPayload(
-                        payload.packetName(),
-                        payload.payload(),
-                        Map.copyOf(Objects.requireNonNull(metadata, "metadata")),
-                        payload.codec()),
-                compressed,
-                actor);
+        payload = ZLinkStreamCallPayload.withMetadata(payload, metadata);
+        return this;
     }
 
     @Override
     public ZLinkStreamSendCall compress() {
-        return new ZLinkStreamConnectorSendCall(connector, payload, true, actor);
+        compressed = true;
+        return this;
     }
 
     @Override
     public CompletionStage<Void> submit() {
+        if (!submission.tryClaim()) {
+            return ZLinkStreamCallSubmission.duplicate();
+        }
         return connector.submit(payload, compressed, actor);
     }
 }
 
-record ZLinkStreamConnectorRequestCall(
-        DefaultZLinkStreamConnector connector,
-        ZLinkStreamEncodedPayload payload,
-        Duration timeout,
-        boolean compressed,
-        ZLinkStreamActorRegistry.DefaultActor actor)
-        implements ZLinkStreamRequestCall {
+final class ZLinkStreamConnectorRequestCall implements ZLinkStreamRequestCall {
+    private final DefaultZLinkStreamConnector connector;
+    private ZLinkStreamEncodedPayload payload;
+    private Duration timeout;
+    private boolean compressed;
+    private final ZLinkStreamActorRegistry.DefaultActor actor;
+    private final ZLinkStreamCallSubmission submission = new ZLinkStreamCallSubmission();
+
+    ZLinkStreamConnectorRequestCall(
+            DefaultZLinkStreamConnector connector,
+            ZLinkStreamEncodedPayload payload,
+            Duration timeout,
+            boolean compressed,
+            ZLinkStreamActorRegistry.DefaultActor actor) {
+        this.connector = connector;
+        this.payload = payload;
+        this.timeout = timeout;
+        this.compressed = compressed;
+        this.actor = actor;
+    }
+
     ZLinkStreamConnectorRequestCall(
             DefaultZLinkStreamConnector connector,
             ZLinkStreamEncodedPayload payload,
@@ -75,12 +99,8 @@ record ZLinkStreamConnectorRequestCall(
 
     @Override
     public ZLinkStreamRequestCall packetName(String name) {
-        return new ZLinkStreamConnectorRequestCall(
-                connector,
-                ZLinkStreamCallPayload.withPacketName(payload, name),
-                timeout,
-                compressed,
-                actor);
+        payload = ZLinkStreamCallPayload.withPacketName(payload, name);
+        return this;
     }
 
     @Override
@@ -92,31 +112,28 @@ record ZLinkStreamConnectorRequestCall(
 
     @Override
     public ZLinkStreamRequestCall metadata(Map<String, String> metadata) {
-        return new ZLinkStreamConnectorRequestCall(
-                connector,
-                new ZLinkStreamEncodedPayload(
-                        payload.packetName(),
-                        payload.payload(),
-                        Map.copyOf(Objects.requireNonNull(metadata, "metadata")),
-                        payload.codec()),
-                timeout,
-                compressed,
-                actor);
+        payload = ZLinkStreamCallPayload.withMetadata(payload, metadata);
+        return this;
     }
 
     @Override
     public ZLinkStreamRequestCall compress() {
-        return new ZLinkStreamConnectorRequestCall(connector, payload, timeout, true, actor);
+        compressed = true;
+        return this;
     }
 
     @Override
     public ZLinkStreamRequestCall timeout(Duration timeout) {
         requirePositive(timeout, "timeout");
-        return new ZLinkStreamConnectorRequestCall(connector, payload, timeout, compressed, actor);
+        this.timeout = timeout;
+        return this;
     }
 
     @Override
     public CompletionStage<ZLinkStreamEncodedPayload> submit() {
+        if (!submission.tryClaim()) {
+            return ZLinkStreamCallSubmission.duplicate();
+        }
         return connector.submitRequest(payload, timeout, compressed, actor);
     }
 
@@ -128,6 +145,7 @@ record ZLinkStreamConnectorRequestCall(
             throw ZLinkStreamException.configurationError(
                     "typed stream reply API requires ZLinkStreamConnectorOptions.typedCodec");
         }
+        String requestName = payload.packetName();
         CompletionStage<ZLinkStreamEncodedPayload> source = submit();
         CompletableFuture<TReply> result = new CompletableFuture<>();
         source.whenComplete(
@@ -137,7 +155,7 @@ record ZLinkStreamConnectorRequestCall(
                         return;
                     }
                     try {
-                        result.complete(decodeReply(codec, replyType, reply));
+                        result.complete(decodeReply(codec, replyType, reply, requestName));
                     } catch (Throwable failure) {
                         result.completeExceptionally(failure);
                     } finally {
@@ -154,7 +172,10 @@ record ZLinkStreamConnectorRequestCall(
     }
 
     private <TReply> TReply decodeReply(
-            ZLinkStreamTypedCodec codec, Class<TReply> replyType, ZLinkStreamEncodedPayload reply) {
+            ZLinkStreamTypedCodec codec,
+            Class<TReply> replyType,
+            ZLinkStreamEncodedPayload reply,
+            String requestName) {
         try {
             return codec.decode(reply, replyType);
         } catch (RuntimeException ex) {
@@ -164,7 +185,7 @@ record ZLinkStreamConnectorRequestCall(
             throw ZLinkStreamException.of(
                     ZLinkStreamErrorCode.FRAME_DECODE_FAILED,
                     "failed to decode stream reply request="
-                            + payload.packetName()
+                            + requestName
                             + " reply="
                             + reply.packetName()
                             + " as "
@@ -197,6 +218,15 @@ final class ZLinkStreamCallPayload {
                 payload.codec());
     }
 
+    static ZLinkStreamEncodedPayload withMetadata(
+            ZLinkStreamEncodedPayload payload, Map<String, String> metadata) {
+        return new ZLinkStreamEncodedPayload(
+                payload.packetName(),
+                payload.payload(),
+                Map.copyOf(Objects.requireNonNull(metadata, "metadata")),
+                payload.codec());
+    }
+
     static ZLinkStreamEncodedPayload encodeTyped(
             ZLinkStreamConnector connector, Object payload, String explicitName) {
         String name =
@@ -204,5 +234,19 @@ final class ZLinkStreamCallPayload {
                         ? connector.options().nameResolver().resolve(payload.getClass())
                         : explicitName;
         return connector.options().typedCodec().encode(name, payload);
+    }
+}
+
+final class ZLinkStreamCallSubmission {
+    private final AtomicBoolean submitted = new AtomicBoolean();
+
+    boolean tryClaim() {
+        return submitted.compareAndSet(false, true);
+    }
+
+    static <T> CompletionStage<T> duplicate() {
+        return CompletableFuture.failedFuture(
+                ZLinkStreamException.validationFailed(
+                        "Builder instances can be executed only once."));
     }
 }
