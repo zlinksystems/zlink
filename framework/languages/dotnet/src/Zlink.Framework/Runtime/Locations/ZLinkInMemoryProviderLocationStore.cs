@@ -186,7 +186,7 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
                 snapshot = new Snapshot(
                     _entries
                         .Where(pair => pair.Key.Value.StartsWith(prefix, StringComparison.Ordinal))
-                        .OrderBy(static pair => pair.Key.Value, StringComparer.Ordinal)
+                        .OrderBy(static pair => pair.Key.Value, ZLinkUtf8ByteComparer.Instance)
                         .Select(pair => new KeyValuePair<ZLinkStoreKey, ZLinkStoreValue>(
                             pair.Key,
                             ToValue(pair.Value, now)

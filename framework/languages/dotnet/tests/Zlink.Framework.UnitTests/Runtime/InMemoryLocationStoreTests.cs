@@ -1,4 +1,5 @@
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Tests;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -7,6 +8,10 @@ public sealed class InMemoryLocationStoreTests
     private const string OwnerA = "owner-a";
     private const string OwnerB = "owner-b";
     private static readonly TimeSpan LeaseTtl = TimeSpan.FromSeconds(15);
+
+    [Fact]
+    public Task ProviderScanReturnsKeysInUtf8ByteOrder() =>
+        ProviderSpiContract.VerifyScanKeyOrderAsync(new ZLinkInMemoryProviderLocationStore());
 
     [Fact]
     public async Task EmptyCreationRequestExistsUntilAbort()
