@@ -31,6 +31,37 @@ final class ZLinkStateLaneTest {
     private static final int COMPLETION_TIMEOUT_SECONDS = 1;
 
     @Test
+    void submittedTurnPublishesOnlyAfterReleasingTheLane() throws Exception {
+        var lane = new ZLinkStateLane(Runnable::run);
+        var work = new CompletableFuture<Void>();
+        var submitted = lane.submitTurn(() -> work, false);
+        assertFalse(submitted.toCompletableFuture().isDone());
+        var released =
+                submitted.thenApply(ignored -> lane.closeAsync().toCompletableFuture().isDone());
+        work.complete(null);
+        assertTrue(
+                released.toCompletableFuture()
+                        .get(POOL_OCCUPATION_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void cancellingSubmittedTurnObservationLeavesTurnAndFifoIntact() throws Exception {
+        var lane = new ZLinkStateLane(Runnable::run);
+        var work = new CompletableFuture<String>();
+        var submitted = lane.submitTurn(() -> work, true);
+        var following = lane.submitTurn(() -> CompletableFuture.completedFuture("next"), true);
+        assertTrue(submitted.toCompletableFuture().cancel(false));
+        assertFalse(work.isDone());
+        assertFalse(following.toCompletableFuture().isDone());
+        work.complete("first");
+        assertEquals(
+                "next",
+                following
+                        .toCompletableFuture()
+                        .get(POOL_OCCUPATION_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+    }
+
+    @Test
     void idleSynchronousTurnsAllocateNoPrivateCompletion() {
         var lane = new ZLinkStateLane(Runnable::run);
         java.util.function.Supplier<Object> work = () -> null;

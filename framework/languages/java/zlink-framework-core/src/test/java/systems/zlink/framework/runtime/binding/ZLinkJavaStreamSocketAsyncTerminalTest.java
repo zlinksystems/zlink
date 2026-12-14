@@ -59,6 +59,50 @@ import java.util.function.BiConsumer;
 
 final class ZLinkJavaStreamSocketAsyncTerminalTest {
     @Test
+    void sendAfterSocketCloseIsAnImmediateInvalidOperation() {
+        var rid = RoutingId.from("closed-peer");
+        try (var context = Zlink.createContext();
+                var stream = new ZLinkJavaStreamSocket(context.createStreamSocket(), null);
+                var payload = Message.from("payload")) {
+            stream.close();
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () ->
+                            stream.sendAsync(
+                                    rid,
+                                    streamHeader(ZLinkStreamMessageKind.SEND, "push"),
+                                    List.of(payload)));
+        }
+    }
+
+    @Test
+    void command54AfterSocketCloseIsAnImmediateInvalidOperation() {
+        var rid = RoutingId.from("closed-peer");
+        try (var context = Zlink.createContext();
+                var stream = new ZLinkJavaStreamSocket(context.createStreamSocket(), null)) {
+            stream.close();
+
+            // 07-framework-error-model §3: a closed handle is the language invalid-operation
+            // error at the call site, never a remote error reply.
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> stream.disconnectBoundSessionPeerAsync(rid, 1));
+        }
+    }
+
+    @Test
+    void queuedPermitTerminationProjectsToShuttingDown() {
+        var failure =
+                ZLinkJavaRawMeshNode.requestFailure(
+                        new ZlinkSubmitException(SubmitResult.TERMINATED));
+
+        assertEquals(
+                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                ((systems.zlink.framework.errors.ZLinkFrameworkException) failure).kind());
+    }
+
+    @Test
     void unreliableBoundPushWithoutCoreRouteIsUnavailable() {
         try (var context = Zlink.createContext();
                 var stream = new ZLinkJavaStreamSocket(context.createStreamSocket(), null);
@@ -286,19 +330,17 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
     }
 
     private static final class ScanCountingRegistry
-            extends ConcurrentHashMap<RoutingId, ZLinkJavaStreamSocket.SessionBindingEgress> {
+            extends ConcurrentHashMap<RoutingId, RidEgress.Queue> {
         private int scannedEntries;
 
         @Override
-        public Set<Map.Entry<RoutingId, ZLinkJavaStreamSocket.SessionBindingEgress>> entrySet() {
+        public Set<Map.Entry<RoutingId, RidEgress.Queue>> entrySet() {
             scannedEntries += size();
             return super.entrySet();
         }
 
         @Override
-        public void forEach(
-                BiConsumer<? super RoutingId, ? super ZLinkJavaStreamSocket.SessionBindingEgress>
-                        action) {
+        public void forEach(BiConsumer<? super RoutingId, ? super RidEgress.Queue> action) {
             scannedEntries += size();
             super.forEach(action);
         }

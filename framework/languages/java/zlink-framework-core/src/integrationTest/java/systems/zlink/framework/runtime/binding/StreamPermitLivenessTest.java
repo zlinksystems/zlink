@@ -84,6 +84,7 @@ import javax.net.ssl.TrustManagerFactory;
 final class StreamPermitLivenessTest {
     private static final Duration INTERVAL = Duration.ofMillis(200);
     private static final Duration HEARTBEAT = Duration.ofMillis(1000);
+    private static final Duration FIXTURE_WAIT = Duration.ofSeconds(5);
     private static final Duration IDLE = Duration.ofMillis(450);
     private static final Path CERTS = Path.of("../../../../bindings/java/tests/certs");
     private static final String PING = ZLinkStreamHeader.HEARTBEAT_PING.name();
@@ -133,7 +134,6 @@ final class StreamPermitLivenessTest {
 
     @Test
     void blockedFirstBoundDoesNotDelayAnotherPeersDataOrServerPing() throws Exception {
-        var fixtureWait = HEARTBEAT.plus(INTERVAL);
         var entered = new CompletableFuture<Void>();
         var release = new CompletableFuture<Void>();
         var dataAdmitted = new CompletableFuture<Void>();
@@ -220,7 +220,7 @@ final class StreamPermitLivenessTest {
                             backend, registration, context, clock::now, clock.scheduler);
             try (AutoCloseable stop = () -> runtime.closeAsync().toCompletableFuture().join()) {
                 runtime.start();
-                var stream = installed.get(fixtureWait.toMillis(), TimeUnit.MILLISECONDS);
+                var stream = installed.get(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
                 var endpoint =
                         URI.create(
                                 runtime.boundListenerEndpoint(
@@ -231,16 +231,14 @@ final class StreamPermitLivenessTest {
                         var generation = Message.from(ZLinkStreamActorControl.generation(1, 1));
                         var body = Message.from("data")) {
                     a.openSession();
-                    var ridA = peers.poll(fixtureWait.toMillis(), TimeUnit.MILLISECONDS);
+                    var ridA = peers.poll(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
                     assertNotNull(ridA);
                     actorPeer.set(ridA);
                     b.openSession();
-                    var ridB = peers.poll(fixtureWait.toMillis(), TimeUnit.MILLISECONDS);
+                    var ridB = peers.poll(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
                     assertNotNull(ridB);
                     assertNotEquals(ridA, ridB);
-                    await(
-                            () -> clock.scheduler.hasTimerDueAt(INTERVAL.toNanos()),
-                            fixtureWait);
+                    await(() -> clock.scheduler.hasTimerDueAt(INTERVAL.toNanos()), FIXTURE_WAIT);
 
                     var controls =
                             CompletableFuture.supplyAsync(
@@ -262,7 +260,7 @@ final class StreamPermitLivenessTest {
                     CompletableFuture<Void> otherData = null;
                     CompletableFuture<Void> heartbeat = null;
                     try {
-                        entered.get(fixtureWait.toMillis(), TimeUnit.MILLISECONDS);
+                        entered.get(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
                         var actorRegistration =
                                 CompletableFuture.supplyAsync(
                                         () ->
@@ -291,27 +289,34 @@ final class StreamPermitLivenessTest {
                                         () -> clock.advanceTo(INTERVAL.toNanos()),
                                         Thread::startVirtualThread);
                         assertAll(
-                                () -> dataAdmitted.get(fixtureWait.toMillis(), TimeUnit.MILLISECONDS),
+                                () ->
+                                        dataAdmitted.get(
+                                                FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS),
                                 () -> b.awaitPingAfterData("other-data"),
                                 () ->
                                         assertFalse(
                                                 actorRegistration
-                                                        .get(fixtureWait.toMillis(), TimeUnit.MILLISECONDS)
+                                                        .get(
+                                                                FIXTURE_WAIT.toMillis(),
+                                                                TimeUnit.MILLISECONDS)
                                                         .toCompletableFuture()
                                                         .isDone()));
                     } finally {
                         release.complete(null);
-                        controls.get(fixtureWait.toMillis(), TimeUnit.MILLISECONDS);
-                        if (actorData != null) actorData.get(fixtureWait.toMillis(), TimeUnit.MILLISECONDS);
-                        if (otherData != null) otherData.get(fixtureWait.toMillis(), TimeUnit.MILLISECONDS);
-                        if (heartbeat != null) heartbeat.get(fixtureWait.toMillis(), TimeUnit.MILLISECONDS);
-                        assertEquals(
-                                List.of(
-                                        ZLinkStreamActorControl.BOUND,
-                                        ZLinkStreamActorControl.GENERATION,
-                                        "actor-data"),
-                                admissions);
+                        controls.get(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+                        if (actorData != null)
+                            actorData.get(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+                        if (otherData != null)
+                            otherData.get(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+                        if (heartbeat != null)
+                            heartbeat.get(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
                     }
+                    assertEquals(
+                            List.of(
+                                    ZLinkStreamActorControl.BOUND,
+                                    ZLinkStreamActorControl.GENERATION,
+                                    "actor-data"),
+                            admissions);
                 }
             }
         }
@@ -796,9 +801,19 @@ final class StreamPermitLivenessTest {
         }
 
         void awaitPingAfterData(String dataName) throws InterruptedException {
-            String name = frames.poll(HEARTBEAT.plus(INTERVAL).toMillis(), TimeUnit.MILLISECONDS);
-            if (dataName.equals(name)) name = frames.poll(HEARTBEAT.plus(INTERVAL).toMillis(), TimeUnit.MILLISECONDS);
-            assertEquals(PING, name, "expected server heartbeat ping while A is blocked");
+            long deadline = System.nanoTime() + FIXTURE_WAIT.toNanos();
+            String first = frames.poll(FIXTURE_WAIT.toNanos(), TimeUnit.NANOSECONDS);
+            boolean dataFirst = dataName.equals(first);
+            if (!dataFirst) {
+                assertEquals(PING, first, "expected server heartbeat ping while A is blocked");
+            }
+            String second =
+                    frames.poll(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+            if (dataFirst) {
+                assertEquals(PING, second, "expected server heartbeat ping while A is blocked");
+            } else {
+                assertEquals(dataName, second, "expected B to receive its data while A is blocked");
+            }
         }
 
         void awaitPing() throws InterruptedException {

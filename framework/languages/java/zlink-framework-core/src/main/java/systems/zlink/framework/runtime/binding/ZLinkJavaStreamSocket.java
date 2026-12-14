@@ -44,13 +44,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
-import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -72,8 +71,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     private int disconnectedRouteId;
     private final BoundSessionLifecycle boundSessionLifecycle;
     private final Map<BindingKey, SessionBinding> bindings = new ConcurrentHashMap<>();
-    // Each RID has one ordered STREAM submission queue shared by every Actor slot.
-    private final Map<RoutingId, SessionBindingEgress> bindingEgressLanes;
+    private final RidEgress ridEgress;
     private final AtomicLong nextBoundSessionSequence = new AtomicLong(1);
     private final AtomicLong nextBoundSessionRequestSequence = new AtomicLong(1);
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -130,8 +128,27 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             StreamSocket socket,
             ZLinkStateLane stateLane,
             FrameworkStreamOperations.Access streamAdmission,
-            Map<RoutingId, SessionBindingEgress> bindingEgressRegistry) {
+            Map<RoutingId, RidEgress.Queue> bindingEgressRegistry) {
         this(socket, null, null, null, stateLane, streamAdmission, null, bindingEgressRegistry);
+    }
+
+    ZLinkJavaStreamSocket(
+            StreamSocket socket,
+            ZLinkStateLane stateLane,
+            FrameworkStreamOperations.Access streamAdmission,
+            Map<RoutingId, RidEgress.Queue> bindingEgressRegistry,
+            Executor egressExecutor) {
+        this(
+                socket,
+                null,
+                null,
+                null,
+                stateLane,
+                streamAdmission,
+                null,
+                bindingEgressRegistry,
+                () -> ZLinkJavaSocketReceivePoller.wakeable(socket),
+                egressExecutor);
     }
 
     ZLinkJavaStreamSocket(
@@ -148,7 +165,8 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                 streamAdmission,
                 null,
                 new ConcurrentHashMap<>(),
-                () -> receivePoller);
+                () -> receivePoller,
+                ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private ZLinkJavaStreamSocket(
@@ -210,7 +228,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             ZLinkStateLane stateLane,
             FrameworkStreamOperations.Access streamAdmission,
             ZLinkTelemetryOwner.Host telemetryHost,
-            Map<RoutingId, SessionBindingEgress> bindingEgressLanes) {
+            Map<RoutingId, RidEgress.Queue> bindingEgressRegistry) {
         this(
                 socket,
                 meshNode,
@@ -219,8 +237,9 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                 stateLane,
                 streamAdmission,
                 telemetryHost,
-                bindingEgressLanes,
-                () -> ZLinkJavaSocketReceivePoller.wakeable(socket));
+                bindingEgressRegistry,
+                () -> ZLinkJavaSocketReceivePoller.wakeable(socket),
+                ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private ZLinkJavaStreamSocket(
@@ -231,9 +250,9 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             ZLinkStateLane stateLane,
             FrameworkStreamOperations.Access streamAdmission,
             ZLinkTelemetryOwner.Host telemetryHost,
-            Map<RoutingId, SessionBindingEgress> bindingEgressLanes,
-            Supplier<ZLinkJavaSocketReceivePoller> receivePoller) {
-        this.bindingEgressLanes = Objects.requireNonNull(bindingEgressLanes, "bindingEgressLanes");
+            Map<RoutingId, RidEgress.Queue> bindingEgressRegistry,
+            Supplier<ZLinkJavaSocketReceivePoller> receivePoller,
+            Executor egressExecutor) {
         this.telemetryHost = telemetryHost;
         this.socket = socket;
         this.streamAdmission = Objects.requireNonNull(streamAdmission, "streamAdmission");
@@ -243,9 +262,17 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         this.boundSessionLifecycle = boundSessionLifecycle;
         this.receivePoller = Objects.requireNonNull(receivePoller.get(), "receivePoller");
         this.stateLane = Objects.requireNonNull(stateLane, "stateLane");
+        this.ridEgress =
+                new RidEgress(
+                        stateLane,
+                        routeWaiters,
+                        routes,
+                        closed,
+                        Objects.requireNonNull(bindingEgressRegistry, "bindingEgressRegistry"),
+                        egressExecutor);
     }
 
-    private <T> T inStateLane(java.util.function.Supplier<T> work) {
+    private <T> T inStateLane(Supplier<T> work) {
         return stateLane.awaitTurn(work);
     }
 
@@ -363,7 +390,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     public void disconnectPeer(RoutingId routingId) {
         inStateLane(
                 () -> {
-                    retireBindingEgressLanes(routingId);
+                    ridEgress.retire(routingId);
                     // Route removal completes this peer's pending sends.
                     socket.disconnectRid(routingId);
                     return null;
@@ -379,35 +406,17 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     @Override
     public CompletionStage<Void> disconnectBoundSessionPeerAsync(
             RoutingId routingId, int actorSlot, BooleanSupplier requestPending) {
-        return submitEgress(
-                routingId, null, new Disconnect(routingId, actorSlot, requestPending), () -> {});
-    }
-
-    private final class Disconnect implements Supplier<CompletionStage<Void>> {
-        private final RoutingId rid;
-        private final int actorSlot;
-        private final BooleanSupplier requestPending;
-
-        private Disconnect(RoutingId rid, int actorSlot, BooleanSupplier requestPending) {
-            this.rid = rid;
-            this.actorSlot = actorSlot;
-            this.requestPending = requestPending;
-        }
-
-        @Override
-        public CompletionStage<Void> get() {
-            if (!requestPending.getAsBoolean()) return CompletableFuture.completedFuture(null);
-            return stateLane.runAsync(
-                    () -> {
-                        checkOpenForSend();
-                        try {
-                            socket.disconnectRid(rid);
-                        } catch (ZlinkConnectException failure) {
-                            if (failure.getResult() != ConnectResult.NOT_FOUND) throw failure;
-                        }
-                        return null;
-                    });
-        }
+        return ridEgress.disconnect(
+                routingId,
+                actorSlot,
+                requestPending,
+                () -> {
+                    try {
+                        socket.disconnectRid(routingId);
+                    } catch (ZlinkConnectException failure) {
+                        if (failure.getResult() != ConnectResult.NOT_FOUND) throw failure;
+                    }
+                });
     }
 
     @Override
@@ -451,7 +460,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             if (previous != null
                     && failure == null
                     && (previous.isCompletedExceptionally()
-                            || previous.join() != reported.join())) {
+                            || previous.getNow(null) != reported.getNow(null))) {
                 return new IllegalStateException(
                         "STREAM connection "
                                 + routingId
@@ -506,7 +515,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     private CompletableFuture<Boolean> detachRoute(RoutingId routingId) {
         synchronized (routeWaiters) {
             observeDisconnectedRouteId(routingId);
-            retireBindingEgressLanes(routingId);
+            ridEgress.retire(routingId);
             routes.remove(routingId);
             return routeWaiters.remove(routingId);
         }
@@ -662,7 +671,8 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
     @Override
     public boolean sendBoundSessionPush(RoutingId routingId, List<Message> parts, SendFlags flags) {
-        return submitSyncEgress(routingId, 0, () -> sendBoundSessionPushNow(routingId, parts, flags));
+        return submitSyncEgress(
+                routingId, 0, () -> sendBoundSessionPushNow(routingId, parts, flags));
     }
 
     @Override
@@ -785,8 +795,9 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                                     .orElseThrow(
                                             () ->
                                                     new IllegalStateException(
-                                                            "STREAM unreliable send before Core reported the"
-                                                                    + " connection; its route is not known."));
+                                                            "STREAM unreliable send before Core"
+                                                                    + " reported the connection; its"
+                                                                    + " route is not known."));
             frame =
                     ZLinkJavaStreamFraming.frame(
                             route == ZLinkStreamRoute.BYTE_STREAM
@@ -846,31 +857,13 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             boundFrame.close();
             throw failure;
         }
-        var first = new ZLinkStateLane.ExternalWork<>(() -> sendFrame(rid, boundFrame));
-        var second = new ZLinkStateLane.ExternalWork<>(() -> sendFrame(rid, generationFrame));
-        List<EgressTurn<CompletionStage<Void>>> turns;
-        try {
-            turns = stateLane.awaitRegistrationTurn(
-                    () -> {
-                        var session = egressSession(rid, null);
-                        var route = routes.get(rid);
-                        session.lane.enqueueExternalWork(first, second);
-                        return List.of(
-                                registeredEgress(rid, session, route, first),
-                                new EgressTurn<>(rid, session, route, second, null));
-                    });
-        } catch (RuntimeException | Error failure) {
-            try {
-                Message.closeAll(List.of(boundFrame, generationFrame));
-            } catch (RuntimeException | Error cleanupFailure) {
-                if (cleanupFailure != failure) failure.addSuppressed(cleanupFailure);
-            }
-            throw failure;
-        }
-        return startEgress(turns.getFirst(), boundFrame::close, null)
-                .handle((ignored, failure) -> failure)
-                .thenCompose(
-                        failure -> startEgress(turns.getLast(), generationFrame::close, failure));
+        return ridEgress.submitPair(
+                rid,
+                () -> sendFrame(rid, boundFrame),
+                boundFrame::close,
+                () -> sendFrame(rid, generationFrame),
+                generationFrame::close,
+                () -> Message.closeAll(List.of(boundFrame, generationFrame)));
     }
 
     @Override
@@ -919,7 +912,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
     private CompletionStage<Void> submitOwnedStreamFrameAsync(
             RoutingId rid, Integer pushSlot, Message frame) {
-        return submitEgress(rid, pushSlot, () -> sendFrame(rid, frame), frame::close);
+        return ridEgress.submit(rid, pushSlot, () -> sendFrame(rid, frame), frame::close);
     }
 
     private CompletionStage<Void> sendFrame(RoutingId rid, Message frame) {
@@ -931,187 +924,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     }
 
     private boolean submitSyncEgress(RoutingId rid, Integer pushSlot, Supplier<Boolean> operation) {
-        var work = new ZLinkStateLane.ExternalWork<>(operation);
-        var turn = stateLane.awaitRegistrationTurn(() -> registerEgress(rid, pushSlot, work));
-        try {
-            ZLinkCompletionBridge.await(work);
-            return work.invoke(turn.lane(), permittedInvocation(turn));
-        } finally {
-            releaseEgress(turn);
-        }
-    }
-
-    private CompletionStage<Void> submitEgress(
-            RoutingId rid,
-            Integer pushSlot,
-            Supplier<CompletionStage<Void>> operation,
-            Runnable discard) {
-        var work = new ZLinkStateLane.ExternalWork<>(operation);
-        return submitAfterRegistration(
-                () -> registerEgress(rid, pushSlot, work),
-                turn -> startEgress(turn, discard, null),
-                discard);
-    }
-
-    private <T> CompletionStage<Void> submitAfterRegistration(
-            Supplier<T> registration,
-            Function<T, CompletionStage<Void>> operation,
-            Runnable discard) {
-        try {
-            return stateLane.runAfterTurn(registration, operation, discard);
-        } catch (RuntimeException failure) {
-            if (stateLane.isOnLane()) throw failure;
-            return CompletableFuture.failedFuture(failure);
-        }
-    }
-
-    private CompletionStage<Void> startEgress(
-            EgressTurn<CompletionStage<Void>> turn,
-            Runnable discard,
-            Throwable prerequisiteFailure) {
-        if (turn.permitted() != null) {
-            return runEgress(turn, discard, prerequisiteFailure);
-        }
-        return turn.lane()
-                .dispatchExternalTurn(turn.work(), () -> null)
-                .handle(
-                        (ignored, rejected) ->
-                                runEgress(
-                                        turn,
-                                        discard,
-                                        prerequisiteFailure == null ? rejected : prerequisiteFailure))
-                .thenCompose(terminal -> terminal);
-    }
-
-    private CompletionStage<Void> runEgress(
-            EgressTurn<CompletionStage<Void>> turn, Runnable discard, Throwable prevented) {
-        CompletableFuture<Void> terminal;
-        try {
-            terminal =
-                    prevented == null
-                            ? Objects.requireNonNull(
-                                            turn.work().invoke(turn.lane(), permittedInvocation(turn)),
-                                            "egress terminal")
-                                    .toCompletableFuture()
-                            : CompletableFuture.failedFuture(prevented);
-        } catch (RuntimeException | Error failure) {
-            terminal = CompletableFuture.failedFuture(failure);
-        }
-        try {
-            discard.run();
-        } catch (RuntimeException | Error cleanupFailure) {
-            terminal = terminal.whenComplete(
-                    (ignored, failure) -> {
-                        if (failure == null) throw cleanupFailure;
-                        Throwable cause =
-                                failure instanceof CompletionException && failure.getCause() != null
-                                        ? failure.getCause()
-                                        : failure;
-                        if (cause != cleanupFailure) cause.addSuppressed(cleanupFailure);
-                    });
-        }
-        if (terminal.isDone()) {
-            releaseEgress(turn);
-            return terminal;
-        }
-        // Cancellation of the caller's view must leave the FIFO release attached.
-        return terminal.whenCompleteAsync(
-                        (ignored, failure) -> releaseEgress(turn),
-                        ZLinkExecutionSubmission.infrastructureExecutor())
-                .copy();
-    }
-
-    private <T> EgressTurn<T> registerEgress(
-            RoutingId rid, Integer pushSlot, ZLinkStateLane.ExternalWork<T> work) {
-        var session = egressSession(rid, pushSlot);
-        var route = routes.get(rid);
-        session.lane.enqueueExternalWork(work);
-        return registeredEgress(rid, session, route, work);
-    }
-
-    private SessionBindingEgress egressSession(RoutingId rid, Integer pushSlot) {
-        checkOpenForSend();
-        var session = bindingEgressLanes.computeIfAbsent(rid, ignored -> new SessionBindingEgress());
-        if (pushSlot != null
-                && session.lane.hasExternalWork(
-                        work ->
-                                work instanceof Disconnect disconnect
-                                        && disconnect.actorSlot == pushSlot)) {
-            throw new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
-        }
-        return session;
-    }
-
-    private <T> EgressTurn<T> registeredEgress(
-            RoutingId rid,
-            SessionBindingEgress session,
-            CompletableFuture<ZLinkStreamRoute> route,
-            ZLinkStateLane.ExternalWork<T> work) {
-        Supplier<T> permitted =
-                work.isDone() ? permitEgress(rid, route, work) : null;
-        return new EgressTurn<>(rid, session, route, work, permitted);
-    }
-
-    private <T> Supplier<T> permittedInvocation(EgressTurn<T> turn) {
-        if (turn.permitted() != null) return turn.permitted();
-        return inStateLane(() -> permitEgress(turn.rid(), turn.route(), turn.work()));
-    }
-
-    private <T> Supplier<T> permitEgress(
-            RoutingId rid,
-            CompletableFuture<ZLinkStreamRoute> route,
-            ZLinkStateLane.ExternalWork<T> work) {
-        if (work.invocation() instanceof Disconnect) return work.invocation();
-        try {
-            checkOpenForSend();
-            // Core decides sends registered before the first route observation.
-            if (route != null && routes.get(rid) != route) {
-                throw new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
-            }
-            return work.takeInvocation();
-        } catch (RuntimeException failure) {
-            return () -> {
-                throw failure;
-            };
-        }
-    }
-
-    private void checkOpenForSend() {
-        if (closed.get()) throw new ZlinkSubmitException(SubmitResult.TERMINATED);
-    }
-
-    private void releaseEgress(EgressTurn<?> turn) {
-        turn.lane().releaseExternalWork();
-        if (routes.containsKey(turn.rid())) return;
-        inStateLane(
-                () -> {
-                    // READY/DISCONNECTED update routes under the existing route lock.
-                    synchronized (routeWaiters) {
-                        if (bindingEgressLanes.get(turn.rid()) == turn.session()
-                                && !routes.containsKey(turn.rid())
-                                && turn.lane().isIdle()) {
-                            bindingEgressLanes.remove(turn.rid(), turn.session());
-                        }
-                    }
-                    return null;
-                });
-    }
-
-    private void retireBindingEgressLanes(RoutingId routingId) {
-        var session = bindingEgressLanes.get(routingId);
-        if (session != null) {
-            session.lane
-                    .closeAsync()
-                    .whenComplete(
-                            (ignored, failure) -> bindingEgressLanes.remove(routingId, session));
-        }
-    }
-
-    private void closeSessionBindingEgress(RoutingId routingId) {
-        var session = bindingEgressLanes.remove(routingId);
-        if (session != null) {
-            session.lane.closeAsync();
-        }
+        return ridEgress.submitSync(rid, pushSlot, operation);
     }
 
     @Override
@@ -1347,43 +1160,61 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
     @Override
     public void close() {
-        ZLinkCompletionBridge.await(stateLane.postExternalDrain(this::closeAfterEgressReturns));
+        var completion =
+                ridEgress.beginClose(
+                        () -> stateLane.submitTurn(this::closeAfterEgressReturns, false));
+        ZLinkCompletionBridge.await(completion);
     }
 
     private CompletionStage<Void> closeAfterEgressReturns() {
-        var returns = new ArrayList<CompletableFuture<?>>();
-        // The socket claim excludes new start permissions while these existing
-        // invocations return independently on their own threads.
-        bindingEgressLanes.values().forEach(
-                session -> session.lane.collectStartedExternalReturn(returns));
-        var settled = CompletableFuture.allOf(returns.toArray(CompletableFuture[]::new));
+        // Keep the socket claim while the already-permitted first calls return independently.
+        var settled =
+                CompletableFuture.allOf(
+                        ridEgress.startedReturns().toArray(CompletableFuture[]::new));
         if (settled.isDone()) {
             closeOnLane();
             return CompletableFuture.completedFuture(null);
         }
-        return settled.handleAsync(
-                (ignored, failure) -> {
-                    closeOnLane();
-                    return null;
-                },
-                stateLane.continueTurnOn(ZLinkExecutionSubmission.infrastructureExecutor()));
+        var result = new CompletableFuture<Void>();
+        var resume =
+                ZLinkStateLane.propagateCurrent(
+                        command ->
+                                settled.whenComplete(
+                                        (ignored, failure) -> {
+                                            try {
+                                                ZLinkExecutionSubmission.infrastructureExecutor()
+                                                        .execute(command);
+                                            } catch (RuntimeException rejected) {
+                                                result.completeExceptionally(rejected);
+                                            }
+                                        }));
+        resume.execute(
+                () -> {
+                    try {
+                        closeOnLane();
+                        result.complete(null);
+                    } catch (RuntimeException | Error failure) {
+                        result.completeExceptionally(failure);
+                    }
+                });
+        return result;
     }
 
     private void closeOnLane() {
         if (closed.get()) {
             return;
         }
-        // Binding close completes pending sends while their egress lanes are still draining.
+        // Binding close completes pending sends while their RID queues are still draining.
         socket.close();
         closed.set(true);
         Map<RoutingId, CompletableFuture<Boolean>> waiting;
         synchronized (routeWaiters) {
             routes.clear();
+            ridEgress.clear();
             waiting = new HashMap<>(routeWaiters);
             routeWaiters.clear();
         }
         waiting.forEach((rid, ready) -> ready.completeExceptionally(routeDisconnected(rid)));
-        bindingEgressLanes.forEach((rid, ignored) -> closeSessionBindingEgress(rid));
         receivePoller.close();
         closeMonitor();
     }
@@ -1558,21 +1389,6 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     }
 
     private record BindingKey(RoutingId sessionRid, String actorId) {}
-
-    private record EgressTurn<T>(
-            RoutingId rid,
-            SessionBindingEgress session,
-            CompletableFuture<ZLinkStreamRoute> route,
-            ZLinkStateLane.ExternalWork<T> work,
-            Supplier<T> permitted) {
-        ZLinkStateLane lane() {
-            return session.lane;
-        }
-    }
-
-    final class SessionBindingEgress {
-        private final ZLinkStateLane lane = stateLane.newSiblingLane();
-    }
 
     private record SessionBinding(
             ZLinkBackendActorRef actor,

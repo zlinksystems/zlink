@@ -124,8 +124,7 @@ final class ZLinkSessionActorRebindStreamOrderTest {
                     var session =
                             new ZLinkSessionActorsRuntime(
                                     spots,
-                                    observeReplacementRegistration(
-                                            stream, replacementRegistered),
+                                    observeReplacementRegistration(stream, replacementRegistered),
                                     rid,
                                     null,
                                     new ZLinkStringMessageSerializer(),
@@ -177,12 +176,18 @@ final class ZLinkSessionActorRebindStreamOrderTest {
                             assertFalse(oldPush.toCompletableFuture().isDone());
                             try (var other = new Socket(endpoint.getHost(), endpoint.getPort())) {
                                 other.setSoTimeout((int) TIMEOUT.toMillis());
-                                var otherRid = ready.poll(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+                                var otherRid =
+                                        ready.poll(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
                                 assertNotNull(otherRid);
-                                assertTrue(stream.send(
-                                        otherRid, probeHeader, List.of(unslotted), SendFlags.DONT_WAIT));
+                                assertTrue(
+                                        stream.send(
+                                                otherRid,
+                                                probeHeader,
+                                                List.of(unslotted),
+                                                SendFlags.DONT_WAIT));
                                 assertEquals(
-                                        "lane-probe", readSkippingHeartbeatPings(other).header().name());
+                                        "lane-probe",
+                                        readSkippingHeartbeatPings(other).header().name());
                             }
                             var unslottedPush =
                                     stream.sendAsync(
@@ -196,7 +201,8 @@ final class ZLinkSessionActorRebindStreamOrderTest {
                             var pending = session.bind(ref(next));
                             await(replacementRegistered);
                             bindWaitedForOldSlot = !pending.toCompletableFuture().isDone();
-                            assertFalse(replacementBeforeGate.isDone(),
+                            assertFalse(
+                                    replacementBeforeGate.isDone(),
                                     "replacement BOUND reached Core while the old slot was held");
                             releaseOldSlot.complete(null);
                             replacement = await(pending);

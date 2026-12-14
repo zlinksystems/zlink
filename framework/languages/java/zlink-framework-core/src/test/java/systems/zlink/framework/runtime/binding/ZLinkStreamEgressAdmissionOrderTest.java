@@ -7,21 +7,22 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
+import systems.zlink.contracts.errors.CloseResult;
+import systems.zlink.contracts.errors.ConnectResult;
 import systems.zlink.contracts.errors.ZlinkCloseException;
 import systems.zlink.contracts.errors.ZlinkConfigException;
+import systems.zlink.contracts.errors.ZlinkConnectException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
-import systems.zlink.contracts.errors.CloseResult;
-import systems.zlink.contracts.sockets.SendFlags;
-import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.contracts.eventing.MonitorEventType;
-import systems.zlink.contracts.eventing.Poller;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.SendOperation;
 import systems.zlink.contracts.messaging.SendSubmitOperation;
+import systems.zlink.contracts.sockets.RequestResult;
+import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.contracts.sockets.StreamSocket;
-import systems.zlink.runtime.framework.FrameworkStreamOperations;
-import systems.zlink.runtime.nativeapi.InternalAccess;
-import systems.zlink.runtime.nativeapi.NativeMessage;
+import systems.zlink.contracts.sockets.SubmitResult;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLaneTestAccess;
 import systems.zlink.framework.runtime.streams.ZLinkStreamActorControl;
@@ -30,6 +31,9 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+import systems.zlink.runtime.framework.FrameworkStreamOperations;
+import systems.zlink.runtime.nativeapi.InternalAccess;
+import systems.zlink.runtime.nativeapi.NativeMessage;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -53,6 +57,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 final class ZLinkStreamEgressAdmissionOrderTest {
+    private static final Duration FIXTURE_WAIT = Duration.ofSeconds(5);
+
     @Test
     void inlineEgressStartsBoundAfterSocketTurnReturns() throws Exception {
         var owner = new ZLinkStateLane(Runnable::run);
@@ -65,9 +71,8 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                                 (socket, rid, parts, timeout) -> {
                                     if (admissionName(parts)
                                             .equals(ZLinkStreamActorControl.BOUND)) {
-                                        // A nested sibling turn can mask CURRENT. Acquiring a new
-                                        // socket turn also proves the first turn released its
-                                        // claim.
+                                        // Acquiring a fresh turn proves the socket claim
+                                        // was released before the first invocation.
                                         if (!owner.isOnLane()) owner.awaitTurn(() -> null);
                                         if (!owner.isOnLane()) turnReturned.complete(null);
                                     }
@@ -88,8 +93,7 @@ final class ZLinkStreamEgressAdmissionOrderTest {
     @Test
     void queuedBoundReturnsOnlyAfterRidRegistration() throws Exception {
         var owner = new ZLinkStateLane(Runnable::run);
-        var registry =
-                new ConcurrentHashMap<RoutingId, ZLinkJavaStreamSocket.SessionBindingEgress>();
+        var registry = new ConcurrentHashMap<RoutingId, RidEgress.Queue>();
         var busy = new CompletableFuture<Void>();
         var admitted = new CompletableFuture<Void>();
         var boundEntered = new CompletableFuture<Void>();
@@ -116,7 +120,8 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                             () -> admitBound(stream, rid, 1), Thread::startVirtualThread);
             try {
                 awaitQueuedTurn(owner, returned);
-                assertFalse(returned.isDone(), "BOUND returned while only the socket turn was queued");
+                assertFalse(
+                        returned.isDone(), "BOUND returned while only the socket turn was queued");
                 busy.complete(null);
                 var terminal = returned.get(5, TimeUnit.SECONDS).toCompletableFuture();
                 assertFalse(boundEntered.isDone(), "the earlier RID head still owns the grant");
@@ -143,7 +148,8 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                                 context.createStreamSocket(),
                                 owner,
                                 (socket, rid, parts, timeout) -> {
-                                    if (admissionName(parts).equals(ZLinkStreamActorControl.BOUND)) {
+                                    if (admissionName(parts)
+                                            .equals(ZLinkStreamActorControl.BOUND)) {
                                         // Another thread must acquire the actual socket claim.
                                         CompletableFuture.runAsync(
                                                         () -> owner.awaitTurn(() -> null),
@@ -171,11 +177,16 @@ final class ZLinkStreamEgressAdmissionOrderTest {
 
     private static void awaitQueuedTurn(ZLinkStateLane owner, CompletableFuture<?> returned)
             throws Exception {
+        awaitQueuedTurns(owner, returned, 1);
+    }
+
+    private static void awaitQueuedTurns(
+            ZLinkStateLane owner, CompletableFuture<?> returned, int count) throws Exception {
         var observed =
                 CompletableFuture.runAsync(
                         () -> {
                             while (!returned.isDone()
-                                    && ZLinkStateLaneTestAccess.queuedTurnCount(owner) == 0) {
+                                    && ZLinkStateLaneTestAccess.queuedTurnCount(owner) < count) {
                                 try {
                                     Thread.sleep(1);
                                 } catch (InterruptedException interrupted) {
@@ -191,7 +202,7 @@ final class ZLinkStreamEgressAdmissionOrderTest {
             // Also stops the observer if the fixture reports a failure before registering.
             if (!observed.isDone()) returned.cancel(false);
         }
-        assertEquals(1, ZLinkStateLaneTestAccess.queuedTurnCount(owner));
+        assertEquals(count, ZLinkStateLaneTestAccess.queuedTurnCount(owner));
     }
 
     @Test
@@ -208,8 +219,10 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                                         var frame = parts.getFirst();
                                         // Invalidate the native message while its Java owner
                                         // still has to close it.
-                                        assertEquals(0, NativeMessage.messageClose(
-                                                InternalAccess.messageNativeHandle(frame)));
+                                        assertEquals(
+                                                0,
+                                                NativeMessage.messageClose(
+                                                        InternalAccess.messageNativeHandle(frame)));
                                         brokenFrame.set(frame);
                                         throw sendFailure;
                                     }
@@ -221,9 +234,10 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                 var failure =
                         assertThrows(
                                 ExecutionException.class,
-                                () -> stream.sendAsync(rid, data("broken", 0), List.of(payload))
-                                        .toCompletableFuture()
-                                        .get(5, TimeUnit.SECONDS));
+                                () ->
+                                        stream.sendAsync(rid, data("broken", 0), List.of(payload))
+                                                .toCompletableFuture()
+                                                .get(5, TimeUnit.SECONDS));
                 assertSame(sendFailure, failure.getCause());
                 assertEquals(1, sendFailure.getSuppressed().length);
                 assertInstanceOf(ZlinkConfigException.class, sendFailure.getSuppressed()[0]);
@@ -233,7 +247,9 @@ final class ZLinkStreamEgressAdmissionOrderTest {
             } finally {
                 var frame = brokenFrame.get();
                 if (frame != null) {
-                    assertEquals(0, NativeMessage.messageInit(InternalAccess.messageNativeHandle(frame)));
+                    assertEquals(
+                            0,
+                            NativeMessage.messageInit(InternalAccess.messageNativeHandle(frame)));
                     frame.close();
                 }
             }
@@ -266,7 +282,12 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                 admitted.complete(null);
                 earlier.toCompletableFuture().get(5, TimeUnit.SECONDS);
                 beforeReady.toCompletableFuture().get(5, TimeUnit.SECONDS);
-                assertEquals(List.of("earlier", "close", "before-ready"), observed);
+                // 02-session-actor-binding.ko.md:295–297 covers unbound, and 389–393
+                // covers command 54. 08-stream.ko.md:352–354 covers Core-accepted frames.
+                assertEquals(
+                        List.of("earlier", "before-ready"),
+                        observed.stream().filter(event -> !event.equals("close")).toList());
+                assertEquals(1, observed.stream().filter("close"::equals).count());
             } finally {
                 admitted.complete(null);
             }
@@ -276,7 +297,7 @@ final class ZLinkStreamEgressAdmissionOrderTest {
     @Test
     void boundAndGenerationStayAdjacentAcrossSlots() throws Exception {
         var boundTerminal = new CompletableFuture<Void>();
-        var blockBound = new java.util.concurrent.atomic.AtomicBoolean();
+        var blockBound = new AtomicBoolean();
         var observed = new CopyOnWriteArrayList<String>();
         try (var context = Zlink.createContext();
                 var stream =
@@ -405,24 +426,15 @@ final class ZLinkStreamEgressAdmissionOrderTest {
     @Test
     void rejectedQueuedDispatchReleasesTheRidFifo() throws Exception {
         var terminal = new CompletableFuture<Void>();
-        var reject = new java.util.concurrent.atomic.AtomicBoolean();
+        var reject = new AtomicBoolean();
         var submissions = new CopyOnWriteArrayList<String>();
-        var registry =
-                new ConcurrentHashMap<
-                        RoutingId, ZLinkJavaStreamSocket.SessionBindingEgress>();
+        var registry = new ConcurrentHashMap<RoutingId, RidEgress.Queue>();
         try (var context = Zlink.createContext();
                 var stream =
                         new ZLinkJavaStreamSocket(
                                 observeDisconnect(
                                         context.createStreamSocket(), new CopyOnWriteArrayList<>()),
-                                new ZLinkStateLane(
-                                        task -> {
-                                            if (reject.compareAndSet(true, false)) {
-                                                throw new java.util.concurrent
-                                                        .RejectedExecutionException("dispatch");
-                                            }
-                                            task.run();
-                                        }),
+                                new ZLinkStateLane(Runnable::run),
                                 (socket, rid, parts, timeout) -> {
                                     var name = admissionName(parts);
                                     submissions.add(name);
@@ -430,7 +442,13 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                                             ? terminal
                                             : CompletableFuture.completedFuture(null);
                                 },
-                                registry);
+                                registry,
+                                task -> {
+                                    if (reject.compareAndSet(true, false)) {
+                                        throw new RejectedExecutionException("dispatch");
+                                    }
+                                    task.run();
+                                });
                 var payload = Message.from("data")) {
             var peer = RoutingId.from("peer");
             var first = stream.sendAsync(peer, data("first", 1), List.of(payload));
@@ -444,8 +462,7 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                     assertThrows(
                             ExecutionException.class,
                             () -> rejected.toCompletableFuture().get(5, TimeUnit.SECONDS));
-            assertInstanceOf(
-                    java.util.concurrent.RejectedExecutionException.class, failure.getCause());
+            assertInstanceOf(RejectedExecutionException.class, failure.getCause());
             assertFalse(registry.containsKey(peer));
             stream.sendAsync(peer, data("next", 1), List.of(payload))
                     .toCompletableFuture()
@@ -467,12 +484,11 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                             task.run();
                         });
         var registry =
-                new ConcurrentHashMap<RoutingId, ZLinkJavaStreamSocket.SessionBindingEgress>() {
+                new ConcurrentHashMap<RoutingId, RidEgress.Queue>() {
                     @Override
-                    public ZLinkJavaStreamSocket.SessionBindingEgress computeIfAbsent(
+                    public RidEgress.Queue computeIfAbsent(
                             RoutingId rid,
-                            Function<? super RoutingId, ? extends ZLinkJavaStreamSocket.SessionBindingEgress>
-                                    newEntry) {
+                            Function<? super RoutingId, ? extends RidEgress.Queue> newEntry) {
                         if (!queuedResultRan.isDone()) {
                             CompletableFuture.runAsync(
                                             () ->
@@ -502,6 +518,8 @@ final class ZLinkStreamEgressAdmissionOrderTest {
             stream.sendAsync(peer, data("registered", 0), List.of(payload))
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
+            assertFalse(queuedResultRan.isDone());
+            owner.runAsync(() -> true).toCompletableFuture().get(5, TimeUnit.SECONDS);
             queuedResultRan.get(5, TimeUnit.SECONDS);
             stream.sendAsync(peer, data("following", 0), List.of(payload))
                     .toCompletableFuture()
@@ -524,17 +542,25 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                         });
         assertThrows(
                 RejectedExecutionException.class,
-                () -> owner.awaitTurn(
-                        () -> {
-                            CompletableFuture.runAsync(
-                                            () -> owner.runAsync(() -> queuedRan.complete(null)),
-                                            Thread::startVirtualThread)
-                                    .join();
-                            reject.set(true);
-                            return null;
-                        }));
+                () ->
+                        owner.awaitTurn(
+                                () -> {
+                                    CompletableFuture.runAsync(
+                                                    () ->
+                                                            owner.runAsync(
+                                                                    () -> queuedRan.complete(null)),
+                                                    Thread::startVirtualThread)
+                                            .orTimeout(
+                                                    FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS)
+                                            .join();
+                                    reject.set(true);
+                                    return null;
+                                }));
         assertFalse(queuedRan.isDone());
-        owner.runAsync(() -> {}).toCompletableFuture().join();
+        owner.runAsync(() -> {})
+                .toCompletableFuture()
+                .orTimeout(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS)
+                .join();
         assertTrue(queuedRan.isDone());
     }
 
@@ -564,7 +590,8 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                         new ZLinkJavaStreamSocket(
                                 nativeSocket,
                                 owner,
-                                (socket, rid, parts, timeout) -> CompletableFuture.completedFuture(null))) {
+                                (socket, rid, parts, timeout) ->
+                                        CompletableFuture.completedFuture(null))) {
             if (queued) {
                 var busy = new CompletableFuture<Void>();
                 assertTrue(owner.tryPost(() -> busy));
@@ -598,7 +625,157 @@ final class ZLinkStreamEgressAdmissionOrderTest {
     }
 
     @Test
-    void rejectedCloseResumeDrainsQueuedSocketResult() throws Exception {
+    void closeBlocksAnAlreadyRegisteredPermitOnAnotherRid() throws Exception {
+        exerciseOtherRidPermit(false);
+    }
+
+    @Test
+    void busyCloseReleasesAnAlreadyRegisteredPermitOnAnotherRid() throws Exception {
+        exerciseOtherRidPermit(true);
+    }
+
+    private static void exerciseOtherRidPermit(boolean busy) throws Exception {
+        var firstEntered = new CompletableFuture<Void>();
+        var releaseFirst = new CompletableFuture<Void>();
+        var earlierAdmission = new CompletableFuture<Void>();
+        var closeTurn = new CompletableFuture<Runnable>();
+        var capture = new AtomicBoolean();
+        var coreBusy = new AtomicBoolean(busy);
+        var observed = new CopyOnWriteArrayList<String>();
+        var owner =
+                new ZLinkStateLane(
+                        task -> {
+                            if (capture.getAndSet(false)) closeTurn.complete(task);
+                            else task.run();
+                        });
+        try (var context = Zlink.createContext();
+                var socket = context.createStreamSocket();
+                var payload = Message.from("data")) {
+            var instrumented =
+                    (StreamSocket)
+                            Proxy.newProxyInstance(
+                                    StreamSocket.class.getClassLoader(),
+                                    new Class<?>[] {StreamSocket.class},
+                                    (proxy, method, arguments) -> {
+                                        if (method.getName().equals("close")) {
+                                            observed.add("close-core");
+                                            if (coreBusy.get())
+                                                throw new ZlinkCloseException(CloseResult.BUSY);
+                                        }
+                                        if (method.getName().equals("disconnectRid")) {
+                                            observed.add("forced-disconnect");
+                                            return null;
+                                        }
+                                        try {
+                                            return method.invoke(socket, arguments);
+                                        } catch (InvocationTargetException failure) {
+                                            throw failure.getCause();
+                                        }
+                                    });
+            var poller =
+                    new ZLinkJavaSocketReceivePoller(
+                            socket, true, false, Zlink::createPoller, Zlink::createTimer);
+            try (var stream =
+                    new ZLinkJavaStreamSocket(
+                            instrumented,
+                            owner,
+                            (nativeSocket, rid, parts, timeout) -> {
+                                var name = admissionName(parts);
+                                observed.add(name);
+                                if (name.equals("held-A")) {
+                                    firstEntered.complete(null);
+                                    releaseFirst
+                                            .orTimeout(
+                                                    FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS)
+                                            .join();
+                                }
+                                return name.equals("earlier-B")
+                                        ? earlierAdmission
+                                        : CompletableFuture.completedFuture(null);
+                            },
+                            poller)) {
+                stream.bind("tcp://127.0.0.1:0");
+                stream.wakeReceive();
+                var a = RoutingId.from("a");
+                var b = RoutingId.from("b");
+                ZLinkJavaStreamSocketUnreliableRouteTest.ready(stream, a, "tcp://127.0.0.1:1");
+                ZLinkJavaStreamSocketUnreliableRouteTest.ready(stream, b, "tcp://127.0.0.1:1");
+                var first =
+                        CompletableFuture.supplyAsync(
+                                        () ->
+                                                stream.sendAsync(
+                                                        a, data("held-A", 0), List.of(payload)),
+                                        Thread::startVirtualThread)
+                                .thenCompose(stage -> stage);
+                try {
+                    firstEntered.get(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+                    var earlier = stream.sendAsync(b, data("earlier-B", 0), List.of(payload));
+                    var following = stream.sendAsync(b, data("following-B", 0), List.of(payload));
+                    assertFalse(
+                            following.toCompletableFuture().isDone(),
+                            "B's second send is registered");
+                    capture.set(true);
+                    var close =
+                            CompletableFuture.runAsync(stream::close, Thread::startVirtualThread);
+                    closeTurn.get(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS).run();
+                    earlierAdmission.complete(null);
+                    awaitQueuedTurn(owner, following.toCompletableFuture());
+
+                    var forced =
+                            CompletableFuture.runAsync(
+                                    () -> stream.disconnectPeer(a), Thread::startVirtualThread);
+                    var reader =
+                            CompletableFuture.supplyAsync(
+                                    () -> stream.waitForReadable(FIXTURE_WAIT),
+                                    Thread::startVirtualThread);
+                    awaitQueuedTurns(owner, reader, 3);
+                    assertFalse(close.isDone());
+                    assertFalse(forced.isDone());
+                    assertFalse(reader.isDone());
+                    assertEquals(List.of("held-A", "earlier-B"), observed);
+
+                    releaseFirst.complete(null);
+                    if (busy) {
+                        var failure =
+                                assertThrows(
+                                        ExecutionException.class,
+                                        () ->
+                                                close.get(
+                                                        FIXTURE_WAIT.toMillis(),
+                                                        TimeUnit.MILLISECONDS));
+                        assertEquals(
+                                CloseResult.BUSY,
+                                assertInstanceOf(ZlinkCloseException.class, failure.getCause())
+                                        .getResult());
+                        following
+                                .toCompletableFuture()
+                                .get(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+                        assertTrue(
+                                observed.indexOf("following-B") > observed.indexOf("close-core"));
+                    } else {
+                        close.get(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+                        assertTerminated(following);
+                        assertFalse(observed.contains("following-B"));
+                    }
+                    forced.get(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+                    reader.get(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+                    assertTrue(
+                            observed.indexOf("forced-disconnect") > observed.indexOf("close-core"));
+                    earlier.toCompletableFuture()
+                            .get(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+                } finally {
+                    coreBusy.set(false);
+                    capture.set(false);
+                    releaseFirst.complete(null);
+                    earlierAdmission.complete(null);
+                    first.get(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+                }
+            }
+        }
+    }
+
+    @Test
+    void rejectedCloseResumeLeavesQueuedSocketResultForTheNextDrain() throws Exception {
         var capturedClose = new CompletableFuture<Runnable>();
         var firstEntered = new CompletableFuture<Void>();
         var releaseFirst = new CompletableFuture<Void>();
@@ -622,19 +799,20 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                 var socket = context.createStreamSocket();
                 var payload = Message.from("data")) {
             var instrumented =
-                    (StreamSocket) Proxy.newProxyInstance(
-                            StreamSocket.class.getClassLoader(),
-                            new Class<?>[] {StreamSocket.class},
-                            (proxy, method, args) -> {
-                                if (method.getName().equals("close") && closeBusy.get()) {
-                                    throw new ZlinkCloseException(CloseResult.BUSY);
-                                }
-                                try {
-                                    return method.invoke(socket, args);
-                                } catch (InvocationTargetException failure) {
-                                    throw failure.getCause();
-                                }
-                            });
+                    (StreamSocket)
+                            Proxy.newProxyInstance(
+                                    StreamSocket.class.getClassLoader(),
+                                    new Class<?>[] {StreamSocket.class},
+                                    (proxy, method, args) -> {
+                                        if (method.getName().equals("close") && closeBusy.get()) {
+                                            throw new ZlinkCloseException(CloseResult.BUSY);
+                                        }
+                                        try {
+                                            return method.invoke(socket, args);
+                                        } catch (InvocationTargetException failure) {
+                                            throw failure.getCause();
+                                        }
+                                    });
             try (var stream =
                     new ZLinkJavaStreamSocket(
                             instrumented,
@@ -647,12 +825,15 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                 ZLinkJavaStreamSocketUnreliableRouteTest.ready(stream, rid, "tcp://127.0.0.1:1");
                 var first =
                         CompletableFuture.supplyAsync(
-                                        () -> stream.sendAsync(rid, data("first", 0), List.of(payload)),
+                                        () ->
+                                                stream.sendAsync(
+                                                        rid, data("first", 0), List.of(payload)),
                                         Thread::startVirtualThread)
                                 .thenCompose(stage -> stage);
                 try {
                     firstEntered.get(5, TimeUnit.SECONDS);
-                    var close = CompletableFuture.runAsync(stream::close, Thread::startVirtualThread);
+                    var close =
+                            CompletableFuture.runAsync(stream::close, Thread::startVirtualThread);
                     capturedClose.get(5, TimeUnit.SECONDS).run();
                     var queuedResult = owner.runAsync(() -> true);
                     reject.set(true);
@@ -662,7 +843,13 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                                     ExecutionException.class, () -> close.get(5, TimeUnit.SECONDS));
                     assertEquals(
                             CloseResult.BUSY,
-                            assertInstanceOf(ZlinkCloseException.class, failure.getCause()).getResult());
+                            assertInstanceOf(ZlinkCloseException.class, failure.getCause())
+                                    .getResult());
+                    assertFalse(queuedResult.toCompletableFuture().isDone());
+                    assertTrue(
+                            owner.runAsync(() -> true)
+                                    .toCompletableFuture()
+                                    .get(5, TimeUnit.SECONDS));
                     assertTrue(queuedResult.toCompletableFuture().get(5, TimeUnit.SECONDS));
                     assertFalse(first.isDone(), "the send terminal must not be needed to resume");
                 } finally {
@@ -704,21 +891,27 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                                         switch (method.getName()) {
                                             case "send" -> {
                                                 if (sync) {
-                                                    SendOperation send = nativeSocket.send((RoutingId) arguments[0]);
+                                                    SendOperation send =
+                                                            nativeSocket.send(
+                                                                    (RoutingId) arguments[0]);
                                                     return (SendOperation)
-                                                            part -> holdSyncSubmit(
-                                                                    send.message(part),
-                                                                    firstEntered,
-                                                                    releaseFirst,
-                                                                    observed);
+                                                            part ->
+                                                                    holdSyncSubmit(
+                                                                            send.message(part),
+                                                                            firstEntered,
+                                                                            releaseFirst,
+                                                                            observed);
                                                 }
                                             }
                                             case "close" -> {
                                                 executorEvents.add("close");
-                                                if (firstEntered.isDone() && !releaseFirst.isDone()) {
+                                                if (firstEntered.isDone()
+                                                        && !releaseFirst.isDone()) {
                                                     throw new ZlinkCloseException(CloseResult.BUSY);
                                                 }
-                                                assertTrue(owner.isOnLane(), "close must resume its socket turn");
+                                                assertTrue(
+                                                        owner.isOnLane(),
+                                                        "close must resume its socket turn");
                                                 observed.add("close");
                                                 pendingAdmission.completeExceptionally(
                                                         new ZlinkSubmitException(
@@ -766,16 +959,16 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                     assertNotNull(rid);
                     var first =
                             CompletableFuture.supplyAsync(
-                                    () ->
-                                            sync
-                                                    ? CompletableFuture.completedFuture(
-                                                            stream.send(
-                                                                    rid,
-                                                                    "send",
-                                                                    List.of(payload),
-                                                                    SendFlags.DONT_WAIT))
-                                                    : admitBound(stream, rid, 1),
-                                    Thread::startVirtualThread)
+                                            () ->
+                                                    sync
+                                                            ? CompletableFuture.completedFuture(
+                                                                    stream.send(
+                                                                            rid,
+                                                                            "send",
+                                                                            List.of(payload),
+                                                                            SendFlags.DONT_WAIT))
+                                                            : admitBound(stream, rid, 1),
+                                            Thread::startVirtualThread)
                                     .thenCompose(stage -> stage.thenApply(value -> (Object) value));
                     CompletableFuture<Void> close = null;
                     try {
@@ -785,7 +978,9 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                         // reader waits for close instead of mutating poller state beside it.
                         stream.wakeReceive();
                         captureCloseTurn.set(true);
-                        close = CompletableFuture.runAsync(stream::close, Thread::startVirtualThread);
+                        close =
+                                CompletableFuture.runAsync(
+                                        stream::close, Thread::startVirtualThread);
                         var closeTurn = executorEvents.poll(5, TimeUnit.SECONDS);
                         assertInstanceOf(Runnable.class, closeTurn, "close entered Core too early");
                         var reader =
@@ -793,11 +988,20 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                                         () -> stream.waitForReadable(Duration.ofSeconds(5)),
                                         Thread::startVirtualThread);
                         ((Runnable) closeTurn).run();
-                        assertFalse(close.isDone(), "close completed before the first call returned");
+                        assertFalse(
+                                close.isDone(), "close completed before the first call returned");
                         var later = stream.sendAsync(rid, data("later", 0), List.of(payload));
                         releaseFirst.complete(null);
                         // The private close turn can finish on the infrastructure executor.
                         close.get(5, TimeUnit.SECONDS);
+                        // §4 (07-framework-error-model.ko.md:93): `later` came while close was in
+                        // progress -> TERMINATED below. §3 (:74-77): after close completes a new
+                        // call is the call-site invalid-operation.
+                        assertThrows(
+                                IllegalStateException.class,
+                                () ->
+                                        stream.sendAsync(
+                                                rid, data("after-close", 0), List.of(payload)));
                         // No deadlock: once close completes, the reader leaves its turn wait.
                         reader.get(5, TimeUnit.SECONDS);
                         assertTerminated(later);
@@ -809,7 +1013,8 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                         assertEquals(
                                 sync
                                         ? List.of("returned", "close")
-                                        : List.of(ZLinkStreamActorControl.BOUND, "returned", "close"),
+                                        : List.of(
+                                                ZLinkStreamActorControl.BOUND, "returned", "close"),
                                 observed);
                     } finally {
                         releaseFirst.complete(null);
@@ -867,9 +1072,7 @@ final class ZLinkStreamEgressAdmissionOrderTest {
 
     @Test
     void unknownRidSyncSendLeavesNoRegistryEntry() {
-        var registry =
-                new ConcurrentHashMap<
-                        RoutingId, ZLinkJavaStreamSocket.SessionBindingEgress>();
+        var registry = new ConcurrentHashMap<RoutingId, RidEgress.Queue>();
         try (var context = Zlink.createContext();
                 var nativeSocket = context.createStreamSocket();
                 var stream =
@@ -885,7 +1088,12 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                 var failure =
                         assertThrows(
                                 ZlinkSubmitException.class,
-                                () -> stream.send(rid, "unknown", List.of(payload), SendFlags.DONT_WAIT));
+                                () ->
+                                        stream.send(
+                                                rid,
+                                                "unknown",
+                                                List.of(payload),
+                                                SendFlags.DONT_WAIT));
                 try (var frame = encodedData("unknown")) {
                     var direct =
                             assertThrows(
@@ -901,7 +1109,7 @@ final class ZLinkStreamEgressAdmissionOrderTest {
 
     @Test
     void unknownRidKeepsItsRegistryEntryUntilTheLastRelease() throws Exception {
-        var registry = new ConcurrentHashMap<RoutingId, ZLinkJavaStreamSocket.SessionBindingEgress>();
+        var registry = new ConcurrentHashMap<RoutingId, RidEgress.Queue>();
         var entered = new CompletableFuture<Void>();
         var release = new CompletableFuture<Void>();
         var followerTerminal = new CompletableFuture<Void>();
@@ -920,8 +1128,12 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                                         if (method.getName().equals("send")) {
                                             SendOperation send = nativeSocket.send(rid);
                                             return (SendOperation)
-                                                    part -> holdSyncSubmit(
-                                                            send.message(part), entered, release, observed);
+                                                    part ->
+                                                            holdSyncSubmit(
+                                                                    send.message(part),
+                                                                    entered,
+                                                                    release,
+                                                                    observed);
                                         }
                                         try {
                                             return method.invoke(nativeSocket, arguments);
@@ -940,7 +1152,12 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                             registry)) {
                 var first =
                         CompletableFuture.supplyAsync(
-                                () -> stream.send(rid, "unknown", List.of(payload), SendFlags.DONT_WAIT),
+                                () ->
+                                        stream.send(
+                                                rid,
+                                                "unknown",
+                                                List.of(payload),
+                                                SendFlags.DONT_WAIT),
                                 Thread::startVirtualThread);
                 try {
                     entered.get(5, TimeUnit.SECONDS);
@@ -951,7 +1168,8 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                     assertFalse(submitted.isDone());
                     release.complete(null);
                     var failure =
-                            assertThrows(ExecutionException.class, () -> first.get(5, TimeUnit.SECONDS));
+                            assertThrows(
+                                    ExecutionException.class, () -> first.get(5, TimeUnit.SECONDS));
                     assertInstanceOf(ZlinkSubmitException.class, failure.getCause());
                     submitted.get(5, TimeUnit.SECONDS);
                     assertSame(entry, registry.get(rid));
@@ -992,14 +1210,16 @@ final class ZLinkStreamEgressAdmissionOrderTest {
             var rejected = stream.sendBoundSessionPushAsync(rid, 1, List.of(same));
             var allowed = stream.sendBoundSessionPushAsync(rid, 2, List.of(other));
             try {
-                assertTrue(rejected.toCompletableFuture().isDone(), "same-slot PUSH was registered");
+                assertTrue(
+                        rejected.toCompletableFuture().isDone(), "same-slot PUSH was registered");
                 var failure =
                         assertThrows(
                                 ExecutionException.class,
                                 () -> rejected.toCompletableFuture().get(5, TimeUnit.SECONDS));
                 assertEquals(
                         SubmitResult.NOT_CONNECTED,
-                        assertInstanceOf(ZlinkSubmitException.class, failure.getCause()).getResult());
+                        assertInstanceOf(ZlinkSubmitException.class, failure.getCause())
+                                .getResult());
                 assertFalse(allowed.toCompletableFuture().isDone());
                 assertFalse(disconnect.toCompletableFuture().isDone());
                 assertEquals(List.of("first"), observed);
@@ -1167,6 +1387,92 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                 assertEquals(List.of("submit", "admitted", "close"), observed);
             } finally {
                 admitted.complete(null);
+            }
+        }
+    }
+
+    @Test
+    void command54OnAnOpenSocketIgnoresMissingRid() throws Exception {
+        verifyCommand54(false, true);
+    }
+
+    @Test
+    void command54RegisteredBeforeSocketCloseTerminatesWithoutCoreDisconnect() throws Exception {
+        verifyCommand54(true, true);
+    }
+
+    @Test
+    void command54WithExpiredDeadlineSkipsCoreDisconnect() throws Exception {
+        verifyCommand54(false, false);
+    }
+
+    private static void verifyCommand54(boolean closeSocket, boolean pending) throws Exception {
+        var admitted = new CompletableFuture<Void>();
+        var requestPending = new AtomicBoolean(true);
+        var observed = new CopyOnWriteArrayList<String>();
+        try (var context = Zlink.createContext();
+                var socket = context.createStreamSocket();
+                var payload = Message.from("data")) {
+            var instrumented =
+                    (StreamSocket)
+                            Proxy.newProxyInstance(
+                                    StreamSocket.class.getClassLoader(),
+                                    new Class<?>[] {StreamSocket.class},
+                                    (proxy, method, arguments) -> {
+                                        if (method.getName().equals("disconnectRid")) {
+                                            observed.add("disconnect");
+                                            throw new ZlinkConnectException(
+                                                    ConnectResult.NOT_FOUND, 2);
+                                        }
+                                        try {
+                                            return method.invoke(socket, arguments);
+                                        } catch (InvocationTargetException failure) {
+                                            throw failure.getCause();
+                                        }
+                                    });
+            try (var stream =
+                    new ZLinkJavaStreamSocket(
+                            instrumented,
+                            new ZLinkStateLane(Runnable::run),
+                            (nativeSocket, rid, parts, timeout) -> admitted)) {
+                var rid = RoutingId.from("missing");
+                var send = stream.sendAsync(rid, data("earlier", 1), List.of(payload));
+                var command = stream.disconnectBoundSessionPeerAsync(rid, 1, requestPending::get);
+                try {
+                    assertFalse(command.toCompletableFuture().isDone());
+                    if (closeSocket) stream.close();
+                    requestPending.set(pending);
+                    admitted.complete(null);
+                    send.toCompletableFuture().get(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+                    var terminal = command.toCompletableFuture();
+                    if (closeSocket) {
+                        var failure =
+                                assertThrows(
+                                        ExecutionException.class,
+                                        () ->
+                                                terminal.get(
+                                                        FIXTURE_WAIT.toMillis(),
+                                                        TimeUnit.MILLISECONDS));
+                        assertEquals(
+                                SubmitResult.TERMINATED,
+                                assertInstanceOf(ZlinkSubmitException.class, failure.getCause())
+                                        .getResult());
+                        var relay = ZLinkJavaRawMeshNode.relayedFailurePair(failure);
+                        assertEquals(RequestResult.TERMINATED.value(), relay[0]);
+                        assertEquals(
+                                ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                                ZLinkBackendRequestResult.fromWireTerminal(relay[0])
+                                        .toFrameworkErrorKind(relay[1]));
+                    } else {
+                        assertNull(
+                                terminal.handle((value, failure) -> failure)
+                                        .get(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS));
+                    }
+                    assertEquals(
+                            pending && !closeSocket ? List.of("disconnect") : List.of(), observed);
+                } finally {
+                    admitted.complete(null);
+                }
             }
         }
     }
