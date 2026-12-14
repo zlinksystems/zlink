@@ -63,7 +63,9 @@ TEST (ActorHeaderAllocations, BoundSessionSendHeadAllocatesOnlyForProtobufStorag
               protocol::encode_bound_session_service_send (record, application, payload.size ());
         });
         std::cout << "bound Session protobuf head allocations: " << allocations << '\n';
-        EXPECT_LE (allocations, 10u); // 2026-12-13 ws2 linux-ninja-release에서 잰 값
+        // 10 = ws2 linux-ninja-release 측정 2회(m66cpp·m66cpp5 job), CI framework-cpp run
+        // 49194467158(head 9e874103b0)에서 상한 통과. 근거: service_wire_codec.cpp:1448-1462.
+        EXPECT_LE (allocations, 10u);
         EXPECT_EQ (output.to_bytes (),
                    (std::vector<std::uint8_t> (expected.begin (), expected.end ())));
     }
