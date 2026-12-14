@@ -311,6 +311,7 @@ jobs:
 
       - name: Install build dependencies
         run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
@@ -489,6 +490,7 @@ jobs:
 
       - name: Install build dependencies
         run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
@@ -800,6 +802,9 @@ jobs:
       - build-ios
       - build-android
     steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts/ci
       - name: Download all artifacts
         uses: actions/download-artifact@v7
         with:
@@ -878,6 +883,7 @@ jobs:
       # satisfy that, same as the build-linux job.
       - name: Install verification dependencies
         run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install -y build-essential cmake libssl-dev
 
