@@ -74,14 +74,13 @@ public sealed class PerCallAllocationTests
                     );
                     break;
                 case "pair":
-                    var pair = PerCallAllocation.MinWindowPair(
+                    var pairs = PerCallAllocation.WindowPairs(
                         _ => Allocate(),
                         _ => Allocate(),
                         1,
                         windows: 2
                     );
-                    Assert.Equal(expected, pair.First);
-                    Assert.Equal(expected, pair.Second);
+                    Assert.Contains((expected, expected), pairs);
                     break;
                 case "async":
                     Assert.Equal(
@@ -150,9 +149,8 @@ public sealed class PerCallAllocationTests
                 Assert.Equal(expected, PerCallAllocation.MinWindow(Allocate, calls));
                 break;
             case "pair":
-                var pair = PerCallAllocation.MinWindowPair(_ => Allocate(), _ => Allocate(), calls);
-                Assert.Equal(expected, pair.First);
-                Assert.Equal(expected, pair.Second);
+                var pairs = PerCallAllocation.WindowPairs(_ => Allocate(), _ => Allocate(), calls);
+                Assert.Contains((expected, expected), pairs);
                 break;
             case "async":
                 Assert.Equal(
@@ -185,7 +183,7 @@ public sealed class PerCallAllocationTests
                 break;
             case "pair":
                 Assert.Throws<InvalidOperationException>(() =>
-                    PerCallAllocation.MinWindowPair(_ => { }, _ => GC.Collect(), 1)
+                    PerCallAllocation.WindowPairs(_ => { }, _ => GC.Collect(), 1)
                 );
                 break;
             case "async":
@@ -243,14 +241,13 @@ public sealed class PerCallAllocationTests
                 break;
             case "pair-first":
             case "pair-second":
-                var pair = PerCallAllocation.MinWindowPair(
+                var pairs = PerCallAllocation.WindowPairs(
                     _ => Allocate(mode == "pair-first"),
                     _ => Allocate(mode == "pair-second"),
                     1,
                     windows: 1
                 );
-                Assert.Equal(expected, pair.First);
-                Assert.Equal(expected, pair.Second);
+                Assert.Contains((expected, expected), pairs);
                 break;
             case "async":
                 Assert.Equal(
