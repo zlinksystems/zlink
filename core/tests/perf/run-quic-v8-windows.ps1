@@ -35,6 +35,18 @@ function Read-Counter($Sample, $Column) {
     return $value
 }
 
+function Test-OpeningOutcomes($Scenario, $Path, $Target, [switch]$RequireComplete) {
+    $rows = @(Get-Content -LiteralPath $Path | Where-Object { $_ -like 'opening_outcomes,*' })
+    if ($rows.Count -eq 1 -and $rows[0] -match '^opening_outcomes,1,(\d+),(\d+)$') {
+        $connected = [long]$Matches[1]
+        $refused = [long]$Matches[2]
+        if ($connected + $refused -eq $Target) {
+            return "$Scenario connected=$connected refused=$refused"
+        }
+    }
+    if ($RequireComplete) { throw "$Scenario expected $Target client opening outcomes in $Path" }
+}
+
 function Test-BenchSamples($Path, [switch]$CheckLimit) {
     $samples = @(Read-Samples $Path)
     $closed = Get-Sample $samples 'closed' 1
@@ -227,6 +239,15 @@ foreach ($scenario in $scenarios) {
             -Environment @{ ZLINK_QUIC_BENCH_SHUTDOWN_TRACE = '1' } `
             -RedirectStandardOutput $clientCsv -RedirectStandardError "$Artifact/$scenario-client.log"
         if (!$server.WaitForExit(480000) -or !$client.WaitForExit(480000)) { throw "$scenario timed out" }
+        if ($scenario -in @('term', 'churn')) {
+            try {
+                $cleanExit = $server.ExitCode -eq 0 -and $client.ExitCode -eq 0
+                Test-OpeningOutcomes $scenario $clientCsv $connections -RequireComplete:$cleanExit |
+                    Tee-Object -FilePath "$Artifact/bench-summary.txt" -Append
+            } catch {
+                $failures += "$scenario $($_.Exception.Message)"
+            }
+        }
         if ($server.ExitCode -ne 0 -or $client.ExitCode -ne 0) {
             $failures += "$scenario exited with server=$($server.ExitCode) client=$($client.ExitCode)"
             continue

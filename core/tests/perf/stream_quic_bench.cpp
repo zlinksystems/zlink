@@ -76,8 +76,17 @@ constexpr uint64_t server_receive_window_copy = 128 * 1024;
 // Budget half the receive window for it (msquic/src/core/recv_buffer.c:485-563).
 constexpr uint64_t server_retired_receive_chunk_bytes = server_receive_window_copy / 2;
 constexpr uint64_t quic_fixed_bytes = 21 * 1024;
+// Draft 02-udp-transport.md:172 defines REFUSED as explicit CONNECTION_REFUSED.
+// Its V8 row (:268 at e0ad771, :282 in the PM brief) covers live close/send and rejection.
+constexpr uint64_t quic_connection_refused = 0x2;
 
 #ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+struct shutdown_clock
+{
+    long long anchor;
+    long long frequency;
+};
+
 long long qpc ()
 {
     LARGE_INTEGER value = {};
@@ -90,6 +99,8 @@ void v8_event (int cycle, const char *event, uint64_t value = 0, long long times
     std::printf ("v8_event,%lu,%d,%lld,%s,%llu\n", GetCurrentProcessId (), cycle, timestamp, event,
                  static_cast<unsigned long long> (value));
 }
+#else
+using shutdown_clock = clock_type::time_point;
 #endif
 
 [[noreturn]] void fail (const char *what)
@@ -142,6 +153,11 @@ struct options
     bool pressure () const
     {
         return scenario == "pause-client" || scenario == "pause-server" || scenario == "pause-both";
+    }
+
+    bool accepts_refused () const
+    {
+        return scenario == "term" || scenario == "churn";
     }
 
     std::string endpoint () const
@@ -280,14 +296,19 @@ struct control
 
     void expect (const char *phase) const { check (read () == phase, phase); }
 
-    uint64_t exchange_bytes (uint64_t sent) const
+    uint64_t read_count () const
     {
-        write (std::to_string (sent));
         const auto line = read ();
         char *end = nullptr;
         const auto value = std::strtoull (line.c_str (), &end, 10);
-        check (end != line.c_str () && !*end, "expected byte count");
+        check (end != line.c_str () && !*end, "expected control count");
         return value;
+    }
+
+    uint64_t exchange_bytes (uint64_t sent) const
+    {
+        write (std::to_string (sent));
+        return read_count ();
     }
 };
 
@@ -572,7 +593,7 @@ std::vector<uint8_t> packet (int size, uint32_t index = 0)
 struct quic_shutdown_trace
 {
     int cycle;
-    clock_type::time_point start;
+    shutdown_clock start;
 #ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
     const QUIC_API_TABLE *api;
     size_t normal_count;
@@ -585,6 +606,7 @@ struct quic_peer
 {
     HQUIC connection = nullptr, stream = nullptr;
     std::atomic<bool> connected{false}, stopped{false}, closing{false};
+    bool refused = false; // Written by MsQuic and read after stopped is published.
     std::atomic<QUIC_STATUS> stream_status{QUIC_STATUS_PENDING};
     std::atomic<unsigned> outstanding{0};
     std::atomic<uint64_t> received{0}, canceled{0};
@@ -636,9 +658,13 @@ struct quic_peer
 
 #ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
         const auto timestamp = qpc ();
-#endif
+        const auto elapsed = timestamp - shutdown_trace->start.anchor;
+        const auto frequency = shutdown_trace->start.frequency;
+        const auto us = elapsed / frequency * 1000000 + elapsed % frequency * 1000000 / frequency;
+#else
         const auto us = std::chrono::duration_cast<std::chrono::microseconds> (
           clock_type::now () - shutdown_trace->start).count ();
+#endif
         const char *reason = "complete";
         char status[11] = {}, error_code[19] = {};
         if (event.Type == QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_TRANSPORT) {
@@ -674,8 +700,12 @@ struct quic_peer
         else if (e->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE) {
             p.record_shutdown (*e);
             p.stopped = true;
-        } else if (e->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_TRANSPORT
-                   || e->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_PEER) {
+        } else if (e->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_TRANSPORT) {
+            const auto &shutdown = e->SHUTDOWN_INITIATED_BY_TRANSPORT;
+            p.refused = !p.connected && shutdown.Status == QUIC_STATUS_CONNECTION_REFUSED
+                        && shutdown.ErrorCode == quic_connection_refused;
+            p.record_shutdown (*e);
+        } else if (e->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_PEER) {
             p.record_shutdown (*e);
         }
         return QUIC_STATUS_SUCCESS;
@@ -917,7 +947,8 @@ void print_totals (int cycle, const char *direction, const totals &t, uint64_t r
                  ull (t.blocked_routes), ull (t.send_errors), ull (canceled));
 }
 
-std::vector<int> close_order (const options &o)
+template <typename IsOpen>
+std::vector<int> close_order (const options &o, IsOpen is_open)
 {
     std::vector<int> order (o.connections);
     std::iota (order.begin (), order.end (), 0);
@@ -925,6 +956,8 @@ std::vector<int> close_order (const options &o)
     // Apply the same shuffle on both hosts even if their standard libraries differ.
     for (size_t remaining = order.size (); remaining > 1; --remaining)
         std::swap (order[remaining - 1], order[random () % remaining]);
+    order.erase (std::remove_if (order.begin (), order.end (),
+                                 [&] (int i) { return !is_open (i); }), order.end ());
     return order;
 }
 
@@ -1023,8 +1056,7 @@ void run_server (const options &o, const control &ctl, sampler &samples)
     const auto frame = packet (o.frame);
     const bool handshake = o.scenario == "handshake";
     const bool churn = o.scenario == "churn";
-    const auto count = static_cast<size_t> (o.connections - handshake);
-    const auto order = churn ? close_order (o) : std::vector<int> ();
+    const auto target = static_cast<size_t> (o.connections - handshake);
     uint64_t close_ms = 0;
     for (int cycle = 1; cycle <= o.cycles; ++cycle) {
         samples.sample ("idle", cycle, server.by_rid.size ());
@@ -1035,11 +1067,19 @@ void run_server (const options &o, const control &ctl, sampler &samples)
 #ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
         v8_event (cycle, "go_sent", 0, go_qpc);
 #endif
+        size_t count = target;
+        bool have_count = !o.accepts_refused ();
         const bool opened = wait_until (o, [&] {
             server.events ();
             server.drain (true);
             samples.tick ("opening", cycle, server.by_rid.size (), server.ready);
-            return server.bootstrap.size () == count && server.by_rid.size () == count;
+            if (!have_count && readable (ctl.fd, 0)) {
+                const auto connected = ctl.read_count ();
+                check (connected > 0 && connected <= target, "invalid live connection count");
+                count = static_cast<size_t> (connected);
+                have_count = true;
+            }
+            return have_count && server.bootstrap.size () == count && server.by_rid.size () == count;
         });
         server.events ();
         if (!opened || server.accepted != count || server.ready != count
@@ -1050,13 +1090,15 @@ void run_server (const options &o, const control &ctl, sampler &samples)
                           server.bootstrap.size (), count);
             fail ("could not verify opening connections and monitor events");
         }
-        std::vector<size_t> by_index (count, SIZE_MAX);
+        std::vector<size_t> by_index (target, SIZE_MAX);
         for (size_t i = 0; i < server.routes.size (); ++i) {
             const auto it = server.bootstrap.find (key_for (server.routes[i].rid));
-            check (it != server.bootstrap.end () && it->second < count
+            check (it != server.bootstrap.end () && it->second < target
                      && by_index[it->second] == SIZE_MAX, "invalid bootstrap index");
             by_index[it->second] = i;
         }
+        const auto order = churn ? close_order (o, [&] (int i) { return by_index[i] != SIZE_MAX; })
+                                 : std::vector<int> ();
         server.stats = {};
         samples.sample ("open", cycle, count, server.ready);
         const auto rejects = quic_counters (samples.api)[QUIC_PERF_COUNTER_CONN_APP_REJECT];
@@ -1310,7 +1352,7 @@ void handshake_client (const options &o, const control &ctl, quic_client &client
     close (remote);
 }
 
-void run_quic_client (const options &o, const control &ctl)
+void run_quic_client (const options &o, const control &ctl, shutdown_clock start_clock)
 {
     quic_client client (o);
     sampler samples{client.api, o};
@@ -1318,6 +1360,7 @@ void run_quic_client (const options &o, const control &ctl)
     if (trace_shutdown)
         std::puts ("quic_shutdown,cycle,peer_index,elapsed_us,connected,reason,status,error_code");
     const bool handshake = o.scenario == "handshake";
+    const bool allow_refused = o.accepts_refused ();
     auto data = packet (o.frame);
     QUIC_BUFFER buffer = {static_cast<uint32_t> (data.size ()), data.data ()};
     const size_t count = o.connections - handshake;
@@ -1326,10 +1369,10 @@ void run_quic_client (const options &o, const control &ctl)
 #ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
         v8_event (cycle, "go_received");
         std::atomic<long long> first_churn_rx{0};
-        const quic_shutdown_trace trace{cycle, samples.start, client.api, count,
+        const quic_shutdown_trace trace{cycle, start_clock, client.api, count,
                                         static_cast<size_t> (o.batch)};
 #else
-        const quic_shutdown_trace trace{cycle, samples.start};
+        const quic_shutdown_trace trace{cycle, start_clock};
 #endif
         const auto *shutdown_trace = trace_shutdown ? &trace : nullptr;
         std::unique_ptr<quic_peer[]> peers (new quic_peer[count]);
@@ -1350,6 +1393,8 @@ void run_quic_client (const options &o, const control &ctl)
             boot[i] = {10, packets.back ().data ()};
         }
         totals stats;
+        std::vector<size_t> connected;
+        connected.reserve (count);
         for (size_t first = 0; first < count; first += o.batch) {
             const size_t end = std::min (first + o.batch, count);
 #ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
@@ -1360,8 +1405,10 @@ void run_quic_client (const options &o, const control &ctl)
                 client.open (peers[i], o.host, o.port, shutdown_trace, i);
             until (o, "QUIC connect batch timed out", [&] {
                 for (size_t i = first; i < end; ++i) {
-                    check (!peers[i].stopped, "QUIC connection stopped during open");
-                    if (!peers[i].connected)
+                    const auto &peer = peers[i];
+                    if (peer.stopped)
+                        check (allow_refused && peer.refused, "QUIC connection stopped during open");
+                    else if (!peer.connected)
                         return false;
                 }
                 return true;
@@ -1371,10 +1418,16 @@ void run_quic_client (const options &o, const control &ctl)
             if (first == 0)
                 print_windows_handle_types ("first_batch_connected", test_process_handle_count ());
 #endif
-            for (size_t i = first; i < end; ++i)
-                client.open_stream (peers[i]);
+            const auto batch_begin = connected.size ();
+            for (size_t i = first; i < end; ++i) {
+                if (peers[i].connected) {
+                    client.open_stream (peers[i]);
+                    connected.push_back (i);
+                }
+            }
             until (o, "QUIC stream start timed out", [&] {
-                for (size_t i = first; i < end; ++i) {
+                for (size_t j = batch_begin; j < connected.size (); ++j) {
+                    const auto i = connected[j];
                     const auto rc = peers[i].stream_status.load ();
                     if (rc == QUIC_STATUS_PENDING)
                         return false;
@@ -1386,12 +1439,19 @@ void run_quic_client (const options &o, const control &ctl)
                 }
                 return true;
             });
-            for (size_t i = first; i < end; ++i)
+            for (size_t j = batch_begin; j < connected.size (); ++j) {
+                const auto i = connected[j];
                 client.send_frame (peers[i], boot[i], 1, stats);
+            }
 #ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
             v8_event (cycle, "batch_bootstrap_submitted", end);
 #endif
             samples.tick ("opening", cycle, end);
+        }
+        if (allow_refused) {
+            std::printf ("opening_outcomes,%d,%zu,%zu\n", cycle, connected.size (),
+                         count - connected.size ());
+            ctl.write (std::to_string (connected.size ()));
         }
         ctl.expect ("open");
 #ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
@@ -1415,13 +1475,13 @@ void run_quic_client (const options &o, const control &ctl)
         // Stop keep-alive traffic before exercising the scenario.
         QUIC_SETTINGS settings = {};
         settings.IsSet.KeepAliveIntervalMs = TRUE;
-        for (size_t i = 0; i < count; ++i)
+        for (size_t j = 0; j < connected.size (); ++j) {
+            const auto i = connected[j];
 #ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
-        {
             const auto connection = static_cast<void *> (peers[i].connection);
             std::printf ("v8_setparam_begin,%lu,%lu,%d,%zu,%p,%lld\n", pid, tid, cycle, i,
                          connection, qpc ());
-            if (i == 0)
+            if (j == 0)
                 std::fflush (stdout);
             const auto before = qpc ();
 #endif
@@ -1435,19 +1495,21 @@ void run_quic_client (const options &o, const control &ctl)
                 max_setparam_ticks = std::max (max_setparam_ticks, after - before);
             if (clock_type::now () >= next_progress) {
                 if (trace_keepalive) {
-                    report_keepalive ("progress", i + 1, after);
-                    samples.sample ("keepalive", cycle, count);
+                    report_keepalive ("progress", j + 1, after);
+                    samples.sample ("keepalive", cycle, connected.size ());
                 }
                 std::fflush (stdout);
                 next_progress = clock_type::now () + 1s;
             }
+#endif
         }
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
         if (trace_keepalive)
-            report_keepalive ("end", count, qpc ());
+            report_keepalive ("end", connected.size (), qpc ());
         std::fflush (stdout);
 #endif
         stats = {};
-        samples.sample ("open", cycle, count);
+        samples.sample ("open", cycle, connected.size ());
         const auto start = clock_type::now ();
         if (handshake) {
             handshake_client (o, ctl, client, shutdown_trace, count);
@@ -1463,7 +1525,7 @@ void run_quic_client (const options &o, const control &ctl)
             ctl.write ("overflow-closed");
             ctl.expect ("close");
         } else if (o.scenario == "churn") {
-            const auto order = close_order (o);
+            const auto order = close_order (o, [&] (int i) { return peers[i].stream != nullptr; });
 #ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
             const auto churn_progress = [&] (const char *phase) {
                 uint64_t received = 0, outstanding = 0, canceled = 0;
@@ -1480,7 +1542,7 @@ void run_quic_client (const options &o, const control &ctl)
 #endif
             const auto transfer = [&] {
                 size_t live = 0;
-                for (size_t i = 0; i < count; ++i) {
+                for (const auto i : connected) {
 #ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
                     const auto first_submit = !stats.sent ? qpc () : 0;
 #endif
@@ -1515,22 +1577,22 @@ void run_quic_client (const options &o, const control &ctl)
             );
             ctl.expect ("churn-close");
             ctl.write ("churn-close");
-            const size_t shared = shared_closes (count);
+            const size_t shared = shared_closes (order.size ());
             for (size_t i = 0; i < shared; ++i)
                 client.shutdown (peers[order[i]]);
             std::printf ("churn_shared,%d,%zu\n", cycle, shared);
             const auto race_start = clock_type::now ();
-            const size_t first = (count + shared) / 2;
+            const size_t first = (order.size () + shared) / 2;
             size_t next = first;
             until (o, "client churn incomplete", [&] {
                 transfer ();
-                const size_t due = std::min (count, first + size_t (elapsed_ms (race_start) / 5 + 1) * o.batch);
+                const size_t due = std::min (order.size (), first + size_t (elapsed_ms (race_start) / 5 + 1) * o.batch);
                 for (; next < due; ++next) {
                     auto &p = peers[order[next]];
                     check (!p.stopped, "client-owned churn connection closed early");
                     client.shutdown (p);
                 }
-                return next == count;
+                return next == order.size ();
             });
         } else if (o.pressure ()) {
             const bool sends = o.scenario != "pause-client";
@@ -1868,13 +1930,13 @@ int main (int argc, char **argv)
     LARGE_INTEGER frequency = {};
     FILETIME utc = {};
     QueryPerformanceFrequency (&frequency);
-    const auto anchor = qpc ();
+    const shutdown_clock shutdown_start{qpc (), frequency.QuadPart};
     GetSystemTimePreciseAsFileTime (&utc);
     ULARGE_INTEGER filetime = {};
     filetime.LowPart = utc.dwLowDateTime;
     filetime.HighPart = utc.dwHighDateTime;
     std::printf ("v8_clock,%s,%lu,%lld,%lld,%llu,%s,%d,%d\n", o.server ? "server" : "client",
-                 GetCurrentProcessId (), anchor, frequency.QuadPart, ull (filetime.QuadPart),
+                 GetCurrentProcessId (), shutdown_start.anchor, shutdown_start.frequency, ull (filetime.QuadPart),
                  o.host.c_str (), o.port, o.control_port);
     std::puts ("v8_event,pid,cycle,qpc,event,value");
     std::puts ("v8_batch,pid,cycle,qpc,batch_first,batch_end_exclusive");
@@ -1892,6 +1954,8 @@ int main (int argc, char **argv)
     std::puts ("v8_keepalive,pid,cycle,qpc,phase,completed,interval_completed,interval_ticks,max_"
                "setparam_ticks");
     std::fflush (stdout);
+#else
+    const auto shutdown_start = clock_type::now ();
 #endif
     const auto addr = address (o.host, o.control_port);
     const bench_socket_t listener =
@@ -1959,7 +2023,7 @@ int main (int argc, char **argv)
         if (o.tls)
             run_tls_client (o, ctl);
         else
-            run_quic_client (o, ctl);
+            run_quic_client (o, ctl, shutdown_start);
         ctl.expect ("done");
     }
     process.sample ("api_closed", o.cycles, 0);
