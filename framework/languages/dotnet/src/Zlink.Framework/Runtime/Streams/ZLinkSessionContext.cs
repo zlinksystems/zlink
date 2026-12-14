@@ -177,7 +177,15 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
             header.Metadata.Count == 0
                 ? ZLinkMessageMetadata.Empty
                 : new ZLinkMessageMetadata(
-                    new Dictionary<string, string>(header.Metadata.Values, StringComparer.Ordinal)
+                    header
+                        .Metadata.Values.Where(entry =>
+                            !ZLinkReservedMetadataKey.IsReserved(entry.Key)
+                        )
+                        .ToDictionary(
+                            entry => entry.Key,
+                            entry => entry.Value,
+                            StringComparer.Ordinal
+                        )
                 );
         _currentDispatch = new ZLinkSessionDispatchContext(
             header.Name,

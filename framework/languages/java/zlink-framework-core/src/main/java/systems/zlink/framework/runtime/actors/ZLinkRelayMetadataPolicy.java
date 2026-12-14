@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.actors;
 
+import systems.zlink.framework.runtime.streams.ZLinkReservedMetadataKey;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 
 import java.util.LinkedHashMap;
@@ -53,7 +54,7 @@ final class ZLinkRelayMetadataPolicy {
         Map<String, String> filtered = new LinkedHashMap<>();
         metadata.forEach(
                 (key, value) -> {
-                    if (allowedKeys.contains(key)) {
+                    if (allowedKeys.contains(key) && !ZLinkReservedMetadataKey.isReserved(key)) {
                         filtered.put(key, value);
                     }
                 });

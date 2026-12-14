@@ -262,12 +262,18 @@ export function decodeActorRequestDeadlineUnixMs(header: Uint8Array): number | u
 }
 
 function publicStreamMetadata(metadata: ReadonlyMap<string, string>): ReadonlyMap<string, string> {
-  if (!metadata.has(actorRequestDeadlineMetadataKey) && !metadata.has(admissionTicketMetadataKey))
-    return metadata;
-  const visible = new Map(metadata);
-  visible.delete(actorRequestDeadlineMetadataKey);
-  visible.delete(admissionTicketMetadataKey);
-  return visible;
+  let visible: Map<string, string> | undefined;
+  for (const key of metadata.keys()) {
+    if (isReservedMetadataKey(key)) {
+      visible ??= new Map(metadata);
+      visible.delete(key);
+    }
+  }
+  return visible ?? metadata;
+}
+
+function isReservedMetadataKey(key: string): boolean {
+  return key.startsWith('__zlink.') || key.startsWith('$zlink.');
 }
 
 export function createStreamReplyHeader(
