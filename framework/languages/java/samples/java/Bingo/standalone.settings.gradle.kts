@@ -1,13 +1,15 @@
 pluginManagement {
+    // The plugin marker is only on the Gradle Plugin Portal; resolve the module from Central.
+    val protobufPluginVersion = "0.9.4"
     resolutionStrategy {
         eachPlugin {
             if (requested.id.id == "com.google.protobuf") {
-                useModule("com.google.protobuf:protobuf-gradle-plugin:${requested.version}")
+                useModule("com.google.protobuf:protobuf-gradle-plugin:$protobufPluginVersion")
             }
         }
     }
     plugins {
-        id("com.google.protobuf") version "0.9.4"
+        id("com.google.protobuf") version protobufPluginVersion
     }
     repositories {
         mavenCentral()
