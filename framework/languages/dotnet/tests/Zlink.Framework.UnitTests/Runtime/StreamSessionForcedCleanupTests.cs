@@ -83,14 +83,13 @@ public sealed partial class StreamSessionForcedCleanupTests
     }
 
     [Fact]
-    public async Task Unreliable_send_does_not_fall_back_when_backend_reports_not_supported()
+    public async Task Unreliable_send_does_not_fall_back_when_backend_rejects_the_body()
     {
-        // #6860: Core accepts unreliable sends on every STREAM route, so the old
-        // "ENOTSUP -> reliable Send" lowering is gone and the failure reaches the caller.
         await using var provider = new ServiceCollection().BuildServiceProvider();
         var registration = new ZLinkFrameworkRegistration();
         var runtime = CreateRuntime(provider, registration);
-        var udp = new FakeUdpStream { Supported = false };
+        var failure = new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.InvalidArgument);
+        var udp = new FakeUdpStream { SubmitFailure = failure };
         var socket = new TestStreamSocket { Udp = udp };
         await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
         var client = CreateSendContext(
@@ -105,8 +104,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             client.Send(new UdpUpdate(9)).Unreliable(3).Async().AsTask()
         );
 
-        var submit = Assert.IsType<ZlinkSubmitException>(error.InnerException);
-        Assert.Equal(ZlinkSubmitException.ErrorCode.NotSupported, submit.Result);
+        Assert.Same(failure, error.InnerException);
         Assert.Equal(1, udp.SubmitCount);
         Assert.Empty(socket.SentFrames);
     }
@@ -958,13 +956,12 @@ public sealed partial class StreamSessionForcedCleanupTests
         )> Submissions { get; } = [];
         public List<string> BindOperations { get; } = [];
         public ZLinkConnectTokenVerificationOptions? Tokens { get; set; }
-        public bool Supported { get; init; } = true;
         public ZlinkSubmitException? SubmitFailure { get; init; }
         public int SubmitCount { get; private set; }
         public ZlinkStreamMessageKind ExpectedKind { get; init; } = ZlinkStreamMessageKind.Send;
         public List<(byte Channel, ushort Generation)> HeaderFields { get; } = [];
 
-        public bool TrySubmit(
+        public void Submit(
             RoutingId rid,
             byte channel,
             ushort generation,
@@ -973,8 +970,6 @@ public sealed partial class StreamSessionForcedCleanupTests
         )
         {
             SubmitCount++;
-            if (!Supported)
-                return false;
             if (SubmitFailure is { } failure)
                 throw failure;
 
@@ -983,7 +978,6 @@ public sealed partial class StreamSessionForcedCleanupTests
             var update = DecodeUdpUpdate(body[headerLength..]);
             Submissions.Add((rid, channel, update.Update, generation, header.ActorSlot));
             HeaderFields.Add((header.Channel, header.BindingGeneration));
-            return true;
         }
     }
 
@@ -4742,13 +4736,16 @@ public sealed partial class StreamSessionForcedCleanupTests
             udp.BindOperations.Add("configure");
         }
 
-        public bool TrySendUnreliable(
+        public void SendUnreliable(
             RoutingId routingId,
             byte channel,
             ushort bindingGeneration,
             ushort headerLength,
             ReadOnlySpan<byte> body
-        ) => Udp?.TrySubmit(routingId, channel, bindingGeneration, headerLength, body) ?? false;
+        ) =>
+            (
+                Udp ?? throw new InvalidOperationException("Unexpected unreliable submission.")
+            ).Submit(routingId, channel, bindingGeneration, headerLength, body);
 
         public void SetTlsServer(string certPath, string keyPath, bool requireClientCert) { }
 

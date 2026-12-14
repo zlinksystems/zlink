@@ -28,12 +28,8 @@ public interface IStreamSocket : IReceivingMessageSocket
     ///     during submission. A body over <see cref="StreamSocketOptions.UdpMaxUnreliableBody" />
     ///     (890 bytes) fails with EMSGSIZE.
     /// </summary>
-    /// <returns>
-    ///     True when queued. False when Core reports <c>NotSupported</c> because the route has
-    ///     no unreliable queue (an inproc peer); treat it as a failure. There is no reliable
-    ///     fallback.
-    /// </returns>
-    bool TrySendUnreliable(RoutingId routingId, byte channel, ushort bindingGeneration,
+    /// <exception cref="ZlinkSubmitException">Core could not queue the packet.</exception>
+    void SendUnreliable(RoutingId routingId, byte channel, ushort bindingGeneration,
         ushort headerLength, ReadOnlySpan<byte> body);
 
     /// <summary>Receives one decoded packet into reusable output storage.</summary>

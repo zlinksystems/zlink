@@ -87,13 +87,13 @@ internal sealed class ZLinkBackendStreamSocketWrapper : IZLinkBackendStreamSocke
             options.SpotAddress
         );
 
-    public bool TrySendUnreliable(
+    public void SendUnreliable(
         RoutingId routingId,
         byte channel,
         ushort bindingGeneration,
         ushort headerLength,
         ReadOnlySpan<byte> body
-    ) => _socket.TrySendUnreliable(routingId, channel, bindingGeneration, headerLength, body);
+    ) => _socket.SendUnreliable(routingId, channel, bindingGeneration, headerLength, body);
 
     public void SetTlsServer(string certPath, string keyPath, bool requireClientCert)
     {

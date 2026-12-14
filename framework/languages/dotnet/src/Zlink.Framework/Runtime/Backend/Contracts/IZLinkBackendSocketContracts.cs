@@ -13,7 +13,7 @@ internal interface IZLinkBackendStreamSocket : IAsyncDisposable
     void ConfigureUdp(ZLinkConnectTokenVerificationOptions options) =>
         throw new NotSupportedException("The backend does not support STREAM UDP.");
 
-    bool TrySendUnreliable(
+    void SendUnreliable(
         RoutingId routingId,
         byte channel,
         ushort bindingGeneration,

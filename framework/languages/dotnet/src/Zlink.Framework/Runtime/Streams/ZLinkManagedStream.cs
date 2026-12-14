@@ -108,7 +108,7 @@ internal sealed class ZLinkManagedStream : IZLinkStream
                     "Unreliable STREAM frame was not built for this connection's route."
                 );
 
-            var accepted = _socket.TrySendUnreliable(
+            _socket.SendUnreliable(
                 _routingId,
                 channel,
                 bindingGeneration,
@@ -116,9 +116,6 @@ internal sealed class ZLinkManagedStream : IZLinkStream
                 frame[ZLinkStreamFrameCodec.PrefixSize..]
             );
 
-            // Core accepts unreliable sends on every STREAM route; there is no reliable fallback.
-            if (!accepted)
-                throw new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotSupported);
             return Task.CompletedTask;
         }
     }
@@ -183,7 +180,6 @@ internal enum ZLinkStreamRoute
 
     /// <summary>
     ///     TCP, TLS, WS, WSS, IPC or INPROC: an <c>Unreliable</c> (kind 6) header in Core's queue.
-    ///     An inproc peer has no Core unreliable queue, so Core answers its sends with NotSupported.
     /// </summary>
     ByteStream = 2,
 }

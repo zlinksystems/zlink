@@ -141,7 +141,7 @@ public sealed partial class SessionActorCoordinatorTests
 
         public void Bind(string endpoint) { }
 
-        public bool TrySendUnreliable(
+        public void SendUnreliable(
             RoutingId routingId,
             byte channel,
             ushort bindingGeneration,
@@ -159,7 +159,6 @@ public sealed partial class SessionActorCoordinatorTests
                     body[headerLength..].ToArray()
                 )
             );
-            return true;
         }
 
         public void SetTlsServer(string certPath, string keyPath, bool requireClientCert) { }

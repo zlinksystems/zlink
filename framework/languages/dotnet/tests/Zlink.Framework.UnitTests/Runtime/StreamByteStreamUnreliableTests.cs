@@ -426,8 +426,8 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         // Server to connector: a packet for an unknown actor slot is dropped and counted, the
         // connection stays open and the next packet on another channel arrives.
-        Assert.True(SendUnreliable(server, rid, channel: 4, slot: 3, generation: 1, value: 1));
-        Assert.True(SendUnreliable(server, rid, channel: 5, slot: null, generation: 0, value: 2));
+        SendUnreliable(server, rid, channel: 4, slot: 3, generation: 1, value: 1);
+        SendUnreliable(server, rid, channel: 5, slot: null, generation: 0, value: 2);
         Assert.Equal((byte)2, await received.Reader.ReadAsync(cancellation));
         Assert.False(received.Reader.TryRead(out _));
         Assert.Equal(
@@ -441,7 +441,7 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         // 890 bytes of header plus payload is the bound on every path (Core checks it).
         var tooLarge = Assert.Throws<ZlinkSubmitException>(() =>
-            server.TrySendUnreliable(rid, 6, 0, 1, new byte[891])
+            server.SendUnreliable(rid, 6, 0, 1, new byte[891])
         );
         Assert.True(tooLarge.IsMessageTooLarge);
     }
@@ -629,7 +629,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         }
     }
 
-    private static bool SendUnreliable(
+    private static void SendUnreliable(
         IStreamSocket server,
         RoutingId rid,
         byte channel,
@@ -660,12 +660,6 @@ public sealed partial class StreamSessionForcedCleanupTests
         var body = new byte[header.Count + 1];
         header.CopyTo(body);
         body[^1] = value;
-        return server.TrySendUnreliable(
-            rid,
-            channel,
-            generation,
-            checked((ushort)header.Count),
-            body
-        );
+        server.SendUnreliable(rid, channel, generation, checked((ushort)header.Count), body);
     }
 }

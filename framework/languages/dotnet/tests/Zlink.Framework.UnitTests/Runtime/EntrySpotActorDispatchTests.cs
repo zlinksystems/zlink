@@ -16233,7 +16233,7 @@ public sealed partial class EntrySpotActorDispatchTests
 
         internal int UnreliableSendCount => Volatile.Read(ref _unreliableSendCount);
 
-        public bool TrySendUnreliable(
+        public void SendUnreliable(
             RoutingId routingId,
             byte channel,
             ushort bindingGeneration,
@@ -16242,7 +16242,6 @@ public sealed partial class EntrySpotActorDispatchTests
         )
         {
             Interlocked.Increment(ref _unreliableSendCount);
-            return true;
         }
 
         public void Bind(string endpoint) { }

@@ -116,6 +116,7 @@ public sealed class test_socket_surface
         Assert.Null(typeof(IStreamSocket).GetMethod("Try" + "Send"));
         Assert.Null(typeof(IStreamSocket).GetMethod("RecvPart"));
         Assert.Null(typeof(IStreamSocket).GetMethod("OnPacket"));
+        Assert.Equal(typeof(void), typeof(IStreamSocket).GetMethod(nameof(IStreamSocket.SendUnreliable))!.ReturnType);
         Assert.Null(typeof(ISocketMonitor).GetMethod("OnEvent"));
         Assert.Null(typeof(IZlinkTimer).GetMethod("OnFire"));
         Assert.Null(typeof(Received).GetProperty("Request" + "Seq"));

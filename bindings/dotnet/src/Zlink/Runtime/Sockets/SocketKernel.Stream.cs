@@ -6,7 +6,7 @@ namespace Systems.Zlink.Runtime.Sockets.Internal;
 
 internal sealed partial class SocketKernel
 {
-    internal unsafe bool TrySendStreamUnreliable(RoutingId routingId, byte channel,
+    internal unsafe void SendStreamUnreliable(RoutingId routingId, byte channel,
         ushort bindingGeneration, ushort headerLength, ReadOnlySpan<byte> body)
     {
         var handle = _handle.SubmitHandle(out var context);
@@ -19,12 +19,7 @@ internal sealed partial class SocketKernel
 
         GC.KeepAlive(context);
         GC.KeepAlive(_handle);
-        // Core returns NotSupported only for a route without an unreliable queue (inproc; every
-        // network route has one); false reports it as a failure, not a fallback.
-        if ((SubmitResult)rc == SubmitResult.NotSupported)
-            return false;
         ZlinkException.ThrowSubmitIfError(rc);
-        return true;
     }
 
     internal unsafe bool ReceiveStreamPacket(StreamPacket result, RecvFlags flags)

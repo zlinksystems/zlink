@@ -288,6 +288,7 @@ bool ok = stream.RecvPacket(packet, RecvFlags.None);
 | `Options.ReceiveMode` | `Unspecified` | bind/connect 전에 `Raw` 또는 `Packet` 설정, 이후 immutable |
 | `Recv(Received, RecvFlags)` / `RecvPacket(StreamPacket, RecvFlags)` | `RecvFlags.None` | 선택한 모드에 따라 RAW record 또는 PACKET header/body pair pull |
 | `DisconnectRid(RoutingId peerRid)` | — | 그 routing id로 식별되는 peer의 connection을 끊음 |
+| `void SendUnreliable(RoutingId, byte, ushort, ushort, ReadOnlySpan<byte>)` | — | 비신뢰 packet을 큐에 넣는다. 제출이 실패하면 `ZlinkSubmitException`를 던진다. |
 
 **완료 결과.** 두 receive 형식 모두 `bool`을 반환하며 `false`는 DONTWAIT no-data다.
 Caller가 채워진 receive envelope 또는 packet을 소유하고 dispose한다.

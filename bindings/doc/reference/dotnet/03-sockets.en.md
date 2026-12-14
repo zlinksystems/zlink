@@ -285,6 +285,7 @@ bool ok = stream.RecvPacket(packet, RecvFlags.None);
 | `Options.ReceiveMode` | `Unspecified` | set `Raw` or `Packet` before bind/connect; immutable afterward |
 | `Recv(Received, RecvFlags)` / `RecvPacket(StreamPacket, RecvFlags)` | `RecvFlags.None` | pull RAW records or PACKET header/body pairs according to the selected mode |
 | `DisconnectRid(RoutingId peerRid)` | — | disconnects the peer identified by that routing id |
+| `void SendUnreliable(RoutingId, byte, ushort, ushort, ReadOnlySpan<byte>)` | — | queues an unreliable packet and throws `ZlinkSubmitException` if submission fails |
 
 **Completion result.** Both receive forms return `bool`; `false` means DONTWAIT no-data. The
 caller owns the populated receive envelope or packet and disposes it.
