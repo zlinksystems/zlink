@@ -56,9 +56,14 @@ internal static class ZlinkStreamTransportFactory
                 : ZlinkStreamTransport.WebSocketSecure;
 
         return ZlinkStreamUdpFallback.ConnectAsync(
-            () => createUdpClient is null
-                ? ZlinkUdpNativeClient.Create(options.Endpoint, udp.CaCertificatePath, udp.ServerName)
-                : createUdpClient(options.Endpoint),
+            () =>
+                createUdpClient is null
+                    ? ZlinkUdpNativeClient.Create(
+                        options.Endpoint,
+                        udp.CaCertificatePath,
+                        udp.ServerName
+                    )
+                    : createUdpClient(options.Endpoint),
             token => ConnectStreamOrWebSocketAsync(options, fallback, fallbackTransport, token),
             udpFallbackDelay ?? UdpFallbackDelay,
             cancellationToken
@@ -70,7 +75,9 @@ internal static class ZlinkStreamTransportFactory
 #if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
         return true;
 #elif NET8_0_OR_GREATER
-        return OperatingSystem.IsWindows() || OperatingSystem.IsAndroid() || OperatingSystem.IsIOS();
+        return OperatingSystem.IsWindows()
+            || OperatingSystem.IsAndroid()
+            || OperatingSystem.IsIOS();
 #else
         return RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
             || RuntimeInformation.IsOSPlatform(OSPlatform.Create("ANDROID"))

@@ -68,7 +68,12 @@ internal static class ZlinkQuicModule
     private static extern bool FreeLibrary(IntPtr module);
 
 #if !NET8_0_OR_GREATER
-    [DllImport("kernel32", EntryPoint = "LoadLibraryW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [DllImport(
+        "kernel32",
+        EntryPoint = "LoadLibraryW",
+        CharSet = CharSet.Unicode,
+        ExactSpelling = true
+    )]
     private static extern IntPtr LoadLibrary(string name);
 
     [DllImport("libdl.so.2", EntryPoint = "dlopen", CallingConvention = CallingConvention.Cdecl)]
@@ -77,7 +82,11 @@ internal static class ZlinkQuicModule
     [DllImport("libdl.so", EntryPoint = "dlopen", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr OpenAndroid(string name, int flags);
 
-    [DllImport("libSystem.B.dylib", EntryPoint = "dlopen", CallingConvention = CallingConvention.Cdecl)]
+    [DllImport(
+        "libSystem.B.dylib",
+        EntryPoint = "dlopen",
+        CallingConvention = CallingConvention.Cdecl
+    )]
     private static extern IntPtr OpenMac(string name, int flags);
 #endif
 #endif

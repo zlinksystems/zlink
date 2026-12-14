@@ -344,11 +344,7 @@ internal sealed class ZlinkStreamConnectorLifecycle(
             )
                 await TransitionToDisconnectedAsync(error, cancellationToken).ConfigureAwait(false);
             else
-                await HandleDisconnectAsync(
-                        error,
-                        GetConnectCloseReason(error),
-                        cancellationToken
-                    )
+                await HandleDisconnectAsync(error, GetConnectCloseReason(error), cancellationToken)
                     .ConfigureAwait(false);
             if (ex is ZlinkStreamException)
                 throw;
@@ -784,9 +780,11 @@ internal sealed class ZlinkStreamConnectorLifecycle(
 
     private static ZlinkStreamCloseReason MapCloseReason(ZlinkStreamError error) =>
         (error.Exception as ZlinkQuicDisconnect)?.Outcome.CloseReason
-        ?? (error.Code is ZlinkStreamErrorCode.FrameDecodeFailed
-            ? ZlinkStreamCloseReason.ProtocolError
-            : ZlinkStreamCloseReason.TransportError);
+        ?? (
+            error.Code is ZlinkStreamErrorCode.FrameDecodeFailed
+                ? ZlinkStreamCloseReason.ProtocolError
+                : ZlinkStreamCloseReason.TransportError
+        );
 
     private async ValueTask CloseConnectionAsync(
         IZlinkStreamConnection? connection,

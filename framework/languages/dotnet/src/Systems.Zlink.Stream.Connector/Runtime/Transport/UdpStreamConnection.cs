@@ -180,8 +180,10 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
         {
             using var entry = await ReadEventAsync(cancellationToken).ConfigureAwait(false);
             if (entry.Type == ZlinkUdpEventType.Disconnected)
-                throw new ZlinkQuicDisconnect(entry.DisconnectReason, connected: true)
-                    .ToStreamException();
+                throw new ZlinkQuicDisconnect(
+                    entry.DisconnectReason,
+                    connected: true
+                ).ToStreamException();
 
             if (entry.Type != ZlinkUdpEventType.Message)
                 continue;
@@ -393,7 +395,10 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
     private IZlinkUdpClient GetClient() =>
         _client ?? throw new IOException("The UDP connection is closed.");
 
-    private sealed class PendingWrite(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken)
+    private sealed class PendingWrite(
+        ReadOnlyMemory<byte> buffer,
+        CancellationToken cancellationToken
+    )
     {
         public ReadOnlyMemory<byte> Buffer { get; } = buffer;
         public CancellationToken CancellationToken { get; } = cancellationToken;

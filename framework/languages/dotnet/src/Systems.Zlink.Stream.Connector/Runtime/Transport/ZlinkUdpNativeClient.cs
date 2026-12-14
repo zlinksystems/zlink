@@ -88,6 +88,7 @@ internal interface IZlinkUdpClient : IDisposable
 internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
 {
     private const int SendBusy = -2;
+
     // The ABI treats every duration as finite and reserves zero for a readiness probe.
     private const uint EventWaitTimeoutMilliseconds = uint.MaxValue;
 
@@ -173,10 +174,7 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
         try
         {
             if (entry.Type == ZlinkUdpEventType.Disconnected)
-                return new ZlinkUdpEvent(
-                    entry.Type,
-                    DisconnectReason: entry.Reason
-                );
+                return new ZlinkUdpEvent(entry.Type, DisconnectReason: entry.Reason);
 
             if (entry.Type != ZlinkUdpEventType.Message)
                 return new ZlinkUdpEvent(entry.Type);
@@ -313,7 +311,8 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
     {
         private NativeEvent _entry;
 
-        internal ReceivedMessage(NativeEvent entry) : base(IntPtr.Zero, ownsHandle: true)
+        internal ReceivedMessage(NativeEvent entry)
+            : base(IntPtr.Zero, ownsHandle: true)
         {
             _entry = entry;
             // Ownership is independent of the data pointer of an empty event.

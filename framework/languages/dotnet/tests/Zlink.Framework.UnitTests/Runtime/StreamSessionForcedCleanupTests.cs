@@ -690,7 +690,10 @@ public sealed partial class StreamSessionForcedCleanupTests
             await runtime.StartAsync(cancellation);
             var certs = Path.Combine(
                 Zlink.Framework.Tests.Common.FrameworkTestEnvironment.GetRepoRoot(),
-                "bindings", "dotnet", "tests", "certs"
+                "bindings",
+                "dotnet",
+                "tests",
+                "certs"
             );
             int port;
             using (var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))

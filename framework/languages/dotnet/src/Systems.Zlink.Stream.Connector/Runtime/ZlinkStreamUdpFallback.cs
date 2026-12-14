@@ -97,10 +97,15 @@ internal static class ZlinkStreamUdpFallback
         if (error is ZlinkQuicDisconnect failure)
         {
             // UDP transport spec §5.1 (6). This path sees disconnects before transport readiness.
-            if (failure.Reason is not (
-                ZlinkQuicDisconnectReason.CertVerifyFailed or ZlinkQuicDisconnectReason.AlpnMismatch
-                or ZlinkQuicDisconnectReason.NoDatagram or ZlinkQuicDisconnectReason.Refused
-            ))
+            if (
+                failure.Reason
+                is not (
+                    ZlinkQuicDisconnectReason.CertVerifyFailed
+                    or ZlinkQuicDisconnectReason.AlpnMismatch
+                    or ZlinkQuicDisconnectReason.NoDatagram
+                    or ZlinkQuicDisconnectReason.Refused
+                )
+            )
                 return null;
 
             throw failure.ToStreamException();
