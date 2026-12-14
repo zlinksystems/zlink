@@ -75,24 +75,11 @@ zlink::asio_raw_engine_t::unreliable_outbox () const
 
 int zlink::asio_raw_engine_t::pull_stream_msg (msg_t *msg_)
 {
-    //  One unreliable slot after each reliable message: while both are
-    //  pending, reliable keeps at least every other turn and unreliable never
-    //  waits behind the whole reliable backlog.
-    if (_unreliable_turn) {
-        _unreliable_turn = false;
-        if (_unreliable->take (msg_, false))
-            return 0;
-    }
-    if (pull_msg_from_session (msg_) == 0) {
-        _unreliable_turn = true;
+    if (_unreliable->pull (msg_, [this, msg_] {
+            return pull_msg_from_session (msg_) == 0;
+        }))
         return 0;
-    }
-    const int saved_errno = errno;
-    //  The reliable read that just failed left the session-side pipe inactive,
-    //  so a parked engine is woken by one activate_read (wake_peer_reader).
-    if (saved_errno == EAGAIN && _unreliable->take (msg_, true))
-        return 0;
-    errno = saved_errno;
+    errno = EAGAIN;
     return -1;
 }
 

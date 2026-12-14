@@ -380,6 +380,8 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
                        "resources": {key: value["metrics"][key] for key in value["metrics"] if key.startswith(("process.", "gc."))},
                        "publicStatusFile": name,
                        **({"provenance": {"gc": value["provenance"]["gc"]}} if "gc" in value["provenance"] else {}),
+                       **({"nodeRuntime": value["provenance"]["nodeRuntime"]}
+                          if "nodeRuntime" in value["provenance"] else {}),
                        **({"fanoutDelivery": delivery[name]} if name in delivery else {})}
                       for name, value in originals.items()],
     }

@@ -141,6 +141,8 @@ def result_from_artifact(args, command, artifact, build):
         provenance["gc"] = observation["gc"]
     if args.language == "node":
         provenance["clientScriptSha256"] = build["clientScriptSha256"]
+        if "nodeRuntime" in observation:
+            provenance["nodeRuntime"] = observation["nodeRuntime"]
     result = {
         "transport": "STREAM", "language": args.language, "mode": args.mode,
         "payloadSize": args.payload_size, "concurrency": args.concurrency,
