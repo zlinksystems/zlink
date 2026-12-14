@@ -6,10 +6,12 @@ import java.util.Map;
 import java.util.concurrent.CompletionStage;
 
 public interface ZLinkPublishCall {
+    /** Adds or replaces a metadata entry on this call and returns the same call. */
     default ZLinkPublishCall metadata(String key, String value) {
         throw new UnsupportedOperationException("publish metadata is not available");
     }
 
+    /** Merges metadata into this call and returns the same call. */
     default ZLinkPublishCall metadata(Map<String, String> metadata) {
         throw new UnsupportedOperationException("publish metadata is not available");
     }

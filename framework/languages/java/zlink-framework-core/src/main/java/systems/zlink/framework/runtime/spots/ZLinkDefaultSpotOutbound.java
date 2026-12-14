@@ -191,10 +191,10 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
         private final ZLinkFrameworkMultipartView payload;
         private final Optional<String> packetName;
         private final String contentType;
-        private final ZLinkApplicationMetadata metadata;
-        private final boolean instanceIntent;
-        private final String stableType;
-        private final String selectedMesh;
+        private ZLinkApplicationMetadata metadata;
+        private boolean instanceIntent;
+        private String stableType;
+        private String selectedMesh;
 
         private DeferredSpotSendCall(
                 String target, ZLinkFrameworkMultipartView payload, Optional<String> packetName) {
@@ -281,16 +281,9 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
             if (instanceIntent) {
                 throw new IllegalStateException("instanceSpot was already set");
             }
-            return new DeferredSpotSendCall(
-                    target,
-                    payload,
-                    packetName,
-                    contentType,
-                    metadata,
-                    true,
-                    value,
-                    selectedMesh,
-                    submitGate);
+            instanceIntent = true;
+            stableType = value;
+            return this;
         }
 
         @Override
@@ -298,44 +291,20 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
             if (selectedMesh != null) {
                 throw new IllegalStateException("inMesh was already set");
             }
-            return new DeferredSpotSendCall(
-                    target,
-                    payload,
-                    packetName,
-                    contentType,
-                    metadata,
-                    instanceIntent,
-                    stableType,
-                    requireStableType(value),
-                    submitGate);
+            selectedMesh = requireStableType(value);
+            return this;
         }
 
         @Override
         public ZLinkSpotSendCall metadata(String key, String value) {
-            return new DeferredSpotSendCall(
-                    target,
-                    payload,
-                    packetName,
-                    contentType,
-                    metadata.with(key, value),
-                    instanceIntent,
-                    stableType,
-                    selectedMesh,
-                    submitGate);
+            metadata = metadata.with(key, value);
+            return this;
         }
 
         @Override
         public ZLinkSpotSendCall metadata(Map<String, String> values) {
-            return new DeferredSpotSendCall(
-                    target,
-                    payload,
-                    packetName,
-                    contentType,
-                    metadata.withAll(values),
-                    instanceIntent,
-                    stableType,
-                    selectedMesh,
-                    submitGate);
+            metadata = metadata.withAll(values);
+            return this;
         }
 
         @Override
@@ -344,6 +313,10 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
             if (duplicate != null) {
                 return duplicate;
             }
+            boolean instanceIntent = this.instanceIntent;
+            String stableType = this.stableType;
+            String selectedMesh = this.selectedMesh;
+            ZLinkApplicationMetadata metadata = this.metadata;
             long activationDeadline =
                     instanceIntent && instanceSpots != null
                             ? instanceSpots.activationDeadline(selectedMesh)
@@ -373,7 +346,7 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
                                                                         metadata.values(),
                                                                         activationDeadline,
                                                                         address)
-                                                        : sendExisting(address);
+                                                        : sendExisting(address, metadata);
                                         return address != null
                                                 ? resolver.observeTerminal(target, submitted)
                                                 : submitted;
@@ -383,7 +356,8 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
                     .whenComplete((ignored, failure) -> payload.close());
         }
 
-        private CompletionStage<Void> sendExisting(SpotTransportAddress address) {
+        private CompletionStage<Void> sendExisting(
+                SpotTransportAddress address, ZLinkApplicationMetadata metadata) {
             backendSpot.rememberSpotAuthority(
                     address.targetNodeRid(),
                     address.spotId(),
@@ -433,11 +407,11 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
         private final ZLinkFrameworkMultipartView payload;
         private final Optional<String> packetName;
         private final String contentType;
-        private final Duration timeout;
-        private final ZLinkApplicationMetadata metadata;
-        private final boolean instanceIntent;
-        private final String stableType;
-        private final String selectedMesh;
+        private Duration timeout;
+        private ZLinkApplicationMetadata metadata;
+        private boolean instanceIntent;
+        private String stableType;
+        private String selectedMesh;
 
         private DeferredSpotRequestCall(
                 String target,
@@ -534,17 +508,9 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
             if (instanceIntent) {
                 throw new IllegalStateException("instanceSpot was already set");
             }
-            return new DeferredSpotRequestCall(
-                    target,
-                    payload,
-                    packetName,
-                    timeout,
-                    contentType,
-                    metadata,
-                    true,
-                    value,
-                    selectedMesh,
-                    submitGate);
+            instanceIntent = true;
+            stableType = value;
+            return this;
         }
 
         @Override
@@ -552,62 +518,26 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
             if (selectedMesh != null) {
                 throw new IllegalStateException("inMesh was already set");
             }
-            return new DeferredSpotRequestCall(
-                    target,
-                    payload,
-                    packetName,
-                    timeout,
-                    contentType,
-                    metadata,
-                    instanceIntent,
-                    stableType,
-                    requireStableType(value),
-                    submitGate);
+            selectedMesh = requireStableType(value);
+            return this;
         }
 
         @Override
         public ZLinkSpotRequestCall metadata(String key, String value) {
-            return new DeferredSpotRequestCall(
-                    target,
-                    payload,
-                    packetName,
-                    timeout,
-                    contentType,
-                    metadata.with(key, value),
-                    instanceIntent,
-                    stableType,
-                    selectedMesh,
-                    submitGate);
+            metadata = metadata.with(key, value);
+            return this;
         }
 
         @Override
         public ZLinkSpotRequestCall metadata(Map<String, String> values) {
-            return new DeferredSpotRequestCall(
-                    target,
-                    payload,
-                    packetName,
-                    timeout,
-                    contentType,
-                    metadata.withAll(values),
-                    instanceIntent,
-                    stableType,
-                    selectedMesh,
-                    submitGate);
+            metadata = metadata.withAll(values);
+            return this;
         }
 
         @Override
         public ZLinkSpotRequestCall timeout(Duration value) {
-            return new DeferredSpotRequestCall(
-                    target,
-                    payload,
-                    packetName,
-                    value,
-                    contentType,
-                    metadata,
-                    instanceIntent,
-                    stableType,
-                    selectedMesh,
-                    submitGate);
+            this.timeout = value;
+            return this;
         }
 
         @Override
@@ -626,6 +556,10 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
         }
 
         private <TReply> CompletionStage<TReply> submitReply(Class<TReply> replyType) {
+            boolean instanceIntent = this.instanceIntent;
+            String stableType = this.stableType;
+            String selectedMesh = this.selectedMesh;
+            ZLinkApplicationMetadata metadata = this.metadata;
             long started =
                     ZLinkRequestMetrics.durationEnabled()
                             ? System.nanoTime()
@@ -656,10 +590,18 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
                                         ? CompletableFuture.failedFuture(
                                                 new ZLinkConfigurationException(
                                                         "Instance Spot runtime is not configured"))
-                                        : activateRequest(replyType, resolver, address, operation);
+                                        : activateRequest(
+                                                replyType,
+                                                resolver,
+                                                address,
+                                                operation,
+                                                stableType,
+                                                selectedMesh,
+                                                metadata);
                             }
                             return resolver.observeTerminal(
-                                    target, requestExisting(address, replyType, operation));
+                                    target,
+                                    requestExisting(address, replyType, operation, metadata));
                         },
                         ignored -> {});
             } catch (RuntimeException | Error failure) {
@@ -690,7 +632,10 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
                 Class<TReply> replyType,
                 SpotTransportAddressResolver resolver,
                 SpotTransportAddress readyRoute,
-                ZLinkServiceOperationRegistry.Operation<TReply> operation) {
+                ZLinkServiceOperationRegistry.Operation<TReply> operation,
+                String stableType,
+                String selectedMesh,
+                ZLinkApplicationMetadata metadata) {
             return instanceSpots.request(
                     target,
                     stableType,
@@ -716,7 +661,8 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
         private <TReply> CompletionStage<TReply> requestExisting(
                 SpotTransportAddress address,
                 Class<TReply> replyType,
-                ZLinkServiceOperationRegistry.Operation<?> operation) {
+                ZLinkServiceOperationRegistry.Operation<?> operation,
+                ZLinkApplicationMetadata metadata) {
             backendSpot.rememberSpotAuthority(
                     address.targetNodeRid(),
                     address.spotId(),

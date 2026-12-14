@@ -30,7 +30,7 @@ public interface IStreamSocket : IReceivingMessageSocket
     /// </summary>
     /// <returns>
     ///     True when queued. False when Core reports <c>NotSupported</c> because the route has
-    ///     no unreliable queue (an inproc peer); treat it as a failure. There is no reliable
+    ///     no unreliable queue; treat it as a failure. There is no reliable
     ///     fallback.
     /// </returns>
     bool TrySendUnreliable(RoutingId routingId, byte channel, ushort bindingGeneration,

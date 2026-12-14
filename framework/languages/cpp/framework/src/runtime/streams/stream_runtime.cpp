@@ -1023,7 +1023,7 @@ task_t<void> stream_runtime_t::submit_stream_write (
   const stream_header_t &submitted_header,
   const zlink::message_t &submitted_payload,
   const std::shared_ptr<stream_reply_submission_t> &admission_reply,
-  std::optional<message_flow_reason_t> *drop_reason)
+  runtime::stateful::stream_push_diagnostics_t *push_diagnostics)
 {
     const auto &state = stream._state;
     check_stream_shutdown (*state);
@@ -1037,7 +1037,7 @@ task_t<void> stream_runtime_t::submit_stream_write (
     }
     const auto write = [&] (const stream_header_t &header, const zlink::message_t &payload) {
         if (writer && *writer) {
-            auto submitted = (*writer) (header, payload, admission_reply, drop_reason);
+            auto submitted = (*writer) (header, payload, admission_reply, push_diagnostics);
             if (!submitted.await_ready ())
                 detail::observe_task_completion (submitted, [writer] (const result_t<void> &) {});
             return submitted;
@@ -1070,14 +1070,14 @@ stream_runtime_t::stream_submitter (std::shared_ptr<stream_state_t> state,
     };
 }
 
-task_t<void>
-stream_runtime_t::submit_bound_session_push (const stream_t &stream,
-                                             stream_header_t header,
-                                             const zlink::message_t &payload,
-                                             std::optional<message_flow_reason_t> *drop_reason)
+task_t<void> stream_runtime_t::submit_bound_session_push (
+  const stream_t &stream,
+  stream_header_t header,
+  const zlink::message_t &payload,
+  runtime::stateful::stream_push_diagnostics_t *push_diagnostics)
 try {
     propagate_flow (header);
-    return submit_stream_write (stream, header, payload, {}, drop_reason);
+    return submit_stream_write (stream, header, payload, {}, push_diagnostics);
 }
 catch (...) {
     return task_t<void> (current_exception_result<void> ());
