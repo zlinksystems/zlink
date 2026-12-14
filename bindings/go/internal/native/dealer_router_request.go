@@ -7,11 +7,14 @@ package native
 #include <stdint.h>
 #include <stdlib.h>
 #include "zlink.h"
+#include "message_bytes.h"
 
 // Core consumes the attempt array synchronously and retains only the completion
 // integer context, never the addresses of the input or output slots.
-#cgo noescape go_send_from_parts
-#cgo nocallback go_send_from_parts
+#cgo noescape go_send_from_messages
+#cgo nocallback go_send_from_messages
+#cgo noescape go_send_bytes
+#cgo nocallback go_send_bytes
 
 static inline zlink_submit_result_t zlink_go_send_with_context(
     void *socket_, zlink_msg_t *parts_, size_t part_count_,
@@ -34,9 +37,73 @@ typedef struct {
     zlink_msg_t msg;
     size_t source_index;
 } go_send_part_t;
-typedef zlink_submit_result_t go_send_result_t;
 
+typedef zlink_submit_result_t go_send_result_t;
 enum { ZLINK_GO_SEND_INLINE_PARTS = 2 };
+
+static inline void go_submit_attempt(
+    void *socket_, const zlink_routing_id_t *target_rid_,
+    zlink_msg_t *attempt_, size_t count_, uintptr_t user_context_,
+    zlink_completion_id_t *id_out_, zlink_submit_result_t *result_out_,
+    uint32_t request_timeout_, int is_request_) {
+    if (is_request_) {
+        *result_out_ = zlink_request(socket_, target_rid_, attempt_, count_,
+            ZLINK_SEND_FLAGS_DONTWAIT, request_timeout_,
+            (void *)user_context_, id_out_);
+    } else {
+        *result_out_ = target_rid_
+            ? zlink_go_send_rid_with_context(socket_, target_rid_, attempt_, count_,
+                  ZLINK_SEND_FLAGS_DONTWAIT, user_context_, id_out_)
+            : zlink_go_send_with_context(socket_, attempt_, count_,
+                  ZLINK_SEND_FLAGS_DONTWAIT, user_context_, id_out_);
+    }
+}
+
+typedef struct {
+    const void *data;
+    size_t size;
+} go_bytes_part_t;
+
+static inline zlink_config_result_t go_send_bytes(
+    void *socket, const zlink_routing_id_t *target,
+    const void *first, size_t first_size, const void *second, size_t second_size,
+    const go_bytes_part_t *parts, size_t count, uintptr_t key,
+    zlink_completion_id_t *id, zlink_submit_result_t *result,
+    uint32_t request_timeout, int is_request) {
+    const go_bytes_part_t inline_parts[] = {{first, first_size}, {second, second_size}};
+    zlink_msg_t inline_attempt[ZLINK_GO_SEND_INLINE_PARTS];
+    zlink_msg_t *attempt = inline_attempt;
+    if (count > ZLINK_GO_SEND_INLINE_PARTS) {
+        if (count > SIZE_MAX / sizeof(*attempt) ||
+            !(attempt = (zlink_msg_t *)malloc(count * sizeof(*attempt)))) {
+            errno = ENOMEM;
+            return ZLINK_CONFIG_INTERNAL_ERROR;
+        }
+    } else {
+        parts = inline_parts;
+    }
+
+    zlink_config_result_t rc = ZLINK_CONFIG_OK;
+    for (size_t i = 0; i < count; ++i) {
+        rc = go_msg_init_bytes(&attempt[i], parts[i].data, parts[i].size);
+        if (rc != ZLINK_CONFIG_OK) {
+            const int saved_errno = errno;
+            if (i != 0)
+                zlink_multipart_close(attempt, i);
+            errno = saved_errno;
+            break;
+        }
+    }
+    if (rc == ZLINK_CONFIG_OK)
+        go_submit_attempt(socket, target, attempt, count, key, id, result,
+            request_timeout, is_request);
+
+    const int saved_errno = errno;
+    if (attempt != inline_attempt)
+        free(attempt);
+    errno = saved_errno;
+    return rc;
+}
 
 static inline zlink_config_result_t go_send_from_sources(
     void *socket_, const zlink_routing_id_t *target_rid_,
@@ -61,17 +128,8 @@ static inline zlink_config_result_t go_send_from_sources(
         }
     }
 
-    if (is_request_) {
-        *result_out_ = zlink_request(socket_, target_rid_, attempt_, count_,
-            ZLINK_SEND_FLAGS_DONTWAIT, request_timeout_,
-            (void *)user_context_, id_out_);
-    } else {
-        *result_out_ = target_rid_
-            ? zlink_go_send_rid_with_context(socket_, target_rid_, attempt_, count_,
-                  ZLINK_SEND_FLAGS_DONTWAIT, user_context_, id_out_)
-            : zlink_go_send_with_context(socket_, attempt_, count_,
-                  ZLINK_SEND_FLAGS_DONTWAIT, user_context_, id_out_);
-    }
+    go_submit_attempt(socket_, target_rid_, attempt_, count_, user_context_,
+        id_out_, result_out_, request_timeout_, is_request_);
     return ZLINK_CONFIG_OK;
 
 fail: {
@@ -87,7 +145,7 @@ fail: {
     }
 }
 
-static inline zlink_config_result_t go_send_from_parts(
+static inline zlink_config_result_t go_send_from_messages(
     void *socket_, const zlink_routing_id_t *target_rid_,
     go_send_part_t *parts_, size_t count_, uintptr_t user_context_,
     zlink_completion_id_t *id_out_, zlink_submit_result_t *result_out_,
@@ -143,7 +201,9 @@ import "C"
 import (
 	"context"
 	"errors"
+	"runtime"
 	"time"
+	"unsafe"
 )
 
 type sendRetryState struct {
@@ -321,6 +381,86 @@ func (e *completionEntry) attemptSend() bool {
 	return true
 }
 
+// All-Bytes records are prepared inside the admission call. The existing
+// Message path also handles records mixing Message and Bytes.
+func hasSendMessages(parts []sendBuilderPart) bool {
+	for _, part := range parts {
+		if !part.bytes {
+			return true
+		}
+	}
+	return false
+}
+
+func attemptInitialRecord(
+	core *socketCore, target *RoutingID, key uintptr, parts []sendBuilderPart,
+	native []C.go_send_part_t, timeout uint32, request C.int,
+) (id uint64, submitErr, prepareErr error) {
+	var rid *C.zlink_routing_id_t
+	if target != nil {
+		value := routingIDToC(*target)
+		rid = &value
+	}
+	var completionID C.zlink_completion_id_t
+	var result C.go_send_result_t
+	var rc C.zlink_config_result_t
+	var cerr error
+	if native == nil {
+		var first, second []byte
+		var vector []C.go_bytes_part_t
+		if len(parts) <= C.ZLINK_GO_SEND_INLINE_PARTS {
+			first = parts[0].data
+			if len(parts) == 2 {
+				second = parts[1].data
+			}
+		} else {
+			// The vector borrows pinned Go payloads only until the shim returns.
+			var pin runtime.Pinner
+			defer pin.Unpin()
+			vector = make([]C.go_bytes_part_t, len(parts))
+			for i, part := range parts {
+				if len(part.data) != 0 {
+					data := unsafe.SliceData(part.data)
+					pin.Pin(data)
+					vector[i] = C.go_bytes_part_t{data: unsafe.Pointer(data), size: C.size_t(len(part.data))}
+				}
+			}
+		}
+		rc, cerr = C.go_send_bytes(core.raw(), rid,
+			unsafe.Pointer(unsafe.SliceData(first)), C.size_t(len(first)),
+			unsafe.Pointer(unsafe.SliceData(second)), C.size_t(len(second)),
+			unsafe.SliceData(vector), C.size_t(len(parts)), C.uintptr_t(key),
+			&completionID, &result, C.uint32_t(timeout), request)
+	} else {
+		rc, cerr = C.go_send_from_messages(core.raw(), rid, &native[0], C.size_t(len(native)),
+			C.uintptr_t(key), &completionID, &result, C.uint32_t(timeout), request)
+		for i, part := range parts {
+			if native[i].source_index == C.size_t(i+1) {
+				part.message.msg = native[i].msg
+			}
+		}
+	}
+	if err := configErrorFromCall(rc, cerr); err != nil {
+		closeInitialSendBytes(parts, native)
+		return 0, nil, err
+	}
+	return uint64(completionID), submitErrorFromCall(result, cerr), nil
+}
+
+func prepareSendMessages(parts []sendBuilderPart, native []C.go_send_part_t) ([]C.go_send_part_t, error) {
+	if !hasSendMessages(parts) {
+		return nil, nil
+	}
+	if len(parts) > len(native) {
+		native = make([]C.go_send_part_t, len(parts))
+	}
+	native = native[:len(parts)]
+	if err := prepareInitialSendParts(parts, native); err != nil {
+		return nil, err
+	}
+	return native, nil
+}
+
 func prepareInitialSendParts(parts []sendBuilderPart, native []C.go_send_part_t) error {
 	for i, part := range parts {
 		if part.bytes {
@@ -352,6 +492,9 @@ func prepareInitialSendParts(parts []sendBuilderPart, native []C.go_send_part_t)
 }
 
 func closeInitialSendBytes(parts []sendBuilderPart, native []C.go_send_part_t) {
+	if native == nil {
+		return
+	}
 	for i, part := range parts {
 		if part.bytes {
 			C.zlink_msg_close(&native[i].msg)
@@ -366,27 +509,11 @@ func attemptInitialSend(
 	parts []sendBuilderPart,
 	native []C.go_send_part_t,
 ) (uint64, error) {
-	var rid *C.zlink_routing_id_t
-	if target != nil {
-		value := routingIDToC(*target)
-		rid = &value
+	completionID, submitErr, prepareErr := attemptInitialRecord(core, target, key, parts, native, 0, 0)
+	if prepareErr != nil {
+		return 0, prepareErr
 	}
-
-	var completionID C.zlink_completion_id_t
-	var sendResult C.go_send_result_t
-	rc, cerr := C.go_send_from_parts(
-		core.raw(), rid, &native[0], C.size_t(len(native)),
-		C.uintptr_t(key), &completionID, &sendResult, 0, 0)
-	for i, part := range parts {
-		if native[i].source_index == C.size_t(i+1) {
-			part.message.msg = native[i].msg
-		}
-	}
-	if err := configErrorFromCall(rc, cerr); err != nil {
-		closeInitialSendBytes(parts, native)
-		return 0, err
-	}
-	id, err := classifySendAttempt(uint64(completionID), submitErrorFromCall(sendResult, cerr))
+	id, err := classifySendAttempt(completionID, submitErr)
 	if id == 0 {
 		closeSendSources(parts, err != nil)
 	}
@@ -401,30 +528,14 @@ func attemptInitialRequest(
 	parts []requestBuilderPart,
 	native []C.go_send_part_t,
 ) (uint64, bool, error) {
-	var rid *C.zlink_routing_id_t
-	if target != nil {
-		value := routingIDToC(*target)
-		rid = &value
-	}
-	var completionID C.zlink_completion_id_t
-	var result C.go_send_result_t
-	rc, cerr := C.go_send_from_parts(
-		core.raw(), rid, &native[0], C.size_t(len(native)),
-		C.uintptr_t(key), &completionID, &result, C.uint32_t(timeout), 1)
-	for i, part := range parts {
-		if native[i].source_index == C.size_t(i+1) {
-			part.message.msg = native[i].msg
-		}
-	}
-	if err := configErrorFromCall(rc, cerr); err != nil {
-		closeInitialSendBytes(parts, native)
+	completionID, submitErr, prepareErr := attemptInitialRecord(core, target, key, parts, native, timeout, 1)
+	if prepareErr != nil {
 		closeSendSources(parts, true)
-		return 0, false, err
+		return 0, false, prepareErr
 	}
-	err := submitErrorFromCall(result, cerr)
-	waiting, err := classifyWritableWait(uint64(completionID), err)
+	waiting, err := classifyWritableWait(completionID, submitErr)
 	if waiting {
-		return uint64(completionID), true, nil
+		return completionID, true, nil
 	}
 	if err == nil {
 		if completionID == 0 {
@@ -435,7 +546,7 @@ func attemptInitialRequest(
 		closeSendSources(parts, true)
 	}
 	if err == nil {
-		return uint64(completionID), false, nil
+		return completionID, false, nil
 	}
 	return 0, false, err
 }
@@ -466,6 +577,7 @@ func submitManagedSend(
 	parts []sendBuilderPart,
 	submission *sendSubmission,
 ) error {
+	// The shim is one admission attempt, so cancellation during its copy races with send.
 	if err := contextError(ctx); err != nil {
 		return err
 	}
@@ -480,17 +592,8 @@ func submitManagedSend(
 		return configInvalidArgumentError()
 	}
 	var inline [C.ZLINK_GO_SEND_INLINE_PARTS]C.go_send_part_t
-	native := inline[:]
-	if len(parts) > len(native) {
-		native = make([]C.go_send_part_t, len(parts))
-	}
-	native = native[:len(parts)]
-	if err := prepareInitialSendParts(parts, native); err != nil {
-		return err
-	}
-	if err := contextError(ctx); err != nil {
-		closeInitialSendBytes(parts, native)
-		closeSendSources(parts, true)
+	native, err := prepareSendMessages(parts, inline[:])
+	if err != nil {
 		return err
 	}
 	owner := core.completion
@@ -605,12 +708,8 @@ func submitCompletionRequest(
 		return nil, configInvalidArgumentError()
 	}
 	var inline [C.ZLINK_GO_SEND_INLINE_PARTS]C.go_send_part_t
-	native := inline[:]
-	if len(parts) > len(native) {
-		native = make([]C.go_send_part_t, len(parts))
-	}
-	native = native[:len(parts)]
-	if err := prepareInitialSendParts(parts, native); err != nil {
+	native, err := prepareSendMessages(parts, inline[:])
+	if err != nil {
 		entry.attemptMu.Unlock()
 		entry.failSubmit()
 		owner.unregister(entry)

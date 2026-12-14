@@ -248,6 +248,7 @@ jobs:
       - name: Build the UDP issuer (Linux x64)
         shell: bash
         run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install --yes libssl-dev
           cmake -S core/udp -B "${RUNNER_TEMP}/udp-issuer-build" \

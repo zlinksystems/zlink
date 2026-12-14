@@ -42,6 +42,7 @@ runs:
           crypto_backend=sodium
           crypto_args=(-DCMAKE_INSTALL_NAME_DIR=@loader_path)
         else
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install -y libssl-dev
         fi

@@ -324,6 +324,7 @@ jobs:
           set -euo pipefail
           read -r c_compiler cxx_compiler < <(python3 -c 'import json,sys; e=[e for e in json.load(open("framework/languages/cpp/packaging/prebuilt-platforms.json"))["include"] if e["platform"]==sys.argv[1]]; len(e)==1 or sys.exit("missing platform "+sys.argv[1]); print(e[0]["c_compiler"], e[0]["cxx_compiler"])' "${CPP_PLATFORM}")
           # Self-hosted runners share one dpkg lock; wait for it instead of failing.
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get -o DPkg::Lock::Timeout=600 update
           sudo apt-get -o DPkg::Lock::Timeout=600 install -y "${c_compiler}" "${cxx_compiler}" ninja-build
           echo "c_compiler=${c_compiler}" >>"${GITHUB_OUTPUT}"
@@ -537,6 +538,7 @@ jobs:
         run: |
           set -euo pipefail
           # Self-hosted runners share one dpkg lock; wait for it instead of failing.
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get -o DPkg::Lock::Timeout=600 update
           sudo apt-get -o DPkg::Lock::Timeout=600 install -y build-essential cmake ninja-build
 

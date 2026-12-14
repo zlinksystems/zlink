@@ -249,6 +249,7 @@ jobs:
         if: matrix.target.name == 'linux-arm64'
         shell: bash
         run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install --yes redis-server
           redis-server --version
@@ -268,6 +269,7 @@ jobs:
         run: |
           temp="${RUNNER_TEMP}"
           if [ "${RUNNER_OS}" = Linux ]; then
+            bash scripts/ci/apt-drop-microsoft-source.sh
             sudo apt-get update
             sudo apt-get install --yes libssl-dev redis-server
             redis-server --version
