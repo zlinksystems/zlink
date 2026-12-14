@@ -102,3 +102,35 @@ test('typed decoding builds values during the property scan', (t) => {
   assert.equal(calls, 0);
   assert.deepEqual(received, { body: Uint8Array.of(0), seq: 18446744073709551615n });
 });
+
+test('schema decoding reads reviver-provided getters before validating the object', () => {
+  const schema = {
+    type: 'object',
+    required: ['nested'],
+    properties: {
+      nested: {
+        type: 'object',
+        required: ['count'],
+        properties: { count: { type: 'int32' } }
+      }
+    }
+  };
+  let read = false;
+
+  assert.throws(
+    () =>
+      frameworkJson.parseFrameworkJsonV1('{"nested":{}}', {}, schema, (key, value) =>
+        key === 'nested'
+          ? {
+              count: 'invalid',
+              get extra() {
+                read = true;
+                return null;
+              }
+            }
+          : value
+      ),
+    /value '\$\.nested\.count' must be an int32 JSON number/
+  );
+  assert.equal(read, true);
+});

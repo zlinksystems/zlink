@@ -296,9 +296,13 @@ export function parseFrameworkJsonV1(
   }
   // Native revivers can observe the exact scalar source and mutate their holder.
   const useNativeReviver = typeof reviver === 'function';
-  const value = new FrameworkJsonParser(text, options, !useNativeReviver).parse();
-  const parsed = useNativeReviver ? JSON.parse(text, reviver) : value;
-  return schema === undefined ? parsed : visitJsonWireValue(parsed, schema, '$', decodeBytes);
+  const escapeFree = text.indexOf('\\') === -1;
+  const useNativeParse = escapeFree || useNativeReviver;
+  const value = new FrameworkJsonParser(text, options, !useNativeParse, escapeFree).parse();
+  const parsed = useNativeParse ? JSON.parse(text, reviver) : value;
+  return schema === undefined
+    ? parsed
+    : visitJsonWireValue(parsed, schema, '$', decodeBytes, useNativeReviver);
 }
 
 // Token matches are synchronous and set lastIndex before each use.
@@ -375,10 +379,13 @@ function visitJsonWireValue(
   value: unknown,
   schema: ZLinkJsonSchema,
   path: string,
-  decodeBytes?: (value: string) => Uint8Array
+  decodeBytes?: (value: string) => Uint8Array,
+  snapshotEntries = false
 ): unknown {
   if (schema.type === 'nullable') {
-    return value === null ? null : visitJsonWireValue(value, schema.value, path, decodeBytes);
+    return value === null
+      ? null
+      : visitJsonWireValue(value, schema.value, path, decodeBytes, snapshotEntries);
   }
   const validated = validateJsonWireValue(value, schema, path);
   switch (schema.type) {
@@ -390,12 +397,18 @@ function visitJsonWireValue(
       return decodeBytes === undefined ? value : validated;
     case 'array':
       return (value as unknown[]).map((item, index) =>
-        visitJsonWireValue(item, schema.items, `${path}[${index}]`, decodeBytes)
+        visitJsonWireValue(item, schema.items, `${path}[${index}]`, decodeBytes, snapshotEntries)
       );
     case 'record': {
       const result: Record<string, unknown> = {};
       for (const [name, item] of Object.entries(value as Record<string, unknown>)) {
-        result[name] = visitJsonWireValue(item, schema.values, `${path}.${name}`, decodeBytes);
+        result[name] = visitJsonWireValue(
+          item,
+          schema.values,
+          `${path}.${name}`,
+          decodeBytes,
+          snapshotEntries
+        );
       }
       return result;
     }
@@ -410,10 +423,12 @@ function visitJsonWireValue(
         }
       }
       const result: Record<string, unknown> = {};
-      const entries = Object.entries(input);
-      for (let index = 0; index < entries.length; index++) {
-        const entry = entries[index]!;
-        const name = entry[0];
+      // Parsed objects have own data properties. A reviver can return getters
+      // or proxies, so read their enumerable values before validating any of them.
+      const fields = snapshotEntries ? Object.entries(input) : Object.keys(input);
+      for (let index = 0; index < fields.length; index++) {
+        const field = fields[index]!;
+        const name = typeof field === 'string' ? field : field[0];
         const propertySchema: unknown = properties[name];
         if (propertySchema === undefined) {
           if (schema.additionalProperties === false) {
@@ -422,10 +437,11 @@ function visitJsonWireValue(
           continue;
         }
         result[name] = visitJsonWireValue(
-          entry[1],
+          typeof field === 'string' ? input[name] : field[1],
           propertySchema as ZLinkJsonSchema,
           `${path}.${name}`,
-          decodeBytes
+          decodeBytes,
+          snapshotEntries
         );
       }
       return result;
@@ -473,7 +489,8 @@ class FrameworkJsonParser {
   constructor(
     private readonly text: string,
     private readonly options: FrameworkJsonParseOptions,
-    private readonly materialize: boolean
+    private readonly materialize: boolean,
+    private readonly escapeFree: boolean
   ) {}
 
   parse(): unknown {
@@ -512,17 +529,22 @@ class FrameworkJsonParser {
 
   private readObject(path: readonly string[] | undefined): unknown {
     // Each own property records its name for duplicate detection.
-    const result: Record<string, unknown> = {};
+    const result: Record<string, unknown> | undefined = this.materialize ? {} : undefined;
+    const names = result === undefined ? new Set<string>() : undefined;
     this.index++;
     this.skipWhitespace();
     if (this.text[this.index] === '}') {
       this.index++;
-      return this.materialize ? result : undefined;
+      return result;
     }
     for (;;) {
       if (this.text[this.index] !== '"') this.fail('object property name');
       const property = this.readString(true)!;
-      if (Object.prototype.hasOwnProperty.call(result, property)) {
+      const duplicate =
+        names === undefined
+          ? Object.prototype.hasOwnProperty.call(result, property)
+          : names.has(property);
+      if (duplicate) {
         if (this.options.onDuplicateProperty !== undefined) {
           this.options.onDuplicateProperty(property, path ?? []);
         } else {
@@ -532,26 +554,29 @@ class FrameworkJsonParser {
       if (this.options.rejectPropertyName?.(property) === true) {
         throw new SyntaxError(`framework-json-v1 property '${property}' is not allowed.`);
       }
-      this.skipWhitespace();
+      if (this.text[this.index] !== ':') this.skipWhitespace();
       if (this.text[this.index] !== ':') this.fail("':' after object property");
       this.index++;
       const item = this.readValue(path === undefined ? undefined : [...path, property]);
       // JSON.parse creates own data properties even for inherited names.
-      if (property in Object.prototype) {
-        Object.defineProperty(result, property, {
+      if (names !== undefined) {
+        names.add(property);
+      } else if (property in Object.prototype) {
+        Object.defineProperty(result!, property, {
           value: item,
           writable: true,
           enumerable: true,
           configurable: true
         });
       } else {
-        result[property] = item;
+        result![property] = item;
       }
-      this.skipWhitespace();
+      const next = this.text[this.index];
+      if (next !== '}' && next !== ',') this.skipWhitespace();
       const delimiter = this.text[this.index++];
-      if (delimiter === '}') return this.materialize ? result : undefined;
+      if (delimiter === '}') return result;
       if (delimiter !== ',') this.fail("',' or '}' after object property");
-      this.skipWhitespace();
+      if (this.text[this.index] !== '"') this.skipWhitespace();
     }
   }
 
@@ -575,8 +600,18 @@ class FrameworkJsonParser {
 
   private readString(materialize: boolean): string | undefined {
     const text = this.text;
-    const start = this.index++;
-    PLAIN_STRING_RUN.lastIndex = this.index;
+    const start = this.index;
+    if (this.escapeFree) {
+      // The native parse checks raw controls after property callbacks and structural validation.
+      const quote = text.indexOf('"', start + 1);
+      if (quote === -1) {
+        this.index = text.length;
+        this.fail('unterminated string');
+      }
+      this.index = quote + 1;
+      return materialize ? text.slice(start + 1, quote) : undefined;
+    }
+    PLAIN_STRING_RUN.lastIndex = start + 1;
     PLAIN_STRING_RUN.test(text);
     let end = PLAIN_STRING_RUN.lastIndex;
     if (text[end] === '"') {
@@ -643,6 +678,13 @@ class FrameworkJsonParser {
   }
 
   private readNumber(): number {
+    // A digit followed by a closing delimiter is already a complete finite token.
+    const digit = this.text.charCodeAt(this.index) - 0x30;
+    const next = this.text[this.index + 1];
+    if (digit >= 0 && digit <= 9 && (next === ',' || next === '}' || next === ']')) {
+      this.index++;
+      return digit;
+    }
     NUMBER_TOKEN_PATTERN.lastIndex = this.index;
     const match = NUMBER_TOKEN_PATTERN.exec(this.text);
     if (match === null) this.fail('JSON value');
