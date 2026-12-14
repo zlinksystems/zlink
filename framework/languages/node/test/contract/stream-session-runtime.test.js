@@ -1291,36 +1291,69 @@ test('stream ingress acquires managed queue capacity before pulling a Core packe
   await runtime.dispose();
 });
 
-test('stream ingress reuses packet storage after handler terminal cleanup', async () => {
+test('stream ingress reuses packet storage after handler terminal cleanup', async (t) => {
   const socket = new FakeStreamSocket();
-  let packetCreations = 0;
-  let dispatches = 0;
+  const receivedPackets = [];
+  const recvPacket = socket.recvPacket.bind(socket);
+  socket.recvPacket = (packet) => {
+    const received = recvPacket(packet);
+    if (received) receivedPackets.push(packet);
+    return received;
+  };
+  const readablePoller = {
+    ...idlePoller(),
+    wait() { return socket.received.length > 0; }
+  };
+  const firstStarted = deferred();
+  const finishFirst = deferred();
+  const firstClosed = deferred();
+  const secondClosed = deferred();
+  let firstRecordClosed = false;
+  const dispatches = [];
   const runtime = createStreamRuntime({
     socket,
-    createPacket() {
-      packetCreations += 1;
-      return new FakeStreamPacket();
-    },
+    readablePoller,
     sessionFactory(context) {
       return {
         context,
-        async onDispatch() { dispatches += 1; }
+        async onDispatch(header) {
+          dispatches.push(header.packetName);
+          if (header.packetName === 'First') {
+            firstStarted.resolve();
+            await finishFirst.promise;
+          }
+        }
       };
     }
   });
+  t.after(() => runtime.dispose());
+
+  function emitTrackedPacket(name, onClose) {
+    socket.emitTrackedRaw('packet-pool', [
+      rawStreamFrame(fakeHeader({ name }).data(), Buffer.from(JSON.stringify(name)))
+    ], onClose);
+    readablePoller.wake();
+  }
 
   runtime.start();
   runtime.markConnected('packet-pool', 'tcp://local', 'tcp://remote');
-  socket.emitPacket('packet-pool', fakeHeader({ name: 'First' }), fakeJsonMessage('one'));
-  await waitForCondition(() => dispatches === 1, 'first pooled packet dispatch');
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  const warmedPacketCreations = packetCreations;
-  socket.emitPacket('packet-pool', fakeHeader({ name: 'Second' }), fakeJsonMessage('two'));
-  await waitForCondition(() => dispatches === 2, 'second pooled packet dispatch');
+  emitTrackedPacket('First', () => {
+    firstRecordClosed = true;
+    firstClosed.resolve();
+  });
+  try {
+    await withTimeout(firstStarted.promise, 1000, 'first pooled packet dispatch');
+    assert.equal(firstRecordClosed, false);
+  } finally {
+    finishFirst.resolve();
+  }
+  await withTimeout(firstClosed.promise, 1000, 'first pooled record close');
 
-  assert.equal(packetCreations, warmedPacketCreations);
-  assert.equal(packetCreations <= 2, true);
-  await runtime.dispose();
+  emitTrackedPacket('Second', secondClosed.resolve);
+  await withTimeout(secondClosed.promise, 1000, 'second pooled record close');
+  assert.deepEqual(dispatches, ['First', 'Second']);
+  assert.equal(receivedPackets.length, 2);
+  assert.equal(receivedPackets[1], receivedPackets[0], 'second receive reuses the first packet wrapper');
 });
 
 test('stream request dispatch emits exactly one replied terminal record (spec 26 §2.2)', async () => {
