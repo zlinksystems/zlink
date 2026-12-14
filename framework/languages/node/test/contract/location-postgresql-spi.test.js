@@ -71,7 +71,7 @@ check(
 );
 
 check(
-  'PostgreSQL supports Relocation expiry at Store time bound (08 §3.2:112-115)',
+  'PostgreSQL rejects Relocation expiry above Store time bound (08 §3.2:112-115)',
   ({ atStoreTime }) =>
     atStoreTime(upperBoundClock, async ({ relocation }) => {
       const reference = key('blob');
@@ -85,6 +85,17 @@ check(
       assert.equal(renewed.kind, 'renewed');
       assert.equal(renewed.storeNow.getTime(), upperBoundClock);
       assert.equal(renewed.expiresAt.getTime(), maximumStoreTime);
+
+      const absent = key('over-limit');
+      const tooLong = liveRetentionMs + 1;
+      await assert.rejects(relocation.put(absent, payload, tooLong), RangeError);
+      assert.equal((await relocation.read(absent)).kind, 'missing');
+
+      await assert.rejects(relocation.renew(reference, tooLong), RangeError);
+      const unchanged = await relocation.read(reference);
+      assert.equal(unchanged.kind, 'found');
+      assert.deepEqual(Buffer.from(unchanged.bytes), payload);
+      assert.deepEqual(unchanged.expiresAt, renewed.expiresAt);
     })
 );
 
