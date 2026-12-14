@@ -139,6 +139,14 @@ if(UNIX AND NOT APPLE)
     COMMAND "${Python3_EXECUTABLE}"
       "${PERF_ROOT_DIR}/comparison/write_build_provenance.py"
       "$<TARGET_FILE:cpp_binding_stream_comparison>")
+  if(ZLINK_CPP_REGISTER_CTEST)
+    add_test(NAME perf_cpp_binding_comparison_wire
+      COMMAND "${Python3_EXECUTABLE}" "${PERF_ROOT_DIR}/comparison/test_wire.py"
+        --peer $<TARGET_FILE:cpp_binding_raw_peer>
+        --runner $<TARGET_FILE:cpp_binding_stream_comparison>)
+    set_tests_properties(perf_cpp_binding_comparison_wire PROPERTIES
+      LABELS "perf-regression" TIMEOUT 45)
+  endif()
 endif()
 
 # Multi client suite
