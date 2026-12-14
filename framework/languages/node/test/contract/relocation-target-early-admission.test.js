@@ -325,22 +325,22 @@ for (const kind of ['actor', 'user_spot']) {
       }
       const ask = (sender, marker) =>
         kind === 'actor'
-          ? sender.actor
-              .requestToActor(actorId, new Work(marker))
-              .timeout(timeout)
-              .submit()
-              .then((response) => response.marker)
+          ? sender.actor.requestToActor(actorId, new Work(marker)).timeout(timeout).submit()
           : spotRequest(sender, spotId, snapshot, marker);
       try {
         const first = ask(target, 'first');
         const firstTerminal = first.then((value) =>
-          assert.fail(`Request completed before dispatch opening: ${value}`)
+          assert.fail(
+            `Request completed before dispatch opening: ${kind === 'actor' ? value.marker : value}`
+          )
         );
         await Promise.race([readStarted.promise, firstTerminal]);
         const second = ask(target, 'second');
         const remoteFirst = ask(observer, 'remote-first');
+        for (const result of [second, remoteFirst]) void result.catch(() => {});
+        if (kind === 'actor') await remoteFirst.admitted;
         const remoteSecond = ask(observer, 'remote-second');
-        for (const result of [second, remoteFirst, remoteSecond]) void result.catch(() => {});
+        void remoteSecond.catch(() => {});
         if (kind === 'actor') {
           assert.deepEqual(
             await observer.actor.requestToActor(otherActorId, new Work('unrelated')).submit(),
@@ -371,8 +371,9 @@ for (const kind of ['actor', 'user_spot']) {
         await until(() => !runtime.targetStages.has(stage.staging.id));
         assert.deepEqual(handled, [[kind === 'actor' ? otherActorId : otherSpotId, 'unrelated']]);
         allowRead.resolve();
+        const replies = await Promise.all([first, second, remoteFirst, remoteSecond]);
         assert.deepEqual(
-          await Promise.all([first, second, remoteFirst, remoteSecond]),
+          kind === 'actor' ? replies.map((reply) => reply.marker) : replies,
           kind === 'actor'
             ? ['first', 'second', 'remote-first', 'remote-second']
             : Array(4).fill(RequestResult.Ok)

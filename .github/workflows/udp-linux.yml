@@ -56,6 +56,7 @@ jobs:
       - uses: actions/checkout@v5
       - name: Install dependencies
         run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install -y libssl-dev ninja-build
       - name: Read pinned OpenSSL inputs

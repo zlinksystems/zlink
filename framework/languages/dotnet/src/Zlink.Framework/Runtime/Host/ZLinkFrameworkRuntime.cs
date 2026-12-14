@@ -177,7 +177,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             registration,
             () => ShutdownToken,
             loggerFactory: loggerFactory,
-            telemetrySubmission: TelemetrySubmission
+            telemetrySubmission: TelemetrySubmission,
+            flow: Flow
         )
         {
             RemoteBoundSessionPush = RelayRemoteBoundSessionPush,

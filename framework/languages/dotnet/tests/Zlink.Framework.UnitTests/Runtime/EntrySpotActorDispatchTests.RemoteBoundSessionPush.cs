@@ -119,7 +119,7 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task Actor_binding_readiness_classifies_push_without_submission_or_drop(
+    public async Task Actor_binding_readiness_records_a_drop_only_when_the_session_owner_rejects(
         bool hasBinding,
         bool unreliable
     )
@@ -180,7 +180,11 @@ public sealed partial class EntrySpotActorDispatchTests
 
             Assert.Empty(node.BoundSessionPushes);
             MessageFlowDeliveryTests.WaitForDelivery();
-            Assert.DoesNotContain(observer.Events, flow => flow.Action == "drop");
+            var drops = observer.Events.Where(flow => flow.Action == "drop");
+            if (hasBinding)
+                Assert.Equal("stale_target", Assert.Single(drops).Reason);
+            else
+                Assert.Empty(drops);
         }
         finally
         {
@@ -268,7 +272,12 @@ public sealed partial class EntrySpotActorDispatchTests
     )
     {
         var node = new CapturingSpotNode();
-        var (runtime, actor) = await CreateStartedRuntimeAsync(node);
+        using var observer = new CapturingMessageFlowObserver();
+        var (runtime, actor) = await CreateStartedRuntimeAsync(
+            node,
+            observer,
+            ZLinkDiagnosticsLevel.Errors
+        );
         try
         {
             var session = RoutingId.From("local-session-rid");
@@ -347,6 +356,11 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
             Assert.Empty(node.BoundSessionPushes);
             Assert.Equal(0, node.BoundSessionSendAttempts);
+            MessageFlowDeliveryTests.WaitForDelivery();
+            var drop = Assert.Single(observer.Events, flow => flow.Action == "drop");
+            Assert.Equal("stale_target", drop.Reason);
+            Assert.Equal(actor.ActorId, drop.ActorId);
+            Assert.Null(drop.StreamSessionId);
         }
         finally
         {

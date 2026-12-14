@@ -9,11 +9,11 @@ package native
 import "C"
 
 type TopicMessage struct {
-	routingID   RoutingID
-	topic       string
-	parts       []*Message
-	topicBuf    []byte
-	nativeParts []C.zlink_msg_t
+	routingID RoutingID
+	topic     string
+	parts     []*Message
+	topicBuf  []byte
+	receive   receiveBuffer
 }
 
 func (t *TopicMessage) RoutingID() RoutingID {
@@ -62,6 +62,12 @@ func (t *TopicMessage) SinglePartOrError() (*Message, error) {
 	return t.parts[0], nil
 }
 
+func (t *TopicMessage) clearRecord() {
+	t.routingID = RoutingID{}
+	t.topic = ""
+	t.parts = nil
+}
+
 func (t *TopicMessage) Close() error {
 	if t == nil {
 		return nil
@@ -75,8 +81,6 @@ func (t *TopicMessage) Close() error {
 			first = err
 		}
 	}
-	t.routingID = RoutingID{}
-	t.topic = ""
-	t.parts = nil
+	t.clearRecord()
 	return first
 }
