@@ -208,8 +208,7 @@ class BindingComparisonTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "peer CPU saturated"):
                     driver.main([
                         "--language", "cpp", "--launcher", str(args.launcher),
-                    "--peer-binary", str(args.peer_binary),
-                "--peer-binary", str(args.peer_binary),
+                        "--peer-binary", str(args.peer_binary),
                         "--binary", str(args.binary),
                         "--build-provenance", str(args.build_provenance),
                         "--mode", "send", "--payload-size", "1024", "--concurrency", "2",
@@ -229,7 +228,6 @@ class BindingComparisonTests(unittest.TestCase):
                 driver.main([
                     "--language", "cpp", "--launcher", str(args.launcher),
                     "--peer-binary", str(args.peer_binary),
-                "--peer-binary", str(args.peer_binary),
                     "--binary", str(args.binary),
                     "--build-provenance", str(args.build_provenance),
                     "--mode", "send", "--payload-size", "1024", "--concurrency", "2",

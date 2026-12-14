@@ -21,7 +21,7 @@ from pathlib import Path
 import subprocess
 import sys
 sys.path.insert(0, str(Path(sys.argv[1]) / "bindings/perf/comparison"))
-from provenance import source_state, runtime_hashes
+from provenance import runtime_hashes
 
 repo = Path(sys.argv[1])
 perf = Path(sys.argv[2])
