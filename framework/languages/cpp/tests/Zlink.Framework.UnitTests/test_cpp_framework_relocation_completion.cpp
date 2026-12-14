@@ -12,6 +12,7 @@
 
 #include <fstream>
 #include <atomic>
+#include <future>
 
 namespace
 {
@@ -19,10 +20,13 @@ using namespace zlink::framework::test::opaque_store;
 using namespace zlink::framework::runtime::relocation_completion;
 
 constexpr auto reply_scan_start_timeout = 1s;
+constexpr auto stop_observation_window = 50ms;
 
 class observed_store_t final : public location_store_t
 {
   public:
+    std::shared_ptr<std::atomic_uint> destruction_count;
+    std::shared_ptr<std::atomic_uint> reply_access_count;
     bool lose_next_write = false;
     unsigned reply_writes = 0;
     unsigned reply_reads = 0;
@@ -33,8 +37,16 @@ class observed_store_t final : public location_store_t
     task_completion_source_t<void> scan_release;
     std::chrono::system_clock::time_point clock{};
 
+    ~observed_store_t () override
+    {
+        if (destruction_count)
+            ++*destruction_count;
+    }
+
     task_t<store_read_result_t> read (store_key_t key) override
     {
+        if (reply_access_count && is_reply (key))
+            ++*reply_access_count;
         auto result = co_await _store.read (key);
         if (!is_reply (key)) {
             ++other_reads;
@@ -56,6 +68,8 @@ class observed_store_t final : public location_store_t
         for (const auto &mutation : request.mutations)
             if (const auto *put = std::get_if<store_put_t> (&mutation); put && is_reply (put->key))
                 ttl = put->retention;
+        if (reply_access_count && ttl)
+            ++*reply_access_count;
         auto result = co_await _store.write (std::move (request));
         if (ttl && std::holds_alternative<store_write_applied_t> (result)) {
             ++reply_writes;
@@ -71,6 +85,8 @@ class observed_store_t final : public location_store_t
     {
         const bool reply_prefix = request.prefix.starts_with ("$zlink/relocation-reply/");
         if (reply_prefix) {
+            if (reply_access_count)
+                ++*reply_access_count;
             ++reply_scans;
             if (expire_next_scan.exchange (false))
                 co_return store_scan_expired_t{};
@@ -439,7 +455,73 @@ TEST_F (RelocationReplyRow, DrainingRuntimeDoesNotStartReplyScanOnLeaseSuccess)
     runtime.set_draining (true);
     zlink::framework::runtime::location_runtime_test_access_t::accept (
       runtime, row.writer, store.clock + 30s, store.clock, std::chrono::steady_clock::now (), true);
+    zlink::framework::runtime::location_runtime_test_access_t::wait_reply_renewal (runtime);
     EXPECT_EQ (store.reply_scans.load (), 0u);
+}
+
+TEST_F (RelocationReplyRow, StopWaitsForInFlightReplyScanBeforeStoreDestruction)
+{
+    auto destructions = std::make_shared<std::atomic_uint> (0);
+    auto reply_accesses = std::make_shared<std::atomic_uint> (0);
+    auto watched_store = std::make_unique<observed_store_t> ();
+    watched_store->destruction_count = destructions;
+    watched_store->reply_access_count = reply_accesses;
+    auto watched_locations = std::make_unique<provider_location_repository_t> (*watched_store);
+    auto runtime = std::make_unique<zlink::framework::runtime::location_runtime_t> (
+      *watched_locations, zlink::framework::location_options_t{}, "target");
+    runtime->start (zlink::routing_id_t::from ("reply-stop"));
+    zlink::framework::runtime::location_runtime_test_access_t::wait_reply_renewal (*runtime);
+
+    const auto owner =
+      zlink::framework::runtime::location_runtime_test_access_t::snapshot (*runtime);
+    ASSERT_TRUE (owner->token);
+    auto watched_row = row;
+    watched_row.writer = *owner->token;
+    const auto accepted_row = accepted (watched_row);
+    store_write_request_t batch;
+    append_accepted (batch, std::span (&accepted_row, 1));
+    ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+      watched_store->write (std::move (batch)).result ().value ()));
+    watched_store->clock += 12h;
+    const auto scans_before_accept = watched_store->reply_scans.load ();
+    watched_store->hold_scan = true;
+    zlink::framework::runtime::location_runtime_test_access_t::accept (
+      *runtime, watched_row.writer, watched_store->clock + 30s, watched_store->clock,
+      std::chrono::steady_clock::now (), true);
+    const auto scan_deadline = std::chrono::steady_clock::now () + reply_scan_start_timeout;
+    while (watched_store->reply_scans.load () == scans_before_accept
+           && std::chrono::steady_clock::now () < scan_deadline)
+        std::this_thread::yield ();
+    if (watched_store->reply_scans.load () == scans_before_accept)
+        watched_store->scan_release.complete (result_t<void>::success ());
+    ASSERT_EQ (watched_store->reply_scans.load (), scans_before_accept + 1);
+
+    std::promise<void> stopped;
+    auto stop_finished = stopped.get_future ();
+    std::atomic_bool stop_entered{false};
+    std::thread stopping ([&] {
+        stop_entered.store (true, std::memory_order_release);
+        runtime->stop ();
+        stopped.set_value ();
+    });
+    while (!stop_entered.load (std::memory_order_acquire))
+        std::this_thread::yield ();
+    EXPECT_EQ (stop_finished.wait_for (stop_observation_window), std::future_status::timeout);
+    EXPECT_EQ (destructions->load (), 0u);
+
+    watched_store->scan_release.complete (result_t<void>::success ());
+    stopping.join ();
+    EXPECT_EQ (stop_finished.wait_for (0ms), std::future_status::ready);
+    EXPECT_EQ (watched_store->reply_scans.load (), scans_before_accept + 1);
+    EXPECT_EQ (watched_store->reply_writes, 2u);
+    EXPECT_EQ (destructions->load (), 0u);
+
+    runtime.reset ();
+    watched_locations.reset ();
+    const auto accesses_at_release = reply_accesses->load ();
+    watched_store.reset ();
+    EXPECT_EQ (destructions->load (), 1u);
+    EXPECT_EQ (reply_accesses->load (), accesses_at_release);
 }
 
 TEST_F (RelocationReplyRow, EndedWriterLeaseDoesNotRenewActiveRow)
