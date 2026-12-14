@@ -1,8 +1,11 @@
 package systems.zlink.framework.codecs.protobuf;
 
-import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+
 import com.google.protobuf.StringValue;
+
+import org.junit.jupiter.api.Test;
+
 import systems.zlink.stream.connector.ZLinkStreamCodec;
 
 final class ZLinkProtobufCodecTest {

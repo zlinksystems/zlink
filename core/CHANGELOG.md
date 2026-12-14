@@ -12,6 +12,29 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+## [1.31.0]
+
+### Added
+
+- STREAM unreliable delivery now uses the shared per-connection unreliable queue on TCP, TLS, WebSocket, secure WebSocket, and IPC routes, alongside UDP (#38, #6860, #6861).
+
+### Changed
+
+- Sending no longer calls `getpid()` on every send. A process-wide fork generation counter, advanced by a `pthread_atfork` child handler, tells a forked child that inherited sockets apart from the parent instead. A child created without the `pthread_atfork` handlers (a raw `clone` or `fork` system call) is not detected (#25; #205).
+- Reuse closed large message bodies by size class on the owning thread (#25).
+- Keep blocking receive wakeups live across command drains, acknowledge only readable Core Poller primaries, and skip finished registrations during acknowledgement (#14; #6848).
+
+### Fixed
+
+- A STREAM socket reports one `CONNECTION_READY` edge per INPROC peer, with the peer's packet routing ID and `value=1`. It used to report an extra edge with the pipe routing ID first (`value` counted 2 for one peer), and after the peer closed it published a count snapshot of 1 instead of 0. TCP and IPC were already correct (#30; #220).
+- Wake byte-credit waiters when a refused record fits again, even below the low-water mark (#110).
+- Stop reading a STREAM byte stream while the session pipe refuses writes, so receive backpressure is preserved (#85).
+- Make decoder admission a single decision, including the empty-pipe exception (#171).
+- Restore `POLLOUT` after a backpressured raw REPLY's routing ID recovers (#102).
+- Keep accepted ROUTER sessions progressing through READY and return the accepted READY lease after routing-ID delivery, so probe and close/termination paths make progress (#57, #5306).
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
+
 ## [1.30.0]
 
 ### Added

@@ -1,5 +1,7 @@
 package systems.zlink.framework.actors;
 
+import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls;
+
 import java.util.concurrent.CompletionStage;
 
 public interface ZLinkBoundSessionSendCall {
@@ -9,4 +11,8 @@ public interface ZLinkBoundSessionSendCall {
     ZLinkBoundSessionSendCall unreliable(int channel);
 
     CompletionStage<Void> submit();
+
+    default void submit_sync() {
+        ZLinkBlockingCalls.submit(this::submit);
+    }
 }

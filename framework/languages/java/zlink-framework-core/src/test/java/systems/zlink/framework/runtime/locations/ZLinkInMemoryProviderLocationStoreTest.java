@@ -175,7 +175,12 @@ final class ZLinkInMemoryProviderLocationStoreTest {
                                         List.of(),
                                         List.of(
                                                 new ZLinkStorePut(
-                                                        key, new byte[1024 * 1024 + 1], null))),
+                                                        key,
+                                                        new byte
+                                                                [ZLinkLocationStoreLimits
+                                                                                .MAXIMUM_VALUE_BYTES
+                                                                        + 1],
+                                                        null))),
                                 ACTIVE));
     }
 

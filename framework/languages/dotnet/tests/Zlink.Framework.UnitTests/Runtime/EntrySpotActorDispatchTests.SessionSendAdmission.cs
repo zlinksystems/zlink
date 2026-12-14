@@ -580,6 +580,10 @@ public sealed partial class EntrySpotActorDispatchTests
     private sealed class PhysicalCloseSessionContext
     {
         public ZLinkSessionContext Context { get; set; } = null!;
+        public TaskCompletionSource Connected { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<ZLinkStreamError> Error { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private sealed class PhysicalCloseSession(
@@ -591,16 +595,20 @@ public sealed partial class EntrySpotActorDispatchTests
 
         public void Configure() => capture.Context = (ZLinkSessionContext)Context;
 
-        public ValueTask OnConnectedAsync(CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask OnConnectedAsync(CancellationToken cancellationToken)
+        {
+            capture.Connected.TrySetResult();
+            return ValueTask.CompletedTask;
+        }
 
         public ValueTask OnDisconnectedAsync(CancellationToken cancellationToken) =>
             ValueTask.CompletedTask;
 
-        public ValueTask OnErrorAsync(
-            ZLinkStreamError error,
-            CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        public ValueTask OnErrorAsync(ZLinkStreamError error, CancellationToken cancellationToken)
+        {
+            capture.Error.TrySetResult(error);
+            return ValueTask.CompletedTask;
+        }
     }
 
     private sealed class SessionSendSpot(IZLinkSpotContext context, DispatchProbe probe)

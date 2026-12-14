@@ -28,6 +28,7 @@ export type ZLinkAuthorityStore = Pick<
 
 export type ZLinkObjectCreationStore = Pick<
   ZLinkDomainLocationStore,
+  | 'readCreationRequest'
   | 'readCreationTerminal'
   | 'reserve'
   | 'commit'

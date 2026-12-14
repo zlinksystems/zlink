@@ -22,14 +22,13 @@ import systems.zlink.contracts.sockets.SubSocket;
 import systems.zlink.perf.PerfControl;
 import systems.zlink.perf.PerfSocketPollSet;
 import systems.zlink.perf.PerfUtil;
+import systems.zlink.perf.multi.PerfMultiPacing.PhaseControl;
+import systems.zlink.perf.multi.PerfMultiPacing.Signal;
 
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
 
 final class PerfMultiPubSub {
     private static final String TOPIC = "bench";
@@ -58,7 +57,7 @@ final class PerfMultiPubSub {
             // per-connection fan-out send queues are resized.
             PerfUtil.recalculateAutoHwm(ctx);
             PerfUtil.printMultiSocketAutoHwm(config, pub, "server", "server", SocketType.PUB);
-            PhaseControl control = new PhaseControl(config.size());
+            PhaseControl control = new PhaseControl("pubsub", config.size());
             long activeEnd = PerfUtil.nowNs() + config.durationSeconds() * NS_PER_SECOND;
             while (PerfUtil.nowNs() < activeEnd) {
                 publishPayload(
@@ -75,7 +74,7 @@ final class PerfMultiPubSub {
             if (paced.value() <= 0) {
                 throw new IllegalStateException("pubsub_invalid_paced_count");
             }
-            long latencyNs = latencyDurationNs(config);
+            long latencyNs = PerfMultiPacing.latencyDurationNs(config);
             long late =
                     publishPaced(
                             pub,
@@ -149,14 +148,14 @@ final class PerfMultiPubSub {
             }
             monitors.clear();
             long activeNs = config.durationSeconds() * NS_PER_SECOND;
-            long latencyNs = latencyDurationNs(config);
+            long latencyNs = PerfMultiPacing.latencyDurationNs(config);
             long caseBudgetMs =
                     (activeNs + 2 * latencyNs + 2 * DRAIN_TIMEOUT_NS) / NS_PER_MS
                             + config.connectReadyTimeoutMs();
             System.out.println("PUBSUB_CASE_BUDGET_MS," + config.size() + "," + caseBudgetMs);
             PerfControl.emitClientReady(config.size());
             PerfControl.awaitStart(config.size(), "pubsub client");
-            PhaseControl control = new PhaseControl(config.size());
+            PhaseControl control = new PhaseControl("pubsub", config.size());
 
             List<Socket> pollSockets = new ArrayList<>(subscribers);
             try (PerfSocketPollSet pollSet =
@@ -206,7 +205,7 @@ final class PerfMultiPubSub {
                         "PHASE_COMPLETE," + config.size() + "," + minCount(latencyReceived));
 
                 PerfUtil.Result result = metrics.finishMulti(config);
-                if (!pacedDrained || paced.sampleCount == 0) {
+                if (!pacedDrained || metrics.latencySampleCount() == 0) {
                     paced.printReference(config);
                     return result.withInvalidLatency(
                             pacedDrained ? "receiver_not_caught_up_by_deadline" : "paced_drain_timeout");
@@ -250,15 +249,6 @@ final class PerfMultiPubSub {
         }
     }
 
-    private static long latencyDurationNs(PerfUtil.Config config) {
-        int seconds =
-                PerfUtil.intEnv("PERF_MULTI_LATENCY_DURATION_SECONDS", config.durationSeconds());
-        if (seconds <= 0) {
-            throw new IllegalArgumentException("pubsub_invalid_latency_duration");
-        }
-        return seconds * NS_PER_SECOND;
-    }
-
     private static void publishPayload(
             PubSocket pub, byte[] buffer, int size, int phase, long seq, long timestamp) {
         try (Message message =
@@ -280,6 +270,7 @@ final class PerfMultiPubSub {
             long latencyNs,
             PhaseControl control) {
         long epoch = PerfUtil.nowNs();
+        var schedule = new PerfMultiPacing.Schedule(epoch, rate);
         long catchUpDeadline = epoch + latencyNs;
         long end = catchUpDeadline + latencyNs;
         long caughtUpAt = 0;
@@ -299,10 +290,9 @@ final class PerfMultiPubSub {
                     continue;
                 }
             }
-            long next = epoch + (long) (sent * (double) NS_PER_SECOND / rate);
+            long next = schedule.dueAt(sent);
             if (now < next) {
-                long waitMs = Math.min(PerfMultiPacing.MAX_WAIT_MS,
-                        (Math.min(end, next) - now) / NS_PER_MS);
+                int waitMs = PerfMultiPacing.waitMillis(now, Math.min(end, next));
                 if (waitMs > 0) {
                     control.pause(waitMs);
                 }
@@ -438,7 +428,6 @@ final class PerfMultiPubSub {
         private long nextProgress;
         private long inflightFloor = Long.MAX_VALUE;
         private boolean caughtUp;
-        private long sampleCount;
 
         PacedReceive(PerfUtil.Config config, long latencyNs, double rate) {
             received = new long[config.clients()];
@@ -455,19 +444,14 @@ final class PerfMultiPubSub {
             }
             received[index]++;
             long sentAt = header.sentTsNanos();
-            if (sentAt <= 0 || sentAt > receivedAt) {
+            if (!PerfMultiPacing.hasSendTimestamp(header, receivedAt)) {
                 return false;
             }
             if (epoch == 0) {
                 epoch = sentAt;
             }
             reference.recordLatencySampleNanos(header.latencyNanos());
-            if (caughtUp && header.phase() == PHASE_LATENCY) {
-                metrics.recordLatencySampleNanos(header.latencyNanos());
-                sampleCount++;
-                return true;
-            }
-            return false;
+            return caughtUp && PerfMultiPacing.recordLatencySample(metrics, header, receivedAt);
         }
 
         boolean observe(long now) {
@@ -511,66 +495,6 @@ final class PerfMultiPubSub {
             System.out.println(prefix + ",inflight_floor," + floor);
             System.out.printf(
                     Locale.ROOT, "%s,inflight_floor_ms,%.6f%n", prefix, floor / rate * 1000.0);
-        }
-    }
-
-    private record Signal(String name, long value, long atNs) {
-        void require(String expected) {
-            if (!expected.equals(name)) {
-                throw new IllegalStateException(
-                        "pubsub_expected_" + expected + "_received_" + name);
-            }
-        }
-    }
-
-    private static final class PhaseControl {
-        private final BlockingQueue<Signal> signals = new LinkedBlockingQueue<>();
-
-        PhaseControl(int size) {
-            PerfControl.watchInput(
-                    "pubsub",
-                    line -> {
-                        String[] fields = line.split(",", -1);
-                        String name = fields[0];
-                        if ("STOP".equals(name) || "QUIT".equals(name)) {
-                            stop();
-                        } else if (fields.length >= 2 && Integer.toString(size).equals(fields[1])) {
-                            long value = fields.length == 3 ? Long.parseLong(fields[2]) : 0;
-                            signals.add(new Signal(name, value, PerfUtil.nowNs()));
-                        }
-                    },
-                    this::stop);
-        }
-
-        private void stop() {
-            signals.add(new Signal("STOP", 0, PerfUtil.nowNs()));
-        }
-
-        Signal poll() {
-            return signals.poll();
-        }
-
-        Signal await(String expected, long timeoutNs) {
-            try {
-                Signal signal = signals.poll(timeoutNs, TimeUnit.NANOSECONDS);
-                if (signal == null) {
-                    throw new IllegalStateException("pubsub_timeout_" + expected);
-                }
-                signal.require(expected);
-                return signal;
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("pubsub_control_interrupted", ex);
-            }
-        }
-
-        void pause(long waitMs) {
-            try {
-                Thread.sleep(waitMs);
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("pubsub_pacing_interrupted", ex);
-            }
         }
     }
 }

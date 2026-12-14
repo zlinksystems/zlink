@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/instance_spot_host_relocation_fixture.hpp"
 #include "../support/scope_exit.hpp"
+#include "../support/telemetry_observation.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/relocation_authority_payload.hpp"
 #include "runtime/locations/relocation_completion_store.hpp"
@@ -17,8 +18,8 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
-#include <thread>
 
 namespace framework_instance_spot_host_relocation_fixture
 {
@@ -201,16 +202,34 @@ void InstanceSpotHostRelocation::check_ready_command_during_restore (bool commit
     // the target has verified cutover, with the source still owning the Spot.
     ASSERT_TRUE (observe ([&] { return locations->target_commit_waiting.task ().await_ready (); }));
     ASSERT_EQ (restores.load (), 1u);
-    const auto staged_sends = target_admitted_sends.load ();
-    const auto staged_requests = target_admitted_requests.load ();
-    ASSERT_EQ (staged_sends, 1u);
-    ASSERT_EQ (staged_requests, 1u);
+    const auto target_runtime =
+      fw::detail::spot_node_runtime_t::from (target.app.advanced ().zlink (), mesh_name);
+    ASSERT_TRUE (target_runtime);
+    const auto target_native = target_runtime->native_node ();
+    ASSERT_TRUE (target_native);
+    const auto recovering_spot = target_native->objects ().find (
+      stateful::object_kind_t::instance_spot, spot_id, stateful::object_state_t::recovering);
+    ASSERT_TRUE (recovering_spot);
+    const auto target_pending = [&] {
+        return target_native->objects ().pending (*recovering_spot,
+                                                  stateful::turn_domain_t::application);
+    };
+    ASSERT_EQ (target_pending (), 2u);
+    ASSERT_TRUE (target_spot);
+    EXPECT_EQ (target_spot->sends.load (), 0u);
+    EXPECT_EQ (target_spot->requests.load (), 0u);
+
+    // The cutover has submitted both traces before entering the CAS.
+    ASSERT_NO_THROW (
+      fw::test::acknowledge_delivery (std::chrono::steady_clock::now () + wait_budget));
+    ASSERT_EQ (target_admitted_sends.load (), 1u);
+    ASSERT_EQ (target_admitted_requests.load (), 1u);
 
     if (relay_send)
         ASSERT_TRUE (send (3, true));
     auto rejected_reply = reject_request ? std::optional{read (true)} : std::nullopt;
     if (relay_send) {
-        ASSERT_TRUE (observe ([&] { return target_admitted_sends.load () == staged_sends + 1u; }))
+        ASSERT_TRUE (observe ([&] { return target_pending () == 3u; }))
           << "The target attempt must accept the Ready send before owner CAS";
     }
     if (rejected_reply) {
@@ -229,17 +248,24 @@ void InstanceSpotHostRelocation::check_ready_command_during_restore (bool commit
             .kind (),
           fw::framework_error_kind_t::unavailable);
     }
-    ASSERT_TRUE (target_spot);
-    std::this_thread::sleep_for (100ms);
     EXPECT_EQ (native->objects ().pending (*owner, stateful::turn_domain_t::application),
                relay_send ? 3u : 2u)
       << "The source must retain the Ready send until authority settles";
-    EXPECT_EQ (target_admitted_sends.load (), staged_sends + (relay_send ? 1u : 0u))
-      << "The target attempt must admit exactly the expected Ready sends before owner CAS";
-    EXPECT_EQ (target_admitted_requests.load (), staged_requests);
+    EXPECT_EQ (target_pending (), relay_send ? 3u : 2u);
     EXPECT_FALSE (reply.await_ready ());
     EXPECT_EQ (target_spot->sends.load (), 0u);
     EXPECT_EQ (target_spot->requests.load (), 0u);
+
+    // The late send enqueue and rejection can precede their trace submissions.
+    ASSERT_TRUE (observe ([&] {
+        return (!relay_send || target_admitted_sends.load () >= 2u)
+               && (!reject_request || unavailable_replies.load () >= 1u);
+    }))
+      << "Missing Ready send admission or request rejection telemetry";
+    ASSERT_NO_THROW (
+      fw::test::acknowledge_delivery (std::chrono::steady_clock::now () + wait_budget));
+    EXPECT_EQ (target_admitted_sends.load (), relay_send ? 2u : 1u);
+    EXPECT_EQ (target_admitted_requests.load (), 1u);
     if (commit)
         locations->release_target_commit.complete (fw::result_t<void>::success ());
     const auto moved = relocation.result_for (wait_budget);

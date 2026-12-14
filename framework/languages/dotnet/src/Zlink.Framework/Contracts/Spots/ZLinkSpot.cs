@@ -205,6 +205,11 @@ public interface IZLinkSpotSendCall : IZLinkMetadataCall<IZLinkSpotSendCall>
     IZLinkSpotSendCall InMesh(string meshName);
 
     ValueTask Async();
+    void Submit()
+    {
+        Zlink.Framework.Runtime.Execution.ZLinkApplicationExecutionContext.EnsureBlockingSubmitAllowed();
+        Async().AsTask().GetAwaiter().GetResult();
+    }
 }
 
 public interface IZLinkSpotRequestCall : IZLinkMetadataCall<IZLinkSpotRequestCall>
@@ -218,6 +223,12 @@ public interface IZLinkSpotRequestCall : IZLinkMetadataCall<IZLinkSpotRequestCal
     IZLinkSpotRequestCall Timeout(TimeSpan timeout);
 
     ZLinkRequest<TReply> Async<TReply>(CancellationToken cancellationToken = default);
+
+    TReply Submit<TReply>()
+    {
+        Zlink.Framework.Runtime.Execution.ZLinkApplicationExecutionContext.EnsureBlockingSubmitAllowed();
+        return Async<TReply>().AsTask().GetAwaiter().GetResult();
+    }
 
     ValueTask<TReply> Yield<TReply>(CancellationToken cancellationToken = default);
 }

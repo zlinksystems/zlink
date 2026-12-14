@@ -5,11 +5,12 @@
 #include "runtime/locations/aggregate_inventory.hpp"
 #include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
+#include "runtime/locations/authority_record_codec.hpp"
 #include "runtime/locations/location_key_codec.hpp"
 #include "runtime/locations/location_record_fields.hpp"
 #include "runtime/locations/location_store_limits.hpp"
-#include "runtime/locations/pending_creation_projection.hpp"
 #include "runtime/locations/relocation_authority_payload.hpp"
+#include "runtime/utils/uuid.hpp"
 #include "service_wire_constants.hpp"
 
 #include <zlink/framework/contracts/locations/stores.hpp>
@@ -406,8 +407,11 @@ in_memory_location_repository_t::claim_owner_lease (std::string owner_id,
 }
 
 task_t<owner_lease_read_result_t>
-in_memory_location_repository_t::read_owner_lease (std::string owner_id)
+in_memory_location_repository_t::read_owner_lease (std::string owner_id,
+                                                   location_store_cancellation_t cancellation)
 {
+    if (cancellation.stop_requested ())
+        return cancelled<owner_lease_read_result_t> ();
     return _lane.run_task ([this, owner_id = std::move (owner_id)] () mutable {
         const auto now = clock_t::now ();
         const auto lease = _leases.find (owner_id);
@@ -461,7 +465,7 @@ in_memory_location_repository_t::release_owner_lease (location_owner_token_t tok
 
 task_t<authority_read_result_t>
 in_memory_location_repository_t::read_authority_core (authority_key_t key,
-                                                      std::stop_token cancellation)
+                                                      location_store_cancellation_t cancellation)
 {
     if (cancellation.stop_requested ())
         return cancelled<authority_read_result_t> ();
@@ -481,7 +485,7 @@ in_memory_location_repository_t::compare_exchange_authority_core (
   authority_key_t key,
   std::string expected_store_version,
   authority_mutation_t mutation,
-  std::stop_token cancellation)
+  location_store_cancellation_t cancellation)
 {
     if (cancellation.stop_requested ())
         return cancelled<authority_compare_exchange_result_t> ();
@@ -549,8 +553,9 @@ in_memory_location_repository_t::compare_exchange_authority_core (
                 return completed (
                   authority_compare_exchange_result_t{authority_generation_exhausted_t{}});
             auto snapshot = found->second;
-            snapshot.store_version = next_store_version ();
             snapshot.payload = std::move (restore->payload);
+            (void) encode_authority (snapshot);
+            snapshot.store_version = next_store_version ();
             snapshot.store_now = now;
             _authorities[key.value] = snapshot;
             return completed (
@@ -572,20 +577,22 @@ in_memory_location_repository_t::compare_exchange_authority_core (
                                             found->second.allocation.capacity_bundle)))
                 return completed (
                   authority_compare_exchange_result_t{authority_conflict_t{found->second}});
-            if (!store_revisions_available ()
-                || !issue_generations ({{&_authority_owner_generation, 1}}))
+            auto owner_generation = _authority_owner_generation;
+            if (!store_revisions_available () || !issue_generations ({{&owner_generation, 1}}))
                 return completed (
                   authority_compare_exchange_result_t{authority_generation_exhausted_t{}});
             auto snapshot = found->second;
-            snapshot.store_version = next_store_version ();
             snapshot.payload = std::move (retarget->payload);
             if (retarget->replace_aggregate)
                 snapshot.aggregate = *retarget->replace_aggregate;
-            snapshot.authority_owner_generation = _authority_owner_generation;
+            snapshot.authority_owner_generation = owner_generation;
             snapshot.owner = retarget->target.owner;
             snapshot.store_now = now;
             const auto source_allocation = snapshot.allocation;
             snapshot.allocation.target = retarget->target;
+            (void) encode_authority (snapshot);
+            _authority_owner_generation = owner_generation;
+            snapshot.store_version = next_store_version ();
             if (!same_target (source_allocation.target, snapshot.allocation.target)) {
                 apply_capacity_bundle (_active_by_placement, source_allocation.target,
                                        source_allocation.capacity_bundle, false);
@@ -616,6 +623,7 @@ in_memory_location_repository_t::compare_exchange_authority_core (
             snapshot.owner = replacement;
             snapshot.allocation.target.owner = replacement;
             snapshot.payload = put->payload;
+            (void) encode_authority (snapshot);
             snapshot.store_version = next_store_version ();
             snapshot.store_now = now;
             found->second = snapshot;
@@ -639,12 +647,13 @@ in_memory_location_repository_t::compare_exchange_authority_core (
 
         std::vector<std::byte> payload;
         auto aggregate = found->second.aggregate;
+        const bool reincarnating = std::holds_alternative<authority_reincarnate_t> (mutation);
         if (auto *reincarnate = std::get_if<authority_reincarnate_t> (&mutation)) {
-            if (!issue_generations ({{&_object_generation, 1}, {&_authority_owner_generation, 1}}))
-                return completed (
-                  authority_compare_exchange_result_t{authority_generation_exhausted_t{}});
             object_generation = _object_generation;
             owner_generation = _authority_owner_generation;
+            if (!issue_generations ({{&object_generation, 1}, {&owner_generation, 1}}))
+                return completed (
+                  authority_compare_exchange_result_t{authority_generation_exhausted_t{}});
             payload = std::move (reincarnate->payload);
         } else {
             auto &put = std::get<authority_put_t> (mutation);
@@ -653,9 +662,14 @@ in_memory_location_repository_t::compare_exchange_authority_core (
                 aggregate = std::move (*put.replace_aggregate);
         }
         authority_snapshot_t snapshot{
-          next_store_version (),  std::move (payload), object_generation,
-          owner_generation,       std::move (owner),   now,
-          std::move (allocation), std::nullopt,        std::move (aggregate)};
+          {},  std::move (payload),    object_generation, owner_generation,     std::move (owner),
+          now, std::move (allocation), std::nullopt,      std::move (aggregate)};
+        (void) encode_authority (snapshot);
+        if (reincarnating) {
+            _object_generation = object_generation;
+            _authority_owner_generation = owner_generation;
+        }
+        snapshot.store_version = next_store_version ();
         _authorities[key.value] = snapshot;
         return completed (
           authority_compare_exchange_result_t{authority_stored_t{std::move (snapshot)}});
@@ -754,7 +768,7 @@ in_memory_location_repository_t::complete_creation_core (object_complete_creatio
     const auto publication = std::visit (
       [] (const auto &value) -> creation_terminal_publication_t { return value.terminal; },
       request.completion);
-    if (publication.terminal_envelope.size () > location_record_payload_limit)
+    if (publication.terminal_envelope.size () > location_store_limits::value_bytes)
         throw std::invalid_argument ("creation terminal envelope is too large");
     const auto expires_at = publication.operation_deadline + creation_terminal_retention;
     return _lane
@@ -789,6 +803,10 @@ in_memory_location_repository_t::complete_creation_core (object_complete_creatio
                     ? authority_read_result_t{authority_missing_t{now}}
                     : authority_read_result_t{authority->second}}});
 
+          if (publication.operation_deadline != clock_t::time_point{}
+              && now >= publication.operation_deadline)
+              throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                           "Object creation deadline expired");
           creation_terminal_record_t terminal{publication.operation, publication.terminal_envelope,
                                               expires_at};
           std::optional<authority_snapshot_t> ready;
@@ -805,18 +823,22 @@ in_memory_location_repository_t::complete_creation_core (object_complete_creatio
               if (!store_revisions_available ())
                   return completed (
                     object_complete_creation_result_t{authority_generation_exhausted_t{}});
-              authority->second.store_version = next_store_version ();
-              authority->second.payload = created->ready_payload;
-              authority->second.store_now = now;
-              authority->second.allocation.state = placement_allocation_state_t::active;
+              auto snapshot = authority->second;
+              snapshot.payload = created->ready_payload;
+              snapshot.store_now = now;
+              snapshot.allocation.state = placement_allocation_state_t::active;
+              snapshot.pending_creation.reset ();
+              (void) encode_authority (snapshot);
+              snapshot.store_version = next_store_version ();
+              release_pending (authority->second);
+              authority->second = std::move (snapshot);
               reservation->second.snapshot = authority->second;
               reservation->second.status = reservation_status_t::committed;
-              release_pending (reservation->second);
               apply_capacity_bundle (_active_by_placement, request.fence.target,
                                      request.fence.capacity_bundle, true);
               ready = authority->second;
           } else {
-              release_pending (reservation->second);
+              release_pending (authority->second);
               _authorities.erase (authority);
               reservation->second.status = reservation_status_t::aborted;
           }
@@ -858,8 +880,8 @@ in_memory_location_repository_t::reserve_core (object_reserve_request_t request,
 {
     if (cancellation.stop_requested ())
         return cancelled<object_reserve_result_t> ();
-    if (request.creating_payload.size () > location_record_payload_limit
-        || request.intent.request_encoded_size > location_record_payload_limit)
+    if (request.intent.request_encoded_size > location_store_limits::value_bytes
+        || request.creation_request.size () > location_store_limits::value_bytes)
         throw std::invalid_argument ("object reservation payload exceeds 1 MiB");
     try {
         return _lane.run_task ([this, request = std::move (request)] () mutable {
@@ -895,28 +917,33 @@ in_memory_location_repository_t::reserve_core (object_reserve_request_t request,
                   "object reservation capacity bundle does not match the object");
             if (!capacity_available (*target_descriptor, request.target, request.capacity_bundle))
                 return completed (object_reserve_result_t{object_placement_capacity_exhausted_t{}});
+            auto object_generation = _object_generation;
+            auto owner_generation = _authority_owner_generation;
             if (!store_revisions_available ()
-                || !issue_generations (
-                  {{&_object_generation, 1}, {&_authority_owner_generation, 1}}))
+                || !issue_generations ({{&object_generation, 1}, {&owner_generation, 1}}))
                 return completed (object_reserve_result_t{authority_generation_exhausted_t{}});
 
-            const auto store_version = next_store_version ();
-            object_reservation_fence_t fence{
-              "reservation-" + store_version, store_version,  _object_generation,
-              _authority_owner_generation,    request.target, request.capacity_bundle};
-            authority_snapshot_t creating{
-              store_version,
-              request.creating_payload,
-              _object_generation,
-              _authority_owner_generation,
-              request.target.owner,
-              now,
-              {placement_allocation_state_t::reserved, request.key.kind, request.intent.stable_type,
-               request.target, request.capacity_bundle},
-              pending_object_creation_t{
-                fence.reservation_id, request.intent.request_content_reference,
-                request.intent.request_sha256,
-                static_cast<std::uint32_t> (request.intent.request_encoded_size)}};
+            object_reservation_fence_t fence{detail::new_uuid_v4 (), {},
+                                             object_generation,      owner_generation,
+                                             request.target,         request.capacity_bundle};
+            authority_snapshot_t creating{{},
+                                          request.creating_payload,
+                                          object_generation,
+                                          owner_generation,
+                                          request.target.owner,
+                                          now,
+                                          {placement_allocation_state_t::reserved, request.key.kind,
+                                           request.intent.stable_type, request.target,
+                                           request.capacity_bundle},
+                                          request.describe_creation (fence.reservation_id)};
+            (void) encode_authority (creating);
+            _object_generation = object_generation;
+            _authority_owner_generation = owner_generation;
+            creating.store_version = next_store_version ();
+            fence.expected_store_version = creating.store_version;
+            if (stores_creation_request_record (creating.allocation.object_kind))
+                _creation_requests.emplace (fence.reservation_id,
+                                            std::move (request.creation_request));
             reservation_state_t reservation{request, fence, creating,
                                             reservation_status_t::prepared};
             _authorities[key] = creating;
@@ -941,8 +968,6 @@ task_t<object_commit_result_t> in_memory_location_repository_t::commit_core (
 {
     if (cancellation.stop_requested ())
         return cancelled<object_commit_result_t> ();
-    if (request.ready_payload.size () > location_record_payload_limit)
-        throw std::invalid_argument ("object commit payload exceeds 1 MiB");
     return _lane.run_task ([this, request = std::move (request), operation_deadline] () mutable {
         const auto key = object_key (request.key);
         const auto reservation = _reservations.find (key);
@@ -982,14 +1007,17 @@ task_t<object_commit_result_t> in_memory_location_repository_t::commit_core (
             && std::chrono::system_clock::now () >= operation_deadline)
             return task_t<object_commit_result_t> (result_t<object_commit_result_t>::failure (
               framework_error_kind_t::deadline_exceeded, "Object creation deadline expired"));
-        authority->second.store_version = next_store_version ();
-        authority->second.payload = std::move (request.ready_payload);
-        authority->second.store_now = now;
-        authority->second.allocation.state = placement_allocation_state_t::active;
-        authority->second.pending_creation.reset ();
+        auto snapshot = authority->second;
+        snapshot.payload = std::move (request.ready_payload);
+        snapshot.store_now = now;
+        snapshot.allocation.state = placement_allocation_state_t::active;
+        snapshot.pending_creation.reset ();
+        (void) encode_authority (snapshot);
+        snapshot.store_version = next_store_version ();
+        release_pending (authority->second);
+        authority->second = std::move (snapshot);
         reservation->second.snapshot = authority->second;
         reservation->second.status = reservation_status_t::committed;
-        release_pending (reservation->second);
         apply_capacity_bundle (_active_by_placement, request.fence.target,
                                request.fence.capacity_bundle, true);
         return completed (object_commit_result_t{object_committed_t{authority->second}});
@@ -1022,7 +1050,7 @@ in_memory_location_repository_t::abort (object_abort_request_t request,
               authority == _authorities.end ()
                 ? authority_read_result_t{authority_missing_t{clock_t::now ()}}
                 : authority_read_result_t{authority->second}}});
-        release_pending (reservation->second);
+        release_pending (authority->second);
         _authorities.erase (authority);
         reservation->second.status = reservation_status_t::aborted;
         return completed (object_abort_result_t{object_aborted_t{}});
@@ -1198,8 +1226,12 @@ in_memory_location_repository_t::commit_aggregate (aggregate_fence_t fence,
               || !capacity_bundle_present (_pending_by_placement, target,
                                            aggregate->second.request.capacity_bundle))
               return completed (aggregate_commit_result_t::stale);
-          std::vector<std::vector<std::byte>> payloads;
-          payloads.reserve (aggregate->second.request.participants.size ());
+          auto owner_generation = _authority_owner_generation;
+          if (!issue_generations ({{&owner_generation, participant_count}}))
+              return completed (aggregate_commit_result_t::generation_exhausted);
+          auto next_owner_generation = _authority_owner_generation;
+          std::vector<authority_snapshot_t> snapshots;
+          snapshots.reserve (aggregate->second.request.participants.size ());
           for (const auto &participant : aggregate->second.request.participants) {
               const auto authority = _authorities.find (participant.key.value);
               if (authority == _authorities.end ()
@@ -1208,32 +1240,34 @@ in_memory_location_repository_t::commit_aggregate (aggregate_fence_t fence,
                                                authority->second.allocation.target,
                                                authority->second.allocation.capacity_bundle))
                   return completed (aggregate_commit_result_t::stale);
-              payloads.push_back (
-                aggregate_commit_payload (participant, authority->second.allocation.object_kind,
-                                          target, fence.relocation_attempt.has_value ()));
-          }
-          auto next_owner_generation = _authority_owner_generation;
-          if (!issue_generations ({{&_authority_owner_generation, participant_count}}))
-              return completed (aggregate_commit_result_t::generation_exhausted);
-          for (std::size_t index = 0; index < aggregate->second.request.participants.size ();
-               ++index) {
-              const auto &participant = aggregate->second.request.participants[index];
-              auto &snapshot = _authorities.at (participant.key.value);
-              snapshot.store_version = next_store_version ();
+              auto snapshot = authority->second;
               snapshot.store_now = now;
               snapshot.aggregate =
                 authority_aggregate_codec::commit_aggregate_authority (snapshot.aggregate);
-              snapshot.payload = std::move (payloads[index]);
+              snapshot.payload =
+                aggregate_commit_payload (participant, snapshot.allocation.object_kind, target,
+                                          fence.relocation_attempt.has_value ());
               if (participant.owner_transition == authority_generation_transition_t::new_owner) {
                   snapshot.authority_owner_generation = ++next_owner_generation;
-                  snapshot.owner = aggregate->second.request.target_owner;
-                  const auto source_allocation = snapshot.allocation;
+                  snapshot.owner = target.owner;
                   snapshot.allocation.target = target;
-                  apply_capacity_bundle (_active_by_placement, source_allocation.target,
-                                         source_allocation.capacity_bundle, false);
+              }
+              (void) encode_authority (snapshot);
+              snapshots.push_back (std::move (snapshot));
+          }
+          _authority_owner_generation = owner_generation;
+          for (std::size_t index = 0; index < snapshots.size (); ++index) {
+              const auto &participant = aggregate->second.request.participants[index];
+              auto &current = _authorities.at (participant.key.value);
+              auto &snapshot = snapshots[index];
+              if (participant.owner_transition == authority_generation_transition_t::new_owner) {
+                  apply_capacity_bundle (_active_by_placement, current.allocation.target,
+                                         current.allocation.capacity_bundle, false);
                   apply_capacity_bundle (_active_by_placement, target,
                                          snapshot.allocation.capacity_bundle, true);
               }
+              snapshot.store_version = next_store_version ();
+              current = std::move (snapshot);
           }
           apply_capacity_bundle (_pending_by_placement, target,
                                  aggregate->second.request.capacity_bundle, false);
@@ -1326,8 +1360,11 @@ in_memory_location_repository_t::read_relocation_inventory (aggregate_fence_t fe
       .get ();
 }
 
-task_t<bool> in_memory_location_repository_t::delete_relocation_inventory (aggregate_fence_t fence)
+task_t<bool> in_memory_location_repository_t::delete_relocation_inventory (
+  aggregate_fence_t fence, location_store_cancellation_t cancellation)
 {
+    if (cancellation.stop_requested ())
+        co_return co_await cancelled<bool> ();
     co_return co_await _lane.run_task ([&] {
         const auto aggregate = _aggregates.find (aggregate_id_key (fence.aggregate_id));
         const bool matches =
@@ -1374,6 +1411,8 @@ in_memory_location_repository_t::remove_all_by_owner (location_owner_token_t own
                                        ? _active_by_placement
                                        : _pending_by_placement,
                                      row.allocation.target, row.allocation.capacity_bundle, false);
+              if (const auto *pending = creation_request_to_delete (row))
+                  _creation_requests.erase (pending->reservation_id);
               it = _authorities.erase (it);
               ++removed;
           }
@@ -1515,7 +1554,7 @@ bool in_memory_location_repository_t::release_ended_reservation_on_lane (
     } else {
         if (reservation == _reservations.end ())
             return false;
-        release_pending (reservation->second);
+        release_pending (snapshot);
         reservation->second.status = reservation_status_t::aborted;
     }
     _authorities.erase (key);
@@ -2114,10 +2153,24 @@ void in_memory_location_repository_t::apply_capacity_projection (
     }
 }
 
-void in_memory_location_repository_t::release_pending (const reservation_state_t &reservation)
+task_t<std::optional<std::vector<std::byte>>>
+in_memory_location_repository_t::read_creation_request_bytes (std::string reservation_id)
 {
-    apply_capacity_bundle (_pending_by_placement, reservation.fence.target,
-                           reservation.fence.capacity_bundle, false);
+    return _lane.run_task ([this, reservation_id = std::move (reservation_id)] {
+        std::optional<std::vector<std::byte>> bytes;
+        if (const auto found = _creation_requests.find (reservation_id);
+            found != _creation_requests.end ())
+            bytes = found->second;
+        return completed (std::move (bytes));
+    });
+}
+
+void in_memory_location_repository_t::release_pending (const authority_snapshot_t &snapshot)
+{
+    if (const auto *pending = creation_request_to_delete (snapshot))
+        _creation_requests.erase (pending->reservation_id);
+    apply_capacity_bundle (_pending_by_placement, snapshot.allocation.target,
+                           snapshot.allocation.capacity_bundle, false);
 }
 
 bool in_memory_location_repository_t::all_zero (const std::array<std::byte, 16> &value)

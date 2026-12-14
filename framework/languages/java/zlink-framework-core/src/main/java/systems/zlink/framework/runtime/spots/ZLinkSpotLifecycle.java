@@ -157,6 +157,17 @@ final class ZLinkSpotLifecycle {
             String spotId,
             long objectGeneration,
             ZLinkMessage request) {
+        return prepareReserved(
+                admittingMeshName, spotType, spotId, objectGeneration, request, Long.MAX_VALUE);
+    }
+
+    CompletionStage<PreparedUserSpot> prepareReserved(
+            String admittingMeshName,
+            Class<? extends ZLinkSpot<?>> spotType,
+            String spotId,
+            long objectGeneration,
+            ZLinkMessage request,
+            long deadlineUnixMs) {
         requireRegistered(spotType);
         requireSpotId(spotId);
         // objectGeneration (Spot ObjectGeneration) is spec-bounded to
@@ -169,15 +180,9 @@ final class ZLinkSpotLifecycle {
             return CompletableFuture.failedFuture(
                     new IllegalArgumentException("objectGeneration must be non-zero"));
         }
-        SpotActivation existing = spots.get(spotId);
-        if (existing != null) {
-            if (existing.backendSpot.lifecycleGeneration() != objectGeneration
-                    || existing.spot().getClass() != spotType) {
-                return CompletableFuture.failedFuture(
-                        new IllegalStateException("User Spot reservation is stale"));
-            }
-            return CompletableFuture.completedFuture(
-                    PreparedUserSpot.existing(spotId, objectGeneration, admittingMeshName));
+        if (spots.containsKey(spotId)) {
+            return CompletableFuture.failedFuture(
+                    new IllegalStateException("User Spot already has a local activation"));
         }
         ZLinkInternalSpotNode node = spotNode(admittingMeshName);
         return CompletableFuture.supplyAsync(
@@ -185,7 +190,12 @@ final class ZLinkSpotLifecycle {
                 .thenCompose(
                         backendSpot ->
                                 activationFactory
-                                        .activate(spotType, backendSpot, request, node.routingId())
+                                        .activate(
+                                                spotType,
+                                                backendSpot,
+                                                request,
+                                                node.routingId(),
+                                                deadlineUnixMs)
                                         .thenApply(
                                                 created ->
                                                         new PreparedUserSpot(
@@ -232,9 +242,6 @@ final class ZLinkSpotLifecycle {
     }
 
     CompletionStage<Void> publishReserved(PreparedUserSpot prepared) {
-        if (prepared.existing()) {
-            return CompletableFuture.completedFuture(null);
-        }
         if (!prepared.created().response().accepted()) {
             throw new IllegalStateException("Rejected User Spot cannot cross the Ready barrier");
         }
@@ -258,7 +265,7 @@ final class ZLinkSpotLifecycle {
     }
 
     CompletionStage<Void> discardReserved(PreparedUserSpot prepared) {
-        if (!prepared.existing() && prepared.created().activation() != null) {
+        if (prepared.created().activation() != null) {
             SpotActivation activation = prepared.created().activation();
             return activation
                     .context
@@ -329,7 +336,7 @@ final class ZLinkSpotLifecycle {
     }
 
     private static void requireNewPrepared(PreparedUserSpot prepared) {
-        if (prepared == null || prepared.existing()) {
+        if (prepared == null) {
             throw new IllegalStateException("relocation staging requires a new prepared User Spot");
         }
     }
@@ -439,10 +446,15 @@ final class ZLinkSpotLifecycle {
     }
 
     CompletionStage<ZLinkActorCreateResponse> notifyEntrySpotActorCreated(
-            RoutingId nodeRid, ZLinkActor actor, ZLinkMessage createRequest, Object createContext) {
+            RoutingId nodeRid,
+            ZLinkActor actor,
+            ZLinkMessage createRequest,
+            Object createContext,
+            long deadlineUnixMs) {
         for (EntrySpotActivation activation : entrySpots) {
             if (activation.context.nodeRid().equals(nodeRid)) {
-                return activation.notifyActorCreated(actor, createRequest, createContext);
+                return activation.notifyActorCreated(
+                        actor, createRequest, createContext, deadlineUnixMs);
             }
         }
         return CompletableFuture.completedFuture(ZLinkActorCreateResponse.accept());
@@ -729,13 +741,5 @@ final class ZLinkSpotLifecycle {
             String spotId,
             long objectGeneration,
             String meshName,
-            SpotActivationCreateResult created) {
-        static PreparedUserSpot existing(String spotId, long objectGeneration, String meshName) {
-            return new PreparedUserSpot(spotId, objectGeneration, meshName, null);
-        }
-
-        boolean existing() {
-            return created == null;
-        }
-    }
+            SpotActivationCreateResult created) {}
 }

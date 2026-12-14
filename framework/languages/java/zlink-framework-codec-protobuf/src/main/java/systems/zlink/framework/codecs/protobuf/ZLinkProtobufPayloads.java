@@ -36,7 +36,8 @@ final class ZLinkProtobufPayloads {
         } catch (JsonProcessingException ex) {
             throw new IllegalArgumentException(
                     "failed to encode Protobuf stream payload: "
-                            + ZLinkProtobufMessageSerializer.valueTypeName(value), ex);
+                            + ZLinkProtobufMessageSerializer.valueTypeName(value),
+                    ex);
         }
     }
 

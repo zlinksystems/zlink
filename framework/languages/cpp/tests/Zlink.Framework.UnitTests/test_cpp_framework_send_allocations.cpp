@@ -908,7 +908,11 @@ TEST (SendAllocations, ReceiveTurnRetainsCallbacksAcrossNativeSuspension)
                  return fw::task_t<bind_result_t> (fw::result_t<bind_result_t>::success (
                    bind_result_t{stateful::stateful_error_t::none, std::nullopt}));
              },
-           .send = [] (const auto &, auto) { return stateful::stateful_error_t::conflict; },
+           .send =
+             [] (const auto &, const auto &, auto, auto *) {
+                 return fw::task_t<void> (fw::result_t<void>::failure (
+                   fw::framework_error_kind_t::unavailable, "unexpected bound Session send"));
+             },
            .replaced = [] (const auto &) { ADD_FAILURE () << "unexpected Session replacement"; },
            .commit_relocation_route =
              [] (const auto &, const auto &, const auto &) {

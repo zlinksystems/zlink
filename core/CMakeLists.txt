@@ -8,7 +8,7 @@ if(POLICY CMP0048)
   cmake_policy(SET CMP0048 NEW)
 endif()
 
-project(zlink VERSION 1.30.0 LANGUAGES C CXX)
+project(zlink VERSION 1.31.0 LANGUAGES C CXX)
 
 # Internal repo targets still include the public header from core/include.
 # Define a build-only macro so in-tree code can access private build-only
@@ -1056,6 +1056,7 @@ set(utils-sources
     src/runtime/utils/mtrie.cpp
     src/runtime/utils/polling_util.cpp
     src/runtime/utils/precompiled.cpp
+    src/runtime/utils/fork_generation.cpp
     src/runtime/utils/random.cpp
     src/runtime/utils/trie.cpp)
 

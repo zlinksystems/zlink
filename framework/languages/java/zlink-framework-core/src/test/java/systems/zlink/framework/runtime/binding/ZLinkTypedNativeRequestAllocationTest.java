@@ -16,7 +16,6 @@ import systems.zlink.framework.runtime.channels.ZLinkChannelRuntime;
 import systems.zlink.framework.runtime.channels.ZLinkRequestCallerAllocationTest;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshDispatchRecord;
-import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.messaging.ZLinkOwnedMessageSerializer;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceSendHeaderAllocationTest;
@@ -25,15 +24,11 @@ import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.testsupport.ChildJvm;
 
 import java.nio.ByteBuffer;
-import java.time.Duration;
 import java.util.List;
 import java.util.OptionalLong;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.CompletionStage;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -42,7 +37,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class ZLinkTypedNativeRequestAllocationTest {
     private static final String MESH = "typed-native-allocation";
     private static final RoutingId TARGET = RoutingId.from("typed-native-allocation-target");
-    private static final Duration WAIT = Duration.ofSeconds(2);
     private static final int SAMPLES = 1_000;
     private static final Request REQUEST = new Request("x".repeat(1_024));
     private static final Reply REPLY = new Reply("reply");
@@ -59,7 +53,7 @@ public final class ZLinkTypedNativeRequestAllocationTest {
     public static void main(String[] args) throws Exception {
         System.out.println(
                 "typed-native-request-allocation samples=1000 backend=actual-mesh "
-                        + "scope=callerSubmit+callerComplete peerAllocations=excluded "
+                        + "scope=callerSubmit+callerCancel+callerComplete peerAllocations=excluded "
                         + "bindingJniCalls=0(binding-uses-FFM) nativeFfmCrossings=unmeasured-in-fixture "
                         + "timeoutBaseline=unmeasured(no-deterministic-native-timer) messageFlow=OFF");
         try (Fixture fixture = new Fixture()) {
@@ -84,7 +78,7 @@ public final class ZLinkTypedNativeRequestAllocationTest {
         var allocations =
                 ZLinkRequestCallerAllocationTest.allocations(
                         Fixture.class,
-                        List.of("callerSubmit", "callerComplete"),
+                        List.of("callerSubmit", "callerCancel", "callerComplete"),
                         () -> {
                             for (int index = 0; index < SAMPLES; index++)
                                 fixture.roundTrip(cancellation);
@@ -147,12 +141,11 @@ public final class ZLinkTypedNativeRequestAllocationTest {
         final AtomicInteger requests = new AtomicInteger();
         final AtomicInteger callbacks = new AtomicInteger();
         volatile CompletableFuture<ZLinkMeshDispatchRecord> incoming;
-        CompletionStage<Reply> terminalObservation;
+        CompletableFuture<Reply> terminalObservation;
         int cancelled;
 
         Fixture() throws Exception {
             var options = new DefaultZLinkFrameworkOptions();
-            options.setDefaultRequestTimeout(WAIT);
             options.registration().dispatchOptions().messageFlow(ZLinkMessageFlowLogMode.OFF);
             runtime =
                     new ZLinkChannelRuntime(
@@ -179,8 +172,7 @@ public final class ZLinkTypedNativeRequestAllocationTest {
                     source.onPeerStateChanged(
                             TARGET,
                             () -> {
-                                if (source.peers().stream()
-                                        .anyMatch(peer -> peer.state() == MeshPeerState.ADMITTED))
+                                if (source.observePeerRoute(TARGET).ready())
                                     admitted.complete(null);
                             },
                             () ->
@@ -188,23 +180,22 @@ public final class ZLinkTypedNativeRequestAllocationTest {
                                             new IllegalStateException(
                                                     "mesh closed during admission")))) {
                 source.connectPeer(endpoint, TARGET);
-                admitted.get(WAIT.toMillis(), TimeUnit.MILLISECONDS);
+                try {
+                    admitted.get(30, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Exception failure) {
+                    throw new AssertionError("timed out waiting for peer route admission", failure);
+                }
             }
             runtime.registerSpotRouterNode(MESH, source.spotNode());
         }
 
-        CompletableFuture<Reply> callerSubmit(boolean cancellation) {
+        CompletableFuture<Reply> callerSubmit() {
             var future =
                     runtime.requestToNode(MESH, TARGET, REQUEST)
                             .submit(Reply.class)
                             .toCompletableFuture();
             terminalObservation =
                     future.whenComplete((reply, failure) -> callbacks.incrementAndGet());
-            if (cancellation) {
-                if (!future.cancel(false))
-                    throw new AssertionError("native request was already terminal");
-                cancelled++;
-            }
             return future;
         }
 
@@ -213,11 +204,30 @@ public final class ZLinkTypedNativeRequestAllocationTest {
             CompletableFuture<Reply> future;
             Zlink.has(ZLinkServiceSendHeaderAllocationTest.NATIVE_CALLER_BOUNDARY);
             try {
-                future = callerSubmit(cancellation);
+                future = callerSubmit();
             } finally {
                 Zlink.has(ZLinkServiceSendHeaderAllocationTest.NATIVE_CALLER_BOUNDARY);
             }
-            try (var record = incoming.get(WAIT.toMillis(), TimeUnit.MILLISECONDS)) {
+            try {
+                CompletableFuture.anyOf(incoming, terminalObservation)
+                        .get(30, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (Exception failure) {
+                throw new AssertionError(
+                        "timed out waiting for native dispatch or terminal observation", failure);
+            }
+            if (!incoming.isDone())
+                throw new AssertionError(
+                        "typed request terminated before native peer dispatch: "
+                                + terminalObservation);
+            try (var record = incoming.join()) {
+                if (cancellation) {
+                    Zlink.has(ZLinkServiceSendHeaderAllocationTest.NATIVE_CALLER_BOUNDARY);
+                    try {
+                        callerCancel(future);
+                    } finally {
+                        Zlink.has(ZLinkServiceSendHeaderAllocationTest.NATIVE_CALLER_BOUNDARY);
+                    }
+                }
                 var header = ZLinkChannelEnvelope.decodeDispatchHeader(record.parts(), false);
                 if (header == null || header.kind() != ZLinkChannelEnvelope.KIND_REQUEST)
                     throw new AssertionError("peer did not receive the typed request envelope");
@@ -237,24 +247,23 @@ public final class ZLinkTypedNativeRequestAllocationTest {
             }
         }
 
+        void callerCancel(CompletableFuture<Reply> future) {
+            if (!future.cancel(false))
+                throw new AssertionError("native request was already terminal");
+            cancelled++;
+        }
+
         void callerComplete(CompletableFuture<Reply> future, boolean cancellation) {
             try {
-                Reply reply =
-                        terminalObservation
-                                .toCompletableFuture()
-                                .get(WAIT.toMillis(), TimeUnit.MILLISECONDS);
+                Reply reply = terminalObservation.join();
                 if (cancellation || !REPLY.equals(reply))
                     throw new AssertionError("typed reply changed");
-            } catch (CancellationException failure) {
-                if (!cancellation) throw failure;
-            } catch (ExecutionException failure) {
-                Throwable cause = failure.getCause();
+            } catch (CancellationException | CompletionException failure) {
+                Throwable cause = failure;
                 while (cause instanceof CompletionException && cause.getCause() != null)
                     cause = cause.getCause();
                 if (!cancellation || !(cause instanceof CancellationException))
                     throw new AssertionError("unexpected native request failure", failure);
-            } catch (Exception failure) {
-                throw new AssertionError("native caller terminal did not complete", failure);
             }
             if (cancellation && !future.isCancelled())
                 throw new AssertionError("late native reply replaced caller cancellation");

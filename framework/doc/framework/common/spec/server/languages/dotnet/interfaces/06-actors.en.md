@@ -184,6 +184,7 @@ public interface IZLinkActorCreateCall
  IZLinkActorCreateCall Timeout(TimeSpan timeout);
  ValueTask<ZLinkActorCreateResult> Async(
  CancellationToken cancellationToken = default);
+ ZLinkActorCreateResult Submit(CancellationToken cancellationToken = default);
  ValueTask<ZLinkActorCreateResult> Yield(
  CancellationToken cancellationToken = default);
 }
@@ -196,6 +197,7 @@ public interface IZLinkActorGetOrCreateCall
  IZLinkActorGetOrCreateCall Timeout(TimeSpan timeout);
  ValueTask<ZLinkActorCreateResult> Async(
  CancellationToken cancellationToken = default);
+ ZLinkActorCreateResult Submit(CancellationToken cancellationToken = default);
  ValueTask<ZLinkActorCreateResult> Yield(
  CancellationToken cancellationToken = default);
 }
@@ -203,6 +205,7 @@ public interface IZLinkActorGetOrCreateCall
 public interface IZLinkActorSendCall : IZLinkMetadataCall<IZLinkActorSendCall>
 {
  ValueTask Async();
+ void Submit();
 }
 
 public interface IZLinkActorRequestCall : IZLinkMetadataCall<IZLinkActorRequestCall>
@@ -210,6 +213,7 @@ public interface IZLinkActorRequestCall : IZLinkMetadataCall<IZLinkActorRequestC
  IZLinkActorRequestCall Timeout(TimeSpan timeout);
  ZLinkRequest<TReply> Async<TReply>(
  CancellationToken cancellationToken = default);
+ TReply Submit<TReply>();
  ValueTask<TReply> Yield<TReply>(
  CancellationToken cancellationToken = default);
 }

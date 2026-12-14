@@ -9,6 +9,7 @@ namespace zlink::framework::runtime::dispatch_limits
 
 inline constexpr std::size_t receive_batch_messages = 64;
 inline constexpr std::size_t receive_batch_bytes = 1u * 1024u * 1024u;
+// The execution/backpressure spec fixes count at 64; byte and time limits are language-specific.
 inline constexpr std::chrono::milliseconds receive_batch_time{2};
 inline constexpr std::chrono::milliseconds management_retry_interval{100};
 

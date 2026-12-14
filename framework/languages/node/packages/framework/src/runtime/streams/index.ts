@@ -979,6 +979,10 @@ export class ZLinkStreamBindingRuntime {
     ) as Message;
   }
 
+  createJsonSendFrame(packetName: string, metadata: ReadonlyMap<string, string>, payload: unknown) {
+    return this.frameMessages.createJsonSendFrame(packetName, metadata, payload);
+  }
+
   createJsonFrameMessage(
     kind: ZLinkStreamMessageKind,
     packetName: string,

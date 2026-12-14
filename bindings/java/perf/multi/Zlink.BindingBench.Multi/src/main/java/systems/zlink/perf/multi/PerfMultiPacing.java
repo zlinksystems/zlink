@@ -3,6 +3,10 @@
 package systems.zlink.perf.multi;
 
 import java.util.Locale;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import systems.zlink.perf.PerfControl;
 import systems.zlink.perf.PerfUtil;
 
 final class PerfMultiPacing {
@@ -14,6 +18,28 @@ final class PerfMultiPacing {
     private static final double TARGET_RATE_FRACTION = 0.8d;
 
     private PerfMultiPacing() {}
+
+    static long latencyDurationNs(PerfUtil.Config config) {
+        int seconds =
+                PerfUtil.intEnv("PERF_MULTI_LATENCY_DURATION_SECONDS", config.durationSeconds());
+        if (seconds <= 0) {
+            throw new IllegalArgumentException(config.pattern().toLowerCase(Locale.ROOT) + "_invalid_latency_duration");
+        }
+        return seconds * NS_PER_SECOND;
+    }
+
+    static boolean hasSendTimestamp(PerfUtil.Header header, long receivedAt) {
+        return header.sentTsNanos() > 0 && header.sentTsNanos() <= receivedAt;
+    }
+
+    static boolean recordLatencySample(PerfUtil.Metrics metrics, PerfUtil.Header header,
+                                       long receivedAt) {
+        if (header.phase() != PerfUtil.PHASE_LATENCY || !hasSendTimestamp(header, receivedAt)) {
+            return false;
+        }
+        metrics.recordLatencySampleNanos(header.latencyNanos());
+        return true;
+    }
 
     static double targetRate(long activeReceived, int activeSeconds) {
         return activeReceived / (double) activeSeconds * TARGET_RATE_FRACTION;
@@ -54,4 +80,66 @@ final class PerfMultiPacing {
     }
 
     static final class NoLatencySamples extends RuntimeException {}
+
+    record Signal(String pattern, String name, long value, long atNs) {
+        void require(String expected) {
+            if (!expected.equals(name)) {
+                throw new IllegalStateException(
+                        pattern + "_expected_" + expected + "_received_" + name);
+            }
+        }
+    }
+
+    static final class PhaseControl {
+        private final BlockingQueue<Signal> signals = new LinkedBlockingQueue<>();
+        private final String pattern;
+
+        PhaseControl(String pattern, int size) {
+            this.pattern = pattern;
+            PerfControl.watchInput(
+                    pattern,
+                    line -> {
+                        String[] fields = line.split(",", -1);
+                        String name = fields[0];
+                        if ("STOP".equals(name) || "QUIT".equals(name)) {
+                            stop();
+                        } else if (fields.length >= 2 && Integer.toString(size).equals(fields[1])) {
+                            long value = fields.length == 3 ? Long.parseLong(fields[2]) : 0;
+                            signals.add(new Signal(pattern, name, value, PerfUtil.nowNs()));
+                        }
+                    },
+                    this::stop);
+        }
+
+        private void stop() {
+            signals.add(new Signal(pattern, "STOP", 0, PerfUtil.nowNs()));
+        }
+
+        Signal poll() {
+            return signals.poll();
+        }
+
+        Signal await(String expected, long timeoutNs) {
+            try {
+                Signal signal = signals.poll(timeoutNs, TimeUnit.NANOSECONDS);
+                if (signal == null) {
+                    throw new IllegalStateException(pattern + "_timeout_" + expected);
+                }
+                signal.require(expected);
+                return signal;
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(pattern + "_control_interrupted", ex);
+            }
+        }
+
+        void pause(long waitMs) {
+            try {
+                Thread.sleep(waitMs);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(pattern + "_pacing_interrupted", ex);
+            }
+        }
+    }
 }

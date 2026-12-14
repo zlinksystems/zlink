@@ -262,3 +262,59 @@ test('raw bound delivery survives a RID already removed by installed Core', { ti
     packet.close(); socket.close(); context.close();
   }
 });
+
+test('local bound push distinguishes lost peer route from Session service shutdown', async () => {
+  const { sessionBindingControlPorts } = require('./fixtures/session-binding-control');
+  const { ZLinkNativeFallbackBoundSession } = require('../../packages/framework/dist/runtime/streams/native-fallback-bound-session');
+  const { meshActorSessionNodeAdapter } = require('../../packages/framework/dist/runtime/backend/mesh-actor-session-node-adapter');
+  const stateful = withTestSessionOwners(new ServiceStatefulRuntime(
+    { ...sessionBindingControlPorts(), setServiceIngress() {} }, 'session-node', 1n
+  ));
+  const backend = new ZLinkNodeRawMeshBackend('play', 'session-node', {},
+    undefined, undefined, undefined, undefined, { stateful });
+  const completions = new ZLinkMeshCompletionTable();
+  backend.setCompletionHandler((terminal, materialize) => completions.complete(terminal, materialize));
+  const service = backend.createStreamSessionService({
+    disconnectRid() {},
+    send() {
+      const operation = {
+        message() { return operation; },
+        submit() {
+          throw new zlink.SubmitError(zlink.SubmitResult.NotFound, 2);
+        }
+      };
+      return operation;
+    }
+  });
+  service.start();
+  registerServiceSessionBindingIngressPort(service, { async actorSlot() { return 1; } });
+  try {
+    const actor = stateful.createActor('actor').ref;
+    const sessionRid = zlink.RoutingId.from('session');
+    await completions.submit(() => service.bindActor(sessionRid, actor));
+    const [binding] = service.bindings(sessionRid);
+    const node = meshActorSessionNodeAdapter(backend);
+    const actorRef = {
+      ...actor, objectGeneration: actor.generation, bindingGeneration: binding.bindingGeneration
+    };
+    const bound = new ZLinkNativeFallbackBoundSession({
+      actorId: actor.actorId,
+      runtime: new framework.ZLinkStreamBindingRuntime(),
+      localActorProvider: () => true,
+      nativeActorNodeProvider: () => node,
+      targetProvider: () => ({ actorRef })
+    });
+    const push = () => bound.send({}).packetName('Push').submit().catch((error) => error);
+    const peerLoss = await push();
+    service.close();
+    const shutdown = await push();
+    assert.deepEqual(
+      [peerLoss?.kind, shutdown?.kind],
+      [framework.ZLinkFrameworkErrorKind.Unavailable, framework.ZLinkFrameworkErrorKind.ShuttingDown]
+    );
+  } finally {
+    service.close();
+    stateful.close();
+    completions.dispose();
+  }
+});

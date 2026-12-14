@@ -100,7 +100,8 @@ final class ZLinkChannelCallRuntime {
                         owner,
                         closedFailure(),
                         () -> requestFailure(new TimeoutException("service operation timed out")),
-                        nanoTime);
+                        nanoTime,
+                        flow == null ? null : flow.telemetryHost());
         this.nanoTime = nanoTime;
         this.replyDecoder = replyDecoder;
         this.spotSend = spotSend;

@@ -125,9 +125,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                                         ZLinkPlacementObjectKind.ACTOR,
                                                         authorityKey,
                                                         "actor-type",
-                                                        "creation-root",
                                                         new byte[32],
-                                                        32,
                                                         new ZLinkMeshNodeDescriptorKey(
                                                                 "mesh", sourceRid),
                                                         11,

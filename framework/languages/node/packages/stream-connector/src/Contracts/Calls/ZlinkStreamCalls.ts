@@ -10,6 +10,12 @@ export interface ZlinkStreamSendCall {
   metadata(key: string, value: string): ZlinkStreamSendCall;
   metadata(metadata: ZlinkStreamMetadata): ZlinkStreamSendCall;
   compress(): ZlinkStreamSendCall;
+  /**
+   * Sends one-way and keeps only the latest message per channel (0-255) in this connection's
+   * queue (spec stream-connector 32 §5.1). A message is at most 890 bytes of header and payload
+   * and is not compressed; the call completes when the connection's queue accepts it.
+   */
+  unreliable(channel: number): ZlinkStreamSendCall;
   submit(): Promise<void>;
 }
 

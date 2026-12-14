@@ -216,8 +216,14 @@ final class ZLinkPlacementDiscoveryTest {
             fixture.refresh();
             fixture.deleted = true;
             fixture.refresh();
+            // selected is a dependent of operation.completion(): the completion turn publishes
+            // its result after caller.get has observed the deadline, so wait for it here.
             assertAll(
-                    () -> assertTrue(selected.isCompletedExceptionally(), "placement kept waiting"),
+                    () ->
+                            assertThrows(
+                                    ExecutionException.class,
+                                    () -> selected.get(5, TimeUnit.SECONDS),
+                                    "placement kept waiting"),
                     () -> assertEquals(3, fixture.lists.get(), "terminal request started a scan"));
         }
     }

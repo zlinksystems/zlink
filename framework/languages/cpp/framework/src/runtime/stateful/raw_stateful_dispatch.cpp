@@ -18,10 +18,8 @@
 
 #include <algorithm>
 #include <cstring>
-#include <iomanip>
 #include <iterator>
 #include <limits>
-#include <sstream>
 #include <tuple>
 #include <utility>
 
@@ -32,8 +30,6 @@ namespace
 {
 
 using authority_result_t = std::pair<stateful_error_t, std::optional<accepted_record_authority_t>>;
-
-constexpr std::size_t mailbox_claim_byte_limit = 16u * 1024u * 1024u;
 
 
 class mailbox_claim_release_guard_t final
@@ -1646,16 +1642,6 @@ void raw_relocation_replay_coordinator_t::erase_terminal_target_on_lane (
     _terminal_targets.erase (target);
 }
 
-std::string
-raw_relocation_replay_coordinator_t::mailbox_owner (const std::vector<std::uint8_t> &rid)
-{
-    std::ostringstream stream;
-    stream << std::hex << std::setfill ('0');
-    for (const auto byte : rid)
-        stream << std::setw (2) << static_cast<unsigned int> (byte);
-    return stream.str ();
-}
-
 bool raw_relocation_replay_coordinator_t::register_target (
   raw_relocation_target_registration_t registration)
 {
@@ -1717,22 +1703,6 @@ bool raw_relocation_replay_coordinator_t::unregister_target (
           return true;
       })
       .get ();
-}
-
-task_t<raw_relocation_replay_result_t> raw_relocation_replay_coordinator_t::pump_one ()
-{
-    const auto local = _transport->topology ().local_descriptor ();
-    auto claim = _transport->mailbox ().try_claim_owner (
-      mesh::service_mailbox_domain_t::infrastructure, mailbox_owner (local.node_routing_id), 1,
-      mailbox_claim_byte_limit);
-    if (!claim)
-        co_return raw_relocation_replay_result_t::no_data;
-    auto record = _transport->mailbox ().take ({claim, 0});
-    auto result = raw_relocation_replay_result_t::no_data;
-    if (record)
-        result = co_await process (*record);
-    (void) _transport->mailbox ().release (*claim);
-    co_return result;
 }
 
 task_t<raw_relocation_replay_result_t>

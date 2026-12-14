@@ -378,12 +378,7 @@ struct spot_inbound_message_t
         context.mesh_name = mesh_name;
         context.packet_name = std::move (packet_name);
         context.content_type = content_type;
-        std::map<std::string, std::string> application_metadata;
-        for (const auto &[key, value] : values) {
-            if (!key.starts_with ("__zlink."))
-                application_metadata.emplace (key, value);
-        }
-        context.metadata = message_metadata_t (std::move (application_metadata));
+        context.metadata = detail::application_metadata_snapshot (values);
         context.correlation_id = correlation_id;
         return context;
     }
@@ -973,7 +968,8 @@ class spot_context_t
                                        std::type_index (typeid (TPayload)));
     }
 
-    template <typename TWork> auto run_cpu_worker (TWork work)
+    template <typename TWork>
+    auto run_cpu_worker (TWork work) -> worker_call_t<detail::worker_sync_result_t<TWork>>
     {
         using result_type = detail::worker_sync_result_t<TWork>;
         auto scheduler = _worker_scheduler;
@@ -1015,7 +1011,9 @@ class spot_context_t
           scheduler ? scheduler->stop_token () : std::stop_token{});
     }
 
-    template <typename TWork> auto run_io_worker (TWork work)
+    template <typename TWork>
+    auto run_io_worker (TWork work)
+      -> worker_call_t<detail::task_result_t<detail::worker_async_task_t<TWork>>>
     {
         using task_type = detail::worker_async_task_t<TWork>;
         using result_type = detail::task_result_t<task_type>;
@@ -1786,6 +1784,7 @@ class spot_create_call_t
     }
     spot_create_call_t &timeout (std::chrono::milliseconds timeout);
     task_t<spot_create_result_t> async ();
+    spot_create_result_t submit ();
     task_t<spot_create_result_t> yield ();
 
   private:

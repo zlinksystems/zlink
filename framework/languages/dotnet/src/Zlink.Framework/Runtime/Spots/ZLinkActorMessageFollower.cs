@@ -727,8 +727,6 @@ internal sealed class ZLinkActorMessageFollower
                             Interlocked.Add(ref _queuedBytes, -encodedSize);
                         }
                     },
-                    payloadBytes: encodedSize,
-                    metadataBytes: 0,
                     transferred: true,
                     out _
                 );

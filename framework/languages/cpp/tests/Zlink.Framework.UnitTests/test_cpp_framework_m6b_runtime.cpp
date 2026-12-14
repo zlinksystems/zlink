@@ -18,6 +18,10 @@ int main (int argc, char **argv)
     }
     // This test drives runtime parts without a host.
     zlink::framework::runtime::install_host_context_hooks ();
+    if (argc == 3 && std::string_view (argv[1]) == "--bound-session-send-wire") {
+        verify_bound_session_push_wire (argv[2]);
+        return 0;
+    }
     if (argc == 2 && std::string_view (argv[1]) == "--message-follow-capture-lifetime") {
         verify_message_follow_unsubscribe_waits_for_capture_destruction ();
         return 0;

@@ -36,6 +36,8 @@ import systems.zlink.runtime.framework.FrameworkStreamOperations;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.net.Socket;
+import java.net.URI;
 import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.Arrays;
@@ -43,18 +45,21 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 
 final class ZLinkJavaStreamSocketAsyncTerminalTest {
     @Test
-    void unreliableOnMixedListenerLowersOnlyUnsupportedTransport() throws Exception {
+    void unreliableOnAByteStreamRouteNeverLowersToReliable() throws Exception {
         var unreliableSubmissions = new AtomicInteger();
         var reliableSubmissions = new AtomicInteger();
         var result = new AtomicReference<SubmitResult>(SubmitResult.NOT_SUPPORTED);
@@ -116,7 +121,8 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                         }
                     };
             try (var stream = new ZLinkJavaStreamSocket(socket, new ZLinkStateLane(), admission)) {
-                stream.configureUdp(new byte[32], null, 1, "127.0.0.1:54321");
+                ZLinkJavaStreamSocketUnreliableRouteTest.ready(
+                        stream, routingId, "tcp://127.0.0.1:1");
                 var header =
                         new ZLinkStreamHeader(
                                         ZLinkStreamMessageKind.SEND,
@@ -126,10 +132,16 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                         "Push",
                                         Map.of())
                                 .withActorSlot(7);
-                stream.sendUnreliableAsync(routingId, header, List.of(payload), 255, 1)
-                        .toCompletableFuture()
-                        .get(5, TimeUnit.SECONDS);
-                assertEquals(1, reliableSubmissions.get());
+                var refused =
+                        stream.sendUnreliableAsync(routingId, header, List.of(payload), 255, 1);
+                var refusal =
+                        assertThrows(
+                                ExecutionException.class,
+                                () -> refused.toCompletableFuture().get(5, TimeUnit.SECONDS));
+                assertEquals(
+                        SubmitResult.NOT_SUPPORTED,
+                        ((ZlinkSubmitException) refusal.getCause()).getResult());
+                assertEquals(0, reliableSubmissions.get());
                 result.set(SubmitResult.OK);
                 stream.sendUnreliableAsync(routingId, header, List.of(payload), 255, 1)
                         .toCompletableFuture()
@@ -145,8 +157,117 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                         SubmitResult.NOT_CONNECTED,
                         ((ZlinkSubmitException) failure.getCause()).getResult());
                 assertEquals(3, unreliableSubmissions.get());
-                assertEquals(1, reliableSubmissions.get());
+                assertEquals(0, reliableSubmissions.get());
             }
+        }
+    }
+
+    @Test
+    void actorBindDoesNotScanOtherSessionsAsRegistryGrows() throws Exception {
+        int atHundred = scanEntriesForBind(100);
+        int atEightThousand = scanEntriesForBind(8_000);
+        System.out.printf(
+                "Bind registry scope: 100 sessions -> %d, 8000 sessions -> %d%n",
+                atHundred, atEightThousand);
+        assertEquals(atHundred, atEightThousand, "socket-wide registry entries scanned per bind");
+        assertEquals(0, atEightThousand, "bind must look up its Session directly");
+    }
+
+    @Test
+    void peerDisconnectRetiresOnlyItsSessionAndEvictsTheEmptyEntry() throws Exception {
+        var peerReady = new CompletableFuture<RoutingId>();
+        var other = RoutingId.from("other");
+        var registry = new ScanCountingRegistry();
+        try (var context = Zlink.createContext();
+                var stream =
+                        new ZLinkJavaStreamSocket(
+                                context.createStreamSocket(),
+                                new ZLinkStateLane(),
+                                (socket, route, parts, timeout) ->
+                                        CompletableFuture.completedFuture(null),
+                                registry)) {
+            stream.onTransportError(
+                    (rid, event, code, message) -> {
+                        if (event == MonitorEventType.CONNECTION_READY) {
+                            peerReady.complete(rid);
+                        }
+                    });
+            stream.bind("tcp://127.0.0.1:0");
+            var endpoint = URI.create(stream.lastEndpoint());
+            try (var client = new Socket(endpoint.getHost(), endpoint.getPort())) {
+                var peer = peerReady.get(5, TimeUnit.SECONDS);
+                admitTestBinding(stream, peer, 1);
+                admitTestBinding(stream, peer, 2);
+                admitTestBinding(stream, other, 1);
+                assertEquals(Set.of(peer, other), registry.keySet());
+                registry.scannedEntries = 0;
+
+                stream.disconnectPeer(peer);
+
+                assertEquals(0, registry.scannedEntries);
+                assertEquals(Set.of(other), registry.keySet());
+            }
+        }
+        assertTrue(registry.isEmpty(), "socket close removes the remaining Session");
+    }
+
+    private static int scanEntriesForBind(int bindings) throws Exception {
+        var registry = new ScanCountingRegistry();
+        var target = RoutingId.from("target");
+        try (var context = Zlink.createContext();
+                var stream =
+                        new ZLinkJavaStreamSocket(
+                                context.createStreamSocket(),
+                                new ZLinkStateLane(),
+                                (socket, route, parts, timeout) ->
+                                        CompletableFuture.completedFuture(null),
+                                registry)) {
+
+            admitTestBinding(stream, target, 1);
+            for (int peer = 1; peer < bindings; peer++) {
+                admitTestBinding(stream, RoutingId.from(peer), 1);
+            }
+            assertEquals(bindings, registry.size());
+            registry.scannedEntries = 0;
+            admitTestBinding(stream, target, 2);
+            return registry.scannedEntries;
+        }
+    }
+
+    private static void admitTestBinding(ZLinkJavaStreamSocket stream, RoutingId rid, int slot)
+            throws Exception {
+        try (var bound = Message.from(ZLinkStreamActorControl.bound(slot, "actor"));
+                var generation = Message.from(ZLinkStreamActorControl.generation(slot, 1))) {
+            stream.admitActorBound(
+                            rid,
+                            streamHeader(
+                                    ZLinkStreamMessageKind.CONTROL, ZLinkStreamActorControl.BOUND),
+                            bound,
+                            streamHeader(
+                                    ZLinkStreamMessageKind.CONTROL,
+                                    ZLinkStreamActorControl.GENERATION),
+                            generation)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    private static final class ScanCountingRegistry
+            extends ConcurrentHashMap<RoutingId, ZLinkJavaStreamSocket.SessionBindingEgress> {
+        private int scannedEntries;
+
+        @Override
+        public Set<Map.Entry<RoutingId, ZLinkJavaStreamSocket.SessionBindingEgress>> entrySet() {
+            scannedEntries += size();
+            return super.entrySet();
+        }
+
+        @Override
+        public void forEach(
+                BiConsumer<? super RoutingId, ? super ZLinkJavaStreamSocket.SessionBindingEgress>
+                        action) {
+            scannedEntries += size();
+            super.forEach(action);
         }
     }
 
@@ -260,6 +381,7 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                 });
                 var payload = Message.from("payload")) {
             stream.configureUdp(new byte[32], null, 1, "127.0.0.1:54321");
+            ZLinkJavaStreamSocketUnreliableRouteTest.ready(stream, rid, "udp://127.0.0.1:1");
             var header = streamHeader(ZLinkStreamMessageKind.SEND, "push").withActorSlot(7);
             var reliable = stream.sendAsync(rid, header, List.of(payload));
             try {
@@ -279,7 +401,7 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
-    void unreliableBoundPushUsesTheSlottedFrameForBothTransports(boolean udpAccepted)
+    void unreliableBoundPushUsesTheSlottedFrameOnADatagramRoute(boolean udpAccepted)
             throws Exception {
         var rid = RoutingId.from("peer");
         var header =
@@ -345,15 +467,29 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                 new ZLinkStateLane(),
                                 admission)) {
             stream.configureUdp(new byte[32], null, 1, "127.0.0.1:54321");
+            ZLinkJavaStreamSocketUnreliableRouteTest.ready(stream, rid, "udp://127.0.0.1:1");
             for (var input : List.of(header, header.withActorSlot(7))) {
                 try (var frame = Message.from(ZLinkStreamFrameCodec.encode(input, payload))) {
-                    stream.sendBoundSessionPushAsync(rid, 513, List.of(frame), 255, 1)
-                            .toCompletableFuture()
-                            .get(5, TimeUnit.SECONDS);
+                    var submitted =
+                            stream.sendBoundSessionPushAsync(rid, 513, List.of(frame), 255, 1);
+                    if (udpAccepted) {
+                        submitted.toCompletableFuture().get(5, TimeUnit.SECONDS);
+                    } else {
+                        var refusal =
+                                assertThrows(
+                                        ExecutionException.class,
+                                        () ->
+                                                submitted
+                                                        .toCompletableFuture()
+                                                        .get(5, TimeUnit.SECONDS));
+                        assertEquals(
+                                SubmitResult.NOT_SUPPORTED,
+                                ((ZlinkSubmitException) refusal.getCause()).getResult());
+                    }
                 }
             }
             assertEquals(2, udpSubmissions.get());
-            assertEquals(udpAccepted ? 0 : 2, reliableSubmissions.get());
+            assertEquals(0, reliableSubmissions.get());
         }
     }
 
@@ -555,7 +691,9 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                 delivered.add(event);
                                 values.add(nativeCode);
                             };
-            stream.receiveMonitorEvents(eventMonitor, callback);
+            stream.receiveMonitorEvents(eventMonitor, callback)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
             assertEquals(
                     List.of(MonitorEventType.CONNECTION_READY, MonitorEventType.DISCONNECTED),
                     delivered);
@@ -602,7 +740,9 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                     });
             systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamErrorHandler
                     callback = (rid, event, nativeCode, message) -> {};
-            stream.receiveMonitorEvents(eventMonitor, callback);
+            stream.receiveMonitorEvents(eventMonitor, callback)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
             assertEquals(injected, failure.get(5, TimeUnit.SECONDS));
         } finally {
             logger.removeHandler(logHandler);

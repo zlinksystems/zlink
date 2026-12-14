@@ -63,8 +63,9 @@ class ZLinkStreamReaderLivenessTest {
                     assertEquals(List.of(), closedReasons);
                 } else {
                     releasePoll.countDown();
-                    // The timeout path submits the closing send before recording the reason.
+                    // Recording the reason doesn't prove the asynchronous send reached the stream.
                     assertTrue(closeReasonRecorded.await(5, TimeUnit.SECONDS));
+                    assertTrue(stream.awaitSessionClosingSendAttempt(5, TimeUnit.SECONDS));
                     assertEquals(1, stream.sessionClosingSends.get());
                     assertEquals(List.of("heartbeat_timeout"), closedReasons);
                 }

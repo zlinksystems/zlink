@@ -14,13 +14,12 @@ class bound_session_delivery_fence_t;
 struct handoff_terminal_route_t
 {
     // Destination: the node that recorded the pending reply token.
-    zlink::routing_id_t source_node;
+    zlink::routing_id_t parking_node;
     // Initiating owner identity, used only to select that pending entry.
     zlink::routing_id_t source_owner_node;
     runtime::protocol::wire_operation_id_t operation;
     std::uint64_t reply_route_id = 0;
     runtime::protocol::actor_route_fence_t source_fence;
-    zlink::routing_id_t parking_node;
 };
 
 class transferred_owner_reservation_guard_t final
@@ -102,8 +101,8 @@ std::string actor_request_dedup_key (std::string_view actor_key,
 std::optional<std::uint64_t> handoff_u64 (const std::map<std::string, std::string> &metadata,
                                           std::string_view key);
 
-std::optional<handoff_terminal_route_t>
-handoff_terminal_route (const std::map<std::string, std::string> &metadata);
+std::optional<handoff_terminal_route_t> handoff_terminal_route (const handoff_identity_t &identity,
+                                                                const handoff_metadata_t &metadata);
 
 void settle_pending_handoff_request (
   detail::spot_node_builder_state_t::pending_handoff_request_t pending,
@@ -122,9 +121,6 @@ task_t<bool> settle_handoff_packet (std::shared_ptr<detail::spot_node_builder_st
 task_t<void> fail_handoff_backlog (std::shared_ptr<detail::spot_node_builder_state_t> state,
                                    std::vector<detail::handoff_packet_t> discarded,
                                    const actor_ref_t *sealed_actor = nullptr);
-
-std::optional<zlink::routing_id_t>
-handoff_routing_id (const std::map<std::string, std::string> &metadata, std::string_view key);
 
 std::optional<runtime::protocol::actor_route_fence_t>
 handoff_actor_route (const std::map<std::string, std::string> &metadata);

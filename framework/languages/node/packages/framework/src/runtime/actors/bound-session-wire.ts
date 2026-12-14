@@ -176,7 +176,8 @@ export function decodeRemoteBoundSessionResponsePayload(payload: unknown): {
   if (
     typeof payload !== 'object' ||
     payload === null ||
-    (payload as { packetName?: unknown }).packetName !== ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET ||
+    (payload as { packetName?: unknown }).packetName !==
+      ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET ||
     typeof (payload as { actorId?: unknown }).actorId !== 'string' ||
     typeof (payload as { frame?: unknown }).frame !== 'string'
   ) {

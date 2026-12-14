@@ -835,8 +835,12 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
     EXPECT_EQ (0, app.run (0, nullptr));
     ASSERT_NE (nullptr, client);
     EXPECT_TRUE (client->observed) << client->last_error;
-    EXPECT_GE (store->abort_count.load (std::memory_order_relaxed), 2u);
-    const auto authority = store->read_authority ({"2:source-cleanup"}).result ().value ();
+    EXPECT_EQ (store->failed_creation_count.load (std::memory_order_relaxed), 1u);
+    EXPECT_EQ (store->abort_count.load (std::memory_order_relaxed), 1u);
+    const auto authority =
+      store->read_authority (zlink::framework::runtime::spot_authority_key ("source-cleanup"))
+        .result ()
+        .value ();
     EXPECT_TRUE (std::holds_alternative<zlink::framework::authority_missing_t> (authority));
 }
 

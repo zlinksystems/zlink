@@ -1,3 +1,4 @@
+import { creationPreparationError } from '../creation-preparation-error';
 import type { ApplicationJobOrigin } from '../application-jobs/contracts';
 import type { ZLinkActorPacketDelivery } from './spot-actor-packet-dispatch';
 import type {
@@ -158,7 +159,8 @@ export interface ZLinkSpotActivationLifecycleOptions {
   readonly releaseLocation: (
     activation: ZLinkSpotActivation,
     meshName: string,
-    spotId: RoutingId
+    spotId: RoutingId,
+    reason: ZLinkSpotCloseReason
   ) => Promise<void>;
   readonly metrics?: import('../diagnostics').ZLinkRuntimeMetrics;
 }
@@ -579,7 +581,8 @@ export class ZLinkSpotActivationLifecycle {
     spotId: RoutingId,
     request: ZLinkMessage,
     signal?: AbortSignal,
-    authority?: ZLinkNativeSpotAuthority
+    authority?: ZLinkNativeSpotAuthority,
+    onFactoryStart?: () => void
   ): Promise<ZLinkLocalSpotCreateResult> {
     throwIfAborted(signal);
     const executionMode =
@@ -643,7 +646,8 @@ export class ZLinkSpotActivationLifecycle {
           unclaimed,
           executionMode,
           authority?.objectGeneration ?? 0n,
-          signal
+          signal,
+          onFactoryStart
         );
       }
       throw new ZLinkConfigurationException('Core Spot lifecycle generation is not available.');
@@ -694,6 +698,7 @@ export class ZLinkSpotActivationLifecycle {
       close: this.contextClose(spotGeneration, () => activation)
     });
     try {
+      onFactoryStart?.();
       spot = await createFreshProviderInstance(spotType, this.options.providerResolver, context);
       Object.defineProperty(spot, 'context', {
         configurable: true,
@@ -737,7 +742,8 @@ export class ZLinkSpotActivationLifecycle {
         request,
         locationClaim,
         nativeDispatch,
-        signal
+        signal,
+        onFactoryStart !== undefined
       );
     } catch (error) {
       const cleanupErrors: unknown[] = [];
@@ -770,13 +776,17 @@ export class ZLinkSpotActivationLifecycle {
       } catch (cleanupError) {
         cleanupErrors.push(cleanupError);
       }
-      if (cleanupErrors.length > 0) {
-        throw new AggregateError(
-          [error, ...cleanupErrors],
-          `Spot '${spotId}' creation cleanup failed.`
-        );
+      const failure =
+        cleanupErrors.length === 0
+          ? error
+          : new AggregateError(
+              [error, ...cleanupErrors],
+              `Spot '${spotId}' creation cleanup failed.`
+            );
+      if (onFactoryStart !== undefined && spot !== undefined && !lifecycleStarted) {
+        throw creationPreparationError(failure);
       }
-      throw error;
+      throw failure;
     }
   }
 
@@ -794,7 +804,8 @@ export class ZLinkSpotActivationLifecycle {
     locationClaim: UserSpotLocationClaim,
     executionMode: ZLinkUserSpotExecutionMode,
     objectGeneration: bigint,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onFactoryStart?: () => void
   ): Promise<ZLinkLocalSpotCreateResult> {
     let spot: ZLinkSpot | undefined;
     let activation: ZLinkSpotActivation | undefined;
@@ -825,6 +836,7 @@ export class ZLinkSpotActivationLifecycle {
         this.options.leaveActor(spotId, actor, contextSignal, meshName),
       close: this.contextClose(objectGeneration, () => activation)
     });
+    onFactoryStart?.();
     spot = await createFreshProviderInstance(spotType, this.options.providerResolver, context);
     Object.defineProperty(spot, 'context', {
       configurable: true,
@@ -858,7 +870,8 @@ export class ZLinkSpotActivationLifecycle {
       request,
       locationClaim,
       undefined,
-      signal
+      signal,
+      onFactoryStart !== undefined
     );
   }
 
@@ -962,15 +975,19 @@ export class ZLinkSpotActivationLifecycle {
     request: ZLinkMessage,
     locationClaim: UserSpotLocationClaim,
     nativeDispatch: ZLinkSpotActorJoinDispatch | undefined,
-    signal?: AbortSignal
+    signal: AbortSignal | undefined,
+    reserved: boolean
   ): Promise<ZLinkLocalSpotCreateResult> {
+    const application = { running: false };
     try {
       activation.serialExecutor.beginPreparation();
       this.options.stageActivation?.(activation);
       let createResponse: ZLinkSpotCreateResponse | undefined;
       await activation.serial.postBarrierTurn(async () => {
         throwIfAborted(signal);
+        application.running = true;
         await activation.spot.configure?.();
+        application.running = false;
         nativeDispatch?.configureSubscriptions(activation.handlers.snapshot());
         await addSpotTimerRegistrations(
           activation.timers,
@@ -986,12 +1003,19 @@ export class ZLinkSpotActivationLifecycle {
           }
         );
         throwIfAborted(signal);
-        createResponse = await activation.spot.onCreate?.(request, signal);
+        const onCreate = activation.spot.onCreate;
+        if (onCreate !== undefined) {
+          application.running = true;
+          createResponse = await onCreate.call(activation.spot, request, signal);
+          application.running = false;
+        }
         if (createResponse?.accepted === false) {
           return;
         }
         throwIfAborted(signal);
+        application.running = true;
         await activation.spot.onInitialize?.(signal);
+        application.running = false;
       });
       throwIfAborted(signal);
       if (createResponse?.accepted === false) {
@@ -1009,17 +1033,18 @@ export class ZLinkSpotActivationLifecycle {
         reply: this.decodeCreateReply(createResponse?.reply)
       };
     } catch (error) {
-      const failure = signal?.aborted === true ? createAbortError() : error;
+      let failure = signal?.aborted === true ? createAbortError() : error;
       const cancelled = isAbortError(failure);
       if (cancelled) activation.serial.closeAdmission();
       try {
         await this.cleanupActivation(activation, locationClaim.meshName, !cancelled);
       } catch (cleanupError) {
-        throw new AggregateError(
+        failure = new AggregateError(
           [failure, cleanupError],
           `Spot '${activation.spotId}' creation cleanup failed.`
         );
       }
+      if (reserved && !application.running) throw creationPreparationError(failure);
       throw failure;
     }
   }
@@ -1093,7 +1118,12 @@ export class ZLinkSpotActivationLifecycle {
           state.actorDispatchDisposed &&
           state.nativeDisposed
         ) {
-          await this.options.releaseLocation(activation, locationMeshName, activation.spotId);
+          await this.options.releaseLocation(
+            activation,
+            locationMeshName,
+            activation.spotId,
+            reason
+          );
           state.locationReleased = true;
         }
       } finally {

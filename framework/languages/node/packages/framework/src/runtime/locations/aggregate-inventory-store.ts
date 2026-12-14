@@ -1,10 +1,25 @@
 import { createHash } from 'node:crypto';
 import type { ServiceRelocationMembership } from '../foundation/service-relocation-runtime';
-import type { ZLinkLocationStore, ZLinkStoreKey, ZLinkStoreScanCursor } from '../../contracts';
+import {
+  ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException,
+  type ZLinkLocationStore,
+  type ZLinkStoreKey,
+  type ZLinkStoreScanCursor
+} from '../../contracts';
+import {
+  ZLINK_PROVIDER_MAX_PAGE_SIZE,
+  ZLINK_PROVIDER_MAX_WRITE_BYTES,
+  ZLINK_PROVIDER_MAX_WRITE_KEYS
+} from '../../contracts/Locations/Stores';
 import { decodeAuthorityKey } from './authority-key-codec';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
 import { aggregateKey } from './legacy-aggregate-record';
-import { deleteVersionedStoreItems, type VersionedStoreItem } from './provider-write-request';
+import {
+  deleteVersionedStoreItems,
+  storeWriteRequestSize,
+  type VersionedStoreItem
+} from './provider-write-request';
 import type {
   ZLinkAggregateFence,
   ZLinkAggregateParticipant,
@@ -16,6 +31,7 @@ const MAX_PAGE_BYTES = 1_024 * 1_024;
 const MAX_MEMBERSHIP_MUTATION_BYTES = 1_024 * 1_024;
 const MAX_COUNT = 0x7fff_ffff;
 const IO_CONCURRENCY = 64;
+const MAX_SCAN_RESTARTS = 8;
 const EMPTY_MEMBERSHIP_MUTATION = Buffer.from('[]');
 
 interface InventoryEntry {
@@ -58,13 +74,33 @@ interface InventoryRoot extends InventoryRootBody {
   readonly digestSha256: string;
 }
 
+type InventoryRecord = { readonly key: ZLinkStoreKey; readonly bytes: Uint8Array };
+
 type InventoryRequest = ZLinkAggregateFence & {
   readonly participants: readonly ZLinkAggregateParticipant[];
 };
 
-export class ZLinkAggregateInventoryError extends Error {}
+/** Lost or corrupt inventory; callers outside the Location runtime see a DataLost Framework error. */
+export class ZLinkAggregateInventoryError extends ZLinkFrameworkException {
+  constructor(message: string) {
+    super(ZLinkFrameworkErrorKind.DataLost, message);
+  }
+}
 
-export class ZLinkAggregateInventoryConflictError extends ZLinkAggregateInventoryError {}
+/** Internal: an immutable inventory record holds a different value. Repositories map it to conflict. */
+export class ZLinkAggregateInventoryConflictError extends Error {
+  readonly kind = 'conflict' as const;
+}
+
+/** Both inventory failures, for callers that translate either one. */
+export function isAggregateInventoryFailure(
+  error: unknown
+): error is ZLinkAggregateInventoryError | ZLinkAggregateInventoryConflictError {
+  return (
+    error instanceof ZLinkAggregateInventoryError ||
+    error instanceof ZLinkAggregateInventoryConflictError
+  );
+}
 
 export function standaloneActorInventoryDigest(
   authorityKey: ZLinkAggregateParticipant['authorityKey'],
@@ -229,32 +265,47 @@ export class ZLinkAggregateInventoryStore {
       digest: tree.root.digestSha256,
       entries,
       write: async (writeSignal?: AbortSignal) => {
-        await parallelForEach(
-          participants,
-          async ({ entry, authorityPayload, membershipMutation }) => {
-            await this.putImmutable(
-              request,
-              participantKey(request, entry.index, 'authorityPayload'),
-              authorityPayload,
-              writeSignal
-            );
-            await this.putImmutable(
-              request,
-              participantKey(request, entry.index, 'membershipMutation'),
-              membershipMutation,
-              writeSignal
-            );
-          }
-        );
-        await parallelForEach(tree.pages, async ({ position, bytes }) => {
-          await this.putImmutable(request, pageKey(request, position), bytes, writeSignal);
+        const root = { key: rootKey(request), bytes: encodeAggregateStorageJson(tree.root) };
+        if (await this.matchesSealedRoot(request, root, writeSignal)) return;
+        const rootCondition = { kind: 'missing' as const, key: root.key };
+        const rootConditionBytes = storeWriteRequestSize({
+          conditions: [rootCondition],
+          mutations: []
         });
-        await this.putImmutable(
-          request,
-          rootKey(request),
-          encodeAggregateStorageJson(tree.root),
-          writeSignal
-        );
+        const maxParticipantsPerWrite = Math.floor((ZLINK_PROVIDER_MAX_WRITE_KEYS - 1) / 2);
+
+        for (let offset = 0; offset < participants.length;) {
+          const records: InventoryRecord[] = [];
+          let batchBytes = rootConditionBytes;
+          while (offset < participants.length && records.length / 2 < maxParticipantsPerWrite) {
+            const participant = participants[offset]!;
+            const pair = [
+              {
+                key: participantKey(request, participant.entry.index, 'authorityPayload'),
+                bytes: participant.authorityPayload
+              },
+              {
+                key: participantKey(request, participant.entry.index, 'membershipMutation'),
+                bytes: participant.membershipMutation
+              }
+            ];
+            const pairBytes = storeWriteRequestSize(immutableWrite(pair));
+            if (batchBytes + pairBytes > ZLINK_PROVIDER_MAX_WRITE_BYTES) {
+              if (records.length === 0)
+                throw new RangeError('Inventory participant exceeds Store batch size.');
+              break;
+            }
+            records.push(...pair);
+            batchBytes += pairBytes;
+            offset += 1;
+          }
+          if (await this.writeImmutableBatch(request, root, records, writeSignal)) return;
+        }
+        for (const { position, bytes } of tree.pages) {
+          const page = { key: pageKey(request, position), bytes };
+          if (await this.writeImmutableBatch(request, root, [page], writeSignal)) return;
+        }
+        await this.writeImmutableBatch(request, root, [root], writeSignal);
       }
     };
   }
@@ -382,22 +433,65 @@ export class ZLinkAggregateInventoryStore {
     return bytes;
   }
 
-  private async putImmutable(
+  private async matchesSealedRoot(
     fence: ZLinkAggregateFence,
-    key: ZLinkStoreKey,
-    bytes: Uint8Array,
+    root: InventoryRecord,
     signal?: AbortSignal
-  ): Promise<void> {
-    const result = await this.provider.write(
-      { conditions: [{ kind: 'missing', key }], mutations: [{ kind: 'put', key, bytes }] },
-      signal
-    );
-    if (result.kind === 'applied') return;
-    const current = await this.requireFound(fence, key, signal);
-    if (!Buffer.from(current).equals(bytes)) {
-      throw new ZLinkAggregateInventoryConflictError(
-        `Aggregate '${fence.aggregateId.value}:${fence.aggregateGeneration}' inventory immutable value changed at '${key.value}'.`
+  ): Promise<boolean> {
+    const current = await this.provider.read(root.key, signal);
+    if (current.kind !== 'found') return false;
+    requireImmutableMatch(fence, root, current.value.bytes);
+    return true;
+  }
+
+  /** Returns true when another write has already sealed this inventory. */
+  private async writeImmutableBatch(
+    fence: ZLinkAggregateFence,
+    root: InventoryRecord,
+    records: readonly InventoryRecord[],
+    signal?: AbortSignal
+  ): Promise<boolean> {
+    const rootGuard = records[0] === root ? undefined : root.key;
+    let pending = records;
+    while (pending.length > 0) {
+      const result = await this.provider.write(immutableWrite(pending, rootGuard), signal);
+      if (result.kind === 'applied') return false;
+      if (result.kind !== 'conflict') throw dataLost(fence, 'immutable batch write is corrupt');
+      if (await this.matchesSealedRoot(fence, root, signal)) return true;
+      pending = await this.missingBatchRecords(fence, pending, signal);
+    }
+    return false;
+  }
+
+  private async missingBatchRecords(
+    fence: ZLinkAggregateFence,
+    records: readonly InventoryRecord[],
+    signal?: AbortSignal
+  ): Promise<InventoryRecord[]> {
+    const expected = new Map(records.map((record) => [record.key.value, record]));
+    const matched = new Set<string>();
+    let cursor: ZLinkStoreScanCursor | undefined;
+    let restarts = 0;
+    for (;;) {
+      const page = await this.provider.scan(
+        { prefix: aggregatePrefix(fence), cursor, limit: ZLINK_PROVIDER_MAX_PAGE_SIZE },
+        signal
       );
+      if (page.kind === 'expired') {
+        if (++restarts > MAX_SCAN_RESTARTS) throw dataLost(fence, 'inventory scan cursor expired');
+        matched.clear();
+        cursor = undefined;
+        continue;
+      }
+      for (const item of page.value.items) {
+        const record = expected.get(item.key.value);
+        if (record !== undefined) {
+          requireImmutableMatch(fence, record, item.value.bytes);
+          matched.add(item.key.value);
+        }
+      }
+      cursor = page.value.nextCursor;
+      if (cursor === undefined) return records.filter(({ key }) => !matched.has(key.value));
     }
   }
 
@@ -613,6 +707,27 @@ function sha256(bytes: Uint8Array): string {
 
 function isSha256(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+}
+
+function immutableWrite(records: readonly InventoryRecord[], rootGuard?: ZLinkStoreKey) {
+  const conditions = records.map(({ key }) => ({ kind: 'missing' as const, key }));
+  if (rootGuard !== undefined) conditions.push({ kind: 'missing', key: rootGuard });
+  return {
+    conditions,
+    mutations: records.map(({ key, bytes }) => ({ kind: 'put' as const, key, bytes }))
+  };
+}
+
+function requireImmutableMatch(
+  fence: ZLinkAggregateFence,
+  record: InventoryRecord,
+  bytes: Uint8Array
+): void {
+  if (!Buffer.from(bytes).equals(record.bytes)) {
+    throw new ZLinkAggregateInventoryConflictError(
+      `Aggregate '${fence.aggregateId.value}:${fence.aggregateGeneration}' inventory immutable value changed at '${record.key.value}'.`
+    );
+  }
 }
 
 function dataLost(fence: ZLinkAggregateFence, reason: string): ZLinkAggregateInventoryError {

@@ -245,7 +245,20 @@ internal readonly record struct ObjectReservationFence(
     string TargetOwnerId,
     ulong TargetOwnerLeaseGeneration,
     uint PendingCapacityDelta
-);
+)
+{
+    internal ZLinkObjectReservation ToReservation(ZLinkAuthorityKey key, string meshName) =>
+        new(
+            key,
+            ExpectedStoreVersion,
+            ObjectGeneration,
+            AuthorityOwnerGeneration,
+            ReservationId,
+            new ZLinkMeshNodeDescriptorKey(meshName, TargetNodeRid),
+            TargetNodeGeneration,
+            new ZLinkLocationOwnerToken(TargetOwnerId, TargetOwnerLeaseGeneration)
+        );
+}
 
 internal readonly record struct UserSpotCloseFence(
     string SpotId,

@@ -176,7 +176,14 @@ class KotlinPublicSurfaceContractTest {
         )
         assertPublicMethodCounts(
             "ZLinkKotlinSpotCreateCall",
-            mapOf("inMesh" to 1, "request" to 1, "timeout" to 1, "await" to 1, "yield" to 1),
+            mapOf(
+                "inMesh" to 1,
+                "request" to 1,
+                "timeout" to 1,
+                "await" to 1,
+                "yield" to 1,
+                "submit_sync" to 1,
+            ),
         )
         assertPublicMethodCounts("ZLinkKotlinSpotManager", mapOf("create" to 1, "getOrCreate" to 1))
     }
@@ -185,7 +192,14 @@ class KotlinPublicSurfaceContractTest {
     fun actorManagerWrapperExposesCanonicalFluentState() {
         assertPublicMethodCounts(
             "ZLinkKotlinActorCreateCall",
-            mapOf("inMesh" to 1, "request" to 1, "timeout" to 1, "await" to 1, "yield" to 1),
+            mapOf(
+                "inMesh" to 1,
+                "request" to 1,
+                "timeout" to 1,
+                "await" to 1,
+                "yield" to 1,
+                "submit_sync" to 1,
+            ),
         )
         assertPublicMethodCounts(
             "ZLinkKotlinActorManager",

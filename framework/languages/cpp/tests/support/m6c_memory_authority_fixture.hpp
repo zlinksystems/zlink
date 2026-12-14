@@ -25,7 +25,8 @@ class memory_authority_store_t final : public authority_relocation_port_t
     zlink::framework::runtime::stateful::source_relocation_settlement_t settle_source_relocation (
       const zlink::framework::runtime::stateful::relocation_authority_fence_t &fence,
       const std::vector<zlink::framework::runtime::stateful::object_ref_t> &participants,
-      bool preserve) override;
+      bool preserve,
+      zlink::framework::location_store_cancellation_t = {}) override;
 
     authority_publish_result_t publish (
       const object_ref_t &source,

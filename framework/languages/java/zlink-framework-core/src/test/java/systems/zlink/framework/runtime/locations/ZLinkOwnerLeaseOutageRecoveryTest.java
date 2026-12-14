@@ -119,14 +119,13 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                         calls.incrementAndGet();
                         return CompletableFuture.completedFuture(null);
                     };
-            get(actors.submitActorDispatch("standalone", 0, callback));
+            get(actors.submitActorDispatch("standalone", callback));
             assertEquals(1, calls.get(), "healthy control");
 
             f.expireAdmission();
             var admitted = new CompletableFuture<Void>();
             var completion =
-                    actors.submitActorDispatch(
-                            null, "standalone", 0, callback, admitted, null, null);
+                    actors.submitActorDispatch(null, "standalone", callback, admitted, null, null);
             assertAll(
                     () -> {
                         var rejection = assertThrows(ExecutionException.class, () -> get(admitted));

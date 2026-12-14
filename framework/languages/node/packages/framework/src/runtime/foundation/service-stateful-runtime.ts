@@ -29,7 +29,12 @@ import {
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
 import { admitServiceRequest, requestDurableService } from './durable-service-request';
 import { shouldCompactBackingArray } from '../admission';
-import { RequestResult, SubmitResult, isZLinkBackendResultError } from '../backend/runtime-values';
+import {
+  RequestResult,
+  SubmitResult,
+  ZLinkBackendResultError,
+  isZLinkBackendResultError
+} from '../backend/runtime-values';
 import type { ZLinkDispatchErrorReporter } from '../channels/dispatch-error-reporter';
 import { flowIfEnabled, traceSessionBindingControlDrop } from '../diagnostics/message-flow';
 import { captureZLinkExecutionTurn } from '../execution';
@@ -146,7 +151,6 @@ import {
   type ServiceApplicationPayload
 } from './service-wire-m6a-codec';
 
-const SPOT_MOVING = 34;
 const USER_SPOT_OPERATION_CAPACITY = 65_536;
 const USER_SPOT_OPERATION_REPLAY_RETENTION_MS = 5 * 60_000;
 const ACTOR_ROUTE_NOT_FOUND = 1;
@@ -618,6 +622,7 @@ export class ServiceStatefulRuntime {
     }>
   >();
   private closed = false;
+  private readonly creationShutdown = new AbortController();
 
   constructor(
     private readonly raw: RawServiceMeshRuntime,
@@ -2348,12 +2353,29 @@ export class ServiceStatefulRuntime {
     return delivery.egress.run(() => startOutsideStateLane(submit));
   }
 
+  private enqueueBoundSessionSubmission<T>(
+    delivery: ServiceSessionDelivery,
+    submit: () => Promise<T>
+  ): Promise<T> {
+    return this.enqueueSessionDelivery(delivery, () => {
+      if (this.closed) throw new ZLinkBackendResultError('submit', SubmitResult.Terminated);
+      const current = this.sessionDeliveries.get(actorKey(delivery.binding.actor));
+      if (
+        current !== delivery &&
+        (current === undefined || !sameSessionBinding(current.binding, delivery.binding))
+      ) {
+        throw new ZLinkBackendResultError('submit', SubmitResult.NotConnected);
+      }
+      return submit();
+    });
+  }
+
   captureSessionSubmission(
     binding: ServiceSessionBinding
   ): (<T>(submit: () => Promise<T>) => Promise<T>) | undefined {
     const delivery = this.sessionDeliveries.get(actorKey(binding.actor));
     if (delivery === undefined || !sameSessionBinding(delivery.binding, binding)) return undefined;
-    return <T>(submit: () => Promise<T>) => this.enqueueSessionDelivery(delivery, submit);
+    return (submit) => this.enqueueBoundSessionSubmission(delivery, submit);
   }
 
   closeBoundSession(
@@ -2518,7 +2540,7 @@ export class ServiceStatefulRuntime {
         return SubmitResult.NotConnected;
       }
       try {
-        const delivered = await this.enqueueSessionDelivery(delivery, () =>
+        const delivered = await this.enqueueBoundSessionSubmission(delivery, () =>
           delivery.deliver(delivery.binding.sessionRid, encodeApplicationPayload(payload))
         );
         return delivered ? SubmitResult.Ok : SubmitResult.NotConnected;
@@ -2551,6 +2573,12 @@ export class ServiceStatefulRuntime {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.creationShutdown.abort(
+      createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
+        'The target stopped before creation completed.'
+      )
+    );
     this.operations.close();
     this.sessionDeliveries.clear();
     this.retiredSessionDeliveries.clear();
@@ -2572,6 +2600,7 @@ export class ServiceStatefulRuntime {
   }
 
   cancelPendingOperations(reason: unknown): void {
+    this.creationShutdown.abort(reason);
     this.operations.failAll(reason);
   }
 
@@ -4672,10 +4701,13 @@ export class ServiceStatefulRuntime {
     }
     const sessionRid = delivery.binding.sessionRid;
     try {
-      const delivered = await this.enqueueSessionDelivery(delivery, () =>
+      const delivered = await this.enqueueBoundSessionSubmission(delivery, () =>
         delivery.deliver(sessionRid, payloadFrame)
       );
-      if (!delivered) return 'protocolError';
+      if (!delivered) {
+        this.traceRejectedBoundSessionSend(ingress, record, payloadFrame);
+        return 'protocolError';
+      }
     } catch (error) {
       // Remote command 36 is one-way: its source transport admission has
       // already completed, so a later client delivery terminal is local to
@@ -5056,7 +5088,12 @@ export class ServiceStatefulRuntime {
       target.targetNodeRid !== this.nodeRid ||
       target.targetNodeGeneration !== this.nodeGeneration
     ) {
-      this.replyWire(ingress, record.correlation, RequestResult.Conflict, SPOT_MOVING);
+      const stale = internalFrameworkWireReply(
+        record.kind === 'actorCreate'
+          ? ZLinkFrameworkInternalErrorKind.ActorLocationStale
+          : ZLinkFrameworkInternalErrorKind.SpotMoving
+      );
+      this.replyWire(ingress, record.correlation, stale.terminalResult, stale.failureCode);
       return 'infrastructure';
     }
     const operationKey = [
@@ -5093,10 +5130,9 @@ export class ServiceStatefulRuntime {
       const handler = this.userSpotOperationHandler;
       const result =
         handler === undefined
-          ? Promise.resolve<ServiceUserSpotOperationResult>({
-              terminalResult: RequestResult.InvalidState,
-              failureCode: 0
-            })
+          ? Promise.resolve(
+              internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.InvalidOperation)
+            )
           : this.executeUserSpotOperation(handler, record);
       admitted = {
         request: encodedRequest,
@@ -5147,18 +5183,18 @@ export class ServiceStatefulRuntime {
     record: ServiceUserSpotCreateRecord | ServiceUserSpotCloseRecord | ServiceActorCreateRecord
   ): Promise<ServiceUserSpotOperationResult> {
     const deadline = operationDeadline(record.deadlineUnixMs);
+    const creationSignal =
+      record.kind === 'userSpotClose'
+        ? deadline.signal
+        : AbortSignal.any([deadline.signal, this.creationShutdown.signal]);
     try {
-      const result =
+      const result: ServiceUserSpotOperationResult =
         record.kind === 'userSpotCreate'
-          ? await handler.create(record, deadline.signal)
+          ? await handler.create(record, creationSignal)
           : record.kind === 'userSpotClose'
             ? await handler.close(record, deadline.signal)
-            : handler.createActor === undefined
-              ? {
-                  terminalResult: RequestResult.InvalidState,
-                  failureCode: 0
-                }
-              : await handler.createActor(record, deadline.signal);
+            : ((await handler.createActor?.(record, creationSignal)) ??
+              internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.InvalidOperation));
       if (
         result.terminalResult === RequestResult.Ok &&
         (result.tail === undefined || result.tail.kind !== record.kind)

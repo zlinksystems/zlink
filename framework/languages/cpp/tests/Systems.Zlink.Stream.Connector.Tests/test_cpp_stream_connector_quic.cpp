@@ -343,6 +343,9 @@ int quic_packet_round_trip (const char *cert, const char *key)
                  "QUIC DATAGRAM uses Send header");
         const auto header_size = static_cast<std::uint16_t> (datagram.size ());
         datagram.insert (datagram.end (), update.payload.begin (), update.payload.end ());
+        require (zlink_stream_send_unreliable (server.get (), source, 6, 1, header_size,
+                                               datagram.data (), datagram.size ()) == ZLINK_SUBMIT_OK,
+                 "queue QUIC DATAGRAM with a nonzero generation and no actor slot");
         require (zlink_stream_send_unreliable (server.get (), source, 5, 0, header_size,
                                                datagram.data (), datagram.size ()) == ZLINK_SUBMIT_OK,
                  "echo QUIC DATAGRAM");
@@ -350,6 +353,15 @@ int quic_packet_round_trip (const char *cert, const char *key)
     }
     auto echoed = client.wait_for ("Move", 2s);
     require (echoed && echoed.value ().payload == update.payload, "round trip DATAGRAM payload");
+    require (client.wait_for ("Move", 150ms).error_code () == code::request_timeout
+               && client.is_connected (),
+             "discard stale DATAGRAM without closing the connection");
+    {
+        const auto state = std::static_pointer_cast<detail::connector_state_t> (
+          connector_internal_handle (client));
+        const std::lock_guard lock (state->transport_mutex);
+        require (state->stale_unreliable_drops == 1, "count the stale QUIC DATAGRAM once");
+    }
     require (static_cast<bool> (client.close ()), "close connected QUIC client");
 
     // Exercise disposal through the last external owner with a silent peer.

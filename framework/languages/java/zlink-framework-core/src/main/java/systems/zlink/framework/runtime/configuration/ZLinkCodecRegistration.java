@@ -8,10 +8,10 @@ import systems.zlink.framework.configuration.ZLinkCodecRegistryBuilder;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.internal.codecs.ZLinkProtobufMessageSerializer;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.PreparedNames;
 import systems.zlink.framework.runtime.messaging.ZLinkPacketNames;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
-import systems.zlink.framework.runtime.internal.codecs.ZLinkProtobufMessageSerializer;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;

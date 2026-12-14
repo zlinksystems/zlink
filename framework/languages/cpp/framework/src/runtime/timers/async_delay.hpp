@@ -2,6 +2,7 @@
 #pragma once
 
 #include <zlink/framework/contracts/dispatch/task.hpp>
+#include <zlink/framework/detail/deadline_scheduler.hpp>
 #include "runtime/timers/core_timer_drain_loop.hpp"
 
 #include <algorithm>
@@ -68,19 +69,38 @@ class delay_owner_t
     }
 
     void request_stop (
-      std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now ()) noexcept
+      std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now ())
     {
         std::lock_guard lock (_mutex);
         if (_stop_at)
             return;
+        if (deadline <= std::chrono::steady_clock::now ()) {
+            _relocation_stop.request_stop ();
+        } else {
+            auto wake = std::make_shared<deadline_state_t> ();
+            deadline_scheduler_t::instance ().schedule (
+              deadline, wake, [source = _relocation_stop] () mutable { source.request_stop (); });
+            _relocation_stop_wake = std::move (wake);
+        }
         _stop_at = deadline;
         wake_workers_locked ();
+    }
+
+    std::stop_token relocation_stop_token () const noexcept
+    {
+        return _relocation_stop.get_token ();
     }
 
     std::optional<std::chrono::steady_clock::time_point> stop_deadline () const noexcept
     {
         std::lock_guard lock (_mutex);
         return _stop_at;
+    }
+
+    bool relocation_deadline_reached () const noexcept
+    {
+        std::lock_guard lock (_mutex);
+        return stopping_locked (true);
     }
 
     void reap_completed ()
@@ -106,7 +126,13 @@ class delay_owner_t
             _stop_at = _stop_at ? std::min (*_stop_at, now) : now;
             wake_workers_locked ();
             workers.swap (_workers);
+            if (_relocation_stop_wake) {
+                _relocation_stop_wake->cancelled.store (true, std::memory_order_release);
+                deadline_scheduler_t::instance ().wake ();
+                _relocation_stop_wake.reset ();
+            }
         }
+        _relocation_stop.request_stop ();
         for (auto &worker : workers)
             worker->thread.join ();
     }
@@ -240,6 +266,8 @@ class delay_owner_t
     std::mutex &_mutex;
     std::optional<std::chrono::steady_clock::time_point> _stop_at;
     std::vector<std::shared_ptr<worker_t>> _workers;
+    std::stop_source _relocation_stop;
+    std::shared_ptr<deadline_state_t> _relocation_stop_wake;
 };
 
 inline task_t<void>

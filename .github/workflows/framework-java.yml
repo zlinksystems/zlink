@@ -234,7 +234,8 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install --yes libssl-dev
+          sudo apt-get install --yes libssl-dev redis-server
+          redis-server --version
           native="${RUNNER_TEMP}/zlink-udp-native"
           bash scripts/ci/framework-node-udp-native.sh "${RUNNER_TEMP}/zlink-udp-build" "${native}"
           echo "ZLINK_UDP_NATIVE_DIR=${native}" >> "${GITHUB_ENV}"

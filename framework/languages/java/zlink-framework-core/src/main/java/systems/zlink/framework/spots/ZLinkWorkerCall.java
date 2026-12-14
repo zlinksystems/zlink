@@ -1,5 +1,7 @@
 package systems.zlink.framework.spots;
 
+import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls;
+
 import java.time.Duration;
 import java.util.concurrent.CompletionStage;
 
@@ -17,6 +19,10 @@ public interface ZLinkWorkerCall<T> {
     ZLinkWorkerCall<T> timeout(Duration timeout);
 
     CompletionStage<T> submit();
+
+    default T submit_sync() {
+        return ZLinkBlockingCalls.submit(this::submit);
+    }
 
     CompletionStage<T> yield();
 }

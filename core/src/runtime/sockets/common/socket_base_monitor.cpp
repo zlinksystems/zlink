@@ -474,7 +474,6 @@ void zlink::socket_base_t::event_disconnected (const endpoint_uri_pair_t &endpoi
                                                uint64_t transport_pair_generation_)
 {
     uint32_t ready_count = 0;
-    bool changed = false;
     bool enqueue_disconnected = false;
     bool enqueue_ready_count = false;
     monitor_event_record_t disconnected_record;
@@ -484,7 +483,8 @@ void zlink::socket_base_t::event_disconnected (const endpoint_uri_pair_t &endpoi
         (void) monitor_runtime ().erase_transport_pair_readiness (
           endpoint_uri_pair_, transport_pair_id_,
           transport_pair_generation_);
-        if (monitor_runtime ().events & ZLINK_EVENT_DISCONNECTED) {
+        const uint64_t events = monitor_runtime ().events;
+        if (events & ZLINK_EVENT_DISCONNECTED) {
             uint64_t values[1] = {reason_};
             enqueue_disconnected = build_monitor_event_record (
               &disconnected_record, ZLINK_EVENT_DISCONNECTED, values, 1,
@@ -497,14 +497,12 @@ void zlink::socket_base_t::event_disconnected (const endpoint_uri_pair_t &endpoi
             }
         }
 
-        changed = monitor_runtime ().erase_ready_connection (
+        if (!monitor_runtime ().erase_ready_connection (
           endpoint_uri_pair_, routing_id_, routing_id_size_, &ready_count,
-          transport_pair_id_, transport_pair_generation_);
-        if (!changed)
+          transport_pair_id_, transport_pair_generation_))
             ready_count = monitor_runtime ().ready_count ();
 
-        LIBZLINK_UNUSED (changed);
-        if (monitor_runtime ().events & ZLINK_EVENT_CONNECTION_READY) {
+        if (events & ZLINK_EVENT_CONNECTION_READY) {
             uint64_t ready_values[1] = {ready_count};
             enqueue_ready_count = build_monitor_event_record (
               &ready_count_record, ZLINK_EVENT_CONNECTION_READY, ready_values,
@@ -625,9 +623,14 @@ void zlink::socket_base_t::event_transport_pair_lane_ready (
       generation_);
 }
 
+bool zlink::socket_base_t::xreports_pipe_ready () const
+{
+    return true;
+}
+
 void zlink::socket_base_t::emit_inproc_connection_ready (pipe_t *pipe_)
 {
-    if (!pipe_)
+    if (!pipe_ || !xreports_pipe_ready ())
         return;
 
     if (!pipe_->mark_connection_ready_event_emitted ())
