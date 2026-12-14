@@ -14,7 +14,6 @@ import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.concurrent.CancellationException;
@@ -189,13 +188,11 @@ public abstract class LocationProviderContract {
                             page(store, "batch/", null, MAXIMUM_SCAN_ITEMS),
                             MAXIMUM_SCAN_ITEMS);
             assertEquals(items.size(), scanned.size());
-            var ordered =
-                    scanned.stream()
-                            .sorted(Comparator.comparing(item -> item.key().value()))
-                            .toList();
+            var ordered = scanned.stream().map(ZLinkStoreScanItem::key).toList();
+            assertEquals(items.stream().map(ZLinkStorePut::key).toList(), ordered);
             for (int i = 0; i < items.size(); i++) {
                 var expected = items.get(i);
-                var actual = ordered.get(i);
+                var actual = scanned.get(i);
                 assertEquals(expected.key(), actual.key());
                 assertArrayEquals(expected.bytes(), actual.value().bytes());
                 assertEquals(written.putVersions().get(actual.key()), actual.value().version());
@@ -216,7 +213,7 @@ public abstract class LocationProviderContract {
             put(store, key("scan/b"), new byte[] {9}, null);
             applied(store, List.of(), List.of(new ZLinkStoreDelete(key("scan/c"))));
             var items = scanAll(store, "scan/", first, 1);
-            assertEquals(List.of(key("scan/a"), key("scan/b"), key("scan/c")), sortedKeys(items));
+            assertEquals(List.of(key("scan/a"), key("scan/b"), key("scan/c")), keys(items));
             for (var item : items)
                 assertArrayEquals(
                         new byte[] {
@@ -252,7 +249,7 @@ public abstract class LocationProviderContract {
             var pages = readPages(store, "scan/", first, 1);
             for (var page : pages) assertEquals(first.storeNow(), page.storeNow());
             var items = flatten(pages);
-            assertEquals(List.of(key("scan/a"), key("scan/b")), sortedKeys(items));
+            assertEquals(List.of(key("scan/a"), key("scan/b")), keys(items));
             var byKey =
                     items.stream()
                             .collect(
@@ -306,7 +303,16 @@ public abstract class LocationProviderContract {
             assertTrue(cursorPages.size() > 1);
             assertEquals(
                     List.of(key(cursorPrefix + "a"), key(cursorPrefix + "b")),
-                    sortedKeys(flatten(cursorPages)));
+                    keys(flatten(cursorPages)));
+
+            String byteOrderPrefix = "byte-order/";
+            var bmpKey = key(byteOrderPrefix + "\uE000");
+            var supplementaryKey = key(byteOrderPrefix + "\uD800\uDC00");
+            put(store, supplementaryKey, new byte[] {1}, null);
+            put(store, bmpKey, new byte[] {2}, null);
+            var byteOrderPages =
+                    readPages(store, byteOrderPrefix, page(store, byteOrderPrefix, null, 1), 1);
+            assertEquals(List.of(bmpKey, supplementaryKey), keys(flatten(byteOrderPages)));
 
             // Three full values and a fourth near the page limit.
             var large = new byte[MAXIMUM_VALUE_BYTES];
@@ -330,10 +336,17 @@ public abstract class LocationProviderContract {
                             key("large/2"),
                             key("large/3"),
                             key("large/4")),
-                    sortedKeys(largeItems));
+                    keys(largeItems));
             put(store, key("large/3"), new byte[remainder + 2], null);
             var smaller = page(store, "large/", null, MAXIMUM_SCAN_ITEMS);
-            assertEquals(sortedKeys(largeItems), sortedKeys(scanBounded(store, "large/", smaller)));
+            assertEquals(
+                    List.of(
+                            key("large/0"),
+                            key("large/1"),
+                            key("large/2"),
+                            key("large/3"),
+                            key("large/4")),
+                    keys(scanBounded(store, "large/", smaller)));
 
             var small = new ArrayList<ZLinkStoreMutation>();
             var expected = new ArrayList<ZLinkStoreKey>();
@@ -345,7 +358,7 @@ public abstract class LocationProviderContract {
             applied(store, List.of(), small);
             assertEquals(
                     expected,
-                    sortedKeys(
+                    keys(
                             scanBounded(
                                     store,
                                     "small/",
@@ -410,11 +423,8 @@ public abstract class LocationProviderContract {
                 error instanceof ExecutionException ? error.getCause() : error);
     }
 
-    private static List<ZLinkStoreKey> sortedKeys(List<ZLinkStoreScanItem> items) {
-        return items.stream()
-                .map(ZLinkStoreScanItem::key)
-                .sorted(Comparator.comparing(ZLinkStoreKey::value))
-                .toList();
+    private static List<ZLinkStoreKey> keys(List<ZLinkStoreScanItem> items) {
+        return items.stream().map(ZLinkStoreScanItem::key).toList();
     }
 
     public static List<Throwable> failureTree(Throwable failure) {
