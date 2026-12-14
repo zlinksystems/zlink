@@ -490,12 +490,61 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             ZLinkStateLane stateLane,
             Map<String, Map<RoutingId, SessionState>> sessions,
             Supplier<ScheduledExecutorService> replyRetryExecutorFactory) {
+        this(
+                backendFactory,
+                adapterOptions,
+                registration,
+                spotNodes,
+                meshNodes,
+                serializer,
+                actors,
+                handlerFactory,
+                spots,
+                executor ->
+                        new ZLinkMessageFlowTracer(
+                                registration.dispatchOptions(),
+                                handlerFactory,
+                                executor,
+                                eventDispatcher),
+                context,
+                ownsContext,
+                admission,
+                nanoTime,
+                livenessExecutorFactory,
+                new ZLinkStreamBindingIndex(Objects.requireNonNull(stateLane, "stateLane")),
+                sessions,
+                replyRetryExecutorFactory);
+    }
+
+    ZLinkStreamRuntime(
+            ZLinkBackendAdapterProvider backendFactory,
+            ZLinkBackendAdapterOptions adapterOptions,
+            ZLinkFrameworkRegistration registration,
+            Map<String, ZLinkInternalSpotNode> spotNodes,
+            Map<String, ZLinkInternalMeshNode> meshNodes,
+            ZLinkMessageSerializer serializer,
+            ZLinkActorRuntime actors,
+            ZLinkHandlerActivator handlerFactory,
+            ZLinkSpotRuntime spots,
+            Function<Executor, ZLinkMessageFlowTracer> flowFactory,
+            ZLinkBackendContext context,
+            boolean ownsContext,
+            BiFunction<
+                            ZLinkBackendObject,
+                            ZLinkBackendAdmissionKey,
+                            BiFunction<Supplier<Boolean>, Runnable, CompletionStage<Void>>>
+                    admission,
+            LongSupplier nanoTime,
+            Supplier<ScheduledExecutorService> livenessExecutorFactory,
+            ZLinkStreamBindingIndex bindingIndex,
+            Map<String, Map<RoutingId, SessionState>> sessions,
+            Supplier<ScheduledExecutorService> replyRetryExecutorFactory) {
         if (registration.streamNodes().isEmpty()) {
             throw new ZLinkConfigurationException("at least one stream node is required");
         }
         this.sessions = Objects.requireNonNull(sessions, "sessions");
-        this.stateLane = Objects.requireNonNull(stateLane, "stateLane");
-        this.bindingIndex = new ZLinkStreamBindingIndex(stateLane);
+        this.bindingIndex = bindingIndex;
+        this.stateLane = bindingIndex.stateLane();
         this.registration = Objects.requireNonNull(registration, "registration");
         this.authenticationAdmission =
                 new ZLinkStreamAuthenticationAdmission(
@@ -514,12 +563,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 ZLinkFlowContext.propagating(
                         Objects.requireNonNull(registration.handlerExecutor(), "handlerExecutor"));
         this.serialExecutor = registration.serialExecutor();
-        this.flow =
-                new ZLinkMessageFlowTracer(
-                        registration.dispatchOptions(),
-                        handlerFactory,
-                        this.handlerExecutor,
-                        eventDispatcher);
+        this.flow = flowFactory.apply(handlerExecutor);
         this.suspendHandlerInvokers = registration.suspendHandlerInvokers();
         this.defaultCodec = defaultCodec(registration);
         this.compressionCodec = registration.streamCompressionCodec();

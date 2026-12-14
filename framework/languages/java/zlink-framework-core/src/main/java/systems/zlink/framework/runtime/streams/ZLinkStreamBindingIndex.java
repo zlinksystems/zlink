@@ -30,6 +30,10 @@ public final class ZLinkStreamBindingIndex {
         this.lane = lane;
     }
 
+    ZLinkStateLane stateLane() {
+        return lane;
+    }
+
     public SessionRoutes forSession(
             ZLinkSessionActorsRuntime owner,
             BooleanSupplier admissionOpen,
