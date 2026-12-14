@@ -367,9 +367,18 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
         return sendLocalActorBoundSessionAsync(actor, parts);
     }
 
-    /** Submits one remote bound-Session frame through binding-owned admission. */
     default CompletionStage<Void> sendRemoteActorBoundSession(
             ZLinkBackendActorRef actor, List<Message> parts) {
+        return sendRemoteActorBoundSession(actor, parts, -1);
+    }
+
+    /** Submits one remote bound-Session frame through binding-owned admission. */
+    default CompletionStage<Void> sendRemoteActorBoundSession(
+            ZLinkBackendActorRef actor, List<Message> parts, int channel) {
+        if (channel >= 0) {
+            return CompletableFuture.failedFuture(
+                    new ZlinkSubmitException(SubmitResult.NOT_SUPPORTED));
+        }
         try {
             return sendActorBoundSession(actor, parts, SendFlags.DONT_WAIT)
                     ? CompletableFuture.completedFuture(null)
@@ -381,11 +390,6 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
             return systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls.adaptOneWay(
                     CompletableFuture.failedFuture(failure), true);
         }
-    }
-
-    default CompletionStage<Void> sendRemoteActorBoundSession(
-            ZLinkBackendActorRef actor, List<Message> parts, int channel) {
-        return sendRemoteActorBoundSession(actor, parts);
     }
 
     void replyActorNoBind(

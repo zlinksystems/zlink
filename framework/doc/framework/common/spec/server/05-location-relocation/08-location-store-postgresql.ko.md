@@ -110,8 +110,8 @@ byte 순서를 그대로 따른다.
 ### 3.2 시각 값
 
 `now_ms`와 `expires_ms`는 Unix epoch 밀리초다. 저장하는 시각은 9,223,372,036,854 이하다(근거는
-[etcd provider §3.2](07-location-store-etcd.ko.md#32-metadata-형식)와 같다). `Put`의 만료 시각이 이 값을 넘으면
-provider는 그 batch를 caller 입력 오류로 거부하고 아무것도 쓰지 않는다. 읽은 값이 이 값을 넘거나 음수면 저장
+[etcd provider §3.2](07-location-store-etcd.ko.md#32-metadata-형식)와 같다). `Put`이나 Relocation Store `Renew`(§9)가 쓸 만료 시각이 이 값을
+넘으면 provider는 그 요청(Location Store는 batch 전체)을 caller 입력 오류로 거부하고 아무것도 쓰지 않는다. 읽은 값이 이 값을 넘거나 음수면 저장
 형식 손상으로 보고 Store failure를 반환한다.
 
 ### 3.3 `StoreVersion` 형식
@@ -342,11 +342,11 @@ application 공개 API에 노출하지 않는다.
 
 ## 12. 공개 option
 
-두 Store class는 같은 option을 받는다. 언어별 이름은 각 언어 interface 문서가 정한다.
+두 Store class는 같은 option을 받는다. 언어별 이름과 `connectionString`의 문법(각 언어 PostgreSQL driver가 받는 형식)은 각 언어 interface 문서가 정한다.
 
 ```text
 connectionString  // PostgreSQL connection string (필수). 비밀번호를 담을 수 있다
-schema            // §3.1의 table이 있는 schema (선택, 기본 "zlink")
+schema            // §3.1의 table이 있는 schema, 비어 있지 않고 NUL이 없는 문자열 (선택, 기본 "zlink")
 namespace         // §3.1의 namespace, UTF-8 1..64 bytes (필수)
 operationTimeout  // operation 하나의 전체 시간 상한, connection 획득과 다시 수행하는 시간 포함 (선택, 기본 5초, 0보다 큼)
 ```

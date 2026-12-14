@@ -12,15 +12,14 @@ import type {
 import {
   ZLINK_PROVIDER_MAX_KEY_BYTES,
   ZLINK_PROVIDER_MAX_ENCODED_PAGE_BYTES,
-  ZLINK_PROVIDER_MAX_PAGE_SIZE,
   ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES
 } from '../../contracts/Locations/Stores';
 import {
-  addStoreCounter,
-  readStoreCounter,
-  sumStoreCounters,
+  roundStoreRetentionMs,
+  validateStoreScanLimit,
   validateStoreWriteRequest
-} from './provider-write-request';
+} from './provider-store-input';
+import { addStoreCounter, readStoreCounter, sumStoreCounters } from './provider-write-request';
 
 export const PROVIDER_STORAGE_NAMESPACE_PREFIX = 'zlink:v11:';
 
@@ -32,6 +31,7 @@ interface StoredValue {
 
 interface ScanSnapshot {
   readonly items: readonly { readonly key: ZLinkStoreKey; readonly value: StoredValue }[];
+  readonly storeNow: number;
 }
 
 /**
@@ -109,7 +109,7 @@ export class ZLinkInMemoryProviderLocationStore implements ZLinkLocationStore {
       }
       const retentionMs =
         mutation.kind === 'put' && mutation.retentionMs !== undefined
-          ? Math.ceil(mutation.retentionMs)
+          ? roundStoreRetentionMs(mutation.retentionMs)
           : undefined;
       const version = storeVersion((++this.nextVersion).toString());
       const expiresAt =
@@ -127,19 +127,23 @@ export class ZLinkInMemoryProviderLocationStore implements ZLinkLocationStore {
   async scan(request: ZLinkStoreScanRequest, signal?: AbortSignal): Promise<ZLinkStoreScanResult> {
     signal?.throwIfAborted();
     requireScanRequest(request);
-    const storeNow = this.now();
+    let storeNow: Date;
     let snapshotId: string;
     let offset: number;
     let snapshot: ScanSnapshot | undefined;
     if (request.cursor === undefined) {
+      storeNow = this.now();
       snapshotId = (++this.nextScan).toString();
       offset = 0;
       snapshot = {
+        storeNow: storeNow.getTime(),
         items: [...this.values.entries()]
-          .filter(([key]) => key.startsWith(request.prefix))
-          .map(([key, value]) => ({ key: storeKey(key), value }))
-          .filter((item) => this.liveValue(item.key.value, storeNow) !== undefined)
-          .sort((left, right) => left.key.value.localeCompare(right.key.value))
+          .filter(
+            ([key]) => key.startsWith(request.prefix) && this.liveValue(key, storeNow) !== undefined
+          )
+          .map(([key, value]) => ({ key, value, keyBytes: Buffer.from(key, 'utf8') }))
+          .sort((left, right) => Buffer.compare(left.keyBytes, right.keyBytes))
+          .map(({ key, value }) => ({ key: storeKey(key), value }))
       };
       this.scans.set(snapshotId, snapshot);
     } else {
@@ -148,6 +152,7 @@ export class ZLinkInMemoryProviderLocationStore implements ZLinkLocationStore {
       offset = cursor?.[1] ?? 0;
       snapshot = this.scans.get(snapshotId);
       if (snapshot === undefined || offset > snapshot.items.length) return { kind: 'expired' };
+      storeNow = new Date(snapshot.storeNow);
     }
 
     let nextOffset = offset;
@@ -231,13 +236,5 @@ function requireScanRequest(request: ZLinkStoreScanRequest): void {
       `Location Store scan prefix exceeds ${ZLINK_PROVIDER_MAX_KEY_BYTES.toLocaleString('en-US')} UTF-8 bytes.`
     );
   }
-  if (
-    !Number.isSafeInteger(request.limit) ||
-    request.limit < 1 ||
-    request.limit > ZLINK_PROVIDER_MAX_PAGE_SIZE
-  ) {
-    throw new RangeError(
-      `Location Store scan limit must be in 1..${ZLINK_PROVIDER_MAX_PAGE_SIZE}.`
-    );
-  }
+  validateStoreScanLimit(request.limit);
 }

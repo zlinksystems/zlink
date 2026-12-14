@@ -101,14 +101,41 @@ void spot_node_runtime_t::on_actor_ref_updated (
     _state->lane.run ([&] { _state->update_actor_registry_ref = std::move (update_actor); }).get ();
 }
 
+template <typename Work> auto spot_node_runtime_t::read_on_lane (Work work) const
+{
+    // run_sync rejects re-entry to the current state lane (state_lane.cpp:57-64).
+    return _state->lane.is_on_lane () ? work () : _state->lane.run_sync (work);
+}
+
 std::optional<spot_id_t> spot_node_runtime_t::actor_spot (const actor_ref_t &actor_ref) const
 {
-    return _state->lane.run_sync ([&] () -> std::optional<spot_id_t> {
+    return read_on_lane ([&] () -> std::optional<spot_id_t> {
         const auto found = _state->actor_spot_ids.find (actor_key (actor_ref));
         if (found == _state->actor_spot_ids.end ()) {
             return std::nullopt;
         }
         return found->second;
+    });
+}
+
+std::optional<result_t<void>>
+spot_node_runtime_t::bound_session_cleanup_failure (const actor_ref_t &actor_ref) const
+{
+    return read_on_lane ([&] () -> std::optional<result_t<void>> {
+        if (actor_ref.node_rid ().value () != detail::effective_spot_node_rid (_state->snapshot))
+            return std::nullopt;
+        const auto key = actor_key (actor_ref);
+        const auto cleanup = _state->actor_cleanups.find (key);
+        if (cleanup == _state->actor_cleanups.end ()
+            || cleanup->second.generation != actor_ref.object_generation ()
+            || _state->destroying_actors.contains (key))
+            return std::nullopt;
+
+        // disposal is the kind a push reports; a cleanup without one never installed authority.
+        const auto kind = cleanup->second.disposal.value_or (framework_error_kind_t::not_found);
+        return result_t<void>::failure (kind, kind == framework_error_kind_t::unavailable
+                                                ? "Actor is no longer owned by this node"
+                                                : "Actor is not current on this node");
     });
 }
 
@@ -144,16 +171,18 @@ spot_node_runtime_t::validate_local_actor_release_on_lane (const actor_ref_t &ac
     return result_t<bool>::success (true);
 }
 
-result_t<bool> spot_node_runtime_t::release_local_actor_on_lane (const actor_ref_t &actor_ref)
+result_t<bool> spot_node_runtime_t::release_local_actor_on_lane (const actor_ref_t &actor_ref,
+                                                                 framework_error_kind_t disposal)
 {
     const auto selected = validate_local_actor_release_on_lane (actor_ref);
     if (!selected || !selected.value ())
         return selected;
-    erase_local_actor_on_lane (actor_ref);
+    erase_local_actor_on_lane (actor_ref, disposal);
     return result_t<bool>::success (true);
 }
 
-void spot_node_runtime_t::erase_local_actor_on_lane (const actor_ref_t &actor_ref)
+void spot_node_runtime_t::erase_local_actor_on_lane (const actor_ref_t &actor_ref,
+                                                     framework_error_kind_t disposal)
 {
     const auto key = actor_key (actor_ref);
     const auto location = _state->actor_spot_ids.find (key);
@@ -167,7 +196,8 @@ void spot_node_runtime_t::erase_local_actor_on_lane (const actor_ref_t &actor_re
     }
     erase_actor_route_unlocked (*_state, key);
     _state->actor_created_keys.erase (key);
-    _state->destroyed_actor_keys.insert (key);
+    _state->actor_cleanups.insert_or_assign (
+      key, spot_node_builder_state_t::actor_cleanup_t{actor_ref.object_generation (), disposal});
     _state->actor_instances.erase (key);
     detail::erase_actor_instance_index_unlocked (
       *_state, ::zlink::framework::detail::actor_ref_access_t::actor_type (actor_ref),
@@ -205,7 +235,9 @@ cleanup_local_actor_resources (std::shared_ptr<runtime::host::mesh_node_t> nativ
 }
 
 task_t<result_t<bool>> spot_node_runtime_t::discard_local_actor_async (
-  actor_ref_t actor, runtime::serial_execution_queue_t::execution_status_t status)
+  actor_ref_t actor,
+  runtime::serial_execution_queue_t::execution_status_t status,
+  framework_error_kind_t disposal)
 {
     const auto state = _state;
     auto [selected, queue] = co_await state->lane.run_task ([state, actor] {
@@ -232,8 +264,8 @@ task_t<result_t<bool>> spot_node_runtime_t::discard_local_actor_async (
         co_return selected;
     if (queue)
         co_await queue->cancel_pending_async (status);
-    auto [released, native, services] = co_await state->lane.run_task ([state, actor] {
-        auto released = spot_node_runtime_t (state).release_local_actor_on_lane (actor);
+    auto [released, native, services] = co_await state->lane.run_task ([state, actor, disposal] {
+        auto released = spot_node_runtime_t (state).release_local_actor_on_lane (actor, disposal);
         return std::tuple{std::move (released), state->native_node.lock (), state->root_services};
     });
     if (!released || !released.value ())
@@ -270,8 +302,10 @@ task_t<void> spot_node_runtime_t::finish_actor_destroy (
       co_await cleanup_local_actor_resources (std::move (native), std::move (services), actor);
     cleaned.value ();
     co_await release_actor_location_async (state, actor);
-    co_await state->lane.run_task (
-      [state, &actor] { spot_node_runtime_t (state).erase_local_actor_on_lane (actor); });
+    co_await state->lane.run_task ([state, &actor] {
+        spot_node_runtime_t (state).erase_local_actor_on_lane (actor,
+                                                               framework_error_kind_t::not_found);
+    });
     if (remove_authority)
         co_await remove_authority (actor);
     co_await state->lane.run_task ([state, &actor, &operation] {

@@ -7,6 +7,7 @@
 
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/dispatch/receive_batch_budget.hpp"
 #include "runtime/execution/serial_application_record.hpp"
@@ -24,7 +25,6 @@
 #include <cassert>
 #include <exception>
 #include <functional>
-#include <iostream>
 #include <runtime/locations/location_repository.hpp>
 #include <span>
 #include <stdexcept>
@@ -97,7 +97,8 @@ std::pair<std::uint32_t, std::uint32_t> stateful_failure_pair (stateful::statefu
 
 void trace_mesh_host_enabled (std::string_view stage, std::string_view detail)
 {
-    std::cerr << "zlink mesh-host stage=" << stage << " " << detail << '\n';
+    ::zlink::framework::detail::format_diagnostic_stderr (
+      [&] (std::ostream &line) { line << "zlink mesh-host stage=" << stage << " " << detail; });
 }
 
 bool is_actor_application (record_kind_t kind)

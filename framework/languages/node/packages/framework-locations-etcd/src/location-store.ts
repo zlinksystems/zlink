@@ -237,7 +237,10 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
                 : Buffer.from(mutation.bytes);
             if (bytes === undefined) return { kind: 'corrupt', storeNow, putVersions: [] };
             const retention = mutation.kind === 'put' ? mutation.retentionMs : undefined;
-            const expiresAtMs = retention === undefined ? 0n : clock + BigInt(Math.ceil(retention));
+            const expiresAtMs =
+              retention === undefined
+                ? 0n
+                : clock + BigInt(bounds.roundStoreRetentionMs(retention));
             if (expiresAtMs > MAX_TIME_MS)
               throw new RangeError('Store expiry exceeds its encoding range');
             success.push(

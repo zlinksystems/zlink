@@ -22,6 +22,7 @@ dependencies {
     testImplementation(project(":zlink-framework-spring-boot-starter"))
     testImplementation(project(":zlink-framework-testkit"))
     testImplementation(testFixtures(project(":zlink-framework-core")))
+    add("contractTestImplementation", project(":zlink-framework-locations-postgresql"))
     testImplementation(coreSourceSets["test"].output)
     testRuntimeOnly("com.google.protobuf:protobuf-java:4.30.2")
 }
@@ -36,6 +37,10 @@ gradle.projectsEvaluated {
         rootProject.project(":zlink-stream-connector")
             .extensions.getByType<SourceSetContainer>()["test"].output
     project.dependencies.add("testImplementation", connectorTests)
+    val postgresqlTests =
+        rootProject.project(":zlink-framework-locations-postgresql")
+            .extensions.getByType<SourceSetContainer>()["test"].output
+    project.dependencies.add("contractTestImplementation", postgresqlTests)
 }
 
 val detektMain = tasks.named<Detekt>("detektMain")
@@ -63,3 +68,9 @@ val detektNegative =
     }
 
 tasks.named("check") { dependsOn(detektNegative) }
+
+tasks.named<Test>("contractTest") {
+    inputs.property("postgresqlConfigured", System.getenv("ZLINK_POSTGRESQL_JDBC_URL")
+        ?: System.getenv("ZLINK_POSTGRESQL_CONNECTION_STRING").orEmpty())
+    inputs.property("postgresqlRequired", System.getenv("ZLINK_REQUIRE_PG").orEmpty())
+}

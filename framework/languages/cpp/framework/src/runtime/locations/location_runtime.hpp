@@ -982,6 +982,8 @@ class location_runtime_t
     mutable std::optional<std::string> _last_error;
     std::shared_ptr<std::vector<std::shared_ptr<repository_operation_t>>> _repository_operations =
       std::make_shared<std::vector<std::shared_ptr<repository_operation_t>>> ();
+    std::shared_ptr<repository_operation_t> _reply_renewal;
+    std::optional<std::chrono::system_clock::time_point> _next_reply_scan;
 
     // Owner subscriptions contain no retained object inventory or Ready evidence.
     descriptor_publisher_t _descriptor_publisher;

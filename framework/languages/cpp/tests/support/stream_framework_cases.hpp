@@ -26,6 +26,7 @@ int core_session_lifecycle_boundaries (core_lifecycle_case_t scenario);
 #endif
 
 int core_disconnect_reason_contract (metric_test::provider_t &metrics);
+int stream_send_after_listener_stop_is_shutting_down ();
 int stream_close_completion (metric_test::provider_t &metrics,
                              bool close_on_connect,
                              bool close_on_packet);

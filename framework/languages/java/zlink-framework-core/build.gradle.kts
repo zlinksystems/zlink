@@ -77,6 +77,7 @@ sourceSets {
         }
     }
     test {
+        java.srcDir(rootProject.file("zlink-framework-provider-abstractions/src/providerContractTest"))
         resources.srcDir(File(zlinkWireDir, "golden"))
     }
 
@@ -258,6 +259,7 @@ dependencies {
     testImplementation(project(":zlink-framework-codec-protobuf"))
     testImplementation(project(":zlink-framework-locations-redis"))
     testImplementation(project(":zlink-framework-locations-etcd"))
+    testImplementation(project(":zlink-framework-locations-postgresql"))
     testFixturesImplementation("io.lettuce:lettuce-core:7.6.0.RELEASE")
     testFixturesImplementation("org.junit.jupiter:junit-jupiter-api:5.10.2")
     add("integrationTestImplementation", project(":zlink-framework-locations-redis"))

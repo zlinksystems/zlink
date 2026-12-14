@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
+using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
@@ -22,6 +23,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
     private readonly Func<string, IZLinkBackendSpotNode?> _getNodeForMesh;
     private readonly ZLinkFrameworkRegistration _registration;
     private readonly Func<CancellationToken> _getShutdownToken;
+    private readonly ZLinkMessageFlowTracer? _flow;
     private bool _applicationEpochOpen = true;
     private long _bindingGeneration;
 
@@ -32,7 +34,8 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         ZLinkFrameworkRegistration registration,
         Func<CancellationToken> getShutdownToken,
         ILoggerFactory? loggerFactory = null,
-        ZLinkTelemetrySubmission? telemetrySubmission = null
+        ZLinkTelemetrySubmission? telemetrySubmission = null,
+        ZLinkMessageFlowTracer? flow = null
     )
     {
         _getState = getState;
@@ -40,6 +43,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         _getNodeForMesh = getNodeForMesh;
         _registration = registration;
         _getShutdownToken = getShutdownToken;
+        _flow = flow;
         _sessionBindings = new ZLinkSessionActorBindingTable(
             registration.DefaultRequestTimeout + registration.DefaultRequestTimeout,
             registration.Locations.SessionRelocationSealTimeoutAtStartup,
@@ -108,21 +112,64 @@ internal sealed class ZLinkActorBoundSessionCoordinator
     // 04-session/02-session-actor-binding §5 and §8.1: transport already authenticated
     // the peer; the Session owner admits the push by binding identity only, and the
     // same binding lane that serves a local push submits it (kind 6 when the record
-    // carries 0x10 and a channel). The admission says what happened, including the
-    // matched session and a failed submission, so the runtime records it once.
-    internal ValueTask<ZLinkSessionOutboundAdmission> AdmitBoundSessionSendAsync(
+    // carries a channel).
+    internal async ValueTask AdmitBoundSessionSendAsync(
+        RoutingId sourceNodeRid,
         Pb.BoundSessionSend record,
         byte[] frame
-    ) =>
-        _sessionBindings.AdmitBoundSessionPushAsync(
-            new ZLinkSessionPushIdentity(
-                record.Actor.ActorId,
-                record.Actor.ActorObjectGeneration,
-                record.ExpectedBindingGeneration
-            ),
-            frame,
-            record.HasChannel ? checked((byte)record.Channel) : null
+    )
+    {
+        var actorId = record.Actor.ActorId;
+        var admission = await _sessionBindings
+            .AdmitBoundSessionPushAsync(
+                new ZLinkSessionPushIdentity(
+                    actorId,
+                    record.Actor.ActorObjectGeneration,
+                    record.ExpectedBindingGeneration
+                ),
+                frame,
+                record.HasChannel ? checked((byte)record.Channel) : null
+            )
+            .ConfigureAwait(false);
+        TraceRejectedSessionPush(actorId, sourceNodeRid, admission);
+        ZLinkFrameworkDebugLog.SpotDiscovery(
+            $"session_push_admission actor={actorId} result={admission.Kind} source_node={sourceNodeRid}"
         );
+    }
+
+    // §5: both push paths report the Session owner's rejection once. SessionRid
+    // identifies the matched session, so a stale push that matched none omits it.
+    private void TraceRejectedSessionPush(
+        string actorId,
+        RoutingId? sourceNodeRid,
+        ZLinkSessionOutboundAdmission admission
+    )
+    {
+        if (
+            _flow is not { DispatchErrorsEnabled: true }
+            || (
+                admission.Kind == ZLinkSessionOutboundAdmissionKind.Immediate
+                && admission.Failure is null
+            )
+        )
+            return;
+
+        _flow.TraceDispatchError(
+            new ZLinkDispatchFailure(
+                ZLinkDispatchErrorSurface.StreamSession,
+                ZLinkDispatchMessageKind.Send,
+                admission.Failure is { } failure
+                    ? ZLinkDispatchErrorReporter.ReasonFrom(failure)
+                    : ZLinkDispatchErrorReason.StaleTarget,
+                ZLinkDispatchErrorAction.Drop,
+                null,
+                ActorId: actorId,
+                SourceRid: sourceNodeRid?.ToHex(),
+                Exception: admission.Failure,
+                StreamSessionId: admission.SessionRid?.ToHex()
+            )
+        );
+    }
 
     private static RemotePushDelivery MapOutboundDelivery(ZLinkSessionOutboundDelivery? delivery) =>
         delivery switch
@@ -845,20 +892,19 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                     )
                     .ConfigureAwait(false);
 
-            byte[]? localFrame = null;
-            var localAdmission = ZLinkSessionOutboundAdmissionKind.NoBinding;
+            var admission = new ZLinkSessionOutboundAdmission(
+                ZLinkSessionOutboundAdmissionKind.NoBinding
+            );
             if (parts.Count == 1)
             {
-                localFrame = ConcatParts(parts);
-                var admission = await _sessionBindings
+                admission = await _sessionBindings
                     .AdmitOutboundAsync(
                         OutboundTenure(actorId, session),
-                        localFrame,
+                        ConcatParts(parts),
                         unreliableChannel
                     )
                     .ConfigureAwait(false);
-                localAdmission = admission.Kind;
-                if (localAdmission == ZLinkSessionOutboundAdmissionKind.Immediate)
+                if (admission.Kind == ZLinkSessionOutboundAdmissionKind.Immediate)
                 {
                     var status = admission.Delivery switch
                     {
@@ -884,7 +930,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
             // the Framework binding table has no entry. Core checks its generation.
             if (
                 !selectedLocalBinding
-                && localAdmission == ZLinkSessionOutboundAdmissionKind.NoBinding
+                && admission.Kind == ZLinkSessionOutboundAdmissionKind.NoBinding
                 && ZLinkActorBoundSessionBindingToken.IsNative(session.BindingToken)
                 && _getNodeForMesh(session.MeshName.Value) is { } node
             )
@@ -911,13 +957,15 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                         return submitted;
                 }
             }
+
+            TraceRejectedSessionPush(actorId, session.SessionNodeRid, admission);
         }
 
         cancellationToken.ThrowIfCancellationRequested();
         return new ZLinkOneWaySubmitResult(
-            state.IsBoundSessionActorKnown()
-                ? ZLinkOneWaySubmitStatus.RouteNotConnected
-                : ZLinkOneWaySubmitStatus.TargetNotFound
+            state.BoundSessionPushFailure() == ZLinkFrameworkErrorKind.NotFound
+                ? ZLinkOneWaySubmitStatus.TargetNotFound
+                : ZLinkOneWaySubmitStatus.RouteNotConnected
         );
     }
 
@@ -1345,15 +1393,12 @@ internal sealed class ZLinkActorBoundSessionCoordinator
             .ConfigureAwait(false);
     }
 
-    public ValueTask CloseAsync(string actorId, CancellationToken cancellationToken)
+    public ValueTask CloseAsync(
+        string actorId,
+        ZLinkActorBoundSession session,
+        CancellationToken cancellationToken
+    )
     {
-        var state = _getState(actorId);
-        if (!state.TryGetBoundSession(out var session))
-            throw Error(
-                ZLinkFrameworkErrorKind.InvalidOperation,
-                $"Actor '{actorId}' does not have a bound session.",
-                ZLinkRetryAdvice.DoNotRetry
-            );
         var node = RequireNodeForMesh(
             session.MeshName.Value,
             "Actor bound session close requires its stored Mesh route."

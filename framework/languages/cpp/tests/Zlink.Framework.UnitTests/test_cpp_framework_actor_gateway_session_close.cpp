@@ -55,13 +55,9 @@ int actor_unbound_follows_accepted_push_submission ()
     const auto actor = test_actor_ref ("actor-node", "player", "fifo-actor", 7);
     gateway.bind_session_stream ("fifo-actor", stream, stream_codec_t::message_pack, "fifo-session",
                                  23, actor, 1);
-    const auto accepted = gateway.actor_context (actor)
-                            .bound_session ()
-                            .send (std::string ("payload"))
-                            .async ()
-                            .result ();
-    if (!accepted)
-        return 1;
+    auto pending =
+      gateway.actor_context (actor).bound_session ().send (std::string ("payload")).async ();
+    const bool admitted_early = pending.await_ready ();
     auto direct = std::async (std::launch::async, [&] {
         return gateway.dispatch_bound_session_send (actor, "direct.push", stream_codec_t::raw,
                                                     zlink::message_t::from ("direct"));
@@ -89,6 +85,9 @@ int actor_unbound_follows_accepted_push_submission ()
     const bool waiting_for_terminal =
       direct.wait_for (std::chrono::seconds (0)) != std::future_status::ready;
     push_terminal->complete (result_t<void>::success ());
+    const auto admission = pending.result_for (std::chrono::seconds (2));
+    if (admitted_early || !admission || !*admission)
+        return 1;
     if (!waiting_for_terminal || !direct.get ())
         return 4;
     for (int attempt = 0; attempt < 100; ++attempt) {

@@ -849,12 +849,6 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
 
     @Override
     public CompletionStage<Void> sendRemoteActorBoundSession(
-            ZLinkBackendActorRef actor, List<Message> parts) {
-        return sendRemoteActorBoundSession(actor, parts, -1);
-    }
-
-    @Override
-    public CompletionStage<Void> sendRemoteActorBoundSession(
             ZLinkBackendActorRef actor, List<Message> parts, int channel) {
         BindingEntry current = actorBindings.get(actor.actorId());
         if (current == null
@@ -3358,29 +3352,6 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         } catch (IllegalStateException notStarted) {
             return owner.bindingGenerationSeed();
         }
-    }
-
-    boolean acceptBoundSessionPush(
-            RoutingId sourceNodeRid,
-            long sourceNodeGeneration,
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
-            List<Message> parts) {
-        StreamBinding binding = streamBindings.get(command.actor().actor().actorId());
-        boolean accepted =
-                binding != null
-                        && binding.actor().equals(command.actor().actor())
-                        && binding.bindingGeneration() == command.expectedBindingGeneration()
-                        && binding.authorityOwnerGeneration()
-                                == command.actor().authorityOwnerGeneration()
-                        && command.actor().actor().nodeRid().equals(sourceNodeRid)
-                        && command.actor().targetNodeGeneration() == sourceNodeGeneration
-                        && binding.stream()
-                                .sendBoundSessionPush(
-                                        binding.sessionRid(),
-                                        binding.actorSlot(),
-                                        parts,
-                                        SendFlags.DONT_WAIT);
-        return accepted;
     }
 
     private CompletionStage<Void> removeStreamBinding(

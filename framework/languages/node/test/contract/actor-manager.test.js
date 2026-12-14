@@ -351,7 +351,7 @@ test('ZLinkActorManager create find and getOrCreate follow dotnet actor semantic
   assert.deepEqual(events, ['create:alice', 'configure:alice']);
 });
 
-test('source retirement removes the registry after handler cleanup failure and restores a fresh instance', async () => {
+test('source retirement detaches before handler disposal and releases the ActorId after disposal failure', async () => {
   class PlayerActor {
     constructor(context) {
       this.context = context;
@@ -363,12 +363,14 @@ test('source retirement removes the registry after handler cleanup failure and r
     }
   }
 
+  let startCleanup;
+  const cleanupStarted = new Promise((resolve) => { startCleanup = resolve; });
   let releaseCleanup;
+  const cleanupReleased = new Promise((resolve) => { releaseCleanup = resolve; });
   class BlockingHandler {
     dispose() {
-      return new Promise((resolve) => {
-        releaseCleanup = resolve;
-      });
+      startCleanup();
+      return cleanupReleased;
     }
   }
   const manager = createActorManager({
@@ -379,11 +381,16 @@ test('source retirement removes the registry after handler cleanup failure and r
     create: (type) => new type()
   });
 
-  const completion = manager.completeRelocationSource('alice');
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.notEqual(manager.getState('alice'), undefined);
-  releaseCleanup();
-  await completion;
+  let completed = false;
+  const completion = manager.completeRelocationSource('alice').then(() => { completed = true; });
+  try {
+    await cleanupStarted;
+    assert.equal(manager.getState('alice'), undefined);
+    assert.equal(completed, false);
+  } finally {
+    releaseCleanup();
+    await completion;
+  }
   assert.equal(manager.getState('alice'), undefined);
 
   let disposeCalls = 0;
@@ -1165,6 +1172,49 @@ test('remote actor takeover preserves moving source state until the commit reply
   assert.equal(takeover.status, framework.ZLinkActorClaimStatus.Claimed);
   assert.equal(manager.getState('alice').actor, actor);
   assert.equal(destroyedCleanup, 0);
+});
+
+test('remote actor takeover cleans up a steady source once', async () => {
+  const store = new framework.ZLinkInMemoryLocationStore(() => new Date(Date.UTC(2026, 6, 3)));
+  const source = await locationLifecycleNode(store, 'owner-source', 'node-source');
+  const target = await locationLifecycleNode(store, 'owner-target', 'node-target');
+  await liveUserSpotAuthority(store, 'play', 'room-target', 9n);
+
+  let destroyedCleanup = 0;
+  const manager = createActorManager({
+    actorFactories: new Map([['player', { create: (context) => ({ context }) }]]),
+    nativeActorNode: createMockSpotNode({
+      routingId: rid('node-source'),
+      createActor(actorId) {
+        return { nodeRid: rid('node-source'), actorId, generation: 1n };
+      }
+    }),
+    locationLifecycle: source.lifecycle,
+    actorDestroyedCleanup() {
+      destroyedCleanup += 1;
+    }
+  });
+  await manager.getOrCreateActor('alice', 'player');
+  assert.equal(manager.getState('alice').isSteadyReady, true);
+  const original = await store.resolveActor({ meshName: 'play', actorId: 'alice' });
+
+  const takeover = await target.lifecycle.takeoverActorJoinedSpot(
+    'player',
+    'alice',
+    { nodeRid: rid('node-target'), actorId: 'alice', generation: 2n },
+    'play',
+    rid('room-target'),
+    9n,
+    12n,
+    4n
+  );
+  assert.equal(takeover.status, framework.ZLinkActorClaimStatus.Claimed);
+  await assert.rejects(
+    source.lifecycle.setActorRef('player', 'alice', original.actorRef),
+    /Actor location renewal/
+  );
+  assert.equal(manager.getState('alice'), undefined);
+  assert.equal(destroyedCleanup, 1);
 });
 
 test('ZLinkActorManager rolls location claim back when activation fails', async () => {

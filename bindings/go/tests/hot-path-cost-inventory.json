@@ -26,7 +26,7 @@
       "id": "submit-copy-for-preservation",
       "classification": "required",
       "sources": [
-        "internal/native/socket_multipart.go:66-130",
+        "internal/native/socket_multipart.go:83-132",
         "internal/native/socket_multipart.go:166-228"
       ],
       "reason": "Message submit preserves the public caller handle with a binding-owned native staging copy; Core consumes the staged native part on ordinary synchronous rejection.",
@@ -37,25 +37,27 @@
       "classification": "required",
       "sources": [
         "internal/native/send_retry.go:20-92",
-        "internal/native/dealer_router_request.go:98-143"
+        "internal/native/dealer_router_request.go:385-448",
+        "internal/native/dealer_router_request.go:574-660"
       ],
-      "reason": "Core retains only a DONTWAIT wait token, context, and target, so the managed Send terminal must own an immutable logical packet that it can recreate after the matching WRITABLE record.",
+      "reason": "Core retains only a DONTWAIT wait token, context, and target, so the managed Send terminal owns an immutable logical packet for WRITABLE retry; the initial all-Bytes record is materialized and submitted by go_send_bytes in one shim call.",
       "guardTest": "TestManagedSendRetriesExactPacketAfterWritable"
     },
     {
       "id": "received-adopt-wrapper",
       "classification": "required",
       "sources": [
-        "internal/native/socket_multipart_receive.go:51-84"
+        "internal/native/socket_multipart_receive.go:114-200"
       ],
-      "reason": "Each received native part needs a Go owner. The binding reuses wrappers when available and transfers the native message with zlink_msg_move without copying the payload.",
+      "reason": "Each received native part needs a Go owner. The binding adopts native parts in the receive shim and reuses Go wrappers when available without copying payload bytes.",
       "guardTest": "TestRecvOwnershipCanBeExplicitlyReleased"
     },
     {
       "id": "topic-buffer-reuse",
       "classification": "required",
       "sources": [
-        "internal/native/socket_receive.go:14-18"
+        "internal/native/socket_receive.go:14-18",
+        "internal/native/socket_multipart_receive.go:114-171"
       ],
       "reason": "Core writes topic metadata into caller-provided storage; the result objects retain one reusable buffer instead of allocating 64 KiB on every receive.",
       "guardTest": "TestTopicOutputStorageReusesBuffer"
@@ -64,10 +66,11 @@
       "id": "bytes-builder-native-copy",
       "classification": "required",
       "sources": [
-        "internal/native/socket_multipart.go:52-64",
+        "internal/native/dealer_router_request.go:68-107",
+        "internal/native/dealer_router_request.go:396-448",
         "internal/native/socket_multipart.go:158-185"
       ],
-      "reason": "A builder supplied with []byte must materialize Core-owned messages before Submit returns.",
+      "reason": "A builder supplied with []byte materializes Core-owned messages inside go_send_bytes before the single initial admission attempt returns; legacy single-part and non-managed builder paths use the helpers in socket_multipart.go.",
       "guardTest": "TestTargetedSendFailurePreservesBytesPayload"
     },
     {

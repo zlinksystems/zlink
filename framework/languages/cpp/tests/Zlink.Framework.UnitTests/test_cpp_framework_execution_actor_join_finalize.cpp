@@ -523,7 +523,8 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
     gateway.bind_serializers (serializers);
     auto joined_bound_delivery = std::make_shared<task_completion_source_t<void>> ();
     std::atomic_bool joined_bound_delivery_started{false};
-    std::atomic_bool joined_bound_push_submitted{false};
+    std::promise<task_t<void>> joined_bound_push;
+    auto joined_bound_submission = joined_bound_push.get_future ();
     spot_actor_admission_callbacks_t callbacks;
     std::atomic_int actor_joined_calls{0};
     std::atomic_bool replay_before_joined{false};
@@ -532,15 +533,12 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         return spot_actor_join_result_t::accept (message_t::from (std::string ("accepted")));
     };
     callbacks.on_actor_joined = [&actor_joined_calls, &gateway, committed_actor,
-                                 &joined_bound_push_submitted] (void *, void *) -> task_t<void> {
+                                 &joined_bound_push] (void *, void *) -> task_t<void> {
         if (actor_joined_calls.fetch_add (1, std::memory_order_acq_rel) == 0) {
-            const auto submitted = gateway.actor_context (committed_actor)
-                                     .bound_session ()
-                                     .send (std::string ("joined-before-completion"))
-                                     .async ()
-                                     .result ();
-            joined_bound_push_submitted.store (static_cast<bool> (submitted),
-                                               std::memory_order_release);
+            joined_bound_push.set_value (gateway.actor_context (committed_actor)
+                                           .bound_session ()
+                                           .send (std::string ("joined-before-completion"))
+                                           .async ());
         }
         co_return;
     };
@@ -736,22 +734,25 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
            && std::chrono::steady_clock::now () < join_completion_deadline) {
         std::this_thread::yield ();
     }
+    const bool bound_push_submitted =
+      joined_bound_submission.wait_for (std::chrono::seconds (0)) == std::future_status::ready;
     if (!submitted || !join_completion_entered.load (std::memory_order_acquire)
-        || !joined_bound_push_submitted.load (std::memory_order_acquire)
-        || !joined_bound_delivery_started.load (std::memory_order_acquire)
+        || !bound_push_submitted || !joined_bound_delivery_started.load (std::memory_order_acquire)
         || actor_joined_calls.load (std::memory_order_acquire) != 1
         || replayed.load (std::memory_order_acquire) != 0
         || !node->actor_transfer_coordinator->blocks_dispatch (key)) {
         std::cerr << "actor cutover dispatch diagnostic submitted=" << static_cast<bool> (submitted)
                   << " error=" << (submitted.error () ? submitted.error ()->what () : "<none>")
                   << " completion-entered=" << join_completion_entered.load ()
-                  << " bound-submitted=" << joined_bound_push_submitted.load ()
+                  << " bound-submitted=" << bound_push_submitted
                   << " bound-started=" << joined_bound_delivery_started.load ()
                   << " joined=" << actor_joined_calls.load () << " replayed=" << replayed.load ()
                   << " blocked=" << node->actor_transfer_coordinator->blocks_dispatch (key) << '\n';
         joined_bound_delivery->complete (result_t<void>::success ());
         return false;
     }
+    auto pending_bound_push = joined_bound_submission.get ();
+    const bool bound_push_admitted_early = pending_bound_push.await_ready ();
     join_completion->complete (result_t<void>::success ());
     const auto bound_delivery_observation_deadline =
       std::chrono::steady_clock::now () + std::chrono::milliseconds (100);
@@ -763,7 +764,9 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
       !first_replay_entered.load (std::memory_order_acquire)
       && node->actor_transfer_coordinator->blocks_dispatch (key);
     joined_bound_delivery->complete (result_t<void>::success ());
-    if (!completion_waited_for_joined_bound_delivery)
+    const auto bound_push_admission = pending_bound_push.result_for (std::chrono::seconds (1));
+    if (!completion_waited_for_joined_bound_delivery || bound_push_admitted_early
+        || !bound_push_admission || !*bound_push_admission)
         return false;
     const auto replay_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (1);
     while (!first_replay_entered.load (std::memory_order_acquire)
@@ -876,16 +879,16 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
           combined_bound_delivery_started.store (true, std::memory_order_release);
           co_await combined_bound_delivery->task ();
       });
+    auto combined_bound_push = std::make_shared<std::promise<task_t<void>>> ();
+    auto combined_bound_submission = combined_bound_push->get_future ();
     target->actor_admissions.at (std::type_index (typeid (int))).on_actor_joined =
-      [&actor_joined_calls, &gateway, combined_committed_actor] (void *, void *) -> task_t<void> {
+      [&actor_joined_calls, &gateway, combined_committed_actor,
+       combined_bound_push] (void *, void *) -> task_t<void> {
         actor_joined_calls.fetch_add (1, std::memory_order_release);
-        const auto submitted = gateway.actor_context (combined_committed_actor)
-                                 .bound_session ()
-                                 .send (std::string ("combined-joined"))
-                                 .async ()
-                                 .result ();
-        if (!submitted)
-            throw std::runtime_error ("combined Join bound push was not submitted");
+        combined_bound_push->set_value (gateway.actor_context (combined_committed_actor)
+                                          .bound_session ()
+                                          .send (std::string ("combined-joined"))
+                                          .async ());
         co_return;
     };
     if (!combined_admitted || !combined_admitted.value ().accepted || !combined_bound)
@@ -906,7 +909,15 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
     const auto combined_waited_for_delivery =
       combined_bound_delivery_started.load (std::memory_order_acquire)
       && combined.wait_for (std::chrono::milliseconds (100)) != std::future_status::ready;
+    std::optional<task_t<void>> pending_combined_push;
+    if (combined_bound_submission.wait_for (std::chrono::seconds (0)) == std::future_status::ready)
+        pending_combined_push.emplace (combined_bound_submission.get ());
+    const bool combined_push_pending =
+      pending_combined_push && !pending_combined_push->await_ready ();
     combined_bound_delivery->complete (result_t<void>::success ());
+    const auto combined_admission = pending_combined_push
+                                      ? pending_combined_push->result_for (std::chrono::seconds (1))
+                                      : std::nullopt;
     const auto combined_finished =
       combined.wait_for (std::chrono::seconds (2)) == std::future_status::ready;
     const auto combined_result = combined_finished
@@ -919,7 +930,8 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         actor_joined_calls.fetch_add (1, std::memory_order_release);
         co_return;
     };
-    if (!combined_waited_for_delivery || !combined_result)
+    if (!combined_waited_for_delivery || !combined_result || !combined_push_pending
+        || !combined_admission || !*combined_admission)
         return false;
 
     // If the deadline wins while the replay owner is still queued, no Join

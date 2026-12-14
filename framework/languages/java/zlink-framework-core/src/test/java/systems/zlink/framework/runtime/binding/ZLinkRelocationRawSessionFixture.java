@@ -77,7 +77,12 @@ public final class ZLinkRelocationRawSessionFixture implements AutoCloseable {
             var payload = ByteBuffer.wrap(frames.getLast());
             var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(frames.getFirst()));
             ZLinkServiceM6AWireCodec.validateRecord(record, frames.size(), payload.remaining());
-            assertTrue(record.hasBoundSessionSend());
+            assertEquals(
+                    ZLinkServiceM6AWireCodec.parseRecord(
+                                    ByteBuffer.wrap(
+                                            ZLinkBoundSessionPushGolden.canonical("reliable")))
+                            .getCommandCase(),
+                    record.getCommandCase());
             var body = record.getBoundSessionSend();
             var sent = ZLinkRouteMeshApplicationWire.boundSession(body);
             assertEquals("actor-a", sent.actor().actor().actorId());
@@ -87,6 +92,7 @@ public final class ZLinkRelocationRawSessionFixture implements AutoCloseable {
             assertEquals(8, sent.actor().authorityOwnerGeneration());
             assertEquals(23, sent.actor().ownerLeaseGeneration());
             assertEquals(33, sent.expectedBindingGeneration());
+            assertEquals(-1, sent.channel());
             var parts = ZLinkRouteMeshApplicationWire.parts(body.getPayloadDescriptor(), payload);
             try {
                 assertEquals(1, parts.size());

@@ -140,8 +140,8 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
         return new SendCall(
                 stream,
                 sessionRid,
-                actorId,
                 actorRuntime,
+                actor,
                 encoded.payload().getFirst(),
                 options,
                 actorSlot,
@@ -161,8 +161,8 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
     private record SendCall(
             ZLinkBackendStreamSocket stream,
             RoutingId sessionRid,
-            String actorId,
             ZLinkActorRuntime actorRuntime,
+            ZLinkActor actor,
             Message payload,
             ZLinkBoundSessionSendOptions options,
             ZLinkSessionActorsRuntime.ActorSlot actorSlot,
@@ -172,8 +172,8 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
         SendCall(
                 ZLinkBackendStreamSocket stream,
                 RoutingId sessionRid,
-                String actorId,
                 ZLinkActorRuntime actorRuntime,
+                ZLinkActor actor,
                 Message payload,
                 ZLinkBoundSessionSendOptions options,
                 ZLinkSessionActorsRuntime.ActorSlot actorSlot,
@@ -181,8 +181,8 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
             this(
                     stream,
                     sessionRid,
-                    actorId,
                     actorRuntime,
+                    actor,
                     payload,
                     options,
                     actorSlot,
@@ -194,8 +194,8 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
             return new SendCall(
                     stream,
                     sessionRid,
-                    actorId,
                     actorRuntime,
+                    actor,
                     payload,
                     options.withPacketName(packetName),
                     actorSlot,
@@ -208,8 +208,8 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
             return new SendCall(
                     stream,
                     sessionRid,
-                    actorId,
                     actorRuntime,
+                    actor,
                     payload,
                     options.withMetadata(key, value),
                     actorSlot,
@@ -222,8 +222,8 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
             return new SendCall(
                     stream,
                     sessionRid,
-                    actorId,
                     actorRuntime,
+                    actor,
                     payload,
                     options.withUnreliableChannel(channel),
                     actorSlot,
@@ -237,8 +237,14 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
             if (duplicate != null) {
                 return duplicate;
             }
+            int channel = options.unreliableChannel();
             try (ZLinkFlowContext.Scope flowScope =
                     actorRuntime != null ? actorRuntime.enterApplicationFlow() : null) {
+                var authorityFailure = ZLinkActorRuntime.boundSessionAuthorityFailure(actor);
+                if (authorityFailure != null) {
+                    payload.close();
+                    return CompletableFuture.failedFuture(authorityFailure);
+                }
                 ZLinkStreamHeader header = metadataPolicy.actorToSession(options).header();
                 if (actorSlot.number() != 0) {
                     header = header.withActorSlot(actorSlot.number());
@@ -251,7 +257,6 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                 }
                 CompletionStage<Void> submission;
                 try {
-                    int channel = options.unreliableChannel();
                     submission =
                             channel < 0
                                     ? stream.sendAsync(sessionRid, header, List.of(payloadPart))
@@ -265,8 +270,9 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                     payloadPart.close();
                     return CompletableFuture.failedFuture(failure);
                 }
-                return ZLinkOneWayCalls.adaptOneWay(
-                        submission.whenComplete((ignored, failure) -> payloadPart.close()));
+                return ZLinkOneWayCalls.adaptBoundSession(
+                        submission.whenComplete((ignored, failure) -> payloadPart.close()),
+                        channel);
             }
         }
     }

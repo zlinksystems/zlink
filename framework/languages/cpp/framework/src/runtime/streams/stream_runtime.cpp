@@ -11,6 +11,7 @@
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
@@ -29,7 +30,6 @@
 #include <cstddef>
 #include <limits>
 #include <cstdlib>
-#include <iostream>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -627,7 +627,7 @@ void configure_stream_dispatch_executor ()
     const char *trace_value = std::getenv ("ZLINK_CPP_HOST_STOP_TRACE");
     if (trace_value != nullptr && std::string_view (trace_value) != "0"
         && std::string_view (trace_value) != "") {
-        std::cerr << "zlink-cpp-host-stop stage=configure-stream-executor" << std::endl;
+        detail::submit_diagnostic_stderr ("zlink-cpp-host-stop stage=configure-stream-executor");
     }
 }
 
@@ -646,7 +646,7 @@ void shutdown_stream_dispatch_executor () noexcept
     const char *trace_value = std::getenv ("ZLINK_CPP_HOST_STOP_TRACE");
     if (trace_value != nullptr && std::string_view (trace_value) != "0"
         && std::string_view (trace_value) != "") {
-        std::cerr << "zlink-cpp-host-stop stage=shutdown-stream-executor" << std::endl;
+        detail::submit_diagnostic_stderr ("zlink-cpp-host-stop stage=shutdown-stream-executor");
     }
     if (executor) {
         executor->drain ();
@@ -982,7 +982,7 @@ connect_tokens_t::try_verify (std::span<const std::uint8_t> token, std::uint64_t
 
 task_t<void> stream_t::close ()
 {
-    _state->closed.request_stop ();
+    _state->request_close ();
     const auto executor = _state->session_serial_executor;
     if (executor && executor->is_current_turn ())
         return task_t<void> (result_t<void>::success ());
@@ -992,11 +992,30 @@ task_t<void> stream_t::close ()
 namespace detail
 {
 
+void stream_state_t::request_close (boundary_error_t reason) noexcept
+{
+    // Publish the first close reason before invoking any stop callbacks.
+    auto open = boundary_error_t::none;
+    close_reason.compare_exchange_strong (open, reason, std::memory_order_relaxed);
+    closed.request_stop ();
+}
+
 static void check_stream_shutdown (const stream_state_t &state)
 {
     if (state.shutdown_cancellation.stop_requested ())
         throw framework_exception_t (framework_error_kind_t::shutting_down,
                                      "STREAM session Host is shutting down");
+}
+
+static void check_stream_disconnected (const stream_state_t &state)
+{
+    const auto reason = state.close_reason.load (std::memory_order_relaxed);
+    if (reason == boundary_error_t::none)
+        return;
+    const bool shutdown = reason == boundary_error_t::shutdown;
+    throw framework_exception_t (
+      shutdown ? framework_error_kind_t::shutting_down : framework_error_kind_t::unavailable,
+      shutdown ? "STREAM listener is shutting down" : "STREAM session is disconnected");
 }
 
 task_t<void> stream_runtime_t::submit_stream_write (
@@ -1008,18 +1027,12 @@ task_t<void> stream_runtime_t::submit_stream_write (
 {
     const auto &state = stream._state;
     check_stream_shutdown (*state);
-    if (state->closed.stop_requested ()) {
-        throw framework_exception_t (framework_error_kind_t::unavailable,
-                                     "STREAM session is disconnected");
-    }
+    check_stream_disconnected (*state);
     std::shared_ptr<stream_state_t::transport_writer_t> writer;
     {
         const std::lock_guard<std::mutex> lock (state->transport_writer_mutex);
         check_stream_shutdown (*state);
-        if (state->closed.stop_requested ()) {
-            throw framework_exception_t (framework_error_kind_t::unavailable,
-                                         "STREAM session is disconnected");
-        }
+        check_stream_disconnected (*state);
         writer = state->transport_writer;
     }
     const auto write = [&] (const stream_header_t &header, const zlink::message_t &payload) {
@@ -1029,10 +1042,7 @@ task_t<void> stream_runtime_t::submit_stream_write (
                 detail::observe_task_completion (submitted, [writer] (const result_t<void> &) {});
             return submitted;
         }
-        if (state->closed.stop_requested ()) {
-            throw framework_exception_t (framework_error_kind_t::unavailable,
-                                         "STREAM session is disconnected");
-        }
+        check_stream_disconnected (*state);
         {
             const std::lock_guard<std::mutex> lock (state->state_mutex);
             state->written_headers.push_back (header);
@@ -2503,7 +2513,7 @@ result_t<void> stream_runtime_t::dispatch_packet_async (std::optional<runtime::f
 result_t<void> stream_runtime_t::dispatch_disconnected (packet_stream_session_t &session,
                                                         stream_t &stream) const
 {
-    stream._state->closed.request_stop ();
+    stream._state->request_close ();
     return dispatch_final (stream, [&] { return session.on_disconnected (stream); });
 }
 
@@ -2514,7 +2524,7 @@ result_t<void> stream_runtime_t::dispatch_disconnected_async (
     return dispatch_final_async (
       stream,
       [session = &session, dispatch_stream = std::move (dispatch_stream)] () mutable {
-          dispatch_stream._state->closed.request_stop ();
+          dispatch_stream._state->request_close ();
           return session->on_disconnected (dispatch_stream);
       },
       std::move (completion));
@@ -2547,7 +2557,15 @@ void stream_runtime_t::drain_async_dispatch (stream_t &stream) const
 
 void stream_runtime_t::mark_disconnected (stream_t &stream) const
 {
-    stream._state->closed.request_stop ();
+    mark_disconnected (stream, bound_session_stop_reason_t::binding_lost);
+}
+
+void stream_runtime_t::mark_disconnected (stream_t &stream,
+                                          bound_session_stop_reason_t reason) const
+{
+    stream._state->request_close (reason == bound_session_stop_reason_t::shutdown
+                                    ? boundary_error_t::shutdown
+                                    : boundary_error_t::disconnected);
     const std::lock_guard<std::mutex> lock (stream._state->transport_writer_mutex);
     stream._state->transport_writer = {};
 }

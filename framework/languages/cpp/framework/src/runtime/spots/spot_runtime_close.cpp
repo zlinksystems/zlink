@@ -68,7 +68,8 @@ void spot_context_state_t::close_now (
   spot_close_reason_t reason,
   std::shared_ptr<spot_serial_executor_t::preparation_t> operation,
   std::chrono::system_clock::time_point deadline,
-  std::stop_token cleanup_cancellation)
+  std::stop_token cleanup_cancellation,
+  framework_error_kind_t member_disposal)
 {
     auto owner = state_lane_owner ();
     if (!owner) {
@@ -151,7 +152,8 @@ void spot_context_state_t::close_now (
         begin ? std::move (begin) : start.authority_begin, resume),
       resume,
       [self = shared_from_this (), owner, token, settle, reason, resume, operation, deadline,
-       cleanup_cancellation] (result_t<runtime::host::spot_close_commit_t> commit) mutable {
+       cleanup_cancellation,
+       member_disposal] (result_t<runtime::host::spot_close_commit_t> commit) mutable {
           if (!commit) {
               settle (result_t<bool>::failure (commit.error_kind (),
                                                commit.error () ? commit.error ()->what ()
@@ -167,7 +169,7 @@ void spot_context_state_t::close_now (
                                        std::move (commit.value ().reincarnate),
                                        std::move (commit.value ().discard_reincarnation),
                                        std::move (settle), std::move (resume), reason, operation,
-                                       deadline, cleanup_cancellation);
+                                       deadline, cleanup_cancellation, member_disposal);
       });
 }
 
@@ -182,7 +184,8 @@ void spot_context_state_t::run_local_close_steps (
   spot_close_reason_t reason,
   std::shared_ptr<spot_serial_executor_t::preparation_t> operation,
   std::chrono::system_clock::time_point deadline,
-  std::stop_token cleanup_cancellation)
+  std::stop_token cleanup_cancellation,
+  framework_error_kind_t member_disposal)
 {
     struct initialize_reincarnation_t
     {
@@ -405,8 +408,8 @@ void spot_context_state_t::run_local_close_steps (
                 });
           });
     };
-    auto after_closing = [self = shared_from_this (), owner, reason, finish, done,
-                          resume] () mutable {
+    auto after_closing = [self = shared_from_this (), owner, reason, finish, done, resume,
+                          member_disposal] () mutable {
         if (reason != spot_close_reason_t::host_shutdown) {
             finish ();
             return;
@@ -415,9 +418,10 @@ void spot_context_state_t::run_local_close_steps (
         // the Actor owner to retire each member before releasing the Spot.
         runtime::host::after_close_step (
           run_close_step<bool> (
-            [self, owner] () -> task_t<bool> {
+            [self, owner, member_disposal] () -> task_t<bool> {
                 const auto node = owner;
                 const auto context = self;
+                const auto disposal = member_disposal;
                 auto members = co_await node->lane.run_task ([node, context] {
                     std::vector<actor_ref_t> result;
                     for (const auto &[id, type] : node->actor_types_by_id) {
@@ -431,9 +435,11 @@ void spot_context_state_t::run_local_close_steps (
                     }
                     return result;
                 });
-                spot_node_runtime_t runtime (node);
+                spot_node_runtime_t spots (node);
                 for (const auto &member : members) {
-                    const auto removed = co_await runtime.discard_local_actor_async (member);
+                    const auto removed = co_await spots.discard_local_actor_async (
+                      member, runtime::serial_execution_queue_t::execution_status_t::stopped,
+                      disposal);
                     if (!removed)
                         co_return removed;
                 }

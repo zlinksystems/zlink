@@ -155,6 +155,10 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
             List<Message> parts,
             int channel,
             int udpGeneration) {
+        if (channel >= 0) {
+            return CompletableFuture.failedFuture(
+                    new ZlinkSubmitException(SubmitResult.NOT_SUPPORTED));
+        }
         return sendBoundSessionPushAsync(routingId, actorSlot, parts);
     }
 

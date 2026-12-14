@@ -98,6 +98,13 @@ for (const path of ['coordinator', 'shell', 'wide']) {
         'cleanup-error',
         'cancel-after-commit',
         'cancel-without-preserve',
+        ...(path === 'shell'
+          ? [
+              'interruption-after-cutover',
+              'interruption-before-cutover',
+              'preserve-cutover-failure'
+            ]
+          : []),
         ...(path === 'coordinator'
           ? [
               'draining',
@@ -110,6 +117,13 @@ for (const path of ['coordinator', 'shell', 'wide']) {
       ]) {
     test(`source relocation ${path} outcome: ${scenario}`, async (t) => {
       const samples = [];
+      const interruptionDelay = {
+        'interruption-after-cutover': { after: 2_000, seconds: 0 },
+        'interruption-before-cutover': { before: 2_000, seconds: 2 },
+        'preserve-cutover-failure': { before: 2_000, seconds: 2 }
+      }[scenario];
+      let now = 1_000;
+      if (interruptionDelay !== undefined) t.mock.method(performance, 'now', () => now);
       let sourceResumed = false;
       let failure;
       const cleanupFailure = new Error('source resume cleanup failed');
@@ -317,6 +331,10 @@ for (const path of ['coordinator', 'shell', 'wide']) {
         return { ...prepare, kind: 'ready', senderRole: 'target' };
       };
       runtime.submitControlFrame = async (_mesh, _rid, _frame, kind) => {
+        if (kind === 'cutover') {
+          now += interruptionDelay?.before ?? 0;
+          if (scenario === 'preserve-cutover-failure') throw requestFailure;
+        }
         if (scenario === 'shutdown') await runtime.dispose();
         if (host !== undefined && kind === 'cutover') {
           assert.ok(performance.now() + stopDeadlineMs < restoreDeadlineAtMs);
@@ -328,6 +346,7 @@ for (const path of ['coordinator', 'shell', 'wide']) {
       };
       const settle = runtime.settleSourceAuthority.bind(runtime);
       runtime.settleSourceAuthority = async (...args) => {
+        now += interruptionDelay?.after ?? 0;
         if (windowControl) await followExpiration;
         if (scenario === 'window-store-primary') throw storeFailure;
         if (scenario.startsWith('preserve') || scenario === 'window-preserve-cleanup')
@@ -522,6 +541,18 @@ for (const path of ['coordinator', 'shell', 'wide']) {
             `${operation} must not be cancelled without a stop deadline`
           );
       }
+      if (interruptionDelay !== undefined || scenario === 'preserve-request-cleanup') {
+        const interruption = samples.filter(
+          (sample) => sample.name === 'zlink.relocation.interruption'
+        );
+        assert.deepEqual(
+          interruption.map((sample) => sample.value),
+          interruptionDelay === undefined ? [] : [interruptionDelay.seconds]
+        );
+        t.diagnostic(
+          `source interruption samples: ${JSON.stringify(interruption.map((sample) => sample.value))} s`
+        );
+      }
       const expected =
         scenario.startsWith('preserve') || scenario === 'window-preserve-cleanup' || sourceStops
           ? scenario.includes('restore-failure') || scenario === 'preserve-stale-seal'
@@ -561,8 +592,9 @@ for (const path of ['coordinator', 'shell', 'wide']) {
         assert.equal(convergence.length, 1);
         assert.equal(runtime.isSafeToShutdown(), true);
       }
-      if (scenario.startsWith('preserve-request')) assert.equal(failure, requestFailure);
-      else if (scenario.startsWith('preserve') && scenario !== 'preserve') {
+      if (scenario.startsWith('preserve-request') || scenario === 'preserve-cutover-failure') {
+        assert.equal(failure, requestFailure);
+      } else if (scenario.startsWith('preserve') && scenario !== 'preserve') {
         assert(failure instanceof AggregateError);
         assert.equal(failure.errors.length, 1);
         if (path === 'wide') {

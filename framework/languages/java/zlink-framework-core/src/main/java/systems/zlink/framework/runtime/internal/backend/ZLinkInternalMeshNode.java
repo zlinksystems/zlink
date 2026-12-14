@@ -973,7 +973,8 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                 RoutingId sourceNodeRid,
                 long sourceNodeGeneration,
                 ZLinkServiceM6BWireCodec.BoundSessionSend command,
-                ZLinkServiceM6AWireCodec.ApplicationPayload payload);
+                ZLinkServiceM6AWireCodec.ApplicationPayload payload,
+                boolean remoteIngress);
     }
 
     @FunctionalInterface

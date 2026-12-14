@@ -2227,8 +2227,9 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtShutdownCompletes
       gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("owner-node"),
                                           zlink::routing_id_t::from ("session"), 1, 1, 1, 1));
     auto session = gateway.actor_context (actor).bound_session ();
-    ASSERT_TRUE (session.send (std::string ("held")).async ().result ());
+    auto held = session.send (std::string ("held")).async ();
     ASSERT_EQ (entered_future.wait_for (std::chrono::seconds (5)), std::future_status::ready);
+    EXPECT_FALSE (held.await_ready ());
     auto queued = session.send (42).unreliable (3).async ();
     ASSERT_FALSE (queued.await_ready ());
 
@@ -2240,6 +2241,11 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtShutdownCompletes
     ASSERT_TRUE (queued.await_ready ()) << "queued push remains pending after runtime shutdown";
     EXPECT_EQ (queued.result ().error_kind (), framework_error_kind_t::shutting_down);
     EXPECT_EQ (sender_calls->load (), 1u);
+    EXPECT_FALSE (held.await_ready ());
+    EXPECT_TRUE (gate->complete (result_t<result_t<void>>::success (result_t<void>::success ())));
+    const auto held_terminal = held.result_for (std::chrono::seconds (2));
+    ASSERT_TRUE (held_terminal);
+    EXPECT_TRUE (*held_terminal);
 }
 
 TEST (RoutePayloadOwnership, UnconnectedObjectClientNodeDirectTargetIsNotFound)

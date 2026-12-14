@@ -489,12 +489,61 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             ZLinkStateLane stateLane,
             Map<String, Map<RoutingId, SessionState>> sessions,
             Supplier<ScheduledExecutorService> replyRetryExecutorFactory) {
+        this(
+                backendFactory,
+                adapterOptions,
+                registration,
+                spotNodes,
+                meshNodes,
+                serializer,
+                actors,
+                handlerFactory,
+                spots,
+                executor ->
+                        new ZLinkMessageFlowTracer(
+                                registration.dispatchOptions(),
+                                handlerFactory,
+                                executor,
+                                eventDispatcher),
+                context,
+                ownsContext,
+                admission,
+                nanoTime,
+                livenessExecutorFactory,
+                new ZLinkStreamBindingIndex(Objects.requireNonNull(stateLane, "stateLane")),
+                sessions,
+                replyRetryExecutorFactory);
+    }
+
+    ZLinkStreamRuntime(
+            ZLinkBackendAdapterProvider backendFactory,
+            ZLinkBackendAdapterOptions adapterOptions,
+            ZLinkFrameworkRegistration registration,
+            Map<String, ZLinkInternalSpotNode> spotNodes,
+            Map<String, ZLinkInternalMeshNode> meshNodes,
+            ZLinkMessageSerializer serializer,
+            ZLinkActorRuntime actors,
+            ZLinkHandlerActivator handlerFactory,
+            ZLinkSpotRuntime spots,
+            Function<Executor, ZLinkMessageFlowTracer> flowFactory,
+            ZLinkBackendContext context,
+            boolean ownsContext,
+            BiFunction<
+                            ZLinkBackendObject,
+                            ZLinkBackendAdmissionKey,
+                            BiFunction<Supplier<Boolean>, Runnable, CompletionStage<Void>>>
+                    admission,
+            LongSupplier nanoTime,
+            Supplier<ScheduledExecutorService> livenessExecutorFactory,
+            ZLinkStreamBindingIndex bindingIndex,
+            Map<String, Map<RoutingId, SessionState>> sessions,
+            Supplier<ScheduledExecutorService> replyRetryExecutorFactory) {
         if (registration.streamNodes().isEmpty()) {
             throw new ZLinkConfigurationException("at least one stream node is required");
         }
         this.sessions = Objects.requireNonNull(sessions, "sessions");
-        this.stateLane = Objects.requireNonNull(stateLane, "stateLane");
-        this.bindingIndex = new ZLinkStreamBindingIndex(stateLane);
+        this.bindingIndex = bindingIndex;
+        this.stateLane = bindingIndex.stateLane();
         this.registration = Objects.requireNonNull(registration, "registration");
         this.authenticationAdmission =
                 new ZLinkStreamAuthenticationAdmission(
@@ -513,12 +562,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 ZLinkFlowContext.propagating(
                         Objects.requireNonNull(registration.handlerExecutor(), "handlerExecutor"));
         this.serialExecutor = registration.serialExecutor();
-        this.flow =
-                new ZLinkMessageFlowTracer(
-                        registration.dispatchOptions(),
-                        handlerFactory,
-                        this.handlerExecutor,
-                        eventDispatcher);
+        this.flow = flowFactory.apply(handlerExecutor);
         this.suspendHandlerInvokers = registration.suspendHandlerInvokers();
         this.defaultCodec = defaultCodec(registration);
         this.compressionCodec = registration.streamCompressionCodec();
@@ -994,64 +1038,38 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
 
     /**
      * Routes command 36 to the one Session whose current binding it names. The transport boundary
-     * has already authenticated the source peer; the Session owner decides admission from the
-     * binding identity alone (Session-Actor binding §3 item 3, §8.1).
+     * has already authenticated the source peer; the STREAM binding index decides admission from
+     * the binding identity alone (Session-Actor binding §3 item 3, §8.1).
      */
     public CompletionStage<Boolean> handleBoundSessionSend(
             RoutingId sourceNodeRid,
             long sourceNodeGeneration,
             ZLinkServiceM6BWireCodec.BoundSessionSend command,
-            ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
-        return dispatchBoundSessionSend(bindingIndex, flow, sourceNodeRid, command, payload);
-    }
-
-    static CompletionStage<Boolean> dispatchBoundSessionSend(
-            ZLinkStreamBindingIndex bindingIndex,
-            ZLinkMessageFlowTracer flow,
-            RoutingId sourceNodeRid,
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
-            ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
-        CompletionStage<Boolean> accepted = bindingIndex.submit(command, payload);
-        return accepted.thenApply(
-                admitted -> {
-                    if (!admitted) {
-                        traceRejectedBoundSessionSend(flow, sourceNodeRid, command, payload);
-                    }
-                    return admitted;
-                });
-    }
-
-    //  Session-Actor binding §3 item 4: a push refused as not current is recorded with the
-    //  closed message-flow vocabulary instead of disappearing.
-    private static void traceRejectedBoundSessionSend(
-            ZLinkMessageFlowTracer flow,
-            RoutingId sourceNodeRid,
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
-            ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
-        ZLinkMessageFlowTracer.TracePoint tracePoint =
-                flow == null ? null : flow.begin(ZLinkMessageFlowOutcome.DROPPED);
-        if (tracePoint == null) {
-            return;
+            ZLinkServiceM6AWireCodec.ApplicationPayload payload,
+            boolean remoteIngress) {
+        if (stateLane.isOnLane()) {
+            return bindingIndex.submitOnLane(command, payload, flow, sourceNodeRid, remoteIngress);
         }
-        tracePoint.trace(
-                new ZLinkMessageFlowEvent(
-                        ZLinkMessageFlowOutcome.DROPPED,
-                        ZLinkDispatchErrorSurface.STREAM_SESSION,
-                        ZLinkDispatchMessageKind.SEND,
-                        payload.packetName(),
-                        null,
-                        null,
-                        null,
-                        sourceNodeRid.toString(),
-                        null,
-                        command.actor().actor().actorId(),
-                        null,
-                        ZLinkDispatchErrorReason.STALE_TARGET,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null));
+        // Keep the mesh receive reservation until the queued STREAM turn starts.
+        var permit = ZLinkApplicationJobContext.transferToQueuedJob();
+        CompletionStage<CompletionStage<Boolean>> ordered;
+        try {
+            ordered =
+                    stateLane.runAsync(
+                            () -> {
+                                if (permit != null) permit.close();
+                                return bindingIndex.submitOnLane(
+                                        command, payload, flow, sourceNodeRid, remoteIngress);
+                            });
+        } catch (RuntimeException | Error failure) {
+            if (permit != null) permit.close();
+            throw failure;
+        }
+        return ordered.whenComplete(
+                        (turn, failure) -> {
+                            if (failure != null && permit != null) permit.close();
+                        })
+                .thenCompose(Function.identity());
     }
 
     public CompletionStage<java.util.OptionalLong> refreshSessionActorFence(

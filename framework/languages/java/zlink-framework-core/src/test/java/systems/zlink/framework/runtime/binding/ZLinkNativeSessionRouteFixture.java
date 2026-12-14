@@ -6,8 +6,13 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.ApplicationPayload;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.BoundSessionSend;
+import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
+import systems.zlink.framework.streams.ZLinkStreamCodec;
+import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -31,7 +36,7 @@ public final class ZLinkNativeSessionRouteFixture implements AutoCloseable {
         sessionOwner.setRoutingId(RoutingId.from("session-owner"));
         sessionOwner.setBind("tcp://127.0.0.1:0");
         sessionOwner.setBoundSessionSendHandler(
-                (source, generation, header, payload) -> {
+                (source, generation, header, payload, traceDrops) -> {
                     var pending = deferredSettlement;
                     if (pending != null) {
                         // Deferred consumer: it keeps the receive frame view until its stage ends.
@@ -73,21 +78,22 @@ public final class ZLinkNativeSessionRouteFixture implements AutoCloseable {
             ApplicationPayload payload) {}
 
     public Push firstPush() throws Exception {
-        sendPush("first-push");
+        return firstPush(-1);
+    }
+
+    Push firstPush(int channel) throws Exception {
+        sendPush("first-push", channel);
         return received.get(5, TimeUnit.SECONDS);
     }
 
-    /**
-     * Sends a command 36 push whose consumer keeps the borrowed payload view and settles later. The
-     * returned push carries the view exactly as the receive callback saw it, not a copy.
-     */
+    /** Sends a push whose consumer holds the borrowed payload until the settlement completes. */
     public Push deferredPush(String text, CompletableFuture<Boolean> settlement) throws Exception {
         deferredSettlement = settlement;
-        sendPush(text);
+        sendPush(text, -1);
         return deferredPushes.poll(5, TimeUnit.SECONDS);
     }
 
-    private void sendPush(String text) throws Exception {
+    private void sendPush(String text, int channel) throws Exception {
         var binding =
                 new ZLinkJavaRawSpotNode.ActorSessionBinding(
                         sessionOwner.routingId(),
@@ -101,8 +107,15 @@ public final class ZLinkNativeSessionRouteFixture implements AutoCloseable {
                         17,
                         11,
                         true);
-        try (var message = Message.from(text)) {
-            target.sendBoundSession(binding, List.of(message), -1)
+        try (var message =
+                Message.from(
+                        ZLinkStreamFrameCodec.encode(
+                                ZLinkStreamMessageKind.SEND,
+                                ZLinkStreamCodec.RAW,
+                                Optional.empty(),
+                                "Push",
+                                text.getBytes(StandardCharsets.UTF_8)))) {
+            target.sendBoundSession(binding, List.of(message), channel)
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
         }

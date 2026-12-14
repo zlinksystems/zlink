@@ -599,7 +599,7 @@ internal static partial class ZLinkServiceWireCodec
         foreach (
             var (name, weight) in channels.OrderBy(
                 static entry => entry.Key,
-                ZLinkMeshMetadataCodec.Utf8ByteComparer
+                ZLinkUtf8ByteComparer.Instance
             )
         )
         {

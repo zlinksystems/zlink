@@ -69,10 +69,7 @@ func (s *subscribeSocket) Subscribe(out *TopicMessage, flags RecvFlags) (bool, e
 	if handle == nil {
 		return false, newRecvError(RecvInvalidHandle, int(C.EFAULT))
 	}
-	err := recvTopicMessageInto(out, func(rid **C.zlink_routing_id_t, topic *C.char, topicCapacity C.size_t, topicLen *C.size_t, parts *C.zlink_msg_t, capacity C.size_t, count *C.size_t, recvFlags C.zlink_recv_flags_t) (C.zlink_recv_result_t, error) {
-		result, cerr := C.zlink_subscribe(handle, rid, topic, topicCapacity, topicLen, parts, capacity, count, recvFlags)
-		return result, cerr
-	}, flags)
+	err := recvTopicMessageInto(out, handle, flags)
 	if err != nil {
 		if isNoData(err) {
 			return false, nil

@@ -1,8 +1,11 @@
 package systems.zlink.framework.runtime.streams;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
+import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
@@ -14,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
 
@@ -24,6 +28,10 @@ public final class ZLinkStreamBindingIndex {
 
     public ZLinkStreamBindingIndex(ZLinkStateLane lane) {
         this.lane = lane;
+    }
+
+    ZLinkStateLane stateLane() {
+        return lane;
     }
 
     public SessionRoutes forSession(
@@ -120,13 +128,16 @@ public final class ZLinkStreamBindingIndex {
     public CompletionStage<Boolean> submit(
             ZLinkServiceM6BWireCodec.BoundSessionSend command,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
-        return lane.runNowOrQueue(() -> submitOnLane(command, payload))
+        return lane.runNowOrQueue(() -> submitOnLane(command, payload, null, null, false))
                 .thenCompose(terminal -> terminal);
     }
 
-    private CompletionStage<Boolean> submitOnLane(
+    CompletionStage<Boolean> submitOnLane(
             ZLinkServiceM6BWireCodec.BoundSessionSend command,
-            ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
+            ZLinkServiceM6AWireCodec.ApplicationPayload payload,
+            ZLinkMessageFlowTracer flow,
+            RoutingId sourceNodeRid,
+            boolean remoteIngress) {
         var actor = command.actor().actor();
         Binding current = byActor.get(actor.actorId());
         // §5 and §8.1: relocation preserves this binding identity and seals ingress only.
@@ -134,21 +145,55 @@ public final class ZLinkStreamBindingIndex {
                 || current.actorSlot() == 0
                 || current.objectGeneration() != actor.generation()
                 || current.bindingGeneration() != command.expectedBindingGeneration()) {
+            if (flow != null) {
+                flow.traceBoundSessionPushDrop(sourceNodeRid, actor.actorId(), null, null);
+            }
             return CompletableFuture.completedFuture(false);
         }
-        // Physical admission, completion and disconnect cancellation belong to the backend.
+        return submitPhysical(current, command.channel(), payload)
+                .handle(
+                        (ignored, failure) -> {
+                            if (failure == null) return true;
+                            Throwable cause =
+                                    failure instanceof CompletionException
+                                            ? failure.getCause()
+                                            : failure;
+                            if (!(cause instanceof ZlinkSubmitException submit)) {
+                                throw new CompletionException(cause);
+                            }
+                            // §5: local unreliable capability refusal reaches the caller
+                            // as InvalidOperation without a drop trace.
+                            if (flow != null
+                                    && (remoteIngress
+                                            || command.channel() < 0
+                                            || submit.getResult() != SubmitResult.NOT_SUPPORTED)) {
+                                flow.traceBoundSessionPushDrop(
+                                        sourceNodeRid,
+                                        actor.actorId(),
+                                        current.session().sessionRid,
+                                        cause);
+                            }
+                            if (submit.getResult() == SubmitResult.NOT_CONNECTED) {
+                                return false;
+                            }
+                            throw new CompletionException(submit);
+                        });
+    }
+
+    // Physical admission, completion and disconnect cancellation belong to the backend.
+    private CompletionStage<Void> submitPhysical(
+            Binding binding, int channel, ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
         List<Message> parts = List.of();
         try {
             parts = ZLinkServiceM6AWireCodec.decodeFrameworkMultipart(payload);
-            return current.session()
+            return binding.session()
                     .stream
                     .sendBoundSessionPushAsync(
-                            current.session().sessionRid,
-                            current.actorSlot(),
+                            binding.session().sessionRid,
+                            binding.actorSlot(),
                             parts,
-                            command.channel(),
-                            current.udpGeneration())
-                    .thenApply(ignored -> true);
+                            channel,
+                            binding.udpGeneration());
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
         } finally {

@@ -10,9 +10,9 @@ namespace Zlink.Framework.UnitTests;
 
 /// <summary>
 /// The shared golden vectors for boundSessionSend(36)
-/// (golden/bound-session-send-v1.json) injected into a managed mesh node's
+/// (golden/bound-session-send-v2.json) injected into a managed mesh node's
 /// ingress: a canonical head is application traffic, a malformed head is a
-/// protocol error (06-wire-protocol record 36, flags 0x10 + channel u8).
+/// protocol error (06-wire-protocol record 36 with an optional channel).
 /// </summary>
 public sealed partial class BoundSessionSendIngressTests
 {
@@ -46,29 +46,18 @@ public sealed partial class BoundSessionSendIngressTests
 
         Assert.Equal(fixture.RawRid, source);
         Assert.Equal(SampleStreamFrame, frame);
-        var decoded = GoldenDecoded(name);
+        Assert.Equal("actor-a", record.Actor.ActorId);
+        Assert.Equal(1UL, record.Actor.ActorObjectGeneration);
+        Assert.Equal(5UL, record.ExpectedBindingGeneration);
+        byte? expectedChannel = name switch
+        {
+            "reliable" => (byte?)null,
+            "unreliableChannel0" => 0,
+            "unreliableChannel255" => byte.MaxValue,
+            _ => throw new InvalidOperationException($"Unexpected golden vector '{name}'."),
+        };
         Assert.Equal(
-            decoded.GetProperty("actor").GetProperty("actor").GetProperty("actorId").GetString(),
-            record.Actor.ActorId
-        );
-        Assert.Equal(
-            ulong.Parse(
-                decoded
-                    .GetProperty("actor")
-                    .GetProperty("actor")
-                    .GetProperty("objectGeneration")
-                    .GetString()!
-            ),
-            record.Actor.ActorObjectGeneration
-        );
-        Assert.Equal(
-            ulong.Parse(decoded.GetProperty("expectedBindingGeneration").GetString()!),
-            record.ExpectedBindingGeneration
-        );
-        Assert.Equal(
-            decoded.TryGetProperty("channel", out var channel)
-                ? byte.Parse(channel.GetString()!)
-                : (byte?)null,
+            expectedChannel,
             record.HasChannel ? checked((byte)record.Channel) : (byte?)null
         );
         Assert.Equal(before, fixture.ProtocolErrors);
@@ -124,19 +113,6 @@ public sealed partial class BoundSessionSendIngressTests
         }
 
         Assert.Equal(1L, Volatile.Read(ref drops));
-    }
-
-    private static JsonElement GoldenDecoded(string name)
-    {
-        using var document = JsonDocument.Parse(
-            File.ReadAllText(
-                Common.FrameworkTestEnvironment.GetWirePath("golden/bound-session-send-v1.json")
-            )
-        );
-        foreach (var vector in document.RootElement.GetProperty("canonical").EnumerateArray())
-            if (vector.GetProperty("name").GetString() == name)
-                return vector.GetProperty("decoded").Clone();
-        throw new InvalidOperationException($"Golden vector '{name}' is missing.");
     }
 
     internal static byte[] GoldenHead(string section, string name, bool frameworkPayload = true)

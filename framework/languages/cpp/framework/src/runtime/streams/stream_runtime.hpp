@@ -68,6 +68,7 @@ class stream_builder_state_t
 
 class connect_token_verification_t;
 class session_connect_tokens_t;
+enum class bound_session_stop_reason_t;
 
 class stream_state_t
 {
@@ -83,6 +84,8 @@ class stream_state_t
     std::optional<std::string> local_address;
     std::optional<std::string> remote_address;
     std::stop_source closed;
+    std::atomic<boundary_error_t> close_reason{boundary_error_t::none};
+    void request_close (boundary_error_t reason = boundary_error_t::disconnected) noexcept;
     std::shared_ptr<session_connect_tokens_t> connect_tokens;
     bool udp = false;
     std::function<void ()> count_stale_unreliable;
@@ -239,6 +242,7 @@ class stream_runtime_t
                                     const zlink::message_t &payload) const;
     result_t<void> dispatch_disconnected (packet_stream_session_t &session, stream_t &stream) const;
     void mark_disconnected (stream_t &stream) const;
+    void mark_disconnected (stream_t &stream, bound_session_stop_reason_t reason) const;
     result_t<void> dispatch_error (packet_stream_session_t &session,
                                    stream_t &stream,
                                    const stream_error_t &error) const;

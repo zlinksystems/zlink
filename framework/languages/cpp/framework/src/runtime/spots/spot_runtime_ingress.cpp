@@ -927,7 +927,7 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
               const auto found_location = _state->actor_spot_ids.find (key);
               if (found_location != _state->actor_spot_ids.end ()) {
                   plan.found_location = found_location->second;
-              } else if (_state->destroyed_actor_keys.contains (key)) {
+              } else if (_state->actor_disposed (key)) {
                   return result_t<actor_state_snapshot_t>::failure (
                     framework_error_kind_t::not_found, "actor has been destroyed");
               }
@@ -986,7 +986,7 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
             .run ([&] {
                 auto &slot = _state->actor_instances[key];
                 if (!slot) {
-                    if (_state->destroyed_actor_keys.contains (key)) {
+                    if (_state->actor_disposed (key)) {
                         _state->actor_instances.erase (key);
                         return std::shared_ptr<void>{};
                     }
