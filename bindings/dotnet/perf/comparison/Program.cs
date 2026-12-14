@@ -123,12 +123,14 @@ try
     while (Stopwatch.GetTimestamp() < measuredEnd || inFlight != 0)
     {
         poller.Wait(events, TimeSpan.Zero);
+        bool progressed = false;
         long now = Stopwatch.GetTimestamp();
         if (now >= drainEnd)
             throw new TimeoutException($"STREAM drain deadline exceeded with {inFlight} in flight");
 
         while (admissions.TryDequeue(out var admission))
         {
+            progressed = true;
             await admission.task;
             now = Stopwatch.GetTimestamp();
             if (mode == "send")
@@ -147,6 +149,7 @@ try
         {
             while (socket.RecvPacket(packet, RecvFlags.DontWait))
             {
+                progressed = true;
                 try
                 {
                     using JsonDocument json = JsonDocument.Parse(
@@ -209,7 +212,7 @@ try
                 }
             }
         }
-        if (admissions.IsEmpty)
+        if (!progressed)
             await Task.Delay(1);
     }
 }

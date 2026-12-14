@@ -6,7 +6,6 @@ import hashlib
 import json
 from pathlib import Path
 import shlex
-import subprocess
 
 from comparison import run
 
@@ -15,6 +14,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--language", choices=("dotnet", "node"), required=True)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--build-provenance", type=Path, required=True)
     parser.add_argument("--mode", choices=("send", "request"), required=True)
     parser.add_argument("--payload-size", type=int, choices=(1024, 4096), required=True)
     parser.add_argument("--concurrency", type=int, required=True)
@@ -26,6 +26,8 @@ def parse_args(argv=None):
         parser.error("invalid stream count or duration")
     if not args.binary.is_file():
         parser.error("binary must be an existing file")
+    if not args.build_provenance.is_file():
+        parser.error("build provenance must be an existing file")
     return args
 
 
@@ -37,25 +39,32 @@ def result_from_artifact(args, command, artifact):
     for key, expected in (
         ("mode", args.mode), ("payloadSize", args.payload_size),
         ("concurrency", args.concurrency), ("warmupSeconds", args.warmup_seconds),
+        ("peakInFlight", args.concurrency),
         ("durationSeconds", args.duration_seconds),
         ("completionBoundary", "send-admission" if args.mode == "send" else "typed-echo"),
     ):
         if observation[key] != expected:
             raise ValueError(f"artifact {key} does not match the requested cell")
-    binary = args.binary.resolve()
+    build = json.loads(args.build_provenance.read_text())
+    binary = Path(build["binaryFile"]).resolve()
+    binary_sha = hashlib.sha256(binary.read_bytes()).hexdigest()
+    if binary_sha != build["binarySha256"]:
+        raise ValueError("binding binary differs from build provenance")
     root = Path(__file__).resolve().parents[2]
-    commit = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
     provenance = {
         "command": shlex.join(command),
         "sourceFile": str(artifact.resolve()),
         "artifactSha256": hashlib.sha256(raw).hexdigest(),
-        "binarySha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
-        "sourceCommit": commit,
+        "binaryFile": str(binary), "binarySha256": binary_sha,
+        "sourceCommit": build["sourceCommit"],
+        "sourceDirty": build["sourceDirty"],
     }
     if args.language == "node":
         script = root / "bindings/node/perf/comparison/client.js"
-        provenance["clientScriptSha256"] = hashlib.sha256(script.read_bytes()).hexdigest()
+        script_sha = hashlib.sha256(script.read_bytes()).hexdigest()
+        if script_sha != build["clientScriptSha256"]:
+            raise ValueError("Node client script differs from build provenance")
+        provenance["clientScriptSha256"] = script_sha
     return {
         "transport": "STREAM", "language": args.language, "mode": args.mode,
         "payloadSize": args.payload_size, "concurrency": args.concurrency,

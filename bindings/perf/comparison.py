@@ -1,6 +1,7 @@
 """Raw TCP peer and process launcher for binding STREAM comparison cells."""
 
 import json
+import base64
 from pathlib import Path
 import select
 import socket
@@ -18,7 +19,10 @@ SEND_DRAIN_TIMEOUT_SECONDS = (
 MAX_FRAME_BYTES = 65536  # Existing STREAM comparison frame limit.
 
 
-def serve(mode, endpoint):
+def serve(mode, endpoint, size):
+    payload = base64.b64encode(bytes(
+        (31 * i + 17 * (i // 251) + 29) % 256 for i in range(size)
+    )).decode()
     with socket.create_connection(
             ("127.0.0.1", int(endpoint.rsplit(":", 1)[1])),
             READY_TIMEOUT_SECONDS) as peer:
@@ -26,6 +30,7 @@ def serve(mode, endpoint):
         peer.setblocking(False)
         incoming = bytearray()
         outgoing = bytearray()
+        seen = 0
         while True:
             readable, writable, _ = select.select(
                 [peer], [peer] if outgoing else [], [], 0.05)
@@ -34,6 +39,8 @@ def serve(mode, endpoint):
                 if not chunk:
                     if incoming or outgoing:
                         raise ValueError("peer closed with incomplete frame")
+                    if seen == 0:
+                        raise ValueError("peer received no frames")
                     return
                 incoming.extend(chunk)
             while len(incoming) >= 6:
@@ -42,8 +49,16 @@ def serve(mode, endpoint):
                     raise ValueError("invalid STREAM frame")
                 if len(incoming) < 6 + body_size:
                     break
+                body = json.loads(incoming[6:6 + body_size])
+                if (body["payload"] != payload
+                        or body["runId"] != "binding-comparison"
+                        or body["cellId"] != f"{mode}-{size}"
+                        or body["resetSeq"] != "1"
+                        or body["phase"] not in ("warmup", "measure")
+                        or body["correlationId"] != f'{body["clientId"]}:{body["sequence"]}'):
+                    raise ValueError("invalid canonical request")
+                seen += 1
                 if mode == "request":
-                    body = json.loads(incoming[6:6 + body_size])
                     reply = {key: body[key] for key in (
                         "runId", "cellId", "resetSeq", "phase", "clientId",
                         "sequence", "correlationId")}
@@ -83,7 +98,8 @@ def run(language, binary, argv):
         endpoint = client.stdout.readline().strip()
         if not endpoint.startswith("tcp://127.0.0.1:"):
             raise RuntimeError(f"binding client did not bind: {endpoint}; {client.stderr.read()}")
-        peer_command = [sys.executable, str(Path(__file__).resolve()), "--peer", mode, endpoint]
+        peer_command = [sys.executable, str(Path(__file__).resolve()), "--peer", mode,
+                        endpoint, str(size)]
         peer = subprocess.Popen(peer_command, stderr=subprocess.PIPE, text=True)
         raw, error = client.communicate(
             timeout=warmup + duration + SEND_DRAIN_TIMEOUT_SECONDS
@@ -103,6 +119,6 @@ def run(language, binary, argv):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4 or sys.argv[1] != "--peer":
-        raise SystemExit("usage: comparison.py --peer send|request endpoint")
-    serve(sys.argv[2], sys.argv[3])
+    if len(sys.argv) != 5 or sys.argv[1] != "--peer":
+        raise SystemExit("usage: comparison.py --peer send|request endpoint size")
+    serve(sys.argv[2], sys.argv[3], int(sys.argv[4]))
