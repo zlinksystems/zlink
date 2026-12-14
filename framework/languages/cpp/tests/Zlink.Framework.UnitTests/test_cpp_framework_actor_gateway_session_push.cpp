@@ -448,14 +448,13 @@ int bound_session_push_keeps_original_native_writer (bool reliable)
                       : !*terminal))
             return 5;
         const auto expected_id = current.to_hex ();
-        // The native unreliable completion can arrive after the owner drop.
-        const auto owner_drop = [&] (const auto &event) {
-            return event.detail_stage == "session_owner_push"
-                   && event.outcome == message_flow_outcome_t::dropped
-                   && event.reason == message_flow_reason_t::target_closed
-                   && event.stream_session_id == expected_id;
-        };
-        const auto detached_completion = [&] (const auto &event) {
+        const bool expect_owner_drop = reliable && fails;
+        const auto completion = [&] (const auto &event) {
+            if (expect_owner_drop)
+                return event.detail_stage == "session_owner_push"
+                       && event.outcome == message_flow_outcome_t::dropped
+                       && event.reason == message_flow_reason_t::target_closed
+                       && event.stream_session_id == expected_id;
             return event.detail_stage == "detached_delivery_complete"
                    && event.detail_result == (fails ? "failed" : "ok")
                    && event.stream_session_id == expected_id;
@@ -463,10 +462,8 @@ int bound_session_push_keeps_original_native_writer (bool reliable)
         {
             std::unique_lock lock (observations->mutex);
             if (!observations->changed.wait_for (lock, std::chrono::seconds (2), [&] {
-                    const auto &events = observations->events;
-                    return (!fails || std::any_of (events.begin (), events.end (), owner_drop))
-                           && ((fails && reliable)
-                               || std::any_of (events.begin (), events.end (), detached_completion));
+                    return std::any_of (observations->events.begin (), observations->events.end (),
+                                        completion);
                 })) {
                 std::cerr << "bound Session push trace incomplete: reliable=" << reliable
                           << ", failed=" << fails << ", session=" << expected_id << '\n';
@@ -475,7 +472,7 @@ int bound_session_push_keeps_original_native_writer (bool reliable)
             const auto drops = std::count_if (
               observations->events.begin (), observations->events.end (),
               [] (const auto &event) { return event.outcome == message_flow_outcome_t::dropped; });
-            if (drops != (fails ? 1 : 0))
+            if (drops != (expect_owner_drop ? 1 : 0))
                 return 7;
             observations->events.clear ();
         }

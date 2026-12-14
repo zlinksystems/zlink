@@ -121,9 +121,10 @@ void stream_host_service_t::listener_t::run_core_liveness (
  * failed submit, so the Core result stays attached as the cause (std::rethrow_if_nested yields the
  * zlink::submit_error_t with its result and errno). An unreliable submission can fail on a
  * disconnected session or a body over Core's limit (INVALID_ARGUMENT with EMSGSIZE). */
-[[noreturn]] void throw_core_submit_failure (
-  const zlink::submit_error_t &error, bool unreliable, bool admitted,
-  stateful::stream_push_diagnostics_t *push_diagnostics)
+[[noreturn]] void throw_core_submit_failure (const zlink::submit_error_t &error,
+                                             bool unreliable,
+                                             bool admitted,
+                                             stateful::stream_push_diagnostics_t *push_diagnostics)
 {
     if (unreliable && push_diagnostics && error.result () == zlink::submit_result_t::not_supported
         && push_diagnostics->source_node_rid.empty ())

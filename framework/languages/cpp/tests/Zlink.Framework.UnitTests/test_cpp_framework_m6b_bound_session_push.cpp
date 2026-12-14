@@ -65,9 +65,8 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     const auto failures = std::make_shared<runtime::runtime_failure_collector_t> ();
     const auto make_host = [&] (mesh::service_node_descriptor_t local) {
         return std::make_shared<host::public_host_runtime_t> (
-          host::host_options_t{mesh::raw_mesh_node_options_t{
-            .descriptor = std::move (local),
-            .runtime_failures = failures}});
+          host::host_options_t{mesh::raw_mesh_node_options_t{.descriptor = std::move (local),
+                                                             .runtime_failures = failures}});
     };
     auto actor_descriptor = descriptor ("dst");
     actor_descriptor.lifecycle_generation = 2;
@@ -87,8 +86,8 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     detail::actor_gateway_runtime_t actor_gateway;
     actor_gateway.bind_serializers (serializers);
     const auto actor_node = local_drop ? "session-owner" : "dst";
-    const auto actor_ref = detail::actor_ref_access_t::make (
-      node_rid_t::from_string (actor_node), "player", "actor-a", 1);
+    const auto actor_ref = detail::actor_ref_access_t::make (node_rid_t::from_string (actor_node),
+                                                             "player", "actor-a", 1);
     std::vector<detail::stream_header_t> writes;
     std::vector<std::string> written_payloads;
     if (roundtrip) {
@@ -114,9 +113,9 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     }
     const auto attach_refusing_writer = [&] (bool remote) {
         streams.attach_transport_writer (
-          stream, [remote] (const detail::stream_header_t &header, const zlink::message_t &,
-                            const auto &, stateful::stream_push_diagnostics_t *push_diagnostics)
-                    -> task_t<void> {
+          stream,
+          [remote] (const detail::stream_header_t &header, const zlink::message_t &, const auto &,
+                    stateful::stream_push_diagnostics_t *push_diagnostics) -> task_t<void> {
               assert (push_diagnostics);
               assert (push_diagnostics->source_node_rid.empty () == !remote);
               assert (!remote || header.unreliable);
@@ -210,8 +209,8 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
         acknowledge_delivery (clock::now () + 5s);
         const auto native_drops = observed->snapshot ();
         std::cerr << "same-node unreliable NOT_SUPPORTED: kind="
-                  << static_cast<int> (native_unsupported.error_kind ()) << ", traces="
-                  << native_drops.size () << '\n';
+                  << static_cast<int> (native_unsupported.error_kind ())
+                  << ", traces=" << native_drops.size () << '\n';
         assert (native_unsupported.error_kind () == framework_error_kind_t::invalid_operation);
         assert (native_drops.empty ());
 
@@ -220,8 +219,8 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
         acknowledge_delivery (clock::now () + 5s);
         const auto reliable_drops = observed->snapshot ();
         std::cerr << "same-node reliable NOT_SUPPORTED: kind="
-                  << static_cast<int> (reliable_unsupported.error_kind ()) << ", traces="
-                  << reliable_drops.size () << '\n';
+                  << static_cast<int> (reliable_unsupported.error_kind ())
+                  << ", traces=" << reliable_drops.size () << '\n';
         assert (reliable_unsupported.error_kind () == framework_error_kind_t::internal_failure);
         assert (reliable_drops.empty ());
 
@@ -593,7 +592,8 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
                                              stream.session_id (), updated.binding_generation,
                                              actor_ref, 11);
         attach_refusing_writer (true);
-        auto send = protocol::decode_bound_session_send (golden_head (golden.at ("canonical").at (2)));
+        auto send =
+          protocol::decode_bound_session_send (golden_head (golden.at ("canonical").at (2)));
         send.expected_binding_generation = updated.binding_generation;
         const auto head = protocol::encode_bound_session_send (send);
         const auto ingress = send_frame (head);

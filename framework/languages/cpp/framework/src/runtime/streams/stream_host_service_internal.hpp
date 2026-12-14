@@ -35,9 +35,10 @@ using detail::stream_header_flags_t;
 using detail::stream_header_t;
 using detail::stream_message_kind_t;
 
-[[noreturn]] void throw_core_submit_failure (
-  const zlink::submit_error_t &error, bool unreliable, bool admitted,
-  stateful::stream_push_diagnostics_t *push_diagnostics);
+[[noreturn]] void throw_core_submit_failure (const zlink::submit_error_t &error,
+                                             bool unreliable,
+                                             bool admitted,
+                                             stateful::stream_push_diagnostics_t *push_diagnostics);
 
 namespace stream_host_detail
 {

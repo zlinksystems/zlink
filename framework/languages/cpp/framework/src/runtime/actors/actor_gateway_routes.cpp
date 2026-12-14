@@ -79,9 +79,10 @@ make_session_owner_sink (std::weak_ptr<actor_gateway_state_t> weak_state,
     const auto actor_id = std::string (staged_actor.actor_id ().value ());
     return std::make_shared<bound_session_sink_t> (
       [weak_state = std::move (weak_state), staged_actor = std::move (staged_actor),
-       staged_route = std::move (staged_route), actor_id] (
-        std::string packet_name, stream_codec_t codec, const zlink::message_t &payload,
-        std::optional<std::uint8_t> channel, runtime::stateful::stream_push_diagnostics_t *) mutable {
+       staged_route = std::move (staged_route),
+       actor_id] (std::string packet_name, stream_codec_t codec, const zlink::message_t &payload,
+                  std::optional<std::uint8_t> channel,
+                  runtime::stateful::stream_push_diagnostics_t *) mutable {
           const auto state = weak_state.lock ();
           if (!state) {
               return task_t<void> (result_t<void>::failure (

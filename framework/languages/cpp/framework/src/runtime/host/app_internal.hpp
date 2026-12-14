@@ -51,11 +51,12 @@ class mesh_node_runtime_t;
 class stream_runtime_t;
 class app_state_t;
 
-task_t<void> submit_bound_session_frame (const actor_gateway_runtime_t &gateway,
-                                         const runtime::protocol::bound_session_send_t &send,
-                                         const runtime::stateful::stream_binding_t &binding,
-                                         std::pair<stream_header_t, zlink::message_t> frame,
-                                         runtime::stateful::stream_push_diagnostics_t *push_diagnostics);
+task_t<void>
+submit_bound_session_frame (const actor_gateway_runtime_t &gateway,
+                            const runtime::protocol::bound_session_send_t &send,
+                            const runtime::stateful::stream_binding_t &binding,
+                            std::pair<stream_header_t, zlink::message_t> frame,
+                            runtime::stateful::stream_push_diagnostics_t *push_diagnostics);
 
 struct app_state_access_t
 {

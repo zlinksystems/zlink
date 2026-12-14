@@ -625,8 +625,11 @@ class actor_gateway_runtime_t
                                                 stream_codec_t codec,
                                                 const zlink::message_t &payload) const;
     task_t<void> submit_session_owner_push (
-      const runtime::stateful::stream_binding_t &binding, std::string packet_name,
-      stream_codec_t codec, const zlink::message_t &payload, std::optional<std::uint8_t> channel,
+      const runtime::stateful::stream_binding_t &binding,
+      std::string packet_name,
+      stream_codec_t codec,
+      const zlink::message_t &payload,
+      std::optional<std::uint8_t> channel,
       runtime::stateful::stream_push_diagnostics_t *push_diagnostics = nullptr) const;
     std::shared_ptr<bound_session_replacement_handler_t>
     register_bound_session_replacement_handler (const zlink::routing_id_t &session_rid,

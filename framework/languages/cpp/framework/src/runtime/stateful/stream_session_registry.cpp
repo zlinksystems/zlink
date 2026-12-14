@@ -763,10 +763,12 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
                                             const dispatch_options_t &dispatch,
                                             const void *context,
                                             outbound_submit_t submit,
-                                            stream_push_diagnostics_t push_diagnostics)
+                                            stream_push_diagnostics_t push_diagnostics,
+                                            bool report_transport_drop)
 {
     detail::message_flow_tracer_t tracer (dispatch);
     const bool trace_drop = tracer.enabled_for (message_flow_outcome_t::dropped);
+    const bool trace_transport_drop = trace_drop && report_transport_drop;
     std::shared_ptr<const std::string> matched_session;
     std::optional<message_flow_reason_t> reason = message_flow_reason_t::stale_target;
     std::optional<dispatch_error_reason_t> error_reason;
@@ -778,7 +780,7 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
                 || aggregate->binding.binding_generation != binding_generation
                 || aggregate->binding.actor.object_generation != object_generation)
                 return std::nullopt;
-            if (trace_drop)
+            if (trace_transport_drop)
                 matched_session =
                   _connections.at (aggregate->binding.connection.connection_id).diagnostic_id;
             return submit (context, aggregate->binding, &push_diagnostics);
@@ -810,6 +812,8 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
         } else
             throw;
         terminal = detail::current_exception_result<void> ();
+        if (!trace_transport_drop)
+            co_return terminal;
     }
     if (!trace_drop)
         co_return terminal;
@@ -823,7 +827,7 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
           .source_rid = source_node_rid.empty ()
                           ? std::nullopt
                           : std::optional (zlink::routing_id_t::from (source_node_rid.data (),
-                                                                    source_node_rid.size ())
+                                                                      source_node_rid.size ())
                                              .to_string ()),
           .actor_id = actor_id,
           .error_reason = error_reason,

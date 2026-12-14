@@ -1194,7 +1194,8 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                                return detail::actor_gateway_runtime_t (gateway_state)
                                  .submit_session_owner_push (binding, std::move (name), codec,
                                                              payload, channel, reason);
-                           });
+                           },
+                           {}, !channel);
                      }
                      if (sink) {
                          co_await (*sink) (name, codec, payload, channel, nullptr);

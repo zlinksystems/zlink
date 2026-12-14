@@ -1070,11 +1070,11 @@ stream_runtime_t::stream_submitter (std::shared_ptr<stream_state_t> state,
     };
 }
 
-task_t<void>
-stream_runtime_t::submit_bound_session_push (const stream_t &stream,
-                                             stream_header_t header,
-                                             const zlink::message_t &payload,
-                                             runtime::stateful::stream_push_diagnostics_t *push_diagnostics)
+task_t<void> stream_runtime_t::submit_bound_session_push (
+  const stream_t &stream,
+  stream_header_t header,
+  const zlink::message_t &payload,
+  runtime::stateful::stream_push_diagnostics_t *push_diagnostics)
 try {
     propagate_flow (header);
     return submit_stream_write (stream, header, payload, {}, push_diagnostics);

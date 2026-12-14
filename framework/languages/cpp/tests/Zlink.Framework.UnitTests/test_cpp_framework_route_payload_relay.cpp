@@ -655,16 +655,16 @@ TEST (RoutePayloadOwnership, NativeBoundSessionSnapshotCannotEnqueueAfterUnbind)
     ASSERT_FALSE (stale_unreliable);
     EXPECT_EQ (stale_unreliable.error_kind (), framework_error_kind_t::unavailable);
     bool approved = false;
-    const auto physical = registry
-                            ->submit_outbound (
-                              ref.key, ref.object_generation, binding.binding_generation, {},
-                              [&] (const stream_binding_t &current, auto *reason) {
-                                  approved = true;
-                                  return gateway.submit_session_owner_push (
-                                    current, "push", stream_codec_t::raw,
-                                    zlink::message_t::from ("payload"), 3, reason);
-                              })
-                            .result ();
+    const auto physical =
+      registry
+        ->submit_outbound (ref.key, ref.object_generation, binding.binding_generation, {},
+                           [&] (const stream_binding_t &current, auto *reason) {
+                               approved = true;
+                               return gateway.submit_session_owner_push (
+                                 current, "push", stream_codec_t::raw,
+                                 zlink::message_t::from ("payload"), 3, reason);
+                           })
+        .result ();
     ASSERT_TRUE (physical);
     EXPECT_TRUE (approved);
     ASSERT_FALSE (physical.value ());
