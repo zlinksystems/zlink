@@ -1,7 +1,10 @@
 package systems.zlink.framework.runtime.binding;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -12,6 +15,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import systems.zlink.contracts.core.Context;
+import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
@@ -20,21 +24,28 @@ import systems.zlink.contracts.sockets.RecvFlags;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
+import systems.zlink.framework.runtime.internal.backend.ZLinkStreamBackendAdapter;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics.Metric;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.streams.ManualScheduledExecutor;
+import systems.zlink.framework.runtime.streams.ZLinkStreamActorControl;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamRuntimeTestAccess;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+import systems.zlink.runtime.framework.FrameworkStreamOperations;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.InputStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.StandardProtocolFamily;
@@ -57,10 +68,12 @@ import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.stream.Stream;
@@ -116,6 +129,197 @@ final class StreamPermitLivenessTest {
     @EnumSource(Scenario.class)
     void inProcessPermitWaitSuspendsReceiveDeadlines(Scenario scenario) throws Exception {
         verify("inproc", scenario, null);
+    }
+
+    @Test
+    void blockedFirstBoundDoesNotDelayAnotherPeersDataOrServerPing() throws Exception {
+        var fixtureWait = HEARTBEAT.plus(INTERVAL);
+        var entered = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Void>();
+        var dataAdmitted = new CompletableFuture<Void>();
+        var peers = new LinkedBlockingQueue<RoutingId>();
+        var actorPeer = new AtomicReference<RoutingId>();
+        var admissions = new CopyOnWriteArrayList<String>();
+        var installed = new CompletableFuture<ZLinkJavaStreamSocket>();
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addStreamNode("gateway")
+                .bind("tcp://127.0.0.1:0")
+                .heartbeat(INTERVAL, HEARTBEAT)
+                .registerSession(ZLinkMissingLocalActorTest.Session.class);
+        var registration = options.registration();
+        try (var context = new ZLinkJavaContext(Zlink.createContext());
+                var handlers = Executors.newVirtualThreadPerTaskExecutor();
+                var serial = registration.serialExecutor();
+                var clock = new LivenessClock()) {
+            options.useHandlerExecutor(handlers);
+            var delegate = new ZLinkJavaBackendAdapterFactory();
+            ZLinkStreamBackendAdapter adapter =
+                    (backendContext, mesh) -> {
+                        var stream =
+                                new ZLinkJavaStreamSocket(
+                                        ((ZLinkJavaContext) backendContext)
+                                                .nativeContext()
+                                                .createStreamSocket(),
+                                        new ZLinkStateLane(),
+                                        (socket, rid, frames, timeout) -> {
+                                            var frame =
+                                                    ZLinkStreamFrameCodec.tryDecode(
+                                                                    frames.getFirst().toByteArray())
+                                                            .orElseThrow();
+                                            var name =
+                                                    ZLinkStreamHeaderCodec.decodeOrPlain(
+                                                                    frame.header())
+                                                            .name();
+                                            if (name.equals(PONG)) peers.add(rid);
+                                            if (rid.equals(actorPeer.get())
+                                                    && (name.equals(ZLinkStreamActorControl.BOUND)
+                                                            || name.equals(
+                                                                    ZLinkStreamActorControl
+                                                                            .GENERATION)
+                                                            || name.equals("actor-data"))) {
+                                                admissions.add(name);
+                                                if (name.equals(ZLinkStreamActorControl.BOUND)) {
+                                                    entered.complete(null);
+                                                    release.join();
+                                                }
+                                            }
+                                            var admission =
+                                                    FrameworkStreamOperations.send(
+                                                            socket, rid, frames, timeout);
+                                            if (name.equals("other-data")) {
+                                                admission.whenComplete(
+                                                        (ignored, failure) -> {
+                                                            if (failure == null)
+                                                                dataAdmitted.complete(null);
+                                                            else
+                                                                dataAdmitted.completeExceptionally(
+                                                                        failure);
+                                                        });
+                                            }
+                                            return admission;
+                                        });
+                        installed.complete(stream);
+                        return stream;
+                    };
+            var backend =
+                    (ZLinkBackendAdapterProvider)
+                            Proxy.newProxyInstance(
+                                    ZLinkBackendAdapterProvider.class.getClassLoader(),
+                                    new Class<?>[] {ZLinkBackendAdapterProvider.class},
+                                    (proxy, method, arguments) -> {
+                                        if (method.getName().equals("createStreamAdapter"))
+                                            return adapter;
+                                        try {
+                                            return method.invoke(delegate, arguments);
+                                        } catch (InvocationTargetException failure) {
+                                            throw failure.getCause();
+                                        }
+                                    });
+            var runtime =
+                    ZLinkStreamRuntimeTestAccess.create(
+                            backend, registration, context, clock::now, clock.scheduler);
+            try (AutoCloseable stop = () -> runtime.closeAsync().toCompletableFuture().join()) {
+                runtime.start();
+                var stream = installed.get(fixtureWait.toMillis(), TimeUnit.MILLISECONDS);
+                var endpoint =
+                        URI.create(
+                                runtime.boundListenerEndpoint(
+                                        registration.streamNodes().getFirst()));
+                try (var a = new Peer(endpoint, null, clock::now);
+                        var b = new Peer(endpoint, null, clock::now);
+                        var bound = Message.from(ZLinkStreamActorControl.bound(1, "actor"));
+                        var generation = Message.from(ZLinkStreamActorControl.generation(1, 1));
+                        var body = Message.from("data")) {
+                    a.openSession();
+                    var ridA = peers.poll(fixtureWait.toMillis(), TimeUnit.MILLISECONDS);
+                    assertNotNull(ridA);
+                    actorPeer.set(ridA);
+                    b.openSession();
+                    var ridB = peers.poll(fixtureWait.toMillis(), TimeUnit.MILLISECONDS);
+                    assertNotNull(ridB);
+                    assertNotEquals(ridA, ridB);
+                    await(
+                            () -> clock.scheduler.hasTimerDueAt(INTERVAL.toNanos()),
+                            fixtureWait);
+
+                    var controls =
+                            CompletableFuture.supplyAsync(
+                                            () ->
+                                                    stream.admitActorBound(
+                                                            ridA,
+                                                            egressHeader(
+                                                                    ZLinkStreamMessageKind.CONTROL,
+                                                                    ZLinkStreamActorControl.BOUND),
+                                                            bound,
+                                                            egressHeader(
+                                                                    ZLinkStreamMessageKind.CONTROL,
+                                                                    ZLinkStreamActorControl
+                                                                            .GENERATION),
+                                                            generation),
+                                            Thread::startVirtualThread)
+                                    .thenCompose(stage -> stage);
+                    CompletableFuture<Void> actorData = null;
+                    CompletableFuture<Void> otherData = null;
+                    CompletableFuture<Void> heartbeat = null;
+                    try {
+                        entered.get(fixtureWait.toMillis(), TimeUnit.MILLISECONDS);
+                        var actorRegistration =
+                                CompletableFuture.supplyAsync(
+                                        () ->
+                                                stream.sendAsync(
+                                                        ridA,
+                                                        egressHeader(
+                                                                        ZLinkStreamMessageKind.SEND,
+                                                                        "actor-data")
+                                                                .withActorSlot(1),
+                                                        List.of(body)),
+                                        Thread::startVirtualThread);
+                        actorData = actorRegistration.thenCompose(stage -> stage);
+                        otherData =
+                                CompletableFuture.supplyAsync(
+                                                () ->
+                                                        stream.sendAsync(
+                                                                ridB,
+                                                                egressHeader(
+                                                                        ZLinkStreamMessageKind.SEND,
+                                                                        "other-data"),
+                                                                List.of(body)),
+                                                Thread::startVirtualThread)
+                                        .thenCompose(stage -> stage);
+                        heartbeat =
+                                CompletableFuture.runAsync(
+                                        () -> clock.advanceTo(INTERVAL.toNanos()),
+                                        Thread::startVirtualThread);
+                        assertAll(
+                                () -> dataAdmitted.get(fixtureWait.toMillis(), TimeUnit.MILLISECONDS),
+                                () -> b.awaitPingAfterData("other-data"),
+                                () ->
+                                        assertFalse(
+                                                actorRegistration
+                                                        .get(fixtureWait.toMillis(), TimeUnit.MILLISECONDS)
+                                                        .toCompletableFuture()
+                                                        .isDone()));
+                    } finally {
+                        release.complete(null);
+                        controls.get(fixtureWait.toMillis(), TimeUnit.MILLISECONDS);
+                        if (actorData != null) actorData.get(fixtureWait.toMillis(), TimeUnit.MILLISECONDS);
+                        if (otherData != null) otherData.get(fixtureWait.toMillis(), TimeUnit.MILLISECONDS);
+                        if (heartbeat != null) heartbeat.get(fixtureWait.toMillis(), TimeUnit.MILLISECONDS);
+                        assertEquals(
+                                List.of(
+                                        ZLinkStreamActorControl.BOUND,
+                                        ZLinkStreamActorControl.GENERATION,
+                                        "actor-data"),
+                                admissions);
+                    }
+                }
+            }
+        }
+    }
+
+    private static ZLinkStreamHeader egressHeader(ZLinkStreamMessageKind kind, String name) {
+        return new ZLinkStreamHeader(
+                kind, ZLinkStreamCodec.RAW, null, Optional.empty(), name, Map.of());
     }
 
     @Test
@@ -589,6 +793,12 @@ final class StreamPermitLivenessTest {
 
         void assertNoPong() {
             assertFalse(frames.contains(PONG), "read a ping while the permit was held");
+        }
+
+        void awaitPingAfterData(String dataName) throws InterruptedException {
+            String name = frames.poll(HEARTBEAT.plus(INTERVAL).toMillis(), TimeUnit.MILLISECONDS);
+            if (dataName.equals(name)) name = frames.poll(HEARTBEAT.plus(INTERVAL).toMillis(), TimeUnit.MILLISECONDS);
+            assertEquals(PING, name, "expected server heartbeat ping while A is blocked");
         }
 
         void awaitPing() throws InterruptedException {

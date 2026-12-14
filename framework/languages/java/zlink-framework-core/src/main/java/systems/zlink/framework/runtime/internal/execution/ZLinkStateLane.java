@@ -8,6 +8,7 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationC
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -16,7 +17,10 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BiConsumer;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -151,6 +155,176 @@ public final class ZLinkStateLane {
         return runSynchronousTurn(work);
     }
 
+    /** Waits for a registration that may hand work to a separate FIFO. */
+    public <T> T awaitRegistrationTurn(Supplier<T> registration) {
+        throwIfReentrant();
+        var grant = reserveRegistrationTurn();
+        if (grant != null) ZLinkCompletionBridge.await(grant);
+        return runRegistrationTurn(registration);
+    }
+
+    /**
+     * Reserves a registration turn without waiting for a busy owner. The operation begins after the
+     * registration turn releases its claim, including with an inline executor.
+     */
+    public <T, R> CompletionStage<R> runAfterTurn(
+            Supplier<T> registration,
+            Function<T, CompletionStage<R>> operation,
+            Runnable discarded) {
+        CompletableFuture<Void> grant;
+        try {
+            throwIfReentrant();
+            grant = reserveRegistrationTurn();
+        } catch (RuntimeException | Error failure) {
+            discardRegistration(discarded, failure);
+            throw failure;
+        }
+        if (grant == null) {
+            return runAfterRegistration(registration, operation, discarded);
+        }
+        // Publication can be cancelled by the caller. The private grant must still be run.
+        return grant.thenComposeAsync(
+                        ignored -> runAfterRegistration(registration, operation, discarded),
+                        DEFAULT_EXECUTOR)
+                .copy();
+    }
+
+    private <T, R> CompletionStage<R> runAfterRegistration(
+            Supplier<T> registration,
+            Function<T, CompletionStage<R>> operation,
+            Runnable discarded) {
+        T registered;
+        try {
+            registered = runRegistrationTurn(registration);
+        } catch (RuntimeException | Error failure) {
+            discardRegistration(discarded, failure);
+            throw failure;
+        }
+        return operation.apply(registered);
+    }
+
+    private static void discardRegistration(Runnable discard, Throwable failure) {
+        try {
+            discard.run();
+        } catch (RuntimeException | Error cleanupFailure) {
+            if (cleanupFailure != failure) failure.addSuppressed(cleanupFailure);
+        }
+    }
+
+    private <T> T runRegistrationTurn(Supplier<T> registration) {
+        try {
+            return runSynchronousWork(registration);
+        } finally {
+            try {
+                releaseInlineTurn();
+            } catch (RejectedExecutionException rejected) {
+                // The registration may already have handed work to another FIFO.
+                scheduleHandoff();
+            }
+        }
+    }
+
+    private CompletableFuture<Void> reserveRegistrationTurn() {
+        if (!tryAdmit()) throw new IllegalStateException("state lane is closed");
+        try {
+            if (tryClaimInlineTurn()) return null;
+            var turn = new WaitingTurn();
+            var queue = mailbox();
+            queue.add(turn);
+            try {
+                scheduleDrain();
+            } catch (RuntimeException failure) {
+                // Another drain may have transferred the grant after the dispatch failed.
+                if (queue.remove(turn)) throw failure;
+            }
+            return turn;
+        } finally {
+            releaseAdmission();
+        }
+    }
+
+    /** Registers external invocations on a sibling used exclusively for this FIFO. */
+    public void enqueueExternalWork(ExternalWork<?>... work) {
+        throwIfReentrant();
+        if (!tryAdmit()) throw new IllegalStateException("state lane is closed");
+        try {
+            var queue = mailbox();
+            for (var item : work) queue.add(item);
+            scheduleDrain();
+        } finally {
+            releaseAdmission();
+        }
+    }
+
+    public boolean isIdle() {
+        return scheduled == 0 && admission == 0 && mailboxEmpty();
+    }
+
+    /** The socket owner serializes permission transfer and close snapshots. */
+    public void collectStartedExternalReturn(List<CompletableFuture<?>> returns) {
+        var queue = mailbox;
+        if (queue != null
+                && queue.peek() instanceof ExternalWork<?> head
+                && head.result.work == null
+                && !head.result.isDone()) {
+            returns.add(head.result);
+        }
+    }
+
+    /** Tests pending invocations for this FIFO only, including its current head. */
+    public boolean hasExternalWork(Predicate<Supplier<?>> matches) {
+        var queue = mailbox;
+        if (queue != null) {
+            for (var item : queue) {
+                if (item instanceof ExternalWork<?> external && matches.test(external.invocation()))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    public void releaseExternalWork() {
+        mailbox().poll();
+        releaseInlineTurn();
+    }
+
+    /** The grant and invocation result have different lifetimes. Keep both on one mailbox item. */
+    public static final class ExternalWork<T> extends CompletableFuture<Void> implements WorkItem {
+        private final ResultWork<T> result;
+
+        public ExternalWork(Supplier<T> invocation) {
+            result = new ResultWork<>(invocation);
+        }
+
+        public Supplier<T> invocation() {
+            return result.work;
+        }
+
+        public Supplier<T> takeInvocation() {
+            return result.takeInvocation();
+        }
+
+        public T invoke(ZLinkStateLane owner, Supplier<T> invocation) {
+            completeWork(owner, invocation, result);
+            return ZLinkCompletionBridge.await(result);
+        }
+
+        @Override
+        public CompletionStage<Void> run(ZLinkStateLane owner) {
+            return this;
+        }
+    }
+
+    /**
+     * Dispatches a queued external turn without running it on the previous turn's completion stack.
+     * The returned stage fails if dispatch fails.
+     */
+    public <T> CompletionStage<T> dispatchExternalTurn(
+            CompletableFuture<Void> grant, Supplier<T> work) {
+        return grant.thenComposeAsync(
+                ignored -> CompletableFuture.supplyAsync(work, executor), DEFAULT_EXECUTOR);
+    }
+
     /**
      * Returns after the owner finishes the work. A busy owner uses its existing result drain; the
      * caller waits for the private result before observing the registration boundary.
@@ -171,12 +345,18 @@ public final class ZLinkStateLane {
 
     private <T> T runSynchronousTurn(Supplier<T> work) {
         try {
+            return runSynchronousWork(work);
+        } finally {
+            releaseInlineTurn();
+        }
+    }
+
+    private <T> T runSynchronousWork(Supplier<T> work) {
+        try {
             return runTurn(work);
         } catch (CompletionException failure) {
             // Preserve the synchronous boundary's existing failure unwrapping.
             return ZLinkCompletionBridge.await(CompletableFuture.failedFuture(failure));
-        } finally {
-            releaseInlineTurn();
         }
     }
 
@@ -241,12 +421,16 @@ public final class ZLinkStateLane {
             this.work = work;
         }
 
-        @Override
-        public CompletionStage<Void> run(ZLinkStateLane owner) {
+        private Supplier<T> takeInvocation() {
             Supplier<T> invocation = work;
             // The completed result must not retain the invocation or its payload captures.
             work = null;
-            completeWork(owner, invocation, this);
+            return invocation;
+        }
+
+        @Override
+        public CompletionStage<Void> run(ZLinkStateLane owner) {
+            completeWork(owner, takeInvocation(), this);
             return TURN_FINISHED;
         }
     }
@@ -304,22 +488,60 @@ public final class ZLinkStateLane {
         Objects.requireNonNull(work, "work");
         if (!tryAdmit()) return false;
         try {
-            mailbox()
-                    .add(
-                            owner -> {
-                                try {
-                                    return owner.runTurn(
-                                            () ->
-                                                    Objects.requireNonNull(
-                                                            work.get(), "work result"));
-                                } catch (RuntimeException | Error error) {
-                                    return CompletableFuture.failedFuture(error);
-                                }
-                            });
+            mailbox().add(owner -> owner.runPostedWork(work));
             scheduleDrain();
             return true;
         } finally {
             releaseAdmission();
+        }
+    }
+
+    /** Posts the socket close turn that waits for already-started external invocations. */
+    public CompletionStage<Void> postExternalDrain(Supplier<? extends CompletionStage<Void>> work) {
+        throwIfReentrant();
+        Objects.requireNonNull(work, "work");
+        if (!tryAdmit()) throw new IllegalStateException("state lane is closed");
+        try {
+            var item = new ExternalDrain(work);
+            var queue = mailbox();
+            queue.add(item);
+            try {
+                scheduleDrain();
+            } catch (RejectedExecutionException rejected) {
+                // Dispatch may have failed on an earlier mailbox item.
+                if (queue.remove(item)) {
+                    scheduleHandoff();
+                    throw rejected;
+                }
+            }
+            return item;
+        } finally {
+            releaseAdmission();
+        }
+    }
+
+    private CompletionStage<Void> runPostedWork(Supplier<? extends CompletionStage<Void>> work) {
+        try {
+            return runTurn(() -> Objects.requireNonNull(work.get(), "work result"));
+        } catch (RuntimeException | Error error) {
+            return CompletableFuture.failedFuture(error);
+        }
+    }
+
+    private static final class ExternalDrain extends CompletableFuture<Void> implements WorkItem {
+        private final Supplier<? extends CompletionStage<Void>> work;
+
+        private ExternalDrain(Supplier<? extends CompletionStage<Void>> work) {
+            this.work = work;
+        }
+
+        @Override
+        public CompletionStage<Void> run(ZLinkStateLane owner) {
+            return owner.runPostedWork(work).whenComplete(
+                    (ignored, failure) -> {
+                        if (failure == null) complete(null);
+                        else completeExceptionally(failure);
+                    });
         }
     }
 
@@ -349,6 +571,11 @@ public final class ZLinkStateLane {
             ZLinkStateLane lane = CURRENT.get();
             executor.execute(() -> runWithCurrent(lane, command));
         };
+    }
+
+    /** Resumes an asynchronous turn while its claim is still held. */
+    public Executor continueTurnOn(Executor executor) {
+        return command -> executor.execute(() -> runWithCurrent(this, command));
     }
 
     private boolean tryAdmit() {
@@ -397,9 +624,23 @@ public final class ZLinkStateLane {
         }
     }
 
+    private void scheduleHandoff() {
+        if (!mailboxEmpty() && SCHEDULED.compareAndSet(this, 0, 1)) {
+            DEFAULT_EXECUTOR.execute(() -> runNext(0));
+        }
+    }
+
     private void dispatchNext(int processed) {
-        if (grantWaitingTurn(mailbox().peek())) return;
-        executor.execute(() -> runNext(processed));
+        var head = mailbox().peek();
+        if (grantWaitingTurn(head)) return;
+        try {
+            executor.execute(() -> runNext(processed));
+        } catch (RejectedExecutionException rejected) {
+            if (!(head instanceof ExternalDrain drain) || !mailbox().remove(drain)) throw rejected;
+            // Preserve the claim for following work, and never run the failed close.
+            drain.completeExceptionally(rejected);
+            DEFAULT_EXECUTOR.execute(() -> runNext(processed));
+        }
     }
 
     // Only the scheduled owner examines/removes the head. Completing the private grant
@@ -409,6 +650,11 @@ public final class ZLinkStateLane {
             mailbox().poll();
             clearTurnObservation();
             turn.complete(null);
+            return true;
+        }
+        if (work instanceof ExternalWork<?> external) {
+            // Close and other registrants must see this head until its terminal.
+            external.complete(null);
             return true;
         }
         return false;
@@ -431,7 +677,8 @@ public final class ZLinkStateLane {
             processed++;
             if (!execution.toCompletableFuture().isDone()) {
                 int next = processed;
-                execution.whenComplete((ignored, error) -> resumeDrain(next));
+                execution.whenComplete(
+                        (ignored, error) -> resumeDrain(next, work instanceof ExternalDrain));
                 return;
             }
             clearTurnObservation();
@@ -439,10 +686,14 @@ public final class ZLinkStateLane {
         releaseInlineTurn();
     }
 
-    private void resumeDrain(int processed) {
+    private void resumeDrain(int processed, boolean externalDrain) {
         try {
             dispatchNext(processed);
         } catch (RuntimeException rejected) {
+            if (externalDrain && rejected instanceof RejectedExecutionException) {
+                DEFAULT_EXECUTOR.execute(() -> runNext(processed));
+                return;
+            }
             clearTurnObservation();
             scheduled = 0;
             if (admission < 0) completed.completeExceptionally(rejected);

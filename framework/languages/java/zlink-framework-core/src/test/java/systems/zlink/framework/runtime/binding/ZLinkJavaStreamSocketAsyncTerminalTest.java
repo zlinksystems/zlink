@@ -227,6 +227,7 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                 var peer = peerReady.get(5, TimeUnit.SECONDS);
                 admitTestBinding(stream, peer, 1);
                 admitTestBinding(stream, peer, 2);
+                ZLinkJavaStreamSocketUnreliableRouteTest.ready(stream, other, "tcp://127.0.0.1:1");
                 admitTestBinding(stream, other, 1);
                 assertEquals(Set.of(peer, other), registry.keySet());
                 registry.scannedEntries = 0;
@@ -252,9 +253,12 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                         CompletableFuture.completedFuture(null),
                                 registry)) {
 
+            ZLinkJavaStreamSocketUnreliableRouteTest.ready(stream, target, "tcp://127.0.0.1:1");
             admitTestBinding(stream, target, 1);
             for (int peer = 1; peer < bindings; peer++) {
-                admitTestBinding(stream, RoutingId.from(peer), 1);
+                var rid = RoutingId.from(peer);
+                ZLinkJavaStreamSocketUnreliableRouteTest.ready(stream, rid, "tcp://127.0.0.1:1");
+                admitTestBinding(stream, rid, 1);
             }
             assertEquals(bindings, registry.size());
             registry.scannedEntries = 0;
