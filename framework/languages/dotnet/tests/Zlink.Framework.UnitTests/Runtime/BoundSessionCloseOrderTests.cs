@@ -225,27 +225,32 @@ public sealed class BoundSessionCloseOrderTests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             async Task<ZlinkStreamMessageKind> LoginAsync(string transport, Uri? alternate = null)
             {
-                var endpoint = alternate ?? new Uri(
-                    runtime
-                        .GetListenerStatus(ZLinkListenerKind.Stream, "token-" + transport)
-                        .Endpoint
-                );
-                Assert.Equal(transport, endpoint.Scheme);
-                var connection = transport == "udp"
-                    ? await UdpStreamConnection.ConnectAsync(
-                        ZlinkUdpNativeClient.Create(
-                            endpoint, Path.Combine(certs, "ca.crt"), "localhost"
-                        ),
-                        deadline.Token
-                    )
-                    : await ZlinkStreamTransportFactory.ConnectAsync(
-                        new ZlinkStreamConnectorOptions
-                        {
-                            Endpoint = endpoint,
-                            SkipServerCertificateValidation = true,
-                        },
-                        deadline.Token
+                var endpoint =
+                    alternate
+                    ?? new Uri(
+                        runtime
+                            .GetListenerStatus(ZLinkListenerKind.Stream, "token-" + transport)
+                            .Endpoint
                     );
+                Assert.Equal(transport, endpoint.Scheme);
+                var connection =
+                    transport == "udp"
+                        ? await UdpStreamConnection.ConnectAsync(
+                            ZlinkUdpNativeClient.Create(
+                                endpoint,
+                                Path.Combine(certs, "ca.crt"),
+                                "localhost"
+                            ),
+                            deadline.Token
+                        )
+                        : await ZlinkStreamTransportFactory.ConnectAsync(
+                            new ZlinkStreamConnectorOptions
+                            {
+                                Endpoint = endpoint,
+                                SkipServerCertificateValidation = true,
+                            },
+                            deadline.Token
+                        );
                 opened.Add(connection);
                 async Task<ZlinkStreamMessageKind> RequestAsync(string name, ulong sequence)
                 {
@@ -288,7 +293,10 @@ public sealed class BoundSessionCloseOrderTests
             Assert.Equal(ZlinkStreamMessageKind.Response, await LoginAsync(first));
             Assert.Equal(ZlinkStreamMessageKind.Error, await LoginAsync(second));
             if (fallbackEndpoint is not null)
-                Assert.Equal(ZlinkStreamMessageKind.Error, await LoginAsync("tls", fallbackEndpoint));
+                Assert.Equal(
+                    ZlinkStreamMessageKind.Error,
+                    await LoginAsync("tls", fallbackEndpoint)
+                );
             Assert.Equal(1, Volatile.Read(ref DTokenNodeSession.Accepted));
         }
         finally

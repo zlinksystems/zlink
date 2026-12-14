@@ -303,9 +303,8 @@ void shared_record_committed (bool quic)
         client.close ();
     };
     if (quic)
-        reject_replay (connect (runtime::stream_host_service_test_access_t::fallback_endpoint (
-                                  fixture.host),
-                               true));
+        reject_replay (connect (
+          runtime::stream_host_service_test_access_t::fallback_endpoint (fixture.host), true));
     reject_replay (connect (fixture, websocket_node_name, true));
 
     std::map<std::string, int> counts;
@@ -359,7 +358,7 @@ void configuration ()
         }
         catch (const framework_exception_t &error) {
             require (std::string_view (error.what ())
-                         == "STREAM TLS endpoint requires certificate and private key",
+                       == "STREAM TLS endpoint requires certificate and private key",
                      "Secure STREAM reports the missing certificate and key");
             continue;
         }

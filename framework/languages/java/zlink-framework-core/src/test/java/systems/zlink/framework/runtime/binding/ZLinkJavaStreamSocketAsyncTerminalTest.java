@@ -6,7 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import org.junit.jupiter.api.Test;
@@ -573,7 +572,10 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                 searchPath != null
                         && Arrays.stream(searchPath.split(File.pathSeparator))
                                 .map(entry -> Path.of(entry, "cc"))
-                                .anyMatch(path -> Files.isRegularFile(path) && Files.isExecutable(path)),
+                                .anyMatch(
+                                        path ->
+                                                Files.isRegularFile(path)
+                                                        && Files.isExecutable(path)),
                 "The native metadata failure shim requires cc on PATH");
         String libraryPath = System.getenv("ZLINK_LIBRARY_PATH");
         Path core;
@@ -583,17 +585,20 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                     Files.isRegularFile(core) && Files.isReadable(core),
                     () -> "ZLINK_LIBRARY_PATH must name a readable Core library: " + core);
         } else {
-            String arch = switch (System.getProperty("os.arch")) {
-                case "amd64" -> "x86_64";
-                case "arm64" -> "aarch64";
-                default -> System.getProperty("os.arch");
-            };
+            String arch =
+                    switch (System.getProperty("os.arch")) {
+                        case "amd64" -> "x86_64";
+                        case "arm64" -> "aarch64";
+                        default -> System.getProperty("os.arch");
+                    };
             String libraryResource = "/native/linux-" + arch + "/libzlink.so";
             core = directory.resolve("libzlink.so.0");
             try (var resource = Zlink.class.getResourceAsStream(libraryResource)) {
                 assumeTrue(
                         resource != null,
-                        () -> "Set ZLINK_LIBRARY_PATH or provide the bundled Core " + libraryResource);
+                        () ->
+                                "Set ZLINK_LIBRARY_PATH or provide the bundled Core "
+                                        + libraryResource);
                 Files.copy(resource, core);
             }
         }
@@ -605,14 +610,25 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
         Path shim = directory.resolve("stream_metadata_failure.so");
         runMetadataProbe(
                 new ProcessBuilder(
-                        "cc", "-shared", "-fPIC", "-I../../../../core/include", "-o", shim.toString(),
-                        source.toString(), "-Wl,--no-as-needed", core.toString(),
-                        "-Wl,-rpath," + core.getParent(), "-ldl"),
+                        "cc",
+                        "-shared",
+                        "-fPIC",
+                        "-I../../../../core/include",
+                        "-o",
+                        shim.toString(),
+                        source.toString(),
+                        "-Wl,--no-as-needed",
+                        core.toString(),
+                        "-Wl,-rpath," + core.getParent(),
+                        "-ldl"),
                 directory.resolve("compile.log"));
-        var probe = new ProcessBuilder(
-                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
-                MetadataLookupProbe.class.getName());
+        var probe =
+                new ProcessBuilder(
+                        Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                        "--enable-native-access=ALL-UNNAMED",
+                        "-cp",
+                        System.getProperty("java.class.path"),
+                        MetadataLookupProbe.class.getName());
         probe.environment().put("ZLINK_LIBRARY_PATH", shim.toString());
         runMetadataProbe(probe, directory.resolve("probe.log"));
     }

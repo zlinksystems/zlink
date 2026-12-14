@@ -161,17 +161,25 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
 
     private static String quicLogin(String probe, URI endpoint, byte[] token) throws Exception {
         var login = new Login(Base64.getEncoder().encodeToString(token), CLIENT);
-        var json = new String(
-                new ZLinkJsonMessageSerializer().serialize(login).bytes(), StandardCharsets.UTF_8);
-        var process = new ProcessBuilder(
-                        probe, "quic_login", endpoint.toString(),
-                        CERTS.resolve("ca.crt").toString(), "Login", json)
-                .redirectErrorStream(true)
-                .start();
+        var json =
+                new String(
+                        new ZLinkJsonMessageSerializer().serialize(login).bytes(),
+                        StandardCharsets.UTF_8);
+        var process =
+                new ProcessBuilder(
+                                probe,
+                                "quic_login",
+                                endpoint.toString(),
+                                CERTS.resolve("ca.crt").toString(),
+                                "Login",
+                                json)
+                        .redirectErrorStream(true)
+                        .start();
         try {
             if (!process.waitFor(15, TimeUnit.SECONDS))
                 throw new AssertionError("QUIC test client timed out");
-            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            String output =
+                    new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
             assertEquals(0, process.exitValue(), output);
             return output.strip();
         } finally {

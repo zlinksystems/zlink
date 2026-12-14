@@ -354,7 +354,8 @@ public final class StreamNodeRegistration {
             return;
         }
         for (String endpoint : bindEndpoints) {
-            if (ZLinkEndpointNotation.isUdpEndpoint(endpoint) && !validEndpoint(endpoint, 0, true)) {
+            if (ZLinkEndpointNotation.isUdpEndpoint(endpoint)
+                    && !validEndpoint(endpoint, 0, true)) {
                 throw new ZLinkConfigurationException(
                         "STREAM UDP bind requires a host and port: " + name);
             }

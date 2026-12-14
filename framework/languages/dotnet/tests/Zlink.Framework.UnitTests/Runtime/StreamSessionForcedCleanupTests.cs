@@ -369,7 +369,9 @@ public sealed partial class StreamSessionForcedCleanupTests
     [SkippableTheory]
     [InlineData("tls")]
     [InlineData("udp")]
-    public async Task Secure_stream_bind_without_tls_settings_uses_the_native_bind_error(string scheme)
+    public async Task Secure_stream_bind_without_tls_settings_uses_the_native_bind_error(
+        string scheme
+    )
     {
         Skip.If(
             scheme == "udp" && Environment.GetEnvironmentVariable("ZLINK_STREAM_QUIC_TEST") != "1",
