@@ -9,6 +9,10 @@ namespace Systems.Zlink;
 public sealed unsafe partial class Message
 {
     private const int PoolCapacity = 256;
+    private static readonly NativeHeaderPool s_nativeHeaderPool = new();
+
+    internal static int NativeStoragePoolCapacity => NativeHeaderPool.Capacity;
+    internal static long NativeStorageAllocationCount => s_nativeHeaderPool.AllocationCount;
 
     [ThreadStatic] private static Message[]? t_pool;
 
@@ -18,10 +22,9 @@ public sealed unsafe partial class Message
 
     // Core keeps payloads of up to 29 bytes inside zlink_msg_t itself, and
     // payload views point into it. The struct therefore lives in native memory
-    // that the GC never moves. The block belongs to this wrapper for its whole
-    // managed life, including time spent in the thread-static pool, and is
-    // freed only by ReleaseNativeStorage.
-    private ZlinkMsg* _msg = AllocateNativeStorage();
+    // that the GC never moves. The block belongs to this wrapper until
+    // ReleaseNativeStorage, including time spent in the receive wrapper pool.
+    private ZlinkMsg* _msg = s_nativeHeaderPool.AllocateNativeStorage();
     private enum PoolState : byte
     {
         Owned,
@@ -46,21 +49,13 @@ public sealed unsafe partial class Message
     /// </summary>
     ~Message()
     {
-        ReleaseNativeStorage();
-    }
-
-    private static ZlinkMsg* AllocateNativeStorage()
-    {
-        var msg = (ZlinkMsg*)NativeMemory.AlignedAlloc(
-            (nuint)sizeof(ZlinkMsg), (nuint)IntPtr.Size);
-        *msg = default;
-        return msg;
+        ReleaseNativeStorage(reuse: false);
     }
 
     // The one release rule for the native block, shared by Dispose (when the
     // wrapper is not kept by the pool) and the finalizer (when Dispose was
-    // missed): close a still-owned payload, then free the block exactly once.
-    private void ReleaseNativeStorage()
+    // missed): close a still-owned payload and detach before publishing the slot.
+    private void ReleaseNativeStorage(bool reuse = true)
     {
         var msg = _msg;
         if (msg == null)
@@ -70,7 +65,10 @@ public sealed unsafe partial class Message
         _msg = null;
         IsValid = false;
         _knownSize = -1;
-        NativeMemory.AlignedFree(msg);
+        if (reuse)
+            s_nativeHeaderPool.Return(msg);
+        else
+            NativeMemory.AlignedFree(msg);
     }
 
     private ref ZlinkMsg NativeMsg
@@ -82,6 +80,58 @@ public sealed unsafe partial class Message
             if (msg == null)
                 throw new ObjectDisposedException(nameof(Message));
             return ref *msg;
+        }
+    }
+
+    private sealed class NativeHeaderPool
+    {
+        // Retain at most 16 KiB of idle native headers per binding load.
+        internal const int Capacity = 256;
+        private readonly nint[] _slots = new nint[Capacity];
+        private int _count;
+        private long _allocationCount;
+
+        internal long AllocationCount => Interlocked.Read(ref _allocationCount);
+
+        internal ZlinkMsg* AllocateNativeStorage()
+        {
+            lock (_slots)
+            {
+                if (_count != 0)
+                {
+                    var slot = (ZlinkMsg*)_slots[--_count];
+                    *slot = default;
+                    return slot;
+                }
+            }
+
+            var msg = (ZlinkMsg*)NativeMemory.AlignedAlloc((nuint)sizeof(ZlinkMsg),
+                (nuint)IntPtr.Size);
+            Interlocked.Increment(ref _allocationCount);
+            *msg = default;
+            return msg;
+        }
+
+        internal void Return(ZlinkMsg* msg)
+        {
+            lock (_slots)
+            {
+                if (_count < Capacity)
+                {
+                    _slots[_count++] = (nint)msg;
+                    return;
+                }
+            }
+
+            NativeMemory.AlignedFree(msg);
+        }
+
+        ~NativeHeaderPool()
+        {
+            // Message finalizers free directly, so they cannot repopulate
+            // the cache during collectible assembly unload.
+            for (var i = 0; i < _count; i++)
+                NativeMemory.AlignedFree((void*)_slots[i]);
         }
     }
 }

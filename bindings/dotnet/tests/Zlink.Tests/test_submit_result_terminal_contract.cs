@@ -130,6 +130,103 @@ public sealed class test_submit_result_terminal_contract
         AssertReceived(server, Payload(acceptedCount));
     }
 
+    [Fact]
+    public void successful_two_part_sends_reuse_native_headers_after_warmup()
+    {
+        using var context = Zlink.CreateContext();
+        using var server = context.CreateRouterSocket();
+        using var client = context.CreateDealerSocket();
+        server.Options.ReceiveTimeout = TimeSpan.FromSeconds(5);
+        ConnectReady(server, client, "native-header-allocation");
+
+        RoundTrip(); // Populate both receive wrapper slots.
+        RoundTrip(); // Return two transmit headers after RX has its own slots.
+        const int sendCount = 32;
+        long before = Message.NativeStorageAllocationCount;
+        for (var i = 0; i < sendCount; i++)
+            RoundTrip();
+        long allocations = Message.NativeStorageAllocationCount - before;
+        Assert.True(allocations == 0,
+            $"Expected zero new native headers for {sendCount} two-part sends; measured {allocations}.");
+
+        void RoundTrip()
+        {
+            using (Message head = Message.From("head"u8))
+            using (Message tail = Message.From("tail"u8))
+                client.Send().Message(head).Message(tail).Submit();
+
+            using Received received = Received.Create();
+            Assert.True(server.Recv(received));
+            Assert.Equal(2, received.Parts.Count);
+            Assert.Equal("head", received.Parts[0].GetString());
+            Assert.Equal("tail", received.Parts[1].GetString());
+        }
+    }
+
+    [Fact]
+    public async Task backpressured_sends_preserve_each_inline_part()
+    {
+        using var context = Zlink.CreateContext();
+        context.Options.AutoHwmEnabled = false;
+        using var server = context.CreateRouterSocket();
+        using var client = context.CreateDealerSocket();
+        using var poller = Zlink.CreatePoller();
+        ConfigureSmallHwm(server, client);
+        server.Options.ReceiveTimeout = TimeSpan.FromSeconds(5);
+        ConnectReady(server, client, "inline-header-hwm");
+        poller.Add(client, PollEventFlags.PollCompletion, 1);
+
+        byte[] firstHeader = [0x12, 0x34, 0x56];
+        byte[] secondHeader = [0x87, 0x65, 0x43];
+        SendSubmission first = default;
+        var acceptedCount = 0;
+        for (; acceptedCount < MaxFillRecords; acceptedCount++)
+        {
+            first = SendWithHeader(client, firstHeader, acceptedCount);
+            if (first.Result == SubmitResult.Backpressured)
+                break;
+            Assert.Equal(SubmitResult.Ok, first.Result);
+        }
+
+        Assert.True(acceptedCount > 0);
+        Assert.Equal(SubmitResult.Backpressured, first.Result);
+        Assert.False(first.Admitted.IsCompleted);
+        SendSubmission second = SendWithHeader(client, secondHeader,
+            acceptedCount + 1);
+        Assert.Equal(SubmitResult.Backpressured, second.Result);
+        Assert.False(first.Admitted.IsCompleted);
+        Assert.False(second.Admitted.IsCompleted);
+
+        for (var sequence = 0; sequence < acceptedCount; sequence++)
+            AssertReceivedWithHeader(server, firstHeader, sequence);
+
+        AwaitPollUntil(poller, first.Admitted);
+        await first.Admitted;
+        AssertReceivedWithHeader(server, firstHeader, acceptedCount);
+
+        AwaitPollUntil(poller, second.Admitted);
+        await second.Admitted;
+        AssertReceivedWithHeader(server, secondHeader, acceptedCount + 1);
+    }
+
+    private static SendSubmission SendWithHeader(IDealerSocket client,
+        byte[] header, int sequence)
+    {
+        using Message prefix = Message.From(header);
+        using Message body = Message.From(Payload(sequence));
+        return client.Send().Message(prefix).Message(body).Async();
+    }
+
+    private static void AssertReceivedWithHeader(IRouterSocket server,
+        byte[] expectedHeader, int sequence)
+    {
+        using Received received = Received.Create();
+        Assert.True(server.Recv(received));
+        Assert.Equal(2, received.Parts.Count);
+        Assert.Equal(expectedHeader, received.Parts[0].ToArray());
+        Assert.Equal(Payload(sequence), received.Parts[1].GetString());
+    }
+
     private static async Task VerifyBackpressuredSend(int repetition)
     {
         using var context = Zlink.CreateContext();
