@@ -15,7 +15,7 @@ import {
   ZLINK_PROVIDER_MAX_PAGE_SIZE,
   ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES
 } from '../../contracts/Locations/Stores';
-import { validateStoreWriteRequest } from './provider-store-input';
+import { roundStoreRetentionMs, validateStoreWriteRequest } from './provider-store-input';
 import { addStoreCounter, readStoreCounter, sumStoreCounters } from './provider-write-request';
 
 export const PROVIDER_STORAGE_NAMESPACE_PREFIX = 'zlink:v11:';
@@ -106,7 +106,7 @@ export class ZLinkInMemoryProviderLocationStore implements ZLinkLocationStore {
       }
       const retentionMs =
         mutation.kind === 'put' && mutation.retentionMs !== undefined
-          ? Math.ceil(mutation.retentionMs)
+          ? roundStoreRetentionMs(mutation.retentionMs)
           : undefined;
       const version = storeVersion((++this.nextVersion).toString());
       const expiresAt =

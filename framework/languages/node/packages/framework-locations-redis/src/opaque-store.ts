@@ -276,7 +276,9 @@ function encodeWrite(request: ZLinkStoreWriteRequest): EncodedWrite {
     }
     putBytes.push(Buffer.from(mutation.bytes));
     const retentionMs =
-      mutation.retentionMs === undefined ? false : Math.ceil(mutation.retentionMs);
+      mutation.retentionMs === undefined
+        ? false
+        : framework.roundStoreRetentionMs(mutation.retentionMs);
     return [REDIS_STORE_TOKEN.Put, keyIndex.get(key), key, retentionMs];
   });
   return { keys, conditions, mutations, expectedBytes, putBytes };

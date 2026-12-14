@@ -177,6 +177,18 @@ function locationContract(name, fixture, { supportsResponseLoss = true } = {}) {
     assert.equal((await read(location, 'durable')).value.expiresAt, undefined);
   });
 
+  check('spi.sub-millisecond-retention-rounds-up', async ({ location, atStoreTime }) => {
+    const verify = async (store) => {
+      const applied = await write(store, [put('sub-ms', 'value', 0.5)]);
+      assert.equal(applied.kind, 'applied');
+      const found = await read(store, 'sub-ms');
+      assert.equal(found.kind, 'found');
+      assert.equal(found.value.expiresAt.getTime(), applied.storeNow.getTime() + 1);
+    };
+    if (atStoreTime) await atStoreTime(1_700_000_000_000, ({ location: store }) => verify(store));
+    else await verify(location);
+  });
+
   check('spi.expired-and-durable', async ({ location, advanceClockTo }) => {
     const applied = await write(location, [
       put('expiry', undefined, expiryRetentionMs),
@@ -460,6 +472,22 @@ function relocationContract(name, fixture) {
       (await relocation.put(reference, Buffer.from('different'), liveRetentionMs)).kind,
       'conflict'
     );
+  });
+
+  check('sub-millisecond-retention-rounds-up', async ({ relocation, atStoreTime }) => {
+    const verify = async (store) => {
+      const stored = await store.put(reference, payload, 0.5);
+      assert.equal(stored.kind, 'stored');
+      assert.equal(stored.expiresAt.getTime(), stored.storeNow.getTime() + 1);
+      const renewalReference = key('sub-ms-renew');
+      assert.equal((await store.put(renewalReference, payload, liveRetentionMs)).kind, 'stored');
+      const renewed = await store.renew(renewalReference, 0.5);
+      assert.equal(renewed.kind, 'renewed');
+      assert.equal(renewed.expiresAt.getTime(), renewed.storeNow.getTime() + 1);
+    };
+    if (atStoreTime)
+      await atStoreTime(1_700_000_000_000, ({ relocation: store }) => verify(store));
+    else await verify(relocation);
   });
 
   // Direct connections at host load ≤16: 64 MiB put/read took at most 556 ms
