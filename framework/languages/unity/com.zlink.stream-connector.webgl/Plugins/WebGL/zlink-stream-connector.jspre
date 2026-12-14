@@ -936,7 +936,10 @@ var ZlinkStreamConnectorBundle = (() => {
               frame.seen.add(key);
               if (frame.error === void 0) {
                 path = `${frame.path}.${key}`;
-                const property = Object.prototype.hasOwnProperty.call(holderSchema.properties, key) ? holderSchema.properties[key] : void 0;
+                const property = Object.prototype.hasOwnProperty.call(
+                  holderSchema.properties,
+                  key
+                ) ? holderSchema.properties[key] : void 0;
                 expected = property;
                 if (property === void 0 && holderSchema.additionalProperties === false) {
                   failure = additionalPropertyError(path);
