@@ -1950,6 +1950,8 @@ test('managed stream actor rebind is idempotent for the same actor ref', async (
   const { sessionRid, actor } = socket.boundActors[0];
   assert.equal(sessionRid, 'backend-rid');
   assert.deepEqual(actor, actorRef);
+  // Remaining part of the bind budget; the exact value depends on the wall clock.
+  assert.ok(socket.boundActors[0].timeoutMs > 0 && socket.boundActors[0].timeoutMs <= 1234);
 });
 
 test('managed stream actor route commit preserves the physical binding for a new owner', async () => {
@@ -1970,6 +1972,8 @@ test('managed stream actor route commit preserves the physical binding for a new
   const { sessionRid, actor: boundActor } = socket.boundActors[0];
   assert.equal(sessionRid, 'backend-rid');
   assert.deepEqual(boundActor, actorRef);
+  // Remaining part of the bind budget; the exact value depends on the wall clock.
+  assert.ok(socket.boundActors[0].timeoutMs > 0 && socket.boundActors[0].timeoutMs <= 1234);
   assert.equal(socket.boundActorSends.length, 0);
 });
 
