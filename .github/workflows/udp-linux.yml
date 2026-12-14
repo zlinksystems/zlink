@@ -573,6 +573,14 @@ jobs:
             }
           }
           & "$env:V8_CORE_BUILD/bin/stream_quic_bench.exe" --build-info
+      - name: "tmp #85 V8 refusal probe (term/churn 1000 vs cap 900)"
+        run: |
+          $probe = Join-Path $env:V8_ARTIFACT 'refusal-probe'
+          New-Item -ItemType Directory -Force -Path $probe | Out-Null
+          ./core/tests/perf/run-quic-v8-windows.ps1 -Bench "$env:V8_CORE_BUILD/bin/stream_quic_bench.exe" `
+            -Artifact $probe -RefusalProbe -NoEtw:($env:V8_ETW -eq 'OFF')
+          Get-Content "$probe/bench-summary.txt"
+          "V8_REFUSAL_PROBE_OK"
       - name: Run Core and native client lifetime tests
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
