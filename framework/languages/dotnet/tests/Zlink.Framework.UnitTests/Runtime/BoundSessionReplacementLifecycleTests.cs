@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
+using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
@@ -21,6 +22,7 @@ using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
+using Zlink.Framework.UnitTests.Runtime;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -101,10 +103,10 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         var initial = Assert.Single(sessions.Bindings(sessionRid));
         var nodeGeneration = mesh.Status().LifecycleGeneration;
         var bindingToken = ZLinkActorBoundSessionBindingToken.Native(sessionRid);
-        host.Runtime.GetOrCreateActorState(actor.ActorId)
-            .BindNativeActorRef(
-                new ZLinkBackendActorRef(actor.NodeRid, actor.ActorId, actor.ObjectGeneration)
-            );
+        var state = host.Runtime.GetOrCreateActorState(actor.ActorId);
+        state.BindNativeActorRef(
+            new ZLinkBackendActorRef(actor.NodeRid, actor.ActorId, actor.ObjectGeneration)
+        );
         host.Runtime.BindActorSession(
             actor.ActorId,
             nodeRid,
@@ -140,12 +142,209 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         Assert.Null(await host.Runtime.GetSessionActorBindingAsync(actor.ActorId, bindingToken));
         var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
             new ZLinkBoundSessionService(host.Runtime)
-                .Create(actor.ActorId)
+                .Create(state)
                 .Send("native-binding-fence")
                 .Async()
                 .AsTask()
         );
         Assert.Equal(expected, failure.Kind);
+    }
+
+    [Theory]
+    [InlineData("send")]
+    [InlineData("unreliable")]
+    [InlineData("disconnect")]
+    public async Task Retained_BoundSession_After_Relocation_Source_Retires(string operation)
+    {
+        const string actorId = "relocated-actor";
+        await using var owner = await HostedReplacementFixture.CreateAsync(
+            RoutingId.From("cleanup-session-owner"),
+            "tcp://127.0.0.1:0",
+            ReplacementCallbackBehavior.Success
+        );
+        await using var source = await HostedReplacementFixture.CreateAsync(
+            RoutingId.From("cleanup-source"),
+            "tcp://127.0.0.1:0",
+            ReplacementCallbackBehavior.Success
+        );
+        source.Node.ConnectPeer(owner.Node.RoutingId, owner.Endpoint);
+        await WaitUntilAsync(() =>
+            source.Node.MeshStatus().AdmittedPeerCount == 1
+            && owner.Node.MeshStatus().AdmittedPeerCount == 1
+        );
+        owner.BindRetiredSessionActor(actorId);
+
+        var runtime = source.Runtime;
+        var state = runtime.GetOrCreateActorState(actorId);
+        var sourceActor = new ZLinkBackendActorRef(source.Node.RoutingId, actorId, 1);
+        var targetActor = new ZLinkBackendActorRef(RoutingId.From("cleanup-target"), actorId, 1);
+        state.BindNativeActorRef(sourceActor);
+        runtime.BindActorSession(
+            actorId,
+            owner.Node.RoutingId,
+            owner.SessionRid,
+            ZLinkActorBoundSessionBindingToken.Canonical(
+                owner.SessionOwnerNodeRid,
+                owner.SessionOwnerNodeGeneration,
+                owner.SessionOwnerId,
+                owner.SessionOwnerLeaseGeneration,
+                owner.SessionRid,
+                owner.BindingGeneration
+            ),
+            bindingGeneration: owner.BindingGeneration,
+            objectGeneration: sourceActor.Generation,
+            authorityOwnerGeneration: 1,
+            meshName: "actors",
+            targetNodeGeneration: source.Node.MeshStatus().LifecycleGeneration,
+            ownerLeaseGeneration: 1,
+            sessionOwnerNodeGeneration: owner.SessionOwnerNodeGeneration,
+            sessionOwnerId: owner.SessionOwnerId,
+            sessionOwnerLeaseGeneration: owner.SessionOwnerLeaseGeneration
+        );
+        var retained = new ZLinkBoundSessionService(runtime).Create(state);
+        state.Handoff.BeginCapture();
+        _ = state.Handoff.CutoverCaptureToMessageFollow(
+            0,
+            sourceActor,
+            targetActor,
+            "actors",
+            1,
+            1,
+            1,
+            2,
+            1,
+            2,
+            TimeSpan.FromSeconds(5)
+        );
+        await runtime.FinalizeMigratedActorSourceAsync(state, sourceActor);
+        Assert.True(state.Handoff.IsSourceRetired);
+        Assert.True(state.TryGetBoundSessionForInbound(out _));
+        Assert.False(state.TryGetBoundSessionForOutbound(out _));
+
+        await Zlink.Framework.UnitTests.Runtime.EntrySpotActorDispatchTests.AssertBoundPushKindAsync(
+            retained,
+            operation,
+            ZLinkFrameworkErrorKind.Unavailable
+        );
+        Assert.Equal(0, owner.Socket.SendCount);
+        Assert.Equal(0, owner.Socket.DisconnectCount);
+    }
+
+    [Theory]
+    [InlineData("send")]
+    [InlineData("unreliable")]
+    [InlineData("disconnect")]
+    public async Task Retained_BoundSession_After_Relocation_Target_Rolls_Back(string operation)
+    {
+        var flowPath = Environment.GetEnvironmentVariable(
+            RelocationBehaviorHost.FlowPathEnvironmentVariable
+        );
+        using var flow = flowPath is null ? null : new TestHostMessageFlowListener(flowPath);
+        var actorId = $"rollback-actor-{Guid.NewGuid():N}";
+        var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = null };
+        var transport = new CanonicalRelocationTransportProbe(trace, holdTargetReady: true);
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var roots = new SynchronizedRelocationStore();
+        await using var source = await RelocationBehaviorHost.StartAsync(
+            "source",
+            trace,
+            store,
+            roots,
+            registerTargetSpot: false,
+            canonicalTransportProbe: transport
+        );
+        var created = Assert.IsType<ZLinkActorCreateResult.Created>(
+            await source
+                .Services.GetRequiredService<IZLinkActorManager>()
+                .GetOrCreate(actorId, RelocationBehaviorHost.ActorType)
+                .InMesh(RelocationBehaviorHost.MeshName)
+                .Request(new BehaviorCreate(7))
+                .Async()
+        );
+        trace.SourceNodeRid = created.Actor.NodeRid;
+        trace.SourceObjectGeneration = created.Actor.ObjectGeneration;
+
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            store,
+            roots,
+            registerTargetSpot: true,
+            canonicalTransportProbe: transport
+        );
+        trace.TargetNodeRid = target.LocalNodeRid;
+        await using var session = await ReplacementFixture.CreateAsync(
+            ReplacementCallbackBehavior.Success,
+            sharedRuntime: target.Runtime
+        );
+        await WaitUntilAsync(() =>
+            new[] { source, target }.All(host =>
+                host.Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
+                    .Node.Status()
+                    .ActivePeerCount == 1
+            )
+        );
+        await session.Lifetime.Context.Actors.BindAsync(created.Actor);
+        var spot = await target
+            .Services.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate($"{actorId}-spot", RelocationBehaviorHost.SpotType)
+            .InMesh(RelocationBehaviorHost.MeshName)
+            .Async();
+        Assert.Equal(target.LocalNodeRid, spot.Spot.NodeRid);
+
+        trace.ReleaseJoinHandler.SetResult();
+        transport.ReleasePrepareCall.SetResult();
+        try
+        {
+            await source
+                .Services.GetRequiredService<IZLinkActorClient>()
+                .RequestToActor(actorId, new BeginBehaviorJoin(spot.Spot.SpotId))
+                .Async<BehaviorAck>();
+            await transport.TargetPreparedBeforeReadySend.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.True(target.Runtime.TryGetActorState(actorId, out var staged));
+            var stagedActor = Assert.IsType<BehaviorActor>(staged.Actor);
+            Assert.Equal(target.LocalNodeRid, staged.NativeActorRef!.Value.NodeRid);
+            var authority = target.Runtime.Registration.Locations.ResolveStore()!;
+            var authorityKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
+            var prepared = Assert
+                .IsType<ZLinkAuthorityReadResult.Found>(
+                    await authority.ReadAuthorityAsync(authorityKey)
+                )
+                .Snapshot;
+            Assert.Equal(source.LocalNodeRid, prepared.Allocation.Descriptor.Rid);
+            Assert.Equal(transport.RelocationId, prepared.Relocation!.RelocationId);
+            Assert.True(staged.TryGetAnyStagedRelocationSessionRoute(out var stagedRoute));
+            Assert.Equal(target.LocalNodeRid, stagedRoute.NodeRid);
+            Assert.Equal(session.SessionRid, stagedRoute.SessionRid);
+            var retained = stagedActor.Context.BoundSession;
+
+            await transport.AbortRetriedTargetPrepareAsync();
+            await transport.TargetRollbackDestroyCompleted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await WaitUntilAsync(() => !target.Runtime.TryGetActorState(actorId, out _));
+            Assert.False(transport.CutoverSendStarted.Task.IsCompleted);
+            var restored = Assert
+                .IsType<ZLinkAuthorityReadResult.Found>(
+                    await authority.ReadAuthorityAsync(authorityKey)
+                )
+                .Snapshot;
+            Assert.Equal(source.LocalNodeRid, restored.Allocation.Descriptor.Rid);
+
+            var sendsBeforePush = session.Socket.SendCount;
+            await EntrySpotActorDispatchTests.AssertBoundPushKindAsync(
+                retained,
+                operation,
+                ZLinkFrameworkErrorKind.NotFound
+            );
+            Assert.Equal(0, session.Socket.SendCount - sendsBeforePush);
+            Assert.Equal(0, session.Socket.DisconnectCount);
+        }
+        finally
+        {
+            transport.FailHeldTargetReadySend.TrySetResult();
+            transport.ReleaseCutoverSend.TrySetResult();
+            trace.ReleaseTargetLifecycle.TrySetResult();
+            trace.ReleaseSourceLeave.TrySetResult();
+        }
     }
 
     [Fact]
@@ -248,13 +447,16 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         Assert.True(source.Runtime.IsStarted);
         Assert.Equal(writes, target.Socket.SendCount);
 
-        Task SendPush() =>
-            new ZLinkBoundSessionService(source.Runtime)
-                .Create(actorId)
+        Task SendPush()
+        {
+            Assert.True(source.Runtime.TryGetActorState(actorId, out var state));
+            return new ZLinkBoundSessionService(source.Runtime)
+                .Create(state)
                 .Send("pending-remote-push")
                 .Unreliable(7)
                 .Async()
                 .AsTask();
+        }
     }
 
     [Theory]

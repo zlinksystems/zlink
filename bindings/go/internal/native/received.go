@@ -157,7 +157,11 @@ func (r *Received) Send() SendOp {
 		if source == nil || rid.Size() == 0 {
 			return nil, newSubmitError(SubmitInvalidArgument, int(C.EINVAL))
 		}
-		return submitManagedSend(ctx, source, &rid, parts)
+		var submission sendSubmission
+		if err := submitManagedSend(ctx, source, &rid, parts, &submission); err != nil {
+			return nil, err
+		}
+		return &submission, nil
 	})
 }
 

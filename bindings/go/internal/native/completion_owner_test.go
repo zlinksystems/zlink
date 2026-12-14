@@ -124,6 +124,58 @@ func TestImmediateManagedSendAllocationBudget(t *testing.T) {
 	}
 }
 
+func TestSinglePartPairSendAllocationBudget(t *testing.T) {
+	ctx, err := NewContext()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctx.Close()
+	sender, err := ctx.PairSocket()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+	receiver, err := ctx.PairSocket()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer receiver.Close()
+	const endpoint = "inproc://single-part-send-allocation-budget"
+	if err = receiver.Bind(endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if err = sender.Connect(endpoint); err != nil {
+		t.Fatal(err)
+	}
+	data := make([]byte, 64)
+	var received Received
+	defer received.Close()
+	exchange := func() {
+		submission, sendErr := sender.Send().Bytes(data).Submit(context.Background())
+		if sendErr != nil {
+			t.Fatal(sendErr)
+		}
+		if submission.Result() != SubmitOK {
+			t.Fatalf("single-part immediate result = %v, want SubmitOK", submission.Result())
+		}
+		if sendErr = submission.Admitted(context.Background()); sendErr != nil {
+			t.Fatal(sendErr)
+		}
+		if ok, recvErr := receiver.Recv(&received, RecvFlagsNone); recvErr != nil || !ok {
+			t.Fatalf("recv=(%v,%v)", ok, recvErr)
+		}
+		if len(received.parts) != 1 || string(received.parts[0].Data()) != string(data) {
+			t.Fatalf("received parts = %d, want one 64-byte part", len(received.parts))
+		}
+	}
+	exchange()
+	allocations := testing.AllocsPerRun(100, exchange)
+	if allocations > 2 {
+		t.Fatalf("single-part send with reused receive storage allocated %.0f objects, budget 2", allocations)
+	}
+	t.Logf("single-part send with reused receive storage: %.0f allocations/run", allocations)
+}
+
 func submitNativeSend(ctx context.Context, op SendSubmitOp) error {
 	submission, err := op.Submit(ctx)
 	if err != nil {

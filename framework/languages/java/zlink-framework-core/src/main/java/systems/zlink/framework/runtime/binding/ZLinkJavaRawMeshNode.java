@@ -68,6 +68,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.metrics.ZLinkMeshMessageMetrics;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkCanonicalActorJoinReplyCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceAdmissionGuard;
@@ -92,6 +93,7 @@ import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.runtime.spots.ZLinkSpotFlowFrame;
+import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 
 import java.io.IOException;
@@ -5595,7 +5597,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     }
 
     CompletionStage<Void> sendBoundSession(
-            ZLinkJavaRawSpotNode.ActorSessionBinding binding, List<Message> parts) {
+            ZLinkJavaRawSpotNode.ActorSessionBinding binding, List<Message> parts, int channel) {
         RoutingId sessionOwner = binding.sessionOwnerNodeRid();
         long sessionOwnerGeneration = binding.sessionOwnerNodeGeneration();
         boolean localSessionOwner = routingId.equals(sessionOwner);
@@ -5603,12 +5605,15 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             return CompletableFuture.failedFuture(
                     new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
         }
-        var actorRoute =
-                new ZLinkServiceM6BWireCodec.ActorRouteFence(
-                        binding.actor(),
-                        binding.targetNodeGeneration(),
-                        binding.authorityOwnerGeneration(),
-                        binding.actorOwnerLeaseGeneration());
+        var header =
+                new ZLinkBoundSessionPushCodec.Header(
+                        new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                binding.actor(),
+                                binding.targetNodeGeneration(),
+                                binding.authorityOwnerGeneration(),
+                                binding.actorOwnerLeaseGeneration()),
+                        binding.bindingGeneration(),
+                        channel);
         if (localSessionOwner) {
             // Join completion can push before command 44 updates the Session's Actor route.
             // The Session owner already has the binding and owns push admission.
@@ -5623,9 +5628,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             return handler.handle(
                             sessionOwner,
                             sessionOwnerGeneration,
-                            new ZLinkServiceM6BWireCodec.BoundSessionSend(
-                                    actorRoute, binding.bindingGeneration()),
-                            ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts))
+                            header,
+                            ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts),
+                            false)
                     .thenAccept(
                             accepted -> {
                                 if (!accepted) {
@@ -5638,10 +5643,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         return port.send(
                 requireStarted(),
                 sessionOwner,
-                List.of(
-                        statefulWire.encodeBoundSessionSendHeader(
-                                actorRoute, binding.bindingGeneration()),
-                        ZLinkServiceM6AWireCodec.encodeFrameworkMultipartFrame(parts)));
+                ZLinkBoundSessionPushCodec.encode(
+                        header, ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts)));
     }
 
     /**
@@ -7035,7 +7038,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         : ServiceWireConstants.recoverRequestCorrelation(
                                 inbound.frames().getFirst());
         if (inbound.requestSequence() == null || correlation == null) {
-            messageMetrics.dropped(surface, "decode_error");
+            messageMetrics.dropped(
+                    surface, ZLinkDispatchErrorReason.PAYLOAD_DECODE_FAILED.traceName());
             return;
         }
         port.reply(
@@ -9095,24 +9099,44 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
 
     private void dispatchBoundSessionSend(
             ZLinkJavaRawServicePort.Inbound inbound, long sourceLifecycle) {
-        List<byte[]> frames = inbound.frames();
-        if (frames.size() != 2 || inbound.requestSequence() != null) {
+        String surface = ZLinkDispatchErrorSurface.STREAM_SESSION.traceName();
+        ZLinkBoundSessionPushCodec.Decoded push;
+        try {
+            if (inbound.requestSequence() != null) {
+                throw new IllegalArgumentException("bound Session push must be one-way");
+            }
+            push = ZLinkBoundSessionPushCodec.decode(inbound.frames());
+            try (var parts = ZLinkServiceM6AWireCodec.viewFrameworkMultipart(push.payload())) {
+                if (parts.size() != 1) {
+                    throw new IllegalArgumentException(
+                            "bound Session push requires one STREAM frame");
+                }
+                var frame = ZLinkFrameworkMultipartView.buffer(parts, 0);
+                if (push.header().channel() < 0) {
+                    ZLinkStreamFrameCodec.requireHeaderLength(frame);
+                } else if (ZLinkStreamFrameCodec.payloadCompressed(frame)) {
+                    throw new IllegalArgumentException(
+                            "unreliable bound Session push requires an uncompressed STREAM frame");
+                }
+            }
+        } catch (IllegalArgumentException invalid) {
+            rejectProtocolRecord(inbound, surface);
             return;
         }
-        try {
-            ZLinkServiceM6BWireCodec.BoundSessionSend send =
-                    statefulWire.decodeBoundSessionSendHeader(frames.getFirst());
-            ZLinkServiceM6AWireCodec.ApplicationPayload payload =
-                    wire.decodeApplicationPayload(frames.get(1));
-            var handler = boundSessionSendHandler;
-            if (handler == null) {
-                return;
-            }
-            Objects.requireNonNull(
-                    handler.handle(inbound.source(), sourceLifecycle, send, payload),
-                    "bound Session send handler result");
-        } catch (RuntimeException invalid) {
-            // A malformed or stale one-way record has no terminal route.
+        var handler = boundSessionSendHandler;
+        if (handler != null) {
+            handler.handle(inbound.source(), sourceLifecycle, push.header(), push.payload(), true)
+                    .whenComplete(
+                            (accepted, failure) -> {
+                                if (failure != null) {
+                                    ZLinkTelemetryOwner.logParameters(
+                                            telemetryHost,
+                                            LOGGER,
+                                            Level.WARNING,
+                                            "Bound Session push submission failed: {0}",
+                                            failure);
+                                }
+                            });
         }
     }
 

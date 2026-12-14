@@ -529,7 +529,42 @@ Store는 제공하지 않는다. 각 option의 뜻과 조건은 [공통 option](
 `std::invalid_argument`를 던진다. 공개 header는 gRPC와 etcd client type을 노출하지 않는다. 나머지
 동작은 [공식 etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.ko.md)가 소유한다.
 
-## 8. 공개하지 않는 타입
+## 8. PostgreSQL extension
+
+```cpp
+namespace zlink::framework::postgresql {
+
+struct postgresql_location_options_t {
+    std::string connection_string;                       // libpq connection string(keyword/value 또는 URI)
+    std::string schema{"zlink"};
+    std::string key_namespace;
+    std::chrono::milliseconds operation_timeout{5000};
+};
+
+class postgresql_location_store_t final : public location_store_t {
+public:
+    explicit postgresql_location_store_t(postgresql_location_options_t options);
+    ~postgresql_location_store_t() override;
+};
+
+class postgresql_relocation_store_t final : public relocation_store_t {
+public:
+    explicit postgresql_relocation_store_t(postgresql_location_options_t options);
+    ~postgresql_relocation_store_t() override;
+};
+
+} // namespace zlink::framework::postgresql
+```
+
+공식 PostgreSQL package(header `<zlink/locations/postgresql.hpp>`, CMake target
+`zlink::framework_locations_postgresql`)가 공개하는 provider 표면은 options와 Location Store·Relocation Store
+구현 class 하나씩이다. 두 Store는 같은 options를 받으며 각각 `add_location_store`·`add_relocation_store`로
+등록한다(§1). 각 option의 뜻과 조건은 [공통 option](../../../05-location-relocation/08-location-store-postgresql.ko.md#12-공개-option)이 정하며,
+`key_namespace`는 공통 option의 `namespace`다. `connection_string`은 libpq가 해석하는 connection string이다.
+생성자는 그 조건에 어긋나면 database에 접속하기 전에 `std::invalid_argument`를 던진다. 공개 header는
+database client type을 노출하지 않는다. 나머지 동작은 [공식 PostgreSQL provider](../../../05-location-relocation/08-location-store-postgresql.ko.md)가 소유한다.
+
+## 9. 공개하지 않는 타입
 
 다음 타입과 operation은 Framework private record 또는 Redis implementation detail이다.
 

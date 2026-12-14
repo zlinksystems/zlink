@@ -145,6 +145,11 @@ def select():
     return selected
 
 
+def postgresql_required():
+    if not os.environ.get("ZLINK_POSTGRESQL_CONNECTION_STRING", "").strip():
+        raise ValueError("ZLINK_POSTGRESQL_CONNECTION_STRING is required for PostgreSQL-backed tests")
+
+
 def redis_required():
     if not os.environ.get("ZLINK_REDIS_TEST_ENDPOINT", "").strip():
         raise ValueError("ZLINK_REDIS_TEST_ENDPOINT is required for Redis-backed tests")
@@ -174,6 +179,7 @@ class Job:
             "github.workspace": str(root), "github.token": os.environ.get("GH_TOKEN", ""),
             "inputs.single_worker": "false", "runner.temp": str(temp),
             "github.event_name == 'schedule' || inputs.single_worker": "false",
+            "startsWith(matrix.target.name, 'linux-') && '1' || ''": "1",
             "matrix.target.name": "linux-x64",
             "matrix.target.core_platform": "linux-x64",
             "matrix.target.local_package_root": ".artifacts/wsl", **context,
@@ -437,6 +443,7 @@ def node_path(version):
 
 def node(temp):
     redis_required()
+    postgresql_required()
     ok = True
     cross_env = None
     definition = workflow("framework-node")["jobs"]["framework-node"]

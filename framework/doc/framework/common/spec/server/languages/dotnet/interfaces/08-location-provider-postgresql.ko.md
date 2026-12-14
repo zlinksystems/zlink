@@ -49,7 +49,7 @@ public sealed class ZLinkPostgresqlRelocationStore :
 ```
 
 생성자는 [공통 option](../../../05-location-relocation/08-location-store-postgresql.ko.md#12-공개-option)의 조건에
-어긋나면 database에 접속하기 전에 `ArgumentException`으로 거부한다. Store가 소유한 operation은 구현한 generic
+어긋나면 database에 접속하기 전에 `ArgumentException`으로 거부한다. `ConnectionString`은 Npgsql이 받는 connection string이다. Store가 소유한 operation은 구현한 generic
 provider SPI와 정확히 같다.
 
 ## 3. 수명

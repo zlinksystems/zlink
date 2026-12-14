@@ -5,6 +5,31 @@ const connector = require('../../packages/stream-connector/dist');
 const { ZlinkStreamHeaderCodec } = require('../../packages/stream-connector/dist/Runtime/Protocol/ZlinkStreamHeaderCodec');
 const { decodeStreamHeader } = require('../../packages/framework/dist/runtime/streams/protocol');
 
+test('received STREAM snapshot excludes reserved metadata and keeps header control values', () => {
+  const received = new Map([
+    ['__zlink.a', 'internal'],
+    ['$zlink.b', 'control'],
+    ['$zlink.admission.ticket', 'ticket'],
+    ['zlink.x', 'application'],
+    ['__zlinkx', 'application']
+  ]);
+  const bytes = wire.encodeStreamWireHeader({
+    kind: wire.ZlinkStreamMessageKind.Send,
+    codec: wire.ZlinkStreamCodec.Raw,
+    flags: wire.ZlinkStreamHeaderFlags.HasMetadata,
+    name: 'Metadata',
+    metadata: received
+  });
+
+  const decoded = decodeStreamHeader(bytes);
+  assert.deepEqual([...decoded.metadata], [
+    ['zlink.x', 'application'],
+    ['__zlinkx', 'application']
+  ]);
+  assert.equal(decoded.admissionTicket, 'ticket');
+  assert.deepEqual([...wire.decodeStreamWireHeader(bytes).metadata], [...received]);
+});
+
 for (const [label, offset, value] of [
   ['unknown kind', 1, 255],
   ['unknown codec', 2, 255],

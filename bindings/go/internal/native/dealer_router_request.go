@@ -464,19 +464,20 @@ func submitManagedSend(
 	core *socketCore,
 	target *RoutingID,
 	parts []sendBuilderPart,
-) (SendSubmission, error) {
+	submission *sendSubmission,
+) error {
 	if err := contextError(ctx); err != nil {
-		return nil, err
+		return err
 	}
 	if core == nil || core.isClosed() {
-		return nil, newSubmitError(SubmitInvalidHandle, int(C.EFAULT))
+		return newSubmitError(SubmitInvalidHandle, int(C.EFAULT))
 	}
 	if target != nil && target.Size() == 0 {
-		return nil, newSubmitError(SubmitInvalidArgument, int(C.EINVAL))
+		return newSubmitError(SubmitInvalidArgument, int(C.EINVAL))
 	}
 
 	if len(parts) == 0 {
-		return nil, configInvalidArgumentError()
+		return configInvalidArgumentError()
 	}
 	var inline [C.ZLINK_GO_SEND_INLINE_PARTS]C.go_send_part_t
 	native := inline[:]
@@ -485,12 +486,12 @@ func submitManagedSend(
 	}
 	native = native[:len(parts)]
 	if err := prepareInitialSendParts(parts, native); err != nil {
-		return nil, err
+		return err
 	}
 	if err := contextError(ctx); err != nil {
 		closeInitialSendBytes(parts, native)
 		closeSendSources(parts, true)
-		return nil, err
+		return err
 	}
 	owner := core.completion
 	key := nextCompletionContext()
@@ -499,7 +500,7 @@ func submitManagedSend(
 		owner.mu.Unlock()
 		closeInitialSendBytes(parts, native)
 		closeSendSources(parts, true)
-		return nil, newSubmitError(SubmitInvalidState, int(C.ESHUTDOWN))
+		return newSubmitError(SubmitInvalidState, int(C.ESHUTDOWN))
 	}
 	if owner.inflightSends == nil {
 		owner.inflightSends = make(map[uintptr]*earlyWritableRecord)
@@ -507,12 +508,27 @@ func submitManagedSend(
 	owner.inflightSends[key] = nil
 	owner.mu.Unlock()
 	waitID, err := attemptInitialSend(core, target, key, parts, native)
+	return finishManagedSendAttempt(owner, core, target, key, parts, waitID, err, submission)
+}
+
+func finishManagedSendAttempt(
+	owner *completionOwner,
+	core *socketCore,
+	target *RoutingID,
+	key uintptr,
+	parts []sendBuilderPart,
+	waitID uint64,
+	err error,
+	submission *sendSubmission,
+) error {
 	if waitID == 0 {
 		owner.discardInitialSend(key)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return &sendSubmission{result: SubmitOK}, nil
+		submission.result = SubmitOK
+		submission.entry = nil
+		return nil
 	}
 	// Only a native wait token needs a completion entry. Publication joins any
 	// WRITABLE that the public drain received while this call was in flight, so
@@ -520,7 +536,7 @@ func submitManagedSend(
 	send, err := stageSendRetry(core, target, parts)
 	if err != nil {
 		closeSendSources(parts, true)
-		return nil, publishUnstagedSendWait(owner, key, waitID, err)
+		return publishUnstagedSendWait(owner, key, waitID, err)
 	}
 	retry := new(sendRetryState)
 	*retry = send
@@ -530,11 +546,13 @@ func submitManagedSend(
 		entry.abandonSendWait(err)
 		send.payload.close()
 		entry.attemptMu.Unlock()
-		return nil, err
+		return err
 	}
 	send.payload.takeSourceOwnership()
 	entry.attemptMu.Unlock()
-	return &sendSubmission{result: SubmitBackpressured, entry: entry}, nil
+	submission.result = SubmitBackpressured
+	submission.entry = entry
+	return nil
 }
 
 func submitCompletionRequest(

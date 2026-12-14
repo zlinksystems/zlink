@@ -1185,8 +1185,9 @@ test('Host Draining publishes weights only for locally registered server channel
 });
 
 test('Shutdown deadline includes final owned resource cleanup', async (t) => {
-  let nowMs = 0;
-  t.mock.method(performance, 'now', () => nowMs);
+  const deadlineMs = 50;
+  let nowMs = Date.now();
+  t.mock.method(Date, 'now', () => nowMs);
   const { host } = createTopologyHost({
     registration: internal.createFrameworkRegistration()
   });
@@ -1194,9 +1195,9 @@ test('Shutdown deadline includes final owned resource cleanup', async (t) => {
   const disposeContext = host.context.dispose.bind(host.context);
   host.context.dispose = async () => {
     await disposeContext();
-    nowMs += 51;
+    nowMs += deadlineMs;
   };
-  const result = await host.shutdown({ deadlineMs: 50 });
+  const result = await host.shutdown({ deadlineMs });
   assert.equal(result.outcome, framework.ZLinkFrameworkTerminationOutcome.ForceStopped);
   assert.equal(result.reason, framework.ZLinkFrameworkTerminationReason.DeadlineExceeded);
 });

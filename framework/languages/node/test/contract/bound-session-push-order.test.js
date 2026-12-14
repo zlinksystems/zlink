@@ -145,9 +145,13 @@ test('remote push without a current binding is dropped and traced once', async (
 });
 
 for (const generation of [1n, 2n]) {
-  test(`public local native push is unavailable with missing delivery for generation ${generation}`, async () => {
+  test(`public local native push is unavailable and traced once with missing delivery for generation ${generation}`, async () => {
     const nodeRid = 'local-owner';
     const mesh = new ServiceStatefulRuntime({ setServiceIngress() {} }, nodeRid, 1n);
+    const events = [];
+    mesh.setDispatchErrorReporter({
+      flow: { begin: () => ({ trace: (event) => events.push(event) }) }
+    }, 'mesh');
     try {
       const actor = mesh.createActor('actor').ref;
       // Keep the Actor owner's selection while the local Session delivery is absent.
@@ -163,7 +167,11 @@ for (const generation of [1n, 2n]) {
       });
       const node = meshActorSessionNodeAdapter({
         sendActorBoundSession: (target, expected, parts) =>
-          mesh.sendBoundSession(target, expected, parts)
+          mesh.sendBoundSession(target, expected, {
+            packetName: 'push',
+            contentType: 'application/octet-stream',
+            payload: parts[0].data()
+          })
       });
       const service = new ZLinkBoundSessionService(
         new ZLinkActorSessionBindingRegistry(),
@@ -183,6 +191,16 @@ for (const generation of [1n, 2n]) {
         name: ZLinkFrameworkException.name,
         kind: ZLinkFrameworkErrorKind.Unavailable
       });
+      assert.deepEqual(events, [{
+        outcome: 'dropped',
+        surface: 'streamSession',
+        messageKind: 'send',
+        packetName: 'push',
+        meshName: 'mesh',
+        sourceRid: nodeRid,
+        actorId: actor.actorId,
+        errorReason: 'stale_target'
+      }]);
     } finally {
       mesh.close();
     }
@@ -390,6 +408,10 @@ test('a bound push still waiting in the Session FIFO fails after binding replace
   const entered = deferred();
   const release = deferred();
   const calls = [];
+  const events = [];
+  mesh.setDispatchErrorReporter({
+    flow: { begin: () => ({ trace: (event) => events.push(event) }) }
+  }, 'mesh');
   try {
     const actor = mesh.createActor('actor').ref;
     const bind = async (rid) => {
@@ -423,6 +445,9 @@ test('a bound push still waiting in the Session FIFO fails after binding replace
     assert.equal(await first, SubmitResult.Ok);
     assert.equal(await waiting, SubmitResult.NotConnected);
     assert.deepEqual(calls, [['first-session', 'first'], ['replacement-session', 'replacement']]);
+    assert.deepEqual(events.map(({ packetName, errorReason }) => [packetName, errorReason]), [
+      ['waiting', 'stale_target']
+    ]);
   } finally {
     release.resolve();
     mesh.close();

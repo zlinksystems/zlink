@@ -1239,40 +1239,56 @@ internal sealed class ZLinkActorRuntimeState(
 
     internal bool TryGetBoundSessionForOutbound(out ZLinkActorBoundSession session)
     {
-        var result = RunState(() =>
-        {
-            // After the target authority commits, _boundSession keeps the
-            // source projection until the target has submitted the one-way
-            // Session route update (relocation flow §4.6; no reply follows).
-            // Outbound pushes in that interval use the committed target
-            // projection; otherwise the first target push is fenced as a
-            // stale source push.
-            if (
-                _pendingSessionRoute is
-                { TargetActor: not null, TargetAuthorityOwnerGeneration: > 0 } pending
-            )
-            {
-                return (true, CreateCommittedRelocationSession(pending));
-            }
-            if (_boundSession is { } current)
-            {
-                return (true, current);
-            }
-            return (false, default(ZLinkActorBoundSession));
-        });
-        session = result.Item2;
-        return result.Item1;
+        var (route, _) = ResolveBoundSessionPush(close: false);
+        session = route.GetValueOrDefault();
+        return route.HasValue;
     }
 
-    // A retired native ref remains here until native cleanup completes or a replacement is installed.
-    // A current or staged session binding can still identify the logical Actor across relocation.
-    internal bool IsBoundSessionActorKnown() =>
+    private ZLinkActorBoundSession? GetBoundSessionForOutboundOnLane()
+    {
+        // A committed target can push before its staged route is promoted.
+        if (
+            _pendingSessionRoute is
+            { TargetActor: not null, TargetAuthorityOwnerGeneration: > 0 } pending
+        )
+            return CreateCommittedRelocationSession(pending);
+        return _boundSession;
+    }
+
+    internal (
+        ZLinkActorBoundSession? Route,
+        ZLinkFrameworkErrorKind Failure
+    ) ResolveBoundSessionPush(bool close) =>
         RunState(() =>
+        {
+            var route = close ? _boundSession : GetBoundSessionForOutboundOnLane();
+            var failure = BoundSessionPushFailureOnLane(route.HasValue);
+            return (failure.HasValue ? null : route, failure.GetValueOrDefault());
+        });
+
+    internal ZLinkFrameworkErrorKind? BoundSessionPushFailure() =>
+        RunState(() => BoundSessionPushFailureOnLane(hasRoute: false));
+
+    private ZLinkFrameworkErrorKind? BoundSessionPushFailureOnLane(bool hasRoute)
+    {
+        if (Handoff.IsSourceRetired)
+            return ZLinkFrameworkErrorKind.Unavailable;
+        if (hasRoute)
+            return null;
+        if (
+            (ZLinkObjectExecutionStatus)Volatile.Read(ref _contextInvalidated)
+            == ZLinkObjectExecutionStatus.OwnershipLost
+        )
+            return ZLinkFrameworkErrorKind.Unavailable;
+        return
             NativeActorRef is not null
             || RetiredLocalActorRef is not null
+            || Actor is not null
             || _boundSession is not null
             || _pendingSessionRoute is not null
-        );
+            ? ZLinkFrameworkErrorKind.InvalidOperation
+            : ZLinkFrameworkErrorKind.NotFound;
+    }
 
     internal bool TryGetBoundSessionForInbound(out ZLinkActorBoundSession session)
     {
