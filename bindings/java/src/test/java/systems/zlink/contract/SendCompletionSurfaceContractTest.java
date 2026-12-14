@@ -29,6 +29,10 @@ final class SendCompletionSurfaceContractTest {
         assertEquals(systems.zlink.contracts.messaging.SendOperation.class,
             StreamSocket.class.getMethod("send",
                 systems.zlink.contracts.core.RoutingId.class).getReturnType());
+        assertEquals(void.class,
+            StreamSocket.class.getMethod("sendUnreliable",
+                systems.zlink.contracts.core.RoutingId.class, int.class, int.class,
+                byte[].class, byte[].class).getReturnType());
         assertEquals(SendSubmission.class,
             SendSubmitOperation.class.getMethod("submit").getReturnType());
         assertEquals(void.class,

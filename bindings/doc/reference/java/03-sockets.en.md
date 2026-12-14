@@ -284,6 +284,7 @@ try (StreamSocket stream = context.createStreamSocket()) {
 | `bind(String)` / `unbind(String)` | starts/stops listening on an address — **no `connect`/`disconnect`/`disconnectRid` on this interface**, unlike every other socket type above |
 | `setRoutingId(RoutingId)` / `getRoutingId()` | assigns/reads this socket's own routing id, observed by peers on connect |
 | `send(RoutingId)` | starts the shared `SendOperation`, addressed to that peer |
+| `void sendUnreliable(RoutingId rid, int channel, int bindingGeneration, byte[] header, byte[] payload)` | queues an unreliable packet and throws `ZlinkSubmitException` if submission fails |
 | `recv(Received result, RecvFlags flags)` | pulls the next raw record in RAW mode |
 | `recvPacket(StreamPacket result, RecvFlags flags)` | pulls one caller-owned header/body packet in PACKET mode |
 | `options()` | `recvMode(StreamRecvMode)` selects RAW or PACKET before bind/connect; `notifyEnabled()`/`notify(boolean)` applies to RAW mode |

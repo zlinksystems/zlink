@@ -24,16 +24,16 @@ public final class FrameworkStreamOperations {
             RoutingId routingId,
             List<Message> parts,
             Duration timeout);
-        default boolean sendUnreliable(
+        default void sendUnreliable(
             StreamSocket socket, RoutingId routingId, int channel, int generation,
             int headerLength, ByteBuffer body) {
-            return nativeAccess().unreliable().send(
+            nativeAccess().unreliable().send(
                 socket, routingId, channel, generation, headerLength, body);
         }
     }
 
     public interface UnreliableAccess {
-        boolean send(StreamSocket socket, RoutingId routingId, int channel, int generation,
+        void send(StreamSocket socket, RoutingId routingId, int channel, int generation,
                      int headerLength, ByteBuffer body);
     }
 

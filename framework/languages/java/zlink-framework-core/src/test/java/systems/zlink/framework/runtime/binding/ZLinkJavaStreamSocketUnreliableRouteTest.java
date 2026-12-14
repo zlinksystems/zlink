@@ -66,7 +66,7 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
         }
 
         @Override
-        public boolean sendUnreliable(
+        public void sendUnreliable(
                 StreamSocket socket,
                 RoutingId rid,
                 int channel,
@@ -81,7 +81,7 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
                             generation,
                             java.util.Arrays.copyOf(bytes, headerLength),
                             java.util.Arrays.copyOfRange(bytes, headerLength, bytes.length)));
-            return accept;
+            if (!accept) throw new ZlinkSubmitException(SubmitResult.NOT_SUPPORTED);
         }
     }
 

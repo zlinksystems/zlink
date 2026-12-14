@@ -298,6 +298,7 @@ try (StreamSocket stream = context.createStreamSocket()) {
 | `bind(String)` / `unbind(String)` | 주소에서 listen을 시작/중단 — **다른 모든 socket type과 달리 이 interface엔 `connect`/`disconnect`/`disconnectRid`가 없다** |
 | `setRoutingId(RoutingId)` / `getRoutingId()` | 이 socket 자신의 routing id를 지정/조회, peer가 connect 시 관찰 |
 | `send(RoutingId)` | 공유 `SendOperation`을 그 peer로 향해 시작 |
+| `void sendUnreliable(RoutingId rid, int channel, int bindingGeneration, byte[] header, byte[] payload)` | 비신뢰 packet을 큐에 넣는다. 제출이 실패하면 `ZlinkSubmitException`를 던진다. |
 | `recv(Received result, RecvFlags flags)` | RAW mode에서 다음 raw record pull |
 | `recvPacket(StreamPacket result, RecvFlags flags)` | PACKET mode에서 caller-owned header/body packet 하나 pull |
 | `options()` | `recvMode(StreamRecvMode)`로 bind/connect 전에 RAW/PACKET 선택; `notifyEnabled()`/`notify(boolean)`은 RAW mode에 적용 |

@@ -141,7 +141,7 @@ final class NativeStreamSocket extends NativeSocketBase implements StreamSocket 
     }
 
     @Override
-    public boolean sendUnreliable(
+    public void sendUnreliable(
             RoutingId rid, int channel, int bindingGeneration, byte[] header, byte[] payload) {
         Objects.requireNonNull(rid, "rid");
         Objects.requireNonNull(header, "header");
@@ -156,13 +156,8 @@ final class NativeStreamSocket extends NativeSocketBase implements StreamSocket 
             ? scratch.body : Arena.ofAuto().allocate(length);
         MemorySegment.copy(MemorySegment.ofArray(header), 0, body, 0, header.length);
         MemorySegment.copy(MemorySegment.ofArray(payload), 0, body, header.length, payload.length);
-        boolean accepted = sendUnreliable(
-            rid, channel, bindingGeneration, header.length, body.asSlice(0, length));
-        // Retain larger buffers only when Core accepts that size.
-        if (accepted) {
-            scratch.body = body;
-        }
-        return accepted;
+        sendUnreliable(rid, channel, bindingGeneration, header.length, body.asSlice(0, length));
+        scratch.body = body;
     }
 
     private static void validateUnreliableFields(int channel, int bindingGeneration, int headerLength) {
@@ -172,13 +167,13 @@ final class NativeStreamSocket extends NativeSocketBase implements StreamSocket 
         }
     }
 
-    private boolean sendUnreliable(
+    private void sendUnreliable(
             RoutingId rid, int channel, int bindingGeneration, int headerLength, ByteBuffer body) {
         validateUnreliableFields(channel, bindingGeneration, headerLength);
-        return sendUnreliable(rid, channel, bindingGeneration, headerLength, MemorySegment.ofBuffer(body));
+        sendUnreliable(rid, channel, bindingGeneration, headerLength, MemorySegment.ofBuffer(body));
     }
 
-    private boolean sendUnreliable(
+    private void sendUnreliable(
             RoutingId rid, int channel, int bindingGeneration, int headerLength, MemorySegment body) {
         MemorySegment target = UNRELIABLE_SEND.get().target;
         NativeRoutingIds.write(target, rid);
@@ -187,11 +182,9 @@ final class NativeStreamSocket extends NativeSocketBase implements StreamSocket 
             int result = Native.streamSendUnreliable(
                 runtime().handle(), target, channel, bindingGeneration,
                 headerLength, body, body.byteSize());
-            if (result == SubmitResult.NOT_SUPPORTED.value()) return false;
             if (result != SubmitResult.OK.value()) {
                 throw NativeSubmitErrors.submitException(result, Native.errno());
             }
-            return true;
         } finally {
             runtime().socketCore().releaseNativeCall();
         }

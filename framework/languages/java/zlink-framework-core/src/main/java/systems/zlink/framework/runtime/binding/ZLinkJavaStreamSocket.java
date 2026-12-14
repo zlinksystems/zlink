@@ -764,25 +764,19 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                 throw new ZlinkSubmitException(SubmitResult.TERMINATED);
             }
             ByteBuffer bytes = frame.dataBuffer();
-            if (streamAdmission.sendUnreliable(
+            streamAdmission.sendUnreliable(
                     socket,
                     rid,
                     channel,
                     generation,
                     ZLinkStreamFrameCodec.requireHeaderLength(bytes),
-                    ZLinkStreamFrameCodec.packetBody(bytes))) {
-                frame.close();
-                return CompletableFuture.completedFuture(null);
-            }
-        } catch (RuntimeException | Error failure) {
-            frame.close();
-            if (failure instanceof Error error) throw error;
+                    ZLinkStreamFrameCodec.packetBody(bytes));
+            return CompletableFuture.completedFuture(null);
+        } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
+        } finally {
+            frame.close();
         }
-        // Core accepts unreliable sends on every STREAM route it can queue for; there is no
-        // reliable fallback. A refusal is the caller's failure.
-        frame.close();
-        return CompletableFuture.failedFuture(new ZlinkSubmitException(SubmitResult.NOT_SUPPORTED));
     }
 
     @Override

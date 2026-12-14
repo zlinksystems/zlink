@@ -91,7 +91,7 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
     void unreliableOnAByteStreamRouteNeverLowersToReliable() throws Exception {
         var unreliableSubmissions = new AtomicInteger();
         var reliableSubmissions = new AtomicInteger();
-        var result = new AtomicReference<SubmitResult>(SubmitResult.NOT_SUPPORTED);
+        var result = new AtomicReference<SubmitResult>(SubmitResult.INVALID_ARGUMENT);
         var routingId = RoutingId.from("peer");
         try (var context = Zlink.createContext();
                 var nativeSocket = context.createStreamSocket();
@@ -124,7 +124,7 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                         }
 
                         @Override
-                        public boolean sendUnreliable(
+                        public void sendUnreliable(
                                 StreamSocket unused,
                                 RoutingId rid,
                                 int channel,
@@ -144,9 +144,8 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                             .actorSlot()
                                             .orElseThrow());
                             assertEquals(payload.dataBuffer(), body);
-                            if (result.get() == SubmitResult.NOT_SUPPORTED) return false;
-                            if (result.get() == SubmitResult.OK) return true;
-                            throw new ZlinkSubmitException(result.get());
+                            var outcome = result.get();
+                            if (outcome != SubmitResult.OK) throw new ZlinkSubmitException(outcome);
                         }
                     };
             try (var stream = new ZLinkJavaStreamSocket(socket, new ZLinkStateLane(), admission)) {
@@ -168,7 +167,7 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                 ExecutionException.class,
                                 () -> refused.toCompletableFuture().get(5, TimeUnit.SECONDS));
                 assertEquals(
-                        SubmitResult.NOT_SUPPORTED,
+                        SubmitResult.INVALID_ARGUMENT,
                         ((ZlinkSubmitException) refusal.getCause()).getResult());
                 assertEquals(0, reliableSubmissions.get());
                 result.set(SubmitResult.OK);
@@ -397,7 +396,7 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                     }
 
                                     @Override
-                                    public boolean sendUnreliable(
+                                    public void sendUnreliable(
                                             StreamSocket socket,
                                             RoutingId route,
                                             int channel,
@@ -405,7 +404,6 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                             int headerLength,
                                             ByteBuffer body) {
                                         udpAdmissions.incrementAndGet();
-                                        return true;
                                     }
                                 });
                 var payload = Message.from("payload")) {
@@ -461,7 +459,7 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                     }
 
                     @Override
-                    public boolean sendUnreliable(
+                    public void sendUnreliable(
                             StreamSocket socket,
                             RoutingId route,
                             int channel,
@@ -481,7 +479,8 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                         Arrays.copyOfRange(bytes, 0, headerLength),
                                         Arrays.copyOfRange(bytes, headerLength, bytes.length)));
                         udpSubmissions.incrementAndGet();
-                        return udpAccepted;
+                        if (!udpAccepted)
+                            throw new ZlinkSubmitException(SubmitResult.INVALID_ARGUMENT);
                     }
                 };
         try (var context = Zlink.createContext();
@@ -512,7 +511,7 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                                         .toCompletableFuture()
                                                         .get(5, TimeUnit.SECONDS));
                         assertEquals(
-                                SubmitResult.NOT_SUPPORTED,
+                                SubmitResult.INVALID_ARGUMENT,
                                 ((ZlinkSubmitException) refusal.getCause()).getResult());
                     }
                 }
