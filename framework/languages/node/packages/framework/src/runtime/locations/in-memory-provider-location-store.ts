@@ -139,10 +139,12 @@ export class ZLinkInMemoryProviderLocationStore implements ZLinkLocationStore {
       snapshot = {
         storeNow: storeNow.getTime(),
         items: [...this.values.entries()]
-          .filter(([key]) => key.startsWith(request.prefix))
-          .map(([key, value]) => ({ key: storeKey(key), value }))
-          .filter((item) => this.liveValue(item.key.value, storeNow) !== undefined)
-          .sort((left, right) => left.key.value.localeCompare(right.key.value))
+          .filter(
+            ([key]) => key.startsWith(request.prefix) && this.liveValue(key, storeNow) !== undefined
+          )
+          .map(([key, value]) => ({ key, value, keyBytes: Buffer.from(key, 'utf8') }))
+          .sort((left, right) => Buffer.compare(left.keyBytes, right.keyBytes))
+          .map(({ key, value }) => ({ key: storeKey(key), value }))
       };
       this.scans.set(snapshotId, snapshot);
     } else {
