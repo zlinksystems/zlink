@@ -130,26 +130,15 @@ class in_memory_location_store_t final : public location_store_t
             std::uint64_t snapshot_id = 0;
             std::size_t offset = 0;
             if (request.cursor) {
-                const auto first_separator = request.cursor->value.find (':');
-                const auto second_separator =
-                  first_separator == std::string::npos
-                    ? std::string::npos
-                    : request.cursor->value.find (':', first_separator + 1);
-                if (first_separator == std::string::npos || second_separator == std::string::npos)
+                std::uint64_t cursor_epoch = 0;
+                std::uint64_t cursor_snapshot = 0;
+                std::uint64_t cursor_offset = 0;
+                if (!location_store_limits::parse_scan_cursor (request.cursor->value, cursor_epoch,
+                                                               cursor_snapshot, cursor_offset)
+                    || cursor_epoch != _scan_epoch)
                     return completed<store_scan_result_t> (store_scan_expired_t{});
-                try {
-                    const auto epoch =
-                      std::stoull (request.cursor->value.substr (0, first_separator));
-                    if (epoch != _scan_epoch)
-                        return completed<store_scan_result_t> (store_scan_expired_t{});
-                    snapshot_id = std::stoull (request.cursor->value.substr (
-                      first_separator + 1, second_separator - first_separator - 1));
-                    offset = static_cast<std::size_t> (
-                      std::stoull (request.cursor->value.substr (second_separator + 1)));
-                }
-                catch (...) {
-                    return completed<store_scan_result_t> (store_scan_expired_t{});
-                }
+                snapshot_id = cursor_snapshot;
+                offset = static_cast<std::size_t> (cursor_offset);
             } else {
                 if (_snapshots.size () >= max_scan_snapshots)
                     _snapshots.erase (_snapshots.begin ());
