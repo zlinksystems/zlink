@@ -996,7 +996,7 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
-    public async Task Bound_push_rejects_retained_native_binding_without_a_current_actor_ref()
+    public async Task Bound_push_is_unavailable_while_the_retained_native_binding_has_no_actor_ref()
     {
         var node = new CapturingSpotNode();
         var (runtime, actor) = await CreateStartedRuntimeAsync(node);
@@ -1017,7 +1017,7 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             Assert.Equal(0, node.BoundSessionSendAttempts);
             Assert.Empty(node.BoundSessionReplies);
-            Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, failure.Kind);
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
         }
         finally
         {
