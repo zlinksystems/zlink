@@ -395,13 +395,14 @@ jobs:
           Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors |
             ConvertTo-Json | Set-Content "$artifact/runner-cpu.json"
           function Read-BenchRows($rows, $kind, $columns) {
-            $header = @($rows | Where-Object { $_ -like "$kind,cycle,*" })
+            $table = $rows | Where-Object { $_ -like "$kind,*" }
+            $header = @($table | Where-Object { ($_ -split ',') -contains 'cycle' })
             if ($header.Count -ne 1) { throw "Invalid $kind header" }
             $names = $header[0] -split ','
             foreach ($column in $columns) {
               if ($column -notin $names) { throw "$kind column is missing: $column" }
             }
-            $rows | Where-Object { $_ -match "^$kind,\d+," } | ConvertFrom-Csv -Header $names
+            $table | Where-Object { $_ -ne $header[0] } | ConvertFrom-Csv -Header $names
           }
 
           foreach ($scenario in @('handshake', 'pause-both')) {
