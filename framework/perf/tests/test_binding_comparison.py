@@ -97,6 +97,7 @@ class BindingComparisonTests(unittest.TestCase):
                 with self.subTest(language=language, mode=mode), tempfile.TemporaryDirectory() as folder:
                     args, build = self.args(language, mode, folder)
                     artifact = Path(folder) / "result.json.artifact.json"
+                    metrics = {"load.inflight.max": "2", "load.inflight.mean": 1.75}
                     observation = {
                         "mode": mode, "payloadSize": 1024, "concurrency": 2,
                         "warmupSeconds": 2, "durationSeconds": 5,
@@ -106,6 +107,7 @@ class BindingComparisonTests(unittest.TestCase):
                         "completionBoundary": "send-admission" if mode == "send" else "typed-echo",
                         "peakInFlight": 2, "loadedAddonFile": str(args.binary),
                         "sendHwmBytes": 65536,
+                        "metrics": metrics,
                         **self.PEER_METRICS,
                     }
                     artifact.write_text(json.dumps(observation))
@@ -113,9 +115,10 @@ class BindingComparisonTests(unittest.TestCase):
                     result = driver.result_from_artifact(
                         args, ["comparison"], artifact, verified)
                     args.output.write_text(json.dumps(result))
-                    read_binding_result(args.output, language, mode, {
+                    imported = read_binding_result(args.output, language, mode, {
                         "payloadSize": 1024, "logicalStreams": 2,
                         "warmupSeconds": 2, "durationSeconds": 5})
+                    self.assertEqual(imported["observation"]["metrics"], metrics)
                     wrong = dict(result)
                     wrong["completionBoundary"] = "typed-echo" if mode == "send" else "send-admission"
                     args.output.write_text(json.dumps(wrong))
@@ -168,6 +171,7 @@ class BindingComparisonTests(unittest.TestCase):
                             driver.result_from_artifact(args, ["comparison"], artifact, build)
                     artifact.write_text(json.dumps(observation))
                     result = driver.result_from_artifact(args, ["comparison"], artifact, build)
+                    self.assertNotIn("metrics", result)
                     self.assertEqual(result["sendHwmBytes"], 65536)
                     self.assertEqual(result["provenance"]["artifactSha256"], driver.sha256(artifact))
                     self.assertEqual(result["provenance"]["binarySha256"], driver.sha256(args.binary))

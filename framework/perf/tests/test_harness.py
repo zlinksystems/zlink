@@ -283,6 +283,8 @@ class HarnessTests(unittest.TestCase):
                        "messages.timeout": "0", "messages.cancelled": "0", "messages.inflightAtEnd": "0",
                        "errors.byKind": {}, "errors.harness": {}, "errors.language": {},
                        "throughput.messagesPerSec": 0.2, "throughput.megabytesPerSec": 0.2 * 1024 / 1048576}
+            inflight = {"load.inflight.max": "8", "load.inflight.mean": 7.5}
+            metrics.update(inflight)
             for direction in ("request", "send", "reply", "event"):
                 metrics["applicationMessages." + direction] = "1" if direction == "send" else "0"
                 metrics["applicationPayloadBytes." + direction] = "1024" if direction == "send" else "0"
@@ -297,8 +299,10 @@ class HarnessTests(unittest.TestCase):
                                    ["server-channel-0.json"], binding=imported)
             self.assertEqual([call.args[0].name for call in writes.call_args_list],
                              ["result.json", "summary.json"])
-            self.assertEqual(json.loads((root / "result.json").read_text())["bindingComparison"],
-                             result["bindingComparison"])
+            written = json.loads((root / "result.json").read_text())
+            self.assertEqual(written["bindingComparison"], result["bindingComparison"])
+            for key, value in inflight.items():
+                self.assertEqual(written["metrics"][key], value)
             self.assertEqual(json.loads((root / "summary.json").read_text())["bindingComparison"],
                              result["bindingComparison"])
             self.assertEqual((root / "summary.txt").read_text().count("bindingRatio="), 1)
