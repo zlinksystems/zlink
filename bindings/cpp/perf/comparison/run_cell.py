@@ -8,7 +8,7 @@ import shlex
 import subprocess
 
 
-def result_from_artifact(args, command, artifact_path, binary_sha256, source_commit):
+def result_from_artifact(args, command, artifact_path, build):
     raw = artifact_path.read_bytes()
     observation = json.loads(raw)
     if observation["errors"] or observation["completed"] <= 0:
@@ -27,7 +27,10 @@ def result_from_artifact(args, command, artifact_path, binary_sha256, source_com
         "operationsPerSecond": observation["completed"] / args.duration_seconds,
         "provenance": {"command": command, "sourceFile": str(artifact_path.resolve()),
                        "artifactSha256": hashlib.sha256(raw).hexdigest(),
-                       "binarySha256": binary_sha256, "sourceCommit": source_commit},
+                       "binarySha256": build["binarySha256"],
+                       "sourceCommit": build["sourceCommit"],
+                       "sourceDirty": build["sourceDirty"]},
+        "sendHwmBytes": observation["sendHwmBytes"],
     }
 
 
@@ -46,13 +49,17 @@ def parse_args(argv=None):
     return args
 
 
+def read_build_provenance(binary):
+    build = json.loads(binary.with_name(binary.name + ".build.json").read_text())
+    if build["binarySha256"] != hashlib.sha256(binary.read_bytes()).hexdigest():
+        raise ValueError("build provenance does not match the executable")
+    return build
+
+
 def main(argv=None):
     args = parse_args(argv)
     binary = args.binary.resolve(strict=True)
-    binary_sha256 = hashlib.sha256(binary.read_bytes()).hexdigest()
-    source_commit = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[4],
-        text=True).strip()
+    build = read_build_provenance(binary)
     command = [str(binary), args.mode, str(args.payload_size), str(args.concurrency),
                str(args.warmup_seconds), str(args.duration_seconds)]
     artifact = args.output.with_name(args.output.name + ".artifact.json")
@@ -61,8 +68,7 @@ def main(argv=None):
         raise FileExistsError("comparison output or original artifact already exists")
     with artifact.open("xb") as file:
         subprocess.run(command, stdout=file, check=True)
-    result = result_from_artifact(args, shlex.join(command), artifact,
-                                  binary_sha256, source_commit)
+    result = result_from_artifact(args, shlex.join(command), artifact, build)
     with args.output.open("x", encoding="utf-8") as file:
         file.write(json.dumps(result, indent=2) + "\n")
 

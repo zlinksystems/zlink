@@ -69,9 +69,8 @@ int positive_int (const char *value, bool allow_zero)
     return number;
 }
 
-// The peer has no binding runtime, JSON work, or reply traffic in send mode.
-// In request mode it echoes the typed request fields through the same frame.
-int raw_peer (int port, bool request_mode, int lifetime_ms)
+// The peer validates frames in both modes and echoes typed requests in request mode.
+int raw_peer (int port, bool request_mode, int payload_size, int lifetime_ms)
 {
     const auto settings = perf::multi::resolve_multi_bench_settings ();
     const auto connect_deadline =
@@ -102,20 +101,26 @@ int raw_peer (int port, bool request_mode, int lifetime_ms)
     std::string received;
     std::string outbound;
     size_t offset = 0;
+    bool failed = false;
+    const std::string expected_payload = payload_pattern (payload_size);
     while (clock_t::now () < deadline) {
         pollfd item{fd, static_cast<short> (POLLIN | (!outbound.empty () ? POLLOUT : 0)), 0};
         const int ready = ::poll (&item, 1, perf::multi::stream_poll_interval.count ());
-        if (ready < 0 || (item.revents & (POLLERR | POLLNVAL)))
+        if (ready < 0 || (item.revents & (POLLERR | POLLNVAL))) {
+            failed = true;
             break;
+        }
         if (item.revents & POLLIN) {
             char buffer[65536]; // Raw read buffer; frame size is validated below.
             const ssize_t size = ::recv (fd, buffer, sizeof buffer, MSG_DONTWAIT);
             if (size == 0)
                 break;
             if (size < 0) {
-                if (errno != EAGAIN && errno != EWOULDBLOCK)
+                if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                    failed = true;
                     break;
-            } else if (request_mode) {
+                }
+            } else {
                 received.append (buffer, static_cast<size_t> (size));
                 while (received.size () >= 6) {
                     if (received[0] || received[1])
@@ -130,6 +135,19 @@ int raw_peer (int port, bool request_mode, int lifetime_ms)
                         break;
                     const json request = json::parse (received.substr (6, length));
                     received.erase (0, 6 + length);
+                    if (request == json{{"stop", true}}) {
+                        ::close (fd);
+                        return received.empty () ? 0 : 2;
+                    }
+                    if (request.at ("runId") != "binding-cpp"
+                        || request.at ("payload") != expected_payload
+                        || request.at ("clockDomainId") != "binding-cpp-steady"
+                        || request.at ("clientId").get<int> () < 0
+                        || request.at ("sequence").get<std::string> ().empty ()
+                        || request.at ("correlationId").get<std::string> ().empty ())
+                        return 2;
+                    if (!request_mode)
+                        continue;
                     const json reply = {{"runId", request.at ("runId")},
                                         {"cellId", request.at ("cellId")},
                                         {"resetSeq", request.at ("resetSeq")},
@@ -158,12 +176,21 @@ int raw_peer (int port, bool request_mode, int lifetime_ms)
                     outbound.clear ();
                     offset = 0;
                 }
-            } else if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+            } else if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+                failed = true;
                 break;
+            }
         }
     }
     ::close (fd);
-    return 0;
+    return !failed && received.empty () && clock_t::now () < deadline ? 0 : 2;
+}
+
+void stop_and_reap_peer (pid_t peer_pid)
+{
+    (void) ::kill (peer_pid, SIGTERM);
+    int status = 0;
+    (void) ::waitpid (peer_pid, &status, 0);
 }
 
 struct run_state_t
@@ -284,10 +311,6 @@ int run (const char *self,
     options.linger (std::chrono::milliseconds (0));
     if (!perf::multi::recalculate_auto_hwm (context))
         throw std::runtime_error ("STREAM auto HWM setup failed");
-    // One operation per logical stream may await admission; no 1000-packet
-    // route cap is applied to the 10000-stream Framework cell.
-    options.send_hwm (zlink::byte_count_t::bytes (static_cast<uint64_t> (concurrency)
-                                                  * static_cast<uint64_t> (payload_size * 2)));
     perf::multi::connect_monitor_t monitor;
     if (!perf::multi::open_connect_monitor (client, settings.monitor_hwm, monitor))
         throw std::runtime_error ("STREAM monitor failed");
@@ -298,24 +321,25 @@ int run (const char *self,
       std::to_string ((warmup + duration) * 1000 + settings.connect_ready_timeout_ms
                       + settings.send_drain_timeout_ms);
     const std::string peer_mode = mode == "request" ? "request" : "send";
+    const std::string peer_payload_size = std::to_string (payload_size);
     char *const peer_args[] = {const_cast<char *> (self),
                                const_cast<char *> ("--peer"),
                                const_cast<char *> (port.c_str ()),
                                const_cast<char *> (peer_mode.c_str ()),
+                               const_cast<char *> (peer_payload_size.c_str ()),
                                const_cast<char *> (lifetime.c_str ()),
                                nullptr};
     pid_t peer_pid = 0;
     if (posix_spawn (&peer_pid, self, nullptr, nullptr, peer_args, environ) != 0)
         throw std::runtime_error ("raw peer spawn failed");
-    int peer_status = 0;
+    bool peer_reaped = false;
     try {
         if (!perf::multi::wait_connect_ready_count (monitor, 1, settings.connect_ready_timeout_ms))
             throw std::runtime_error ("raw peer connection not ready");
         perf::multi::close_connect_monitor (monitor);
         if (!perf::multi::recalculate_auto_hwm (context))
             throw std::runtime_error ("STREAM auto HWM refresh failed");
-        options.send_hwm (zlink::byte_count_t::bytes (static_cast<uint64_t> (concurrency)
-                                                      * static_cast<uint64_t> (payload_size * 2)));
+        const uint64_t send_hwm_bytes = options.send_hwm ().bytes ();
         run_state_t state (client);
         const auto route_deadline =
           clock_t::now () + std::chrono::milliseconds (settings.connect_ready_timeout_ms);
@@ -344,10 +368,13 @@ int run (const char *self,
         for (int stream = 0; stream < concurrency; ++stream)
             submit (&state, stream);
         while (ticks () < drain_deadline) {
-            state.ready_queue.run_ready_round (static_cast<size_t> (concurrency));
+            const auto completed =
+              state.ready_queue.run_ready_round (static_cast<size_t> (concurrency));
             if (ticks () >= state.measure_end && state.active == 0
                 && (mode == "send" || state.outstanding.empty ()))
                 break;
+            if (completed != 0)
+                continue;
             zlink::poll_event_t event;
             try {
                 if (poller.wait (&event, 1, perf::multi::stream_poll_interval) == 0)
@@ -376,6 +403,24 @@ int run (const char *self,
             ++state.errors;
         }
         poller.close ();
+        // Never destroy a socket while a suspended admission still owns it.
+        if (state.active) {
+            stop_and_reap_peer (peer_pid);
+            std::_Exit (1);
+        }
+        options.send_timeout (std::chrono::milliseconds (settings.send_drain_timeout_ms));
+        auto stop_frame = perf::multi::stream_frame (json{{"stop", true}}.dump ());
+        if (!stop_frame.valid ())
+            throw std::runtime_error ("stop frame allocation failed");
+        client.send (*state.route).message (stop_frame).submit ();
+        int peer_exit_status = 0;
+        const bool peer_ok = ::waitpid (peer_pid, &peer_exit_status, 0) == peer_pid
+                             && WIFEXITED (peer_exit_status) && WEXITSTATUS (peer_exit_status) == 0;
+        peer_reaped = true;
+        if (!peer_ok) {
+            state.first_error = "raw peer failed";
+            ++state.errors;
+        }
         const uint64_t count = mode == "send" ? state.send_count : state.request_count;
         const json artifact = {
           {"mode", mode},
@@ -387,34 +432,25 @@ int run (const char *self,
           {"warmupCompleted", state.warmup_count},
           {"errors", state.errors},
           {"firstError", state.first_error},
+          {"sendHwmBytes", send_hwm_bytes},
           {"completionBoundary", mode == "send" ? "send-admission" : "typed-echo"}};
         std::cout << artifact.dump (2) << std::endl;
-        // Never destroy a socket while a suspended admission still owns it.
-        if (state.active) {
-            ::kill (peer_pid, SIGTERM);
-            ::waitpid (peer_pid, nullptr, 0);
-            std::_Exit (1);
-        }
-        if (state.errors || !count)
-            peer_status = 1;
+        return state.errors || !count ? 1 : 0;
     }
     catch (...) {
-        ::kill (peer_pid, SIGTERM);
-        ::waitpid (peer_pid, nullptr, 0);
+        if (!peer_reaped)
+            stop_and_reap_peer (peer_pid);
         throw;
     }
-    ::kill (peer_pid, SIGTERM);
-    ::waitpid (peer_pid, nullptr, 0);
-    return peer_status;
 }
 } // namespace
 
 int main (int argc, char **argv)
 {
     try {
-        if (argc == 5 && std::string (argv[1]) == "--peer")
+        if (argc == 6 && std::string (argv[1]) == "--peer")
             return raw_peer (positive_int (argv[2], false), std::string (argv[3]) == "request",
-                             positive_int (argv[4], false));
+                             positive_int (argv[4], false), positive_int (argv[5], false));
         if (argc != 6)
             throw std::runtime_error (
               "usage: MODE PAYLOAD_SIZE CONCURRENCY WARMUP_SECONDS DURATION_SECONDS");

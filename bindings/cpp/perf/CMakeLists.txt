@@ -111,6 +111,7 @@ add_cpp_multi_server_bench(cpp_comp_src_stream_server
 configure_perf_target(cpp_comp_src_stream_server "multi")
 
 if(UNIX AND NOT APPLE)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
   find_package(nlohmann_json 3.11.3 CONFIG QUIET)
   if(NOT nlohmann_json_FOUND)
     include(FetchContent)
@@ -124,6 +125,10 @@ if(UNIX AND NOT APPLE)
   target_link_libraries(cpp_binding_stream_comparison PRIVATE nlohmann_json::nlohmann_json)
   set_target_properties(cpp_binding_stream_comparison PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  add_custom_command(TARGET cpp_binding_stream_comparison POST_BUILD
+    COMMAND "${Python3_EXECUTABLE}"
+      "${PERF_ROOT_DIR}/comparison/write_build_provenance.py"
+      "$<TARGET_FILE:cpp_binding_stream_comparison>" "${ZLINK_REPO_ROOT_DIR}")
 endif()
 
 # Multi client suite
