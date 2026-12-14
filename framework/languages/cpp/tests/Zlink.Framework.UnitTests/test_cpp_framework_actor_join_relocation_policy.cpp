@@ -2,6 +2,7 @@
 
 #include "actor_maintenance_join_actors.hpp"
 #include "actor_maintenance_join_host_fixture.hpp"
+#include "../support/telemetry_observation.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include <zlink/framework.hpp>
@@ -89,6 +90,7 @@ template <typename Join> auto observe_remote_requests (Join join)
 {
     testing::internal::CaptureStderr ();
     auto outcome = join ();
+    zlink::framework::test::acknowledge_delivery ();
     const auto trace = testing::internal::GetCapturedStderr ();
     constexpr std::string_view receive = "receive kind=28 parts=";
     int requests = 0;

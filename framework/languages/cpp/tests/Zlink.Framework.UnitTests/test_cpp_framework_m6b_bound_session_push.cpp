@@ -620,7 +620,7 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
         return;
     }
     for (const auto &sample : golden.at ("canonical")) {
-        if (sample.at ("name") == fixture_name) {
+        if (sample.at ("name").get<std::string> () == fixture_name) {
             submit (sample, true);
             return;
         }

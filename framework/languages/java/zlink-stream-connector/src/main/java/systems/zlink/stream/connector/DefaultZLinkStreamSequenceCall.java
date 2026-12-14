@@ -14,29 +14,20 @@ import java.util.function.Predicate;
 final class DefaultZLinkStreamSequenceCall implements ZLinkStreamSequenceCall {
     private final ZLinkStreamConnector connector;
     private final String name;
-    private final Duration timeout;
+    private final ZLinkStreamCallSubmission submission = new ZLinkStreamCallSubmission();
+    private Duration timeout;
     private final ZLinkStreamTypedCodec codec;
-    private final List<Predicate<ZLinkStreamMessage<ZLinkStreamEncodedPayload>>> predicates;
+    private List<Predicate<ZLinkStreamMessage<ZLinkStreamEncodedPayload>>> predicates = List.of();
 
     DefaultZLinkStreamSequenceCall(
             ZLinkStreamConnector connector,
             String name,
             Duration timeout,
             ZLinkStreamTypedCodec codec) {
-        this(connector, name, timeout, codec, List.of());
-    }
-
-    private DefaultZLinkStreamSequenceCall(
-            ZLinkStreamConnector connector,
-            String name,
-            Duration timeout,
-            ZLinkStreamTypedCodec codec,
-            List<Predicate<ZLinkStreamMessage<ZLinkStreamEncodedPayload>>> predicates) {
         this.connector = Objects.requireNonNull(connector, "connector");
         this.name = Objects.requireNonNull(name, "name");
         this.timeout = Objects.requireNonNull(timeout, "timeout");
         this.codec = codec;
-        this.predicates = List.copyOf(predicates);
     }
 
     @Override
@@ -46,7 +37,8 @@ final class DefaultZLinkStreamSequenceCall implements ZLinkStreamSequenceCall {
         List<Predicate<ZLinkStreamMessage<ZLinkStreamEncodedPayload>>> next =
                 new ArrayList<>(predicates);
         next.add(predicate);
-        return new DefaultZLinkStreamSequenceCall(connector, name, timeout, codec, next);
+        predicates = List.copyOf(next);
+        return this;
     }
 
     @Override
@@ -69,11 +61,16 @@ final class DefaultZLinkStreamSequenceCall implements ZLinkStreamSequenceCall {
         if (timeout.isNegative()) {
             throw ZLinkStreamException.validationFailed("timeout must not be negative");
         }
-        return new DefaultZLinkStreamSequenceCall(connector, name, timeout, codec, predicates);
+        this.timeout = timeout;
+        return this;
     }
 
     @Override
     public CompletionStage<List<ZLinkStreamMessage<ZLinkStreamEncodedPayload>>> submit() {
+        if (!submission.tryClaim()) {
+            return ZLinkStreamCallSubmission.duplicate();
+        }
+        var predicates = this.predicates;
         if (predicates.isEmpty()) {
             throw ZLinkStreamException.validationFailed(
                     "waitForSequence requires at least one expectation");
@@ -100,7 +97,15 @@ final class DefaultZLinkStreamSequenceCall implements ZLinkStreamSequenceCall {
                                 }
                             });
             long deadline = System.nanoTime() + timeout.toNanos();
-            awaitNext(concrete, result, messages, deadline, 0, sequenceLock, currentWaiter);
+            awaitNext(
+                    concrete,
+                    result,
+                    messages,
+                    deadline,
+                    0,
+                    sequenceLock,
+                    currentWaiter,
+                    predicates);
             return result;
         }
         CompletableFuture<List<ZLinkStreamMessage<ZLinkStreamEncodedPayload>>> result =
@@ -120,7 +125,12 @@ final class DefaultZLinkStreamSequenceCall implements ZLinkStreamSequenceCall {
                             predecessor.whenComplete(
                                     (ignored, predecessorError) ->
                                             processGenericMessage(
-                                                    message, result, messages, sequenceLock, turn));
+                                                    message,
+                                                    result,
+                                                    messages,
+                                                    sequenceLock,
+                                                    turn,
+                                                    predicates));
                             return turn;
                         });
         result.whenComplete(
@@ -152,7 +162,8 @@ final class DefaultZLinkStreamSequenceCall implements ZLinkStreamSequenceCall {
             CompletableFuture<List<ZLinkStreamMessage<ZLinkStreamEncodedPayload>>> result,
             List<ZLinkStreamMessage<ZLinkStreamEncodedPayload>> messages,
             Object sequenceLock,
-            CompletableFuture<Void> turn) {
+            CompletableFuture<Void> turn,
+            List<Predicate<ZLinkStreamMessage<ZLinkStreamEncodedPayload>>> predicates) {
         Predicate<ZLinkStreamMessage<ZLinkStreamEncodedPayload>> predicate;
         boolean closeBeforePredicate = false;
         synchronized (sequenceLock) {
@@ -219,7 +230,8 @@ final class DefaultZLinkStreamSequenceCall implements ZLinkStreamSequenceCall {
             int index,
             Object sequenceLock,
             AtomicReference<CompletableFuture<ZLinkStreamMessage<ZLinkStreamEncodedPayload>>>
-                    currentWaiter) {
+                    currentWaiter,
+            List<Predicate<ZLinkStreamMessage<ZLinkStreamEncodedPayload>>> predicates) {
         long remainingNanos = deadline - System.nanoTime();
         if (remainingNanos <= 0) {
             //  result is the future the application holds. Completing it
@@ -308,7 +320,8 @@ final class DefaultZLinkStreamSequenceCall implements ZLinkStreamSequenceCall {
                                 deadline,
                                 index + 1,
                                 sequenceLock,
-                                currentWaiter);
+                                currentWaiter,
+                                predicates);
                     }
                 });
     }

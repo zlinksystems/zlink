@@ -50,7 +50,19 @@ class actor_destroy_store_t final : public fw::location_store_t
   public:
     fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
     {
-        return inner->read (std::move (key));
+        const auto authority = authority_key.load ();
+        const bool rereading = authority && key.value == authority->value
+                               && authority_reads.load () >= 0
+                               && authority_reads.fetch_add (1) == 1;
+        auto read = inner->read (std::move (key));
+        if (rereading) {
+            fw::detail::observe_task_terminal (
+              read, [observed = reread_before_create_terminal] (const auto &result) {
+                  if (result)
+                      observed->complete (fw::result_t<bool>::success (true));
+              });
+        }
+        return read;
     }
 
     fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
@@ -61,7 +73,14 @@ class actor_destroy_store_t final : public fw::location_store_t
               const auto *put = std::get_if<fw::store_put_t> (&mutation);
               return put && put->key.value == authority->value;
           });
-        if (authority_put && hold_next_authority_put.exchange (false))
+        if (authority_put && hold_next_authority_put
+            && std::ranges::any_of (request.conditions,
+                                    [&] (const auto &condition) {
+                                        const auto *version =
+                                          std::get_if<fw::store_version_condition_t> (&condition);
+                                        return version && version->key.value == authority->value;
+                                    })
+            && hold_next_authority_put.exchange (false))
             co_await authority_put_gate.hold ();
         if (authority_put && reject_next_authority_put.exchange (false))
             co_return fw::store_write_corrupt_t{};
@@ -108,6 +127,9 @@ class actor_destroy_store_t final : public fw::location_store_t
     std::shared_ptr<fw::location_store_t> inner =
       std::make_shared<fw::runtime::in_memory_location_store_t> ();
     std::atomic<std::shared_ptr<const fw::store_key_t>> authority_key;
+    std::atomic<int> authority_reads{-1};
+    const std::shared_ptr<fw::task_completion_source_t<bool>> reread_before_create_terminal =
+      fw::detail::make_task_completion_source<bool> ();
     std::atomic<bool> hide_mesh_descriptors{false};
     std::atomic<bool> hold_next_authority_put{false};
     std::atomic<bool> reject_next_authority_put{false};
@@ -171,6 +193,28 @@ class ActorDestroyContract : public testing::Test
     {
         return store->inner->write (
           {{}, {fw::store_delete_t{owner_lease_key (before_destroy.owner.owner_id)}}});
+    }
+
+    fw::task_t<fw::actor_create_result_t> contend_for_creation ()
+    {
+        store->authority_reads = 0;
+        auto creating = manager.create (actor ().actor_id (), actor_type).async ();
+        fw::detail::observe_task_terminal (
+          creating, [observed = store->reread_before_create_terminal] (const auto &) {
+              observed->complete (fw::result_t<bool>::success (false));
+          });
+        return creating;
+    }
+
+    void expect_authority_reread_before_completion (
+      const fw::task_t<fw::actor_create_result_t> &creating)
+    {
+        const auto first = store->reread_before_create_terminal->task ().result_for (wait_budget);
+        ASSERT_TRUE (first && *first) << "Exclusive Create neither reread authority nor completed";
+        ASSERT_TRUE (first->value ())
+          << "Exclusive Create completed before rereading authority, error kind "
+          << static_cast<int> (creating.result ().error_kind ());
+        EXPECT_FALSE (creating.await_ready ());
     }
 
     void expect_authority_missing_in_store ()
@@ -253,6 +297,63 @@ TEST_F (ActorDestroyContract, GetOrCreateWaitsForNewIncarnation)
     const auto *new_actor = std::get_if<fw::actor_create_created_t> (&created->value ());
     ASSERT_NE (new_actor, nullptr);
     EXPECT_GT (new_actor->actor.object_generation (), actor ().object_generation ());
+}
+
+TEST_F (ActorDestroyContract, ExclusiveCreateWaitsForNewIncarnation)
+{
+    release_gate_t release{store->authority_delete_gate.released};
+    const auto destroying = manager.destroy (actor ());
+    ASSERT_TRUE (store->authority_delete_gate.reached.task ().result_for (wait_budget));
+    const auto creating = contend_for_creation ();
+    ASSERT_NO_FATAL_FAILURE (expect_authority_reread_before_completion (creating));
+
+    store->authority_delete_gate.release ();
+    const auto destroyed = destroying.result_for (wait_budget);
+    ASSERT_TRUE (destroyed && *destroyed && destroyed->value ());
+    const auto created = creating.result_for (wait_budget);
+    ASSERT_TRUE (created && *created);
+    const auto *replacement = std::get_if<fw::actor_create_created_t> (&created->value ());
+    ASSERT_NE (replacement, nullptr);
+    EXPECT_GT (replacement->actor.object_generation (), actor ().object_generation ());
+    const auto found = manager.find (actor ().actor_id ()).result_for (wait_budget);
+    ASSERT_TRUE (found && *found && found->value ());
+    EXPECT_EQ (found->value ()->actor_id (), replacement->actor.actor_id ());
+    EXPECT_EQ (found->value ()->object_generation (), replacement->actor.object_generation ());
+    EXPECT_EQ (found->value ()->node_rid ().value (), replacement->actor.node_rid ().value ());
+    EXPECT_EQ (found->value ()->mesh_name (), replacement->actor.mesh_name ());
+}
+
+TEST_F (ActorDestroyContract, ExclusiveCreateWaitsForCreatingActorToBecomeReady)
+{
+    store->pass_authority_deletes = true;
+    const auto destroyed = manager.destroy (actor ()).result_for (wait_budget);
+    ASSERT_TRUE (destroyed && *destroyed && destroyed->value ());
+
+    release_gate_t release{store->authority_put_gate.released};
+    // Hold the CAS that publishes Ready. The first Create's reservation is already visible.
+    store->hold_next_authority_put = true;
+    const auto winner = manager.create (actor ().actor_id (), actor_type).async ();
+    ASSERT_TRUE (store->authority_put_gate.reached.task ().result_for (wait_budget));
+    const auto contender = contend_for_creation ();
+    ASSERT_NO_FATAL_FAILURE (expect_authority_reread_before_completion (contender));
+
+    store->authority_put_gate.release ();
+    const auto created = winner.result_for (wait_budget);
+    ASSERT_TRUE (created && *created);
+    EXPECT_TRUE (std::holds_alternative<fw::actor_create_created_t> (created->value ()));
+    const auto duplicate = contender.result_for (wait_budget);
+    ASSERT_TRUE (duplicate);
+    ASSERT_FALSE (*duplicate);
+    EXPECT_EQ (duplicate->error_kind (), fw::framework_error_kind_t::already_exists);
+}
+
+TEST_F (ActorDestroyContract, ExclusiveCreateReturnsAlreadyExistsForReadyActor)
+{
+    const auto duplicate =
+      manager.create (actor ().actor_id (), actor_type).async ().result_for (wait_budget);
+    ASSERT_TRUE (duplicate);
+    ASSERT_FALSE (*duplicate);
+    EXPECT_EQ (duplicate->error_kind (), fw::framework_error_kind_t::already_exists);
 }
 
 TEST_F (ActorDestroyContract, FindOmitsClosingAuthority)
