@@ -98,10 +98,17 @@ test('PostgreSQL constructors reject invalid options before attempting a connect
       { connectionString: '' },
       { connectionString: 'https://127.0.0.1:1/store' },
       { connectionString: 'host=db port=5432 user=zlink dbname=zlink' },
+      { schema: '' },
+      { schema: '\0' },
       { namespace: '' },
       { namespace: '한'.repeat(22) },
       { namespace: '\ud800' },
-      { operationTimeoutMs: 0 }
+      { operationTimeoutMs: 0 },
+      { operationTimeoutMs: -1 },
+      { operationTimeoutMs: 0.5 },
+      { operationTimeoutMs: Infinity },
+      { operationTimeoutMs: NaN },
+      { operationTimeoutMs: Number.MAX_SAFE_INTEGER + 1 }
     ]) {
       assert.throws(
         () => new Store({ ...options, ...override }),
@@ -109,7 +116,6 @@ test('PostgreSQL constructors reject invalid options before attempting a connect
       );
     }
     await new Store(options).dispose();
-    await new Store({ ...options, operationTimeoutMs: 0.5 }).dispose();
   }
 });
 

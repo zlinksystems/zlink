@@ -220,8 +220,8 @@ export class StoreConnection {
     }
     if (typeof operationTimeoutMs !== 'number')
       throw new TypeError('Store timeout must be a number.');
-    if (!Number.isFinite(operationTimeoutMs) || operationTimeoutMs <= 0) {
-      throw new RangeError('Store timeout must be positive and finite.');
+    if (!Number.isSafeInteger(operationTimeoutMs) || operationTimeoutMs <= 0) {
+      throw new RangeError('Store timeout must be a positive safe integer.');
     }
     this.namespace = namespace;
     const identifier = `"${schema.replaceAll('"', '""')}"`;

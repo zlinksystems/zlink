@@ -123,7 +123,7 @@ export class ZLinkPostgresqlRelocationStore implements ZLinkRelocationStore {
         readCommitted,
         async () => {
           const now = await store.now(session, signal, checkPrimary);
-          const expires = BigInt(framework.storeExpiryMs(Number(now), duration));
+          const expires = BigInt(Number(now) + duration);
           const inserted = await session.query(
             signal,
             `INSERT INTO ${store.blobs}(namespace,reference,payload,expires_ms) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
@@ -190,7 +190,7 @@ export class ZLinkPostgresqlRelocationStore implements ZLinkRelocationStore {
         readCommitted,
         async () => {
           const now = await store.now(session, signal, checkPrimary);
-          const expires = BigInt(framework.storeExpiryMs(Number(now), duration));
+          const expires = BigInt(Number(now) + duration);
           const { rows } = await session.query<{ expires_ms: string }>(
             signal,
             `SELECT expires_ms FROM ${store.blobs} WHERE namespace=$1 AND reference=$2 FOR UPDATE`,
