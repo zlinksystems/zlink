@@ -145,11 +145,11 @@ async function responseProxy(t, endpoint, responseMarker) {
   };
 }
 
-function locationContract(name, fixture, { excludedIds = new Set(), supportsResponseLoss = true } = {}) {
+function locationContract(name, fixture, { supportsResponseLoss = true } = {}) {
   const registered = [];
   function check(id, body) {
     if (id.startsWith('spi.')) registered.push(id);
-    test(`${name} ${id}`, { skip: excludedIds.has(id) }, async (t) => {
+    test(`${name} ${id}`, async (t) => {
       const f = await fixture(t);
       if (f) await body(f, t);
     });
