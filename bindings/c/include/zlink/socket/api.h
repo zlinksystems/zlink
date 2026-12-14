@@ -246,8 +246,12 @@ ZLINK_EXPORT zlink_submit_result_t zlink_send_rid (
   void *user_context_, zlink_completion_id_t *completion_id_out_);
 /* Queue header | payload in the target connection's per-channel latest-only queue.
  * UDP uses the unreliable prefix; TCP, TLS, WS, WSS, and IPC send an ordinary
- * length-prefixed packet. Returns OK when queued, NOT_CONNECTED if unavailable,
- * or INVALID_ARGUMENT with EMSGSIZE when oversized (Core STREAM spec §4.1). */
+ * length-prefixed packet. Returns OK when queued (replacing an unsent entry on
+ * the same channel), INVALID_HANDLE/EFAULT for a closed or non-STREAM handle,
+ * INVALID_ARGUMENT/EMSGSIZE when body_size_ exceeds the unreliable body limit,
+ * INVALID_ARGUMENT/EINVAL for a NULL or empty body or a bad header_length_,
+ * NOT_CONNECTED/ENOTCONN when the target connection is gone or closing, and
+ * TERMINATED/ETERM when the context has been terminated (Core STREAM spec §4.1). */
 ZLINK_EXPORT zlink_submit_result_t zlink_stream_send_unreliable (
   void *stream_, const zlink_routing_id_t *target_rid_, uint8_t channel_,
   uint16_t binding_generation_, uint16_t header_length_,
