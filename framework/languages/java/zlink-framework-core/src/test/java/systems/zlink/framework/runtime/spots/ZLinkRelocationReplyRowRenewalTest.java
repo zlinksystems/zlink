@@ -36,7 +36,6 @@ import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -221,9 +220,7 @@ final class ZLinkRelocationReplyRowRenewalTest {
                             repository,
                             null);
             var failure =
-                    assertThrows(
-                            ZLinkFrameworkException.class,
-                            () -> endpoint.sendStored(pending));
+                    assertThrows(ZLinkFrameworkException.class, () -> endpoint.sendStored(pending));
             assertEquals(
                     ZLinkFrameworkErrorKind.DATA_LOST,
                     assertInstanceOf(ZLinkFrameworkException.class, failure).kind());
