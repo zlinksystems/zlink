@@ -135,7 +135,7 @@ task_t<void> location_runtime_t::heartbeat_accept (std::shared_ptr<heartbeat_att
             && runtime->_descriptor_renewal)
             runtime->_descriptor_renewal ();
         auto *replies = runtime->_store->relocation_replies ();
-        if (!replies || runtime->_reply_renewal
+        if (!replies || runtime->_draining || runtime->_reply_renewal
             || (runtime->_next_reply_scan && store_now < *runtime->_next_reply_scan))
             return;
         auto operation = std::make_shared<repository_operation_t> ();
