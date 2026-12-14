@@ -613,6 +613,15 @@ final class ZLinkStreamRuntimeIngressTest {
             stream.enqueue(PEER_A, frame("waiting-for-route", "{}"));
             awaitCondition(() -> runtime.sessionContextCount() == 1, "Session was not registered");
             var session = TestSession.created.getFirst();
+            // Await post-timestamp packet enqueue (04-session/01-stream-session.en.md:292).
+            awaitCondition(
+                    () ->
+                            lastRegistration
+                                            .applicationJobQueue()
+                                            .snapshot()
+                                            .queuedApplicationJobs()
+                                    == 1,
+                    "First inbound packet was not queued");
             clock.set(Duration.ofSeconds(1).toNanos());
             runLivenessTimers(runtime);
             assertEquals(List.of("disconnected"), session.transportClosed.get(5, TimeUnit.SECONDS));
@@ -749,6 +758,8 @@ final class ZLinkStreamRuntimeIngressTest {
         try (AutoCloseable ignored =
                 installClosedMetricSink(reasons, heartbeatTimeoutReasonRecorded::countDown)) {
             runLivenessTimers(runtime);
+            // Await reader expiry send (04-session/01-stream-session.en.md:289).
+            assertTrue(stream.sessionClosingSendsLatch.await(5, TimeUnit.SECONDS));
             assertEquals(1, stream.sessionClosingSends.get());
             assertTrue(heartbeatTimeoutReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("heartbeat_timeout"), reasons);
@@ -2089,10 +2100,13 @@ final class ZLinkStreamRuntimeIngressTest {
             awaitCondition(
                     () -> handlerCalls() == expected.required("handlerCalls").asInt(),
                     "handler call count for " + step);
+            // Exclude reserved receive permit (04-session/03-authentication-admission.en.md:38,46).
             awaitCondition(
-                    () ->
-                            lastRegistration.applicationJobQueue().snapshot().permitsInUse()
-                                    == expected.required("heldPermits").asInt(),
+                    () -> {
+                        var snapshot = lastRegistration.applicationJobQueue().snapshot();
+                        return snapshot.permitsInUse() - snapshot.reservedSupplyPermits()
+                                == expected.required("heldPermits").asInt();
+                    },
                     "ingress permit count for " + step);
             assertEquals(expected.required("inFlight").asInt(), inFlight(), step::toString);
         }
