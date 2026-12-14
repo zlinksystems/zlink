@@ -6198,7 +6198,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     }
 
     /** A claimed inbound and its application reservation belong to the same rotation slot. */
-    private static final class ClaimedRecord {
+    static final class ClaimedRecord {
         final ZLinkJavaRawServicePort.Inbound inbound;
         final ZLinkServiceTopologyRegistry.Peer currentSource;
         final long applicationSourceLifecycle;
@@ -6240,7 +6240,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         return inbound == null ? null : claimRecord(inbound, handler);
     }
 
-    private ClaimedRecord claimRecord(ZLinkJavaRawServicePort.Inbound inbound) {
+    ClaimedRecord claimRecord(ZLinkJavaRawServicePort.Inbound inbound) {
         var handler = canonicalRelocationControlHandler;
         return handler == null
                 ? claimRecord(inbound, null)

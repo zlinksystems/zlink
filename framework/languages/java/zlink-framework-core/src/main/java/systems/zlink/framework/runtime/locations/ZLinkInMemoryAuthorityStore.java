@@ -39,7 +39,7 @@ final class ZLinkInMemoryAuthorityStore {
     private final ZLinkOwnerLeaseWaitTracker ownerLeaseWait;
     private final DescriptorLookup descriptorLookup;
     private final Map<String, byte[]> creationRequests = new HashMap<>();
-    private final Map<String, Row> rows = new HashMap<>();
+    final Map<String, Row> rows = new HashMap<>();
     private final Map<String, ReservationState> reservations = new HashMap<>();
     private final Map<ZLinkCreationOperationIdentity, ZLinkCreationOperationTerminal>
             creationTerminals = new HashMap<>();

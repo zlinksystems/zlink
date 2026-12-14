@@ -1284,7 +1284,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 reply);
     }
 
-    private CompletionStage<State> sendStored(ZLinkRelocationReplyRow entry) {
+    CompletionStage<State> sendStored(ZLinkRelocationReplyRow entry) {
         var stored = relocationWire.decodeStoredReply(entry.reply());
         var source = entry.source();
         var expectedSource =

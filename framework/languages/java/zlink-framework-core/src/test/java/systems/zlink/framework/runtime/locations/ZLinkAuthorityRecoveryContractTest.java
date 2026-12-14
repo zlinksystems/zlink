@@ -631,12 +631,8 @@ final class ZLinkAuthorityRecoveryContractTest {
             assertEquals(persisted.value().version(), retained.value().version());
             assertArrayEquals(persisted.value().bytes(), retained.value().bytes());
         } else {
-            var rowsField = ZLinkInMemoryAuthorityStore.class.getDeclaredField("rows");
-            rowsField.setAccessible(true);
             var rows =
-                    (Map<?, ?>)
-                            rowsField.get(
-                                    ((ZLinkInMemoryLocationStore) invalid.repository).authority);
+                    (Map<?, ?>) ((ZLinkInMemoryLocationStore) invalid.repository).authority.rows;
             var persisted = rows.get(invalidKey);
             assertNotNull(persisted);
             for (Runnable action :
