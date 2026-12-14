@@ -231,6 +231,326 @@ public sealed class FrameworkJsonProfileTests
     }
 
     [Fact]
+    public void Scalar_object_reader_matches_the_two_pass_decoder_for_both_overloads()
+    {
+        var inputs = ScalarParityInputs();
+        Assert.Equal(30, inputs.Length);
+        var typeInfo = ZLinkJsonSerializerOptions.FrameworkPayload.GetTypeInfo(
+            typeof(ScalarParityMessage)
+        );
+
+        foreach (var (name, json) in inputs)
+        {
+            var payload = Encoding.UTF8.GetBytes(json);
+            var fastPath = ZLinkFrameworkJsonDocument.TryReadScalarObject(payload, typeInfo, out _);
+            var expectedFastPath = name.StartsWith("valid-", StringComparison.Ordinal);
+            Assert.True(expectedFastPath == fastPath, $"Unexpected scalar path for {name}.");
+            AssertDecoderParity<ScalarParityMessage>(payload, name);
+        }
+    }
+
+    [Fact]
+    public void Scalar_object_reader_falls_back_for_non_scalar_contracts()
+    {
+        AssertScalarReaderUnavailable(typeof(GetOnlyScalarMessage));
+        AssertScalarReaderUnavailable(typeof(NestedScalarMessage));
+        AssertScalarReaderUnavailable(typeof(CustomConverterScalarMessage));
+    }
+
+    private static void AssertScalarReaderUnavailable(Type type)
+    {
+        var info = ZLinkJsonSerializerOptions.FrameworkPayload.GetTypeInfo(type);
+        Assert.False(ZLinkFrameworkJsonDocument.TryReadScalarObject("{}"u8, info, out _));
+    }
+
+    private static void AssertDecoderParity<T>(byte[] payload, string name)
+    {
+        var genericExpected = Capture(() => DecodeTwoPass(payload, typeof(T)));
+        var genericActual = Capture(() => ZLinkFrameworkJsonPayloadCodec.Deserialize<T>(payload));
+        Assert.Equal(genericExpected, genericActual);
+
+        var runtimeExpected = Capture(() => DecodeTwoPass(payload, typeof(T)));
+        var runtimeActual = Capture(() =>
+            ZLinkFrameworkJsonPayloadCodec.Deserialize(payload, typeof(T))
+        );
+        Assert.Equal(runtimeExpected, runtimeActual);
+    }
+
+    private static object? DecodeTwoPass(byte[] payload, Type type)
+    {
+        var info = ZLinkJsonSerializerOptions.FrameworkPayload.GetTypeInfo(type);
+        try
+        {
+            ZLinkFrameworkJsonDocument.ValidateDocument(payload, info);
+            return JsonSerializer.Deserialize(payload, info);
+        }
+        catch (JsonException error)
+            when (error.Data.Contains(ZLinkJsonSerializerOptions.DiagnosticTokenOffset))
+        {
+            var path =
+                error.Data[ZLinkJsonSerializerOptions.DiagnosticTokenOffset] is long offset
+                && offset >= 0
+                    ? ZLinkFrameworkJsonDocument.PropertyPathAt(payload, offset)
+                    : null;
+            throw new JsonException(
+                $"Message '{type.Name}' ({path ?? error.Path ?? "$"}): {error.Message}",
+                path ?? error.Path,
+                error.LineNumber,
+                error.BytePositionInLine,
+                error.InnerException
+            );
+        }
+    }
+
+    private static (string? Type, string? Message, string? Value) Capture(Func<object?> decode)
+    {
+        try
+        {
+            var value = decode();
+            return (
+                null,
+                null,
+                value is null
+                    ? null
+                    : JsonSerializer.Serialize(
+                        value,
+                        value.GetType(),
+                        ZLinkJsonSerializerOptions.FrameworkPayload
+                    )
+            );
+        }
+        catch (Exception error)
+        {
+            return (error.GetType().FullName, error.Message, null);
+        }
+    }
+
+    private static (string Name, string Json)[] ScalarParityInputs() =>
+        [
+            (
+                "valid-all",
+                """
+                {"flag":true,"signed":-2147483648,"unsigned":4294967295,"wide":"-9223372036854775808","uwide":"18446744073709551615","ratio":1.25,"single":1.5,"text":"hello","note":null,"bytes":"AQI="}
+                """
+            ),
+            (
+                "valid-minimal",
+                """
+                {"flag":false,"signed":0,"unsigned":0,"wide":"0","uwide":"0","ratio":0,"single":0,"text":"","note":"x","bytes":""}
+                """
+            ),
+            (
+                "valid-escaped",
+                """
+                {"flag":true,"signed":1,"unsigned":1,"wide":"1","uwide":"1","ratio":1e2,"single":2.5,"text":"a\nb","note":"\u263a","bytes":"AA=="}
+                """
+            ),
+            (
+                "valid-reordered",
+                """
+                {"bytes":null,"note":null,"text":"z","single":-1.25,"ratio":-3,"uwide":"9","wide":"-9","unsigned":9,"signed":-9,"flag":false}
+                """
+            ),
+            (
+                "valid-unknown-nested",
+                """
+                {"flag":true,"signed":1,"unsigned":1,"wide":"1","uwide":"1","ratio":1,"single":1,"text":"x","note":null,"bytes":null,"unknown":{"a":[1,2]}}
+                """
+            ),
+            (
+                "invalid-duplicate",
+                """
+                {"flag":true,"flag":false,"signed":1,"unsigned":1,"wide":"1","uwide":"1","ratio":1,"single":1,"text":"x","note":null,"bytes":null}
+                """
+            ),
+            (
+                "invalid-duplicate-escaped",
+                """
+                {"flag":true,"\u0066lag":false,"signed":1,"unsigned":1,"wide":"1","uwide":"1","ratio":1,"single":1,"text":"x","note":null,"bytes":null}
+                """
+            ),
+            ("invalid-missing", "{}"),
+            (
+                "invalid-bool-type",
+                """
+                {"flag":1,"signed":1,"unsigned":1,"wide":"1","uwide":"1","ratio":1,"single":1,"text":"x","note":null,"bytes":null}
+                """
+            ),
+            (
+                "invalid-int-type",
+                """
+                {"flag":true,"signed":"1","unsigned":1,"wide":"1","uwide":"1","ratio":1,"single":1,"text":"x","note":null,"bytes":null}
+                """
+            ),
+            (
+                "invalid-int-range",
+                """
+                {"flag":true,"signed":2147483648,"unsigned":1,"wide":"1","uwide":"1","ratio":1,"single":1,"text":"x","note":null,"bytes":null}
+                """
+            ),
+            (
+                "invalid-uint-range",
+                """
+                {"flag":true,"signed":1,"unsigned":-1,"wide":"1","uwide":"1","ratio":1,"single":1,"text":"x","note":null,"bytes":null}
+                """
+            ),
+            (
+                "invalid-long-format",
+                """
+                {"flag":true,"signed":1,"unsigned":1,"wide":"01","uwide":"1","ratio":1,"single":1,"text":"x","note":null,"bytes":null}
+                """
+            ),
+            (
+                "invalid-long-range",
+                """
+                {"flag":true,"signed":1,"unsigned":1,"wide":"9223372036854775808","uwide":"1","ratio":1,"single":1,"text":"x","note":null,"bytes":null}
+                """
+            ),
+            (
+                "invalid-ulong-range",
+                """
+                {"flag":true,"signed":1,"unsigned":1,"wide":"1","uwide":"18446744073709551616","ratio":1,"single":1,"text":"x","note":null,"bytes":null}
+                """
+            ),
+            (
+                "invalid-double-type",
+                """
+                {"flag":true,"signed":1,"unsigned":1,"wide":"1","uwide":"1","ratio":"1","single":1,"text":"x","note":null,"bytes":null}
+                """
+            ),
+            (
+                "invalid-double-finite",
+                """
+                {"flag":true,"signed":1,"unsigned":1,"wide":"1","uwide":"1","ratio":1e999,"single":1,"text":"x","note":null,"bytes":null}
+                """
+            ),
+            (
+                "invalid-float-range",
+                """
+                {"flag":true,"signed":1,"unsigned":1,"wide":"1","uwide":"1","ratio":1,"single":1e100,"text":"x","note":null,"bytes":null}
+                """
+            ),
+            (
+                "invalid-string-type",
+                """
+                {"flag":true,"signed":1,"unsigned":1,"wide":"1","uwide":"1","ratio":1,"single":1,"text":1,"note":null,"bytes":null}
+                """
+            ),
+            (
+                "invalid-surrogate",
+                """
+                {"flag":true,"signed":1,"unsigned":1,"wide":"1","uwide":"1","ratio":1,"single":1,"text":"\uD800","note":null,"bytes":null}
+                """
+            ),
+            (
+                "valid-nullable-null",
+                """
+                {"flag":true,"signed":1,"unsigned":1,"wide":"1","uwide":"1","ratio":1,"single":1,"text":"x","note":null,"bytes":null}
+                """
+            ),
+            (
+                "invalid-required-null",
+                """
+                {"flag":true,"signed":1,"unsigned":1,"wide":"1","uwide":"1","ratio":1,"single":1,"text":null,"note":null,"bytes":null}
+                """
+            ),
+            (
+                "valid-empty-bytes",
+                """
+                {"flag":true,"signed":1,"unsigned":1,"wide":"1","uwide":"1","ratio":1,"single":1,"text":"x","note":null,"bytes":""}
+                """
+            ),
+            (
+                "invalid-bytes-type",
+                """
+                {"flag":true,"signed":1,"unsigned":1,"wide":"1","uwide":"1","ratio":1,"single":1,"text":"x","note":null,"bytes":[]}
+                """
+            ),
+            ("invalid-trailing-root", "{} false"),
+            ("invalid-trailing-comma", "{\"flag\":true,}"),
+            ("invalid-comment", "//comment\n{}"),
+            ("invalid-bom", "\uFEFF{}"),
+            (
+                "invalid-depth",
+                "{\"flag\":true,\"signed\":1,\"unsigned\":1,\"wide\":\"1\",\"uwide\":\"1\",\"ratio\":1,\"single\":1,\"text\":\"x\",\"note\":null,\"bytes\":null,\"x\":"
+                    + new string('[', 65)
+                    + "0"
+                    + new string(']', 65)
+                    + "}"
+            ),
+            ("invalid-root-null", "null"),
+        ];
+
+    private sealed class ScalarParityMessage
+    {
+        [JsonRequired]
+        public bool Flag { get; init; }
+
+        [JsonRequired]
+        public int Signed { get; init; }
+
+        [JsonRequired]
+        public uint Unsigned { get; init; }
+
+        [JsonRequired]
+        public long Wide { get; init; }
+
+        [JsonRequired]
+        public ulong Uwide { get; init; }
+
+        [JsonRequired]
+        public double Ratio { get; init; }
+
+        [JsonRequired]
+        public float Single { get; init; }
+
+        [JsonRequired]
+        public string Text { get; init; } = "";
+
+        [JsonRequired]
+        public string? Note { get; init; }
+
+        [JsonRequired]
+        public byte[]? Bytes { get; init; }
+    }
+
+    private sealed class GetOnlyScalarMessage
+    {
+        public int Value { get; }
+    }
+
+    private sealed class NestedScalarMessage
+    {
+        public ScalarChild Child { get; init; } = new();
+    }
+
+    private sealed class ScalarChild
+    {
+        public int Value { get; init; }
+    }
+
+    private sealed class CustomConverterScalarMessage
+    {
+        [JsonConverter(typeof(ScalarIntConverter))]
+        public int Value { get; init; }
+    }
+
+    private sealed class ScalarIntConverter : JsonConverter<int>
+    {
+        public override int Read(
+            ref Utf8JsonReader reader,
+            Type typeToConvert,
+            JsonSerializerOptions options
+        ) => reader.GetInt32();
+
+        public override void Write(
+            Utf8JsonWriter writer,
+            int value,
+            JsonSerializerOptions options
+        ) => writer.WriteNumberValue(value);
+    }
+
+    [Fact]
     public void Application_Dto_Required_Presence_Matches_Shared_Vectors()
     {
         var path = Common.FrameworkTestEnvironment.GetWirePath(
