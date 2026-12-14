@@ -557,13 +557,36 @@ test('remote Actor replies and pushes preserve generated Protobuf across two Mes
       return { status: 'submitted' };
     }
   });
-  await streamRuntime.routes.bind(context, { actorId }, 'protobuf-binding');
+  const ownerRef = actorOwner.node.createActor(actorId);
+  const actorRef = { actorId, nodeRid: ownerRef.nodeRid, objectGeneration: ownerRef.generation, meshName };
+  // Supply the bind acknowledgement that Message Follow returns to the Session.
+  // The pushes below use the real transport peer for the current Actor owner.
+  t.mock.method(sessionOwner.relay.actorPackets, 'confirmRemoteSessionBinding', async (actor) => {
+    assert.equal(String(actor.nodeRid), 'former-actor-owner');
+  });
+  const relay = sessionOwner.relay.boundSessions;
+  const receivePush = relay.receiveRemoteBoundSessionSend.bind(relay);
+  let firstAdmission;
+  const admitted = new Promise((resolve) => { firstAdmission = resolve; });
+  t.mock.method(relay, 'receiveRemoteBoundSessionSend', async (...args) => {
+    try {
+      const result = await receivePush(...args);
+      firstAdmission(result.ok);
+      return result;
+    } catch (error) {
+      // Settle the wait so a relay failure fails the assertion instead of hanging.
+      firstAdmission(false);
+      throw error;
+    }
+  });
+  const boundActor = await context.actors.bind({ ...actorRef, nodeRid: 'former-actor-owner' });
+  assert.equal(String(boundActor.ref.nodeRid), 'former-actor-owner');
 
   const target = { routerChannelId: meshName, targetNodeRid: 'session-owner', spotId: 'session-owner' };
   const boundSession = new ZLinkNativeFallbackBoundSession({
     runtime: actorRuntime,
     routedTransport: actorOwner.routedTransport,
-    targetProvider: () => ({ remoteTarget: target }),
+    targetProvider: () => ({ actorRef, remoteTarget: target }),
     nativeActorNodeProvider: () => undefined,
     remoteActorPacketTargetProvider: () => undefined,
     actorId,
@@ -583,6 +606,7 @@ test('remote Actor replies and pushes preserve generated Protobuf across two Mes
   );
   await boundSession.send(last).packetName('ProbeNotify').metadata('push-index', 'last').submit();
 
+  assert.equal(await admitted, true, 'Current Actor owner push after stale-ref bind');
   await received;
   const [firstPush, reply, lastPush] = submitted.map(decodeStreamFrame);
   const header = decodeStreamHeader(reply.header);
