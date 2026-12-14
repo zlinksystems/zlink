@@ -207,10 +207,9 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                     val route = ready(socket)
                     context.recalculateAutoHwm()
                     val sendHwmBytes = socket.options().sendHwm()
-                    val start = System.nanoTime()
-                    val measureStart = start + cell.warmupSeconds * NANOS_PER_SECOND
-                    val measureEnd = measureStart + cell.durationSeconds * NANOS_PER_SECOND
-                    val drainDeadline = measureEnd + TimeUnit.MILLISECONDS.toNanos(drainMs)
+                    var measureStart = 0L
+                    var measureEnd = 0L
+                    var drainDeadline = 0L
                     val pending = mutableMapOf<String, CompletableDeferred<EchoReply>>()
                     var completed = 0L
                     var submitted = 0L
@@ -308,6 +307,11 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                                             }
                                         }
                                     }
+                                // The single dispatcher starts these jobs after this turn yields.
+                                measureStart =
+                                    System.nanoTime() + cell.warmupSeconds * NANOS_PER_SECOND
+                                measureEnd = measureStart + cell.durationSeconds * NANOS_PER_SECOND
+                                drainDeadline = measureEnd + TimeUnit.MILLISECONDS.toNanos(drainMs)
                                 val remainingMs =
                                     ((drainDeadline - System.nanoTime()) / 1_000_000).coerceAtLeast(
                                         1

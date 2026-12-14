@@ -312,6 +312,7 @@ class BindingComparisonTests(unittest.TestCase):
         self.assertNotIn("ContinueWith", dotnet)
         kotlin = source("bindings/java/perf/comparison/kotlin/src/main/kotlin/systems/zlink/perf/comparison/KotlinComparison.kt")
         self.assertIn("progressCount != observedProgress", kotlin)
+        self.assertGreater(kotlin.rindex("measureStart ="), kotlin.index("val jobs ="))
         node = source("bindings/node/perf/comparison/client.js")
         self.assertIn("poller.wait(events, 0) > 0", node)
 
