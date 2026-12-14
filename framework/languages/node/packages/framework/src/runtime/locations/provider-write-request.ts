@@ -1,9 +1,3 @@
-export {
-  StoreBatchBoundError,
-  validateStoreWriteRequest,
-  storeWriteRequestSize
-} from './provider-store-input';
-
 import {
   type ZLinkStoreCondition,
   type ZLinkStoreScanItem,

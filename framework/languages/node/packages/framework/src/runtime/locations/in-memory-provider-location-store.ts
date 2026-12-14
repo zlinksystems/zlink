@@ -15,12 +15,8 @@ import {
   ZLINK_PROVIDER_MAX_PAGE_SIZE,
   ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES
 } from '../../contracts/Locations/Stores';
-import {
-  addStoreCounter,
-  readStoreCounter,
-  sumStoreCounters,
-  validateStoreWriteRequest
-} from './provider-write-request';
+import { validateStoreWriteRequest } from './provider-store-input';
+import { addStoreCounter, readStoreCounter, sumStoreCounters } from './provider-write-request';
 
 export const PROVIDER_STORAGE_NAMESPACE_PREFIX = 'zlink:v11:';
 

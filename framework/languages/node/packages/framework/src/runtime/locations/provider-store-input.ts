@@ -15,13 +15,8 @@ import type { ZLinkBlobReference } from '../../contracts/Locations/RelocationSto
 // In Unicode mode the range matches only unpaired UTF-16 surrogates.
 const unpairedSurrogate = /[\uD800-\uDFFF]/u;
 
-export function storeTextSize(
-  value: string,
-  minimum: number,
-  maximum: number,
-  requireWellFormed = true
-): number {
-  if (typeof value !== 'string' || (requireWellFormed && unpairedSurrogate.test(value))) {
+export function storeTextSize(value: string, minimum: number, maximum: number): number {
+  if (typeof value !== 'string' || unpairedSurrogate.test(value)) {
     throw new TypeError('Store input must be well-formed UTF-8 text.');
   }
   const size = Buffer.byteLength(value, 'utf8');
@@ -31,61 +26,29 @@ export function storeTextSize(
   return size;
 }
 
-export function storeKeySize(value: string, errorMessage?: string): number {
-  if (errorMessage === undefined) return storeTextSize(value, 1, ZLINK_PROVIDER_MAX_KEY_BYTES);
-  const size = Buffer.byteLength(value, 'utf8');
-  if (size < 1 || size > ZLINK_PROVIDER_MAX_KEY_BYTES) {
-    throw new RangeError(errorMessage);
-  }
-  return size;
+export function storeKeySize(value: string): number {
+  return storeTextSize(value, 1, ZLINK_PROVIDER_MAX_KEY_BYTES);
 }
 
-export function validateStoreScanRequest(
-  request: ZLinkStoreScanRequest,
-  messages?: { readonly prefix?: string; readonly limit?: string },
-  requireWellFormed = true
-): void {
-  if (messages === undefined)
-    storeTextSize(request.prefix, 0, ZLINK_PROVIDER_MAX_KEY_BYTES, requireWellFormed);
-  const prefixSize = Buffer.byteLength(request.prefix, 'utf8');
-  if (prefixSize < 0 || prefixSize > ZLINK_PROVIDER_MAX_KEY_BYTES) {
-    if (messages?.prefix !== undefined) throw new RangeError(messages.prefix);
-    storeTextSize(request.prefix, 0, ZLINK_PROVIDER_MAX_KEY_BYTES);
-  }
-  if (
-    !Number.isInteger(request.limit) ||
-    request.limit < 1 ||
-    request.limit > ZLINK_PROVIDER_MAX_PAGE_SIZE
-  ) {
-    throw new RangeError(
-      messages?.limit ?? `Location Store scan limit must be in 1..${ZLINK_PROVIDER_MAX_PAGE_SIZE}.`
-    );
-  }
+export function validateStoreScanRequest(request: ZLinkStoreScanRequest): void {
+  storeTextSize(request.prefix, 0, ZLINK_PROVIDER_MAX_KEY_BYTES);
+  validateStoreScanLimit(request.limit);
   if (request.cursor !== undefined) {
-    storeTextSize(request.cursor.value, 1, ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES, requireWellFormed);
+    storeTextSize(request.cursor.value, 1, ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES);
+  }
+}
+
+export function validateStoreScanLimit(limit: number): void {
+  if (!Number.isInteger(limit) || limit < 1 || limit > ZLINK_PROVIDER_MAX_PAGE_SIZE) {
+    throw new RangeError(
+      `Location Store scan limit must be in 1..${ZLINK_PROVIDER_MAX_PAGE_SIZE}.`
+    );
   }
 }
 
 export function validateBlobReference(reference: ZLinkBlobReference): string {
-  const value = reference.value;
-  const size = Buffer.byteLength(value, 'utf8');
-  if (size < 1 || size > ZLINK_RELOCATION_MAX_BLOB_REFERENCE_BYTES)
-    throw new RangeError(
-      `Relocation Store reference must contain 1..${ZLINK_RELOCATION_MAX_BLOB_REFERENCE_BYTES.toLocaleString('en-US')} UTF-8 bytes.`
-    );
+  storeTextSize(reference.value, 1, ZLINK_RELOCATION_MAX_BLOB_REFERENCE_BYTES);
   return reference.value;
-}
-
-export function validateStoreCursor(value: string, errorMessage?: string): string {
-  if (errorMessage === undefined) {
-    storeTextSize(value, 1, ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES);
-    return value;
-  }
-  const size = Buffer.byteLength(value, 'utf8');
-  if (size < 1 || size > ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES) {
-    throw new RangeError(errorMessage);
-  }
-  return value;
 }
 
 export const MAX_TIME_MS = 9_223_372_036_854n;
@@ -96,22 +59,19 @@ export function storeExpiryMs(now: number, duration: number): number {
   return expiry;
 }
 
-function requireStoreRetentionMs(
-  milliseconds: number,
-  errorMessage = 'Invalid Store retention.'
-): number {
+function requireStoreRetentionMs(milliseconds: number): number {
   if (
     typeof milliseconds !== 'number' ||
     !Number.isSafeInteger(milliseconds) ||
     milliseconds <= 0
   ) {
-    throw new RangeError(errorMessage);
+    throw new RangeError('Invalid Store retention.');
   }
   return milliseconds;
 }
 
-export function validateStoreRetentionMs(milliseconds: number, errorMessage?: string): number {
-  return requireStoreRetentionMs(milliseconds, errorMessage);
+export function validateStoreRetentionMs(milliseconds: number): number {
+  return storeExpiryMs(0, requireStoreRetentionMs(milliseconds));
 }
 
 function batchTextSize(value: string, max: number): number {
@@ -200,6 +160,7 @@ export function validateStoreWriteRequest(
   return keys;
 }
 
+/** Encoded request size used by both providers and aggregate batch planning. */
 export function storeWriteRequestSize(request: ZLinkStoreWriteRequest): number {
   let size = 0;
   const addKey = (value: string) => {
