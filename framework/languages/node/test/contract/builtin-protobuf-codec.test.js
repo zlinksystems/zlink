@@ -569,9 +569,15 @@ test('remote Actor replies and pushes preserve generated Protobuf across two Mes
   let firstAdmission;
   const admitted = new Promise((resolve) => { firstAdmission = resolve; });
   t.mock.method(relay, 'receiveRemoteBoundSessionSend', async (...args) => {
-    const result = await receivePush(...args);
-    firstAdmission(result.ok);
-    return result;
+    try {
+      const result = await receivePush(...args);
+      firstAdmission(result.ok);
+      return result;
+    } catch (error) {
+      // Settle the wait so a relay failure fails the assertion instead of hanging.
+      firstAdmission(false);
+      throw error;
+    }
   });
   const boundActor = await context.actors.bind({ ...actorRef, nodeRid: 'former-actor-owner' });
   assert.equal(String(boundActor.ref.nodeRid), 'former-actor-owner');
