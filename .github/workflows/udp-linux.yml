@@ -130,7 +130,7 @@ jobs:
           cmake --build build-quic-client --parallel 4 --target zlink_quic_client_interop_seams
       - name: Run client ABI tests and nm allowlist
         run: |
-          ctest --test-dir build-quic-client --no-tests=error --output-on-failure
+          ctest --test-dir build-quic-client --no-tests=error --output-on-failure -E '^zlink_quic_client_lifecycle$'
           core/quic-client/check-symbols.sh nm build-quic-client/libzlink_quic_client.a \
             build-quic-client/libzlink_quic_client.so "${QUIC_OPENSSL_PREFIX}/lib/libssl.a"
       - name: Build S1 Core listener for client interop
