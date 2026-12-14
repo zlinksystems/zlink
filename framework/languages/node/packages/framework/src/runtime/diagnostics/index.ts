@@ -218,14 +218,11 @@ class ShutdownDeadlineTrace {
     if (!aborted && !isWallClockDeadlineExpired(this.deadlineAtMs, wallNowMs)) return;
     // The event loop can finish a late step before running the existing deadline timer.
     const cutoffAtMs = performance.now() - Math.max(0, wallNowMs - this.deadlineAtMs);
-    this.pendingSteps = Array.from(
-      this.active,
-      ({ stage, meshName, startedAtMs, budgetMs }) => ({
-        stage,
-        meshName,
-        elapsedMs: Math.max(0, Math.min(budgetMs, cutoffAtMs - startedAtMs))
-      })
-    );
+    this.pendingSteps = Array.from(this.active, ({ stage, meshName, startedAtMs, budgetMs }) => ({
+      stage,
+      meshName,
+      elapsedMs: Math.max(0, Math.min(budgetMs, cutoffAtMs - startedAtMs))
+    }));
     this.active.clear();
   }
 }
