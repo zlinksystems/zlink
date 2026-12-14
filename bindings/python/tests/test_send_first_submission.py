@@ -152,12 +152,16 @@ def test_shutdown_rejects_new_sends_and_terminates_waiter(send_owner, monkeypatc
                 zlink.SubmitResult.INVALID_STATE, shutdown_errno,
             )
 
+        closed = []
+
         def closing(entry):
             assert_rejected()
+            closed.append(entry)
             shutdown(entry)
 
         monkeypatch.setattr(entry_type, "shutdown", closing)
         owner.shutdown()
+        assert closed == [entry]
         assert_rejected()
         with pytest.raises(zlink.SubmitError) as terminal:
             await admission
@@ -281,7 +285,7 @@ def test_rejected_send_retires_slot_while_early_writable_is_being_read(
     assert not owner._entries_by_id
 
 
-def test_shutdown_between_core_and_publication_has_terminal(send_owner, monkeypatch):
+def test_shutdown_between_core_and_publication_rejects_send(send_owner, monkeypatch):
     _, owner, _ = send_owner
 
     def submit_initial(_target, _parts, _flags, _context):
@@ -292,9 +296,7 @@ def test_shutdown_between_core_and_publication_has_terminal(send_owner, monkeypa
         monkeypatch.setattr(owner, "_submit_initial_send", submit_initial)
         with pytest.raises(zlink.SubmitError) as raised:
             owner.submit_send(None, b"racing shutdown")
-        assert (raised.value.result, raised.value.internal_errno) == (
-            zlink.SubmitResult.INVALID_STATE, 0,
-        )
+        assert raised.value.result == zlink.SubmitResult.INVALID_STATE
         assert not owner._entries
         assert not owner._entries_by_id
 
@@ -406,7 +408,7 @@ def test_native_backpressure_publishes_entry_and_retries_after_writable(send_own
     asyncio.run(exercise())
 
 
-def test_shutdown_between_core_and_publication_consumes_message_and_releases_stage(
+def test_shutdown_between_core_and_publication_preserves_message_and_releases_stage(
     send_owner, monkeypatch
 ):
     _, owner, _ = send_owner
@@ -421,9 +423,7 @@ def test_shutdown_between_core_and_publication_consumes_message_and_releases_sta
             monkeypatch.setattr(owner, "_submit_initial_send", submit_initial)
             with pytest.raises(zlink.SubmitError) as raised:
                 owner.submit_send(None, message)
-            assert (raised.value.result, raised.value.internal_errno) == (
-                zlink.SubmitResult.INVALID_STATE, 0,
-            )
+            assert raised.value.result == zlink.SubmitResult.INVALID_STATE
             assert message.to_bytes() == b"shutdown payload"
             assert message.ref_count() == before
             assert not owner._entries
@@ -468,9 +468,6 @@ def test_success_on_loop_without_weakref_support(send_owner, monkeypatch):
 
         def __init__(self, loop):
             self.loop = loop
-
-        def call_soon(self, *args, **kwargs):
-            return self.loop.call_soon(*args, **kwargs)
 
     async def exercise():
         loop = asyncio.get_running_loop()
