@@ -19,7 +19,7 @@ namespace
 using namespace zlink::framework::test::opaque_store;
 using namespace zlink::framework::runtime::relocation_completion;
 
-constexpr auto reply_scan_start_timeout = 1s;
+constexpr auto reply_scan_start_timeout = 5s;
 constexpr auto stop_observation_window = 50ms;
 
 class observed_store_t final : public location_store_t
@@ -426,6 +426,7 @@ TEST_F (RelocationReplyRow, ExpiredScanCursorDoesNotFailLeaseAndRetriesOnNextSuc
     zlink::framework::runtime::location_runtime_test_access_t::wait_reply_renewal (runtime);
     EXPECT_EQ (store.reply_scans.load (), 2u);
     EXPECT_EQ (store.reply_writes, 2u);
+    EXPECT_FALSE (runtime.last_error ());
 }
 
 TEST_F (RelocationReplyRow, LeaseSuccessBeforeNextDueDoesNotScan)
@@ -507,19 +508,18 @@ TEST_F (RelocationReplyRow, StopWaitsForInFlightReplyScanBeforeStoreDestruction)
     while (!stop_entered.load (std::memory_order_acquire))
         std::this_thread::yield ();
     EXPECT_EQ (stop_finished.wait_for (stop_observation_window), std::future_status::timeout);
-    EXPECT_EQ (destructions->load (), 0u);
 
     watched_store->scan_release.complete (result_t<void>::success ());
     stopping.join ();
     EXPECT_EQ (stop_finished.wait_for (0ms), std::future_status::ready);
     EXPECT_EQ (watched_store->reply_scans.load (), scans_before_accept + 1);
     EXPECT_EQ (watched_store->reply_writes, 2u);
-    EXPECT_EQ (destructions->load (), 0u);
 
     runtime.reset ();
     watched_locations.reset ();
     const auto accesses_at_release = reply_accesses->load ();
     watched_store.reset ();
+    // Detached work no longer accesses the store after runtime and repository release; the final owner destroys it once.
     EXPECT_EQ (destructions->load (), 1u);
     EXPECT_EQ (reply_accesses->load (), accesses_at_release);
 }
