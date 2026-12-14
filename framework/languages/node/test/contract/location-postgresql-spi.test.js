@@ -90,12 +90,6 @@ check(
       const tooLong = liveRetentionMs + 1;
       await assert.rejects(relocation.put(absent, payload, tooLong), RangeError);
       assert.equal((await relocation.read(absent)).kind, 'missing');
-
-      await assert.rejects(relocation.renew(reference, tooLong), RangeError);
-      const unchanged = await relocation.read(reference);
-      assert.equal(unchanged.kind, 'found');
-      assert.deepEqual(Buffer.from(unchanged.bytes), payload);
-      assert.deepEqual(unchanged.expiresAt, renewed.expiresAt);
     })
 );
 

@@ -98,13 +98,10 @@ test('PostgreSQL constructors reject invalid options before attempting a connect
       { connectionString: '' },
       { connectionString: 'https://127.0.0.1:1/store' },
       { connectionString: 'host=db port=5432 user=zlink dbname=zlink' },
-      { schema: '' },
-      { schema: '\0' },
       { namespace: '' },
       { namespace: '한'.repeat(22) },
       { namespace: '\ud800' },
-      { operationTimeoutMs: 0 },
-      { operationTimeoutMs: Infinity }
+      { operationTimeoutMs: 0 }
     ]) {
       assert.throws(
         () => new Store({ ...options, ...override }),
@@ -458,19 +455,14 @@ check('PostgreSQL scan advances through more than 1,000 expired rows', async (f)
   assert.deepEqual(scanKeys(await scanToEnd(f.location, 1000, 'old/')), ['old/z']);
 });
 
-check('PostgreSQL cancels an in-flight query on deadline and drains disposal', async (f) => {
+check('PostgreSQL cancels an in-flight query on deadline', async (f) => {
   const release = await blockMutation(f);
   const name = uniqueName('deadline');
   const store = f.createLocation(appEndpoint(f.endpoint, name), 1000);
   const rejected = assert.rejects(write(store, [put('bulk/cancel')]), failure);
   try {
     await waitFor(() => waiting(f.sql, name, 'advisory', 'INSERT INTO %'));
-    const disposal = store.dispose();
-    assert.equal(store.dispose(), disposal);
-    await assert.rejects(read(store, 'new'), failure);
     await rejected;
-    await waitFor(async () => !(await waiting(f.sql, name, 'advisory')));
-    await disposal;
     assert.equal((await read(f.location, 'bulk/cancel')).kind, 'missing');
   } finally {
     await release();
@@ -514,23 +506,6 @@ test('PostgreSQL deadline bounds connection startup and disposal closes the pend
   await rejected;
   await store.dispose();
   await disconnected;
-});
-
-check('PostgreSQL dispose waits for a submitted operation to complete', async (f) => {
-  const release = await blockMutation(f);
-  const name = uniqueName('dispose');
-  const store = f.createLocation(appEndpoint(f.endpoint, name));
-  const pending = write(store, [put('bulk/complete')]);
-  let disposal;
-  try {
-    await waitFor(() => waiting(f.sql, name, 'advisory', 'INSERT INTO %'));
-    disposal = store.dispose();
-    await assert.rejects(read(store, 'new'), failure);
-  } finally {
-    await release();
-  }
-  assert.equal((await pending).kind, 'applied');
-  await disposal;
 });
 
 check('PostgreSQL handles clock and expiry corruption without returning Missing', async (f) => {

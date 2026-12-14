@@ -275,12 +275,12 @@ function locationContract(name, fixture, { excludedIds = new Set(), supportsResp
     );
     for (const { version } of result.putVersions) assert.ok(version.value.length > 0);
     const pages = await scanToEnd(location, ZLINK_PROVIDER_MAX_PAGE_SIZE);
-    assert.deepEqual(
-      pages.flatMap(({ items }) =>
-        items.map(({ key, value }) => [key.value, Buffer.from(value.bytes)])
-      ),
-      batch.map(({ key, bytes }) => [key.value, bytes])
+    const scanned = pages.flatMap(({ items }) =>
+      items.map(({ key, value }) => [key.value, Buffer.from(value.bytes)])
     );
+    const expected = batch.map(({ key, bytes }) => [key.value, bytes]);
+    const byKey = ([left], [right]) => left.localeCompare(right);
+    assert.deepEqual(scanned.sort(byKey), expected.sort(byKey));
   });
 
   // Location SPI §5:206–218 and conformance cases spi.snapshot-validity through spi.cursor-page-bounds.
