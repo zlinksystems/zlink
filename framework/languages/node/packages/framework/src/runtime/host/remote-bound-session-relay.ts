@@ -143,7 +143,9 @@ export class ZLinkRemoteBoundSessionRelay {
   }
 
   async receiveRemoteBoundSessionSend(payload: unknown): Promise<{ readonly ok: boolean }> {
-    return { ok: await this.receiveBoundSessionFrame(decodeRemoteBoundSessionSendPayload(payload)) };
+    return {
+      ok: await this.receiveBoundSessionFrame(decodeRemoteBoundSessionSendPayload(payload))
+    };
   }
 
   async receiveRemoteBoundSessionResponse(payload: unknown): Promise<{ readonly ok: boolean }> {
@@ -520,14 +522,16 @@ export class ZLinkRemoteBoundSessionRelay {
     message: unknown,
     replyOptions: ZLinkActorResponseOptions
   ): Promise<void> {
-    const frame = this.options.streamBindingRuntime().createJsonFrameMessage(
-      ZLinkStreamMessageKind.Response,
-      packetName,
-      replyOptions.metadata,
-      replyOptions.compressPayload,
-      requestSeq,
-      message
-    );
+    const frame = this.options
+      .streamBindingRuntime()
+      .createJsonFrameMessage(
+        ZLinkStreamMessageKind.Response,
+        packetName,
+        replyOptions.metadata,
+        replyOptions.compressPayload,
+        requestSeq,
+        message
+      );
     try {
       await this.sendRemoteBoundSessionControl(
         target,

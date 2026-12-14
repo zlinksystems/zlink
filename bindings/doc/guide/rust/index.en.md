@@ -111,11 +111,22 @@ Request provides `submit_sync()` to block until the reply and `submit()` to retu
 `RequestSubmission` (`result`, `admitted`, plus a `reply` future). When `result` is `OK`
 you can await `reply` directly; the reply is that terminal result, not DATA received separately.
 
-Core owns retry after accepting a pre-admission operation; do not add a caller
-retry queue or resubmit its payload. The shared native
-`ZLINK_OPT_PENDING_MAX_MSGS/BYTES` caps cover pending SEND and REQUEST, with no
-send-only pending names. Completion means local admission, not peer delivery or
+Core keeps no payload before admission. When a submit returns `BACKPRESSURED` with a
+wait token, the binding keeps the payload and resubmits the same operation after
+WRITABLE, so do not add a caller retry queue or resubmit the same payload.
+`ZLINK_OPT_PENDING_MAX_MSGS/BYTES` only store the value set for ABI compatibility
+and limit no pending work. Completion means local admission, not peer delivery or
 an application acknowledgement.
+
+The binding sets no separate cap on the total state that asynchronous submissions
+retain. Submissions in flight are bounded by Core's per-socket completion reservation;
+when it is full, a new submission fails at once without waiting. Results that finished
+in Core but are not yet taken (`Future`) and completions waiting for slow follow-up
+work do not count against that bound and stay in memory until consumed or dropped. If
+you need a memory bound, pace submissions by waiting for the previous submission's
+admission (`admitted`). A `Future` kept without polling it to completion also holds
+its payload until it finishes or is dropped. Contract: [Submit result
+projection](../../spec/README.en.md#submit-result-projection).
 
 Dropping a Future can stop the Rust waiter. Before Core submit, abandon the
 builder without calling Core; after Core accepts the payload, admission or

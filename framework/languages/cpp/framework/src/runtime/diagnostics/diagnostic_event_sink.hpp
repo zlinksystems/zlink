@@ -55,6 +55,7 @@ class diagnostic_event_sink_t
     }
 
     static void bind_log_registration (logger_t<> &logger, std::uint64_t registration);
+    static std::uint64_t log_registration (const logger_t<> &logger) noexcept;
 
     static void log_host_termination (const logger_t<> &logger,
                                       std::string message,

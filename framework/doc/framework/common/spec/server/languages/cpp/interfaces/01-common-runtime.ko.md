@@ -475,6 +475,7 @@ public:
  explicit worker_call_t(executor_t executor);
  worker_call_t &timeout (std::chrono::milliseconds value);
  task_t<TResult> async ();
+ TResult submit ();   // 동기 blocking; runtime 실행 문맥에서 InvalidOperation (F2-a)
  task_t<TResult> yield ();
 };
 

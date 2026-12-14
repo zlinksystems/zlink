@@ -68,7 +68,8 @@ struct batch_t
     batch_t (size_t size, size_t count) :
         msg_size (size),
         payload_size (std::max (size, metric::header_size ())),
-        n (count)
+        n (count),
+        send_buffer (payload_size, 'a')
     {
     }
 
@@ -76,12 +77,14 @@ struct batch_t
     void send_all (Submit submit)
     {
         for (size_t i = 0; i < n; ++i) {
+            // doc/perf/PERF_POLICY.md:373-378: the padding is filled once outside the loop; each
+            // send writes the header into that buffer, then copies the whole buffer into a new
+            // part. The send timestamp is taken before the copy.
+            metric::stamp_payload (send_buffer.data (), payload_size, run_id, phase, msg_size,
+                                   ++sequence, metric::now_ns ());
             zlink_msg_t payload;
             require_single (zlink_msg_init_size (&payload, payload_size) == 0, "initialize payload");
-            void *data = zlink_msg_data (&payload);
-            std::memset (data, 'a', payload_size);
-            metric::stamp_payload (data, payload_size, run_id, phase, msg_size,
-                                   ++sequence, metric::now_ns ());
+            std::memcpy (zlink_msg_data (&payload), send_buffer.data (), payload_size);
             const auto result = submit (&payload);
             zlink_msg_close (&payload);
             require_single_submit (result, "submit batch message");
@@ -129,6 +132,8 @@ struct batch_t
     const size_t msg_size;
     const size_t payload_size;
     const size_t n;
+    // Application send buffer prepared once per batch (doc/perf/PERF_POLICY.md:373-378).
+    std::vector<char> send_buffer;
     latency_stats_builder_t latency;
 
   private:

@@ -90,11 +90,11 @@ static void verify_same_target_activation_order (
                 co_await release.task ();
             co_return result;
         }
-        fw::task_t<fw::authority_compare_exchange_result_t>
-        compare_exchange_authority_core (fw::authority_key_t key,
-                                         std::string version,
-                                         fw::authority_mutation_t mutation,
-                                         std::stop_token stop = {}) override
+        fw::task_t<fw::authority_compare_exchange_result_t> compare_exchange_authority_core (
+          fw::authority_key_t key,
+          std::string version,
+          fw::authority_mutation_t mutation,
+          zlink::framework::location_store_cancellation_t stop = {}) override
         {
             if (hold_terminal) {
                 terminal_entered.set_value ();

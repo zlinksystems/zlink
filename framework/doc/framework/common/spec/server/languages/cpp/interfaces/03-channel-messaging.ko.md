@@ -904,6 +904,7 @@ class route_send_call_t {
 public:
     route_send_call_t &metadata(std::string key, std::string value);
     task_t<void> async();
+    void submit();   // 동기 blocking; runtime 실행 문맥에서 InvalidOperation (F2-a)
 };
 
 class spot_send_call_t {
@@ -913,6 +914,7 @@ public:
     spot_send_call_t &instance_spot(std::string stable_type);
     spot_send_call_t &in_mesh(std::string mesh_name);
     task_t<void> async();
+    void submit();   // 동기 blocking; runtime 실행 문맥에서 InvalidOperation (F2-a)
 };
 
 class spot_request_call_t {
@@ -927,18 +929,23 @@ public:
     request_task_t<TReply> async();
 
     template <typename TReply>
+    TReply submit();   // 동기 blocking; runtime 실행 문맥에서 InvalidOperation (F2-a)
+
+    template <typename TReply>
     task_t<TReply> yield();
 };
 
 class fanout_publish_call_t {
 public:
     task_t<void> async();
+    void submit();   // 동기 blocking; runtime 실행 문맥에서 InvalidOperation (F2-a)
 };
 
 class publish_call_t {
 public:
     publish_call_t &metadata(std::string key, std::string value);
     task_t<void> async();
+    void submit();   // 동기 blocking; runtime 실행 문맥에서 InvalidOperation (F2-a)
 };
 
 } // namespace zlink::framework

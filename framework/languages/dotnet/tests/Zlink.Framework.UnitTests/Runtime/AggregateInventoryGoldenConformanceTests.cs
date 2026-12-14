@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Zlink.Framework.Internal;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Locations;
@@ -389,4 +390,248 @@ public sealed class AggregateInventoryGoldenConformanceTests
                 Common.FrameworkTestEnvironment.GetWirePath("golden/aggregate-storage-v1.json")
             )
         );
+}
+
+public sealed class AggregateInventoryWriteTests
+{
+    private const string Prefix = "zlink:v11:";
+
+    [Fact]
+    public async Task SealedRetryLeavesPartiallyCleanedRecordsMissing()
+    {
+        var store = new RecordingStore();
+        var fence = new ZLinkAggregateFence(Guid.NewGuid(), 1);
+        var participants = Participants(2);
+        await ZLinkAggregateInventory.SealAsync(store, Prefix, fence, participants, default);
+
+        var deleted = new[]
+        {
+            ZLinkAggregateInventory.ParticipantKey(Prefix, fence, 0, false),
+            Assert.IsType<ZLinkStoreMutation.Put>(Assert.Single(store.Writes[1].Mutations)).Key,
+        };
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await store.WriteAsync(
+                new(
+                    [],
+                    deleted
+                        .Select(key => (ZLinkStoreMutation)new ZLinkStoreMutation.Delete(key))
+                        .ToArray()
+                )
+            )
+        );
+        Assert.IsType<ZLinkStoreReadResult.Found>(
+            await store.ReadAsync(ZLinkAggregateInventory.RootKey(Prefix, fence))
+        );
+
+        store.Writes.Clear();
+        await ZLinkAggregateInventory.SealAsync(store, Prefix, fence, participants, default);
+        foreach (var key in deleted)
+            Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(key));
+        Assert.Empty(store.Writes);
+    }
+
+    [Theory]
+    [InlineData(1_025, 1, 2_046, 4)]
+    [InlineData(3, 750_000, 4, 2)]
+    public async Task SplitsParticipantPairsAtStoreLimits(
+        int participantCount,
+        int valueBytes,
+        int firstBatch,
+        int secondBatch
+    )
+    {
+        var store = new RecordingStore();
+        var fence = new ZLinkAggregateFence(Guid.NewGuid(), 1);
+        await ZLinkAggregateInventory.SealAsync(
+            store,
+            Prefix,
+            fence,
+            Participants(participantCount, valueBytes),
+            default
+        );
+        var batches = store.Writes.Where(write =>
+            Assert
+                .IsType<ZLinkStoreMutation.Put>(write.Mutations[0])
+                .Key.Value.Contains(":participant:")
+        );
+        Assert.Equal(
+            new[] { firstBatch, secondBatch },
+            batches.Select(write => write.Mutations.Count)
+        );
+        foreach (var write in store.Writes)
+        {
+            var conditions = write.Conditions.SelectMany(ZLinkStoreBatchKeys.ForCondition);
+            var mutations = write.Mutations.Select(ZLinkStoreBatchKeys.ForMutation);
+            Assert.InRange(
+                conditions.Union(mutations).Count(),
+                1,
+                ZLinkLocationStoreLimits.MaximumUniqueKeys
+            );
+            Assert.InRange(
+                ZLinkStoreBatchKeys.EncodedBytes(write, conditions, mutations),
+                1,
+                ZLinkLocationStoreLimits.MaximumEncodedBatchBytes
+            );
+        }
+    }
+
+    [Fact]
+    public async Task Writes10100ParticipantsIn22Requests()
+    {
+        var store = new RecordingStore();
+        var fence = new ZLinkAggregateFence(Guid.NewGuid(), 1);
+        await ZLinkAggregateInventory.SealAsync(
+            store,
+            Prefix,
+            fence,
+            Participants(10_100),
+            default
+        );
+
+        Assert.Equal(22, store.Writes.Count);
+        Assert.All(
+            store.Writes.Take(10),
+            write =>
+                Assert.All(
+                    write.Mutations,
+                    mutation =>
+                        Assert.Contains(
+                            ":participant:",
+                            Assert.IsType<ZLinkStoreMutation.Put>(mutation).Key.Value
+                        )
+                )
+        );
+        Assert.All(
+            store.Writes.Skip(10).Take(11),
+            write =>
+                Assert.Contains(
+                    ":page:",
+                    Assert.IsType<ZLinkStoreMutation.Put>(Assert.Single(write.Mutations)).Key.Value
+                )
+        );
+        Assert.Equal(
+            ZLinkAggregateInventory.RootKey(Prefix, fence),
+            Assert.IsType<ZLinkStoreMutation.Put>(Assert.Single(store.Writes[^1].Mutations)).Key
+        );
+    }
+
+    [Fact]
+    public async Task ConflictsRetryOnlyMissingRecordsAndRestartExpiredScan()
+    {
+        var store = new RecordingStore { ConflictsToSeed = 2, ExpireNextScan = true };
+        var fence = new ZLinkAggregateFence(Guid.NewGuid(), 1);
+        await ZLinkAggregateInventory.SealAsync(store, Prefix, fence, Participants(3), default);
+
+        Assert.Equal(
+            new[] { 6, 5, 4 },
+            store.Writes.Take(3).Select(write => write.Mutations.Count)
+        );
+        var rootGuard = new ZLinkStoreCondition.Missing(
+            ZLinkAggregateInventory.RootKey(Prefix, fence)
+        );
+        Assert.All(store.Writes.Take(3), write => Assert.Contains(rootGuard, write.Conditions));
+        Assert.Equal(3, store.Scans.Count);
+        Assert.All(store.Scans, request => Assert.Null(request.Cursor));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DifferentValuesConflictAndCorruptWritesFailAsDataLost(bool corrupt)
+    {
+        var store = new RecordingStore
+        {
+            ConflictsToSeed = corrupt ? 0 : 1,
+            ReturnCorrupt = corrupt,
+            ConflictBytes = new byte[] { 0xff },
+        };
+        var fence = new ZLinkAggregateFence(Guid.NewGuid(), 1);
+        var plan = ZLinkAggregateInventory.PlanPrepared(
+            ZLinkAggregateInventory.PreparePublication(Participants(3))
+        );
+        if (corrupt)
+        {
+            await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(() =>
+                plan.SealAsync(store, Prefix, fence, default).AsTask()
+            );
+            Assert.Empty(store.Scans);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<ZLinkAggregateInventory.SealConflictException>(() =>
+                plan.SealAsync(store, Prefix, fence, default).AsTask()
+            );
+            Assert.Single(store.Scans);
+        }
+        Assert.Single(store.Writes);
+    }
+
+    private static ZLinkAggregateParticipant[] Participants(int count, int valueBytes = 1)
+    {
+        var value = new byte[valueBytes];
+        return Enumerable
+            .Range(0, count)
+            .Select(index => new ZLinkAggregateParticipant(
+                ZLinkAuthorityKeyCodec.EncodeActor($"actor-{index:D5}"),
+                "v1",
+                ZLinkAuthorityGenerationTransition.Preserve,
+                value,
+                value
+            ))
+            .ToArray();
+    }
+
+    private sealed class RecordingStore : IZLinkLocationStore
+    {
+        private readonly ZLinkInMemoryProviderLocationStore _inner = new();
+
+        internal List<ZLinkStoreWriteRequest> Writes { get; } = [];
+        internal List<ZLinkStoreScanRequest> Scans { get; } = [];
+        internal int ConflictsToSeed { get; set; }
+        internal bool ExpireNextScan { get; set; }
+        internal bool ReturnCorrupt { get; init; }
+        internal ReadOnlyMemory<byte> ConflictBytes { get; init; }
+
+        public ValueTask<ZLinkStoreReadResult> ReadAsync(
+            ZLinkStoreKey key,
+            CancellationToken cancellationToken = default
+        ) => _inner.ReadAsync(key, cancellationToken);
+
+        public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
+            ZLinkStoreWriteRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Writes.Add(request);
+            if (ReturnCorrupt)
+                return new ZLinkStoreWriteResult.Corrupt(DateTimeOffset.UnixEpoch);
+            if (ConflictsToSeed > 0)
+            {
+                ConflictsToSeed--;
+                var put = Assert.IsType<ZLinkStoreMutation.Put>(request.Mutations[0]);
+                if (!ConflictBytes.IsEmpty)
+                    put = put with { Bytes = ConflictBytes };
+                Assert.IsType<ZLinkStoreWriteResult.Applied>(
+                    await _inner.WriteAsync(new([], [put]), cancellationToken)
+                );
+            }
+            return await _inner.WriteAsync(request, cancellationToken);
+        }
+
+        public ValueTask<ZLinkStoreScanResult> ScanAsync(
+            ZLinkStoreScanRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Scans.Add(request);
+            if (ExpireNextScan)
+            {
+                ExpireNextScan = false;
+                return ValueTask.FromResult<ZLinkStoreScanResult>(
+                    new ZLinkStoreScanResult.Expired()
+                );
+            }
+            return _inner.ScanAsync(request, cancellationToken);
+        }
+    }
 }

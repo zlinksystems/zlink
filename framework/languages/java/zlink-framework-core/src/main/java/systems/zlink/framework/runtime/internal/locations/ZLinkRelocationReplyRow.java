@@ -6,6 +6,7 @@ import com.fasterxml.jackson.core.json.JsonWriteFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 
 import java.io.ByteArrayOutputStream;
@@ -34,7 +35,6 @@ public record ZLinkRelocationReplyRow(
     public static final Duration ACTIVE_RETENTION = Duration.ofHours(24);
     public static final Duration RENEWAL_THRESHOLD = Duration.ofHours(12);
     static final Duration TERMINAL_RETENTION = Duration.ofMinutes(5);
-    static final int MAX_VALUE_BYTES = 1024 * 1024;
     private static final Pattern OPERATION = Pattern.compile("[0-9a-f]{32}");
     private static final Pattern RID = Pattern.compile("(?:[0-9a-f]{2})+");
     private static final JsonFactory JSON =
@@ -215,9 +215,10 @@ public record ZLinkRelocationReplyRow(
     }
 
     public ZLinkRelocationReplyRow boundedResult(Supplier<ZLinkRelocationReplyRow> failure) {
-        if (encodedTerminalSize() <= MAX_VALUE_BYTES) return this;
+        if (encodedTerminalSize() <= ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) return this;
         var fallback = failure.get();
-        if (!sameRequest(fallback) || fallback.encodedTerminalSize() > MAX_VALUE_BYTES) {
+        if (!sameRequest(fallback)
+                || fallback.encodedTerminalSize() > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
             throw new ZLinkAggregateRelocationCoordinator.RelocationDataLostException(
                     "Relocation reply fallback differs or exceeds the Store value bound.");
         }

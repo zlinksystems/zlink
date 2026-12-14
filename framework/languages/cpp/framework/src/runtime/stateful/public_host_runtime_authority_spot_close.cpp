@@ -13,7 +13,6 @@
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
-#include "runtime/locations/pending_creation_projection.hpp"
 #include "runtime/locations/sha256.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
 #include "runtime/messaging/request_deadline.hpp"

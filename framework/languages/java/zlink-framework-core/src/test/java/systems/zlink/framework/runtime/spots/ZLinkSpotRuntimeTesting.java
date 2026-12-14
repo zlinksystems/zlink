@@ -35,11 +35,14 @@ public final class ZLinkSpotRuntimeTesting {
             systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime runtime,
             String spotId,
             ZLinkBackendReceived received,
-            CompletableFuture<Void> admission) {
-        return systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.spots(runtime)
-                .instanceSpotActivations
-                .get(spotId)
-                .admitRoute(received, admission);
+            CompletableFuture<Void> admission,
+            Runnable beforeAdmission) {
+        var activation =
+                systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.spots(runtime)
+                        .instanceSpotActivations
+                        .get(spotId);
+        beforeAdmission.run();
+        return activation.admitRoute(received, admission);
     }
 
     public static ZLinkInternalMeshNode meshNode(

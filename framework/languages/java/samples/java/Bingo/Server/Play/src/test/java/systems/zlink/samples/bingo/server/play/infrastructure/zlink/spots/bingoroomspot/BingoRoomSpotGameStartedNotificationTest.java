@@ -389,6 +389,11 @@ final class BingoRoomSpotGameStartedNotificationTest {
                 }
 
                 @Override
+                public ZLinkBoundSessionSendCall unreliable(int channel) {
+                    return this;
+                }
+
+                @Override
                 public CompletionStage<Void> submit() {
                     if (fail)
                         return CompletableFuture.failedFuture(

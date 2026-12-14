@@ -247,6 +247,7 @@ async function startActorHost(t, fault) {
       remainingFaults = fault === 'conflict' ? 2 : 1;
     },
     selfDestroy: () => request('SelfDestroy'),
+    get boundSession() { return actorContext.boundSession; },
     readGeneration: () => request('ReadGeneration'),
     authority: readAuthority,
     readRecord,
@@ -491,3 +492,12 @@ for (const operation of ['find', 'create', 'join', 'self', 'stale']) {
     }
   });
 }
+
+test('bound push reports NotFound after its Actor is destroyed', { timeout: 20000 }, async (t) => {
+  const host = await startActorHost(t, 'closing');
+  const bound = host.boundSession;
+  const push = () => bound.send({}).packetName('Push').submit();
+  await assert.rejects(push(), { kind: ZLinkFrameworkErrorKind.InvalidOperation });
+  assert.equal(await host.actors.destroy(host.actorRef), true);
+  await assert.rejects(push(), { kind: ZLinkFrameworkErrorKind.NotFound });
+});

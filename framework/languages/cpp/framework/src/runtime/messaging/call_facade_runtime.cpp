@@ -16,11 +16,19 @@
 
 namespace zlink::framework::detail
 {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+thread_local runtime::offload_executor_t *blocking_call_executor_for_tests = nullptr;
+#endif
+
 namespace
 {
 
 runtime::offload_executor_t &blocking_call_executor ()
 {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (blocking_call_executor_for_tests)
+        return *blocking_call_executor_for_tests;
+#endif
     static runtime::offload_executor_t executor (
       0, std::max<std::size_t> (1, ::zlink::framework::runtime::available_processor_count ()),
       std::chrono::milliseconds (100), "zlink-call");

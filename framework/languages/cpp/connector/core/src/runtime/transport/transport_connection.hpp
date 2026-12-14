@@ -2,6 +2,7 @@
 #pragma once
 
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/error.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/system/error_code.hpp>
 
@@ -13,6 +14,8 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <span>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -54,6 +57,15 @@ class transport_connect_control_t final
 
     bool cancelled () const noexcept { return _cancelled.load (std::memory_order_acquire); }
 
+    bool release_cancel_handler ()
+    {
+        std::lock_guard<std::mutex> lock (_mutex);
+        if (_cancelled.load (std::memory_order_acquire))
+            return false;
+        _cancel_handler = {};
+        return true;
+    }
+
   private:
     mutable std::mutex _mutex;
     std::atomic_bool _cancelled{false};
@@ -91,12 +103,19 @@ auto run_serialized_sync (boost::asio::io_context &io_context,
 class stream_connection_t : public std::enable_shared_from_this<stream_connection_t>
 {
   public:
+    using packet_read_completion_t = std::function<void (
+      boost::system::error_code, std::vector<std::uint8_t>, std::optional<std::uint16_t>)>;
+
     virtual ~stream_connection_t () = default;
-    virtual void async_read_some (
-      std::size_t max_size,
-      std::function<void (boost::system::error_code, std::vector<std::uint8_t>)> completion) = 0;
+    // A generation is present only for a complete DATAGRAM PACKET.
+    virtual void async_read_packet (std::size_t max_size, packet_read_completion_t completion) = 0;
     virtual void async_write (std::vector<std::uint8_t> bytes,
                               std::function<void (boost::system::error_code)> completion) = 0;
+    virtual boost::system::error_code
+    send_unreliable (std::uint8_t, std::uint16_t, std::uint16_t, std::span<const std::uint8_t>)
+    {
+        return boost::asio::error::operation_not_supported;
+    }
     virtual boost::system::error_code shutdown_and_close () = 0;
     virtual void
     shutdown_and_close_async (std::function<void (boost::system::error_code)> completion)

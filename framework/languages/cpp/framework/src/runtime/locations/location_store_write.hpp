@@ -35,6 +35,39 @@ inline std::size_t counter_operand_size (std::int64_t value)
                                      - digits);
 }
 
+inline std::size_t location_write_bytes (const store_condition_t &condition)
+{
+    std::size_t size = 0;
+    for_each_condition_key (condition, [&] (const auto &key) { size += key.value.size (); });
+    if (const auto *version = std::get_if<store_version_condition_t> (&condition))
+        size += version->expected.value.size ();
+    else if (const auto *value = std::get_if<store_value_condition_t> (&condition))
+        size += value->expected.size ();
+    else if (const auto *sum = std::get_if<store_sum_at_most_condition_t> (&condition))
+        size += counter_operand_size (sum->delta) + counter_operand_size (sum->limit);
+    return size;
+}
+
+inline std::size_t location_write_bytes (const store_mutation_t &mutation)
+{
+    auto size = std::visit ([] (const auto &item) { return item.key.value.size (); }, mutation);
+    if (const auto *put = std::get_if<store_put_t> (&mutation))
+        size += put->bytes.size ();
+    else if (const auto *add = std::get_if<store_add_t> (&mutation))
+        size += counter_operand_size (add->delta);
+    return size;
+}
+
+inline std::size_t location_write_bytes (const store_write_request_t &request)
+{
+    std::size_t size = 0;
+    for (const auto &condition : request.conditions)
+        size += location_write_bytes (condition);
+    for (const auto &mutation : request.mutations)
+        size += location_write_bytes (mutation);
+    return size;
+}
+
 template <typename ValidateKey>
 void validate_location_write (
   const store_write_request_t &request,
@@ -45,14 +78,12 @@ void validate_location_write (
     constexpr unsigned condition_key = 1;
     constexpr unsigned mutation_key = 2;
     std::map<std::string_view, unsigned> keys;
-    std::size_t size = 0;
     const auto count_key = [&] (const store_key_t &key, unsigned role) {
         validate_key (key.value);
         auto &seen = keys[key.value];
         if (seen & role)
             throw std::invalid_argument ("Location write repeats a key in conditions or mutations");
         seen |= role;
-        size += key.value.size ();
     };
     for (const auto &condition : request.conditions) {
         for_each_condition_key (condition,
@@ -61,13 +92,9 @@ void validate_location_write (
             const auto &value = version->expected.value;
             if (value.empty () || value.size () > 4096 || (valid_version && !valid_version (value)))
                 throw std::invalid_argument ("Invalid location version condition");
-            size += value.size ();
         } else if (const auto *value = std::get_if<store_value_condition_t> (&condition)) {
             if (value->expected.size () > location_store_limits::value_bytes)
                 throw std::invalid_argument ("Location value condition exceeds 1 MiB");
-            size += value->expected.size ();
-        } else if (const auto *sum = std::get_if<store_sum_at_most_condition_t> (&condition)) {
-            size += counter_operand_size (sum->delta) + counter_operand_size (sum->limit);
         }
     }
     for (const auto &mutation : request.mutations) {
@@ -79,14 +106,11 @@ void validate_location_write (
                 && (put->retention->count () <= 0
                     || static_cast<std::uint64_t> (put->retention->count ()) > max_retention))
                 throw std::invalid_argument ("Invalid location retention");
-            size += put->bytes.size ();
-        } else if (const auto *add = std::get_if<store_add_t> (&mutation)) {
-            size += counter_operand_size (add->delta);
         }
     }
     if (keys.size () > location_store_limits::write_keys)
         throw std::invalid_argument ("Location write exceeds 2048 unique keys");
-    if (size > location_store_limits::write_bytes)
+    if (location_write_bytes (request) > location_store_limits::write_bytes)
         throw std::invalid_argument ("Location write exceeds 4 MiB");
 }
 

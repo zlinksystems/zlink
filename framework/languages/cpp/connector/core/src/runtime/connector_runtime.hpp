@@ -247,7 +247,14 @@ class connector_state_t : public std::enable_shared_from_this<connector_state_t>
       admission_position_handlers;
     std::vector<handler_entry_t<std::function<void (std::optional<close_reason_t>)>>>
       disconnected_handlers;
-    std::vector<std::pair<std::uint16_t, std::shared_ptr<actor_t>>> actors_by_slot;
+    struct actor_slot_t
+    {
+        std::uint16_t slot;
+        std::shared_ptr<actor_t> actor;
+        std::uint16_t binding_generation = 0;
+    };
+    std::vector<actor_slot_t> actors_by_slot;
+    std::uint64_t stale_unreliable_drops = 0;
     std::map<std::string, std::shared_ptr<actor_t>, std::less<>> actors_by_id;
     actor_handlers_t actor_bound_handlers;
     actor_handlers_t actor_unbound_handlers;
@@ -392,7 +399,8 @@ class connector_runtime_t
 
 void submit_send (std::shared_ptr<connector_state_t> state,
                   packet_t packet,
-                  std::optional<actor_binding_ref_t> actor_binding = std::nullopt);
+                  std::optional<actor_binding_ref_t> actor_binding = std::nullopt,
+                  std::optional<std::uint8_t> unreliable_channel = std::nullopt);
 void submit_send_async (std::shared_ptr<connector_state_t> state,
                         packet_t packet,
                         std::function<void (result_t<void>)> callback,
@@ -436,20 +444,29 @@ void schedule_handler_deliveries (const std::shared_ptr<connector_state_t> &stat
     }
 }
 
-/* Marks the current thread as running user callbacks of `state` (stream-connector
- * §7 handlers and callbacks) for the scope's lifetime. A close called inside
- * one of them starts the close work and returns instead of waiting for it. */
+/* Marks callback and receive execution on the current thread for the lifetime of the scope. */
 class callback_scope_t
 {
   public:
-    explicit callback_scope_t (const connector_state_t &state) noexcept;
+    enum class kind_t
+    {
+        callback,
+        receive,
+        request_sending
+    };
+
+    explicit callback_scope_t (const connector_state_t &state,
+                               kind_t kind = kind_t::callback) noexcept;
     ~callback_scope_t ();
     callback_scope_t (const callback_scope_t &) = delete;
     callback_scope_t &operator= (const callback_scope_t &) = delete;
     static bool running_callback_of (const connector_state_t &state) noexcept;
+    static result_t<void> validate_blocking_request ();
 
   private:
-    const connector_state_t *_previous;
+    const connector_state_t &_state;
+    const kind_t _kind;
+    const callback_scope_t *_previous;
 };
 /* While the scope is current on this thread, schedule_delivery keeps the
  * Immediate callbacks of `state` instead of running them, and deliver() runs
@@ -529,7 +546,8 @@ post_runtime_operation_at (const std::shared_ptr<connector_state_t> &state,
 bool change_state (std::shared_ptr<connector_state_t> state,
                    connection_state_t next,
                    std::optional<error_t> error = std::nullopt,
-                   std::unique_ptr<stream_connection_t> connection = nullptr);
+                   std::unique_ptr<stream_connection_t> connection = nullptr,
+                   std::optional<close_reason_t> transport_close_reason = std::nullopt);
 /* Removes every registered wait and hands it back, timers cancelled
  * and pending_waits_version bumped. The caller must hold transport_mutex and
  * owns the delivery. */
@@ -564,6 +582,7 @@ void fail_connection_operations (const std::shared_ptr<connector_state_t> &state
 bool connection_ended (const std::shared_ptr<connector_state_t> &state,
                        const error_t &error,
                        const std::shared_ptr<stream_connection_t> &observed_connection,
-                       bool malformed_admission_push = false);
+                       bool malformed_admission_push = false,
+                       std::optional<close_reason_t> transport_close_reason = std::nullopt);
 
 } // namespace zlink::stream_connector::detail

@@ -58,6 +58,7 @@ import {
 } from './actor-packet-relay-wire';
 import type { ZLinkActorRoutedJoinTransport } from './actor-routed-join-transport';
 import type { ZLinkRemoteBoundSessionTarget } from './actor-runtime-state';
+import { requireOneWayCompletion } from '../messaging/submission-result';
 
 export const DEFAULT_MESSAGE_FOLLOW_DURATION_MS =
   zlinkDefaultLocationOptions.messageFollowDurationMs;
@@ -1802,9 +1803,12 @@ export class ZLinkActorHandoffCoordinator {
       messageFollowContext: advanced
     });
     if (!packet.returnResponse) {
-      await this.options.routedTransport.sendToSpot(target, payload, {
-        packetName: ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET
-      });
+      requireOneWayCompletion(
+        await this.options.routedTransport.sendToSpot(target, payload, {
+          packetName: ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET
+        }),
+        `Actor '${actorId}' Message Follow relay`
+      );
       await this.messageFollowRelayed(actorId, entry, packet, advanced);
       resolve(undefined);
       return;

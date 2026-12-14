@@ -16,7 +16,8 @@ export function encodeSpotDirectEnvelope(
       kind,
       channelName,
       packetName,
-      correlationId: kind === ZLinkChannelMessageKind.Request ? newChannelCorrelationId() : undefined,
+      correlationId:
+        kind === ZLinkChannelMessageKind.Request ? newChannelCorrelationId() : undefined,
       payload,
       metadata: Object.fromEntries(metadata ?? [])
     })

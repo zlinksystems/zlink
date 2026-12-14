@@ -7,6 +7,7 @@
 #include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/mesh/route_mesh_runtime_options_service.hpp"
 #include "runtime/mesh/route_mesh_runtime_service.hpp"
+#include "runtime/spots/spot_route_packets.hpp"
 #include "runtime/utils/weak_runtime_owner.hpp"
 #include "app_framework_assembly_internal.hpp"
 #include "app_runtime_status.hpp"
@@ -69,54 +70,11 @@ void app_state_t::framework_assembly_t::bind_mesh_callbacks (
                   auto header = codec.create_envelope (runtime::messaging::message_kind_t::command,
                                                        "node", "__zlink.actorHandoffTerminal",
                                                        std::chrono::seconds (30));
-                  header.metadata.insert_or_assign (
-                    std::string (detail::actor_handoff_operation_high_key),
-                    std::to_string (operation.high));
-                  header.metadata.insert_or_assign (
-                    std::string (detail::actor_handoff_operation_low_key),
-                    std::to_string (operation.low));
-                  header.metadata.insert_or_assign (
-                    std::string (detail::actor_handoff_reply_route_key),
-                    std::to_string (reply_route_id));
-                  header.metadata.insert_or_assign (
-                    std::string (detail::actor_handoff_source_node_key),
-                    source_owner_node.to_hex ());
-                  header.metadata.insert_or_assign (
-                    std::string (detail::actor_handoff_parking_node_key), source_node.to_hex ());
-                  if (!source_fence.actor_id.empty ()) {
-                      header.metadata.insert_or_assign (
-                        std::string (detail::actor_handoff_route_actor_id_key),
-                        source_fence.actor_id);
-                      header.metadata.insert_or_assign (
-                        std::string (detail::actor_handoff_route_object_generation_key),
-                        std::to_string (source_fence.object_generation));
-                      header.metadata.insert_or_assign (
-                        std::string (detail::actor_handoff_route_target_node_key),
-                        zlink::routing_id_t::from (source_fence.target_node_routing_id).to_hex ());
-                      header.metadata.insert_or_assign (
-                        std::string (detail::actor_handoff_route_target_node_generation_key),
-                        std::to_string (source_fence.target_node_generation));
-                      header.metadata.insert_or_assign (
-                        std::string (detail::actor_handoff_route_authority_generation_key),
-                        std::to_string (source_fence.authority_owner_generation));
-                      header.metadata.insert_or_assign (
-                        std::string (detail::actor_handoff_route_lease_generation_key),
-                        std::to_string (source_fence.owner_lease_generation));
-                  }
-                  header.metadata.insert_or_assign ("__zlink.actorHandoffTerminalSuccess",
-                                                    terminal ? "1" : "0");
-                  if (!terminal) {
-                      header.metadata.insert_or_assign (
-                        "__zlink.actorHandoffTerminalErrorKind",
-                        std::to_string (static_cast<int> (terminal.error_kind ())));
-                      header.metadata.insert_or_assign ("__zlink.actorHandoffTerminalErrorMessage",
-                                                        terminal.error ()
-                                                          ? terminal.error ()->what ()
-                                                          : "Actor handoff request failed");
-                  }
-                  auto body = terminal ? terminal.value ().copy () : zlink::message_t{};
-                  auto parts = runtime::messaging::envelope_codec_t{}.encode_raw_body_parts (
-                    header, std::move (body));
+                  auto parts = detail::encode_legacy_handoff_terminal (
+                    std::move (header),
+                    {source_owner_node, source_node,
+                     detail::handoff_identity_t::request_t{operation, reply_route_id}, true},
+                    source_fence, terminal);
                   co_return co_await application_mesh->native_node ().send_to_node (
                     source_node, std::move (parts).take_items ())
                     == zlink::submit_result_t::ok;

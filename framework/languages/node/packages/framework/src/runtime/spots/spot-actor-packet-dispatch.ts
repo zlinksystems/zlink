@@ -236,7 +236,13 @@ export class ZLinkSpotActorPacketDispatch {
             routeToActorJoinPrewarm: this.options.routeToActorJoinPrewarm
           }
         );
-        if ('terminal' in admitted) return { terminal: admitted.terminal };
+        if ('terminal' in admitted)
+          return {
+            terminal: admitted.terminal.catch((error: unknown) => {
+              this.reportDispatchFailure(actorId, header, messageKind, action, error);
+              throw error;
+            })
+          };
         if (admitted.kind === 'stale')
           return {
             response: await this.dispatchUnavailableActor(
@@ -529,17 +535,7 @@ export class ZLinkSpotActorPacketDispatch {
       );
       return undefined;
     } catch (error) {
-      this.options.dispatchErrors?.report({
-        surface: ZLinkDispatchErrorSurface.SpotActor,
-        messageKind,
-        reason: dispatchReasonFromError(error),
-        action,
-        packetName: header.name,
-        spotId: this.options.spotId(),
-        actorId,
-        correlationId: header.correlationId ?? header.requestSeq?.toString(),
-        error
-      });
+      this.reportDispatchFailure(actorId, header, messageKind, action, error);
       // A local Session SEND has its own admission completion. This drop is
       // already reported by dispatch, so the relay terminal need only release the frame.
       if (messageKind === ZLinkDispatchMessageKind.ActorSend && onLocalSendAdmitted !== undefined)
@@ -563,6 +559,26 @@ export class ZLinkSpotActorPacketDispatch {
       }
       throw error;
     }
+  }
+
+  private reportDispatchFailure(
+    actorId: string,
+    header: ReturnType<typeof decodeStreamHeader>,
+    messageKind: ZLinkDispatchMessageKind,
+    action: ZLinkDispatchErrorAction,
+    error: unknown
+  ): void {
+    this.options.dispatchErrors?.report({
+      surface: ZLinkDispatchErrorSurface.SpotActor,
+      messageKind,
+      reason: dispatchReasonFromError(error),
+      action,
+      packetName: header.name,
+      spotId: this.options.spotId(),
+      actorId,
+      correlationId: header.correlationId ?? header.requestSeq?.toString(),
+      error
+    });
   }
 
   private reportInvalidFrame(

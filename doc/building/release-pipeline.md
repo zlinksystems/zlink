@@ -71,8 +71,10 @@ so the order never inverts.
    contain `packaging/`, so the recipe commit does not change the archive. `framework-release.yml`
    runs the same command again on the tag and fails before publishing when the recipes change.
 4. Conan and vcpkg (Core and binding C++): **after the release, the `sync-recipes` job updates
-   `conandata.yml` and `portfile.cmake` with `release-check.sh --write` and opens a PR to `main`**
-   (Issue #378). A person checks the values in that PR and merges it. The values are hashes of the
+   `conandata.yml` and `portfile.cmake` with `release-check.sh --write` and pushes the
+   `release-recipes/core-vX` branch**; the release bot opens that branch as a PR to `main`, because
+   repository settings do not let Actions open pull requests (Issue #378, PM decision 2026-12-14).
+   A person checks the values in that PR and merges it. The values are hashes of the
    release assets and can be computed only after the tag exists, so this step comes after step 3.
    The Framework C++ recipes are written before the tag in step 3.
    Opening PRs in the upstream repositories (`microsoft/vcpkg`, `conan-io/conan-center-index`) is
@@ -140,7 +142,7 @@ gh workflow run framework-templates.yml --ref main -f source=public
 | --- | --- | --- | --- | --- | --- |
 | linux-x64 | ✅ | ✅ | ✅ | ✅ | ubuntu-24.04, GCC 13; needs glibc ≥ 2.38 |
 | linux-arm64 | ✅ | ✅ | source build | Core archive | ubuntu-24.04-arm, GCC 13 |
-| macos-arm64 | ✅ | ✅ | source build | Core archive | macos-15, Xcode 16.4 / Apple Clang; the prebuilt requires a Core release whose macOS archive is relocatable (Core ≥ 1.3) |
+| macos-arm64 | ✅ | ✅ | source build | Core archive | cross built on the macos-15-intel (x86_64) runner, Xcode 16.4 / Apple Clang, because hosted arm64 macOS runners have not picked up jobs since 2026-12-10 (tests run on x86_64; return to macos-15 once it is assigned again); the prebuilt requires a Core release whose macOS archive is relocatable (Core ≥ 1.3) |
 | windows-x64 | ✅ | ✅ | source build | Core archive | windows-2022, MSVC; the Core archive bundles the OpenSSL DLLs |
 | windows-arm64 | ❌ | ❌ | ❌ | ❌ | unsupported (decided 2026-09-14) |
 | macos-x64 (Intel) | ❌ | ❌ | ❌ | ❌ | unsupported from Core up (decided 2026-09-09) |

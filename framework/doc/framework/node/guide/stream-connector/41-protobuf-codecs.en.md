@@ -38,7 +38,7 @@ controls how the inner message is read. The factory does not automatically regis
 | ------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------- |
 | `createZlinkStreamProtobufCodec(Type)`            | Handler registration, or factory fallback    | Calls the supplied constructor's `decode`               |
 | `createZlinkStreamProtobufEnvelopeCodec(options)` | Handler registration and application decoder | Delegates to `options.decode(payload, messageType)`     |
-| `fromProto(payload, ReplyType)`                   | At the call                                  | Reads an encoded payload using the supplied `ReplyType` |
+| `fromProto(payload, ReplyType)`                   | At the call                                  | Reads an encoded payload using the supplied `replyType` |
 
 ## 2. Server Packet Names and Generated Classes
 

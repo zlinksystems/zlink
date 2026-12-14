@@ -67,9 +67,7 @@ template <typename TStream> class websocket_stream_connection_t final : public s
     }
 #endif
 
-    void async_read_some (std::size_t max_size,
-                          std::function<void (boost::system::error_code, std::vector<std::uint8_t>)>
-                            completion) override
+    void async_read_packet (std::size_t max_size, packet_read_completion_t completion) override
     {
         (void) max_size;
         auto buffer = std::make_shared<beast::flat_buffer> ();
@@ -81,14 +79,14 @@ template <typename TStream> class websocket_stream_connection_t final : public s
                                       if (error) {
                                           buffer->consume (buffer->size ());
                                           if (completion) {
-                                              completion (error, {});
+                                              completion (error, {}, std::nullopt);
                                           }
                                           return;
                                       }
                                       std::vector<std::uint8_t> bytes (buffer->size ());
                                       asio::buffer_copy (asio::buffer (bytes), buffer->data ());
                                       if (completion) {
-                                          completion (error, std::move (bytes));
+                                          completion (error, std::move (bytes), std::nullopt);
                                       }
                                   }));
         });

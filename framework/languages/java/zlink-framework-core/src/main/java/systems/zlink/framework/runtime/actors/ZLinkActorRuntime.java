@@ -57,6 +57,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteIntent;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
@@ -125,7 +126,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 RoutingId nodeRid,
                 ZLinkActor actor,
                 ZLinkMessage createRequest,
-                Object createContext);
+                Object createContext,
+                long deadlineUnixMs);
     }
 
     @FunctionalInterface
@@ -277,7 +279,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     }
 
     private CreatedNotifier createdNotifier =
-            (ignoredNode, ignoredActor, ignoredRequest, ignoredContext) ->
+            (ignoredNode, ignoredActor, ignoredRequest, ignoredContext, ignoredDeadline) ->
                     CompletableFuture.completedFuture(ZLinkActorCreateResponse.accept());
     private Supplier<Object> actorCreateContextSupplier = () -> null;
     private Function<ZLinkActor, CompletionStage<Void>> disconnectedNotifier =
@@ -1097,7 +1099,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 createContext,
                 responseSink,
                 true,
-                0);
+                0,
+                Long.MAX_VALUE);
     }
 
     private CompletionStage<ZLinkActor> activateLocalActor(
@@ -1109,7 +1112,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             Object createContext,
             Consumer<ZLinkActorCreateResponse> responseSink,
             boolean releaseLocationOnReject,
-            long reservedObjectGeneration) {
+            long reservedObjectGeneration,
+            long deadlineUnixMs) {
         Message nativeCreateRequest = messageFromRequest(createRequest);
         ZLinkBackendActorRef actorRef;
         try {
@@ -1126,8 +1130,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             throw new ZLinkConfigurationException("duplicate actor id: " + actorId);
         }
         DefaultActorContext context = new DefaultActorContext(actorRef);
-        return ZLinkHandlerStages.fromSupplier(() -> createFactory(factoryType).create(context))
-                .thenCompose(stage -> stage)
+        return ZLinkObjectCreationDeadline.invokeApplication(
+                        deadlineUnixMs, () -> createFactory(factoryType).create(context))
                 .thenCompose(
                         actor -> {
                             try {
@@ -1158,7 +1162,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                                     actorRef.nodeRid(),
                                                                     actor,
                                                                     createRequest,
-                                                                    createContext)
+                                                                    createContext,
+                                                                    deadlineUnixMs)
                                                             .thenAccept(responseStage::complete))
                                     .thenCompose(ignored -> responseStage)
                                     .thenApply(
@@ -1191,7 +1196,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             String actorType,
             ZLinkMessage createRequest,
             long objectGeneration,
-            long authorityOwnerGeneration) {
+            long authorityOwnerGeneration,
+            long deadlineUnixMs) {
         requireActorId(actorId);
         if (objectGeneration <= 0 || authorityOwnerGeneration <= 0) {
             throw new IllegalArgumentException("reserved Actor generations must be positive");
@@ -1199,6 +1205,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return serializeActorCreation(
                 actorId,
                 () -> {
+                    locations.ensureOwnerAdmissionOpen();
                     ZLinkActor existing = actorRegistry.actor(actorId);
                     if (existing != null) {
                         ActorRef ref = publicRefFor(existing);
@@ -1223,7 +1230,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                     createContext,
                                     response::set,
                                     false,
-                                    objectGeneration)
+                                    objectGeneration,
+                                    deadlineUnixMs)
                             .thenApply(
                                     actor -> {
                                         spotNode.rememberActorAuthority(
@@ -1259,6 +1267,12 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     }
 
     CompletionStage<Void> discardReservedActor(String actorId, long objectGeneration) {
+        if (actorRegistry.actor(actorId) == null) {
+            var staged = spotNode.actorLookup(actorId);
+            if (staged != null && staged.generation() == objectGeneration) {
+                return spotNode.destroyActor(staged, defaultRequestTimeout);
+            }
+        }
         return discardLocalActor(actorId, false, objectGeneration);
     }
 
@@ -4033,11 +4047,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     }
 
     public CompletionStage<Void> submitActorDispatch(
-            String actorId, long payloadBytes, Supplier<CompletionStage<Void>> operation) {
-        return submitActorDispatch(null, actorId, null, payloadBytes, operation, () -> {}, null);
-    }
-
-    public CompletionStage<Void> submitActorDispatch(
             String actorId,
             byte[] acceptedJournalRecord,
             Supplier<CompletionStage<Void>> operation) {
@@ -4062,11 +4071,17 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return submitActorDispatch(
                 null,
                 actorId,
-                acceptedJournalRecord,
-                null,
                 operation,
-                relocationRelease,
-                admission);
+                admission,
+                turn ->
+                        acceptedJournalRecord == null
+                                ? dispatches.enqueue(turn, operation)
+                                : dispatches.enqueue(
+                                        turn,
+                                        acceptedJournalRecord,
+                                        operation,
+                                        relocationRelease,
+                                        admission));
     }
 
     public CompletionStage<Void> submitActorDispatchLazyRecord(
@@ -4087,28 +4102,24 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     public CompletionStage<Void> submitActorDispatch(
             ZLinkActorDispatchTarget target,
             String actorId,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation) {
-        return submitActorDispatch(
-                target, actorId, payloadBytes, operation, () -> {}, null, null, null);
+        return submitActorDispatch(target, actorId, operation, () -> {}, null, null, null);
     }
 
     public CompletionStage<Void> submitActorDispatch(
             ZLinkActorDispatchTarget target,
             String actorId,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             CompletableFuture<Void> admission,
             ZLinkBackendActorReceived header,
             Message payload) {
         return submitActorDispatch(
-                target, actorId, payloadBytes, operation, () -> {}, admission, header, payload);
+                target, actorId, operation, () -> {}, admission, header, payload);
     }
 
     public CompletionStage<Void> submitActorDispatch(
             ZLinkActorDispatchTarget target,
             String actorId,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission,
@@ -4119,15 +4130,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 actorId,
                 operation,
                 admission,
-                turn ->
-                        dispatches.enqueue(
-                                turn,
-                                payloadBytes,
-                                operation,
-                                release,
-                                admission,
-                                header,
-                                payload));
+                turn -> dispatches.enqueue(turn, operation, release, admission, header, payload));
     }
 
     public CompletionStage<Void> submitActorDispatchLazyRecord(
@@ -4174,34 +4177,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                 admission,
                                 header,
                                 payload));
-    }
-
-    private CompletionStage<Void> submitActorDispatch(
-            ZLinkActorDispatchTarget target,
-            String actorId,
-            byte[] acceptedJournalRecord,
-            Long payloadBytes,
-            Supplier<CompletionStage<Void>> operation,
-            Runnable relocationRelease,
-            CompletableFuture<Void> admission) {
-        return submitActorDispatch(
-                target,
-                actorId,
-                operation,
-                admission,
-                turn -> {
-                    if (acceptedJournalRecord != null) {
-                        return dispatches.enqueue(
-                                turn,
-                                acceptedJournalRecord,
-                                operation,
-                                relocationRelease,
-                                admission);
-                    }
-                    return payloadBytes == null
-                            ? dispatches.enqueue(turn, operation)
-                            : dispatches.enqueue(turn, payloadBytes, operation, relocationRelease);
-                });
     }
 
     private CompletionStage<Void> submitActorDispatch(
@@ -4562,7 +4537,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     public void setCreatedNotifier(CreatedNotifier createdNotifier) {
         this.createdNotifier =
                 createdNotifier == null
-                        ? (ignoredNode, ignoredActor, ignoredRequest, ignoredContext) ->
+                        ? (ignoredNode,
+                                ignoredActor,
+                                ignoredRequest,
+                                ignoredContext,
+                                ignoredDeadline) ->
                                 CompletableFuture.completedFuture(ZLinkActorCreateResponse.accept())
                         : createdNotifier;
     }

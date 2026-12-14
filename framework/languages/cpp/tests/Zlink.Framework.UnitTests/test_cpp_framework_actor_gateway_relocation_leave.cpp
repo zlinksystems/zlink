@@ -262,15 +262,15 @@ int interrupted_source_cleanup_unblocks_return_restore (bool diagnostic_throws,
               throw std::runtime_error ("backlog terminal submission failed");
           });
         const auto caller = zlink::routing_id_t::from ("remote-caller").to_hex ();
-        if (moves.try_append_backlog (
-              key, {.packet_name = "PendingRequest",
-                    .metadata = {{std::string (actor_handoff_source_node_key), caller},
-                                 {std::string (actor_handoff_parking_node_key), caller},
-                                 {std::string (actor_handoff_operation_high_key), "1"},
-                                 {std::string (actor_handoff_operation_low_key), "2"},
-                                 {std::string (actor_handoff_reply_route_key), "3"}},
-                    .is_request = true})
-            != handoff_append_result_t::appended)
+        handoff_packet_t packet{.packet_name = "PendingRequest",
+                                .metadata = {{std::string (actor_handoff_source_node_key), caller},
+                                             {std::string (actor_handoff_parking_node_key), caller},
+                                             {std::string (actor_handoff_operation_high_key), "1"},
+                                             {std::string (actor_handoff_operation_low_key), "2"},
+                                             {std::string (actor_handoff_reply_route_key), "3"}},
+                                .is_request = true};
+        packet.identity = read_handoff_identity (packet.metadata);
+        if (moves.try_append_backlog (key, std::move (packet)) != handoff_append_result_t::appended)
             return 11;
     }
     bool interrupted = false;
@@ -569,7 +569,8 @@ int leave_notification_travels_node_level_and_reaches_source_entry_spot_once ()
         settle_source_relocation (
           const zlink::framework::runtime::stateful::relocation_authority_fence_t &fence,
           const std::vector<zlink::framework::runtime::stateful::object_ref_t> &participants,
-          bool preserve) override
+          bool preserve,
+          zlink::framework::location_store_cancellation_t = {}) override
         {
             namespace sf = zlink::framework::runtime::stateful;
             (void) preserve;

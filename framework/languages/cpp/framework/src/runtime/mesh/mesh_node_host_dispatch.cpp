@@ -6,12 +6,12 @@
 #include "runtime/channels/channel_reply_writer.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/mesh_trace.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/mesh/mesh_record_dispatcher.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
 
-#include <iostream>
 #include <utility>
 
 namespace zlink::framework::runtime
@@ -127,15 +127,19 @@ decode_mesh_record_header (const host::receive_record_t &record,
 void mesh_node_host_service_detail::trace_mesh_application (std::string_view stage,
                                                             const host::receive_record_t &record,
                                                             std::size_t parts,
-                                                            std::string_view detail)
+                                                            std::string_view detail,
+                                                            const dispatch_options_t &options)
 {
     if (!::zlink::framework::detail::mesh_trace_enabled ())
         return;
-    std::cerr << "zlink mesh-host stage=" << stage << " kind=" << static_cast<int> (record.kind)
-              << " source=" << record.source_node_rid.to_string () << " parts=" << parts;
-    if (!detail.empty ())
-        std::cerr << " detail=" << detail;
-    std::cerr << '\n';
+    ::zlink::framework::detail::format_diagnostic_stderr (
+      [&] (std::ostream &line) {
+          line << "zlink mesh-host stage=" << stage << " kind=" << static_cast<int> (record.kind)
+               << " source=" << record.source_node_rid.to_string () << " parts=" << parts;
+          if (!detail.empty ())
+              line << " detail=" << detail;
+      },
+      ::zlink::framework::detail::dispatch_options_access_t::telemetry_registration (options));
 }
 
 void mesh_node_host_service_detail::reject_application_request (
@@ -231,7 +235,7 @@ void mesh_node_host_service_t::dispatch_application (
           owner, record, parts, decoded_header.value (), *services, *serializers, {},
           &terminal_deferred, std::move (before), application_completed, &terminal);
         trace_mesh_application ("framework-dispatch", record, parts.size (),
-                                handled ? "handled" : "not-handled");
+                                handled ? "handled" : "not-handled", dispatch_options);
         if (!handled && decoded_header.value ()
             && (owner.owner_kind == host::owner_kind_t::node
                 || owner.owner_kind == host::owner_kind_t::channel)) {
@@ -248,7 +252,7 @@ void mesh_node_host_service_t::dispatch_application (
               dispatcher.dispatch (record, std::move (parts), std::move (*decoded_header.value ()),
                                    std::move (invocation_terminal), executor);
             trace_mesh_application ("route-dispatch", record, 0,
-                                    pending.await_ready () ? "ready" : "pending");
+                                    pending.await_ready () ? "ready" : "pending", dispatch_options);
         }
         if (!terminal_deferred) {
             terminal.settle ();

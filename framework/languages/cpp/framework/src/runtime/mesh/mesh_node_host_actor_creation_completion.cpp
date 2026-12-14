@@ -9,7 +9,6 @@
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/location_runtime.hpp"
-#include "runtime/locations/pending_creation_projection.hpp"
 #include "runtime/mesh/user_spot_terminal_mapping.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
@@ -24,6 +23,7 @@ namespace zlink::framework::runtime
 using mesh_node_host_service_detail::actor_result_from_terminal;
 using mesh_node_host_service_detail::actor_terminal_envelope;
 using mesh_node_host_service_detail::complete_actor_creation;
+using mesh_node_host_service_detail::creation_failed_envelope;
 using mesh_node_host_service_detail::target_actor_authority_payload;
 
 namespace
@@ -37,8 +37,11 @@ namespace terminal_codec = zlink::framework::runtime::protocol::generated::detai
  * decoding target (#549). */
 constexpr std::string_view framework_creation_packet_name = "ZLinkFrameworkCreationRequest";
 
-std::optional<std::vector<std::byte>>
-decode_actor_creation_intent (const std::vector<std::byte> &stored)
+} // namespace
+
+namespace mesh_node_host_service_detail
+{
+std::optional<std::vector<std::byte>> decode_creation_intent (const std::vector<std::byte> &stored)
 {
     try {
         std::vector<std::uint8_t> bytes;
@@ -59,12 +62,9 @@ decode_actor_creation_intent (const std::vector<std::byte> &stored)
         return std::nullopt;
     }
 }
-} // namespace
 
-namespace mesh_node_host_service_detail
-{
-std::vector<std::byte> encode_actor_creation_intent (const std::string &content_type,
-                                                     std::vector<std::uint8_t> body)
+std::vector<std::byte> encode_creation_intent (const std::string &content_type,
+                                               std::vector<std::uint8_t> body)
 {
     const auto encoded = protocol::encode_application_payload (protocol::application_payload_t{
       std::string (framework_creation_packet_name),
@@ -78,18 +78,15 @@ std::vector<std::byte> encode_actor_creation_intent (const std::string &content_
     return result;
 }
 
-std::optional<std::vector<std::byte>>
-read_actor_creation_request (const std::shared_ptr<location_repository_t> &store,
-                             const protocol::actor_create_header_t &request)
+task_t<std::optional<pending_object_creation_t>>
+read_actor_creation_reservation (location_repository_t &store,
+                                 const protocol::actor_create_header_t &request)
 {
-    if (!store)
-        return std::nullopt;
-    const auto read = infrastructure_result ([&] {
-                          return store->read_authority (actor_authority_key (request.actor_id));
-                      }).value ();
+    const auto read = co_await store.read_authority (actor_authority_key (request.actor_id));
     const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
     if (!snapshot || snapshot->allocation.object_kind != placement_object_kind_t::actor
         || snapshot->allocation.state != placement_allocation_state_t::reserved
+        || snapshot->store_version != request.reservation.expected_store_version
         || snapshot->allocation.stable_type != request.stable_type
         || snapshot->object_generation != request.reservation.object_generation
         || snapshot->authority_owner_generation != request.reservation.authority_owner_generation
@@ -102,16 +99,37 @@ read_actor_creation_request (const std::shared_ptr<location_repository_t> &store
              != request.reservation.pending_capacity_delta
         || snapshot->allocation.capacity_bundle.spot_slots != 0 || !snapshot->pending_creation
         || snapshot->pending_creation->reservation_id != request.reservation.reservation_id)
-        return std::nullopt;
+        co_return std::nullopt;
     const auto target_rid = zlink::routing_id_t::from (request.reservation.target_node_routing_id);
     if (snapshot->allocation.target.node_rid.value () != target_rid.to_string ())
+        co_return std::nullopt;
+    co_return snapshot->pending_creation;
+}
+
+std::optional<framework_error_kind_t>
+creation_interruption (std::chrono::system_clock::time_point deadline, std::exception_ptr failure)
+{
+    if (std::chrono::system_clock::now () >= deadline)
+        return framework_error_kind_t::deadline_exceeded;
+    if (!failure)
         return std::nullopt;
-    const auto payload = decode_inline_creation_content (
-      snapshot->pending_creation->request_content_reference,
-      snapshot->pending_creation->request_sha256, snapshot->pending_creation->request_encoded_size);
-    if (!payload)
-        return std::nullopt;
-    return decode_actor_creation_intent (*payload);
+    try {
+        std::rethrow_exception (failure);
+    }
+    catch (const framework_exception_t &error) {
+        if (error.kind () == framework_error_kind_t::deadline_exceeded)
+            return framework_error_kind_t::deadline_exceeded;
+        if (error.kind () == framework_error_kind_t::shutting_down)
+            return framework_error_kind_t::shutting_down;
+    }
+    catch (const std::exception &error) {
+        if (detail::is_cancellation_exception (error))
+            return framework_error_kind_t::shutting_down;
+    }
+    catch (...) {
+        // An application exception of another type is handled by creation completion.
+    }
+    return std::nullopt;
 }
 
 /* The Location Store reservation record keeps the Application's creation
@@ -357,25 +375,34 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
   creation_operation_identity_t operation,
   std::chrono::system_clock::time_point operation_deadline)
 {
-    result_t<zlink::framework::detail::actor_join_reply_t> joined =
-      result_t<zlink::framework::detail::actor_join_reply_t>::failure (
-        framework_error_kind_t::internal_failure, "Actor creation callback failed");
-    try {
-        joined = result_t<zlink::framework::detail::actor_join_reply_t>::success (
-          co_await std::move (joining));
-    }
-    catch (...) {
-        joined = detail::current_exception_result<zlink::framework::detail::actor_join_reply_t> ();
+    const auto deadline =
+      std::chrono::steady_clock::now () + (operation_deadline - std::chrono::system_clock::now ());
+    const auto joined = co_await observe_until (std::move (joining), deadline);
+    if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
+          operation_deadline, joined.exception ())) {
+        (void) co_await await_result (_location_store->abort ({reserve_key, fence}));
+        co_return result_t<actor_create_result_t>::failure (*interrupted,
+                                                            "Actor creation was interrupted");
     }
     if (!joined) {
-        const auto failed_envelope =
-          actor_terminal_envelope (terminal_codec::request_terminal_result_t::internalError,
-                                   terminal_codec::framework_error_code_t::actorCreateFailed,
-                                   std::nullopt, std::nullopt, std::nullopt);
+        if (joined.error ()
+            && detail::error_origin (*joined.error ()) == detail::error_origin_t::framework) {
+            (void) co_await await_result (_location_store->abort ({reserve_key, fence}));
+            co_return detail::propagate_failure<actor_create_result_t> (
+              joined, "Actor creation could not reach Entry Spot completion");
+        }
+        const auto failed_envelope = creation_failed_envelope (placement_object_kind_t::actor);
         const creation_terminal_publication_t failed_publication{operation, failed_envelope,
                                                                  operation_deadline};
-        (void) co_await await_result (_location_store->complete_creation (
+        const auto published = co_await await_result (_location_store->complete_creation (
           {reserve_key, fence, object_creation_failed_t{failed_publication}}));
+        if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
+              operation_deadline, published.exception ());
+            !published && interrupted) {
+            (void) co_await await_result (_location_store->abort ({reserve_key, fence}));
+            co_return detail::propagate_failure<actor_create_result_t> (
+              published, "Actor failure publication was interrupted");
+        }
         co_return detail::propagate_failure<actor_create_result_t> (
           joined, "Actor creation callback failed");
     }
@@ -408,11 +435,17 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
     const auto completed = co_await await_result (
       complete_actor_creation (std::move (owner), _location_store,
                                {reserve_key, fence, std::move (completion)}, stable_type));
-    if (!completed)
+    if (!completed) {
+        if (mesh_node_host_service_detail::creation_interruption (operation_deadline,
+                                                                  completed.exception ()))
+            (void) co_await await_result (_location_store->abort ({reserve_key, fence}));
         co_return detail::propagate_failure<actor_create_result_t> (
           completed, "Actor creation completion failed");
+    }
     if (const auto *done = std::get_if<object_creation_completed_result_t> (&completed.value ())) {
-        if (!done->ready || done->ready->allocation.state != placement_allocation_state_t::active)
+        if (accepted
+            && (!done->ready
+                || done->ready->allocation.state != placement_allocation_state_t::active))
             co_return (result_t<actor_create_result_t>::failure (
               framework_error_kind_t::unavailable, "Actor creation did not reach active state"));
     } else if (const auto *already =

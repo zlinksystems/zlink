@@ -252,6 +252,11 @@ stream_connector_t &stream_connector_t::operator= (stream_connector_t &&) noexce
 
 void stream_connector_t::connect (std::string endpoint)
 {
+    connect (std::move (endpoint), {});
+}
+
+void stream_connector_t::connect (std::string endpoint, connect_options_t connect_options)
+{
     _runtime->connector.close ();
     while (_runtime->connector.pending_dispatch_count () != 0) {
         _runtime->connector.dispatch ();
@@ -267,6 +272,8 @@ void stream_connector_t::connect (std::string endpoint)
     }
     zlink::stream_connector::connector_options_t options;
     options.endpoint = std::move (endpoint);
+    options.ca_certificate_path = std::move (connect_options.ca_certificate_path);
+    options.server_name = std::move (connect_options.server_name);
     _runtime->connector =
       zlink::stream_connector::connector_factory_t::create (std::move (options));
     for (auto &[id, entry] : _runtime->subscriptions) {

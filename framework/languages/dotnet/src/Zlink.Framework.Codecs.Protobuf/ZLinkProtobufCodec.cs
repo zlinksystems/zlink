@@ -1,6 +1,6 @@
 using Systems.Zlink.Stream.Connector.Contracts;
-using Zlink.Framework.Contracts.Codecs;
 using Zlink.Framework.Codecs;
+using Zlink.Framework.Contracts.Codecs;
 using BuiltInProtobufCodec = Zlink.Framework.Codecs.ZLinkProtobufCodec;
 
 namespace Zlink.Framework.Codecs.Protobuf;

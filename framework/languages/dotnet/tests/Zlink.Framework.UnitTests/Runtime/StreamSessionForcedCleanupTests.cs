@@ -2259,6 +2259,19 @@ public sealed partial class StreamSessionForcedCleanupTests
         runtime = CreateRuntime(provider, registration);
         var socket = new TestStreamSocket();
         var monitor = new TestSocketMonitor();
+        var firstPacketRoundCompleted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var secondPacketRoundCompleted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        socket.PollWaitStarted = () =>
+        {
+            if (socket.DequeuedPacketCount >= 1)
+                firstPacketRoundCompleted.TrySetResult();
+            if (socket.DequeuedPacketCount >= 2)
+                secondPacketRoundCompleted.TrySetResult();
+        };
         var runner = new ZLinkRuntimeTaskRunner(
             runtime.ErrorSink,
             CancellationToken.None,
@@ -2296,9 +2309,8 @@ public sealed partial class StreamSessionForcedCleanupTests
         {
             node.Start();
             socket.EnqueuePacket(routingId, header.Span, []);
-            await WaitUntilAsync(() =>
-                socket.DequeuedPacketCount == 1 && jobs.GetStatus().ReservedSupplyPermits == 0
-            );
+            await firstPacketRoundCompleted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(1, socket.DequeuedPacketCount);
             Assert.Equal(0, node.SessionCount);
             Assert.Equal(0UL, jobs.GetStatus().ReservedSupplyPermits);
             Assert.Empty(lifetime.Events(routingId));
@@ -2359,9 +2371,8 @@ public sealed partial class StreamSessionForcedCleanupTests
             await lifetime.WaitDisconnectedAsync(routingId);
             await WaitUntilAsync(() => node.SessionCount == 0);
             socket.EnqueuePacket(routingId, header.Span, []);
-            await WaitUntilAsync(() =>
-                socket.DequeuedPacketCount == 2 && jobs.GetStatus().ReservedSupplyPermits == 0
-            );
+            await secondPacketRoundCompleted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(2, socket.DequeuedPacketCount);
             Assert.Equal(0, node.SessionCount);
             Assert.Equal(0UL, jobs.GetStatus().ReservedSupplyPermits);
             Assert.Equal(

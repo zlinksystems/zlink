@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -23,8 +22,6 @@ import systems.zlink.stream.connector.ZLinkStreamConnector;
 import systems.zlink.stream.connector.ZLinkStreamConnectorFactory;
 import systems.zlink.stream.connector.ZLinkStreamConnectorOptions;
 import systems.zlink.stream.connector.ZLinkStreamDispatchMode;
-import systems.zlink.stream.connector.ZLinkStreamErrorCode;
-import systems.zlink.stream.connector.ZLinkStreamException;
 
 import java.net.URI;
 import java.time.Duration;
@@ -32,7 +29,6 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -69,7 +65,7 @@ final class ZLinkStreamSessionCreationFailureTest {
     }
 
     @Test
-    void firstRequestFailureRepliesBeforeCloseAndTracesFailure() throws Exception {
+    void readyFailureAndOtherPeersProgressWhileAConstructorIsHeld() throws Exception {
         try (var fixture = new Fixture(true)) {
             await(fixture.healthy.connect().submit());
             fixture.probe.awaitConnected(1);
@@ -77,41 +73,16 @@ final class ZLinkStreamSessionCreationFailureTest {
                     "healthy",
                     await(fixture.healthy.request(PACKET, "healthy").submit(String.class)));
             await(fixture.held.connect().submit());
-            await(fixture.probe.monitorEntered);
-            await(fixture.failed.connect().submit());
-            var request = fixture.failed.request(PACKET, "failed").submit(String.class);
+            await(fixture.probe.constructorEntered);
             assertAll(
-                    () -> {
-                        var failure = assertThrows(ExecutionException.class, () -> await(request));
-                        var remote =
-                                assertInstanceOf(ZLinkStreamException.class, failure.getCause());
-                        assertEquals(ZLinkStreamErrorCode.REMOTE_ERROR, remote.errorCode());
-                        assertTrue(remote.getCause().getMessage().startsWith("internal_failure:"));
-                    },
                     () ->
                             assertEquals(
                                     ZLinkStreamCloseReason.TRANSPORT_ERROR,
-                                    await(fixture.disconnected)),
-                    () -> {
-                        String flow = await(fixture.failedFlow);
-                        assertAll(
-                                () -> assertTrue(flow.contains("outcome=failed"), flow),
-                                () ->
-                                        assertTrue(
-                                                flow.contains("event_id=zlink.dispatch_error"),
-                                                flow),
-                                () -> assertTrue(flow.contains("packet=" + PACKET), flow),
-                                () -> assertTrue(flow.contains("corr=1"), flow),
-                                () ->
-                                        assertTrue(
-                                                flow.contains(
-                                                        "error_type=java.lang.IllegalStateException"),
-                                                flow),
-                                () -> assertTrue(flow.contains(FAILURE), flow));
-                    },
+                                    fixture.connectFailedPeer()),
                     fixture::assertHealthyPeers,
-                    fixture::assertCreationDiagnostic);
-            fixture.probe.releaseMonitor.complete(null);
+                    fixture::assertCreationDiagnostic,
+                    () -> assertFalse(fixture.failedFlow.isDone()));
+            fixture.probe.releaseConstructor.complete(null);
             fixture.probe.awaitConnected(2);
             assertEquals("held", await(fixture.held.request(PACKET, "held").submit(String.class)));
             assertEquals(4, fixture.probe.attempts.get());
@@ -126,14 +97,14 @@ final class ZLinkStreamSessionCreationFailureTest {
     static class Enabled {}
 
     public static final class Probe {
-        final boolean holdMonitor;
+        final boolean holdConstructor;
         final AtomicInteger attempts = new AtomicInteger();
-        final CompletableFuture<Void> monitorEntered = new CompletableFuture<>();
-        final CompletableFuture<Void> releaseMonitor = new CompletableFuture<>();
+        final CompletableFuture<Void> constructorEntered = new CompletableFuture<>();
+        final CompletableFuture<Void> releaseConstructor = new CompletableFuture<>();
         final LinkedBlockingQueue<Integer> connected = new LinkedBlockingQueue<>();
 
-        Probe(boolean holdMonitor) {
-            this.holdMonitor = holdMonitor;
+        Probe(boolean holdConstructor) {
+            this.holdConstructor = holdConstructor;
         }
 
         void awaitConnected(int attempt) throws InterruptedException {
@@ -149,11 +120,11 @@ final class ZLinkStreamSessionCreationFailureTest {
         public Session(ZLinkSessionContext context, Probe probe) {
             this.probe = probe;
             attempt = probe.attempts.incrementAndGet();
-            if (probe.holdMonitor && attempt == 2) {
-                probe.monitorEntered.complete(null);
-                probe.releaseMonitor.join();
+            if (probe.holdConstructor && attempt == 2) {
+                probe.constructorEntered.complete(null);
+                probe.releaseConstructor.join();
             }
-            if (attempt == (probe.holdMonitor ? 3 : 2)) {
+            if (attempt == (probe.holdConstructor ? 3 : 2)) {
                 throw new IllegalStateException(
                         FAILURE, new IllegalArgumentException("underlying constructor dependency"));
             }
@@ -228,8 +199,8 @@ final class ZLinkStreamSessionCreationFailureTest {
         final ZLinkStreamConnector failed;
         final ZLinkStreamConnector later;
 
-        Fixture(boolean holdMonitor) {
-            probe = new Probe(holdMonitor);
+        Fixture(boolean holdConstructor) {
+            probe = new Probe(holdConstructor);
             app.registerBean(Probe.class, () -> probe);
             app.registerBean(
                     ZLinkFrameworkConfigurer.class,
@@ -282,16 +253,16 @@ final class ZLinkStreamSessionCreationFailureTest {
                     "still healthy",
                     await(healthy.request(PACKET, "still healthy").submit(String.class)));
             await(later.connect().submit());
-            if (!probe.holdMonitor) probe.awaitConnected(3);
+            if (!probe.holdConstructor) probe.awaitConnected(3);
             assertEquals("later", await(later.request(LATER_PACKET, "later").submit(String.class)));
             // The reply trace follows the creation diagnostic on the shared delivery worker.
             await(laterFlow);
-            if (probe.holdMonitor) probe.awaitConnected(4);
+            if (probe.holdConstructor) probe.awaitConnected(4);
         }
 
         @Override
         public void close() throws Exception {
-            probe.releaseMonitor.complete(null);
+            probe.releaseConstructor.complete(null);
             try {
                 for (var client : List.of(later, failed, held, healthy)) {
                     await(client.close().submit());

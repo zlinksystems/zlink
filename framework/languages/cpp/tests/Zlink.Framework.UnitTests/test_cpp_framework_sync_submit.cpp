@@ -3,6 +3,7 @@
 #include <zlink/framework.hpp>
 #include "../support/request_admission_fixture.hpp"
 
+#include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/execution/actor_execution_context.hpp"
@@ -57,11 +58,27 @@ TEST (ZLinkFrameworkSyncSubmit, DebugWaitAcceptsReadyInfrastructureTask)
 static_assert (std::is_same_v<decltype (std::declval<request_call_t<int> &> ().submit ()), int>);
 static_assert (
   std::is_same_v<decltype (std::declval<channel_request_call_t &> ().submit<int> ()), int>);
+static_assert (
+  std::is_same_v<decltype (std::declval<spot_request_call_t &> ().submit<int> ()), int>);
 static_assert (std::is_same_v<decltype (std::declval<send_call_t &> ().submit ()), void>);
 static_assert (
   std::is_same_v<decltype (std::declval<bound_session_send_call_t &> ().submit ()), void>);
 static_assert (std::is_same_v<decltype (std::declval<stream_send_call_t &> ().submit ()), void>);
 static_assert (std::is_same_v<decltype (std::declval<stream_write_call_t &> ().submit ()), void>);
+static_assert (std::is_same_v<decltype (std::declval<route_send_call_t &> ().submit ()), void>);
+static_assert (std::is_same_v<decltype (std::declval<spot_send_call_t &> ().submit ()), void>);
+static_assert (std::is_same_v<decltype (std::declval<publish_call_t &> ().submit ()), void>);
+static_assert (std::is_same_v<decltype (std::declval<fanout_publish_call_t &> ().submit ()), void>);
+static_assert (std::is_same_v<decltype (std::declval<actor_send_call_t &> ().submit ()), void>);
+static_assert (
+  std::is_same_v<decltype (std::declval<actor_request_call_t &> ().submit<int> ()), int>);
+static_assert (std::is_same_v<decltype (std::declval<actor_create_call_t &> ().submit ()),
+                              actor_create_result_t>);
+static_assert (
+  std::is_same_v<decltype (std::declval<spot_create_call_t &> ().submit ()), spot_create_result_t>);
+static_assert (std::is_same_v<decltype (std::declval<worker_call_t<int> &> ().submit ()), int>);
+static_assert (
+  std::is_same_v<decltype (std::declval<relay_request_call_t &> ().submit ()), message_t>);
 
 template <typename Work> void expect_invalid_operation (Work &&work)
 {
@@ -612,4 +629,105 @@ TEST (ZLinkFrameworkSyncSubmit, SubmissionFailuresKeepTheirFrameworkErrorKind)
     expect_invalid_operation ([&] { send.submit (); });
 }
 
+TEST (ZLinkFrameworkSyncSubmit, PublishMatchesAsyncAfterRuntimeRejection)
+{
+    int published = 0;
+    const auto publish = [&] {
+        return publish_call_t{[&] (const auto &) {
+            ++published;
+            return result_t<void>::success ();
+        }};
+    };
+    auto call = publish ();
+    {
+        runtime::actor_execution_scope_t scope ("actor", "spot");
+        expect_invalid_operation ([&] { call.submit (); });
+    }
+    EXPECT_EQ (0, published);
+    EXPECT_NO_THROW (call.submit ());
+    ASSERT_TRUE (publish ().async ().result ());
+    EXPECT_EQ (2, published);
+}
+
+TEST (ZLinkFrameworkSyncSubmit, FanoutPublishMatchesAsyncAfterRuntimeRejection)
+{
+    int published = 0;
+    const auto publish = [&] {
+        return fanout_publish_call_t{send_call_t{"fanout", [&] (const auto &, const auto &) {
+                                                     ++published;
+                                                     return result_t<void>::success ();
+                                                 }}};
+    };
+    auto call = publish ();
+    {
+        runtime::actor_execution_scope_t scope ("actor", "spot");
+        expect_invalid_operation ([&] { call.submit (); });
+    }
+    EXPECT_EQ (0, published);
+    EXPECT_NO_THROW (call.submit ());
+    ASSERT_TRUE (publish ().async ().result ());
+    EXPECT_EQ (2, published);
+}
+
+TEST (ZLinkFrameworkSyncSubmit, WorkerMatchesAsyncAfterRuntimeRejection)
+{
+    int runs = 0;
+    const auto worker = [&] {
+        return worker_call_t<int>{[&] (std::stop_token) {
+            ++runs;
+            return task_t<int> (result_t<int>::success (7));
+        }};
+    };
+    auto call = worker ();
+    {
+        runtime::actor_execution_scope_t scope ("actor", "spot");
+        expect_invalid_operation ([&] { (void) call.submit (); });
+    }
+    EXPECT_EQ (0, runs);
+    const auto submitted = call.submit ();
+    const auto async = worker ().async ().result ();
+    ASSERT_TRUE (async);
+    EXPECT_EQ (7, submitted);
+    EXPECT_EQ (async.value (), submitted);
+    EXPECT_EQ (2, runs);
+}
+
+TEST (ZLinkFrameworkSyncSubmit, RelayRequestMatchesAsyncAfterRuntimeRejection)
+{
+    int delivered = 0;
+    serializer_registry_t serializers;
+    detail::actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (serializers);
+    auto manager = gateway.manager ();
+    detail::session_actor_manager_access_t::attach (manager, stream_t{});
+    const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-owner"),
+                                                         "game.actor", "relay-actor", 1);
+    auto binding = manager.bind (actor).async ().result ().value ();
+    gateway.on_relay ([&] (const actor_ref_t &, actor_context_t, const detail::stream_header_t &,
+                           const zlink::message_t &payload,
+                           std::optional<detail::bound_session_relay_source_t>,
+                           std::chrono::milliseconds) {
+        ++delivered;
+        return test::accepted_request_task (task_t<std::optional<zlink::message_t>> (
+          result_t<std::optional<zlink::message_t>>::success (payload.copy ())));
+    });
+    const auto request = [&] {
+        return binding.relay_request ("probe", message_t::from (std::string ("reply")));
+    };
+    auto call = request ();
+    {
+        runtime::actor_execution_scope_t scope ("actor", "spot");
+        expect_invalid_operation ([&] { (void) call.submit (); });
+    }
+    EXPECT_EQ (0, delivered);
+    const auto submitted = call.submit ();
+    const auto async = request ().async ().result ();
+    ASSERT_TRUE (async);
+    ASSERT_TRUE (submitted.encoded ());
+    ASSERT_TRUE (async.value ().encoded ());
+    const auto reply = detail::message_to_raw (submitted, serializers).to_string ();
+    EXPECT_EQ (R"("reply")", reply);
+    EXPECT_EQ (detail::message_to_raw (async.value (), serializers).to_string (), reply);
+    EXPECT_EQ (2, delivered);
+}
 } // namespace

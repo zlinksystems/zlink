@@ -205,7 +205,7 @@ import {
   compareInventoryAuthorityKeys,
   encodeMembershipMutation,
   standaloneActorInventoryDigest,
-  ZLinkAggregateInventoryError,
+  isAggregateInventoryFailure,
   type StoredAggregateInventoryEntry
 } from '../locations/aggregate-inventory-store';
 import { decodeAuthorityKey, encodeAuthorityKey } from '../locations/authority-key-codec';
@@ -2154,6 +2154,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         undefined,
         undefined,
         relocationMetric,
+        {
+          startedAt: interruptionStartedAt,
+          executionMode: kind === 'user_spot' ? 'spot_wide' : undefined
+        },
         freezeIngress
       );
     } catch (error) {
@@ -2170,14 +2174,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     } finally {
       this.completeSourceRelocationMetric(relocationMetric);
       this.sourceRelocationIds.delete(aggregateId);
-      if (interruptionStartedAt !== undefined) {
-        this.recordRelocationInterruption(
-          meshName,
-          kind,
-          kind === 'user_spot' ? 'spot_wide' : undefined,
-          interruptionStartedAt
-        );
-      }
     }
   }
 
@@ -2313,14 +2309,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         sessions,
         advertisedReceiveChunkLimitBytes,
         deadlineAtMs,
-        relocationMetric
+        relocationMetric,
+        { startedAt: interruptionStartedAt }
       );
     } finally {
       this.completeSourceRelocationMetric(relocationMetric);
       if (aggregateIdOverride === undefined) this.sourceRelocationIds.delete(aggregateId);
-      if (interruptionStartedAt !== undefined) {
-        this.recordRelocationInterruption(meshName, 'actor', undefined, interruptionStartedAt);
-      }
     }
   }
 
@@ -2461,19 +2455,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         [],
         undefined,
         undefined,
-        relocationMetric
+        relocationMetric,
+        { startedAt: interruptionStartedAt, executionMode: 'per_actor' }
       );
     } finally {
       this.completeSourceRelocationMetric(relocationMetric);
       this.sourceRelocationIds.delete(aggregateId);
-      if (interruptionStartedAt !== undefined) {
-        this.recordRelocationInterruption(
-          meshName,
-          'user_spot',
-          'per_actor',
-          interruptionStartedAt
-        );
-      }
     }
   }
 
@@ -2861,6 +2848,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     advertisedReceiveChunkLimitBytes?: number,
     controlDeadlineAtMs = performance.now() + RELOCATION_OPERATION_TIMEOUT_MS,
     relocationMetric?: ZLinkRelocationMetricOperation,
+    interruption?: {
+      readonly startedAt: number | undefined;
+      readonly executionMode?: 'spot_wide' | 'per_actor';
+    },
     freezeSpotRelay?: () => Promise<readonly ServiceWireFrozenRecord[]>
   ): Promise<void> {
     if (isRelocationDebugEnabled()) {
@@ -3072,7 +3063,19 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           for (const record of boundaryBatch) {
             await this.submitControlFrame(meshName, target.rid, record.frame, 'relay');
           }
-          await this.submitControlFrame(meshName, target.rid, cutoverFrame, 'cutover');
+          try {
+            await this.submitControlFrame(meshName, target.rid, cutoverFrame, 'cutover');
+          } finally {
+            // S1 is the one-way submit terminal (host relocation §8).
+            if (interruption?.startedAt !== undefined) {
+              this.recordRelocationInterruption(
+                meshName,
+                primary.allocation.objectKind,
+                interruption.executionMode,
+                interruption.startedAt
+              );
+            }
+          }
         } catch (error) {
           if (!durableRequestCanReplay(error)) throw error;
           this.diagnostic('warn', '[zlink.runtime.relocation.cutover_submit_failed]', {
@@ -5713,7 +5716,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           signal
         );
       } catch (error) {
-        if (!(error instanceof ZLinkAggregateInventoryError)) throw error;
+        if (!isAggregateInventoryFailure(error)) throw error;
         throw new ServiceRelocationDataLostError(error.message);
       }
     }

@@ -145,7 +145,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             )
             : null;
 
-        var result = await source
+        var relocation = source
             .Services.GetRequiredService<IZLinkFrameworkRuntime>()
             .RelocateAsync(
                 new ZLinkFrameworkRelocationOptions
@@ -154,19 +154,38 @@ public sealed partial class RelocationBehaviorConformanceTests
                     Deadline = TimeSpan.FromSeconds(10),
                 },
                 CancellationToken.None
-            );
+            )
+            .AsTask();
 
+        if (settlement is not null)
+        {
+            try
+            {
+                await Task.WhenAny(settlement.Blocked.Task, relocation);
+                Assert.True(settlement.Blocked.Task.IsCompletedSuccessfully);
+                var attemptExpired = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                using var registration = probe.PrepareCancellation.Register(() =>
+                    attemptExpired.TrySetResult()
+                );
+                await Task.WhenAny(attemptExpired.Task, relocation);
+                Assert.True(attemptExpired.Task.IsCompletedSuccessfully);
+                Assert.False(settlement.SourceReadCancellation.IsCancellationRequested);
+            }
+            finally
+            {
+                settlement.Release.TrySetResult();
+            }
+        }
+
+        var result = await relocation;
         Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, result.Outcome);
         Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, result.Reason);
         Assert.True(probe.PrepareCallStarted.Task.IsCompletedSuccessfully);
         Assert.True(probe.PrepareFailure.Task.IsCompletedSuccessfully);
         Assert.False(probe.ReadyReplyReceived.Task.IsCompleted);
         Assert.Equal(0, trace.TargetLifecycleAttemptCount);
-        if (settlement is not null)
-        {
-            Assert.True(settlement.Blocked.Task.IsCompletedSuccessfully);
-            Assert.False(settlement.SourceReadCanBeCanceled);
-        }
     }
 
     // Common relocation §4.4 and Location runtime §10: the owner orders seal
@@ -418,7 +437,7 @@ public class ShutdownSettlementRepository : DispatchProxy
     private bool _responseLost;
     private Task? _holdReadAfter;
     private bool _sourceReadHeld;
-    internal bool SourceReadCanBeCanceled;
+    internal CancellationToken SourceReadCancellation;
     internal int TargetCasCount;
     internal object? CommitResult;
     internal TaskCompletionSource Blocked { get; } =
@@ -517,10 +536,9 @@ public class ShutdownSettlementRepository : DispatchProxy
         if (!_sourceReadHeld && _holdReadAfter is { IsCompletedSuccessfully: true })
         {
             _sourceReadHeld = true;
-            SourceReadCanBeCanceled = token.CanBeCanceled;
+            SourceReadCancellation = token;
             Blocked.TrySetResult();
-            if (token.CanBeCanceled)
-                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            await Release.Task.WaitAsync(token);
         }
         if (_responseLost)
         {

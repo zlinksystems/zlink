@@ -47,7 +47,8 @@ export interface ZLinkSpotRuntimeOptionsFactoryOptions {
   readonly releaseInstanceAuthority: (
     meshName: string,
     spotId: string,
-    objectGeneration: bigint
+    objectGeneration: bigint,
+    hostShutdown?: boolean
   ) => Promise<void>;
   readonly beginInstanceIdleClosingAuthority: (
     meshName: string,
@@ -164,8 +165,13 @@ export class ZLinkSpotRuntimeOptionsFactory {
       runtimeEventPublisher: this.options.runtimeEventPublisher,
       detachedTaskRunner: this.options.detachedTaskRunner,
       locationLifecycle: this.options.locationLifecycle(),
-      releaseInstanceAuthority: (meshName, spotId, objectGeneration) =>
-        this.options.releaseInstanceAuthority(meshName, String(spotId), objectGeneration),
+      releaseInstanceAuthority: (meshName, spotId, objectGeneration, hostShutdown) =>
+        this.options.releaseInstanceAuthority(
+          meshName,
+          String(spotId),
+          objectGeneration,
+          hostShutdown
+        ),
       beginInstanceIdleClosingAuthority: (meshName, spotId, onCommitted) =>
         this.options.beginInstanceIdleClosingAuthority(meshName, String(spotId), onCommitted),
       beginInstanceClosingAuthority: async (meshName, spotId, onCommitted, objectGeneration) => {

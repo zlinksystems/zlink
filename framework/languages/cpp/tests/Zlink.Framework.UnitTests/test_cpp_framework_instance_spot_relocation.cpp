@@ -2,6 +2,7 @@
 
 #include "../support/actor_authority_fixture.hpp"
 #include "../support/m6c_task.hpp"
+#include "../support/raw_relocation_replay_test_support.hpp"
 #include "../support/manual_internal_scheduler.hpp"
 #include "../support/scope_exit.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
@@ -648,8 +649,10 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
         if (!requester_turn
             && (requester_result == mesh::raw_mesh_pump_result_t::infrastructure
                 || requester.mailbox ().pending_messages (
-                  mesh::service_mailbox_domain_t::infrastructure)))
-            requester_turn.emplace (original_requester.pump_one ());
+                  mesh::service_mailbox_domain_t::infrastructure))) {
+            requester_turn.emplace (
+              fw::tests::process_one_relocation_replay (requester, original_requester));
+        }
         // A pending ACK send can complete on the requester's next transport poll.
         if (requester_turn && requester_turn->await_ready ()) {
             test.require (std::move (*requester_turn).result ().has_value (),

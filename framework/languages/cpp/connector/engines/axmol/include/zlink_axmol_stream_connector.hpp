@@ -35,6 +35,12 @@ struct packet_t
     bool compressed = false;
 };
 
+struct connect_options_t
+{
+    std::string ca_certificate_path;
+    std::string server_name;
+};
+
 struct send_options_t
 {
     std::map<std::string, std::string> metadata;
@@ -106,6 +112,7 @@ class stream_connector_t
     stream_connector_t &operator= (const stream_connector_t &) = delete;
 
     void connect (std::string endpoint);
+    void connect (std::string endpoint, connect_options_t options);
     void close ();
     void send_json (std::string packet_name, std::string json_payload);
     void send_json (std::string packet_name, std::string json_payload, send_options_t options);

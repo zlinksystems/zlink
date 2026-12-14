@@ -71,10 +71,16 @@ Request는 reply까지 blocking하는 `submit_sync()`과 `RequestSubmission`(`re
 `reply()` awaitable 추가)을 돌려주는 `submit()`을 제공한다. `result()`가 `OK`면 바로 `reply()`를
 `await`하면 되고, reply는 terminal 결과이며 별도 DATA receive가 아니다.
 
-Core가 pre-admission operation을 접수한 뒤 retry를 소유하므로 caller retry queue를 만들거나
-payload를 재전송하지 않는다. 공용 native `ZLINK_OPT_PENDING_MAX_MSGS/BYTES` cap은 pending
-SEND와 REQUEST에 함께 적용되고 send 전용 pending 이름은 없다. Completion은 local
-admission일 뿐 peer delivery나 application acknowledgement가 아니다.
+Core는 admission 전에 payload를 보관하지 않는다. Submit이 대기 토큰과 함께 `BACKPRESSURED`로
+돌아오면 binding이 payload를 보관했다가 WRITABLE 뒤 같은 operation을 다시 제출하므로, caller
+retry queue를 만들거나 같은 payload를 다시 submit하지 않는다. `ZLINK_OPT_PENDING_MAX_MSGS/BYTES`는
+ABI 호환을 위해 set한 값을 저장할 뿐 어떤 pending도 제한하지 않는다. Completion은 local
+admission을 뜻할 뿐 peer delivery나 application acknowledgement가 아니다.
+
+Binding은 비동기 제출이 보관하는 상태의 총량에 따로 상한을 두지 않는다. 동시에 진행 중인 제출 수는 Core가 socket당 정한 completion
+reservation까지이며, 차면 새 제출은 기다리지 않고 바로 실패한다. Core에서 끝났지만 아직 꺼내지 않은 결과(awaitable)와 느린 후속 처리를 기다리는 완료는 그
+한도에 들지 않고 소비하거나 버릴 때까지 메모리에 남는다. 메모리 상한이 필요하면 이전 제출의 admission(`admitted()`)을 기다려 제출 속도를 맞춘다. 계약:
+[Submit 결과 투영](../../spec/README.ko.md#submit-결과-투영).
 
 asyncio Task 취소는 Python waiter의 대기를 멈출 수 있다. Core submit 전에는 Core를 호출하지
 않고 중단하지만, Core가 payload를 접수한 뒤에는 admission이나 request가 계속될 수 있고

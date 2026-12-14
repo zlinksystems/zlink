@@ -2522,12 +2522,17 @@ function resolveSampleImport(fromFile, specifier, files) {
   return null;
 }
 
+// Line breaks and indentation belong to scripts/format/format.sh, so the order check compares the
+// source with all whitespace removed: the same tokens must still appear in the same order.
 function assertOrdered(name, content, snippets) {
+  const compact = (text) => text.replace(/\s+/g, '');
+  const source = compact(content);
   let offset = 0;
   for (const snippet of snippets) {
-    const index = content.indexOf(snippet, offset);
+    const wanted = compact(snippet);
+    const index = source.indexOf(wanted, offset);
     assert.notEqual(index, -1, `${name} is missing ordered scenario snippet: ${snippet}`);
-    offset = index + snippet.length;
+    offset = index + wanted.length;
   }
 }
 

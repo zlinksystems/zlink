@@ -70,7 +70,9 @@ class in_memory_location_repository_t : public location_repository_t
     task_t<owner_lease_claim_result_t>
     claim_owner_lease (std::string owner_id, std::chrono::milliseconds lease_ttl) override;
 
-    task_t<owner_lease_read_result_t> read_owner_lease (std::string owner_id) override;
+    task_t<owner_lease_read_result_t>
+    read_owner_lease (std::string owner_id,
+                      location_store_cancellation_t cancellation = {}) override;
 
     task_t<owner_lease_renew_result_t>
     renew_owner_lease (location_owner_token_t token, std::chrono::milliseconds lease_ttl) override;
@@ -79,13 +81,14 @@ class in_memory_location_repository_t : public location_repository_t
     release_owner_lease (location_owner_token_t token) override;
 
     task_t<authority_read_result_t>
-    read_authority_core (authority_key_t key, std::stop_token cancellation = {}) override;
+    read_authority_core (authority_key_t key,
+                         location_store_cancellation_t cancellation = {}) override;
 
     task_t<authority_compare_exchange_result_t>
     compare_exchange_authority_core (authority_key_t key,
                                      std::string expected_store_version,
                                      authority_mutation_t mutation,
-                                     std::stop_token cancellation = {}) override;
+                                     location_store_cancellation_t cancellation = {}) override;
 
     task_t<authority_scan_result_t> list_authorities (std::string prefix,
                                                       std::optional<authority_scan_cursor_t> cursor,
@@ -141,9 +144,15 @@ class in_memory_location_repository_t : public location_repository_t
     task_t<std::optional<std::vector<aggregate_participant_t>>>
     read_relocation_inventory (aggregate_fence_t fence, std::string digest) override;
 
-    task_t<bool> delete_relocation_inventory (aggregate_fence_t fence) override;
+    task_t<bool>
+    delete_relocation_inventory (aggregate_fence_t fence,
+                                 location_store_cancellation_t cancellation = {}) override;
 
     task_t<std::int64_t> remove_all_by_owner (location_owner_token_t owner) override;
+
+  protected:
+    task_t<std::optional<std::vector<std::byte>>>
+    read_creation_request_bytes (std::string reservation_id) override;
 
   private:
     using clock_t = std::chrono::system_clock;
@@ -325,7 +334,7 @@ class in_memory_location_repository_t : public location_repository_t
 
     void apply_capacity_projection (mesh_node_descriptor_t &descriptor) const;
 
-    void release_pending (const reservation_state_t &reservation);
+    void release_pending (const authority_snapshot_t &snapshot);
 
     static bool all_zero (const std::array<std::byte, 16> &value);
 
@@ -344,6 +353,7 @@ class in_memory_location_repository_t : public location_repository_t
     std::uint64_t _lease_generation = 0;
     std::map<std::string, authority_snapshot_t> _authorities;
     std::map<std::string, reservation_state_t> _reservations;
+    std::map<std::string, std::vector<std::byte>> _creation_requests;
     std::map<std::string, creation_terminal_record_t> _creation_terminals;
     std::map<std::string, aggregate_state_t> _aggregates;
     std::map<std::string, sealed_inventory_t> _sealed_inventories;

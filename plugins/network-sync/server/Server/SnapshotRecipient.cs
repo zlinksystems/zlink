@@ -17,6 +17,7 @@ internal sealed class SnapshotRecipient(
     private SnapshotFragmenter _fragmenter = new(initialSession, actorId, logger);
     private SnapshotObjectSelector _selector = new();
     private List<Candidate> _candidates = [];
+    private readonly Dictionary<NetworkSyncObjectId, RemovalSend> _removals = [];
     private CancellationTokenSource _retired = new();
     private Task<Result>? _tail;
     private Task<Result>? _selection;
@@ -57,6 +58,7 @@ internal sealed class SnapshotRecipient(
     {
         // Work from the previous epoch or binding can still own its packet buffers.
         _selection = null;
+        _removals.Clear();
         _selector = new();
         _candidates = [];
         _fragmenter = new(session, actorId, logger, feedback);
@@ -117,13 +119,17 @@ internal sealed class SnapshotRecipient(
     public void Send<TObject>(
         Dictionary<NetworkSyncObjectId, CapturedObject<TObject>> captured,
         Dictionary<NetworkSyncObjectId, float>? interest, List<NetworkSyncObjectId> deleted,
-        Dictionary<NetworkSyncObjectId, List<DeletionSend>> deletions,
+        Dictionary<NetworkSyncObjectId, List<RemovalSend>> deletions,
         string matchId, TickContext tick, ulong tickUs, TimeProvider clock, ulong? lastActionId, int fragments,
         string codec)
     {
         var canSelect = !NeedsBinding && _tail is null;
         var exits = _selector.Update(captured, interest, _candidates, canSelect);
-        if (NeedsBinding || !canSelect && exits.Count == 0 && deleted.Count == 0)
+        if (NeedsBinding)
+            return;
+
+        var removals = CollectRemovals(captured, deleted, exits);
+        if (!canSelect && removals.Length == 0)
             return;
 
         var opportunity = new SnapshotFragmenter.Opportunity(
@@ -142,36 +148,57 @@ internal sealed class SnapshotRecipient(
             _tail = _selection;
         }
 
-        if (exits.Count != 0 || deleted.Count != 0)
+        var sameOpportunity = canSelect;
+        for (var offset = 0; offset < removals.Length;)
         {
-            // A queued reliable send owns these IDs until admission completes.
-            var removals = new uint[deleted.Count + exits.Count];
-            var length = 0;
-            foreach (var id in deleted)
-                removals[length++] = id.Value;
-            foreach (var id in exits)
-                if (captured.ContainsKey(id))
-                    removals[length++] = id.Value;
-
-            if (length != 0)
+            var count = Math.Min(SnapshotFragmenter.RemovalPacketCapacity, removals.Length - offset);
+            var pending = new RemovalSend(this);
+            _tail = _fragmenter.SendRemovalsAsync(opportunity, _tail, sameOpportunity,
+                new ArraySegment<uint>(removals, offset, count), pending);
+            sameOpportunity = true;
+            for (var i = offset; i < offset + count; i++)
             {
-                var sameOpportunity = canSelect;
-                for (var offset = 0; offset < length;)
+                var id = new NetworkSyncObjectId(removals[i]);
+                _removals[id] = pending;
+                if (!captured.ContainsKey(id))
                 {
-                    var count = Math.Min(SnapshotFragmenter.RemovalPacketCapacity, length - offset);
-                    var pending = new DeletionSend(this);
-                    _tail = _fragmenter.SendRemovalsAsync(opportunity, _tail, sameOpportunity,
-                        new ArraySegment<uint>(removals, offset, count), pending);
-                    pending.Completion = _tail;
-                    sameOpportunity = true;
-                    for (var i = offset; i < Math.Min(offset + count, deleted.Count); i++)
-                        deletions[deleted[i]].Add(pending);
-                    offset += count;
+                    if (!deletions.TryGetValue(id, out var sends))
+                        deletions.Add(id, sends = []);
+                    sends.Add(pending);
                 }
             }
+            offset += count;
         }
 
         Observe();
+    }
+
+    private uint[] CollectRemovals<TObject>(
+        Dictionary<NetworkSyncObjectId, CapturedObject<TObject>> captured, List<NetworkSyncObjectId> deleted,
+        IReadOnlyList<NetworkSyncObjectId> exits)
+    {
+        if (deleted.Count == 0 && exits.Count == 0 && _removals.Count == 0)
+            return [];
+
+        var removals = new List<uint>(deleted.Count + exits.Count);
+        foreach (var id in deleted)
+        {
+            _removals.Remove(id);
+            removals.Add(id.Value);
+        }
+        foreach (var id in exits)
+            if (captured.ContainsKey(id))
+                removals.Add(id.Value);
+
+        foreach (var (id, attempt) in _removals)
+        {
+            var result = attempt.Result;
+            if (_selector.IsVisible(id) || result == RemovalSend.Outcome.Accepted)
+                _removals.Remove(id);
+            else if (result == RemovalSend.Outcome.Rejected)
+                removals.Add(id.Value);
+        }
+        return removals.ToArray();
     }
 
     public void ReplyToPing(NetworkSyncPingV1 ping, TickContext tick, ulong tickUs,
@@ -206,12 +233,18 @@ internal sealed class SnapshotRecipient(
         (ulong)(clock.GetElapsedTime(start, end).Ticks / TimeSpan.TicksPerMicrosecond);
 }
 
-internal sealed class DeletionSend(SnapshotRecipient recipient)
+internal sealed class RemovalSend(SnapshotRecipient recipient)
 {
+    internal enum Outcome { Pending, Accepted, Rejected }
+
     private Task? _submission;
-    public Task Completion { private get; set; } = null!;
-    public bool IsComplete => recipient.IsRetired || Volatile.Read(ref _submission)?.IsCompleted == true
-        || Completion.IsCompleted;
+    private int _result;
+
+    public Outcome Result => (Outcome)Volatile.Read(ref _result);
+    public bool BlocksReuse => !recipient.IsRetired
+        && Result == Outcome.Pending && Volatile.Read(ref _submission)?.IsCompleted != true;
 
     public void RecordSubmission(Task submission) => Volatile.Write(ref _submission, submission);
+
+    public void RecordResult(bool accepted) => Volatile.Write(ref _result, (int)(accepted ? Outcome.Accepted : Outcome.Rejected));
 }

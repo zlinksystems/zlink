@@ -25,16 +25,18 @@ class public_memory_authority_store_t
 {
   public:
     zlink::framework::task_t<zlink::framework::owner_lease_read_result_t>
-    read_owner_lease (std::string owner_id) override;
+    read_owner_lease (std::string owner_id,
+                      zlink::framework::location_store_cancellation_t cancellation = {}) override;
 
     zlink::framework::task_t<zlink::framework::authority_read_result_t>
-    read_authority_core (zlink::framework::authority_key_t key, std::stop_token) override;
+    read_authority_core (zlink::framework::authority_key_t key,
+                         zlink::framework::location_store_cancellation_t) override;
 
     zlink::framework::task_t<zlink::framework::authority_compare_exchange_result_t>
     compare_exchange_authority_core (zlink::framework::authority_key_t key,
                                      std::string expected_store_version,
                                      zlink::framework::authority_mutation_t mutation,
-                                     std::stop_token) override;
+                                     zlink::framework::location_store_cancellation_t) override;
 
     zlink::framework::task_t<zlink::framework::authority_scan_result_t>
       list_authorities (std::string,

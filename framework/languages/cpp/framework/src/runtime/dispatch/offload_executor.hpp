@@ -109,6 +109,7 @@ class offload_executor_t
     void request_stop () noexcept;
     void drain ();
     bool drain_until (std::chrono::steady_clock::time_point deadline);
+    bool wait_for_idle_until (std::chrono::steady_clock::time_point deadline);
     bool drained () const;
     std::size_t live_worker_count () const;
     // Threads this executor still owns: running workers and returned workers
@@ -120,6 +121,9 @@ class offload_executor_t
 
   private:
     friend struct offload_executor_test_access_t;
+
+    bool wait_for_idle_locked_until (std::unique_lock<std::mutex> &lock,
+                                     std::chrono::steady_clock::time_point deadline);
 
 #ifdef ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD
     static thread_local const offload_executor_t *_current_worker_executor;

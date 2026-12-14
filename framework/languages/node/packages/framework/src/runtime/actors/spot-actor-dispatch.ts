@@ -390,9 +390,7 @@ export class ZLinkSpotActorDispatcher {
   }
 
   private execute<T>(operation: () => Promise<T> | T): Promise<T> {
-    const pending =
-      this.options.serial?.execute(operation) ??
-      Promise.resolve().then(operation);
+    const pending = this.options.serial?.execute(operation) ?? Promise.resolve().then(operation);
     this.options.onAdmitted?.();
     return pending;
   }

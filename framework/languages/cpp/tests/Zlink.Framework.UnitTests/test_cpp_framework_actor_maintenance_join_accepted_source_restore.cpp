@@ -36,13 +36,16 @@ class accepted_source_repository_t final : public fw::runtime::in_memory_locatio
         return in_memory_location_repository_t::list_mesh_nodes_core (std::move (mesh),
                                                                       std::move (page));
     }
-    fw::task_t<fw::owner_lease_read_result_t> read_owner_lease (std::string owner_id) override
+    fw::task_t<fw::owner_lease_read_result_t>
+    read_owner_lease (std::string owner_id,
+                      zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         ++lease_reads;
         if (lease_override)
             return fw::task_t<fw::owner_lease_read_result_t> (
               fw::result_t<fw::owner_lease_read_result_t>::success (*lease_override));
-        return in_memory_location_repository_t::read_owner_lease (std::move (owner_id));
+        return in_memory_location_repository_t::read_owner_lease (std::move (owner_id),
+                                                                  cancellation);
     }
 };
 
