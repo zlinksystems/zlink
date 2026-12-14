@@ -59,6 +59,10 @@ PY
 fi
 
 # Compiler, SDK and package builds all consume the same verified Core prefix.
+if [[ "$phase" == java ]]; then
+  mkdir -p "$GRADLE_USER_HOME/init.d"
+  cp scripts/ci/gradle/ci-mirror.gradle "$GRADLE_USER_HOME/init.d/"
+fi
 bash "scripts/local-package/$phase/build-wsl.sh" --core-prefix "$core_prefix"
 case "$phase" in
   dotnet)

@@ -97,6 +97,7 @@ int server (char **argv)
                     stream = connected.get ();
                 auto send = stream->write_packet (
                   fw::message_t::from (probe_payload_t{value + std::string (padding, 'x')}));
+                send.packet_name (probe_payload_t::packet_name);
                 if (channel != "-")
                     send.unreliable (static_cast<std::uint8_t> (std::stoi (channel)));
                 send.async ().result ().value ();
@@ -123,7 +124,7 @@ int client (const char *endpoint)
     options.reconnect.enabled = false;
     options.dispatch_mode = sc::dispatch_mode_t::immediate;
     auto connector = sc::connector_factory_t::create (options);
-    auto push = connector.on<probe_payload_t> ("Kind6Probe", [] (const auto &message) {
+    auto push = connector.on<probe_payload_t> (probe_payload_t::packet_name, [] (const auto &message) {
         line ("PUSH", message.payload.value);
     });
     auto error = connector.on_error ([] (const auto &problem) { line ("ERROR", problem.message); });

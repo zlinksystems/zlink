@@ -198,12 +198,20 @@ def main():
         [*git_command, "rev-parse", "--verify", f"{args.sha or 'HEAD'}^{{commit}}"],
         text=True,
     ).strip()
+    harness_diff = subprocess.check_output([
+        *git_command, "diff", "--no-ext-diff", "--binary", sha, "--",
+        ":(glob)framework/languages/*/cross-language/**",
+    ])
     output_root = os.environ.get("XLANG_OUTPUT_DIR")
     if output_root:
         output_root = Path(output_root).resolve()
         output_root.mkdir(parents=True, exist_ok=True)
     run_dir = Path(tempfile.mkdtemp(prefix=f"xlang-{sha[:10]}-", dir=output_root))
     source = run_dir / "src"
+    log_header = f"HEAD {sha}"
+    if harness_diff:
+        log_header += " + worktree diff"
+        (run_dir / "worktree.diff").write_bytes(harness_diff)
     print(f"SHA {sha}\nLogs {run_dir}", file=sys.stderr, flush=True)
 
     env = dict(os.environ)
@@ -212,7 +220,7 @@ def main():
     checkout(git_command, sha, source, env)
     env.update(XLANG_SHA=sha, XLANG_RUN=run_dir.name, XLANG_SOURCE=str(source),
                XLANG_RUN_DIR=str(run_dir), PLAYWRIGHT_BROWSERS_PATH=str(run_dir / "chromium"),
-               XLANG_LOG_HEADER=f"HEAD {sha}")
+               XLANG_LOG_HEADER=log_header)
     active = [row for row in rows if row[3]]
     needed = {server for server, _, _, _ in active}
     needed.update("node" if connector == "ts" else connector
