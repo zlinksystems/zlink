@@ -63,7 +63,6 @@ class message_t
         using value_type = std::remove_cvref_t<TValue>;
         message_t wrapped;
         wrapped._type = std::type_index (typeid (value_type));
-        wrapped._packet_name = detail::message_name<value_type> ();
         wrapped._value = std::make_shared<value_type> (std::move (value));
         auto typed_value = std::static_pointer_cast<const value_type> (wrapped._value);
         wrapped._encoder = [typed_value] (const serializer_registry_t &serializers,
@@ -251,9 +250,10 @@ class message_t
     std::shared_ptr<decode_state_t> _decode;
     std::shared_ptr<const void> _value;
     std::type_index _type = std::type_index (typeid (void));
-    std::string _packet_name;
     std::function<encoded_payload_t (const serializer_registry_t &, std::string *)> _encoder;
     const serializer_registry_t *_serializers = nullptr;
+
+    bool typed () const noexcept { return static_cast<bool> (_encoder); }
 
     const serializer_registry_t &require_serializers () const
     {
