@@ -1,11 +1,10 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using Systems.Zlink;
 
 if (
-    args.Length != 5
+    args.Length != 6
     || args[0] is not ("send" or "request")
     || !int.TryParse(args[1], out int size)
     || size is not (1024 or 4096)
@@ -15,8 +14,10 @@ if (
     || warmup < 0
     || !int.TryParse(args[4], out int duration)
     || duration < 1
+    || !int.TryParse(args[5], out int drainTimeoutMs)
+    || drainTimeoutMs < 1
 )
-    throw new ArgumentException("expected mode size concurrency warmup duration");
+    throw new ArgumentException("expected mode size concurrency warmup duration drain-timeout-ms");
 
 string mode = args[0];
 string payload = Convert.ToBase64String(
@@ -28,10 +29,6 @@ const int ReadyTimeoutMs = 10000;
 
 // bindings/cpp/perf/multi/common/perf_stream_frame.hpp:14 (stream_poll_interval).
 const int STREAM_POLL_INTERVAL_MS = 10;
-using var drainLimit = new StreamReader(
-    typeof(Program).Assembly.GetManifestResourceStream("stream_drain_timeout_ms.txt")!
-);
-int drainTimeoutMs = int.Parse(drainLimit.ReadToEnd(), CultureInfo.InvariantCulture);
 
 using var context = Zlink.CreateContext();
 using var socket = context.CreateStreamSocket();
@@ -68,15 +65,16 @@ ulong sendHwmBytes = socket.Options.SendHighWaterMark;
 
 // All logical streams are registered before the warmup clock starts.
 long[] sequences = new long[concurrency];
-var admissions = new ConcurrentQueue<(int slot, Task task, string phase)>();
 var outstanding = new Dictionary<string, (int slot, long sequence, string phase)>();
 using var sendCancellation = new CancellationTokenSource();
 Task?[] latestAdmissions = new Task?[concurrency];
+string[] admissionPhases = new string[concurrency];
 long warmupStart = Stopwatch.GetTimestamp();
 long measuredStart = warmupStart + warmup * Stopwatch.Frequency;
 long measuredEnd = measuredStart + duration * Stopwatch.Frequency;
 long drainEnd = measuredEnd + drainTimeoutMs * Stopwatch.Frequency / 1000;
 long completed = 0;
+long submitted = 0;
 long warmupCompleted = 0;
 int inFlight = 0;
 int peakInFlight = 0;
@@ -110,13 +108,11 @@ void Submit(int slot)
     if (mode == "request")
         outstanding.Add(correlation, (slot, sequence, phase));
     Task admitted = socket.Send(route).Message(frame).Async(sendCancellation.Token).Admitted;
+    submitted++;
     latestAdmissions[slot] = admitted;
+    admissionPhases[slot] = phase;
     inFlight++;
     peakInFlight = Math.Max(peakInFlight, inFlight);
-    _ = admitted.ContinueWith(
-        task => admissions.Enqueue((slot, task, phase)),
-        TaskScheduler.Default
-    );
 }
 
 try
@@ -132,20 +128,28 @@ try
         if (now >= drainEnd)
             throw new TimeoutException($"STREAM drain deadline exceeded with {inFlight} in flight");
 
-        while (admissions.TryDequeue(out var admission))
+        for (int slot = 0; slot < concurrency; ++slot)
         {
+            Task? admission = latestAdmissions[slot];
+            if (admission is null || !admission.IsCompleted)
+                continue;
             progressed = true;
-            await admission.task;
+            await admission;
+            latestAdmissions[slot] = null;
             now = Stopwatch.GetTimestamp();
             if (mode == "send")
             {
                 inFlight--;
-                if (admission.phase == "measured" && now >= measuredStart && now < measuredEnd)
+                if (
+                    admissionPhases[slot] == "measured"
+                    && now >= measuredStart
+                    && now < measuredEnd
+                )
                     completed++;
-                else if (admission.phase == "warmup" && now < measuredStart)
+                else if (admissionPhases[slot] == "warmup" && now < measuredStart)
                     warmupCompleted++;
                 if (now < measuredEnd)
-                    Submit(admission.slot);
+                    Submit(slot);
             }
         }
 
@@ -216,23 +220,29 @@ try
                 }
             }
         }
-        if (!progressed)
+        if (!progressed && !latestAdmissions.Any(task => task?.IsCompleted == true))
             poller.Wait(events, TimeSpan.FromMilliseconds(STREAM_POLL_INTERVAL_MS));
     }
 }
 finally
 {
     sendCancellation.Cancel();
-    await Task.WhenAll(
-            latestAdmissions
-                .Where(task => task is not null)
-                .Select(task => task!.ContinueWith(_ => { }, TaskScheduler.Default))
-        )
-        .WaitAsync(TimeSpan.FromMilliseconds(drainTimeoutMs));
+    await Task.WhenAll(latestAdmissions.Where(task => task is not null).Select(task => task!))
+        .WaitAsync(
+            TimeSpan.FromSeconds(
+                Math.Max(0, (drainEnd - Stopwatch.GetTimestamp()) / (double)Stopwatch.Frequency)
+            )
+        );
 }
 
 if (peakInFlight != concurrency)
     throw new InvalidOperationException("requested and active logical concurrency differ");
+
+string loadedCoreFile = File.ReadLines("/proc/self/maps")
+    .Select(line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries).Last())
+    .Where(path => Path.GetFileName(path).StartsWith("libzlink.so", StringComparison.Ordinal))
+    .Distinct()
+    .Single();
 
 Console.WriteLine(
     JsonSerializer.Serialize(
@@ -245,10 +255,13 @@ Console.WriteLine(
             sendHwmBytes,
             warmupSeconds = warmup,
             durationSeconds = duration,
+            drainTimeoutMs,
             completed,
+            submitted,
             warmupCompleted,
             errors = 0,
             completionBoundary = mode == "send" ? "send-admission" : "typed-echo",
+            loadedCoreFile,
         }
     )
 );

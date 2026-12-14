@@ -51,7 +51,8 @@ def main():
         script = ROOT / "bindings/node/perf/comparison/client.js"
         record["clientScriptSha256"] = hashlib.sha256(script.read_bytes()).hexdigest()
         record["runtimeSha256"] = runtime_hashes([
-            binary, core, *sorted((ROOT / "bindings/node/dist").rglob("*.js"))])
+            binary, core, *sorted((ROOT / "bindings/node/dist").rglob("*.js")),
+            ROOT / "bindings/node/dist-tools/perf/multi/perf_multi_stream_frame.js"])
     else:
         record["runtimeSha256"] = runtime_hashes([
             binary, binary.with_name("Systems.Zlink.dll"),

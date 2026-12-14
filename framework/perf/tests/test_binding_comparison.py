@@ -26,7 +26,7 @@ spec.loader.exec_module(driver)
 class BindingComparisonTests(unittest.TestCase):
     PEER_METRICS = {
         "peerMeasurementSeconds": 1.0, "peerCpuCores": 0.2,
-        "peerFramesReceived": 10, "peerBytesReceived": 10240,
+        "peerFramesReceived": 10, "peerFramesTotal": 25, "peerBytesReceived": 10240,
         "peerFramesPerSecond": 10.0, "peerBytesPerSecond": 10240.0,
     }
 
@@ -45,7 +45,7 @@ class BindingComparisonTests(unittest.TestCase):
             "runtimeSha256": {str(peer): driver.sha256(peer)},
         }))
         native = base / "libzlink.so.0"
-        native.write_bytes(b"native Core")
+        native.write_bytes(b"embedded Core" if language in ("java", "kotlin") else b"native Core")
         runtime = {str(binary.resolve()): driver.sha256(binary),
                    str(native): driver.sha256(native)}
         if language == "dotnet":
@@ -57,6 +57,8 @@ class BindingComparisonTests(unittest.TestCase):
             binding.parent.mkdir()
             binding.write_bytes(b"JavaScript binding")
             runtime[str(binding)] = driver.sha256(binding)
+            helper = ROOT / "bindings/node/dist-tools/perf/multi/perf_multi_stream_frame.js"
+            runtime[str(helper)] = driver.sha256(helper)
         if language in ("java", "kotlin"):
             binding = base / "zlink-java-perf.jar"
             with zipfile.ZipFile(binding, "w") as archive:
@@ -96,6 +98,8 @@ class BindingComparisonTests(unittest.TestCase):
                         "mode": mode, "payloadSize": 1024, "concurrency": 2,
                         "warmupSeconds": 2, "durationSeconds": 5,
                         "completed": 25, "errors": 0,
+                        "submitted": 25, "drainTimeoutMs": driver.drain_timeout_ms(),
+                        "loadedCoreFile": str(Path(folder) / "libzlink.so.0"),
                         "completionBoundary": "send-admission" if mode == "send" else "typed-echo",
                         "peakInFlight": 2, "loadedAddonFile": str(args.binary),
                         "sendHwmBytes": 65536,
@@ -134,6 +138,8 @@ class BindingComparisonTests(unittest.TestCase):
                     observation = {
                         "mode": mode, "payloadSize": 1024, "concurrency": 2,
                         "warmupSeconds": 2, "durationSeconds": 5, "completed": 25,
+                        "submitted": 25, "drainTimeoutMs": driver.drain_timeout_ms(),
+                        "loadedCoreFile": str(Path(folder) / "libzlink.so.0"),
                         "errors": 0,
                         "completionBoundary": "send-admission" if mode == "send" else "typed-echo",
                         "peakInFlight": 2, "sendHwmBytes": 65536,
@@ -194,6 +200,8 @@ class BindingComparisonTests(unittest.TestCase):
                 "mode": "send", "payloadSize": 1024, "concurrency": 2,
                 "warmupSeconds": 2, "durationSeconds": 5,
                 "completed": 25, "errors": 0, "completionBoundary": "send-admission",
+                "submitted": 25, "drainTimeoutMs": driver.drain_timeout_ms(),
+                "loadedCoreFile": str(Path(folder) / "libzlink.so.0"),
                 "sendHwmBytes": 65536, "peakInFlight": 2,
             }
 
@@ -261,6 +269,8 @@ class BindingComparisonTests(unittest.TestCase):
                 artifact.write_text(json.dumps({
                     "mode": "send", "payloadSize": 1024, "concurrency": 2,
                     "warmupSeconds": 2, "durationSeconds": 5, "completed": 25,
+                    "submitted": 25, "drainTimeoutMs": driver.drain_timeout_ms(),
+                    "loadedCoreFile": str(Path(folder) / "libzlink.so.0"),
                     "errors": 0, "completionBoundary": "send-admission",
                     "peakInFlight": 2, "loadedAddonFile": str(args.binary),
                     "sendHwmBytes": 65536, **self.PEER_METRICS,
@@ -268,6 +278,61 @@ class BindingComparisonTests(unittest.TestCase):
                 result = driver.result_from_artifact(args, ["comparison"], artifact, build)
                 self.assertEqual(result["provenance"]["peerBinarySha256"],
                                  driver.sha256(args.peer_binary))
+
+    def test_drain_argument_is_shared_by_all_clients(self):
+        for language in driver.LANGUAGES:
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as folder:
+                args, _ = self.args(language, "send", folder)
+                self.assertEqual(driver.client_workload(args),
+                                 ["send", "1024", "2", "2", "5", "5000"])
+
+    def test_peer_submission_mismatch_and_drain_mismatch_are_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            args, build = self.args("cpp", "send", folder)
+            artifact = Path(folder) / "artifact.json"
+            observation = {
+                "mode": "send", "payloadSize": 1024, "concurrency": 2,
+                "warmupSeconds": 2, "durationSeconds": 5, "completed": 25,
+                "submitted": 25, "drainTimeoutMs": driver.drain_timeout_ms(),
+                "loadedCoreFile": str(Path(folder) / "libzlink.so.0"),
+                "errors": 0, "completionBoundary": "send-admission",
+                "peakInFlight": 2, "sendHwmBytes": 65536, **self.PEER_METRICS,
+            }
+            for change, message in (({"peerFramesTotal": 24}, "peer received count"),
+                                    ({"drainTimeoutMs": 10000}, "drainTimeoutMs")):
+                artifact.write_text(json.dumps({**observation, **change}))
+                with self.assertRaisesRegex(ValueError, message):
+                    driver.result_from_artifact(args, ["comparison"], artifact, build)
+
+    def test_progress_wait_contract(self):
+        source = lambda path: (ROOT / path).read_text()
+        dotnet = source("bindings/dotnet/perf/comparison/Program.cs")
+        self.assertIn("admission.IsCompleted", dotnet)
+        self.assertIn("latestAdmissions.Any(task => task?.IsCompleted == true)", dotnet)
+        self.assertNotIn("ContinueWith", dotnet)
+        kotlin = source("bindings/java/perf/comparison/kotlin/src/main/kotlin/systems/zlink/perf/comparison/KotlinComparison.kt")
+        self.assertIn("progressCount != observedProgress", kotlin)
+        node = source("bindings/node/perf/comparison/client.js")
+        self.assertIn("poller.wait(events, 0) > 0", node)
+
+    def test_loaded_core_must_match_hashed_runtime(self):
+        for language in driver.LANGUAGES:
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as folder:
+                args, build = self.args(language, "send", folder)
+                other_core = Path(folder) / "other-libzlink.so.0"
+                other_core.write_bytes(b"wrong Core")
+                artifact = Path(folder) / "artifact.json"
+                artifact.write_text(json.dumps({
+                    "mode": "send", "payloadSize": 1024, "concurrency": 2,
+                    "warmupSeconds": 2, "durationSeconds": 5, "completed": 25,
+                    "submitted": 25, "drainTimeoutMs": driver.drain_timeout_ms(),
+                    "loadedCoreFile": str(other_core),
+                    "loadedAddonFile": str(args.binary),
+                    "errors": 0, "completionBoundary": "send-admission",
+                    "peakInFlight": 2, "sendHwmBytes": 65536, **self.PEER_METRICS,
+                }))
+                with self.assertRaisesRegex(ValueError, "loaded Core SHA"):
+                    driver.result_from_artifact(args, ["comparison"], artifact, build)
 
 
 if __name__ == "__main__":

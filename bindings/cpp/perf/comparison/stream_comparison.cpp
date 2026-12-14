@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -22,6 +23,25 @@ namespace
 {
 using clock_t = std::chrono::steady_clock;
 using json = nlohmann::json;
+
+std::string loaded_core_file ()
+{
+    std::ifstream maps ("/proc/self/maps");
+    std::string line;
+    std::string loaded;
+    while (std::getline (maps, line)) {
+        const auto offset = line.find ('/');
+        if (offset == std::string::npos || line.find ("libzlink.so", offset) == std::string::npos)
+            continue;
+        const std::string path = line.substr (offset);
+        if (!loaded.empty () && loaded != path)
+            throw std::runtime_error ("multiple loaded Core libraries");
+        loaded = path;
+    }
+    if (loaded.empty ())
+        throw std::runtime_error ("loaded Core library not found");
+    return loaded;
+}
 
 int64_t ticks ()
 {
@@ -78,6 +98,7 @@ struct run_state_t
     uint64_t send_count = 0;
     uint64_t request_count = 0;
     uint64_t warmup_count = 0;
+    uint64_t submitted = 0;
     uint64_t errors = 0;
     int active = 0;
     int started_streams = 0;
@@ -120,6 +141,7 @@ perf::detached_async_task_t submit (run_state_t *state, int stream)
             state->outstanding.emplace (request.at ("correlationId").get<std::string> (), request);
         try {
             auto submission = state->client.send (*state->route).message (frame).async ();
+            ++state->submitted;
             co_await std::move (submission.admitted);
             const int64_t completed = ticks ();
             if (state->mode == "send") {
@@ -169,7 +191,12 @@ void receive_reply (run_state_t &state, zlink::stream_packet_t &packet)
         submit (&state, stream);
 }
 
-int run (const std::string &mode, int payload_size, int concurrency, int warmup, int duration)
+int run (const std::string &mode,
+         int payload_size,
+         int concurrency,
+         int warmup,
+         int duration,
+         int drain_timeout_ms)
 {
     const auto settings = perf::multi::resolve_multi_bench_settings ();
     perf::multi::ctx_guard_t context;
@@ -220,7 +247,7 @@ int run (const std::string &mode, int payload_size, int concurrency, int warmup,
     state.measure_start = start + static_cast<int64_t> (warmup) * 1000000000LL;
     state.measure_end = state.measure_start + static_cast<int64_t> (duration) * 1000000000LL;
     const int64_t drain_deadline =
-      state.measure_end + static_cast<int64_t> (settings.send_drain_timeout_ms) * 1000000LL;
+      state.measure_end + static_cast<int64_t> (drain_timeout_ms) * 1000000LL;
     for (int stream = 0; stream < concurrency; ++stream)
         submit (&state, stream);
     while (ticks () < drain_deadline) {
@@ -262,25 +289,27 @@ int run (const std::string &mode, int payload_size, int concurrency, int warmup,
     // Never destroy a socket while a suspended admission still owns it.
     if (state.active)
         std::_Exit (1);
-    options.send_timeout (std::chrono::milliseconds (settings.send_drain_timeout_ms));
+    options.send_timeout (std::chrono::milliseconds (drain_timeout_ms));
     auto stop_frame = perf::multi::stream_frame (json{{"stop", true}}.dump ());
     if (!stop_frame.valid ())
         throw std::runtime_error ("stop frame allocation failed");
     client.send (*state.route).message (stop_frame).submit ();
     const uint64_t count = mode == "send" ? state.send_count : state.request_count;
-    const json artifact = {
-      {"mode", mode},
-      {"payloadSize", payload_size},
-      {"concurrency", concurrency},
-      {"peakInFlight", state.started_streams},
-      {"warmupSeconds", warmup},
-      {"durationSeconds", duration},
-      {"completed", count},
-      {"warmupCompleted", state.warmup_count},
-      {"errors", state.errors},
-      {"firstError", state.first_error},
-      {"sendHwmBytes", send_hwm_bytes},
-      {"completionBoundary", mode == "send" ? "send-admission" : "typed-echo"}};
+    json artifact = {{"mode", mode},
+                     {"payloadSize", payload_size},
+                     {"concurrency", concurrency},
+                     {"peakInFlight", state.started_streams},
+                     {"warmupSeconds", warmup},
+                     {"durationSeconds", duration},
+                     {"drainTimeoutMs", drain_timeout_ms},
+                     {"completed", count},
+                     {"submitted", state.submitted},
+                     {"warmupCompleted", state.warmup_count},
+                     {"errors", state.errors},
+                     {"firstError", state.first_error},
+                     {"sendHwmBytes", send_hwm_bytes},
+                     {"completionBoundary", mode == "send" ? "send-admission" : "typed-echo"}};
+    artifact["loadedCoreFile"] = loaded_core_file ();
     std::cout << artifact.dump (2) << std::endl;
     return state.errors || !count ? 1 : 0;
 }
@@ -289,17 +318,18 @@ int run (const std::string &mode, int payload_size, int concurrency, int warmup,
 int main (int argc, char **argv)
 {
     try {
-        if (argc != 6)
-            throw std::runtime_error (
-              "usage: MODE PAYLOAD_SIZE CONCURRENCY WARMUP_SECONDS DURATION_SECONDS");
+        if (argc != 7)
+            throw std::runtime_error ("usage: MODE PAYLOAD_SIZE CONCURRENCY WARMUP_SECONDS "
+                                      "DURATION_SECONDS DRAIN_TIMEOUT_MS");
         const std::string mode (argv[1]);
         const int payload_size = positive_int (argv[2], false);
         const int concurrency = positive_int (argv[3], false);
         const int warmup = positive_int (argv[4], true);
         const int duration = positive_int (argv[5], false);
+        const int drain_timeout_ms = positive_int (argv[6], false);
         if ((mode != "send" && mode != "request") || (payload_size != 1024 && payload_size != 4096))
             throw std::runtime_error ("unsupported comparison cell");
-        return run (mode, payload_size, concurrency, warmup, duration);
+        return run (mode, payload_size, concurrency, warmup, duration, drain_timeout_ms);
     }
     catch (const std::exception &error) {
         std::cerr << error.what () << std::endl;

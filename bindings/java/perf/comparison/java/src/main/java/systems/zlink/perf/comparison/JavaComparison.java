@@ -14,10 +14,11 @@ import systems.zlink.contracts.sockets.RecvResult;
 import systems.zlink.contracts.sockets.StreamRecvMode;
 import systems.zlink.contracts.sockets.StreamSocket;
 import systems.zlink.perf.PerfSocketPollSet;
-import systems.zlink.perf.PerfStreamTimeout;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -59,9 +60,9 @@ public final class JavaComparison {
             String payload) {}
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 5) {
+        if (args.length != 6) {
             throw new IllegalArgumentException(
-                    "mode payload-size concurrency warmup-seconds duration-seconds");
+                    "mode payload-size concurrency warmup-seconds duration-seconds drain-timeout-ms");
         }
         String mode = args[0];
         if (!mode.equals("send") && !mode.equals("request"))
@@ -74,7 +75,8 @@ public final class JavaComparison {
             throw new IllegalArgumentException("invalid workload");
         }
         String payload = payload(size);
-        int drainTimeoutMs = PerfStreamTimeout.drainTimeoutMs();
+        int drainTimeoutMs = Integer.parseInt(args[5]);
+        if (drainTimeoutMs <= 0) throw new IllegalArgumentException("drain timeout");
         String runId = "binding-comparison";
         long[] sequence = new long[concurrency];
         @SuppressWarnings("unchecked")
@@ -83,6 +85,7 @@ public final class JavaComparison {
         EchoRequest[] requests = new EchoRequest[concurrency];
         long[] startedAt = new long[concurrency];
         long completed = 0;
+        long submitted = 0;
         int startedStreams = 0;
         long measurementStart;
         long measurementEnd;
@@ -188,6 +191,7 @@ public final class JavaComparison {
                                         .submit()
                                         .admitted()
                                         .toCompletableFuture();
+                        submitted++;
                         if (mode.equals("request")) awaitingReply[stream] = true;
                         requests[stream] = request;
                         startedAt[stream] = started;
@@ -248,9 +252,29 @@ public final class JavaComparison {
         artifact.put("durationSeconds", duration);
         artifact.put("completionBoundary", mode.equals("send") ? "send-admission" : "typed-echo");
         artifact.put("completed", completed);
+        artifact.put("submitted", submitted);
         artifact.put("errors", 0);
         artifact.put("drainTimeoutMs", drainTimeoutMs);
+        artifact.put("loadedCoreFile", loadedCoreFile());
         System.out.println(JSON.writeValueAsString(artifact));
+    }
+
+    private static String loadedCoreFile() throws Exception {
+        try (var lines = Files.lines(Path.of("/proc/self/maps"))) {
+            return lines.map(line -> line.substring(line.lastIndexOf(' ') + 1))
+                    .filter(
+                            path ->
+                                    Path.of(path)
+                                            .getFileName()
+                                            .toString()
+                                            .startsWith("libzlink.so"))
+                    .distinct()
+                    .reduce(
+                            (left, right) -> {
+                                throw new IllegalStateException("multiple loaded Core libraries");
+                            })
+                    .orElseThrow(() -> new IllegalStateException("loaded Core library not found"));
+        }
     }
 
     private static String payload(int size) {

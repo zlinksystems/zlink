@@ -2,6 +2,8 @@ package systems.zlink.perf.comparison
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Path
 import java.util.Base64
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -25,7 +27,6 @@ import systems.zlink.contracts.sockets.RecvResult
 import systems.zlink.contracts.sockets.StreamRecvMode
 import systems.zlink.contracts.sockets.StreamSocket
 import systems.zlink.perf.PerfSocketPollSet
-import systems.zlink.perf.PerfStreamTimeout
 
 private val mapper = jacksonObjectMapper()
 private const val NANOS_PER_SECOND = 1_000_000_000L
@@ -33,12 +34,20 @@ private const val READY_TIMEOUT_MS = 10_000L // PerfArgs multi connect-ready def
 // bindings/cpp/perf/multi/common/perf_stream_frame.hpp:14 (stream_poll_interval).
 private const val STREAM_POLL_INTERVAL_MS = 10
 
+private fun loadedCoreFile(): String =
+    Files.readAllLines(Path.of("/proc/self/maps"))
+        .map { it.substringAfterLast(' ') }
+        .filter { Path.of(it).fileName.toString().startsWith("libzlink.so") }
+        .distinct()
+        .single()
+
 private data class Cell(
     val mode: String,
     val payloadSize: Int,
     val concurrency: Int,
     val warmupSeconds: Int,
     val durationSeconds: Int,
+    val drainTimeoutMs: Int,
 )
 
 private data class EchoRequest(
@@ -70,13 +79,26 @@ private data class EchoReply(
 )
 
 private fun parse(args: Array<String>): Cell {
-    require(args.size == 5) {
-        "usage: MODE PAYLOAD_SIZE CONCURRENCY WARMUP_SECONDS DURATION_SECONDS"
+    require(args.size == 6) {
+        "usage: MODE PAYLOAD_SIZE CONCURRENCY WARMUP_SECONDS DURATION_SECONDS DRAIN_TIMEOUT_MS"
     }
-    val cell = Cell(args[0], args[1].toInt(), args[2].toInt(), args[3].toInt(), args[4].toInt())
+    val cell =
+        Cell(
+            args[0],
+            args[1].toInt(),
+            args[2].toInt(),
+            args[3].toInt(),
+            args[4].toInt(),
+            args[5].toInt(),
+        )
     require(cell.mode == "send" || cell.mode == "request")
     require(cell.payloadSize == 1024 || cell.payloadSize == 4096)
-    require(cell.concurrency > 0 && cell.warmupSeconds >= 0 && cell.durationSeconds > 0)
+    require(
+        cell.concurrency > 0 &&
+            cell.warmupSeconds >= 0 &&
+            cell.durationSeconds > 0 &&
+            cell.drainTimeoutMs > 0
+    )
     return cell
 }
 
@@ -171,7 +193,7 @@ private fun frame(body: ByteArray): Message {
 
 private suspend fun run(cell: Cell): Map<String, Any> {
     val jsonPayload = payload(cell.payloadSize)
-    val drainMs = PerfStreamTimeout.drainTimeoutMs().toLong()
+    val drainMs = cell.drainTimeoutMs.toLong()
     Zlink.createContext().use { context ->
         context.createStreamSocket().use { socket ->
             socket.options().recvMode(StreamRecvMode.PACKET)
@@ -191,8 +213,10 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                     val drainDeadline = measureEnd + TimeUnit.MILLISECONDS.toNanos(drainMs)
                     val pending = mutableMapOf<String, CompletableDeferred<EchoReply>>()
                     var completed = 0L
+                    var submitted = 0L
                     var startedStreams = 0
                     var warmupCompleted = 0L
+                    var progressCount = 0L
                     var receiving = true
                     PerfSocketPollSet.fromSockets(
                             listOf(socket),
@@ -204,12 +228,15 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                                 val receiver = launch {
                                     StreamPacket().use { packet ->
                                         var workedLast = true
+                                        var observedProgress = progressCount
                                         while (receiving || pending.isNotEmpty()) {
                                             if (System.nanoTime() >= drainDeadline)
                                                 error("STREAM completion drain timeout")
+                                            val streamWorked = progressCount != observedProgress
                                             val readyCount =
                                                 poller.poll(
-                                                    if (workedLast) 0 else STREAM_POLL_INTERVAL_MS
+                                                    if (workedLast || streamWorked) 0
+                                                    else STREAM_POLL_INTERVAL_MS
                                                 )
                                             var didWork = readyCount > 0
                                             if (
@@ -229,7 +256,8 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                                                     didWork = true
                                                 }
                                             }
-                                            workedLast = didWork
+                                            workedLast = didWork || streamWorked
+                                            observedProgress = progressCount
                                             yield()
                                         }
                                     }
@@ -258,6 +286,8 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                                                         }
                                                     else null
                                                 val bytes = mapper.writeValueAsBytes(req)
+                                                progressCount++
+                                                submitted++
                                                 socket
                                                     .send(route)
                                                     .message(frame(bytes))
@@ -265,6 +295,7 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                                                     .admitted()
                                                     .toCompletableFuture()
                                                     .await()
+                                                progressCount++
                                                 if (reply != null)
                                                     verify(req, reply.await(), jsonPayload)
                                                 val finished = System.nanoTime()
@@ -301,9 +332,11 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                         "completionBoundary" to
                             if (cell.mode == "send") "send-admission" else "typed-echo",
                         "completed" to completed,
+                        "submitted" to submitted,
                         "warmupCompleted" to warmupCompleted,
                         "errors" to 0,
                         "drainTimeoutMs" to drainMs,
+                        "loadedCoreFile" to loadedCoreFile(),
                     )
                 }
             }

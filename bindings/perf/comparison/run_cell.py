@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shlex
 import subprocess
@@ -17,7 +18,16 @@ LANGUAGES = ("cpp", "dotnet", "node", "java", "kotlin")
 # At 0.90 CPU cores, small scheduling and accounting errors can conceal one-core saturation.
 PEER_CPU_SATURATION_CORES = 0.90
 PEER_METRIC_FIELDS = ("peerMeasurementSeconds", "peerCpuCores", "peerFramesReceived",
+                      "peerFramesTotal",
                       "peerBytesReceived", "peerFramesPerSecond", "peerBytesPerSecond")
+DRAIN_SOURCE = ROOT / "bindings/cpp/perf/multi/common/perf_common_multi.hpp"
+
+
+def drain_timeout_ms():
+    match = re.search(r"default_send_drain_timeout_ms\s*=\s*(\d+)", DRAIN_SOURCE.read_text())
+    if match is None:
+        raise ValueError("missing comparison drain limit")
+    return int(match.group(1))
 
 
 def sha256(path):
@@ -61,7 +71,7 @@ def read_build_provenance(args):
     required = {
         "cpp": ("libzlink.so.0",),
         "dotnet": ("Systems.Zlink.dll", "libzlink.so.0"),
-        "node": ("dist/index.js", "libzlink.so.0"),
+        "node": ("dist/index.js", "dist-tools/perf/multi/perf_multi_stream_frame.js", "libzlink.so.0"),
         "java": ("zlink-java-perf.jar", "!native/linux-x64/libzlink.so.0"),
         "kotlin": ("zlink-java-perf.jar", "!native/linux-x64/libzlink.so.0"),
     }[args.language]
@@ -92,12 +102,17 @@ def result_from_artifact(args, command, artifact, build):
         ("mode", args.mode), ("payloadSize", args.payload_size),
         ("concurrency", args.concurrency), ("warmupSeconds", args.warmup_seconds),
         ("durationSeconds", args.duration_seconds),
+        ("drainTimeoutMs", drain_timeout_ms()),
         ("completionBoundary", "send-admission" if args.mode == "send" else "typed-echo"),
     ):
         if observation[key] != expected:
             raise ValueError(f"artifact {key} does not match the requested cell")
     if observation.get("peakInFlight") != args.concurrency:
         raise ValueError("artifact peakInFlight differs from concurrency")
+    if type(observation.get("submitted")) is not int or observation["submitted"] < observation["completed"]:
+        raise ValueError("artifact submitted count is invalid")
+    if type(observation.get("peerFramesTotal")) is not int or observation["peerFramesTotal"] != observation["submitted"]:
+        raise ValueError("peer received count differs from client submitted count")
     if type(observation.get("sendHwmBytes")) is not int or observation["sendHwmBytes"] <= 0:
         raise ValueError("artifact sendHwmBytes must be positive")
     if args.language == "node" and Path(observation["loadedAddonFile"]).resolve() != args.binary.resolve():
@@ -108,12 +123,19 @@ def result_from_artifact(args, command, artifact, build):
             raise ValueError(f"artifact {key} must be finite and positive")
     if observation["peerCpuCores"] >= PEER_CPU_SATURATION_CORES:
         raise ValueError("peer CPU saturated; comparison cell invalid")
+    loaded_core = Path(observation["loadedCoreFile"]).resolve(strict=True)
+    loaded_core_sha = sha256(loaded_core)
+    expected_core = next(value for path, value in build["runtimeSha256"].items()
+                         if path.endswith("libzlink.so.0"))
+    if loaded_core_sha != expected_core:
+        raise ValueError("loaded Core SHA differs from build provenance")
     provenance = {
         "command": shlex.join(command), "sourceFile": str(artifact.resolve()),
         "artifactSha256": hashlib.sha256(raw).hexdigest(),
         "binaryFile": str(args.binary.resolve()), "binarySha256": sha256(args.binary),
         "sourceCommit": build["sourceCommit"], "sourceDirty": build["sourceDirty"],
         "runtimeSha256": build["runtimeSha256"],
+        "loadedCoreFile": str(loaded_core), "loadedCoreSha256": loaded_core_sha,
     }
     if args.language == "node":
         provenance["clientScriptSha256"] = build["clientScriptSha256"]
@@ -123,6 +145,7 @@ def result_from_artifact(args, command, artifact, build):
         "warmupSeconds": args.warmup_seconds, "durationSeconds": args.duration_seconds,
         "completionBoundary": observation["completionBoundary"], "unit": "operations/s",
         "operationsPerSecond": observation["completed"] / args.duration_seconds,
+        "submitted": observation["submitted"],
         "provenance": provenance,
     }
     for key in PEER_METRIC_FIELDS:
@@ -132,14 +155,19 @@ def result_from_artifact(args, command, artifact, build):
     return result
 
 
+def client_workload(args):
+    return [args.mode, str(args.payload_size), str(args.concurrency),
+            str(args.warmup_seconds), str(args.duration_seconds), str(drain_timeout_ms())]
+
+
 def run(args, peer_metrics_path):
-    workload = [args.mode, str(args.payload_size), str(args.concurrency),
-                str(args.warmup_seconds), str(args.duration_seconds)]
+    workload = client_workload(args)
     command = [str(args.launcher.resolve())]
     if args.language == "node":
         command.append(str(ROOT / "bindings/node/perf/comparison/client.js"))
     command += workload
     environment = os.environ.copy()
+    environment.pop("ZLINK_LIBRARY_PATH", None)
     if args.language == "dotnet":
         environment["ZLINK_LIBRARY_PATH"] = str(ROOT / "bindings/dotnet/native/linux-x64/libzlink.so.0")
     client = None

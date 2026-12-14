@@ -216,13 +216,21 @@ int run (int port, const std::string &mode, int size, int lifetime, int duration
     send_all (fd, frame ("READY"));
     const std::string payload = payload_pattern (size);
     std::string incoming;
+    size_t in_offset = 0;
     std::string outgoing;
     size_t out_offset = 0;
     uint64_t received = 0, measured = 0, measured_bytes = 0;
     clock_t::time_point measure_start{};
+    clock_t::time_point measure_end{};
     double cpu_start = 0;
+    double cpu_end = 0;
     bool stopped = false;
     while (clock_t::now () < deadline && !stopped) {
+        if (measure_start != clock_t::time_point{} && measure_end == clock_t::time_point{}
+            && clock_t::now () - measure_start >= std::chrono::seconds (duration)) {
+            measure_end = clock_t::now ();
+            cpu_end = cpu_seconds ();
+        }
         pollfd item{fd, static_cast<short> (POLLIN | (outgoing.empty () ? 0 : POLLOUT)), 0};
         const int ready = ::poll (&item, 1, perf::multi::stream_poll_interval.count ());
         if (ready < 0 || (item.revents & (POLLERR | POLLNVAL)))
@@ -236,19 +244,26 @@ int run (int port, const std::string &mode, int size, int lifetime, int duration
                 stopped = true;
                 break;
             }
+            if (in_offset == incoming.size ()) {
+                incoming.clear ();
+                in_offset = 0;
+            } else if (in_offset != 0) {
+                incoming.erase (0, in_offset);
+                in_offset = 0;
+            }
             incoming.append (buffer, static_cast<size_t> (count));
-            while (incoming.size () >= 6) {
-                if (incoming[0] || incoming[1])
+            while (incoming.size () - in_offset >= 6) {
+                if (incoming[in_offset] || incoming[in_offset + 1])
                     throw std::runtime_error ("invalid STREAM header");
                 uint32_t network_length;
-                std::memcpy (&network_length, incoming.data () + 2, 4);
+                std::memcpy (&network_length, incoming.data () + in_offset + 2, 4);
                 const uint32_t length = ntohl (network_length);
                 if (length == 0 || length > perf::multi::stream_max_frame_body_size)
                     throw std::runtime_error ("invalid STREAM frame length");
-                if (incoming.size () < 6 + length)
+                if (incoming.size () - in_offset < 6 + length)
                     break;
-                const std::string body_text = incoming.substr (6, length);
-                incoming.erase (0, 6 + length);
+                const std::string_view body_text (incoming.data () + in_offset + 6, length);
+                in_offset += 6 + length;
                 if (body_text == "{\"stop\":true}") {
                     stopped = true;
                     break;
@@ -260,7 +275,8 @@ int run (int port, const std::string &mode, int size, int lifetime, int duration
                         measure_start = clock_t::now ();
                         cpu_start = cpu_seconds ();
                     }
-                    if (clock_t::now () - measure_start < std::chrono::seconds (duration)) {
+                    if (measure_end == clock_t::time_point{}
+                        && clock_t::now () - measure_start < std::chrono::seconds (duration)) {
                         ++measured;
                         measured_bytes += 6 + length;
                     }
@@ -303,13 +319,18 @@ int run (int port, const std::string &mode, int size, int lifetime, int duration
         }
     }
     ::close (fd);
-    if (!stopped || !incoming.empty () || !outgoing.empty () || received == 0
+    if (!stopped || incoming.size () != in_offset || !outgoing.empty () || received == 0
         || measure_start == clock_t::time_point{})
         throw std::runtime_error ("peer stopped before verified drain");
-    const double wall = std::chrono::duration<double> (clock_t::now () - measure_start).count ();
+    if (measure_end == clock_t::time_point{}) {
+        measure_end = clock_t::now ();
+        cpu_end = cpu_seconds ();
+    }
+    const double wall = std::chrono::duration<double> (measure_end - measure_start).count ();
     std::cout << json{{"peerMeasurementSeconds", wall},
-                      {"peerCpuCores", (cpu_seconds () - cpu_start) / wall},
+                      {"peerCpuCores", (cpu_end - cpu_start) / wall},
                       {"peerFramesReceived", measured},
+                      {"peerFramesTotal", received},
                       {"peerBytesReceived", measured_bytes},
                       {"peerFramesPerSecond", measured / wall},
                       {"peerBytesPerSecond", measured_bytes / wall}}

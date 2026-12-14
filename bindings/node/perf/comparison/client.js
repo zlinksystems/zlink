@@ -3,28 +3,30 @@
 
 const { performance } = require("node:perf_hooks");
 const { readFileSync } = require("node:fs");
-const path = require("node:path");
 const zlink = require("../../dist/index.js");
 const {
   packetFrame,
 } = require("../../dist-tools/perf/multi/perf_multi_stream_frame.js");
 
-// The multi STREAM server owns the finite shutdown drain limit.
-const streamDrainLimitMs = Number(
-  readFileSync(
-    path.join(__dirname, "../../../cpp/perf/multi/stream_drain_timeout_ms.txt"),
-    "utf8",
-  ),
-);
 const readyTimeoutMs = Number(
   process.env.PERF_MULTI_CONNECT_READY_TIMEOUT_MS ||
     process.env.PERF_CONNECT_READY_TIMEOUT_MS ||
     10000,
 );
-const drainTimeoutMs = streamDrainLimitMs;
 // bindings/cpp/perf/multi/common/perf_stream_frame.hpp:14 (stream_poll_interval).
 const STREAM_POLL_INTERVAL_MS = 10;
 const yieldToCallbacks = () => new Promise((resolve) => setImmediate(resolve));
+
+function loadedCoreFile() {
+  const paths = new Set(
+    readFileSync("/proc/self/maps", "utf8")
+      .split("\n")
+      .map((line) => line.trim().split(/\s+/).at(-1))
+      .filter((file) => file && /\/libzlink\.so/.test(file)),
+  );
+  if (paths.size !== 1) throw new Error("expected one loaded Core library");
+  return paths.values().next().value;
+}
 
 function payloadPattern(size) {
   const bytes = Buffer.allocUnsafe(size);
@@ -33,7 +35,14 @@ function payloadPattern(size) {
   return bytes.toString("base64");
 }
 
-async function run(mode, size, concurrency, warmupSeconds, durationSeconds) {
+async function run(
+  mode,
+  size,
+  concurrency,
+  warmupSeconds,
+  durationSeconds,
+  drainTimeoutMs,
+) {
   if (
     !["send", "request"].includes(mode) ||
     ![1024, 4096].includes(size) ||
@@ -63,8 +72,10 @@ async function run(mode, size, concurrency, warmupSeconds, durationSeconds) {
   let inFlight = 0;
   let peakInFlight = 0;
   let completed = 0;
+  let submitted = 0;
   let warmupCompleted = 0;
   let failure = null;
+  let drainDeadline = null;
   try {
     stream.options.recvMode = zlink.StreamRecvMode.Packet;
     stream.options.tcpNoDelay = true;
@@ -122,6 +133,7 @@ async function run(mode, size, concurrency, warmupSeconds, durationSeconds) {
           packetFrame(Buffer.alloc(0), Buffer.from(JSON.stringify(request))),
         )
         .submit();
+      submitted += 1;
       admissions.add(submission.admitted);
       submission.admitted.then(
         () => admissions.delete(submission.admitted),
@@ -151,12 +163,10 @@ async function run(mode, size, concurrency, warmupSeconds, durationSeconds) {
       );
     }
 
-    let drainDeadline = null;
     while (true) {
       const now = performance.now();
       if (failure) throw failure;
-      poller.wait(events, 0);
-      let progressed = false;
+      let progressed = poller.wait(events, 0) > 0;
       if (mode === "request") {
         while (stream.recvPacket(packet, zlink.RecvFlags.DontWait)) {
           progressed = true;
@@ -224,7 +234,9 @@ async function run(mode, size, concurrency, warmupSeconds, durationSeconds) {
       concurrency,
       warmupSeconds,
       durationSeconds,
+      drainTimeoutMs,
       completed,
+      submitted,
       warmupCompleted,
       errors: 0,
       completionBoundary: mode === "send" ? "send-admission" : "typed-echo",
@@ -233,6 +245,7 @@ async function run(mode, size, concurrency, warmupSeconds, durationSeconds) {
       loadedAddonFile: Object.keys(require.cache).find((file) =>
         file.endsWith("/zlink.node"),
       ),
+      loadedCoreFile: loadedCoreFile(),
     };
   } finally {
     packet.close();
@@ -245,7 +258,11 @@ async function run(mode, size, concurrency, warmupSeconds, durationSeconds) {
         new Promise((_, reject) => {
           timer = setTimeout(
             () => reject(new Error("STREAM admission drain timed out")),
-            drainTimeoutMs,
+            Math.max(
+              0,
+              (drainDeadline ?? performance.now() + drainTimeoutMs) -
+                performance.now(),
+            ),
           );
         }),
       ]);
@@ -258,9 +275,20 @@ async function run(mode, size, concurrency, warmupSeconds, durationSeconds) {
 }
 
 if (require.main === module) {
-  const [mode, size, concurrency, warmupSeconds, durationSeconds] =
-    process.argv.slice(2);
-  run(mode, ...[size, concurrency, warmupSeconds, durationSeconds].map(Number))
+  const [
+    mode,
+    size,
+    concurrency,
+    warmupSeconds,
+    durationSeconds,
+    drainTimeoutMs,
+  ] = process.argv.slice(2);
+  run(
+    mode,
+    ...[size, concurrency, warmupSeconds, durationSeconds, drainTimeoutMs].map(
+      Number,
+    ),
+  )
     .then((artifact) => process.stdout.write(`${JSON.stringify(artifact)}\n`))
     .catch((error) => {
       process.stderr.write(`${error.stack || error}\n`);
