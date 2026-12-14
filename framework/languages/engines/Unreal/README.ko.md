@@ -52,6 +52,8 @@ cat .run/stream.port
 
 출력된 port가 기본값 `22700`과 다르면 `EngineLobbyClientActor.h`의 `Endpoint` 기본값을 바꾼다.
 
+`udp://`(QUIC) endpoint에 붙을 때는 연결 옵션의 `CaCertificatePath`(QUIC 서버 검증 PEM CA 파일 경로)와 `ServerName`(QUIC 서버 인증서 검증 이름, 빈 값이면 endpoint host)를 준다. Windows·Android·iOS에서는 CA 경로가 필수다. 규칙은 stream connector 공통 스펙 §6.1이 정한다.
+
 ## Project 실행
 
 1. `EngineLobby.uproject`를 Unreal Editor 5.4로 열어 C++ module을 build한다.

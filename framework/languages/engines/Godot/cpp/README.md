@@ -84,6 +84,7 @@ The GDExtension library and Windows runtime DLLs are placed in `bin/`.
    Read its `.run/stream.port`.
 2. If the port differs from 22700, set the `EngineLobbyNode` `endpoint` in `EngineLobby.tscn`
    to `ws://127.0.0.1:<stream.port>`.
+   For a `udp://` (QUIC) endpoint, set `ca_certificate_path` (path to the PEM CA file that verifies the QUIC server) and `server_name` (the QUIC server certificate verification name; empty uses the endpoint host) in the connect options. The CA path is required on Windows, Android and iOS. Stream connector common spec §6.1 owns the rule.
 3. Import the project once in Godot 4.4.1 and run the scene. Check the `Status` label and
    these Godot output lines. On Linux, set `GODOT` to the absolute path of the downloaded
    Godot 4.4.1 executable.
