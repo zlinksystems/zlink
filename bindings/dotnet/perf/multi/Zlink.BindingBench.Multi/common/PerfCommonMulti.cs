@@ -10,7 +10,6 @@ internal static partial class PerfRunner
     // PERF_MULTI_TEST_POLICY § 1.3.1 / PERF_SINGLE_TEST_POLICY § 1.4.
     internal static readonly byte[] MultiStopToken = StopToken.Bytes;
 
-    internal const int MaxStreamFrameBytes = 16 * 1024 * 1024;
     internal const int MaxBurstPerSender = 64;
     internal const ulong MultiSettleNs = 500_000_000UL;
 
