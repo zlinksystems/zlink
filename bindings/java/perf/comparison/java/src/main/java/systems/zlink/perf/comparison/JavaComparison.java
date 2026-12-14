@@ -239,5 +239,4 @@ public final class JavaComparison {
             throw error;
         }
     }
-
 }
