@@ -58,6 +58,56 @@ import java.util.stream.Stream;
 
 final class ZLinkStreamSessionContextStateTest {
     @Test
+    void dispatchSnapshotExcludesReservedKeysWithoutRejectingHandler() {
+        ZLinkStreamSessionContextState context = context(new AtomicInteger());
+        Map<String, String> received =
+                Map.of(
+                        "__zlink.a", "internal",
+                        "$zlink.b", "control",
+                        "zlink.x", "application",
+                        "__zlinkx", "application");
+        ZLinkStreamHeader header = new ZLinkStreamHeader("Metadata", received, Optional.empty());
+        AtomicInteger dispatches = new AtomicInteger();
+        AtomicReference<Map<String, String>> snapshot = new AtomicReference<>();
+        ZLinkSession session =
+                new ZLinkSession() {
+                    @Override
+                    public ZLinkSessionContext context() {
+                        return context;
+                    }
+
+                    @Override
+                    public CompletionStage<Void> onConnected() {
+                        return CompletableFuture.completedFuture(null);
+                    }
+
+                    @Override
+                    public CompletionStage<Void> onDisconnected() {
+                        return CompletableFuture.completedFuture(null);
+                    }
+
+                    @Override
+                    public CompletionStage<Void> onError(ZLinkStreamError error) {
+                        return CompletableFuture.completedFuture(null);
+                    }
+
+                    @Override
+                    public CompletionStage<Void> onDispatch(
+                            ZLinkSessionDispatchContext dispatch, ZLinkMessage payload) {
+                        dispatches.incrementAndGet();
+                        snapshot.set(dispatch.metadata());
+                        return CompletableFuture.completedFuture(null);
+                    }
+                };
+
+        context.dispatchStage(header, ZLinkMessage.empty(), session).toCompletableFuture().join();
+
+        assertEquals(1, dispatches.get());
+        assertEquals(Map.of("zlink.x", "application", "__zlinkx", "application"), snapshot.get());
+        assertEquals(received, header.metadata());
+    }
+
+    @Test
     void streamErrorPayloadUsesCanonicalErrorKinds() {
         ZLinkStreamErrorPayload.Decoded rejected =
                 ZLinkStreamErrorPayload.decode(
