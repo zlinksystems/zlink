@@ -3,7 +3,10 @@ import {
   ZLINK_PROVIDER_MAX_KEY_BYTES,
   ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES,
   ZLINK_PROVIDER_MAX_PAGE_SIZE,
-  validateStoreWriteRequest
+  validateStoreWriteRequest,
+  storeKeySize,
+  validateStoreScanRequest,
+  validateStoreCursor
 } from './framework-internal';
 import { createHash, randomUUID } from 'node:crypto';
 import type {
@@ -287,31 +290,19 @@ function clamp(value: bigint, min: bigint, max: bigint): bigint {
 }
 
 function requireScanRequest(request: ZLinkStoreScanRequest): void {
-  if (Buffer.byteLength(request.prefix, 'utf8') > ZLINK_PROVIDER_MAX_KEY_BYTES) {
-    throw new RangeError(
-      `Location Store scan prefix exceeds ${ZLINK_PROVIDER_MAX_KEY_BYTES.toLocaleString('en-US')} UTF-8 bytes.`
-    );
-  }
-  if (
-    !Number.isSafeInteger(request.limit) ||
-    request.limit < 1 ||
-    request.limit > ZLINK_PROVIDER_MAX_PAGE_SIZE
-  ) {
-    throw new RangeError(
-      `Location Store scan limit must be in 1..${ZLINK_PROVIDER_MAX_PAGE_SIZE}.`
-    );
-  }
+  validateStoreScanRequest(request, {
+    prefix: `Location Store scan prefix exceeds ${ZLINK_PROVIDER_MAX_KEY_BYTES.toLocaleString('en-US')} UTF-8 bytes.`,
+    limit: `Location Store scan limit must be in 1..${ZLINK_PROVIDER_MAX_PAGE_SIZE}.`
+  });
   if (request.cursor !== undefined) requireCursor(request.cursor);
 }
 
 function requireKey(key: ZLinkStoreKey): string {
   const value = key.value;
-  const bytes = Buffer.byteLength(value, 'utf8');
-  if (bytes < 1 || bytes > ZLINK_PROVIDER_MAX_KEY_BYTES) {
-    throw new RangeError(
-      `Location Store key must contain 1..${ZLINK_PROVIDER_MAX_KEY_BYTES.toLocaleString('en-US')} UTF-8 bytes.`
-    );
-  }
+  storeKeySize(
+    value,
+    `Location Store key must contain 1..${ZLINK_PROVIDER_MAX_KEY_BYTES.toLocaleString('en-US')} UTF-8 bytes.`
+  );
   return value;
 }
 
@@ -323,13 +314,10 @@ function requireMatchingKey(actual: string, expected: string): void {
 
 function requireCursor(cursor: ZLinkStoreScanCursor): string {
   const value = cursor.value;
-  const bytes = Buffer.byteLength(value, 'utf8');
-  if (bytes < 1 || bytes > ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES) {
-    throw new RangeError(
-      `Location Store cursor must contain 1..${ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES.toLocaleString('en-US')} UTF-8 bytes.`
-    );
-  }
-  return value;
+  return validateStoreCursor(
+    value,
+    `Location Store cursor must contain 1..${ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES.toLocaleString('en-US')} UTF-8 bytes.`
+  );
 }
 
 function parseCursor(cursor: ZLinkStoreScanCursor):
