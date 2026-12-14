@@ -44,8 +44,7 @@
 
 #ifdef ZLINK_WITH_QUIC_SERVER
 #include <chrono>
-#ifdef _WIN32
-#else
+#ifndef _WIN32
 #include <poll.h>
 #include <spawn.h>
 #ifdef __GLIBC__
@@ -229,13 +228,8 @@ void msleep (int milliseconds_)
 #ifdef ZLINK_WITH_QUIC_SERVER
 void wait_for_test_socket_readable (fd_t fd_, int timeout_ms_)
 {
-    pollfd ready = {fd_, POLLIN, 0};
-#ifdef _WIN32
-    TEST_ASSERT_EQUAL_INT (1, WSAPoll (&ready, 1, timeout_ms_));
-#else
-    TEST_ASSERT_EQUAL_INT (1, poll (&ready, 1, timeout_ms_));
-#endif
-    TEST_ASSERT_TRUE ((ready.revents & POLLIN) != 0);
+    TEST_ASSERT_TRUE_MESSAGE ((test_socket_poll_events (fd_, timeout_ms_) & POLLIN) != 0,
+                              "expected readable test socket");
 }
 
 bool trim_test_process_heap ()

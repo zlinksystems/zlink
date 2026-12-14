@@ -262,7 +262,6 @@ jobs:
         run: |
           ./core/quic-client/run-v2-windows.ps1 -Step NativeInterop `
             -NativeServer "$env:RUNNER_TEMP/quic-core/bin/test_zlink_quic_v2_server.exe"
-
       - name: Verify native V2 failure propagation
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
@@ -395,6 +394,16 @@ jobs:
             ConvertTo-Json | Set-Content "$artifact/runner-os.json"
           Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors |
             ConvertTo-Json | Set-Content "$artifact/runner-cpu.json"
+          function Read-BenchRows($rows, $kind, $columns) {
+            $header = @($rows | Where-Object { $_ -like "$kind,cycle,*" })
+            if ($header.Count -ne 1) { throw "Invalid $kind header" }
+            $names = $header[0] -split ','
+            foreach ($column in $columns) {
+              if ($column -notin $names) { throw "$kind column is missing: $column" }
+            }
+            $rows | Where-Object { $_ -match "^$kind,\d+," } | ConvertFrom-Csv -Header $names
+          }
+
           foreach ($scenario in @('handshake', 'pause-both')) {
             $base = if ($scenario -eq 'handshake') { 13512 } else { 13612 }
             $serverArgs = @('server', $scenario, '--host', '127.0.0.1', '--connections', '100',
@@ -402,9 +411,18 @@ jobs:
               '--key', 'core/tests/certs/gen/server.key')
             $clientArgs = @('client', $scenario, '--host', '127.0.0.1', '--connections', '100',
               '--port', "$base", '--control-port', "$($base + 1)", '--cert', 'core/tests/certs/gen/ca.crt')
+            $serverLog = "$artifact/$scenario-server.log"
             $server = Start-Process -FilePath $bench -ArgumentList $serverArgs -PassThru -WindowStyle Hidden `
-              -RedirectStandardOutput "$artifact/$scenario-server.csv" -RedirectStandardError "$artifact/$scenario-server.log"
-            Start-Sleep -Seconds 2
+              -RedirectStandardOutput "$artifact/$scenario-server.csv" -RedirectStandardError $serverLog
+            $startup = [System.Diagnostics.Stopwatch]::StartNew()
+            $readyLine = "waiting for client on 127.0.0.1:$($base + 1)"
+            while ($true) {
+              if ($server.HasExited) { throw "$scenario server exited before listening: $($server.ExitCode)" }
+              if ((Test-Path -LiteralPath $serverLog) -and
+                  (Get-Content -LiteralPath $serverLog) -contains $readyLine) { break }
+              if ($startup.Elapsed.TotalSeconds -ge 30) { throw "$scenario server did not listen within 30 seconds" }
+              Start-Sleep -Milliseconds 100
+            }
             $client = Start-Process -FilePath $bench -ArgumentList $clientArgs -PassThru -WindowStyle Hidden `
               -RedirectStandardOutput "$artifact/$scenario-client.csv" -RedirectStandardError "$artifact/$scenario-client.log"
             $server.WaitForExit(480000) | Out-Null
@@ -412,31 +430,33 @@ jobs:
             if (!$server.HasExited -or !$client.HasExited) { throw "$scenario timed out" }
             if ($server.ExitCode -ne 0 -or $client.ExitCode -ne 0) { throw "$scenario failed: server=$($server.ExitCode) client=$($client.ExitCode)" }
             $serverRows = Get-Content "$artifact/$scenario-server.csv"
-            $expectedReady = if ($scenario -eq 'handshake') { 99 } else { 100 }
-            $expectedDisconnected = if ($scenario -eq 'handshake') { 0 } else { 100 }
-            $monitor = $serverRows | Where-Object { $_ -match '^monitor_counts,1,' }
-            if (!$monitor) { throw "$scenario server monitor counts are missing" }
-            $counts = $monitor -split ','
-            if ([int]$counts[3] -ne $expectedReady -or [int]$counts[4] -ne $expectedDisconnected -or
-                [int]$counts[5] -ne $expectedReady -or [int]$counts[6] -ne $expectedReady -or
-                [int]$counts[7] -ne $expectedDisconnected -or [int]$counts[8] -ne 0) {
-              throw "$scenario connection counts did not match: $monitor"
+            $monitor = @(Read-BenchRows $serverRows 'monitor_counts' @(
+              'expected_accepted_ready', 'expected_disconnected', 'accepted', 'ready', 'disconnected', 'mismatches'
+            ) | Where-Object cycle -eq '1')
+            if ($monitor.Count -ne 1) { throw "$scenario expected one server monitor counts row for cycle 1" }
+            $counts = $monitor[0]
+            if (!$counts.expected_accepted_ready -or !$counts.expected_disconnected -or
+                $counts.accepted -ne $counts.expected_accepted_ready -or
+                $counts.ready -ne $counts.expected_accepted_ready -or
+                $counts.disconnected -ne $counts.expected_disconnected -or $counts.mismatches -ne '0') {
+              throw "$scenario connection counts did not match: $counts"
             }
             foreach ($path in @("$artifact/$scenario-server.csv", "$artifact/$scenario-client.csv")) {
               $rows = Get-Content $path
-              # Data rows only; the CSV header is also prefixed "traffic,".
-              # The handshake scenario sends no traffic, so it prints the header only.
-              $traffic = @($rows | Where-Object { $_ -match '^traffic,\d' })
+              # Handshake prints the traffic header without data rows.
+              $traffic = @(Read-BenchRows $rows 'traffic' @('send_errors'))
               if ($scenario -ne 'handshake' -and $traffic.Count -eq 0) {
                 throw "$scenario has no traffic rows: $path"
               }
               foreach ($row in $traffic) {
-                if (($row -split ',')[11] -ne '0') { throw "$scenario send errors were nonzero: $row" }
+                if ($row.send_errors -ne '0') { throw "$scenario send errors were nonzero: $row" }
               }
-              $closed = $rows | Where-Object { $_ -match '^sample,1,closed,' } | Select-Object -Last 1
+              $closed = Read-BenchRows $rows 'sample' @(
+                'phase', 'quic_conn_active', 'quic_conn_connected', 'quic_stream_active'
+              ) | Where-Object { $_.cycle -eq '1' -and $_.phase -eq 'closed' } | Select-Object -Last 1
               if (!$closed) { throw "$scenario closed sample is missing in $path" }
-              $sample = $closed -split ','
-              if ([int64]$sample[8] -ne 0 -or [int64]$sample[9] -ne 0 -or [int64]$sample[10] -ne 0) {
+              if ($closed.quic_conn_active -ne '0' -or $closed.quic_conn_connected -ne '0' -or
+                  $closed.quic_stream_active -ne '0') {
                 throw "$scenario final connection/stream counters were not zero in $path"
               }
             }

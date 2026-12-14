@@ -11,6 +11,7 @@
 #include <openssl/ssl.h>
 
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -39,32 +40,20 @@ namespace
 #ifdef _WIN32
 using bench_socket_t = SOCKET;
 using bench_socklen_t = int;
+constexpr bench_socket_t invalid_socket = INVALID_SOCKET;
+constexpr int control_send_flags = 0;
 #else
 using bench_socket_t = int;
 using bench_socklen_t = socklen_t;
-#endif
-#ifdef _WIN32
-constexpr int control_send_flags = 0;
-#else
+constexpr bench_socket_t invalid_socket = -1;
 constexpr int control_send_flags = MSG_NOSIGNAL;
 #endif
-int bench_close_socket (bench_socket_t socket_)
-{
-#ifdef _WIN32
-    // testutil.hpp maps close(SOCKET) to closesocket.
-    return close (socket_);
-#else
-    return close (socket_);
-#endif
-}
+
 bool valid_socket (bench_socket_t socket_)
 {
-#ifdef _WIN32
-    return socket_ != INVALID_SOCKET;
-#else
-    return socket_ >= 0;
-#endif
+    return socket_ != invalid_socket;
 }
+
 using clock_type = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
@@ -228,14 +217,14 @@ bench_socket_t socket_at (const sockaddr_in &addr, int type, bool bind_socket)
 
 bool readable (bench_socket_t fd, int timeout_ms)
 {
-    return test_socket_readable (fd, timeout_ms);
+    return test_socket_poll_events (fd, timeout_ms) != 0;
 }
 
 struct control
 {
     bench_socket_t fd;
     explicit control (bench_socket_t fd_) : fd (fd_) {}
-    ~control () { bench_close_socket (fd); }
+    ~control () { close (fd); }
 
     void write (const std::string &line) const
     {
@@ -806,29 +795,7 @@ void phase_fill (const options &o, const control &ctl, const char *role, int cyc
     check (t.send_errors == 0, "V9 send errors");
 }
 
-#ifndef _WIN32
-void print_tls_buffers (const char *role, size_t index, int fd)
-{
-    int send_bytes = 0, receive_bytes = 0;
-    socklen_t size = sizeof send_bytes;
-    check (getsockopt (fd, SOL_SOCKET, SO_SNDBUF, &send_bytes, &size) == 0, "SO_SNDBUF query");
-    size = sizeof receive_bytes;
-    check (getsockopt (fd, SOL_SOCKET, SO_RCVBUF, &receive_bytes, &size) == 0, "SO_RCVBUF query");
-    std::printf ("tls_buffers,%s,%zu,%d,%d\n", role, index, send_bytes, receive_bytes);
-}
-
-void print_server_tls_buffers (const options &o)
-{
-    const auto buffers = test_process_tcp_socket_buffers (static_cast<uint16_t> (o.port));
-    for (size_t i = 0; i < buffers.size (); ++i)
-        std::printf ("tls_buffers,server,%zu,%d,%d\n", i, buffers[i].first, buffers[i].second);
-    if (buffers.size () != size_t (o.connections)) {
-        std::fprintf (stderr, "could not observe all server TLS socket buffers (observed=%zu, expected=%d)\n",
-                      buffers.size (), o.connections);
-        std::exit (1);
-    }
-}
-#endif
+void print_server_tls_buffers (const options &o);
 
 uint64_t shutdown_context (const options &o, core_socket &server, void *ctx, bool live)
 {
@@ -988,10 +955,8 @@ void run_server (const options &o, const control &ctl, sampler &samples)
                                  cycle, ull (status.rcv_bytes_in_flight),
                                  ull (status.auto_hwm_applied_rcvhwm_bytes));
                 }
-#ifndef _WIN32
-            if (o.tls)
+                if (o.tls)
                     print_server_tls_buffers (o);
-#endif
             };
             const auto drain = [&] {
                 server.events ();
@@ -1122,8 +1087,8 @@ void handshake_client (const options &o, const control &ctl, quic_client &client
     client.api->ConnectionShutdown (peer.connection, QUIC_CONNECTION_SHUTDOWN_FLAG_SILENT, 0);
     until (o, "relay connection did not stop", [&] { return peer.stopped.load (); });
     client.close_peer (peer);
-    bench_close_socket (local);
-    bench_close_socket (remote);
+    close (local);
+    close (remote);
 }
 
 void run_quic_client (const options &o, const control &ctl)
@@ -1310,6 +1275,45 @@ void run_quic_client (const options &o, const control &ctl)
 }
 
 #ifndef _WIN32
+void print_tls_buffers (const char *role, size_t index, int fd)
+{
+    int send_bytes = 0, receive_bytes = 0;
+    socklen_t size = sizeof send_bytes;
+    check (getsockopt (fd, SOL_SOCKET, SO_SNDBUF, &send_bytes, &size) == 0, "SO_SNDBUF query");
+    size = sizeof receive_bytes;
+    check (getsockopt (fd, SOL_SOCKET, SO_RCVBUF, &receive_bytes, &size) == 0, "SO_RCVBUF query");
+    std::printf ("tls_buffers,%s,%zu,%d,%d\n", role, index, send_bytes, receive_bytes);
+}
+
+void print_server_tls_buffers (const options &o)
+{
+    // Core owns the TLS sockets. Inspect this process's connected TCP sockets
+    // on the data port using Linux descriptors and getsockopt.
+    DIR *dir = opendir ("/proc/self/fd");
+    check (dir != nullptr, "/proc/self/fd");
+    size_t count = 0;
+    while (const auto *entry = readdir (dir)) {
+        char *end = nullptr;
+        const long fd = std::strtol (entry->d_name, &end, 10);
+        if (*end)
+            continue;
+        sockaddr_in local = {}, remote = {};
+        socklen_t size = sizeof local;
+        if (getsockname (fd, reinterpret_cast<sockaddr *> (&local), &size) != 0
+            || local.sin_family != AF_INET || ntohs (local.sin_port) != o.port)
+            continue;
+        size = sizeof remote;
+        if (getpeername (fd, reinterpret_cast<sockaddr *> (&remote), &size) == 0)
+            print_tls_buffers ("server", count++, fd);
+    }
+    closedir (dir);
+    if (count != size_t (o.connections)) {
+        std::fprintf (stderr, "could not observe all server TLS socket buffers (observed=%zu, expected=%d)\n",
+                      count, o.connections);
+        std::exit (1);
+    }
+}
+
 struct tls_peer
 {
     int fd = -1;
@@ -1483,6 +1487,9 @@ void run_tls_client (const options &o, const control &ctl)
     samples.sample ("closed", 1, 0);
     ctl.write ("closed");
 }
+#else
+void print_server_tls_buffers (const options &) {}
+void run_tls_client (const options &, const control &) {}
 #endif
 }
 
@@ -1514,12 +1521,8 @@ int main (int argc, char **argv)
 #endif
     const auto o = parse (argc, argv);
     const auto addr = address (o.host, o.control_port);
-    const bench_socket_t listener = o.server ? socket_at (addr, SOCK_STREAM, true)
-#ifdef _WIN32
-                                               : INVALID_SOCKET;
-#else
-                                               : -1;
-#endif
+    const bench_socket_t listener =
+      o.server ? socket_at (addr, SOCK_STREAM, true) : invalid_socket;
     if (o.server) {
         check (listen (listener, 1) == 0, "listen control");
         std::fprintf (stderr, "waiting for client on %s:%d\n", o.host.c_str (), o.control_port);
@@ -1528,7 +1531,7 @@ int main (int argc, char **argv)
     const control ctl (o.server ? accept (listener, nullptr, nullptr) : socket_at (addr, SOCK_STREAM, false));
     check (valid_socket (ctl.fd), "accept control");
     if (o.server)
-        bench_close_socket (listener);
+        close (listener);
     const auto control_ms = o.timeout_ms
       + std::chrono::milliseconds (o.pressure () ? fill_timeout : 0s).count ();
 #ifdef _WIN32
@@ -1572,11 +1575,9 @@ int main (int argc, char **argv)
             MsQuicClose (api);
         process.sample ("api_closed", o.cycles, 0);
     } else {
-        if (o.tls) {
-#ifndef _WIN32
+        if (o.tls)
             run_tls_client (o, ctl);
-#endif
-        } else
+        else
             run_quic_client (o, ctl);
         ctl.expect ("done");
     }
