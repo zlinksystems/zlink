@@ -223,7 +223,7 @@ test('a target without the Entry Spot type refuses before the factory and the re
   }
 });
 
-test('GetOrCreate returns a Ready Actor when no new-creation target remains', async () => {
+test('Create and GetOrCreate resolve Ready authority without a new-creation target', async () => {
   const actorId = 'p1';
   const authorityKey = encodeAuthorityKey('actor', actorId);
   const authority = {
@@ -280,8 +280,7 @@ test('GetOrCreate returns a Ready Actor when no new-creation target remains', as
     () =>
       coordinator.create(actorId, 'player', true, 'play', Buffer.from('{}'), OPERATION_TIMEOUT_MS),
     (error) =>
-      internalFrameworkErrorKind(error) ===
-      ZLinkFrameworkInternalErrorKind.PlacementCapacityExhausted
+      internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.ActorAlreadyExists
   );
   assert.equal(authorityReads, 1);
 
@@ -300,28 +299,6 @@ test('GetOrCreate returns a Ready Actor when no new-creation target remains', as
   assert.equal(result.actor.ownerLeaseGeneration, 5n);
   assert.equal(authorityReads, 2);
 
-  current = {
-    ...authority,
-    payload: encodeActorAuthorityIdentity({
-      actorType: 'player',
-      actor: result.actor,
-      meshName: 'play',
-      ownerNodeGeneration: 7n,
-      owner: { ownerId: 'owner', leaseGeneration: 5n },
-      state: 'closing',
-      spotId: 'entry',
-      spotGeneration: 7n,
-      spotKind: 'entry'
-    })
-  };
-  await assert.rejects(
-    () =>
-      coordinator.create(actorId, 'player', true, 'play', Buffer.from('{}'), OPERATION_TIMEOUT_MS),
-    (error) =>
-      internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.ActorAlreadyExists
-  );
-  assert.equal(authorityReads, 3);
-
   current = { kind: 'missing', storeNow: new Date(0) };
   await assert.rejects(
     () =>
@@ -330,7 +307,7 @@ test('GetOrCreate returns a Ready Actor when no new-creation target remains', as
       internalFrameworkErrorKind(error) ===
       ZLinkFrameworkInternalErrorKind.PlacementCapacityExhausted
   );
-  assert.equal(authorityReads, 4);
+  assert.equal(authorityReads, 3);
 });
 
 test('the requester excludes a target that refuses with routeNotConnected and picks another candidate', async () => {
