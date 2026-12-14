@@ -9,18 +9,13 @@ namespace Systems.Zlink.Stream.Connector.Runtime;
 
 internal static class ZlinkStreamTransportFactory
 {
-    public static void ValidateTransport(ZlinkStreamConnectorOptions options) =>
-        _ = ResolveAndValidateTransport(options);
-
-    private static ZlinkStreamTransport ResolveAndValidateTransport(
-        ZlinkStreamConnectorOptions options
-    )
+    public static void ValidateTransport(ZlinkStreamConnectorOptions options)
     {
         var transport = ResolveTransport(options);
         if (transport != ZlinkStreamTransport.Udp)
-            return transport;
+            return;
 
-        if (options.Endpoint.Host.Length == 0 || options.Endpoint.Port is <= 0 or > ushort.MaxValue)
+        if (options.Endpoint.Host.Length == 0 || options.Endpoint.Port <= 0)
             throw ConfigurationError("The UDP endpoint requires a host and port.");
         if (options.Udp is not { } udp)
             throw ConfigurationError("The UDP endpoint requires UDP options.");
@@ -31,7 +26,10 @@ internal static class ZlinkStreamTransportFactory
             || fallback.Port <= 0
         )
             throw ConfigurationError("The UDP fallback endpoint must use tls:// or wss://.");
-        return transport;
+        if (options.SkipServerCertificateValidation)
+            throw ConfigurationError("The UDP endpoint requires server certificate validation.");
+        if (string.IsNullOrWhiteSpace(udp.CaCertificatePath) && RequiresQuicCaFile())
+            throw ConfigurationError("Supply a PEM CA file for UDP on Windows, Android, and iOS.");
     }
 
     public static ValueTask<IZlinkStreamConnection> ConnectAsync(
@@ -41,7 +39,7 @@ internal static class ZlinkStreamTransportFactory
         TimeSpan? udpFallbackDelay = null
     )
     {
-        var transport = ResolveAndValidateTransport(options);
+        var transport = ResolveTransport(options);
         if (transport != ZlinkStreamTransport.Udp)
             return ConnectStreamOrWebSocketAsync(
                 options,
@@ -51,9 +49,6 @@ internal static class ZlinkStreamTransportFactory
             );
 
         var udp = options.Udp!;
-        if (string.IsNullOrWhiteSpace(udp.CaCertificatePath) && RequiresQuicCaFile())
-            throw ConfigurationError("Supply a PEM CA file for UDP on Windows, Android, and iOS.");
-
         var fallback = udp.FallbackEndpoint;
         var fallbackTransport =
             fallback.Scheme == TlsScheme
@@ -74,6 +69,8 @@ internal static class ZlinkStreamTransportFactory
     {
 #if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
         return true;
+#elif NET8_0_OR_GREATER
+        return OperatingSystem.IsWindows() || OperatingSystem.IsAndroid() || OperatingSystem.IsIOS();
 #else
         return RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
             || RuntimeInformation.IsOSPlatform(OSPlatform.Create("ANDROID"))

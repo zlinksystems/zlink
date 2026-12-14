@@ -26,5 +26,5 @@ internal sealed class ZlinkQuicDisconnect(ZlinkQuicDisconnectReason reason, bool
         };
 
     internal ZlinkStreamException ToStreamException() =>
-        ZlinkStreamConnector.Error(Outcome.Code!.Value, Message, this);
+        ZlinkStreamConnector.Error(Outcome.Code ?? ZlinkStreamErrorCode.Disconnected, Message, this);
 }

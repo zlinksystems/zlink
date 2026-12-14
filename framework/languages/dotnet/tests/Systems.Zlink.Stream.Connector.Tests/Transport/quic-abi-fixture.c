@@ -51,14 +51,34 @@ EXPORT void test_receive_frame(const uint8_t *data, size_t len) {
         memcpy(receive_frames[i], data, len);
     receive_length = len;
 }
+EXPORT int test_wait_status(int field, LONG expected, DWORD timeout_ms) {
+    int ready = 1;
+    AcquireSRWLockExclusive(&event_lock);
+    while (test_status(field) < expected) {
+        if (!SleepConditionVariableSRW(&event_changed, &event_lock, timeout_ms, 0)) {
+            ready = 0;
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&event_lock);
+    return ready;
+}
 EXPORT void test_resume(void) {
-    InterlockedExchange(&resumed, 1);
+    AcquireSRWLockExclusive(&event_lock);
+    resumed = 1;
+    WakeAllConditionVariable(&event_changed);
+    ReleaseSRWLockExclusive(&event_lock);
 }
 static void call_native(int kind) {
     if (state == kind) {
-        InterlockedExchange(&entered, 1);
-        for (int i = 0; !resumed && i < 10000; ++i)
-            Sleep(1);
+        AcquireSRWLockExclusive(&event_lock);
+        entered = 1;
+        WakeAllConditionVariable(&event_changed);
+        while (!resumed) {
+            if (!SleepConditionVariableSRW(&event_changed, &event_lock, 10000, 0))
+                break;
+        }
+        ReleaseSRWLockExclusive(&event_lock);
     }
     if (destroyed)
         InterlockedIncrement(&invalid);
@@ -79,9 +99,12 @@ zlink_quic_client *zlink_quic_client_create(const zlink_quic_client_config *conf
     return (void *)1;
 }
 void zlink_quic_client_destroy(zlink_quic_client **client) {
+    AcquireSRWLockExclusive(&event_lock);
     if (*client)
         InterlockedIncrement(&destroyed);
     *client = NULL;
+    WakeAllConditionVariable(&event_changed);
+    ReleaseSRWLockExclusive(&event_lock);
 }
 int zlink_quic_client_connect(zlink_quic_client *client) {
     InterlockedIncrement(&connections);
@@ -90,13 +113,14 @@ int zlink_quic_client_connect(zlink_quic_client *client) {
 int zlink_quic_client_close(zlink_quic_client *client) {
     AcquireSRWLockExclusive(&event_lock);
     closed = 1;
-    WakeConditionVariable(&event_changed);
+    WakeAllConditionVariable(&event_changed);
     ReleaseSRWLockExclusive(&event_lock);
     return 0;
 }
 int zlink_quic_client_wait(zlink_quic_client *client, uint32_t timeout_ms) {
     AcquireSRWLockExclusive(&event_lock);
     InterlockedIncrement(&waits);
+    WakeAllConditionVariable(&event_changed);
     while (!closed && state != 6 && state != 7 && state != 8
            && state != receive_during_send && state != fail_poll_after_receive) {
         if (!SleepConditionVariableSRW(&event_changed, &event_lock, timeout_ms, 0)) {

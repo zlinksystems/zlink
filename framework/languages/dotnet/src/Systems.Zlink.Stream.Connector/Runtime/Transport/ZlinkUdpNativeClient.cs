@@ -26,15 +26,19 @@ internal enum ZlinkQuicDisconnectReason
 
 internal readonly record struct ZlinkUdpEvent(
     ZlinkUdpEventType Type,
-    byte[]? Data = null,
     ZlinkQuicDisconnectReason DisconnectReason = default,
     ZlinkUdpPacketInfo? PacketInfo = null,
-    ZlinkUdpNativeClient.ReceivedMessage? Message = null
+    IZlinkUdpReceivedMessage? Message = null
 ) : IDisposable
 {
-    public ReadOnlyMemory<byte> ReadData() => Message is { } message ? message.CopyData() : Data;
+    public ReadOnlyMemory<byte> ReadData() => Message?.ReadData() ?? default;
 
     public void Dispose() => Message?.Dispose();
+}
+
+internal interface IZlinkUdpReceivedMessage : IDisposable
+{
+    ReadOnlyMemory<byte> ReadData();
 }
 
 internal readonly record struct ZlinkUdpPacketInfo(
@@ -91,9 +95,7 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
     {
         Ok = 0,
         NotConnected = 2,
-        InvalidHandle = 5,
         InvalidArgument = 6,
-        OutOfMemory = 10,
         MessageTooLarge = 14,
     }
 
@@ -110,9 +112,16 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
     internal static IZlinkUdpClient Create(
         Uri endpoint,
         string? caCertificatePath = null,
-        string? serverName = null
+        string? serverName = null,
+        Func<bool>? pinModule = null
     )
     {
+        if (!(pinModule?.Invoke() ?? ZlinkQuicModule.IsResident))
+            throw ZlinkStreamConnector.Error(
+                ZlinkStreamErrorCode.ConfigurationError,
+                "The QUIC client module could not be kept resident."
+            );
+
         var wrapper = new ZlinkUdpNativeClient();
         var config = new NativeConfig
         {
@@ -300,23 +309,24 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
     }
 
     // Native release stays valid after the client has closed or been destroyed.
-    internal sealed class ReceivedMessage : SafeHandle
+    private sealed class ReceivedMessage : SafeHandle, IZlinkUdpReceivedMessage
     {
         private NativeEvent _entry;
 
         internal ReceivedMessage(NativeEvent entry) : base(IntPtr.Zero, ownsHandle: true)
         {
             _entry = entry;
-            SetHandle(entry.Data);
+            // Ownership is independent of the data pointer of an empty event.
+            SetHandle((IntPtr)1);
         }
 
         public override bool IsInvalid => handle == IntPtr.Zero;
 
-        internal byte[] CopyData()
+        public ReadOnlyMemory<byte> ReadData()
         {
             var frame = new byte[(int)_entry.Length.ToUInt64()];
             if (frame.Length != 0)
-                Marshal.Copy(handle, frame, 0, frame.Length);
+                Marshal.Copy(_entry.Data, frame, 0, frame.Length);
             return frame;
         }
 
@@ -378,11 +388,7 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
 
     private static class Native
     {
-#if UNITY_IOS && !UNITY_EDITOR
-        private const string Library = "__Internal";
-#else
-        private const string Library = "zlink_quic_client";
-#endif
+        private const string Library = ZlinkQuicModule.Library;
 
         [DllImport(
             Library,

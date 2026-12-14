@@ -6,7 +6,9 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
 {
     private readonly object _clientGate = new();
     private readonly SemaphoreSlim _reader = new(1, 1);
-    private readonly Queue<ZlinkUdpEvent> _received = new();
+    private readonly LinkedList<ZlinkUdpEvent> _received = new();
+    private readonly Dictionary<byte, LinkedListNode<ZlinkUdpEvent>> _queuedDatagrams = new();
+    private ulong _supersededDatagrams;
     private IZlinkUdpClient? _client = client;
     private TaskCompletionSource<ZlinkUdpEvent>? _read;
     private PendingWrite? _write;
@@ -55,7 +57,7 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
                 cancellationToken.ThrowIfCancellationRequested();
                 _ = GetClient();
                 if (_received.Count != 0)
-                    return _received.Dequeue();
+                    return TakeReceivedEvent();
                 if (_waitFailure is { } failure)
                     throw failure;
                 if (_disconnected)
@@ -85,9 +87,13 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
     private void StartWaiting()
     {
         if (_waiting)
+        {
+            Monitor.Pulse(_clientGate);
             return;
+        }
+
         _waiting = true;
-        _ = Task.Run(WaitAndPoll);
+        new Thread(WaitAndPoll) { IsBackground = true, Name = "ZLink QUIC receive" }.Start();
     }
 
     private void WaitAndPoll()
@@ -99,21 +105,21 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
                 IZlinkUdpClient reader;
                 lock (_clientGate)
                 {
-                    if (_read is null && _write is null)
-                    {
-                        _waiting = false;
+                    while (_client is not null && !_disconnected && _read is null && _write is null)
+                        Monitor.Wait(_clientGate);
+                    if (_client is null || _disconnected)
                         return;
-                    }
 
-                    reader = GetClient();
+                    reader = _client;
                 }
 
                 var ready = reader.WaitForEvent();
                 lock (_clientGate)
                 {
-                    var current = GetClient();
+                    if (_client is null)
+                        return;
                     if (ready)
-                        DeliverEvent(current.Poll());
+                        DeliverEvent(reader.Poll());
 
                     RetryWrite();
                 }
@@ -123,16 +129,18 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
         {
             lock (_clientGate)
             {
-                _waiting = false;
-                if (_client is null)
-                    FailPending(new IOException("The UDP connection is closed."));
-                else
+                if (_client is not null)
                 {
                     _waitFailure = failure;
                     ReleaseReceivedEvents();
                     FailPending(failure);
                 }
             }
+        }
+        finally
+        {
+            lock (_clientGate)
+                _waiting = false;
         }
     }
 
@@ -148,11 +156,22 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
             _read = null;
             read.SetResult(entry);
         }
-        else
+        else if (entry.PacketInfo is { } packet)
         {
-            // Dispatch can await a send before it asks for the next frame.
-            _received.Enqueue(entry);
+            // A busy reliable write can poll datagrams while dispatch is waiting to read.
+            if (_queuedDatagrams.TryGetValue(packet.Channel, out var previous))
+            {
+                previous.Value.Dispose();
+                _received.Remove(previous);
+                previous.Value = entry;
+                _received.AddLast(previous);
+                _supersededDatagrams++;
+            }
+            else
+                _queuedDatagrams.Add(packet.Channel, _received.AddLast(entry));
         }
+        else
+            _received.AddLast(entry);
     }
 
     public async ValueTask<ZlinkStreamFrame> ReadFrameAsync(CancellationToken cancellationToken)
@@ -240,7 +259,16 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
     public ZlinkUdpReceiveDrops GetReceiveDrops()
     {
         lock (_clientGate)
-            return _client?.GetReceiveDrops() ?? default;
+        {
+            var native = _client?.GetReceiveDrops() ?? default;
+            return new ZlinkUdpReceiveDrops(
+                native.StaleSequence,
+                native.InvalidFrame,
+                native.OversizedFrame,
+                native.DiscardedByLegacyPoll,
+                native.ReceiveQueueFull + _supersededDatagrams
+            );
+        }
     }
 
     public async ValueTask WriteAsync(
@@ -329,6 +357,8 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
                 return;
 
             _client = null;
+            FailPending(new IOException("The UDP connection is closed."));
+            Monitor.Pulse(_clientGate);
             ReleaseReceivedEvents();
             try
             {
@@ -345,7 +375,16 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
     private void ReleaseReceivedEvents()
     {
         while (_received.Count != 0)
-            _received.Dequeue().Dispose();
+            TakeReceivedEvent().Dispose();
+    }
+
+    private ZlinkUdpEvent TakeReceivedEvent()
+    {
+        var entry = _received.First!.Value;
+        _received.RemoveFirst();
+        if (entry.PacketInfo is { } packet)
+            _queuedDatagrams.Remove(packet.Channel);
+        return entry;
     }
 
     private IZlinkUdpClient GetSendClient() =>

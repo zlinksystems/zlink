@@ -288,6 +288,16 @@ jobs:
       - name: Run framework contract tests (Debug, net8.0)
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Debug net8.0
 
+      - name: Build Windows QUIC ABI fixture
+        if: ${{ matrix.target.name == 'win-x64' }}
+        shell: bash
+        run: |
+          fixture_dir="$RUNNER_TEMP/zlink-quic-abi"
+          cmake -S framework/languages/dotnet/tests/Systems.Zlink.Stream.Connector.Tests/Transport -B "$fixture_dir"
+          cmake --build "$fixture_dir" --config Debug --target zlink_quic_abi_fixture
+          echo "ZLINK_QUIC_TEST_SHIM=$fixture_dir/Debug/zlink_quic_client.dll" >> "$GITHUB_ENV"
+          echo "$fixture_dir/Debug" >> "$GITHUB_PATH"
+
       - name: Run stream connector tests (Debug, net8.0)
         run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Debug net8.0
 
@@ -337,6 +347,15 @@ jobs:
 
       - name: Run scheduling regression checks (Release, net10.0)
         run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Release net10.0
+
+      - name: Upload passing Windows connector results
+        if: ${{ matrix.target.name == 'win-x64' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: dotnet-quic-connector-results-win-x64
+          path: ${{ runner.temp }}/zlink-test-results/Systems.Zlink.Stream.Connector.Tests-*/test.trx
+          if-no-files-found: error
+          retention-days: 14
 
       # macOS·Windows 실패는 이 기계에서 재현되지 않는다(#17, 0.19.0). TRX에는 테스트별
       # stdout과 stack이 들어 있어 raw 로그보다 원인을 좁히기 쉽다. 실패했을 때만 올린다.

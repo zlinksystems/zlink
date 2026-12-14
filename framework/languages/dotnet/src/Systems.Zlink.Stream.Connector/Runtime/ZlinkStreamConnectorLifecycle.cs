@@ -722,8 +722,6 @@ internal sealed class ZlinkStreamConnectorLifecycle(
 
             // A first connect that never reached Connected still leaves a reason behind,
             // so callers can tell how the attempt ended (stream-connector spec §6.2).
-            // A connect attempt fails at the transport, so the reason is TransportError, where
-            // §9 also puts ConnectTimeout and TlsValidationFailed.
             _lastCloseReason = GetConnectCloseReason(error);
             change = SetStateLocked(ZlinkStreamConnectionState.Disconnected, error);
         }
