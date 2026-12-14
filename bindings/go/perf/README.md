@@ -28,6 +28,7 @@ the last batch and counts only valid messages received or requests completed
 before the active deadline. Latency includes time spent waiting within a batch.
 
 `--duration N` overrides `PERF_SINGLE_DURATION_SECONDS` (default 5 seconds).
+Set `PERF_GO_CGO_PHASES=1` to print `runtime.NumCgoCall` deltas for setup, warmup, active, drain, and teardown; this diagnostic is off by default.
 `--batch N` overrides `PERF_SINGLE_BATCH`. See the
 [single test policy §1.1.3](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#113-묶음-크기와-측정-창)
 for warmup, the one-way and REQREP defaults, and supported REQREP sizes.
