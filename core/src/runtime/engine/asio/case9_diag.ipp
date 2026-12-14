@@ -200,7 +200,12 @@ void dump (const char *reason_)
     const auto capacity = static_cast<int64_t> (ring.size ());
     const int64_t first = last_bucket < capacity ? 0 : last_bucket - capacity + 1;
     std::ostringstream output;
-    output << "CASE9_DIAG begin reason=" << reason_ << " backend=kqueue fd="
+#ifdef BOOST_ASIO_HAS_KQUEUE
+    const char *const backend = "kqueue";
+#else
+    const char *const backend = "select";
+#endif
+    output << "CASE9_DIAG begin reason=" << reason_ << " backend=" << backend << " fd="
            << selected_fd << " start_us=" << start_us << " first_bucket=" << first
            << " bucket_us=" << bucket_us << '\n';
     for (int64_t index = first; index <= last_bucket; ++index) {

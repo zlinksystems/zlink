@@ -14,6 +14,8 @@ on:
 env:
   ZLINK_REPEAT_TEST: test_stream_packet_progress
   ZLINK_REPEAT_COUNT: '5'
+  # Keep the Case 9 trace and use the select reactor in every C++ TU.
+  CXXFLAGS: -DBOOST_ASIO_DISABLE_KQUEUE
 
 jobs:
   repeat-macos-x86_64:

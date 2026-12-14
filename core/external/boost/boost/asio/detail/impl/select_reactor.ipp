@@ -28,6 +28,10 @@
 #include <boost/asio/detail/signal_blocker.hpp>
 #include <boost/asio/detail/socket_ops.hpp>
 
+#if defined(ZLINK_CASE9_DIAG)
+# include <boost/asio/detail/handler_tracking.hpp>
+#endif
+
 #if defined(BOOST_ASIO_HAS_IOCP)
 # include <boost/asio/detail/win_iocp_io_context.hpp>
 #else // defined(BOOST_ASIO_HAS_IOCP)
@@ -128,9 +132,15 @@ void select_reactor::init_task()
   scheduler_.init_task();
 }
 
-int select_reactor::register_descriptor(socket_type,
+int select_reactor::register_descriptor(socket_type descriptor,
     select_reactor::per_descriptor_data&)
 {
+#if defined(ZLINK_CASE9_DIAG)
+  // The select reactor keys socket operations by descriptor.
+  BOOST_ASIO_HANDLER_REACTOR_REGISTRATION((context(), descriptor, descriptor));
+#else
+  (void)descriptor;
+#endif
   return 0;
 }
 
@@ -201,6 +211,9 @@ void select_reactor::cancel_ops_by_key(socket_type descriptor,
 void select_reactor::deregister_descriptor(socket_type descriptor,
     select_reactor::per_descriptor_data&, bool)
 {
+#if defined(ZLINK_CASE9_DIAG)
+  BOOST_ASIO_HANDLER_REACTOR_DEREGISTRATION((context(), descriptor, descriptor));
+#endif
   boost::asio::detail::mutex::scoped_lock lock(mutex_);
   cancel_ops_unlocked(descriptor, boost::asio::error::operation_aborted);
 }

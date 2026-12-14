@@ -36,9 +36,6 @@
 #include "core/i_poll_events.hpp"
 
 #ifdef ZLINK_CASE9_DIAG
-#ifndef BOOST_ASIO_HAS_KQUEUE
-#error "Case 9 experiment A requires the kqueue backend"
-#endif
 #include "case9_diag.ipp"
 #endif
 
