@@ -936,7 +936,7 @@ var ZlinkStreamConnectorBundle = (() => {
               frame.seen.add(key);
               if (frame.error === void 0) {
                 path = `${frame.path}.${key}`;
-                const property = holderSchema.properties[key];
+                const property = Object.prototype.hasOwnProperty.call(holderSchema.properties, key) ? holderSchema.properties[key] : void 0;
                 expected = property;
                 if (property === void 0 && holderSchema.additionalProperties === false) {
                   failure = additionalPropertyError(path);
@@ -1123,8 +1123,9 @@ var ZlinkStreamConnectorBundle = (() => {
         for (let index = 0; index < entries.length; index++) {
           const entry = entries[index];
           const name = entry[0];
-          const propertySchema = properties[name];
-          if (propertySchema === void 0) {
+          const hasPropertySchema = Object.prototype.hasOwnProperty.call(properties, name);
+          const propertySchema = hasPropertySchema ? properties[name] : void 0;
+          if (!hasPropertySchema || propertySchema === void 0) {
             if (schema.additionalProperties === false) {
               throw additionalPropertyError(`${path}.${name}`);
             }
