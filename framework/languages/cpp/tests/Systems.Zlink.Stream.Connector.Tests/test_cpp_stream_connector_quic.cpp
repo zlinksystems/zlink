@@ -231,14 +231,16 @@ int quic_packet_round_trip (const char *cert, const char *key)
         throw std::runtime_error (connected.error ()->message);
 
     const zlink_routing_id_t *source = nullptr;
-    message_t header, body;
-    require (zlink_stream_recv_packet (server.get (), &source, &header.value, &body.value,
-                                       ZLINK_RECV_FLAGS_NONE) == ZLINK_RECV_OK && source,
-             "receive heartbeat before the application Request");
-    const auto ping = detail::header_codec_t{}.decode (header.bytes ());
-    require (ping && ping.value ().kind == sc::message_kind_t::control
-               && ping.value ().name == detail::heartbeat_ping_name && body.bytes ().empty (),
-             "the connected client sends a heartbeat ping before the application Request");
+    {
+        message_t header, body;
+        require (zlink_stream_recv_packet (server.get (), &source, &header.value, &body.value,
+                                           ZLINK_RECV_FLAGS_NONE) == ZLINK_RECV_OK && source,
+                 "receive heartbeat before the application Request");
+        const auto ping = detail::header_codec_t{}.decode (header.bytes ());
+        require (ping && ping.value ().kind == sc::message_kind_t::control
+                   && ping.value ().name == detail::heartbeat_ping_name && body.bytes ().empty (),
+                 "the connected client sends a heartbeat ping before the application Request");
+    }
 
     const std::vector<std::uint8_t> application_token{'{', '}'};
     auto reply = std::make_shared<std::promise<sc::result_t<std::string>>> ();
@@ -248,22 +250,27 @@ int quic_packet_round_trip (const char *cert, const char *key)
       .timeout (2s)
       .submit<std::string> ([reply] (auto result) { reply->set_value (std::move (result)); });
     const auto request_deadline = std::chrono::steady_clock::now () + 2s;
-    auto request = ping;
-    do {
+    detail::stream_header_t response;
+    for (;;) {
         require (std::chrono::steady_clock::now () < request_deadline,
                  "application Request did not arrive");
+        message_t header, body;
         require (zlink_stream_recv_packet (server.get (), &source, &header.value, &body.value,
                                            ZLINK_RECV_FLAGS_NONE) == ZLINK_RECV_OK && source,
                  "receive reliable PACKET on server");
-        request = detail::header_codec_t{}.decode (header.bytes ());
-        require (request && (request.value ().kind != sc::message_kind_t::control
-                             || request.value ().name == detail::heartbeat_ping_name),
-                 "only heartbeat ping can precede the application Request");
-    } while (request.value ().kind == sc::message_kind_t::control);
-    require (request.value ().kind == sc::message_kind_t::request
-               && request.value ().name == "Authenticate" && body.bytes () == application_token,
-             "first application PACKET is the authentication Request");
-    auto response = request.value ();
+        auto request = detail::header_codec_t{}.decode (header.bytes ());
+        require (static_cast<bool> (request), "decode reliable PACKET on server");
+        if (request.value ().kind == sc::message_kind_t::control) {
+            require (request.value ().name == detail::heartbeat_ping_name && body.bytes ().empty (),
+                     "only heartbeat ping can precede the application Request");
+            continue;
+        }
+        require (request.value ().kind == sc::message_kind_t::request
+                   && request.value ().name == "Authenticate" && body.bytes () == application_token,
+                 "first application PACKET is the authentication Request");
+        response = std::move (request.value ());
+        break;
+    }
     response.kind = sc::message_kind_t::response;
     response.name.clear ();
     response.correlation_id.clear ();
