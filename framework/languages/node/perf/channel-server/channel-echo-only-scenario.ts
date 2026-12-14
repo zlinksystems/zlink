@@ -100,37 +100,41 @@ export class ChannelEchoOnlyScenario {
       this.config.workload.logicalStreams as number,
       () => this.measurement.canIssue,
       (stream) => this.loop(stream),
-      (error) => this.measurement.recordDiagnostic(error)
+      (error) => this.measurement.recordDiagnostic(error),
+      this.config.scenario === 'stream-clientserver-comparison' && this.config.mode === 'request'
     );
 
-  private async loop(stream: number): Promise<void> {
+  private loop(stream: number) {
     const { config, measurement } = this;
     const request = measurement.request(stream, ++this.sequences[stream]);
     const started = measurement.beginOperation(config.mode === 'send' ? 'send' : 'request');
-    if (started === undefined) return;
+    if (started === undefined) return Promise.resolve();
     request.sentTicks = DecimalText.of(started);
-    if (config.mode === 'send') {
-      try {
-        await this.client.sendToChannel(config.channelName!, request).submit();
-        measurement.completeOperation(started);
-      } catch (error) {
-        measurement.completeOperation(started, error);
-      }
-      return;
-    }
+    if (config.mode === 'send') return this.send(request, started);
     const pending = this.client
       .requestToChannel(config.channelName!, request)
       .timeout(measurement.callTimeout())
       .submit<PerfEchoReply>();
-    const completion = pending
+    const completed = pending
       .then((reply) => {
         PayloadPattern.validateIdentity(request, reply);
         measurement.pattern.validate(reply.payload);
         measurement.completeOperation(started);
       })
-      .catch((error: unknown) => measurement.completeOperation(started, error));
+      .catch((error: unknown) => {
+        measurement.completeOperation(started, error);
+      });
     // Admission failure shares the reply failure, whose outcome is recorded once.
-    await pending.admitted.catch(() => completion);
+    return { admitted: pending.admitted.catch(() => completed), completed };
+  }
+
+  private async send(request: PerfEchoRequest, started: bigint): Promise<void> {
+    try {
+      await this.client.sendToChannel(this.config.channelName!, request).submit();
+      this.measurement.completeOperation(started);
+    } catch (error) {
+      this.measurement.completeOperation(started, error);
+    }
   }
 }
 
