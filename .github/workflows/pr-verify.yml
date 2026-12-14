@@ -122,6 +122,7 @@ jobs:
 
       - name: Install build dependencies
         run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install -y build-essential cmake ninja-build git pkg-config libssl-dev python3-venv
 
@@ -237,6 +238,7 @@ jobs:
 
       - name: Install build dependencies
         run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install -y build-essential cmake ninja-build git pkg-config libssl-dev
 
