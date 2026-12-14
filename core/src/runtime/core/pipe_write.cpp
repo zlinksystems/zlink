@@ -1446,10 +1446,8 @@ void zlink::pipe_t::wake_peer_reader ()
     //  The peer does not exist anymore at this point.
     if (_state == term_ack_sent)
         return;
-    //  An engine parks only after its reliable read found the ypipe empty,
-    //  which leaves the session-side pipe inactive, so this command reaches
-    //  read_activated() and restart_output(). A reader that a reliable flush
-    //  already woke ignores it.
+    // The reader parks after its reliable pipe goes inactive. A reader
+    // already activated by a reliable flush can ignore the duplicate wake.
     pipe_t *const peer = get_peer ();
     if (peer)
         send_activate_read (peer);
