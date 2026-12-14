@@ -30,7 +30,7 @@ internal sealed class ZLinkActorContext(
         get
         {
             state.EnsureContextValid(this);
-            return boundSessionService.Create(state.ActorId);
+            return boundSessionService.Create(state);
         }
     }
 

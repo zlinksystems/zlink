@@ -914,9 +914,9 @@ internal sealed class ZLinkActorBoundSessionCoordinator
 
         cancellationToken.ThrowIfCancellationRequested();
         return new ZLinkOneWaySubmitResult(
-            state.IsBoundSessionActorKnown()
-                ? ZLinkOneWaySubmitStatus.RouteNotConnected
-                : ZLinkOneWaySubmitStatus.TargetNotFound
+            state.BoundSessionPushFailure() == ZLinkFrameworkErrorKind.NotFound
+                ? ZLinkOneWaySubmitStatus.TargetNotFound
+                : ZLinkOneWaySubmitStatus.RouteNotConnected
         );
     }
 
@@ -1350,15 +1350,12 @@ internal sealed class ZLinkActorBoundSessionCoordinator
             .ConfigureAwait(false);
     }
 
-    public ValueTask CloseAsync(string actorId, CancellationToken cancellationToken)
+    public ValueTask CloseAsync(
+        string actorId,
+        ZLinkActorBoundSession session,
+        CancellationToken cancellationToken
+    )
     {
-        var state = _getState(actorId);
-        if (!state.TryGetBoundSession(out var session))
-            throw Error(
-                ZLinkFrameworkErrorKind.InvalidOperation,
-                $"Actor '{actorId}' does not have a bound session.",
-                ZLinkRetryAdvice.DoNotRetry
-            );
         var node = RequireNodeForMesh(
             session.MeshName.Value,
             "Actor bound session close requires its stored Mesh route."

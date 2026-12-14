@@ -17,7 +17,7 @@ Framework spec이 동작을 정하고 다음 문서가 namespace, type, member, 
 | [Spots](04-spots.ko.md) | Global SpotId·SpotRef, relocation adapter와 callback, Instance Spot cold activation과 [User Spot](../../../00-foundation/02-glossary.ko.md#entry-spot-user-spot과-instance-spot) manager를 정의한다. |
 | [Actors](05-actors.ko.md) | Global ActorId·ActorRef, relocation adapter, ID-only messaging, manager create와 mutation·bind를 정의한다. |
 | [STREAM session](06-stream-session.ko.md) | `streams`의 packet session과 Actor가 소유한 bound session의 연동 interface를 정의한다. |
-| [Location·Relocation Store·Redis](07-location-store.ko.md) | opaque atomic Location Store, immutable Relocation Store, operational query와 공식 Redis·etcd provider를 정의한다. |
+| [Location·Relocation Store·Redis](07-location-store.ko.md) | opaque atomic Location Store, immutable Relocation Store, operational query와 공식 Redis·etcd·PostgreSQL provider를 정의한다. |
 | [Monitoring](08-monitoring.ko.md) | application이 사용하는 runtime status·snapshot·health와 structured logging 경계를 정의한다. |
 
 `zlink/framework.hpp`는 위 installed header를 모으는 facade다. Application-facing API에는 Core service

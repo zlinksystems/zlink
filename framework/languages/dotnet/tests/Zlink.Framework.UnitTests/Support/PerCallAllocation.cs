@@ -101,19 +101,24 @@ internal static class PerCallAllocation
     }
 
     /// <summary>
-    ///     Two actions measured in alternating windows with a fixed JIT code version,
-    ///     for tests that compare one against the other with Equal. Both
-    ///     actions share a window, which is discarded if a GC overlaps either action.
+    ///     Two actions measured in alternating windows with a fixed JIT code version, for
+    ///     tests that compare one against the other. Both actions run the same calls in one
+    ///     window, which is discarded if a GC overlaps either action. Returns the pair of
+    ///     every valid window; callers assert that their relation holds in at least one
+    ///     window. A real per-call cost appears in every window, so no window can satisfy
+    ///     the relation while the contract is broken. The current-thread counter can under-read
+    ///     one side of a window by up to ~150 B (osx-arm64, #25: either side, 7 of 30 runs),
+    ///     so neither a per-side minimum nor the window with the smallest difference is a
+    ///     reliable single sample.
     /// </summary>
-    public static (long First, long Second) MinWindowPair(
+    public static IReadOnlyList<(long First, long Second)> WindowPairs(
         Action<int> first,
         Action<int> second,
         int callsPerWindow,
         int windows = Windows
     )
     {
-        var minimumFirst = long.MaxValue;
-        var minimumSecond = long.MaxValue;
+        var pairs = new List<(long First, long Second)>(windows);
         for (var window = 0; window < windows; window++)
         {
             var measurement = MeasureWindowAsync(() =>
@@ -130,14 +135,12 @@ internal static class PerCallAllocation
                 })
                 .GetAwaiter()
                 .GetResult();
-            if (!measurement.IsValid)
-                continue;
-            minimumFirst = Math.Min(minimumFirst, measurement.Value.First);
-            minimumSecond = Math.Min(minimumSecond, measurement.Value.Second);
+            if (measurement.IsValid)
+                pairs.Add(measurement.Value);
         }
-        RequireMinimum(minimumFirst);
-        RequireMinimum(minimumSecond);
-        return (minimumFirst, minimumSecond);
+        if (pairs.Count == 0)
+            RequireMinimum(long.MaxValue);
+        return pairs;
     }
 
     public static async Task<long> MinWindowAsync(

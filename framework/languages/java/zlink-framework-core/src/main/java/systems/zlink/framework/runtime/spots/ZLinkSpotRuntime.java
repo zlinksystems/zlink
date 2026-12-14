@@ -7567,7 +7567,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                         : ZLinkFlowContext.suppress()) {
                                             reportSpotActorDispatchFailure(
                                                     packetHeader,
-                                                    ZLinkDispatchErrorReason.ACTIVATION_REJECTED,
+                                                    ZLinkDispatchErrorReason.STALE_TARGET,
                                                     dispatchLine.spotId(),
                                                     actorId,
                                                     headerCopy.sourceNodeRid(),

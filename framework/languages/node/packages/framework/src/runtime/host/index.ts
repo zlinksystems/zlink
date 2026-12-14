@@ -1,5 +1,9 @@
 import { creationPreparationError } from '../creation-preparation-error';
-import { scheduleDeadline, scheduleWallClockDeadline } from '../execution/deadline-timer';
+import {
+  isWallClockDeadlineExpired,
+  scheduleDeadline,
+  scheduleWallClockDeadline
+} from '../execution/deadline-timer';
 import { startActorTeardown } from '../actors/actor-runtime-state';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import { ZLinkFrameworkException, ZLinkFrameworkErrorKind } from '../../contracts';
@@ -1263,10 +1267,12 @@ export class ZLinkFrameworkRuntimeHost
     teardown?: Promise<void>
   ): Promise<ZLinkFrameworkTerminationResult> {
     return await this.runWithShutdownDeadline(deadlineMs, async () => {
-      const deadlineAtMs = performance.now() + deadlineMs;
+      const deadline = this.runtimeDeadline!;
+      const deadlineAtMs = deadline.getTime();
       const shutdownSignal = this.shutdownDeadline!.signal;
       this.shutdownRequested.abort(new Error('Shutdown requested.'));
       return traceHostShutdown(deadlineAtMs, shutdownSignal, this.telemetryLease, async (step) => {
+        let reason: ZLinkFrameworkTerminationReason;
         try {
           let drain: Awaited<ReturnType<ZLinkRouteMeshRuntimeCoordinator['shutdownHost']>> = {
             kind: 'drained'
@@ -1292,7 +1298,7 @@ export class ZLinkFrameworkRuntimeHost
                       streams.notifyUnscopedServerDrain(shutdownSignal)
                     );
               drain = await step('host.route_mesh_drain', () =>
-                this.routeMeshCoordinator.shutdownHost(this.runtimeDeadline!, shutdownSignal)
+                this.routeMeshCoordinator.shutdownHost(deadline, shutdownSignal)
               );
               await unscopedStreamDrain;
               if (drain.kind === 'forceStopped' && drain.error !== undefined) {
@@ -1320,34 +1326,27 @@ export class ZLinkFrameworkRuntimeHost
               })
             );
           }
-          if (shutdownSignal.aborted || performance.now() >= deadlineAtMs) {
-            throw createDeadlineExceededError('Shutdown resource cleanup exceeded its deadline.');
-          }
-          if (drain.kind === 'forceStopped') {
-            return this.completeTermination({
-              outcome: ZLinkFrameworkTerminationOutcome.ForceStopped,
-              reason:
-                drain.reason === 'deadline_exceeded'
-                  ? ZLinkFrameworkTerminationReason.DeadlineExceeded
-                  : ZLinkFrameworkTerminationReason.TeardownFailed
-            });
-          }
-          return this.completeTermination({
-            outcome: ZLinkFrameworkTerminationOutcome.Stopped,
-            reason: ZLinkFrameworkTerminationReason.None
-          });
-        } catch (error) {
-          return this.completeTermination({
-            outcome: ZLinkFrameworkTerminationOutcome.ForceStopped,
-            // A stop()-owned deadline controller can be replaced by the retry, so the
-            // absolute shutdown deadline also decides the reason.
-            reason:
-              isDeadlineExceededError(shutdownSignal.reason ?? error) ||
-              performance.now() >= deadlineAtMs
+          reason =
+            drain.kind === 'forceStopped'
+              ? drain.reason === 'deadline_exceeded'
                 ? ZLinkFrameworkTerminationReason.DeadlineExceeded
                 : ZLinkFrameworkTerminationReason.TeardownFailed
-          });
+              : ZLinkFrameworkTerminationReason.None;
+        } catch (error) {
+          reason = isDeadlineExceededError(error)
+            ? ZLinkFrameworkTerminationReason.DeadlineExceeded
+            : ZLinkFrameworkTerminationReason.TeardownFailed;
         }
+        if (shutdownSignal.aborted || isWallClockDeadlineExpired(deadlineAtMs)) {
+          reason = ZLinkFrameworkTerminationReason.DeadlineExceeded;
+        }
+        return this.completeTermination({
+          outcome:
+            reason === ZLinkFrameworkTerminationReason.None
+              ? ZLinkFrameworkTerminationOutcome.Stopped
+              : ZLinkFrameworkTerminationOutcome.ForceStopped,
+          reason
+        });
       });
     });
   }
@@ -2531,11 +2530,12 @@ export class ZLinkFrameworkRuntimeHost
         spotNodeRuntime: () => this.spotNodeRuntime,
         actorManager: () => this.actorManager,
         locationLifecycle: () => this.locationOwner.currentLifecycle,
-        releaseInstanceAuthority: async (meshName, spotId, objectGeneration) => {
+        releaseInstanceAuthority: async (meshName, spotId, objectGeneration, hostShutdown) => {
           await this.locationOwner.currentLifecycle?.releaseSpot(
             meshName,
             spotId,
-            objectGeneration
+            objectGeneration,
+            hostShutdown
           );
           this.spotNodeRuntime
             ?.meshNode(meshName)
@@ -3136,7 +3136,6 @@ export class ZLinkFrameworkRuntimeHost
         ),
       createLocationSpotRouteResolver: () => this.createLocationSpotRouteResolver(),
       createActorLocationResolver: () => this.createActorLocationResolver(),
-      hasDestroyedActorRef: (actorId) => this.destroyedActorRefs.has(actorId),
       forgetDestroyedActorRef: (actorId) => this.destroyedActorRefs.delete(actorId),
       rememberDestroyedActorRef: (actorId, actorRef) =>
         this.destroyedActorRefs.set(actorId, actorRef),

@@ -7,6 +7,7 @@ const { Injectable, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const { SubmitResult } = require('@zlink-systems/zlink');
 const framework = require('../../packages/framework/dist');
+const { awaitWithAbort } = require('../../packages/framework/dist/runtime/abort');
 const nest = require('../../packages/nestjs/dist');
 const deferred = require('./helpers/deferred.cjs');
 const telemetry = require('./helpers/telemetry-log-capture');
@@ -377,6 +378,7 @@ test(
 function committedInstanceSendScenario(scenario) {
   return async (t) => {
     const hostClock = fixedRidHostClock(t);
+    const wait = (operation) => awaitWithAbort(Promise.resolve(operation), t.signal);
     const direct = scenario === 'direct';
     const holdConfirmation = scenario === 'pending-follow';
     const mesh = direct
@@ -400,11 +402,22 @@ function committedInstanceSendScenario(scenario) {
     let moving;
     t.after(async () => {
       publish.resolve();
+      const errors = [];
       try {
-        await moving;
-      } finally {
-        for (const app of apps.reverse()) await app.close();
+        if (moving !== undefined) await wait(moving);
+      } catch (error) {
+        errors.push(error);
       }
+      for (const app of apps.reverse()) {
+        try {
+          await app.close();
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length === 1) throw errors[0];
+      if (errors.length > 1)
+        throw new AggregateError(errors, 'Instance Spot scenario cleanup failed.');
     });
 
     async function start(rid, peer) {
@@ -496,7 +509,7 @@ function committedInstanceSendScenario(scenario) {
           record.spotId === spotId &&
           record.action === 'drop'
       );
-    await telemetry.observed();
+    await wait(telemetry.observed());
     const previous = await start('previous');
     class Notice {
       constructor(marker) {
@@ -509,7 +522,7 @@ function committedInstanceSendScenario(scenario) {
       .instanceSpot('room')
       .inMesh(mesh)
       .submit();
-    await created.promise;
+    await wait(created.promise);
     const runtime = previous.host.serviceRelocation;
     const oldRoute = snapshotRoute(await runtime.options.locationStore().readAuthority(key));
     assert.equal(oldRoute.targetNodeRid, previous.rid);
@@ -525,7 +538,7 @@ function committedInstanceSendScenario(scenario) {
         .instanceSpot('room')
         .inMesh(mesh)
         .submit();
-      await nextSpotCreated.promise;
+      await wait(nextSpotCreated.promise);
       const nextKey = encodeAuthorityKey('instance_spot', nextSpotId);
       const store = current.host.serviceRelocation.options.locationStore();
       nextRoute = snapshotRoute(await store.readAuthority(nextKey), nextSpotId);
@@ -600,19 +613,28 @@ function committedInstanceSendScenario(scenario) {
     const marker = direct ? 'direct' : 'follow';
     const releaseRead = deferred();
     try {
-      stage = await Promise.race([
-        committed.promise,
-        moving.then((result) => {
-          assert.equal(result.outcome, framework.ZLinkFrameworkRelocationOutcome.Relocated);
-          return committed.promise;
-        })
-      ]);
-      const snapshot = await targetStore.readAuthority(key);
+      stage = await wait(
+        Promise.race([
+          committed.promise,
+          moving.then((result) => {
+            if (!direct) {
+              assert.equal(result.outcome, framework.ZLinkFrameworkRelocationOutcome.Relocated);
+            }
+            return committed.promise;
+          })
+        ])
+      );
+      const snapshot = await wait(targetStore.readAuthority(key));
       const newRoute = snapshotRoute(snapshot);
       assert.equal(snapshot.relocation.phase, 'committed');
       assert.equal(newRoute.targetNodeRid, current.rid);
       assert.equal(newRoute.objectGeneration, oldRoute.objectGeneration);
-      assert.equal((await moving).outcome, framework.ZLinkFrameworkRelocationOutcome.Relocated);
+      if (!direct) {
+        assert.equal(
+          (await wait(moving)).outcome,
+          framework.ZLinkFrameworkRelocationOutcome.Relocated
+        );
+      }
 
       if (direct) {
         assert.equal(targetRuntime.targetStages.size, 1);
@@ -648,29 +670,37 @@ function committedInstanceSendScenario(scenario) {
       }
 
       assert.equal(
-        await caller.node.sendToInstanceSpot(
-          direct ? newRoute : oldRoute,
-          encodeChannelEnvelopeParts(3, mesh, 'Notice', new Notice(marker))
+        await wait(
+          caller.node.sendToInstanceSpot(
+            direct ? newRoute : oldRoute,
+            encodeChannelEnvelopeParts(3, mesh, 'Notice', new Notice(marker))
+          )
         ),
         SubmitResult.Ok
       );
       if (holdConfirmation) {
-        await readStarted.promise;
+        await wait(readStarted.promise);
         assert.equal(
-          await previous.node.sendToInstanceSpot(
-            nextRoute,
-            encodeChannelEnvelopeParts(3, mesh, 'Notice', new Notice('next'))
+          await wait(
+            previous.node.sendToInstanceSpot(
+              nextRoute,
+              encodeChannelEnvelopeParts(3, mesh, 'Notice', new Notice('next'))
+            )
           ),
           SubmitResult.Ok
         );
         const timeout = new AbortController();
         try {
-          await Promise.race([
-            nextRecordDelivered.promise,
-            delay(2_000, undefined, { signal: timeout.signal }).then(() =>
-              assert.fail('the next record did not dispatch while Follow confirmation was pending')
-            )
-          ]);
+          await wait(
+            Promise.race([
+              nextRecordDelivered.promise,
+              delay(2_000, undefined, { signal: timeout.signal }).then(() =>
+                assert.fail(
+                  'the next record did not dispatch while Follow confirmation was pending'
+                )
+              )
+            ])
+          );
           assert.deepEqual(
             handled,
             { previous: [], target: [] },
@@ -682,12 +712,12 @@ function committedInstanceSendScenario(scenario) {
         }
       }
       if (direct) {
-        const receipt = await validIngress.promise;
+        const receipt = await wait(validIngress.promise);
         assert.equal(receipt.command, M6bServiceWireCommand.instanceSpot);
         assert.equal(receipt.result, 'application', 'command 39 must be accepted during staging');
         validResult = receipt.result;
         assert.equal(
-          await stagedAdmission.promise,
+          await wait(stagedAdmission.promise),
           true,
           'the staged Spot must confirm command 39'
         );
@@ -697,9 +727,9 @@ function committedInstanceSendScenario(scenario) {
           'handlers must wait for publication'
         );
       } else {
-        validResult = await validIngress.promise;
+        validResult = await wait(validIngress.promise);
       }
-      await telemetry.observed();
+      await wait(telemetry.observed());
       validDrops = drops().length;
 
       const wrongRoute = {
@@ -710,23 +740,28 @@ function committedInstanceSendScenario(scenario) {
       if (direct) {
         submission = invalidIngress;
         assert.equal(
-          await caller.node.sendToInstanceSpot(wrongRoute, wrongPayload),
+          await wait(caller.node.sendToInstanceSpot(wrongRoute, wrongPayload)),
           SubmitResult.Ok
         );
-        assert.equal((await invalidIngress.promise).command, M6bServiceWireCommand.instanceSpot);
+        assert.equal(
+          (await wait(invalidIngress.promise)).command,
+          M6bServiceWireCommand.instanceSpot
+        );
       } else {
         assert.equal(
-          await previous.node.stateful.raw.sendApplication(
-            current.rid,
-            followParts(wrongRoute, 1, {
-              ...application,
-              payload: encodeMultipartPayload(wrongPayload)
-            }),
-            newRoute.targetNodeGeneration
+          await wait(
+            previous.node.stateful.raw.sendApplication(
+              current.rid,
+              followParts(wrongRoute, 1, {
+                ...application,
+                payload: encodeMultipartPayload(wrongPayload)
+              }),
+              newRoute.targetNodeGeneration
+            )
           ),
           true
         );
-        await invalidIngress.promise;
+        await wait(invalidIngress.promise);
       }
       assert.deepEqual(handled, { previous: [], target: [] }, 'handlers must wait for publication');
     } finally {
@@ -734,11 +769,18 @@ function committedInstanceSendScenario(scenario) {
       publish.resolve();
     }
 
-    await stage.finalize;
-    if (validResult === 'application' || validResult === 'infrastructure') await delivered.promise;
-    await stagedSerial?.whenIdle();
-    await current.node.waitForInstanceApplicationQuiescence(spotId);
-    await telemetry.observed();
+    if (direct) {
+      assert.equal(
+        (await wait(moving)).outcome,
+        framework.ZLinkFrameworkRelocationOutcome.Relocated
+      );
+    }
+    if (stage.finalize !== undefined) await wait(stage.finalize);
+    if (validResult === 'application' || validResult === 'infrastructure')
+      await wait(delivered.promise);
+    if (stagedSerial !== undefined) await wait(stagedSerial.whenIdle());
+    await wait(current.node.waitForInstanceApplicationQuiescence(spotId));
+    await wait(telemetry.observed());
     assert.deepEqual(
       { previous: handled.previous, target: handled.target, drops: validDrops },
       { previous: [], target: [{ marker }], drops: 0 }

@@ -330,18 +330,16 @@ public sealed class StateLaneTests(Xunit.Abstractions.ITestOutputHelper output)
             lane.TryPost(post, index);
             _ = lane.RunAsync(result, index).GetAwaiter().GetResult();
         }
-        var measured = PerCallAllocation.MinWindowPair(
+        var pairs = PerCallAllocation.WindowPairs(
             next => lane.TryPost(post, next),
             next => lane.RunAsync(result, next).GetAwaiter().GetResult(),
             1024
         );
         Assert.Equal(1023, value);
-        output.WriteLine(
-            $"posted={measured.First / 1024.0} B/turn, result={measured.Second / 1024.0} B/turn"
-        );
+        output.WriteLine($"posted/result B/window: {string.Join(", ", pairs)}");
         Assert.True(
-            measured.First <= measured.Second,
-            $"posted={measured.First / 1024.0} B/turn, result={measured.Second / 1024.0} B/turn"
+            pairs.Any(pair => pair.First <= pair.Second),
+            $"posted/result B/window: {string.Join(", ", pairs)}"
         );
     }
 
