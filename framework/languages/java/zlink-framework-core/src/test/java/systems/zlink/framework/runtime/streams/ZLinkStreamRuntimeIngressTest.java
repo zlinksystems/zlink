@@ -75,6 +75,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
@@ -3394,7 +3395,7 @@ final class ZLinkStreamRuntimeIngressTest {
 
         var source = RoutingId.from("actor-node");
         var command =
-                new ZLinkServiceM6BWireCodec.BoundSessionSend(
+                new ZLinkBoundSessionPushCodec.Header(
                         new ZLinkServiceM6BWireCodec.ActorRouteFence(
                                 new ZLinkBackendActorRef(source, REPLACEMENT_ACTOR, 7), 2, 3, 4),
                         1);
@@ -3402,7 +3403,7 @@ final class ZLinkStreamRuntimeIngressTest {
             var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(part));
             assertTrue(
                     fixture.runtime()
-                            .handleBoundSessionSend(source, 2, command, payload)
+                            .handleBoundSessionSend(source, 2, command, payload, true)
                             .toCompletableFuture()
                             .get(5, TimeUnit.SECONDS));
         }
@@ -3514,6 +3515,47 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     @Test
+    void boundPushAlreadyOnStreamLaneSubmitsInline() throws Exception {
+        var submitted = new AtomicInteger();
+        var stream =
+                new FakeStream() {
+                    @Override
+                    public CompletionStage<Void> sendBoundSessionPushAsync(
+                            RoutingId peer, int actorSlot, List<Message> parts) {
+                        submitted.incrementAndGet();
+                        return CompletableFuture.completedFuture(null);
+                    }
+                };
+        var lane = new ZLinkStateLane();
+        var fixture = startReplacement(stream, lane);
+        runtimes.add(fixture.runtime());
+        var session = awaitSession();
+        assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
+        var actor = bindLocalActor(fixture, session, REPLACEMENT_ACTOR);
+        var command =
+                new ZLinkBoundSessionPushCodec.Header(
+                        new ZLinkServiceM6BWireCodec.ActorRouteFence(actor, 3, 7, 11), 1);
+        try (var part = Message.from("push")) {
+            var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(part));
+            var terminal =
+                    lane.awaitTurn(
+                            () -> {
+                                var sent =
+                                        fixture.runtime()
+                                                .handleBoundSessionSend(
+                                                        actor.nodeRid(),
+                                                        3,
+                                                        command,
+                                                        payload,
+                                                        false);
+                                assertEquals(1, submitted.get());
+                                return sent;
+                            });
+            assertTrue(terminal.toCompletableFuture().get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
     void boundPushDoesNotHoldStreamStateWhilePhysicalAdmissionIsPending() throws Exception {
         var submitted = new CompletableFuture<RoutingId>();
         var physicalAdmission = new CompletableFuture<Void>();
@@ -3533,12 +3575,12 @@ final class ZLinkStreamRuntimeIngressTest {
         assertTrue(first.dispatchLatch.await(5, TimeUnit.SECONDS));
         var actor = bindLocalActor(fixture, first, REPLACEMENT_ACTOR);
         var fence = new ZLinkServiceM6BWireCodec.ActorRouteFence(actor, 3, 7, 11);
-        var command = new ZLinkServiceM6BWireCodec.BoundSessionSend(fence, 1);
+        var command = new ZLinkBoundSessionPushCodec.Header(fence, 1);
 
         try (var part = Message.from("push")) {
             var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(part));
             var pending =
-                    runtime.handleBoundSessionSend(actor.nodeRid(), 3, command, payload)
+                    runtime.handleBoundSessionSend(actor.nodeRid(), 3, command, payload, true)
                             .toCompletableFuture();
             assertEquals(PEER_A, submitted.get(5, TimeUnit.SECONDS));
             assertFalse(pending.isDone());
@@ -3562,8 +3604,9 @@ final class ZLinkStreamRuntimeIngressTest {
             return runtime.handleBoundSessionSend(
                             actor.actor().nodeRid(),
                             actor.targetNodeGeneration(),
-                            new ZLinkServiceM6BWireCodec.BoundSessionSend(actor, generation),
-                            payload)
+                            new ZLinkBoundSessionPushCodec.Header(actor, generation),
+                            payload,
+                            true)
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
         }

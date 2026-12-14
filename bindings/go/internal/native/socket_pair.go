@@ -9,10 +9,6 @@ package native
 */
 import "C"
 
-import (
-	"context"
-)
-
 type PairSocket struct {
 	*directSocket
 }
@@ -28,7 +24,5 @@ func newPairSocket(ctx *Context) (*PairSocket, error) {
 }
 
 func (s *PairSocket) Send() SendOp {
-	return newSendBuilder(func(ctx context.Context, parts []sendBuilderPart) (SendSubmission, error) {
-		return submitManagedSend(ctx, s.socketCore, nil, parts)
-	})
+	return newManagedSendBuilder(s.socketCore, nil)
 }

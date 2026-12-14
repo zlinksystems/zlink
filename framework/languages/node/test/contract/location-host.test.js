@@ -1494,10 +1494,11 @@ for (const storage of ['provider', 'in-memory']) {
       const stopResult = Promise.allSettled([stopping]);
       await firstDisposeEntered.promise;
       shuttingDown = host.shutdown({ deadlineMs: 50 });
+      const deadlineAtMs = host.status.deadline.getTime();
       const shutdownResult = Promise.allSettled([shuttingDown]);
       releaseFirstDispose.resolve();
       await retryDisposeEntered.promise;
-      scenario.advance(51);
+      t.mock.method(Date, 'now', () => deadlineAtMs);
       releaseRetryDispose.resolve();
 
       const [result] = await shutdownResult;
