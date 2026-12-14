@@ -263,10 +263,18 @@ int bound_session_push_detaches_before_direct_sink_entry ()
         return gateway.actor_context (actor)
           .bound_session ()
           .send (std::string ("joined"))
-          .async ()
-          .result ();
+          .async ();
     });
-    const auto immediate = submitted.wait_for (std::chrono::milliseconds (100));
+    const auto submission_status = submitted.wait_for (std::chrono::milliseconds (100));
+    if (submission_status != std::future_status::ready) {
+        {
+            const std::lock_guard lock (gate->mutex);
+            gate->release = true;
+        }
+        gate->changed.notify_all ();
+        return 4;
+    }
+    auto first = submitted.get ();
     auto second =
       gateway.actor_context (actor).bound_session ().send (std::string ("joined-again")).async ();
     {
@@ -277,7 +285,7 @@ int bound_session_push_detaches_before_direct_sink_entry ()
             gate->changed.notify_all ();
             return 2;
         }
-        if (gate->started != 1 || !second.await_ready ()) {
+        if (gate->started != 1 || first.await_ready () || second.await_ready ()) {
             gate->release = true;
             gate->changed.notify_all ();
             return 3;
@@ -285,9 +293,9 @@ int bound_session_push_detaches_before_direct_sink_entry ()
         gate->release = true;
     }
     gate->changed.notify_all ();
-    if (immediate != std::future_status::ready)
-        return 4;
-    if (!submitted.get () || !second.result ())
+    const auto first_terminal = first.result_for (std::chrono::seconds (2));
+    const auto second_terminal = second.result_for (std::chrono::seconds (2));
+    if (!first_terminal || !*first_terminal || !second_terminal || !*second_terminal)
         return 5;
     {
         std::unique_lock lock (gate->mutex);
@@ -303,7 +311,54 @@ int bound_session_push_detaches_before_direct_sink_entry ()
     return 0;
 }
 
-int admitted_bound_session_delivery_keeps_original_session_after_rebind ()
+int reliable_remote_bound_session_push_waits_for_local_transport ()
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+    using namespace std::chrono_literals;
+
+    serializer_registry_t serializers;
+    actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (serializers);
+    const auto actor = test_actor_ref ("actor-owner", "player", "remote-bound-push", 7);
+    const auto owner = zlink::routing_id_t::from ("remote-session-owner");
+    const auto rid = zlink::routing_id_t::from ("remote-session");
+    if (!gateway.record_bound_session_route (actor, owner, rid, 11, 13, 17, 19))
+        return 1;
+
+    auto entered = std::make_shared<std::promise<void>> ();
+    auto started = entered->get_future ();
+    auto admission = std::make_shared<task_completion_source_t<result_t<void>>> ();
+    auto submissions = std::make_shared<std::atomic_uint> (0);
+    gateway.on_bound_session_send (
+      [entered, admission, submissions, owner,
+       rid] (const actor_ref_t &, const actor_bound_session_route_t &route, const stream_header_t &,
+             const zlink::message_t &, std::optional<std::uint8_t> channel) {
+          if (route.node_rid != owner || route.session_rid != rid || channel)
+              return task_t<result_t<void>> (
+                result_t<result_t<void>>::success (result_t<void>::failure (
+                  framework_error_kind_t::internal_failure, "unexpected remote push route")));
+          if (++*submissions == 1)
+              entered->set_value ();
+          return admission->task ();
+      });
+
+    auto pending =
+      gateway.actor_context (actor).bound_session ().send (std::string ("remote")).async ();
+    const bool started_send = started.wait_for (2s) == std::future_status::ready;
+    const bool completed_before_transport = pending.await_ready ();
+    // Only the sending node's transport is represented here. No remote handler is driven.
+    admission->complete (result_t<result_t<void>>::success (result_t<void>::success ()));
+    const auto terminal = pending.result_for (2s);
+    return started_send && !completed_before_transport && terminal && *terminal
+               && submissions->load () == 1
+             ? 0
+             : 2;
+}
+
+namespace
+{
+int bound_session_push_keeps_original_native_writer (bool reliable)
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
@@ -356,11 +411,14 @@ int admitted_bound_session_delivery_keeps_original_session_after_rebind ()
     for (int attempt = 0; attempt != 3; ++attempt) {
         const bool fails = attempt == 1;
         auto writer = std::make_shared<task_completion_source_t<void>> ();
-        std::promise<void> entered;
-        auto started = entered.get_future ();
+        auto entered = std::make_shared<std::promise<void>> ();
+        auto started = entered->get_future ();
+        auto submissions = std::make_shared<std::atomic_uint> (0);
         streams.attach_transport_writer (
-          stream, [writer, &entered] (const stream_header_t &, const zlink::message_t &) {
-              entered.set_value ();
+          stream,
+          [writer, entered, submissions] (const stream_header_t &, const zlink::message_t &) {
+              if (++*submissions == 1)
+                  entered->set_value ();
               return writer->task ();
           });
         if (attempt == 2)
@@ -370,20 +428,32 @@ int admitted_bound_session_delivery_keeps_original_session_after_rebind ()
         if (!observations->snapshot ().empty ())
             return 2;
         mode->store (message_flow_log_mode_t::detailed);
-        auto pending = call.unreliable (255).async ();
-        if (started.wait_for (std::chrono::seconds (2)) != std::future_status::ready)
-            return 3;
+        auto pending = reliable ? call.async () : call.unreliable (255).async ();
+        const bool writer_started =
+          started.wait_for (std::chrono::seconds (2)) == std::future_status::ready;
+        const bool completed_before_writer = pending.await_ready ();
         auto next = zlink::routing_id_t::from ("next-session-" + std::to_string (attempt));
-        if (!publish (next, 20 + attempt))
-            return 4;
+        const bool rebound = writer_started && publish (next, 20 + attempt);
         writer->complete (
           fails ? result_t<void>::failure (framework_error_kind_t::unavailable, "sink failure")
                 : result_t<void>::success ());
-        const auto terminal = pending.result ();
-        if (fails ? terminal.error_kind () != framework_error_kind_t::unavailable : !terminal)
+        if (!writer_started)
+            return 3;
+        if (!rebound)
+            return 4;
+        const auto terminal = pending.result_for (std::chrono::seconds (2));
+        if (completed_before_writer || submissions->load () != 1 || !terminal
+            || (fails ? *terminal || terminal->error_kind () != framework_error_kind_t::unavailable
+                      : !*terminal))
             return 5;
         const auto expected_id = current.to_hex ();
+        const bool report_drop = reliable && fails;
         const auto completion = [&] (const auto &event) {
+            if (report_drop)
+                return event.detail_stage == "session_owner_push"
+                       && event.outcome == message_flow_outcome_t::dropped
+                       && event.reason == message_flow_reason_t::target_closed
+                       && event.stream_session_id == expected_id;
             return event.detail_stage == "detached_delivery_complete"
                    && event.detail_result == (fails ? "failed" : "ok")
                    && event.stream_session_id == expected_id;
@@ -398,12 +468,23 @@ int admitted_bound_session_delivery_keeps_original_session_after_rebind ()
             const auto drops = std::count_if (
               observations->events.begin (), observations->events.end (),
               [] (const auto &event) { return event.outcome == message_flow_outcome_t::dropped; });
-            if (drops != 0)
+            if (drops != (report_drop ? 1 : 0))
                 return 7;
             observations->events.clear ();
         }
         current = std::move (next);
     }
     return 0;
+}
+} // namespace
+
+int admitted_bound_session_delivery_keeps_original_session_after_rebind ()
+{
+    return bound_session_push_keeps_original_native_writer (false);
+}
+
+int reliable_native_bound_session_push_waits_for_stream_writer ()
+{
+    return bound_session_push_keeps_original_native_writer (true);
 }
 } // namespace zlink::framework::test::actor_gateway

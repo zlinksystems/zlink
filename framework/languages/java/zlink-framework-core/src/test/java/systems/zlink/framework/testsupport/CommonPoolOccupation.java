@@ -1,6 +1,7 @@
 package systems.zlink.framework.testsupport;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ForkJoinPool;
@@ -12,7 +13,9 @@ public final class CommonPoolOccupation implements AutoCloseable {
 
     public CommonPoolOccupation() throws InterruptedException {
         var pool = ForkJoinPool.commonPool();
-        assertTrue(pool.getParallelism() > 1, "Async futures must use the common pool");
+        // CompletableFuture async methods use the common pool only when its parallelism is > 1
+        // (one-CPU or -XX:ActiveProcessorCount=2 hosts run them on a new thread per task).
+        assumeTrue(pool.getParallelism() > 1, "Async futures must use the common pool");
         var entered = new CountDownLatch(pool.getParallelism());
         boolean occupied = false;
         try {
