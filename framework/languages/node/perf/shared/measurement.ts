@@ -696,6 +696,13 @@ export class Measurement {
       resetAcknowledgement: this.resetAck ?? null,
       primaryEchoOwner: this.primary,
       runtimeVersion: process.version,
+      nodeRuntime: {
+        nodeVersion: process.version,
+        v8Version: process.versions.v8,
+        execArgv: process.execArgv,
+        nodeOptions: process.env.NODE_OPTIONS ?? null,
+        uvThreadpoolSize: process.env.UV_THREADPOOL_SIZE ?? null
+      },
       effectiveProcessorCount: os.availableParallelism(),
       executor: {
         name: 'Node.js event loop (single JavaScript thread) with libuv thread pool',
