@@ -74,8 +74,15 @@ struct connector_options_t
     /// Reconnect behavior for this connector.
     reconnect_options_t reconnect;
 
-    /// Disables TLS server certificate validation when true.
+    /// Disables server certificate validation for tls:// and wss:// when true.
     bool skip_server_certificate_validation = false;
+
+    /// PEM CA file used for QUIC server verification. Required on Windows,
+    /// Android and iOS. Empty uses the system trust store on Linux.
+    std::string ca_certificate_path;
+
+    /// QUIC verification name. Empty uses the endpoint host.
+    std::string server_name;
 
     /// Controls when On(...) callbacks run for received push packets.
     ///

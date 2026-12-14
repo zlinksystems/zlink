@@ -666,42 +666,11 @@ set(ZLINK_HTTP_CLIENT_EXPORT_OPENSSL_DEPENDENCY
 # certificate are required. A library consumer configuring with
 # ZLINK_FRAMEWORK_CPP_BUILD_TESTS=OFF must not need the openssl CLI at all.
 if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
-  find_program(ZLINK_OPENSSL_EXECUTABLE openssl)
-  if(NOT ZLINK_OPENSSL_EXECUTABLE)
-    message(FATAL_ERROR
-      "OpenSSL library was found (HTTPS client support is being built), but the 'openssl' "
-      "command-line executable is not on PATH. It is required to generate the test "
-      "certificate used by the http-client-https contract tests. Install the OpenSSL CLI "
-      "(it ships with most OpenSSL distributions, including vcpkg's openssl port) and make "
-      "sure it is on PATH, then re-run configure.")
-  endif()
+  include("${CMAKE_CURRENT_LIST_DIR}/cmake/zlink-test-certificate.cmake")
   set(ZLINK_HTTP_CLIENT_TEST_CERT_DIR
     "${CMAKE_CURRENT_BINARY_DIR}/http-client-test-certs")
-  set(ZLINK_HTTP_CLIENT_TEST_CERT
-    "${ZLINK_HTTP_CLIENT_TEST_CERT_DIR}/server.crt")
-  set(ZLINK_HTTP_CLIENT_TEST_KEY
-    "${ZLINK_HTTP_CLIENT_TEST_CERT_DIR}/server.key")
-  file(MAKE_DIRECTORY "${ZLINK_HTTP_CLIENT_TEST_CERT_DIR}")
-  execute_process(
-    COMMAND ${ZLINK_OPENSSL_EXECUTABLE}
-      req -x509 -newkey rsa:2048 -nodes -days 7
-      -subj /CN=localhost
-      -addext subjectAltName=DNS:localhost
-      -keyout "${ZLINK_HTTP_CLIENT_TEST_KEY}"
-      -out "${ZLINK_HTTP_CLIENT_TEST_CERT}"
-    RESULT_VARIABLE ZLINK_HTTP_CLIENT_CERT_RESULT
-    OUTPUT_VARIABLE ZLINK_HTTP_CLIENT_CERT_OUTPUT
-    ERROR_VARIABLE ZLINK_HTTP_CLIENT_CERT_ERROR)
-  if(NOT ZLINK_HTTP_CLIENT_CERT_RESULT EQUAL 0
-      OR NOT EXISTS "${ZLINK_HTTP_CLIENT_TEST_CERT}"
-      OR NOT EXISTS "${ZLINK_HTTP_CLIENT_TEST_KEY}")
-    message(FATAL_ERROR
-      "Failed to generate the HTTP client HTTPS test certificate with "
-      "'${ZLINK_OPENSSL_EXECUTABLE}' (exit code ${ZLINK_HTTP_CLIENT_CERT_RESULT}). "
-      "The http-client-https contract tests require this certificate.\n"
-      "openssl stdout:\n${ZLINK_HTTP_CLIENT_CERT_OUTPUT}\n"
-      "openssl stderr:\n${ZLINK_HTTP_CLIENT_CERT_ERROR}")
-  endif()
+  zlink_generate_test_certificate("${ZLINK_HTTP_CLIENT_TEST_CERT_DIR}"
+    ZLINK_HTTP_CLIENT_TEST_CERT ZLINK_HTTP_CLIENT_TEST_KEY)
   set(ZLINK_HTTP_CLIENT_TEST_WITH_OPENSSL ON)
 endif()
 

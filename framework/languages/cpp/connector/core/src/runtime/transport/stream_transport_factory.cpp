@@ -10,6 +10,12 @@ bool stream_transport_factory_t::is_supported (transport_t transport) noexcept
     switch (transport) {
         case transport_t::tcp:
             return true;
+        case transport_t::udp:
+#ifdef ZLINK_STREAM_CONNECTOR_WITH_QUIC
+            return true;
+#else
+            return false;
+#endif
         case transport_t::websocket:
 #ifdef ZLINK_STREAM_CONNECTOR_WITH_WEBSOCKET
             return true;

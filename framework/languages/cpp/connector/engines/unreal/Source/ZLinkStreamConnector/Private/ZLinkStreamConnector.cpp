@@ -186,7 +186,7 @@ class FZLinkStreamConnectorRuntime
         Pending->Callbacks.clear ();
     }
 
-    void Connect (const FString &Endpoint)
+    void Connect (const FString &Endpoint, const FZLinkStreamConnectOptions &Options)
     {
         std::lock_guard<std::mutex> hook_lock (Hooks->Mutex);
         for (auto &subscription : PacketSubscriptions) {
@@ -213,6 +213,8 @@ class FZLinkStreamConnectorRuntime
         }
         zlink::stream_connector::connector_options_t options;
         options.endpoint = to_utf8 (Endpoint);
+        options.ca_certificate_path = to_utf8 (Options.CaCertificatePath);
+        options.server_name = to_utf8 (Options.ServerName);
         options.dispatch_mode = zlink::stream_connector::dispatch_mode_t::manual;
         Connector = zlink::stream_connector::connector_factory_t::create (std::move (options));
         for (auto &[id, entry] : Hooks->Sending) {
@@ -641,7 +643,13 @@ UZLinkStreamConnector::~UZLinkStreamConnector ()
 
 void UZLinkStreamConnector::Connect (const FString &Endpoint)
 {
-    _runtime->Connect (Endpoint);
+    ConnectWithOptions (Endpoint, {});
+}
+
+void UZLinkStreamConnector::ConnectWithOptions (const FString &Endpoint,
+                                                const FZLinkStreamConnectOptions &Options)
+{
+    _runtime->Connect (Endpoint, Options);
 }
 
 void UZLinkStreamConnector::Close ()

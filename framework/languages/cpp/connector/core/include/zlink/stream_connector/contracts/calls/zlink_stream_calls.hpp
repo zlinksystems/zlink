@@ -191,6 +191,11 @@ class send_call_t
     /// Marks the outbound packet for compression when compression is available.
     send_call_t &compress ();
 
+    /// Selects an unreliable QUIC DATAGRAM channel (0-255).
+    /// Compression is forbidden. Header and payload must fit in 890 bytes
+    /// and within the current QUIC path limit.
+    send_call_t &unreliable (std::uint8_t channel);
+
     /// Gives the packet to the connector for delivery. A send failure is reported
     /// through the connector error event.
     void submit ();
@@ -204,6 +209,7 @@ class send_call_t
     result_t<packet_t> _packet =
       result_t<packet_t>::failure (error_code_t::configuration_error, "call has no connector");
     std::optional<detail::actor_binding_ref_t> _actor_binding;
+    std::optional<std::uint8_t> _unreliable_channel;
 };
 
 class request_call_t
