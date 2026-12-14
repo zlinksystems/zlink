@@ -105,8 +105,9 @@ sequenceDiagram
 - **Write completion** → Encode and send the message pulled from the send pipe, then issue the next
   asynchronous write operation (`async_write_some()` or `async_writev()`) if data remains.
 
-The `asio_poller` `async_wait` readiness path is used only to wake up mailbox command processing,
-not for network data.
+Network data is handled by the asynchronous read and write completions above. Production code does not
+use the `asio_poller` fd registration (`add_fd`) and `async_wait` readiness path today; mailbox commands are
+also handled by the posted handler in §3.3, not by that path.
 
 ### 3.3 Command processing
 
