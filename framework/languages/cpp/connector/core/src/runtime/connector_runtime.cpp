@@ -1200,7 +1200,8 @@ parse_connect_options (const std::shared_ptr<detail::connector_state_t> &state)
         parsed.quic = detail::parse_quic_endpoint (state->options.endpoint);
         if (!parsed.quic) {
             return result_t<parsed_endpoint_options_t>::failure (
-              error_code_t::configuration_error, "stream connector endpoint must use udp://host:port");
+              error_code_t::configuration_error,
+              "stream connector endpoint must use udp://host:port");
         }
         if (detail::quic_requires_ca () && state->options.ca_certificate_path.empty ()) {
             return result_t<parsed_endpoint_options_t>::failure (
@@ -1212,7 +1213,8 @@ parse_connect_options (const std::shared_ptr<detail::connector_state_t> &state)
               error_code_t::configuration_error, "QUIC certificate options contain a NUL byte");
         }
         if (auto error = detail::keep_native_module_loaded ()) {
-            return result_t<parsed_endpoint_options_t>::failure (error->code, std::move (error->message));
+            return result_t<parsed_endpoint_options_t>::failure (error->code,
+                                                                 std::move (error->message));
         }
     }
 #endif
@@ -1513,7 +1515,8 @@ result_t<void> connect_state (std::shared_ptr<detail::connector_state_t> state,
         }
         const auto remaining =
           std::chrono::duration_cast<std::chrono::milliseconds> (deadline - now);
-        auto connected = connect_transport (state, parsed.value (), remaining, transport_close_reason);
+        auto connected =
+          connect_transport (state, parsed.value (), remaining, transport_close_reason);
         if (connected) {
             if (!detail::change_state (state, connection_state_t::connected, std::nullopt,
                                        std::move (connected.value ()))) {

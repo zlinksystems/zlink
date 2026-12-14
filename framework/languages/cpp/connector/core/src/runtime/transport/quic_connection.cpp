@@ -8,7 +8,7 @@
 // its address resolves to the DLL implementation instead of the PE thunk.
 struct zlink_quic_client;
 struct zlink_quic_client_config;
-extern "C" __declspec(dllimport) zlink_quic_client *
+extern "C" __declspec (dllimport) zlink_quic_client *
 zlink_quic_client_create (const zlink_quic_client_config *config);
 #endif
 #include <zlink_quic_client.h>
@@ -52,26 +52,26 @@ struct quic_reason_t
 using code = error_code_t;
 using close = close_reason_t;
 constexpr std::array reasons{
-    quic_reason_t{ZLINK_QUIC_CERT_VERIFY_FAILED, "CERT_VERIFY_FAILED", code::tls_validation_failed,
-                  close::transport_error, close::transport_error},
-    quic_reason_t{ZLINK_QUIC_ALPN_MISMATCH, "ALPN_MISMATCH", code::disconnected,
-                  close::transport_error, close::transport_error},
-    quic_reason_t{ZLINK_QUIC_NO_DATAGRAM, "NO_DATAGRAM", code::disconnected,
-                  close::transport_error, close::transport_error},
-    quic_reason_t{ZLINK_QUIC_REFUSED, "REFUSED", code::disconnected,
-                  close::transport_error, close::transport_error},
-    quic_reason_t{ZLINK_QUIC_TIMEOUT, "TIMEOUT", code::connect_timeout,
-                  close::transport_error, close::transport_error},
-    quic_reason_t{ZLINK_QUIC_NETWORK_ERROR, "NETWORK_ERROR", code::disconnected,
-                  close::transport_error, close::transport_error},
-    quic_reason_t{ZLINK_QUIC_CLOSED_BY_PEER, "CLOSED_BY_PEER", code::disconnected,
-                  close::transport_error, std::nullopt},
-    quic_reason_t{ZLINK_QUIC_CLOSED_BY_APP, "CLOSED_BY_APP", std::nullopt,
-                  close::client_close, close::client_close},
-    quic_reason_t{ZLINK_QUIC_IDLE_TIMEOUT, "IDLE_TIMEOUT", code::connect_timeout,
-                  close::transport_error, close::heartbeat_timeout},
-    quic_reason_t{ZLINK_QUIC_PROTOCOL_ERROR, "PROTOCOL_ERROR", code::frame_decode_failed,
-                  close::protocol_error, close::protocol_error},
+  quic_reason_t{ZLINK_QUIC_CERT_VERIFY_FAILED, "CERT_VERIFY_FAILED", code::tls_validation_failed,
+                close::transport_error, close::transport_error},
+  quic_reason_t{ZLINK_QUIC_ALPN_MISMATCH, "ALPN_MISMATCH", code::disconnected,
+                close::transport_error, close::transport_error},
+  quic_reason_t{ZLINK_QUIC_NO_DATAGRAM, "NO_DATAGRAM", code::disconnected, close::transport_error,
+                close::transport_error},
+  quic_reason_t{ZLINK_QUIC_REFUSED, "REFUSED", code::disconnected, close::transport_error,
+                close::transport_error},
+  quic_reason_t{ZLINK_QUIC_TIMEOUT, "TIMEOUT", code::connect_timeout, close::transport_error,
+                close::transport_error},
+  quic_reason_t{ZLINK_QUIC_NETWORK_ERROR, "NETWORK_ERROR", code::disconnected,
+                close::transport_error, close::transport_error},
+  quic_reason_t{ZLINK_QUIC_CLOSED_BY_PEER, "CLOSED_BY_PEER", code::disconnected,
+                close::transport_error, std::nullopt},
+  quic_reason_t{ZLINK_QUIC_CLOSED_BY_APP, "CLOSED_BY_APP", std::nullopt, close::client_close,
+                close::client_close},
+  quic_reason_t{ZLINK_QUIC_IDLE_TIMEOUT, "IDLE_TIMEOUT", code::connect_timeout,
+                close::transport_error, close::heartbeat_timeout},
+  quic_reason_t{ZLINK_QUIC_PROTOCOL_ERROR, "PROTOCOL_ERROR", code::frame_decode_failed,
+                close::protocol_error, close::protocol_error},
 };
 
 const quic_reason_t &reason_for (int value) noexcept
@@ -80,8 +80,8 @@ const quic_reason_t &reason_for (int value) noexcept
         if (reason.value == value)
             return reason;
     }
-    static constexpr quic_reason_t unknown{0, "UNKNOWN", code::disconnected,
-                                           close::transport_error, close::transport_error};
+    static constexpr quic_reason_t unknown{0, "UNKNOWN", code::disconnected, close::transport_error,
+                                           close::transport_error};
     return unknown;
 }
 
@@ -92,7 +92,8 @@ class quic_category_t final : public boost::system::error_category
 
     std::string message (int value) const override
     {
-        return "QUIC " + std::string (reason_for (value).name) + " (" + std::to_string (value) + ")";
+        return "QUIC " + std::string (reason_for (value).name) + " (" + std::to_string (value)
+               + ")";
     }
 };
 
@@ -133,8 +134,8 @@ std::optional<error_t> keep_native_module_loaded ()
         if (GetModuleHandleExW (from_address | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                 address, &module)
             && (module == GetModuleHandleW (nullptr)
-                || GetModuleHandleExW (from_address | GET_MODULE_HANDLE_EX_FLAG_PIN,
-                                       address, &module))) {
+                || GetModuleHandleExW (from_address | GET_MODULE_HANDLE_EX_FLAG_PIN, address,
+                                       &module))) {
             return true;
         }
         std::fprintf (stderr, "ZLink QUIC client module pin failed (Windows error %lu).\n",
@@ -145,7 +146,8 @@ std::optional<error_t> keep_native_module_loaded ()
         if (!dladdr (reinterpret_cast<const void *> (&zlink_quic_client_create), &native)
             || !dladdr (reinterpret_cast<const void *> (getauxval (AT_ENTRY)), &executable)) {
             std::fputs ("ZLink QUIC client module pin failed (dladdr could not identify the "
-                        "native module or executable).\n", stderr);
+                        "native module or executable).\n",
+                        stderr);
             return false;
         }
         if (native.dli_fbase == executable.dli_fbase)
@@ -153,11 +155,11 @@ std::optional<error_t> keep_native_module_loaded ()
         if (dlopen (native.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE))
             return true;
         const auto *error = dlerror ();
-        std::fprintf (stderr, "ZLink QUIC client module pin failed for %s: %s\n",
-                      native.dli_fname, error ? error : "unknown loader error");
+        std::fprintf (stderr, "ZLink QUIC client module pin failed for %s: %s\n", native.dli_fname,
+                      error ? error : "unknown loader error");
 #endif
         return false;
-    } ();
+    }();
 #endif
     return quic_module_residency_error (pinned);
 }
@@ -176,7 +178,8 @@ class quic_waiter_t final
     using ready_handler_t = std::function<void (boost::system::error_code, bool event_ready)>;
 
     quic_waiter_t (boost::asio::io_context &io_context, const zlink_quic_client_config &config) :
-        _strand (boost::asio::make_strand (io_context)), _handle (zlink_quic_client_create (&config))
+        _strand (boost::asio::make_strand (io_context)),
+        _handle (zlink_quic_client_create (&config))
     {
     }
 
@@ -185,7 +188,10 @@ class quic_waiter_t final
     zlink_quic_client *handle () const noexcept { return _handle.load (); }
     const auto &strand () const noexcept { return _strand; }
 
-    void start () { _worker = std::thread ([this] { wait_for_events (); }); }
+    void start ()
+    {
+        _worker = std::thread ([this] { wait_for_events (); });
+    }
 
     // The connect attempt and then the receive pump each request one event at a time.
     void async_wait (ready_handler_t ready)
@@ -282,14 +288,14 @@ class quic_connection_t final : public stream_connection_t
 
     ~quic_connection_t () override { _waiter->close (); }
 
-    void async_read_some (
-      std::size_t max_size,
-      std::function<void (boost::system::error_code, std::vector<std::uint8_t>)> completion) override
+    void async_read_some (std::size_t max_size,
+                          std::function<void (boost::system::error_code, std::vector<std::uint8_t>)>
+                            completion) override
     {
-        async_read_packet (max_size, [completion = std::move (completion)] (
-                                       auto error, auto bytes, auto) {
-            completion (error, std::move (bytes));
-        });
+        async_read_packet (max_size,
+                           [completion = std::move (completion)] (auto error, auto bytes, auto) {
+                               completion (error, std::move (bytes));
+                           });
     }
 
     void async_read_packet (std::size_t, packet_read_completion_t completion) override
@@ -321,14 +327,15 @@ class quic_connection_t final : public stream_connection_t
         });
     }
 
-    boost::system::error_code send_unreliable (
-      std::uint8_t channel, std::uint16_t generation, std::uint16_t header_size,
-      std::span<const std::uint8_t> body) override
+    boost::system::error_code send_unreliable (std::uint8_t channel,
+                                               std::uint16_t generation,
+                                               std::uint16_t header_size,
+                                               std::span<const std::uint8_t> body) override
     {
         if (auto *client = _waiter->handle ()) {
             // Native submission checks both 890 bytes and the current path limit.
             if (zlink_quic_client_send_unreliable (client, channel, generation, header_size,
-                                                  body.data (), body.size ())
+                                                   body.data (), body.size ())
                 == ZLINK_QUIC_SUBMIT_OK)
                 return {};
             return native_error ();
@@ -341,9 +348,8 @@ class quic_connection_t final : public stream_connection_t
         auto error = _waiter->close ();
         // Close may precede the first read request after connection handoff.
         if (auto owner = std::static_pointer_cast<quic_connection_t> (weak_from_this ().lock ()))
-            boost::asio::post (_waiter->strand (), [owner = std::move (owner)] {
-                owner->cancel_pending_write ();
-            });
+            boost::asio::post (_waiter->strand (),
+                               [owner = std::move (owner)] { owner->cancel_pending_write (); });
         return error;
     }
 
@@ -400,7 +406,8 @@ class quic_connection_t final : public stream_connection_t
             write.completion (boost::asio::error::operation_aborted);
             return;
         }
-        const auto result = zlink_quic_client_send (client, write.bytes.data (), write.bytes.size ());
+        const auto result =
+          zlink_quic_client_send (client, write.bytes.data (), write.bytes.size ());
         if (result == ZLINK_QUIC_SEND_BUSY)
             _pending_write = std::move (write);
         else
@@ -462,8 +469,7 @@ quic_failure_t classify_quic_failure (int reason) noexcept
     const auto &mapping = reason_for (reason);
     // UDP draft §7(2). The connect attempt retains this classification for S4.
     const bool eligible = reason != ZLINK_QUIC_CERT_VERIFY_FAILED
-                          && reason != ZLINK_QUIC_ALPN_MISMATCH
-                          && reason != ZLINK_QUIC_NO_DATAGRAM
+                          && reason != ZLINK_QUIC_ALPN_MISMATCH && reason != ZLINK_QUIC_NO_DATAGRAM
                           && reason != ZLINK_QUIC_REFUSED;
     return {mapping.connect_error, mapping.connect_close, mapping.connected_close, eligible};
 }

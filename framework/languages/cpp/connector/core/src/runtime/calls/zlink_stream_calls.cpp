@@ -370,12 +370,11 @@ decode_packet (connector_state_t &state,
     if (header.actor_slot || received_generation) {
         std::lock_guard<std::mutex> lock (state.lifecycle_mutex);
         const auto end = state.actors_by_slot.end ();
-        const auto actor = header.actor_slot
-                             ? std::find_if (state.actors_by_slot.begin (), end,
-                                             [&] (const auto &entry) {
-                                                 return entry.slot == *header.actor_slot;
-                                             })
-                             : end;
+        const auto actor =
+          header.actor_slot
+            ? std::find_if (state.actors_by_slot.begin (), end,
+                            [&] (const auto &entry) { return entry.slot == *header.actor_slot; })
+            : end;
         if (received_generation) {
             const bool current = header.actor_slot
                                    ? *received_generation != 0 && actor != end
@@ -680,19 +679,18 @@ take_matching_queued_packet (connector_state_t &state,
     return matched;
 }
 
-std::optional<result_t<inbound_frame_t>> try_take_inbound_frame (connector_state_t &state,
-                                                                 const std::vector<std::uint8_t> &buffer,
-                                                                 std::size_t &consumed)
+std::optional<result_t<inbound_frame_t>> try_take_inbound_frame (
+  connector_state_t &state, const std::vector<std::uint8_t> &buffer, std::size_t &consumed)
 {
     if (buffer.size () - consumed < frame_codec_t::prefix_size) {
         return std::nullopt;
     }
-    const auto header_size = static_cast<std::size_t> ((buffer[consumed] << 8) | buffer[consumed + 1]);
-    const auto payload_size =
-      (static_cast<std::size_t> (buffer[consumed + 2]) << 24)
-      | (static_cast<std::size_t> (buffer[consumed + 3]) << 16)
-      | (static_cast<std::size_t> (buffer[consumed + 4]) << 8)
-      | static_cast<std::size_t> (buffer[consumed + 5]);
+    const auto header_size =
+      static_cast<std::size_t> ((buffer[consumed] << 8) | buffer[consumed + 1]);
+    const auto payload_size = (static_cast<std::size_t> (buffer[consumed + 2]) << 24)
+                              | (static_cast<std::size_t> (buffer[consumed + 3]) << 16)
+                              | (static_cast<std::size_t> (buffer[consumed + 4]) << 8)
+                              | static_cast<std::size_t> (buffer[consumed + 5]);
     const auto payload_offset = frame_codec_t::prefix_size + header_size;
     const auto available = buffer.size () - consumed;
     if (available < payload_offset || available - payload_offset < payload_size) {
@@ -1271,7 +1269,8 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
         }
         // A DATAGRAM is already a complete PACKET and uses its own buffer.
         if (!datagram_generation) {
-            state->inbound_buffer.insert (state->inbound_buffer.end (), bytes.begin (), bytes.end ());
+            state->inbound_buffer.insert (state->inbound_buffer.end (), bytes.begin (),
+                                          bytes.end ());
         }
         auto &inbound = datagram_generation ? bytes : state->inbound_buffer;
         state->state_changed.notify_all ();
@@ -1311,14 +1310,15 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
             if (datagram_generation
                 && (header.kind != message_kind_t::send
                     || has_flag (header.flags, header_flags_t::payload_compressed)
-                    || header.name.starts_with (zlink::detail::stream_wire::reserved_packet_name_prefix))) {
+                    || header.name.starts_with (
+                      zlink::detail::stream_wire::reserved_packet_name_prefix))) {
                 continue;
             }
             const auto attempt = header.request_seq.value_or (0);
-            const auto push = header.kind == message_kind_t::send && !datagram_generation
-                                && !header.unreliable
-                                ? admission_push_kind (header.name)
-                                : std::nullopt;
+            const auto push =
+              header.kind == message_kind_t::send && !datagram_generation && !header.unreliable
+                ? admission_push_kind (header.name)
+                : std::nullopt;
             const bool reply =
               header.kind == message_kind_t::response || header.kind == message_kind_t::error;
             const bool enqueue_reply =
@@ -1483,7 +1483,8 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
             }
         }
         if (!datagram_generation) {
-            inbound.erase (inbound.begin (), inbound.begin () + static_cast<std::ptrdiff_t> (consumed));
+            inbound.erase (inbound.begin (),
+                           inbound.begin () + static_cast<std::ptrdiff_t> (consumed));
         }
         reschedule =
           is_transport_connected (*state) && !state->close_requested.load () && !transport_error;
@@ -1575,9 +1576,9 @@ void schedule_request_pump (std::shared_ptr<connector_state_t> state)
     }
     trace_connector_write (*state, "read-start", [] { return std::string (); });
     connection->async_read_packet (
-      transport_read_chunk_size, [state, connection] (boost::system::error_code error,
-                                                      std::vector<std::uint8_t> bytes,
-                                                      std::optional<std::uint16_t> generation) {
+      transport_read_chunk_size,
+      [state, connection] (boost::system::error_code error, std::vector<std::uint8_t> bytes,
+                           std::optional<std::uint16_t> generation) {
           trace_connector_write (*state, "read-completion", [&] {
               return std::string (error ? "result=failure error=" + error.message ()
                                         : "result=success bytes=" + std::to_string (bytes.size ()));
@@ -1798,12 +1799,12 @@ void start_next_async_write (std::shared_ptr<connector_state_t> state)
                     // QUIC may reject a write while its terminal receive event
                     // is queued. The read pump owns the native close reason.
                     const auto ended = state->close_requested.load ()
-                                       || error == boost::system::errc::make_error_code (
-                                         boost::system::errc::not_connected);
+                                       || error
+                                            == boost::system::errc::make_error_code (
+                                              boost::system::errc::not_connected);
                     finish_async_write (state, write_id, connection,
-                                        result_t<void>::failure (ended
-                                                                   ? error_code_t::disconnected
-                                                                   : error_code_t::send_failed,
+                                        result_t<void>::failure (ended ? error_code_t::disconnected
+                                                                       : error_code_t::send_failed,
                                                                  state->close_requested.load ()
                                                                    ? "stream connector is closed"
                                                                    : error.message ()));
@@ -2039,9 +2040,9 @@ result_t<void> send_unreliable (connector_state_t &state,
         connection = state.connection;
         if (binding) {
             std::lock_guard<std::mutex> lifecycle (state.lifecycle_mutex);
-            const auto actor = std::find_if (
-              state.actors_by_slot.begin (), state.actors_by_slot.end (),
-              [&] (const auto &entry) { return entry.slot == binding->slot; });
+            const auto actor =
+              std::find_if (state.actors_by_slot.begin (), state.actors_by_slot.end (),
+                            [&] (const auto &entry) { return entry.slot == binding->slot; });
             if (actor == state.actors_by_slot.end () || actor->binding_generation == 0) {
                 return result_t<void>::failure (error_code_t::validation_failed,
                                                 "Actor binding generation is not available.");
@@ -2058,7 +2059,8 @@ result_t<void> send_unreliable (connector_state_t &state,
     const auto error = connection->send_unreliable (channel, generation, header_size, body);
     if (!error)
         return result_t<void>::success ();
-    if (error == boost::system::errc::message_size || error == boost::system::errc::invalid_argument)
+    if (error == boost::system::errc::message_size
+        || error == boost::system::errc::invalid_argument)
         return result_t<void>::failure (error_code_t::validation_failed, error.message ());
     if (error == boost::system::errc::not_connected)
         return result_t<void>::failure (error_code_t::disconnected, error.message ());
