@@ -16,7 +16,9 @@
 set -euo pipefail
 
 GJF_VERSION=1.36.1
+GJF_SHA256=25b400f003089d23cc5320cdaf1a16cabee19b8aa3434d0ff021b3d9f42154b4
 KTFMT_VERSION=0.54
+KTFMT_SHA256=5e7eb28a0b2006d1cefbc9213bfc73a8191ec2f85d639ec4fc4ec0cd04212e82
 CLANG_FORMAT_MAJOR=18
 
 Z=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -107,12 +109,20 @@ sources() { # <lang> <suffix>...
     find "${SOURCE_ROOTS[@]}" "${SOURCE_EXCLUDES[@]}" -type f \( "${names[@]}" \) -print
 }
 
-fetch_jar() { # <name> <url> -> path
-    local name=$1 url=$2 path="$CACHE/$1"
+fetch_jar() { # <name> <url> <sha256> -> path
+    local name=$1 url=$2 sha256=$3 path="$CACHE/$1" tmp="$CACHE/$1.tmp"
     if [ ! -s "$path" ]; then
         mkdir -p "$CACHE"
-        curl -fsSL -o "$path.tmp" "$url" || die "cannot download $name"
-        mv "$path.tmp" "$path"
+        curl -fsSL -o "$tmp" "$url" || { rm -f "$tmp"; echo "format: cannot download $name from $url" >&2; return 1; }
+        if ! printf '%s  %s\n' "$sha256" "$tmp" | sha256sum --check --status; then
+            rm -f "$tmp"
+            echo "format: SHA-256 mismatch for downloaded $name" >&2
+            return 1
+        fi
+        mv "$tmp" "$path"
+    elif ! printf '%s  %s\n' "$sha256" "$path" | sha256sum --check --status; then
+        echo "format: SHA-256 mismatch for cached $name" >&2
+        return 1
     fi
     printf '%s\n' "$path"
 }
@@ -149,9 +159,9 @@ format_node() {
 format_java() {
     local gjf ktfmt
     gjf=$(fetch_jar "google-java-format-$GJF_VERSION.jar" \
-        "https://repo1.maven.org/maven2/com/google/googlejavaformat/google-java-format/$GJF_VERSION/google-java-format-$GJF_VERSION-all-deps.jar")
+        "https://repo.maven.apache.org/maven2/com/google/googlejavaformat/google-java-format/$GJF_VERSION/google-java-format-$GJF_VERSION-all-deps.jar" "$GJF_SHA256") || return 1
     ktfmt=$(fetch_jar "ktfmt-$KTFMT_VERSION.jar" \
-        "https://repo1.maven.org/maven2/com/facebook/ktfmt/$KTFMT_VERSION/ktfmt-$KTFMT_VERSION-jar-with-dependencies.jar")
+        "https://repo.maven.apache.org/maven2/com/facebook/ktfmt/$KTFMT_VERSION/ktfmt-$KTFMT_VERSION-jar-with-dependencies.jar" "$KTFMT_SHA256") || return 1
     local gjf_mode=(--replace) ktfmt_mode=()
     if ((CHECK)); then gjf_mode=(--dry-run --set-exit-if-changed); ktfmt_mode=(--dry-run --set-exit-if-changed); fi
     #  Called from an `||` list, so `set -e` is off in here: both runs report explicitly.

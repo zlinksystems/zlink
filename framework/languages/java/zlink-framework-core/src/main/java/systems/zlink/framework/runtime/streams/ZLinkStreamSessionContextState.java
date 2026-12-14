@@ -33,7 +33,9 @@ import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamCompressionCodec;
 
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -349,7 +351,7 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
         ZLinkSessionDispatchContext dispatch =
                 new ZLinkSessionDispatchContext(
                         header.name(),
-                        header.metadata(),
+                        applicationMetadataSnapshot(header.metadata()),
                         header.requestSequence().isPresent(),
                         boundActor.orElse(null));
         if (authenticationDispatch && connectTokens != null) connectTokens.begin(header);
@@ -375,6 +377,15 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
                     completeDispatch(header, error, result);
                 });
         return result;
+    }
+
+    private static Map<String, String> applicationMetadataSnapshot(Map<String, String> metadata) {
+        Map<String, String> application = new HashMap<>();
+        metadata.forEach(
+                (key, value) -> {
+                    if (!ZLinkReservedMetadataKey.isReserved(key)) application.put(key, value);
+                });
+        return application;
     }
 
     private CompletionStage<Void> rejectStaleActorSlot(ZLinkStreamHeader header) {
