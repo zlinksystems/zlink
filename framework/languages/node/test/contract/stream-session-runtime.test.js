@@ -26,6 +26,7 @@ test.after(() => observation.close());
 
 const zlink = require('@zlink-systems/zlink');
 const connector = require('../../packages/stream-connector/dist');
+const wire = require('@zlink-systems/stream-wire');
 const protocolCodecs = require('./helpers/stream-protocol-codecs');
 const framework = require('../../packages/framework/dist/internal');
 const {
@@ -603,6 +604,43 @@ test('stream session node runtime dispatches framed packets through one session 
     ['dispatch', 'Ready', 'one'],
     ['dispatch', 'Move', 'two'],
     ['disconnected', 'session-a']
+  ]);
+});
+
+test('reserved STREAM metadata reaches the handler only as an application snapshot', async (t) => {
+  const socket = new FakeStreamSocket();
+  let resolveDispatch;
+  const dispatched = new Promise(resolve => { resolveDispatch = resolve; });
+  let snapshot;
+  const runtime = createStreamRuntime({
+    socket,
+    sessionFactory(context) {
+      return {
+        context,
+        async onDispatch(dispatch) {
+          snapshot = dispatch.metadata;
+          resolveDispatch();
+        }
+      };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('metadata-session', 'tcp://local', 'tcp://remote');
+  socket.emitPacket('metadata-session', fakeHeader({
+    name: 'Metadata',
+    metadata: new Map([
+      ['__zlink.a', 'internal'],
+      ['$zlink.b', 'control'],
+      ['zlink.x', 'application'],
+      ['__zlinkx', 'application']
+    ])
+  }), fakeJsonMessage('payload'));
+
+  await dispatched;
+  assert.deepEqual([...snapshot], [
+    ['zlink.x', 'application'],
+    ['__zlinkx', 'application']
   ]);
 });
 
@@ -4113,7 +4151,12 @@ for (const { name, given, steps, expectedEffectiveLimit } of loginAdmission.serv
             assert.equal(header.kind, connector.ZlinkStreamMessageKind[expected.kind]);
             assert.equal(header.name, expected.packetName);
             assert.equal(String(header.requestSeq), expected.requestSeq);
-            assert.deepEqual(Object.fromEntries(header.metadata), expected.metadata);
+            const rawFrame = streamProtocol.decodeStreamFrame(sent.bytes ?? sent.payload.data());
+            assert.deepEqual(
+              Object.fromEntries(wire.decodeStreamWireHeader(rawFrame.header).metadata),
+              expected.metadata
+            );
+            assert.deepEqual(Object.fromEntries(header.metadata), {});
             assert.deepEqual(JSON.parse(Buffer.from(payload).toString()), expected.body);
             assert.equal(socket.disconnects.includes(step.sessionId), expected.connectionClosed);
             assert.equal(sessions.includes(step.sessionId), false);
