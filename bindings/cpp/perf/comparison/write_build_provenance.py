@@ -3,15 +3,23 @@
 import hashlib
 import json
 from pathlib import Path
-import subprocess
 import sys
+import subprocess
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "bindings/perf/comparison"))
+from provenance import source_state, runtime_hashes
 
 
 binary = Path(sys.argv[1]).resolve(strict=True)
-source_root = Path(sys.argv[2]).resolve(strict=True)
-commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source_root, text=True).strip()
-dirty = bool(subprocess.check_output(
-    ["git", "status", "--porcelain", "--untracked-files=all"], cwd=source_root))
-record = {"sourceCommit": commit, "sourceDirty": dirty,
-          "binarySha256": hashlib.sha256(binary.read_bytes()).hexdigest()}
+runtime_files = [binary]
+if len(sys.argv) == 2:
+    library = next(
+        Path(line.split("=>", 1)[1].split("(", 1)[0].strip())
+        for line in subprocess.check_output(["ldd", str(binary)], text=True).splitlines()
+        if "libzlink.so.0 =>" in line)
+    runtime_files.append(library)
+elif sys.argv[2] != "--peer":
+    raise ValueError("unknown provenance target")
+record = {**source_state(),
+          "binarySha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+          "runtimeSha256": runtime_hashes(runtime_files)}
 binary.with_name(binary.name + ".build.json").write_text(json.dumps(record) + "\n")
