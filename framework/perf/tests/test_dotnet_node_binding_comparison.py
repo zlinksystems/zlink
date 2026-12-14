@@ -84,6 +84,7 @@ class BindingComparisonTests(unittest.TestCase):
                                                     "concurrency": 2, "peakInFlight": 2,
                                                     "warmupSeconds": 2, "durationSeconds": 5,
                                                     "completed": 25, "errors": 0,
+                                                    "loadedAddonFile": str(binary),
                                                     "completionBoundary": "send-admission" if mode == "send" else "typed-echo"}))
                     result = driver.result_from_artifact(args, ["comparison"], artifact)
                     output.write_text(json.dumps(result))

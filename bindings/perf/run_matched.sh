@@ -15,7 +15,7 @@ if [[ $language == dotnet ]]; then
   sidecar="$binary.dll.build.json"
 else
   binary="$(command -v node)"
-  sidecar="$root/bindings/node/build/Release/zlink.node.build.json"
+  sidecar="$root/bindings/node/build/Release/comparison.build.json"
 fi
 
 taskset -c 8-31 nice -n 10 python3 "$root/bindings/perf/build_comparison.py" "$language"

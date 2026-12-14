@@ -60,6 +60,8 @@ def result_from_artifact(args, command, artifact):
         "sourceDirty": build["sourceDirty"],
     }
     if args.language == "node":
+        if Path(observation["loadedAddonFile"]).resolve() != binary:
+            raise ValueError("Node loaded addon differs from build provenance")
         script = root / "bindings/node/perf/comparison/client.js"
         script_sha = hashlib.sha256(script.read_bytes()).hexdigest()
         if script_sha != build["clientScriptSha256"]:

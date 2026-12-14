@@ -164,7 +164,8 @@ async function run(mode, size, concurrency, warmupSeconds, durationSeconds) {
       mode, payloadSize: size, concurrency, warmupSeconds, durationSeconds,
       completed, warmupCompleted, errors: 0,
       completionBoundary: mode === 'send' ? 'send-admission' : 'typed-echo',
-      peakInFlight
+      peakInFlight,
+      loadedAddonFile: Object.keys(require.cache).find((file) => file.endsWith('/zlink.node'))
     };
   } finally {
     packet.close();

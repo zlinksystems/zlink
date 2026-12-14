@@ -22,7 +22,13 @@ def main():
                        cwd=ROOT / "bindings/node", check=True)
         subprocess.run(["npm", "run", "rebuild-native"],
                        cwd=ROOT / "bindings/node", check=True)
-        binary = ROOT / "bindings/node/build/Release/zlink.node"
+        loaded = subprocess.check_output(
+            ["node", "-e", "require('./bindings/node/dist/index.js');"
+             "console.log(Object.keys(require.cache).find(p => p.endsWith('/zlink.node')))"],
+            cwd=ROOT, text=True).strip()
+        binary = Path(loaded)
+        if not binary.is_file():
+            raise RuntimeError("Node binding did not report a loaded native addon")
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"],
                                      cwd=ROOT, text=True).strip()
     dirty = bool(subprocess.check_output(
@@ -34,7 +40,8 @@ def main():
     if args.language == "node":
         script = ROOT / "bindings/node/perf/comparison/client.js"
         record["clientScriptSha256"] = hashlib.sha256(script.read_bytes()).hexdigest()
-    sidecar = binary.with_name(binary.name + ".build.json")
+    sidecar = (binary.with_name(binary.name + ".build.json") if args.language == "dotnet"
+               else ROOT / "bindings/node/build/Release/comparison.build.json")
     sidecar.write_text(json.dumps(record, indent=2) + "\n")
     print(sidecar)
 
