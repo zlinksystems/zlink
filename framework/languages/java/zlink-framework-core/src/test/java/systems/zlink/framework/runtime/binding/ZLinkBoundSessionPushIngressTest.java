@@ -91,6 +91,7 @@ final class ZLinkBoundSessionPushIngressTest {
                     .setPayloadDescriptor(golden.getBoundSessionSend().getPayloadDescriptor());
             assertArrayEquals(head, wireHead.build().toByteArray());
             var encoded = ZLinkRouteMeshApplicationWire.bytes(record, List.of(frame));
+            assertArrayEquals(multipartHead(head), encoded.getFirst());
             assertArrayEquals(payload.payload(), encoded.getLast());
         }
     }
@@ -99,7 +100,7 @@ final class ZLinkBoundSessionPushIngressTest {
     @org.junit.jupiter.params.provider.MethodSource("malformedGoldenHeads")
     void malformedGoldenHeadReportsOneProtocolError(String name, byte[] head) throws Exception {
         try (var frame = streamFrame(false)) {
-            assertOneProtocolError(head, List.of(frame));
+            assertOneProtocolError(asSentHead(head), List.of(frame));
         }
     }
 
@@ -346,6 +347,22 @@ final class ZLinkBoundSessionPushIngressTest {
             case 255 -> "unreliableChannel255";
             default -> throw new AssertionError("Unknown golden channel " + channel);
         };
+    }
+
+    // A reject head that is itself a canonical record differs from a sent one only by its
+    // golden payload descriptor; give it the multipart descriptor this test's STREAM payload
+    // uses, so the case fails for the field it names. Byte-level rejects (trailing bytes) stay
+    // as they are.
+    private static byte[] asSentHead(byte[] golden) {
+        ServiceRecord parsed;
+        try {
+            parsed = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(golden));
+        } catch (RuntimeException unparsable) {
+            return golden;
+        }
+        return java.util.Arrays.equals(parsed.toByteArray(), golden)
+                ? multipartHead(golden)
+                : golden;
     }
 
     private static byte[] multipartHead(byte[] golden) {
