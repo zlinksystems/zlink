@@ -452,10 +452,11 @@ class HarnessContractTest {
         assertEquals("1", snapshot.metrics.get("messages.inflightAtEnd"));
     }
 
-    @Test
-    void aLateTerminalLeavesTheSealedResultUnchanged() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"stream-clientserver-comparison", "channel-echo-only"})
+    void aLateTerminalLeavesTheSealedResultUnchanged(String scenario) throws Exception {
         Measurement measurement = new Measurement(
-                config("java", 0, 1, 1, .05, "stream-clientserver-comparison"), true);
+                config("java", 0, 1, 1, .05, scenario), true);
         measurement.start(trigger(measurement, "warmup", "0"), null);
         measurement.phaseTask().get(5, TimeUnit.SECONDS);
         assertTrue(measurement.reset(reset(measurement, "1"), null).ok());
@@ -476,6 +477,7 @@ class HarnessContractTest {
         assertEquals(
                 sealed.metrics.get("messages.inflightAtEnd"),
                 after.metrics.get("messages.inflightAtEnd"));
+        assertEquals("1", sealed.metrics.get("load.inflight.max"));
         double mean = (Double) sealed.metrics.get("load.inflight.mean");
         assertTrue(mean > 0 && mean <= 1);
         assertEquals(mean, after.metrics.get("load.inflight.mean"));

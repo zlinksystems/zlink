@@ -57,7 +57,6 @@ public final class Measurement {
     private final List<Object> errors = new ArrayList<>();
     private final List<Object> publicStateSamples = new ArrayList<>();
     private final Map<String, Long> directional = new HashMap<>();
-    private final boolean trackInflightMean;
     private long maxInflight;
     private double inflightArea;
     private long lastInflightChange;
@@ -94,7 +93,6 @@ public final class Measurement {
 
     public Measurement(RoleConfig config, boolean primary) {
         this.config = config;
-        trackInflightMean = "stream-clientserver-comparison".equals(config.scenario());
         this.primary = primary;
         this.pattern = new PayloadPattern(config.workload().payloadSize());
     }
@@ -570,9 +568,7 @@ public final class Measurement {
         CompletableFuture<Void> drained = null;
         boolean counted = false;
         synchronized (gate) {
-            if (trackInflightMean) {
-                advanceInflightArea(PerfClock.now());
-            }
+            advanceInflightArea(PerfClock.now());
             outstandingOperations--;
             if (isDrained()) {
                 drained = operationsDrained;
@@ -595,7 +591,6 @@ public final class Measurement {
     }
 
     private void advanceInflightArea(long now) {
-        if (!trackInflightMean) return;
         long until = Math.min(now, end);
         inflightArea += (double) outstandingOperations * (until - Math.max(start, lastInflightChange));
         lastInflightChange = until;
@@ -819,13 +814,23 @@ public final class Measurement {
                                     + " based.");
                 }
             }
-            if (primary && trackInflightMean && end > start) {
+            if (primary && end > start) {
                 long until = Math.max(start, Math.min(PerfClock.now(), end));
                 double area =
                         inflightArea
                                 + (double) outstandingOperations
                                         * (until - Math.max(start, lastInflightChange));
                 metrics.put("load.inflight.mean", area / (end - start));
+            } else {
+                MetricCatalog.nullValue(
+                        metrics,
+                        reasons,
+                        "metrics",
+                        "load.inflight.mean",
+                        primary ? "PHASE_NOT_STARTED" : "NOT_APPLICABLE",
+                        primary
+                                ? "No positive measurement window is available."
+                                : "This process has no applicable source load observation.");
             }
             for (String direction : List.of("request", "send", "reply", "event")) {
                 long count = get(directional, direction);

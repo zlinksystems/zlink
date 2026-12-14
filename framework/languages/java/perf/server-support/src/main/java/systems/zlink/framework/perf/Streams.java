@@ -52,9 +52,8 @@ public final class Streams {
             Measurement measurement,
             IntFunction<Optional<CompletionLoop.Iteration<T>>> next) {
         CompletableFuture<Void> done = new CompletableFuture<>();
-        boolean waitForCompletion = "stream-clientserver-comparison".equals(config.scenario())
-                && "request".equals(config.mode());
-        CompletionLoop.runRequests(done, config.workload().logicalStreams(), next, waitForCompletion);
+        CompletionLoop.runRequests(
+                done, config.workload().logicalStreams(), next, config.waitForRequestCompletion());
         return done.thenCompose(ignored -> measurement.operationsDrained());
     }
 }
