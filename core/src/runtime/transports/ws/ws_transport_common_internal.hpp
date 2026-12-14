@@ -118,8 +118,9 @@ inline bool read_message_binary (const std::shared_ptr<connection_t> &connection
     return !connection_ || connection_->read_message_state.is_binary ();
 }
 
-// Bound consecutive WS read deliveries before posting to the owning context
-// so queued work can run between groups. The first delivery counts toward it.
+// Group immediate WS read deliveries to reduce context posts. The first
+// delivery counts toward the group. The I/O poller owns Core timer and
+// mailbox progress at the Asio handler boundary.
 constexpr std::size_t read_completion_quantum = 32;
 
 struct read_result_t

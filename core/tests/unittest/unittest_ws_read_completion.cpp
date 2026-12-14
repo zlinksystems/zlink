@@ -10,7 +10,10 @@
 
 #if defined ZLINK_IOTHREAD_POLLER_USE_ASIO && defined ZLINK_HAVE_ASIO_WS
 
+#include "core/ctx.hpp"
 #include "core/i_poll_events.hpp"
+#include "core/io_thread.hpp"
+#include "core/object.hpp"
 #include "engine/asio/asio_poller.hpp"
 #include "engine/asio/i_asio_transport.hpp"
 
@@ -20,10 +23,12 @@
 #include "../certs/test_certs.hpp"
 #endif
 
+#include <chrono>
 #include <cstdio>
 #include <functional>
 #include <future>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -395,86 +400,207 @@ void connect_pair (common::socket_t &receiver_, common::socket_t &sender_,
 
 struct timer_event_t : zlink::i_poll_events
 {
-    explicit timer_event_t (std::function<void ()> fire_) : fire (std::move (fire_)) {}
     void in_event () override {}
     void out_event () override {}
-    void timer_event (int) override { fire (); }
-    std::function<void ()> fire;
+    void timer_event (int id_) override { fire (id_); }
+    std::function<void (int)> fire;
 };
+
+struct mailbox_probe_t : zlink::object_t
+{
+    mailbox_probe_t (zlink::ctx_t *ctx_, uint32_t tid_) : object_t (ctx_, tid_) {}
+
+    void process_term (int linger_) override { observe (linger_); }
+
+    std::function<void (int)> observe;
+};
+
+void await_poller_observation (std::future<void> &observation_, const char *stage_)
+{
+    if (observation_.wait_for (std::chrono::seconds (5)) != std::future_status::ready) {
+        std::fprintf (stderr, "Poller watchdog waiting for %s\n", stage_);
+        std::abort ();
+    }
+}
 
 void test_peer_read_and_core_timer_delay ()
 {
-    zlink::thread_ctx_t thread_ctx;
-    zlink::asio_poller_t poller (thread_ctx);
-    auto &io = poller.get_io_context ();
-    auto connection = std::make_shared<scripted_connection_t> (io);
-    connection->accept ();
-    auto &lower = connection->stream.next_layer ();
-    // More than three turns at every candidate q, with finite ready input.
+    void *ctx_handle = zlink_ctx_new ();
+    TEST_ASSERT_NOT_NULL (ctx_handle);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_ctx_set (ctx_handle, ZLINK_IO_THREADS, 1));
+    void *socket = zlink_socket (ctx_handle, ZLINK_SOCKET_PAIR);
+    TEST_ASSERT_NOT_NULL (socket);
+    auto *ctx = static_cast<zlink::ctx_t *> (ctx_handle);
+    auto *io_thread = ctx->choose_io_thread (0);
+    TEST_ASSERT_NOT_NULL (io_thread);
+    auto &poller = *io_thread->get_poller ();
+    auto &io = io_thread->get_io_context ();
+    mailbox_probe_t destination (ctx, io_thread->get_tid ());
+
+    // Each scripted lower read is already available when Beast requests it.
     const size_t total = 512;
     const size_t frames_per_read = 128;
-    for (size_t offset = 0; offset < total; offset += frames_per_read)
-        lower.input.push_back (binary_frames (frames_per_read, offset));
+    const int token = 0x29;
+    size_t at_peer = 0, at_timer = 0, at_mailbox = 0, read_count = 0;
+    unsigned timer_calls = 0, mailbox_calls = 0;
+    bool peer_ok = false, binary_and_ordered = false, mailbox_ok = false;
+    {
+        auto connection = std::make_shared<scripted_connection_t> (io);
+        connection->accept ();
+        auto &lower = connection->stream.next_layer ();
+        for (size_t offset = 0; offset < total; offset += frames_per_read)
+            lower.input.push_back (binary_frames (frames_per_read, offset));
 
-    common::socket_t peer (io), sender (io);
-    connect_pair (peer, sender, io);
-    reader_t<scripted_connection_t> reader (connection);
-    reader.target = total;
-    unsigned char sent = 0x5a, received = 0;
-    size_t at_peer = 0, at_timer = 0;
-    bool peer_done = false, timer_done = false, peer_ok = false;
-    auto done = std::make_shared<std::promise<void>> ();
-    auto finished = done->get_future ();
-    auto finish = [&] {
-        if (peer_done && timer_done && !reader.pending
-            && (reader.count == total || reader.error)) {
-            // Complete the observation after the last callback has unwound.
-            net::post (io, [&poller, done] {
-                poller.stop ();
-                done->set_value ();
-            });
-        }
-    };
-    timer_event_t timer ([&] {
-        at_timer = reader.count;
-        timer_done = true;
-        finish ();
-    });
-
-    reader.on_completion = [&] {
-        if (reader.count == 1 && !reader.error) {
-            poller.add_timer (0, &timer, 1);
-            peer.async_read_some (net::buffer (&received, 1),
-                                  [&] (const error_t &ec_, size_t n_) {
-                                      at_peer = reader.count;
-                                      peer_ok = !ec_ && n_ == 1 && received == sent;
-                                      peer_done = true;
-                                      finish ();
-                                  });
-            error_t send_error;
-            sender.write_some (net::buffer (&sent, 1), send_error);
-            if (send_error) {
-                error_t ignored;
-                peer.cancel (ignored);
+        common::socket_t peer (io), sender (io);
+        connect_pair (peer, sender, io);
+        reader_t<scripted_connection_t> reader (connection);
+        reader.target = total;
+        unsigned char sent = 0x5a, received = 0;
+        std::thread::id ws_thread;
+        std::promise<void> first_read, command_sent;
+        auto first = first_read.get_future ();
+        auto submitted = command_sent.get_future ();
+        auto done = std::make_shared<std::promise<void>> ();
+        auto finished = done->get_future ();
+        bool peer_done = false;
+        auto finish = [&] {
+            if (peer_done && timer_calls && mailbox_calls && !reader.pending
+                && (reader.count == total || reader.error)) {
+                // Observe the result after the final completion returns.
+                net::post (io, [done] { done->set_value (); });
             }
-        }
-        finish ();
-    };
+        };
+        timer_event_t timer;
+        timer.fire = [&] (int) {
+            if (++timer_calls == 1) {
+                at_timer = reader.count;
+                finish ();
+            }
+        };
+        destination.observe = [&] (int linger_) {
+            if (++mailbox_calls == 1) {
+                at_mailbox = reader.count;
+                mailbox_ok = linger_ == token && std::this_thread::get_id () == ws_thread;
+                finish ();
+            }
+        };
 
-    reader.read ();
-    poller.start ();
-    finished.wait ();
+        reader.on_completion = [&] {
+            if (reader.count == 1 && !reader.error) {
+                ws_thread = std::this_thread::get_id ();
+                poller.add_timer (0, &timer, 1);
+                first_read.set_value ();
+                submitted.wait ();
 
-    const size_t q = common::read_completion_quantum;
-    std::printf ("WS read delay: q=%zu peer_after=%zu core_timer_after=%zu total=%zu\n",
-                 q, at_peer - 1, at_timer - 1, reader.count);
+                peer.async_read_some (net::buffer (&received, 1),
+                                      [&] (const error_t &ec_, size_t n_) {
+                                          at_peer = reader.count;
+                                          peer_ok = !ec_ && n_ == 1 && received == sent;
+                                          peer_done = true;
+                                          finish ();
+                                      });
+                error_t send_error;
+                sender.write_some (net::buffer (&sent, 1), send_error);
+                if (send_error) {
+                    error_t ignored;
+                    peer.cancel (ignored);
+                }
+            }
+            finish ();
+        };
+
+        net::post (io, [&] { reader.read (); });
+        await_poller_observation (first, "the first WS frame");
+        zlink::command_t command = {};
+        command.destination = &destination;
+        command.type = zlink::command_t::term;
+        command.args.term.linger = token;
+        ctx->send_command (destination.get_tid (), command);
+        command_sent.set_value ();
+        await_poller_observation (finished, "WS, peer, timer and mailbox completion");
+        read_count = reader.count;
+        binary_and_ordered = reader.binary_and_ordered;
+    }
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_close (socket));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_ctx_term (ctx_handle));
+
+    std::printf (
+      "WS read progress: q=%zu peer_after=%zu core_timer_after=%zu mailbox_after=%zu total=%zu\n",
+      common::read_completion_quantum, at_peer - 1, at_timer - 1, at_mailbox - 1, read_count);
     TEST_ASSERT_TRUE (peer_ok);
-    TEST_ASSERT_TRUE (reader.binary_and_ordered);
-    TEST_ASSERT_EQUAL_UINT64 (total, reader.count);
+    TEST_ASSERT_TRUE (binary_and_ordered);
+    TEST_ASSERT_EQUAL_UINT64 (total, read_count);
     TEST_ASSERT_GREATER_OR_EQUAL_UINT64 (1, at_peer);
-    TEST_ASSERT_LESS_OR_EQUAL_UINT64 (2 * q + 1, at_peer);
+    TEST_ASSERT_TRUE (mailbox_ok);
+    TEST_ASSERT_EQUAL_UINT (1, mailbox_calls);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT64 (1, at_mailbox);
+    TEST_ASSERT_LESS_THAN_UINT64_MESSAGE (
+      read_count, at_mailbox, "Mailbox command must run before the last WS read completes");
+    TEST_ASSERT_EQUAL_UINT (1, timer_calls);
     TEST_ASSERT_GREATER_OR_EQUAL_UINT64 (1, at_timer);
-    TEST_ASSERT_LESS_OR_EQUAL_UINT64 (total, at_timer);
+    TEST_ASSERT_LESS_THAN_UINT64_MESSAGE (read_count, at_timer,
+                                          "Core timer must run before the last WS read completes");
+}
+
+void test_core_timer_turns_and_stop ()
+{
+    enum event_t
+    {
+        rearm,
+        other_due,
+        cancelled,
+        asio_turn,
+        future_timer,
+        after_stop,
+        shutdown_drain
+    };
+    constexpr int delay_ms = 25;
+    uint64_t earliest = 0, fired_at = 0;
+    bool woke = false;
+    int rearm_calls = 0;
+    std::vector<int> events;
+    zlink::clock_t clock;
+    zlink::thread_ctx_t thread_ctx;
+    timer_event_t timer;
+    {
+        zlink::asio_poller_t poller (thread_ctx);
+        auto &io = poller.get_io_context ();
+        auto done = std::make_shared<std::promise<void>> ();
+        auto finished = done->get_future ();
+        timer.fire = [&] (int id_) {
+            events.push_back (id_);
+            if (id_ == rearm && ++rearm_calls == 1) {
+                poller.cancel_timer (&timer, cancelled);
+                poller.add_timer (0, &timer, rearm);
+                net::post (io, [&] { events.push_back (asio_turn); });
+            } else if (id_ == future_timer) {
+                fired_at = clock.now_ms ();
+                poller.add_timer (0, &timer, after_stop);
+                net::post (io, [&, done] {
+                    events.push_back (shutdown_drain);
+                    done->set_value ();
+                });
+                poller.stop ();
+            }
+        };
+        net::steady_timer wake (io, std::chrono::milliseconds (10));
+        wake.async_wait ([&] (const error_t &ec_) {
+            woke = !ec_;
+            earliest = clock.now_ms () + delay_ms;
+            poller.add_timer (delay_ms, &timer, future_timer);
+            poller.add_timer (0, &timer, rearm);
+            poller.add_timer (0, &timer, cancelled);
+            poller.add_timer (0, &timer, other_due);
+        });
+        poller.start ();
+        await_poller_observation (finished, "the Core timer stop and shutdown drain");
+    }
+
+    const int expected[] = {rearm, asio_turn, other_due, rearm, future_timer, shutdown_drain};
+    TEST_ASSERT_TRUE (woke);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT64 (earliest, fired_at);
+    TEST_ASSERT_EQUAL_UINT64 (sizeof (expected) / sizeof (expected[0]), events.size ());
+    TEST_ASSERT_EQUAL_INT_ARRAY (expected, events.data (), events.size ());
 }
 
 #if defined ZLINK_HAVE_ASIO_WSS
@@ -547,6 +673,7 @@ int main ()
     RUN_SELECTED (test_pending_lower_read_cancels_after_turn_returns);
     RUN_SELECTED (test_buffered_reads_stop_until_resubmitted);
     RUN_SELECTED (test_peer_read_and_core_timer_delay);
+    RUN_SELECTED (test_core_timer_turns_and_stop);
 #if defined ZLINK_HAVE_ASIO_WSS
     RUN_SELECTED (test_wss_buffered_reads_yield_to_mailbox);
 #endif
