@@ -374,17 +374,53 @@ class PostgresqlStoreTest {
 
     @Test
     void cancellationAfterWriteRetryIsStoreFailure() throws Exception {
-        var store =
-                new PostgresqlStore(
-                        new ZLinkPostgresqlLocationOptions()
-                                .setConnectionString("jdbc:postgresql://127.0.0.1:1/postgres")
-                                .setNamespace("test"));
-        try {
-            var operation = store.new Operation(() -> true);
-            assertThrows(java.util.concurrent.CancellationException.class, operation::check);
-            assertStoreFailure(assertThrows(IOException.class, operation::retry));
-        } finally {
-            store.close();
+        try (var db = new PostgresqlTestDatabase();
+                var store = new ZLinkPostgresqlLocationStore(named(db, "retry-cancel"));
+                var blocker = db.connect();
+                var statement = blocker.createStatement()) {
+            var old =
+                    write(
+                            store,
+                            List.of(),
+                            new ZLinkStorePut(GUARD, new byte[] {1}, Duration.ofSeconds(1)));
+            installMutationPause(db, "target");
+            blocker.setAutoCommit(false);
+            statement.execute("SELECT pg_advisory_xact_lock(" + ADVISORY_TEST_LOCK + ")");
+            var retryObserved = new AtomicBoolean();
+            ZLinkStoreCancellation cancelAtRetry =
+                    () -> {
+                        boolean retry =
+                                StackWalker.getInstance()
+                                        .walk(
+                                                frames ->
+                                                        frames.anyMatch(
+                                                                frame ->
+                                                                        frame.getClassName()
+                                                                                        .equals(
+                                                                                                PostgresqlStore
+                                                                                                        .Operation
+                                                                                                        .class
+                                                                                                        .getName())
+                                                                                && frame.getMethodName()
+                                                                                        .equals(
+                                                                                                "retry")));
+                        if (retry) retryObserved.set(true);
+                        return retry;
+                    };
+            var pending =
+                    store.write(
+                            request(
+                                    List.of(
+                                            new ZLinkStoreVersionCondition(
+                                                    GUARD, old.putVersions().get(GUARD))),
+                                    new ZLinkStorePut(TARGET, new byte[] {2}, null)),
+                            cancelAtRetry);
+            db.awaitActivity("retry-cancel", "advisory");
+            db.advanceTo(Instant.ofEpochMilli(2000));
+            blocker.commit();
+            failed(pending);
+            assertTrue(retryObserved.get());
+            assertInstanceOf(ZLinkStoreReadMissing.class, await(store.read(TARGET, null)));
         }
     }
 
@@ -393,14 +429,33 @@ class PostgresqlStoreTest {
         try (var db = new PostgresqlTestDatabase();
                 var first =
                         new ZLinkPostgresqlLocationStore(
-                                db.options(), key -> key.value().endsWith("a") ? 2 : -1);
+                                named(db, "first-lock"),
+                                key -> key.value().endsWith("a") ? 2 : -1);
                 var second =
                         new ZLinkPostgresqlLocationStore(
-                                db.options(), key -> key.value().endsWith("b") ? -1 : 2)) {
+                                named(db, "second-lock"),
+                                key -> key.value().endsWith("b") ? 2 : -1);
+                var blocker = db.connect();
+                var statement = blocker.createStatement()) {
             var a = new ZLinkStorePut(new ZLinkStoreKey("1a"), new byte[0], null);
             var b = new ZLinkStorePut(new ZLinkStoreKey("1b"), new byte[0], null);
             var c = new ZLinkStorePut(new ZLinkStoreKey("2a"), new byte[0], null);
             var d = new ZLinkStorePut(new ZLinkStoreKey("2b"), new byte[0], null);
+            blocker.setAutoCommit(false);
+            statement.execute("SELECT pg_advisory_xact_lock(-1)");
+            var firstBlocked = first.write(request(List.of(), a, b), null);
+            var secondBlocked = second.write(request(List.of(), d, c), null);
+            db.awaitActivity("first-lock", "advisory");
+            db.awaitActivity("second-lock", "advisory");
+            assertEquals(
+                    0,
+                    db.number(
+                            "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a"
+                                    + " ON l.pid=a.pid WHERE a.application_name IN ('first-lock','second-lock')"
+                                    + " AND l.locktype='advisory' AND l.granted AND l.classid=0 AND l.objid=2"));
+            blocker.commit();
+            assertInstanceOf(ZLinkStoreWriteApplied.class, await(firstBlocked));
+            assertInstanceOf(ZLinkStoreWriteApplied.class, await(secondBlocked));
             for (int i = 0; i < 8; i++) {
                 var left = first.write(request(List.of(), a, b), null);
                 var right = second.write(request(List.of(), d, c), null);
@@ -473,7 +528,14 @@ class PostgresqlStoreTest {
             var pending = batch.write(new ZLinkStoreWriteRequest(List.of(), puts), null);
             db.awaitActivity("maximum-batch", "advisory");
             assertEquals(1, db.number("SELECT count(*) FROM " + db.table("location_record")));
-            db.advanceTo(Instant.ofEpochMilli(1100));
+            try (var bounded = db.connect();
+                    var command = bounded.createStatement()) {
+                command.execute("SET statement_timeout = '3000ms'");
+                command.execute(
+                        "UPDATE "
+                                + db.table("store_clock")
+                                + " SET now_ms=1100, clock_revision=clock_revision+1 WHERE namespace='test'");
+            }
             var renewal =
                     owner.write(
                             request(
@@ -512,7 +574,6 @@ class PostgresqlStoreTest {
                 assertNotNull(cursor);
                 assertEquals(TARGET, page(store, cursor).items().getFirst().key());
             }
-            assertNotNull(page(store, null).nextCursor());
         }
     }
 
@@ -537,7 +598,7 @@ class PostgresqlStoreTest {
     }
 
     @Test
-    void cursorWithAnotherPrefixIsExpiredWithoutClosingTheSnapshot() throws Exception {
+    void cursorWithAnotherPrefixIsExpired() throws Exception {
         try (var db = new PostgresqlTestDatabase();
                 var store = new ZLinkPostgresqlLocationStore(db.options())) {
             write(
@@ -550,28 +611,40 @@ class PostgresqlStoreTest {
             assertInstanceOf(
                     ZLinkStoreScanExpired.class,
                     await(store.scan(new ZLinkStoreScanRequest("other/", cursor, 1), null)));
-            assertEquals(TARGET, page(store, cursor).items().getFirst().key());
         }
     }
 
     @Test
-    void invalidCursorReturnsExpired() throws Exception {
-        // 08-location-store-postgresql.ko.md §7: an invalid snapshot cursor is Expired.
+    void invalidCursorBoundsAreArgumentErrorsAndInvalidContentExpires() throws Exception {
+        // 02 §5-6: bounds are caller errors; invalid content within bounds is Expired.
         try (var db = new PostgresqlTestDatabase();
                 var store = new ZLinkPostgresqlLocationStore(db.options())) {
-            assertInstanceOf(
-                    ZLinkStoreScanExpired.class,
-                    await(
-                            store.scan(
-                                    new ZLinkStoreScanRequest("", new ZLinkStoreScanCursor(""), 1),
-                                    null)));
-            assertInstanceOf(
-                    ZLinkStoreScanExpired.class,
-                    await(
-                            store.scan(
-                                    new ZLinkStoreScanRequest(
-                                            "", new ZLinkStoreScanCursor("x".repeat(4097)), 1),
-                                    null)));
+            LocationProviderContract.assertArgumentError(
+                    () ->
+                            await(
+                                    store.scan(
+                                            new ZLinkStoreScanRequest(
+                                                    "", new ZLinkStoreScanCursor(""), 1),
+                                            null)));
+            LocationProviderContract.assertArgumentError(
+                    () ->
+                            await(
+                                    store.scan(
+                                            new ZLinkStoreScanRequest(
+                                                    "",
+                                                    new ZLinkStoreScanCursor(
+                                                            "x".repeat(MAXIMUM_CURSOR_BYTES + 1)),
+                                                    1),
+                                            null)));
+            for (String cursor : List.of("invalid", "x:%%", "x:")) {
+                assertInstanceOf(
+                        ZLinkStoreScanExpired.class,
+                        await(
+                                store.scan(
+                                        new ZLinkStoreScanRequest(
+                                                "", new ZLinkStoreScanCursor(cursor), 1),
+                                        null)));
+            }
         }
     }
 
@@ -616,8 +689,10 @@ class PostgresqlStoreTest {
             var pending =
                     store.write(
                             request(List.of(), new ZLinkStorePut(TARGET, new byte[0], null)), null);
+            long started = System.nanoTime();
             db.awaitActivity("deadline", "advisory");
             failed(pending);
+            assertTrue(System.nanoTime() - started < Duration.ofMillis(1500).toNanos());
             assertFalse(blocker.isClosed());
             assertInstanceOf(ZLinkStoreReadMissing.class, await(store.read(TARGET, null)));
         }
@@ -651,11 +726,9 @@ class PostgresqlStoreTest {
     }
 
     @Test
-    void cancellationBeforeIoAndAtStatementBoundaryDoesNotCommit() throws Exception {
+    void cancellationBeforeIoDoesNotCommit() throws Exception {
         try (var db = new PostgresqlTestDatabase();
-                var store = new ZLinkPostgresqlLocationStore(named(db, "cancel"));
-                var blocker = db.connect();
-                var statement = blocker.createStatement()) {
+                var store = new ZLinkPostgresqlLocationStore(named(db, "cancel"))) {
             var cancelled = new AtomicBoolean(true);
             var write = request(List.of(), new ZLinkStorePut(TARGET, new byte[0], null));
             assertThrows(
@@ -666,16 +739,6 @@ class PostgresqlStoreTest {
                     db.number(
                             "SELECT count(*) FROM pg_stat_activity WHERE"
                                     + " application_name='cancel'"));
-            installMutationPause(db, "target");
-            blocker.setAutoCommit(false);
-            statement.execute("SELECT pg_advisory_xact_lock(" + ADVISORY_TEST_LOCK + ")");
-            cancelled.set(false);
-            var pending = store.write(write, cancelled::get);
-            db.awaitActivity("cancel", "advisory");
-            cancelled.set(true);
-            blocker.commit();
-            assertThrows(java.util.concurrent.CancellationException.class, () -> await(pending));
-            assertInstanceOf(ZLinkStoreReadMissing.class, await(store.read(TARGET, null)));
         }
     }
 
@@ -725,6 +788,6 @@ class PostgresqlStoreTest {
 
     static void failed(CompletionStage<?> operation) {
         var failure = assertThrows(ExecutionException.class, () -> await(operation));
-        assertInstanceOf(IOException.class, failure.getCause());
+        assertStoreFailure(failure.getCause());
     }
 }

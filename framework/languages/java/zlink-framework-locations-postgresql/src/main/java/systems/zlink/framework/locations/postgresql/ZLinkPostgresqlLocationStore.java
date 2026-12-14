@@ -18,6 +18,8 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import java.util.function.ToLongFunction;
 
 public final class ZLinkPostgresqlLocationStore implements ZLinkLocationStore, AutoCloseable {
@@ -31,8 +33,16 @@ public final class ZLinkPostgresqlLocationStore implements ZLinkLocationStore, A
 
     ZLinkPostgresqlLocationStore(
             ZLinkPostgresqlLocationOptions options, ToLongFunction<ZLinkStoreKey> lockNumber) {
+        this(options, lockNumber, System::nanoTime, task -> {});
+    }
+
+    ZLinkPostgresqlLocationStore(
+            ZLinkPostgresqlLocationOptions options,
+            ToLongFunction<ZLinkStoreKey> lockNumber,
+            LongSupplier monotonicNanos,
+            Consumer<Runnable> expiryScheduled) {
         store = new PostgresqlStore(options, this::clearSnapshots);
-        scan = new PostgresqlScan(store);
+        scan = new PostgresqlScan(store, monotonicNanos, expiryScheduled);
         this.lockNumber =
                 lockNumber == null
                         ? key -> lockNumber(store.namespaceBytes, validateKey(key))

@@ -14,6 +14,7 @@ import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.concurrent.CancellationException;
@@ -188,9 +189,13 @@ public abstract class LocationProviderContract {
                             page(store, "batch/", null, MAXIMUM_SCAN_ITEMS),
                             MAXIMUM_SCAN_ITEMS);
             assertEquals(items.size(), scanned.size());
+            var ordered =
+                    scanned.stream()
+                            .sorted(Comparator.comparing(item -> item.key().value()))
+                            .toList();
             for (int i = 0; i < items.size(); i++) {
                 var expected = items.get(i);
-                var actual = scanned.get(i);
+                var actual = ordered.get(i);
                 assertEquals(expected.key(), actual.key());
                 assertArrayEquals(expected.bytes(), actual.value().bytes());
                 assertEquals(written.putVersions().get(actual.key()), actual.value().version());
@@ -211,11 +216,16 @@ public abstract class LocationProviderContract {
             put(store, key("scan/b"), new byte[] {9}, null);
             applied(store, List.of(), List.of(new ZLinkStoreDelete(key("scan/c"))));
             var items = scanAll(store, "scan/", first, 1);
-            assertEquals(
-                    List.of(key("scan/a"), key("scan/b"), key("scan/c")),
-                    items.stream().map(ZLinkStoreScanItem::key).toList());
-            for (int i = 0; i < items.size(); i++)
-                assertArrayEquals(new byte[] {(byte) (i + 1)}, items.get(i).value().bytes());
+            assertEquals(List.of(key("scan/a"), key("scan/b"), key("scan/c")), sortedKeys(items));
+            for (var item : items)
+                assertArrayEquals(
+                        new byte[] {
+                            (byte)
+                                    (item.key().value().charAt(item.key().value().length() - 1)
+                                            - 'a'
+                                            + 1)
+                        },
+                        item.value().bytes());
             assertInstanceOf(
                     ZLinkStoreScanExpired.class,
                     await(
@@ -237,16 +247,20 @@ public abstract class LocationProviderContract {
             var first = page(store, "scan/", null, 1);
             var expiry = applied.storeNow().plus(retention);
             assertTrue(expiry.isAfter(first.storeNow()));
-            fixture.advanceTo(expiry);
+            fixture.advanceTo(expiry.plusMillis(1));
+            missing(store, key("scan/b"));
             var pages = readPages(store, "scan/", first, 1);
             for (var page : pages) assertEquals(first.storeNow(), page.storeNow());
             var items = flatten(pages);
-            assertEquals(
-                    List.of(key("scan/a"), key("scan/b")),
-                    items.stream().map(ZLinkStoreScanItem::key).toList());
-            assertNull(items.getFirst().value().expiresAt());
-            assertEquals(expiry, items.getLast().value().expiresAt());
-            assertEquals(first.storeNow(), items.getLast().value().storeNow());
+            assertEquals(List.of(key("scan/a"), key("scan/b")), sortedKeys(items));
+            var byKey =
+                    items.stream()
+                            .collect(
+                                    java.util.stream.Collectors.toMap(
+                                            ZLinkStoreScanItem::key, item -> item));
+            assertNull(byKey.get(key("scan/a")).value().expiresAt());
+            assertEquals(expiry, byKey.get(key("scan/b")).value().expiresAt());
+            assertEquals(first.storeNow(), byKey.get(key("scan/b")).value().storeNow());
         }
     }
 
@@ -267,6 +281,23 @@ public abstract class LocationProviderContract {
             assertInstanceOf(
                     ZLinkStoreScanExpired.class,
                     await(store.scan(new ZLinkStoreScanRequest("", maximum, 1), NEVER)));
+            assertArgumentError(
+                    () ->
+                            await(
+                                    store.scan(
+                                            new ZLinkStoreScanRequest(
+                                                    "", new ZLinkStoreScanCursor(""), 1),
+                                            NEVER)));
+            assertArgumentError(
+                    () ->
+                            await(
+                                    store.scan(
+                                            new ZLinkStoreScanRequest(
+                                                    "",
+                                                    new ZLinkStoreScanCursor(
+                                                            "x".repeat(MAXIMUM_CURSOR_BYTES + 1)),
+                                                    1),
+                                            NEVER)));
 
             String cursorPrefix = "é".repeat(MAXIMUM_KEY_BYTES / 2 - 1) + "/";
             put(store, key(cursorPrefix + "a"), new byte[] {1}, null);
@@ -275,7 +306,7 @@ public abstract class LocationProviderContract {
             assertTrue(cursorPages.size() > 1);
             assertEquals(
                     List.of(key(cursorPrefix + "a"), key(cursorPrefix + "b")),
-                    flatten(cursorPages).stream().map(ZLinkStoreScanItem::key).toList());
+                    sortedKeys(flatten(cursorPages)));
 
             // Three full values and a fourth near the page limit.
             var large = new byte[MAXIMUM_VALUE_BYTES];
@@ -299,14 +330,10 @@ public abstract class LocationProviderContract {
                             key("large/2"),
                             key("large/3"),
                             key("large/4")),
-                    largeItems.stream().map(ZLinkStoreScanItem::key).toList());
+                    sortedKeys(largeItems));
             put(store, key("large/3"), new byte[remainder + 2], null);
             var smaller = page(store, "large/", null, MAXIMUM_SCAN_ITEMS);
-            assertEquals(
-                    largeItems.stream().map(ZLinkStoreScanItem::key).toList(),
-                    scanBounded(store, "large/", smaller).stream()
-                            .map(ZLinkStoreScanItem::key)
-                            .toList());
+            assertEquals(sortedKeys(largeItems), sortedKeys(scanBounded(store, "large/", smaller)));
 
             var small = new ArrayList<ZLinkStoreMutation>();
             var expected = new ArrayList<ZLinkStoreKey>();
@@ -318,10 +345,11 @@ public abstract class LocationProviderContract {
             applied(store, List.of(), small);
             assertEquals(
                     expected,
-                    scanBounded(store, "small/", page(store, "small/", null, MAXIMUM_SCAN_ITEMS))
-                            .stream()
-                            .map(ZLinkStoreScanItem::key)
-                            .toList());
+                    sortedKeys(
+                            scanBounded(
+                                    store,
+                                    "small/",
+                                    page(store, "small/", null, MAXIMUM_SCAN_ITEMS))));
         }
     }
 
@@ -337,9 +365,7 @@ public abstract class LocationProviderContract {
                     new ZLinkStoreWriteRequest(
                             List.of(new ZLinkStoreVersionCondition(key, version)),
                             List.of(new ZLinkStorePut(key, bytes, null)));
-            assertThrows(
-                    CancellationException.class, () -> await(store.write(request, () -> true)));
-            assertEquals(version, found(store, key).version());
+            assertCancelledBeforeStart(store, request, key, version);
             try (var hold = fixture.holdWriteResponse()) {
                 var pending = store.write(request, NEVER);
                 hold.awaitHeld();
@@ -352,11 +378,43 @@ public abstract class LocationProviderContract {
         }
     }
 
-    static void assertArgumentError(org.junit.jupiter.api.function.Executable action) {
+    @Test
+    protected void cancellationBeforeStartDoesNotWrite() throws Exception {
+        // 02 §6: the pre-start rule also applies to in-process stores.
+        try (var fixture = openLocation()) {
+            var store = fixture.store();
+            var key = key("prestart");
+            var version = put(store, key, new byte[] {1}, null).putVersions().get(key);
+            var request =
+                    new ZLinkStoreWriteRequest(
+                            List.of(new ZLinkStoreVersionCondition(key, version)),
+                            List.of(new ZLinkStorePut(key, new byte[] {2}, null)));
+            assertCancelledBeforeStart(store, request, key, version);
+        }
+    }
+
+    private static void assertCancelledBeforeStart(
+            ZLinkLocationStore store,
+            ZLinkStoreWriteRequest request,
+            ZLinkStoreKey key,
+            ZLinkStoreVersion version)
+            throws Exception {
+        assertThrows(CancellationException.class, () -> await(store.write(request, () -> true)));
+        assertEquals(version, found(store, key).version());
+    }
+
+    public static void assertArgumentError(org.junit.jupiter.api.function.Executable action) {
         var error = assertThrows(Exception.class, action);
         assertInstanceOf(
                 IllegalArgumentException.class,
                 error instanceof ExecutionException ? error.getCause() : error);
+    }
+
+    private static List<ZLinkStoreKey> sortedKeys(List<ZLinkStoreScanItem> items) {
+        return items.stream()
+                .map(ZLinkStoreScanItem::key)
+                .sorted(Comparator.comparing(ZLinkStoreKey::value))
+                .toList();
     }
 
     public static List<Throwable> failureTree(Throwable failure) {

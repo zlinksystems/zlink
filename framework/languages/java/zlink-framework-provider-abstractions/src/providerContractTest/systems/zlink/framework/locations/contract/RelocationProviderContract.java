@@ -121,14 +121,21 @@ public abstract class RelocationProviderContract {
         try (var fixture = openRelocation()) {
             var store = fixture.store();
             byte[] payload = {1};
-            await(store.put(REFERENCE, payload, RETENTION, NEVER));
+            var initial =
+                    assertInstanceOf(
+                            ZLinkBlobStored.class,
+                            await(store.put(REFERENCE, payload, EXPIRY_RETENTION, NEVER)));
+            fixture.advanceTo(initial.storeNow().plusMillis(1));
             for (int i = 0; i < 2; i++) {
                 var renewed =
                         assertInstanceOf(
                                 ZLinkBlobRenewed.class,
                                 await(store.renew(REFERENCE, RETENTION, NEVER)));
+                assertEquals(renewed.storeNow().plus(RETENTION), renewed.expiresAt());
                 assertArrayEquals(payload, found(store).bytes());
             }
+            fixture.advanceTo(initial.expiresAt().plusMillis(1));
+            assertArrayEquals(payload, found(store).bytes());
             await(store.delete(REFERENCE, NEVER));
             await(store.delete(REFERENCE, NEVER));
             assertInstanceOf(ZLinkBlobMissing.class, await(store.read(REFERENCE, NEVER)));

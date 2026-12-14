@@ -18,8 +18,5 @@ tasks.named<Test>("test") {
     inputs.property("postgresqlConfigured", System.getenv("ZLINK_POSTGRESQL_JDBC_URL")
         ?: System.getenv("ZLINK_POSTGRESQL_CONNECTION_STRING").orEmpty())
     inputs.property("postgresqlRequired", System.getenv("ZLINK_REQUIRE_PG").orEmpty())
-    testLogging.showStandardStreams = System.getenv("ZLINK_POSTGRESQL_TEST_LATENCY") == "1"
-    inputs.property("latencyEnabled", System.getenv("ZLINK_POSTGRESQL_TEST_LATENCY") == "1")
-    inputs.property("snapshotLifetimeEnabled", System.getenv("ZLINK_POSTGRESQL_TEST_SNAPSHOT_LIFETIME") == "1")
-    inputs.property("failoverEnabled", !System.getenv("ZLINK_POSTGRESQL_FAILOVER_CONTAINER").isNullOrBlank())
+    inputs.property("failoverEnabled", System.getenv("ZLINK_POSTGRESQL_FAILOVER_TEST") == "1")
 }

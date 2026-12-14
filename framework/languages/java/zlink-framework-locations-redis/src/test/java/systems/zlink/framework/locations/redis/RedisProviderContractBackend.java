@@ -1,7 +1,6 @@
 package systems.zlink.framework.locations.redis;
 
 import io.lettuce.core.RedisClient;
-import io.lettuce.core.RedisCommandTimeoutException;
 import io.lettuce.core.RedisURI;
 import io.lettuce.core.ScanArgs;
 import io.lettuce.core.ScanCursor;
@@ -18,6 +17,7 @@ import java.util.UUID;
 
 final class RedisProviderContractBackend implements AutoCloseable {
     static final Duration COMMAND_TIMEOUT = Duration.ofSeconds(3);
+    private static final Duration CLOCK_POLL_INTERVAL = Duration.ofMillis(10);
     private final Keys keys = new Keys();
     final String prefix = keys.prefix;
     final WriteResponseProxy proxy;
@@ -29,7 +29,7 @@ final class RedisProviderContractBackend implements AutoCloseable {
     }
 
     WriteResponseHold holdWriteResponse() {
-        return proxy.holdWriteResponse(RedisCommandTimeoutException.class::isInstance);
+        return proxy.holdWriteResponse();
     }
 
     ZLinkRedisRelocationStore relocationStore(WriteResponseProxy through) throws Exception {
@@ -70,7 +70,7 @@ final class RedisProviderContractBackend implements AutoCloseable {
                 if (System.nanoTime() >= deadline)
                     throw new AssertionError(
                             "Redis Store time did not reach the requested instant");
-                Thread.sleep(10);
+                Thread.sleep(CLOCK_POLL_INTERVAL);
             }
         }
     }

@@ -60,3 +60,9 @@ val detektNegative =
     }
 
 tasks.named("check") { dependsOn(detektNegative) }
+
+tasks.named<Test>("contractTest") {
+    inputs.property("postgresqlConfigured", System.getenv("ZLINK_POSTGRESQL_JDBC_URL")
+        ?: System.getenv("ZLINK_POSTGRESQL_CONNECTION_STRING").orEmpty())
+    inputs.property("postgresqlRequired", System.getenv("ZLINK_REQUIRE_PG").orEmpty())
+}

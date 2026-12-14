@@ -19,6 +19,8 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 
 final class PostgresqlScan {
     // A fetch holds at most four values of 1 MiB even when the requested page is larger.
@@ -26,11 +28,18 @@ final class PostgresqlScan {
     private static final int ENCODED_ITEM_OVERHEAD_BYTES = 128;
     private static final long LIFETIME_NANOS = SNAPSHOT_LIFETIME.toNanos();
     private final PostgresqlStore store;
+    private final LongSupplier monotonicNanos;
+    private final Consumer<Runnable> expiryScheduled;
     private final ConcurrentHashMap<String, Snapshot> snapshots = new ConcurrentHashMap<>();
     private final Semaphore slots = new Semaphore(MAX_SNAPSHOTS);
 
-    PostgresqlScan(PostgresqlStore store) {
+    PostgresqlScan(
+            PostgresqlStore store,
+            LongSupplier monotonicNanos,
+            Consumer<Runnable> expiryScheduled) {
         this.store = store;
+        this.monotonicNanos = monotonicNanos;
+        this.expiryScheduled = expiryScheduled;
     }
 
     private static final class Snapshot {
@@ -38,20 +47,27 @@ final class PostgresqlScan {
         final String prefix;
         final long now;
         final long started;
+        final LongSupplier monotonicNanos;
         final ReentrantLock page = new ReentrantLock();
         volatile ScheduledFuture<?> expiry;
         // Set by the expiry task when a page holds the lock; that page's caller then closes it.
         volatile boolean expired;
 
-        Snapshot(Connection connection, String prefix, long now, long started) {
+        Snapshot(
+                Connection connection,
+                String prefix,
+                long now,
+                long started,
+                LongSupplier monotonicNanos) {
             this.connection = connection;
             this.prefix = prefix;
             this.now = now;
             this.started = started;
+            this.monotonicNanos = monotonicNanos;
         }
 
         long remaining() {
-            return LIFETIME_NANOS - (System.nanoTime() - started);
+            return LIFETIME_NANOS - (monotonicNanos.getAsLong() - started);
         }
     }
 
@@ -60,11 +76,15 @@ final class PostgresqlScan {
         if (request == null || request.limit() < 1 || request.limit() > MAXIMUM_SCAN_ITEMS)
             throw new IllegalArgumentException("Invalid Store page limit");
         byte[] prefix = validateKey(request.prefix(), true);
-        return store.submit(cancellation, operation -> scan(operation, request, prefix));
+        long started = monotonicNanos.getAsLong();
+        return store.submit(cancellation, operation -> scan(operation, request, prefix, started));
     }
 
     private ZLinkStoreScanResult scan(
-            PostgresqlStore.Operation operation, ZLinkStoreScanRequest request, byte[] prefix)
+            PostgresqlStore.Operation operation,
+            ZLinkStoreScanRequest request,
+            byte[] prefix,
+            long started)
             throws IOException, SQLException {
         String id;
         byte[] last;
@@ -72,14 +92,10 @@ final class PostgresqlScan {
         if (request.cursor() == null) {
             id = UUID.randomUUID().toString().replace("-", "");
             last = new byte[0];
-            snapshot = open(operation, id, request.prefix());
+            snapshot = open(operation, id, request.prefix(), started);
         } else {
             String cursor = request.cursor().value();
-            try {
-                validateCursor(cursor);
-            } catch (IllegalArgumentException invalid) {
-                return new ZLinkStoreScanExpired();
-            }
+            validateCursor(cursor);
             int split = cursor.indexOf(':');
             if (split < 0) return new ZLinkStoreScanExpired();
             id = cursor.substring(0, split);
@@ -148,7 +164,8 @@ final class PostgresqlScan {
         }
     }
 
-    private Snapshot open(PostgresqlStore.Operation operation, String id, String prefix)
+    private Snapshot open(
+            PostgresqlStore.Operation operation, String id, String prefix, long started)
             throws IOException, SQLException {
         if (!slots.tryAcquire()) throw failure();
         Connection connection = null;
@@ -160,14 +177,13 @@ final class PostgresqlScan {
             connection.setAutoCommit(false);
             operation.execute(connection, "SET TRANSACTION READ ONLY");
             long now = store.now(operation, connection, false, false);
-            snapshot = new Snapshot(connection, prefix, now, operation.started);
+            snapshot = new Snapshot(connection, prefix, now, started, monotonicNanos);
             snapshots.put(id, snapshot);
             var pinned = snapshot;
+            Runnable expiry = () -> retireExpired(id, pinned);
             pinned.expiry =
-                    store.maintenance.schedule(
-                            () -> retireExpired(id, pinned),
-                            pinned.remaining(),
-                            TimeUnit.NANOSECONDS);
+                    store.maintenance.schedule(expiry, pinned.remaining(), TimeUnit.NANOSECONDS);
+            expiryScheduled.accept(expiry);
             return pinned;
         } catch (IOException | SQLException | RuntimeException error) {
             if (snapshot == null) {

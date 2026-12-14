@@ -272,6 +272,21 @@ jobs:
           grep -q 'skipped="0"' integrationTest/TEST-systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenTlsWssIntegrationTest.xml \
             || { echo "::error::TLS/WSS connect token test skipped"; exit 1; }
 
+      - name: Require PostgreSQL failover and snapshot lifetime tests without skips
+        if: ${{ !inputs.skip_tests && matrix.target.name == 'linux-x64' }}
+        working-directory: framework/languages/java/zlink-framework-locations-postgresql/build/test-results/test
+        shell: bash
+        run: |
+          for suite in PostgresqlFailoverTest PostgresqlSnapshotLifetimeTest; do
+            file="TEST-systems.zlink.framework.locations.postgresql.${suite}.xml"
+            test -f "${file}"
+            grep -q 'skipped="0"' "${file}" || { echo "::error::${suite} skipped tests"; exit 1; }
+          done
+          grep -q 'tests="5"' TEST-systems.zlink.framework.locations.postgresql.PostgresqlFailoverTest.xml
+          for file in TEST-*.xml; do
+            grep -q 'skipped="0"' "${file}" || { echo "::error::${file} skipped tests"; exit 1; }
+          done
+
       - name: Upload Java test thread dumps
         if: ${{ !inputs.skip_tests && always() }}
         uses: actions/upload-artifact@v6

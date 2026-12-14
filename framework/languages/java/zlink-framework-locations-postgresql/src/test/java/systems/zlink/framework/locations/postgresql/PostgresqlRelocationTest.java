@@ -44,6 +44,9 @@ class PostgresqlRelocationTest {
                                                     Duration.ofMillis(1001),
                                                     null)));
             assertInstanceOf(IllegalArgumentException.class, putError.getCause());
+            assertInstanceOf(
+                    ZLinkBlobMissing.class,
+                    await(store.read(new ZLinkBlobReference("overflow"), null)));
             var renewError =
                     assertThrows(
                             ExecutionException.class,

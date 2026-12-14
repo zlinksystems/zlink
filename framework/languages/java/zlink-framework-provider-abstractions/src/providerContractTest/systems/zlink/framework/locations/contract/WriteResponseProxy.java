@@ -1,7 +1,5 @@
 package systems.zlink.framework.locations.contract;
 
-import static systems.zlink.framework.locations.contract.StoreTestTransport.WAIT_SECONDS;
-
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -12,23 +10,20 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.function.Predicate;
 
 /**
  * Loopback proxy that holds PostgreSQL COMMIT replies or Redis replies after the Store fixture
  * connects and completes its setup.
  */
 public final class WriteResponseProxy implements AutoCloseable {
+    private static final long WAIT_SECONDS = 8;
     private final ServerSocket listener;
-    private final StoreTestTransport transport = new StoreTestTransport();
     private final Set<Socket> sockets = new HashSet<>();
     private final Thread acceptor;
     private volatile Hold hold;
@@ -54,23 +49,9 @@ public final class WriteResponseProxy implements AutoCloseable {
     }
 
     public WriteResponseHold holdWriteResponse() {
-        return holdWriteResponse(
-                cause ->
-                        cause instanceof SocketTimeoutException
-                                || cause instanceof TimeoutException);
-    }
-
-    public WriteResponseHold holdWriteResponse(Predicate<Throwable> deadlineFailure) {
-        var next = new Hold(deadlineFailure);
+        var next = new Hold();
         hold = next;
         return next;
-    }
-
-    public void awaitConnectionClosed() throws IOException, InterruptedException {
-        synchronized (sockets) {
-            listener.close();
-        }
-        transport.awaitClosed();
     }
 
     private void accept(InetSocketAddress target, boolean postgresql, ForwardRequest requests) {
@@ -85,7 +66,6 @@ public final class WriteResponseProxy implements AutoCloseable {
                     var server = new Socket();
                     sockets.add(client);
                     sockets.add(server);
-                    transport.opened();
                     Thread.startVirtualThread(
                             () -> forward(client, server, target, postgresql, requests));
                 }
@@ -153,7 +133,6 @@ public final class WriteResponseProxy implements AutoCloseable {
                 synchronized (sockets) {
                     sockets.remove(client);
                     sockets.remove(server);
-                    transport.closed();
                 }
             }
         }
@@ -168,17 +147,6 @@ public final class WriteResponseProxy implements AutoCloseable {
     }
 
     private final class Hold implements WriteResponseHold {
-        private final Predicate<Throwable> deadlineFailure;
-
-        Hold(Predicate<Throwable> deadlineFailure) {
-            this.deadlineFailure = deadlineFailure;
-        }
-
-        @Override
-        public boolean isDeadlineFailure(Throwable failure) {
-            return deadlineFailure.test(failure);
-        }
-
         private final CountDownLatch received = new CountDownLatch(1);
         private final CountDownLatch release = new CountDownLatch(1);
 

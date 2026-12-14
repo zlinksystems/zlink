@@ -133,6 +133,8 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
             throw new IllegalArgumentException(
                     "scan prefix exceeds " + MAXIMUM_KEY_BYTES + " UTF-8 bytes");
         }
+        if (request.cursor() != null)
+            ZLinkLocationStoreLimits.validateCursor(request.cursor().value());
         return stateLane.runNowOrQueue(
                 () -> {
                     Instant now = clock.instant();
