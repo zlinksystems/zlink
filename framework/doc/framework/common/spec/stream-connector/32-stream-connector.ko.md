@@ -83,7 +83,8 @@ connector를 사용한다.** 브라우저 샌드박스에서 OS 소켓을 열 �
 | 환경 | 사용 가능한 transport |
 |---|---|
 | **브라우저 계열**(웹, Cocos web, Unity WebGL, Godot Web) | **`ws`, `wss`만** |
-| 네이티브(`.NET`·C++·Java) | `tcp`, `tls`, `ws`, `wss` |
+| 네이티브 `.NET`·C++ | `tcp`, `tls`, `ws`, `wss`, `udp` |
+| 네이티브 Java | `tcp`, `tls`, `ws`, `wss` |
 
 **브라우저 계열이 `tcp://`·`tls://` endpoint를 받으면 구성 오류로 즉시 실패한다.** 런타임에
 조용히 실패하지 않는다. 이는 구현 제약이 아니라 플랫폼 제약이다.
@@ -620,6 +621,7 @@ await connector.Close.Async(cancellationToken);    // callback 밖에서는 공�
 | 압축 | Lz4(§8) |
 | payload 크기 | 한도 없음(비신뢰만 transport 한도), [§4.7](#47-payload-크기) |
 | TLS 인증서 검증 | 켜짐 — 검증 생략 option의 기본값은 꺼짐이며 테스트의 자체 서명 인증서에만 사용한다 |
+| UDP(QUIC) 서버 인증서 | CA는 PEM 파일 경로 option으로 준다. Windows·Android·iOS에서는 필수이며 없으면 connect가 `ConfigurationError`(§9)로 실패한다. Linux는 없으면 시스템 신뢰 저장소를 쓴다. 검증 이름 option이 없으면 endpoint host로 검증한다 |
 
 ### 6.2 종료 사유
 

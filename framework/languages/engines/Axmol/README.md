@@ -54,6 +54,8 @@ Confirm that the screen and log show `joined as axmol-player (...)`, followed by
 `axmol-player: hello from Axmol`. Then run `../Server/run_sample.sh stop`. The `connect`, `pump`,
 `handler`, and `lifecycle` markers identify source boundaries for the engine integration guide.
 
+For a `udp://` (QUIC) endpoint, set `ca_certificate_path` (path to the PEM CA file that verifies the QUIC server) and `server_name` (the QUIC server certificate verification name; empty uses the endpoint host) in the connect options. The CA path is required on Windows, Android and iOS. Stream connector common spec §6.1 owns the rule.
+
 ## Minimum source validation
 
 Without Axmol, `Validation/axmol.h` substitutes only the display and scheduler types. This

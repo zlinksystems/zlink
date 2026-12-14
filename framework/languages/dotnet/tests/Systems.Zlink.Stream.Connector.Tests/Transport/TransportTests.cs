@@ -14,7 +14,7 @@ using Xunit;
 public sealed partial class StreamConnectorTests
 {
     [Fact]
-    public void UdpEndpointRequiresTokenAndFallbackConfiguration()
+    public void UdpEndpointRequiresUdpOptions()
     {
         var failure = Assert.Throws<ZlinkStreamException>(() =>
             ZlinkStreamConnectorFactory.Create(
@@ -23,7 +23,7 @@ public sealed partial class StreamConnectorTests
         );
 
         Assert.Equal(ZlinkStreamErrorCode.ConfigurationError, failure.Error.Code);
-        Assert.Contains("UDP connect options", failure.Error.Message);
+        Assert.Equal("The UDP endpoint requires UDP options.", failure.Error.Message);
     }
 
     [Theory]
