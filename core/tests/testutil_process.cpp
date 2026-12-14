@@ -117,12 +117,12 @@ short test_socket_poll_events (fd_t fd_, int timeout_ms_)
 #ifdef _WIN32
     const int result = WSAPoll (&ready, 1, timeout_ms_);
     require_test_operation (result >= 0 || WSAGetLastError () == WSAEINTR, "WSAPoll");
-    return result > 0 ? static_cast<short> (ready.revents & POLLIN) : 0;
 #else
     const int result = poll (&ready, 1, timeout_ms_);
     require_test_operation (result >= 0 || errno == EINTR, "poll");
-    // The Linux bench continues on any reported event, including hangup.
-    return result > 0 ? ready.revents : 0;
 #endif
+    // Callers decide which events matter: the bench continues on any event,
+    // including hangup, and the Unity helper requires POLLIN.
+    return result > 0 ? ready.revents : 0;
 }
 #endif
