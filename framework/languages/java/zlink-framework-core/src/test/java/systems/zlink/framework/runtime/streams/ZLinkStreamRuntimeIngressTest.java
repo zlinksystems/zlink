@@ -2101,13 +2101,18 @@ final class ZLinkStreamRuntimeIngressTest {
                     () -> handlerCalls() == expected.required("handlerCalls").asInt(),
                     "handler call count for " + step);
             // Exclude reserved receive permit (04-session/03-authentication-admission.en.md:38,46).
+            var permitSnapshot = new AtomicReference<ZLinkApplicationJobQueue.Snapshot>();
             awaitCondition(
                     () -> {
                         var snapshot = lastRegistration.applicationJobQueue().snapshot();
+                        permitSnapshot.set(snapshot);
                         return snapshot.permitsInUse() - snapshot.reservedSupplyPermits()
                                 == expected.required("heldPermits").asInt();
                     },
                     "ingress permit count for " + step);
+            // The single stream reader reserves at most one next-receive permit.
+            long reserved = permitSnapshot.get().reservedSupplyPermits();
+            assertTrue(reserved == 0 || reserved == 1, "reserved supply permits for " + step);
             assertEquals(expected.required("inFlight").asInt(), inFlight(), step::toString);
         }
 
