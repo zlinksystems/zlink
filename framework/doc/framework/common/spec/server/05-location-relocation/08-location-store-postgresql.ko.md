@@ -346,7 +346,7 @@ application 공개 API에 노출하지 않는다.
 
 ```text
 connectionString  // PostgreSQL connection string (필수). 비밀번호를 담을 수 있다
-schema            // §3.1의 table이 있는 schema (선택, 기본 "zlink")
+schema            // §3.1의 table이 있는 schema, 비어 있지 않고 NUL이 없는 문자열 (선택, 기본 "zlink")
 namespace         // §3.1의 namespace, UTF-8 1..64 bytes (필수)
 operationTimeout  // operation 하나의 전체 시간 상한, connection 획득과 다시 수행하는 시간 포함 (선택, 기본 5초, 0보다 큼)
 ```

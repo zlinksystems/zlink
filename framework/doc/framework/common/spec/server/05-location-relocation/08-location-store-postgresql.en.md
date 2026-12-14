@@ -363,7 +363,7 @@ Both Store classes take the same options. Each language interface document sets 
 
 ```text
 connectionString  // PostgreSQL connection string (required). May contain the password
-schema            // schema holding the §3.1 tables (optional, default "zlink")
+schema            // schema holding the §3.1 tables, a non-empty string without NUL (optional, default "zlink")
 namespace         // the §3.1 namespace, UTF-8 1..64 bytes (required)
 operationTimeout  // upper bound on one whole operation, including getting a connection and repeating (optional, default 5 seconds, greater than 0)
 ```
