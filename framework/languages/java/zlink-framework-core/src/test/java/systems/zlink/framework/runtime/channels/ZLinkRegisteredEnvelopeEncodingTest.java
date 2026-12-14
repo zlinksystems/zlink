@@ -25,6 +25,9 @@ final class ZLinkRegisteredEnvelopeEncodingTest {
     @ZLinkPacket("probe-message")
     record Request(String value) {}
 
+    @ZLinkPacket("dynamic-\"\\\n😀")
+    record DynamicRequest(String value) {}
+
     @RepeatedTest(100)
     void actualRequestUsesRegisteredNamesAndKeepsWriterBytes() {
         for (boolean nodeDirect : List.of(false, true)) {
@@ -37,6 +40,7 @@ final class ZLinkRegisteredEnvelopeEncodingTest {
             if (!nodeDirect) mesh.channelName("probe-channel").client();
             registration.meshNodes().add(mesh);
             registration.codecs().contentTypeFor(Request.class);
+            registration.codecs().contentTypeFor(DynamicRequest.class);
             var captured = new AtomicReference<byte[]>();
             var stop = new IllegalStateException("encode captured");
             var context =
@@ -103,36 +107,48 @@ final class ZLinkRegisteredEnvelopeEncodingTest {
                             new systems.zlink.framework.runtime.messaging
                                     .ZLinkJsonMessageSerializer())) {
                 runtime.registerSpotRouterNode("probe-channel", node);
-                for (String packet : List.of("probe-message")) {
-                    System.setProperty("envelope.escapes", "0");
+                for (var testCase :
+                        List.of(
+                                new RegisteredRequest(
+                                        "probe-message", Request.class, new Request("payload")),
+                                new RegisteredRequest(
+                                        "dynamic-\"\\\n😀",
+                                        DynamicRequest.class,
+                                        new DynamicRequest("payload")))) {
+                    boolean probeMessage = testCase.packet().equals("probe-message");
+                    if (probeMessage) System.setProperty("envelope.escapes", "0");
                     var call =
                             nodeDirect
                                     ? runtime.requestToNode(
                                             "probe-channel",
                                             RoutingId.from("peer"),
-                                            new Request("payload"))
-                                    : runtime.requestToChannel(
-                                            "probe-channel", new Request("payload"));
+                                            testCase.payload())
+                                    : runtime.requestToChannel("probe-channel", testCase.payload());
                     var failure =
                             assertThrows(
                                     CompletionException.class,
-                                    () -> call.submit(Request.class).toCompletableFuture().join());
+                                    () ->
+                                            call.submit(testCase.type())
+                                                    .toCompletableFuture()
+                                                    .join());
                     Throwable cause = failure;
                     while (cause.getCause() != null) cause = cause.getCause();
                     assertSame(stop, cause);
-                    if (Boolean.getBoolean("envelope.probe"))
+                    if (probeMessage && Boolean.getBoolean("envelope.probe"))
                         assertEquals(0, Integer.getInteger("envelope.escapes", 0));
                     byte[] bytes = captured.get();
                     assertNotNull(bytes);
                     var header = ZLinkChannelEnvelope.decodeHeader(ByteBuffer.wrap(bytes), true);
-                    assertEquals(packet, header.messageName());
+                    assertEquals(testCase.packet(), header.messageName());
                     assertArrayEquals(ZLinkChannelEnvelope.encodeHeaderBytes(header), bytes);
-                    if (packet.equals("probe-message") && Boolean.getBoolean("envelope.probe"))
+                    if (probeMessage && Boolean.getBoolean("envelope.probe"))
                         assertEquals(6, Integer.getInteger("envelope.escapes", 0));
                 }
             }
         }
     }
+
+    private record RegisteredRequest(String packet, Class<?> type, Object payload) {}
 
     @RepeatedTest(100)
     void successfulReplyUsesRegisteredNamesForDirectAndRouterPaths() {
