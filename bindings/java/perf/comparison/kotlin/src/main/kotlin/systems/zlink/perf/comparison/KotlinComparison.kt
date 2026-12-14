@@ -197,10 +197,11 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                             coroutineScope {
                                 val receiver = launch {
                                     StreamPacket().use { packet ->
+                                        var workedLast = true
                                         while (receiving || pending.isNotEmpty()) {
                                             if (System.nanoTime() >= drainDeadline)
                                                 error("STREAM completion drain timeout")
-                                            val readyCount = poller.poll(0)
+                                            val readyCount = poller.poll(if (workedLast) 0 else 1)
                                             var didWork = readyCount > 0
                                             if (
                                                 cell.mode == "request" &&
@@ -219,7 +220,8 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                                                     didWork = true
                                                 }
                                             }
-                                            if (didWork) yield() else delay(1)
+                                            workedLast = didWork
+                                            yield()
                                         }
                                     }
                                 }

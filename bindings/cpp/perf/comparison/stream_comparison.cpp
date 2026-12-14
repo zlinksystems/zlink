@@ -5,22 +5,18 @@
 
 #include <nlohmann/json.hpp>
 
-#include <arpa/inet.h>
-#include <netinet/tcp.h>
-#include <poll.h>
 #include <spawn.h>
-#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -67,123 +63,6 @@ int positive_int (const char *value, bool allow_zero)
     if (number < (allow_zero ? 0 : 1))
         throw std::runtime_error ("invalid numeric argument");
     return number;
-}
-
-// The peer validates frames in both modes and echoes typed requests in request mode.
-int raw_peer (int port, bool request_mode, int payload_size, int lifetime_ms)
-{
-    const auto settings = perf::multi::resolve_multi_bench_settings ();
-    const auto connect_deadline =
-      clock_t::now () + std::chrono::milliseconds (settings.connect_ready_timeout_ms);
-    int fd = ::socket (AF_INET, SOCK_STREAM, 0);
-    if (fd < 0)
-        return 1;
-    const int one = 1;
-    ::setsockopt (fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
-    address.sin_port = htons (static_cast<uint16_t> (port));
-    while (::connect (fd, reinterpret_cast<sockaddr *> (&address), sizeof address) != 0) {
-        if (errno != ECONNREFUSED || clock_t::now () >= connect_deadline) {
-            ::close (fd);
-            return 1;
-        }
-        std::this_thread::sleep_for (std::chrono::milliseconds (1));
-    }
-    char ready_frame[] = {'\0', '\0', '\0', '\0', '\0', '\0', 'R', 'E', 'A', 'D', 'Y'};
-    perf::multi::write_stream_frame_header (reinterpret_cast<unsigned char *> (ready_frame), 0, 5);
-    if (::send (fd, ready_frame, sizeof ready_frame, MSG_NOSIGNAL) != sizeof ready_frame) {
-        ::close (fd);
-        return 1;
-    }
-    const auto deadline = clock_t::now () + std::chrono::milliseconds (lifetime_ms);
-    std::string received;
-    std::string outbound;
-    size_t offset = 0;
-    bool failed = false;
-    const std::string expected_payload = payload_pattern (payload_size);
-    while (clock_t::now () < deadline) {
-        pollfd item{fd, static_cast<short> (POLLIN | (!outbound.empty () ? POLLOUT : 0)), 0};
-        const int ready = ::poll (&item, 1, perf::multi::stream_poll_interval.count ());
-        if (ready < 0 || (item.revents & (POLLERR | POLLNVAL))) {
-            failed = true;
-            break;
-        }
-        if (item.revents & POLLIN) {
-            char buffer[65536]; // Raw read buffer; frame size is validated below.
-            const ssize_t size = ::recv (fd, buffer, sizeof buffer, MSG_DONTWAIT);
-            if (size == 0)
-                break;
-            if (size < 0) {
-                if (errno != EAGAIN && errno != EWOULDBLOCK) {
-                    failed = true;
-                    break;
-                }
-            } else {
-                received.append (buffer, static_cast<size_t> (size));
-                while (received.size () >= 6) {
-                    if (received[0] || received[1])
-                        return 2;
-                    uint32_t network_length;
-                    std::memcpy (&network_length, received.data () + 2, 4);
-                    const uint32_t length = ntohl (network_length);
-                    // The request's canonical 4096-byte payload encodes to 5464 bytes.
-                    if (length == 0 || length > perf::multi::stream_max_frame_body_size)
-                        return 2;
-                    if (received.size () < 6 + length)
-                        break;
-                    const json request = json::parse (received.substr (6, length));
-                    received.erase (0, 6 + length);
-                    if (request == json{{"stop", true}}) {
-                        ::close (fd);
-                        return received.empty () ? 0 : 2;
-                    }
-                    if (request.at ("runId") != "binding-cpp"
-                        || request.at ("payload") != expected_payload
-                        || request.at ("clockDomainId") != "binding-cpp-steady"
-                        || request.at ("clientId").get<int> () < 0
-                        || request.at ("sequence").get<std::string> ().empty ()
-                        || request.at ("correlationId").get<std::string> ().empty ())
-                        return 2;
-                    if (!request_mode)
-                        continue;
-                    const json reply = {{"runId", request.at ("runId")},
-                                        {"cellId", request.at ("cellId")},
-                                        {"resetSeq", request.at ("resetSeq")},
-                                        {"phase", request.at ("phase")},
-                                        {"clientId", request.at ("clientId")},
-                                        {"sequence", request.at ("sequence")},
-                                        {"correlationId", request.at ("correlationId")},
-                                        {"receivedTicks", std::to_string (ticks ())},
-                                        {"clockDomainId", "binding-cpp-steady"},
-                                        {"payload", request.at ("payload")}};
-                    const std::string body = reply.dump ();
-                    std::string frame (6 + body.size (), '\0');
-                    perf::multi::write_stream_frame_header (
-                      reinterpret_cast<unsigned char *> (frame.data ()), 0, body.size ());
-                    std::memcpy (frame.data () + 6, body.data (), body.size ());
-                    outbound += frame;
-                }
-            }
-        }
-        if ((item.revents & POLLOUT) && !outbound.empty ()) {
-            const ssize_t sent = ::send (fd, outbound.data () + offset, outbound.size () - offset,
-                                         MSG_NOSIGNAL | MSG_DONTWAIT);
-            if (sent > 0) {
-                offset += static_cast<size_t> (sent);
-                if (offset == outbound.size ()) {
-                    outbound.clear ();
-                    offset = 0;
-                }
-            } else if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-                failed = true;
-                break;
-            }
-        }
-    }
-    ::close (fd);
-    return !failed && received.empty () && clock_t::now () < deadline ? 0 : 2;
 }
 
 void stop_and_reap_peer (pid_t peer_pid)
@@ -295,12 +174,7 @@ void receive_reply (run_state_t &state, zlink::stream_packet_t &packet)
         submit (&state, stream);
 }
 
-int run (const char *self,
-         const std::string &mode,
-         int payload_size,
-         int concurrency,
-         int warmup,
-         int duration)
+int run (const std::string &mode, int payload_size, int concurrency, int warmup, int duration)
 {
     const auto settings = perf::multi::resolve_multi_bench_settings ();
     perf::multi::ctx_guard_t context;
@@ -317,20 +191,23 @@ int run (const char *self,
     client.bind ("tcp://127.0.0.1:0");
     const std::string endpoint = options.last_endpoint ();
     const std::string port = endpoint.substr (endpoint.rfind (':') + 1);
-    const std::string lifetime =
-      std::to_string ((warmup + duration) * 1000 + settings.connect_ready_timeout_ms
-                      + settings.send_drain_timeout_ms);
-    const std::string peer_mode = mode == "request" ? "request" : "send";
+    const char *peer_script = std::getenv ("ZLINK_COMPARISON_PEER");
+    if (!peer_script || !*peer_script)
+        throw std::runtime_error ("ZLINK_COMPARISON_PEER is required");
+    const std::string lifetime = std::to_string (
+      warmup + duration
+      + (settings.connect_ready_timeout_ms + settings.send_drain_timeout_ms) / 1000 + 1);
     const std::string peer_payload_size = std::to_string (payload_size);
-    char *const peer_args[] = {const_cast<char *> (self),
-                               const_cast<char *> ("--peer"),
+    char *const peer_args[] = {const_cast<char *> ("python3"),
+                               const_cast<char *> (peer_script),
+                               const_cast<char *> ("cpp"),
+                               const_cast<char *> (mode.c_str ()),
                                const_cast<char *> (port.c_str ()),
-                               const_cast<char *> (peer_mode.c_str ()),
                                const_cast<char *> (peer_payload_size.c_str ()),
                                const_cast<char *> (lifetime.c_str ()),
                                nullptr};
     pid_t peer_pid = 0;
-    if (posix_spawn (&peer_pid, self, nullptr, nullptr, peer_args, environ) != 0)
+    if (posix_spawnp (&peer_pid, "python3", nullptr, nullptr, peer_args, environ) != 0)
         throw std::runtime_error ("raw peer spawn failed");
     bool peer_reaped = false;
     try {
@@ -448,9 +325,6 @@ int run (const char *self,
 int main (int argc, char **argv)
 {
     try {
-        if (argc == 6 && std::string (argv[1]) == "--peer")
-            return raw_peer (positive_int (argv[2], false), std::string (argv[3]) == "request",
-                             positive_int (argv[4], false), positive_int (argv[5], false));
         if (argc != 6)
             throw std::runtime_error (
               "usage: MODE PAYLOAD_SIZE CONCURRENCY WARMUP_SECONDS DURATION_SECONDS");
@@ -461,7 +335,7 @@ int main (int argc, char **argv)
         const int duration = positive_int (argv[5], false);
         if ((mode != "send" && mode != "request") || (payload_size != 1024 && payload_size != 4096))
             throw std::runtime_error ("unsupported comparison cell");
-        return run (argv[0], mode, payload_size, concurrency, warmup, duration);
+        return run (mode, payload_size, concurrency, warmup, duration);
     }
     catch (const std::exception &error) {
         std::cerr << error.what () << std::endl;
