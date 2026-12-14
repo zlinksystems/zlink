@@ -377,6 +377,9 @@ void check_ready_ws_progress (bool check_timer_)
     TEST_ASSERT_TRUE (binary_and_ordered);
     TEST_ASSERT_EQUAL_UINT64 (total, read_count);
     TEST_ASSERT_GREATER_OR_EQUAL_UINT64 (1, at_peer);
+    // Regression guard: a command submitted before the WS backlog is FIFO
+    // behind at most one read even on the old loop (main: mailbox_at=1).
+    // The failing path on the old loop is the timer-issued command below.
     TEST_ASSERT_TRUE (mailbox_ok);
     TEST_ASSERT_EQUAL_UINT (1, mailbox_calls);
     TEST_ASSERT_GREATER_OR_EQUAL_UINT64 (1, at_mailbox);
@@ -402,7 +405,7 @@ void test_core_timer_starts_under_ready_ws_input ()
     check_ready_ws_progress (true);
 }
 
-void test_mailbox_commands_start_under_ready_ws_input ()
+void test_timer_issued_mailbox_command_starts_under_ready_ws_input ()
 {
     check_ready_ws_progress (false);
 }
@@ -479,7 +482,7 @@ int main ()
     UNITY_BEGIN ();
 #if defined ZLINK_IOTHREAD_POLLER_USE_ASIO && defined ZLINK_HAVE_ASIO_WS
     RUN_TEST (test_core_timer_starts_under_ready_ws_input);
-    RUN_TEST (test_mailbox_commands_start_under_ready_ws_input);
+    RUN_TEST (test_timer_issued_mailbox_command_starts_under_ready_ws_input);
     RUN_TEST (test_core_timer_turns_and_stop);
 #else
     TEST_IGNORE_MESSAGE ("Asio WebSocket support is disabled");
