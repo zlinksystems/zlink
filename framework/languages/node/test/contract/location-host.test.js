@@ -199,6 +199,245 @@ for (const scenario of [
   });
 }
 
+function createPollingHost(t, { scan, write } = {}) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100_000 });
+  const provider = new framework.ZLinkInMemoryProviderLocationStore();
+  const storeCalls = [];
+  const callbacks = [];
+  const terminals = [];
+  const pollFires = [];
+  const mockSetTimeout = globalThis.setTimeout;
+  const timer = t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
+    if (!new Error().stack.includes('auto-connect-loop.js')) {
+      return mockSetTimeout(callback, delay, ...args);
+    }
+    return mockSetTimeout(
+      (...callbackArgs) => {
+        pollFires.push(Date.now());
+        callback(...callbackArgs);
+      },
+      delay,
+      ...args
+    );
+  });
+  t.after(() => timer.mock.restore());
+
+  const store = {
+    read(key, signal) {
+      storeCalls.push({ op: 'read', key: key.value });
+      return provider.read(key, signal);
+    },
+    write(request, signal) {
+      storeCalls.push({ op: 'write' });
+      const pending = write?.(request, signal);
+      return pending === undefined
+        ? provider.write(request, signal)
+        : pending.then(() => provider.write(request, signal));
+    },
+    scan(request, signal) {
+      storeCalls.push({ op: 'scan', prefix: request.prefix });
+      return scan?.(request, signal) ?? provider.scan(request, signal);
+    },
+    dispose() {
+      storeCalls.push({ op: 'dispose' });
+    }
+  };
+  const publisher = new framework.DefaultZLinkRuntimeEventPublisher();
+  publisher.register({
+    handle({ identifier, event, outcome, reason }) {
+      callbacks.push(identifier ?? event);
+      if (identifier === 'zlink.runtime.host.termination_changed')
+        terminals.push({ outcome, reason });
+    }
+  });
+  const host = new framework.ZLinkFrameworkRuntimeHost({
+    registration: framework.createFrameworkRegistration({
+      locations: { storeInstance: store, options: { pollingIntervalMs: 1000 } },
+      spotNodes: { play: { router: { bind: 'tcp://127.0.0.1:0' } } }
+    }),
+    runtimeEventPublisher: publisher
+  });
+  return { host, storeCalls, callbacks, terminals, pollFires };
+}
+
+for (const drainFirst of [false, true]) {
+  test(
+    `Host discovery polling stops ${drainFirst ? 'at drain cleanup before Shutdown joins' : 'at Shutdown seal'}`,
+    { timeout: 5000 },
+    async (t) => {
+      const cleanupEntered = deferred();
+      const releaseCleanup = deferred();
+      let cleanupSignal;
+      let cleanupTerminalCount = 0;
+      let stopping = false;
+      const { host, storeCalls, callbacks, terminals, pollFires } = createPollingHost(t, {
+        scan(request, signal) {
+          if (
+            !stopping ||
+            cleanupSignal !== undefined ||
+            !request.prefix.startsWith('authority\0')
+          ) {
+            return undefined;
+          }
+          cleanupSignal = signal;
+          cleanupEntered.resolve();
+          return releaseCleanup.promise.then(() => {
+            cleanupTerminalCount++;
+            assert.equal(signal.reason?.name, 'DeadlineExceededError');
+            signal.throwIfAborted();
+          });
+        }
+      });
+      await host.start();
+      stopping = true;
+      const drain = drainFirst ? host.routeMeshRuntime.drainHost(5000) : undefined;
+      let shutdown;
+      let callsDuringDrain = [];
+      let callsAfterDeadline;
+      try {
+        if (drainFirst) {
+          await cleanupEntered.promise;
+          const beforePoll = storeCalls.length;
+          t.mock.timers.tick(1000);
+          await nextEventLoopTurn();
+          callsDuringDrain = storeCalls.slice(beforePoll);
+        }
+        shutdown = host.shutdown({ deadlineMs: 100 });
+        await cleanupEntered.promise;
+        await nextEventLoopTurn();
+        t.mock.timers.tick(99);
+        assert.equal(cleanupSignal.aborted, false);
+        t.mock.timers.tick(1);
+        await nextEventLoopTurn();
+        assert.equal(cleanupSignal.reason?.name, 'DeadlineExceededError');
+        assert.equal(cleanupTerminalCount, 0);
+        assert.equal(terminals.length, 0);
+        const atDeadline = storeCalls.length;
+        t.mock.timers.tick(900);
+        await nextEventLoopTurn();
+        callsAfterDeadline = storeCalls.slice(atDeadline);
+      } finally {
+        releaseCleanup.resolve();
+        await Promise.all([shutdown, drain]);
+      }
+      const expected = {
+        outcome: framework.ZLinkFrameworkTerminationOutcome.ForceStopped,
+        reason: framework.ZLinkFrameworkTerminationReason.DeadlineExceeded
+      };
+      assert.deepEqual(await shutdown, expected);
+      assert.deepEqual(terminals, [expected]);
+      assert.equal(cleanupTerminalCount, 1);
+      assert.equal(storeCalls.filter(({ op }) => op === 'dispose').length, 1);
+      const callsAtReturn = storeCalls.length;
+      const callbacksAtReturn = callbacks.length;
+      t.mock.timers.tick(12_000);
+      await nextEventLoopTurn();
+      assert.deepEqual(
+        {
+          callsDuringDrain,
+          callsAfterDeadline,
+          pollFires,
+          callsAfterReturn: storeCalls.slice(callsAtReturn),
+          callbacksAfterReturn: callbacks.slice(callbacksAtReturn)
+        },
+        {
+          callsDuringDrain: [],
+          callsAfterDeadline: [],
+          pollFires: [],
+          callsAfterReturn: [],
+          callbacksAfterReturn: []
+        }
+      );
+    }
+  );
+}
+
+test(
+  'Host discovery polling continues before drain owner cleanup',
+  { timeout: 5000 },
+  async (t) => {
+    const drainingWrite = deferred();
+    const releaseWrite = deferred();
+    const { host, storeCalls, pollFires } = createPollingHost(t, {
+      write(request) {
+        if (
+          !request.mutations.some((mutation) => {
+            if (mutation.kind !== 'put') return false;
+            const bytes = Buffer.from(mutation.bytes);
+            return bytes.includes('"meshName":"play"') && bytes.includes('"state":"draining"');
+          })
+        )
+          return undefined;
+        drainingWrite.resolve();
+        return releaseWrite.promise;
+      }
+    });
+    await host.start();
+    const drain = host.routeMeshRuntime.drainHost(5000);
+    try {
+      await drainingWrite.promise;
+      const beforePoll = storeCalls.length;
+      t.mock.timers.tick(1000);
+      await nextEventLoopTurn();
+      assert.deepEqual(pollFires, [Date.now()]);
+      assert.ok(storeCalls.slice(beforePoll).some(({ prefix }) => prefix === 'mesh-node\0play\0'));
+    } finally {
+      releaseWrite.resolve();
+      await drain;
+      await host.shutdown();
+    }
+  }
+);
+
+test(
+  'Host discovery polling cancels an active scan at the Shutdown deadline',
+  { timeout: 5000 },
+  async (t) => {
+    const scanEntered = deferred();
+    const releaseScan = deferred();
+    let polling = false;
+    let scanSignal;
+    let abortReason;
+    const { host, terminals } = createPollingHost(t, {
+      scan(request, signal) {
+        if (!polling || scanSignal !== undefined || request.prefix !== 'mesh-node\0play\0')
+          return undefined;
+        scanSignal = signal;
+        signal.addEventListener(
+          'abort',
+          () => {
+            abortReason = signal.reason;
+            releaseScan.resolve();
+          },
+          { once: true }
+        );
+        scanEntered.resolve();
+        return releaseScan.promise.then(() => {
+          signal.throwIfAborted();
+          return { kind: 'page', value: { items: [], storeNow: new Date() } };
+        });
+      }
+    });
+    await host.start();
+    polling = true;
+    t.mock.timers.tick(1000);
+    await scanEntered.promise;
+    const shutdown = host.shutdown({ deadlineMs: 100 });
+    try {
+      t.mock.timers.tick(99);
+      await nextEventLoopTurn();
+      assert.equal(scanSignal.aborted, false);
+      assert.deepEqual(terminals, []);
+      t.mock.timers.tick(1);
+      await nextEventLoopTurn();
+      assert.equal(abortReason?.name, 'DeadlineExceededError');
+    } finally {
+      releaseScan.resolve();
+      await shutdown;
+    }
+  }
+);
+
 for (const emptyFirstPage of [true, false]) {
   test(`Actor discovery consumes continuation after ${emptyFirstPage ? 'empty page' : 'candidate and preserves Store failure'}`, async () => {
     const provider = new framework.ZLinkInMemoryProviderLocationStore();
