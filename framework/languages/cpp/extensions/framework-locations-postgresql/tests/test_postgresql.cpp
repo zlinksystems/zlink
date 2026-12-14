@@ -385,12 +385,17 @@ TEST_F (PostgreSqlProvider, LiveSnapshotExpiresAfterFiveMinutes)
       std::get<store_scan_page_t> (store.scan ({.limit = 1}).result ().value ());
     ASSERT_TRUE (snapshot.next_cursor);
     postgresql::detail::set_snapshot_clock_offset_for_test (5min);
-    EXPECT_TRUE (std::holds_alternative<store_scan_expired_t> (
-      store.scan ({.cursor = snapshot.next_cursor, .limit = 1}).result ().value ()));
+    // 08 §7: the provider closes an expired snapshot transaction without another use of its
+    // cursor. The worker closes expired snapshots before it takes each operation, so the
+    // second unrelated read finishes only after the close.
+    ASSERT_TRUE (store.read ({"a"}).result ());
+    ASSERT_TRUE (store.read ({"a"}).result ());
     auto remaining = db->query ("SELECT pid FROM pg_stat_activity WHERE pid<>pg_backend_pid() "
                                 "AND state='idle in transaction' AND query LIKE '%"
                                 + db->provider_records () + "%'");
     EXPECT_EQ (PQntuples (remaining.get ()), 0);
+    EXPECT_TRUE (std::holds_alternative<store_scan_expired_t> (
+      store.scan ({.cursor = snapshot.next_cursor, .limit = 1}).result ().value ()));
 }
 #endif
 

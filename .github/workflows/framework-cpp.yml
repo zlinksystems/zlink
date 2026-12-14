@@ -533,7 +533,7 @@ jobs:
         uses: ./.github/actions/main-cache
         with:
           path: ${{ env.VCPKG_INSTALLED_DIR }}
-          key: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('framework/languages/cpp/vcpkg.json') }}-v1
+          key: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('framework/languages/cpp/vcpkg.json', 'vcpkg/ports/libpq/**') }}-v1
           restore-keys: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install Framework C++ dependencies
