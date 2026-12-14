@@ -207,15 +207,7 @@ final class ZLinkActorContextStateRelocationTest {
         var node = bindingNode(() -> route);
         return state.bindSession(
                 new ZLinkNativeBoundSessionRuntime(
-                        node,
-                        null,
-                        null,
-                        null,
-                        owner,
-                        session,
-                        Duration.ofSeconds(1),
-                        null,
-                        null));
+                        node, null, null, null, owner, session, Duration.ofSeconds(1), null, null));
     }
 
     private static ZLinkInternalSpotNode bindingNode(Supplier<BoundSessionRoute> route) {

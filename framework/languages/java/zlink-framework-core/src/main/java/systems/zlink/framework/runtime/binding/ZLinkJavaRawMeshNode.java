@@ -800,7 +800,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                 () ->
                                                         new IllegalStateException(
                                                                 "local MeshNode authority"
-                                                                    + " descriptor is not live"))));
+                                                                        + " descriptor is not live"))));
     }
 
     ZLinkInternalMeshNode.PeerAuthorityFence localAuthorityFence() {
