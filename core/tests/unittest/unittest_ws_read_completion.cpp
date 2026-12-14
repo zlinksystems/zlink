@@ -180,11 +180,11 @@ std::string frame (unsigned char opcode_, unsigned char payload_)
     return std::string (reinterpret_cast<const char *> (raw), sizeof (raw));
 }
 
-std::string binary_frames (size_t count_, size_t offset_ = 0)
+std::string binary_frames (size_t count_)
 {
     std::string wire;
     for (size_t i = 0; i < count_; ++i)
-        wire += frame (2, static_cast<unsigned char> (offset_ + i));
+        wire += frame (2, static_cast<unsigned char> (i));
     return wire;
 }
 
@@ -438,6 +438,13 @@ void test_wss_buffered_reads_yield_at_quantum ()
 void setUp () {}
 void tearDown () {}
 
+#if !(defined ZLINK_IOTHREAD_POLLER_USE_ASIO && defined ZLINK_HAVE_ASIO_WS)
+void test_ws_read_completion_unavailable ()
+{
+    TEST_IGNORE_MESSAGE ("Asio WebSocket support is disabled");
+}
+#endif
+
 int main ()
 {
     UNITY_BEGIN ();
@@ -453,10 +460,11 @@ int main ()
     RUN_SELECTED (test_wss_buffered_reads_yield_at_quantum);
 #endif
 #undef RUN_SELECTED
-    if (selected && Unity.NumberOfTests == 0)
-        TEST_FAIL_MESSAGE ("Unknown WS read completion test selector");
+    const bool matched = !selected || Unity.NumberOfTests == 1;
 #else
-    TEST_IGNORE_MESSAGE ("Asio WebSocket support is disabled");
+    RUN_TEST (test_ws_read_completion_unavailable);
+    const bool matched = true;
 #endif
-    return UNITY_END ();
+    const int result = UNITY_END ();
+    return matched ? result : 1;
 }
