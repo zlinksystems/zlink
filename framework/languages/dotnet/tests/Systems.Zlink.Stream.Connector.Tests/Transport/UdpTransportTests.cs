@@ -61,6 +61,68 @@ public sealed partial class StreamConnectorTests
         Assert.Equal(1, QuicAbiStatus(1));
     }
 
+    [QuicAbiFact]
+    public async Task QuicBusyWriteRetainsReceiveCreditUntilReadOrClose()
+    {
+        ResetQuicAbi(9);
+        var header = ControlHeader(new ZlinkStreamHeaderCodec(), "$zlink.pong");
+        var frame = ZlinkStreamFrameCodec.Encode(header, "inbound"u8);
+        SetQuicAbiReceiveFrame(frame, (UIntPtr)frame.Length);
+        var connection = await UdpStreamConnection.ConnectAsync(
+            CreateNativeQuicClient(), CancellationToken.None
+        );
+        try
+        {
+            await connection.WriteAsync(frame, CancellationToken.None).AsTask()
+                .WaitAsync(UdpTestTimeout);
+            Assert.Equal(4, QuicAbiStatus(6)); // Handshake and three reliable frames.
+            Assert.Equal(4, QuicAbiStatus(9)); // Initial BUSY and three retries.
+            Assert.Equal(0, QuicAbiStatus(8)); // No reliable credit returned by polling.
+
+            var first = await connection.ReadFrameAsync(CancellationToken.None).AsTask()
+                .WaitAsync(UdpTestTimeout);
+            Assert.Equal("inbound"u8.ToArray(), first.Payload.ToArray());
+            Assert.Equal(1, QuicAbiStatus(8));
+            Assert.Equal(2, QuicAbiStatus(3)); // Handshake and the consumed frame.
+        }
+        finally
+        {
+            await connection.CloseAsync(CancellationToken.None);
+        }
+
+        await connection.CloseAsync(CancellationToken.None);
+        Assert.Equal(7, QuicAbiStatus(8)); // All three release bits.
+        Assert.Equal(4, QuicAbiStatus(3)); // Each event was released exactly once.
+        Assert.Equal(1, QuicAbiStatus(1));
+    }
+
+    [QuicAbiFact]
+    public async Task QuicPollErrorReleasesUnreadEventsBeforeCompletingBusyWrite()
+    {
+        ResetQuicAbi(10);
+        SetQuicAbiReceiveFrame([1], (UIntPtr)1);
+        var connection = await UdpStreamConnection.ConnectAsync(
+            CreateNativeQuicClient(), CancellationToken.None
+        );
+        try
+        {
+            var failure = await Assert.ThrowsAsync<IOException>(() =>
+                connection.WriteAsync(new byte[] { 1 }, CancellationToken.None).AsTask()
+                    .WaitAsync(UdpTestTimeout));
+            Assert.Contains("Could not poll", failure.Message);
+            Assert.Equal(7, QuicAbiStatus(8));
+            Assert.Equal(4, QuicAbiStatus(3));
+            Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() =>
+                connection.ReadFrameAsync(CancellationToken.None).AsTask()
+                    .WaitAsync(UdpTestTimeout)));
+        }
+        finally
+        {
+            await connection.CloseAsync(CancellationToken.None);
+        }
+        Assert.Equal(4, QuicAbiStatus(3));
+    }
+
     [Theory]
     [InlineData(typeof(DllNotFoundException))]
     [InlineData(typeof(EntryPointNotFoundException))]
@@ -143,7 +205,7 @@ public sealed partial class StreamConnectorTests
                 if (blockedCall == 1)
                     client.TrySendReliable(new byte[] { 0 });
                 else
-                    client.Poll();
+                    client.Poll().Dispose();
             });
             try
             {
@@ -201,6 +263,9 @@ public sealed partial class StreamConnectorTests
 
     [DllImport("zlink_quic_client", EntryPoint = "test_resume", CallingConvention = CallingConvention.Cdecl)]
     private static extern void ResumeQuicAbi();
+
+    [DllImport("zlink_quic_client", EntryPoint = "test_receive_frame", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void SetQuicAbiReceiveFrame(byte[] data, UIntPtr length);
 
     public sealed class QuicAbiFactAttribute : FactAttribute
     {
@@ -1211,7 +1276,7 @@ public sealed partial class StreamConnectorTests
         client.Connect();
         while (true)
         {
-            var entry = client.Poll();
+            using var entry = client.Poll();
             if (entry.Type == ZlinkUdpEventType.Connected)
                 return;
             Assert.Equal(ZlinkUdpEventType.None, entry.Type);

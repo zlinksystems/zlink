@@ -28,8 +28,14 @@ internal readonly record struct ZlinkUdpEvent(
     ZlinkUdpEventType Type,
     byte[]? Data = null,
     ZlinkQuicDisconnectReason DisconnectReason = default,
-    ZlinkUdpPacketInfo? PacketInfo = null
-);
+    ZlinkUdpPacketInfo? PacketInfo = null,
+    ZlinkUdpNativeClient.ReceivedMessage? Message = null
+) : IDisposable
+{
+    public ReadOnlyMemory<byte> ReadData() => Message is { } message ? message.CopyData() : Data;
+
+    public void Dispose() => Message?.Dispose();
+}
 
 internal readonly record struct ZlinkUdpPacketInfo(
     byte Channel,
@@ -154,6 +160,7 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
             throw new IOException("Could not poll the QUIC client.");
 
         var entry = packet.Event;
+        ReceivedMessage? message = null;
         try
         {
             if (entry.Type == ZlinkUdpEventType.Disconnected)
@@ -172,24 +179,24 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
                     "UDP frame length exceeds the platform array range."
                 );
 
-            var frame = new byte[(int)length];
-            if (frame.Length != 0)
-                Marshal.Copy(entry.Data, frame, 0, frame.Length);
+            // The read owns this event until decoding finishes. Poll only removes readiness.
+            message = new ReceivedMessage(entry);
             return new ZlinkUdpEvent(
                 entry.Type,
-                frame,
                 PacketInfo: packet.Unreliable == 0
                     ? null
                     : new ZlinkUdpPacketInfo(
                         packet.Channel,
                         packet.Sequence,
                         packet.BindingGeneration
-                    )
+                    ),
+                Message: message
             );
         }
         finally
         {
-            Native.Release(ref entry);
+            if (message is null)
+                Native.Release(ref entry);
         }
     }
 
@@ -292,6 +299,34 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
         }
     }
 
+    // Native release stays valid after the client has closed or been destroyed.
+    internal sealed class ReceivedMessage : SafeHandle
+    {
+        private NativeEvent _entry;
+
+        internal ReceivedMessage(NativeEvent entry) : base(IntPtr.Zero, ownsHandle: true)
+        {
+            _entry = entry;
+            SetHandle(entry.Data);
+        }
+
+        public override bool IsInvalid => handle == IntPtr.Zero;
+
+        internal byte[] CopyData()
+        {
+            var frame = new byte[(int)_entry.Length.ToUInt64()];
+            if (frame.Length != 0)
+                Marshal.Copy(handle, frame, 0, frame.Length);
+            return frame;
+        }
+
+        protected override bool ReleaseHandle()
+        {
+            Native.Release(ref _entry);
+            return true;
+        }
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeConfig
     {
@@ -321,7 +356,7 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct NativeEvent
+    internal struct NativeEvent
     {
         public ZlinkUdpEventType Type;
         public ZlinkQuicDisconnectReason Reason;

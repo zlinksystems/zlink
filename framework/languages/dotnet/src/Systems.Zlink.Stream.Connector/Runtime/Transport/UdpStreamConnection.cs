@@ -26,7 +26,7 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
             client.Connect();
             while (true)
             {
-                var entry = await connection
+                using var entry = await connection
                     .ReadEventAsync(cancellationToken)
                     .ConfigureAwait(false);
                 if (entry.Type == ZlinkUdpEventType.Connected)
@@ -129,6 +129,7 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
                 else
                 {
                     _waitFailure = failure;
+                    ReleaseReceivedEvents();
                     FailPending(failure);
                 }
             }
@@ -158,7 +159,7 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
     {
         while (true)
         {
-            var entry = await ReadEventAsync(cancellationToken).ConfigureAwait(false);
+            using var entry = await ReadEventAsync(cancellationToken).ConfigureAwait(false);
             if (entry.Type == ZlinkUdpEventType.Disconnected)
                 throw new ZlinkQuicDisconnect(entry.DisconnectReason, connected: true)
                     .ToStreamException();
@@ -172,7 +173,7 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
 
     private static ZlinkStreamFrame DecodeFrame(ZlinkUdpEvent entry)
     {
-        var frame = entry.Data.AsMemory();
+        var frame = entry.ReadData();
         if (!ZlinkStreamFrameCodec.TryDecode(frame.Span, out var header, out var payload))
             throw ZlinkStreamConnector.Error(
                 ZlinkStreamErrorCode.FrameDecodeFailed,
@@ -328,7 +329,7 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
                 return;
 
             _client = null;
-            _received.Clear();
+            ReleaseReceivedEvents();
             try
             {
                 // Wait pins the SafeHandle. Signal native close before requesting destroy.
@@ -339,6 +340,12 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
                 closing.Dispose();
             }
         }
+    }
+
+    private void ReleaseReceivedEvents()
+    {
+        while (_received.Count != 0)
+            _received.Dequeue().Dispose();
     }
 
     private IZlinkUdpClient GetSendClient() =>

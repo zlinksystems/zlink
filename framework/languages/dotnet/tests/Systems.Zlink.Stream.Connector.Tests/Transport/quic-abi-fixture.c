@@ -15,6 +15,11 @@ static volatile LONG connections;
 static volatile LONG waits;
 static volatile LONG polls;
 static volatile LONG wait_returns;
+enum { receive_during_send = 9, fail_poll_after_receive = 10, reliable_frames = 3 };
+static uint8_t receive_frames[reliable_frames][256];
+static size_t receive_length;
+static volatile LONG receive_credit;
+static volatile LONG sends;
 static LONG closed;
 static SRWLOCK event_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE event_changed = CONDITION_VARIABLE_INIT;
@@ -22,7 +27,8 @@ static CONDITION_VARIABLE event_changed = CONDITION_VARIABLE_INIT;
 EXPORT void test_reset(int mode) {
     state = mode;
     entered = resumed = destroyed = invalid = released = connections = 0;
-    waits = polls = wait_returns = closed = 0;
+    waits = polls = wait_returns = closed = receive_credit = sends = 0;
+    receive_length = 0;
 }
 EXPORT LONG test_status(int field) {
     switch (field) {
@@ -33,8 +39,17 @@ EXPORT LONG test_status(int field) {
     case 5: return waits;
     case 6: return polls;
     case 7: return wait_returns;
+    case 8: return receive_credit;
+    case 9: return sends;
     default: return connections;
     }
+}
+EXPORT void test_receive_frame(const uint8_t *data, size_t len) {
+    if (len > sizeof(receive_frames[0]))
+        return;
+    for (int i = 0; i < reliable_frames; ++i)
+        memcpy(receive_frames[i], data, len);
+    receive_length = len;
 }
 EXPORT void test_resume(void) {
     InterlockedExchange(&resumed, 1);
@@ -82,7 +97,8 @@ int zlink_quic_client_close(zlink_quic_client *client) {
 int zlink_quic_client_wait(zlink_quic_client *client, uint32_t timeout_ms) {
     AcquireSRWLockExclusive(&event_lock);
     InterlockedIncrement(&waits);
-    while (!closed && state != 6 && state != 7 && state != 8) {
+    while (!closed && state != 6 && state != 7 && state != 8
+           && state != receive_during_send && state != fail_poll_after_receive) {
         if (!SleepConditionVariableSRW(&event_changed, &event_lock, timeout_ms, 0)) {
             ReleaseSRWLockExclusive(&event_lock);
             return 0;
@@ -94,6 +110,10 @@ int zlink_quic_client_wait(zlink_quic_client *client, uint32_t timeout_ms) {
 }
 int zlink_quic_client_send(zlink_quic_client *client, const uint8_t *data, size_t len) {
     call_native(1);
+    InterlockedIncrement(&sends);
+    if ((state == receive_during_send && polls < 1 + reliable_frames)
+        || state == fail_poll_after_receive)
+        return ZLINK_QUIC_SEND_BUSY;
     return 0;
 }
 size_t zlink_quic_client_poll_packet(zlink_quic_client *client,
@@ -108,6 +128,19 @@ size_t zlink_quic_client_poll_packet(zlink_quic_client *client,
         packet->event.type = ZLINK_QUIC_CONNECTED;
         return 1;
     }
+    if (state == receive_during_send || state == fail_poll_after_receive) {
+        if (polls > 1 + reliable_frames)
+            return (size_t)-1;
+        *packet = (zlink_quic_packet_event) {0};
+        if (polls == 1) {
+            packet->event.type = ZLINK_QUIC_CONNECTED;
+        } else {
+            packet->event.type = ZLINK_QUIC_MESSAGE;
+            packet->event.data = receive_frames[polls - 2];
+            packet->event.len = receive_length;
+        }
+        return 1;
+    }
     if (state == 4) {
         *packet = (zlink_quic_packet_event) {0};
         packet->event.type = ZLINK_QUIC_MESSAGE;
@@ -117,6 +150,10 @@ size_t zlink_quic_client_poll_packet(zlink_quic_client *client,
     return 0;
 }
 void zlink_quic_event_release(zlink_quic_event *event) {
+    for (int i = 0; i < reliable_frames; ++i) {
+        if (event->data == receive_frames[i])
+            InterlockedOr(&receive_credit, 1L << i);
+    }
     InterlockedIncrement(&released);
 }
 int zlink_quic_client_get_stats(zlink_quic_client *client, zlink_quic_client_stats *stats) {
