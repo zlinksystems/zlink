@@ -56,12 +56,12 @@ export function scheduleWallClockDeadline(
 
   const check = (): void => {
     if (cancelled) return;
-    const remainingMs = deadlineAtMs - Date.now();
-    if (remainingMs <= 0) {
+    const nowMs = Date.now();
+    if (isWallClockDeadlineExpired(deadlineAtMs, nowMs)) {
       callback();
       return;
     }
-    timer = scheduleDeadline(check, remainingMs);
+    timer = scheduleDeadline(check, deadlineAtMs - nowMs);
     if (!referenced) timer.unref();
   };
 
@@ -76,4 +76,8 @@ export function scheduleWallClockDeadline(
       timer?.unref();
     }
   };
+}
+
+export function isWallClockDeadlineExpired(deadlineAtMs: number, nowMs = Date.now()): boolean {
+  return nowMs >= deadlineAtMs;
 }
