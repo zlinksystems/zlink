@@ -622,3 +622,17 @@ jobs:
           name: windows-quic-v8-${{ matrix.variant }}${{ matrix.etw_suffix }}
           path: ${{ runner.temp }}/windows-quic-v8-${{ matrix.variant }}${{ matrix.etw_suffix }}
           if-no-files-found: warn
+      - name: Summarize captured MsQuic ETL
+        id: etw-summary
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.etw == 'ON' }}
+        continue-on-error: true
+        run: |
+          ./core/tests/perf/summarize-quic-v8-etw.ps1 -Artifact $env:V8_ARTIFACT `
+            -Output "$env:V8_ARTIFACT/etw-summary"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.etw-summary.outcome != 'skipped' }}
+        continue-on-error: true
+        with:
+          name: windows-quic-v8-${{ matrix.variant }}${{ matrix.etw_suffix }}-etw-summary
+          path: ${{ runner.temp }}/windows-quic-v8-${{ matrix.variant }}${{ matrix.etw_suffix }}/etw-summary
+          if-no-files-found: warn

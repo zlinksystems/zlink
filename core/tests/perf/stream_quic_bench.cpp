@@ -1421,8 +1421,8 @@ void run_quic_client (const options &o, const control &ctl)
             const auto connection = static_cast<void *> (peers[i].connection);
             std::printf ("v8_setparam_begin,%lu,%lu,%d,%zu,%p,%lld\n", pid, tid, cycle, i,
                          connection, qpc ());
-            // Keep the target available even if the call never returns.
-            std::fflush (stdout);
+            if (i == 0)
+                std::fflush (stdout);
             const auto before = qpc ();
 #endif
             quic_check (client.api->SetParam (peers[i].connection, QUIC_PARAM_CONN_SETTINGS,
@@ -1431,17 +1431,20 @@ void run_quic_client (const options &o, const control &ctl)
             const auto after = qpc ();
             std::printf ("v8_setparam,%lu,%lu,%d,%zu,%p,%lld,%lld\n", pid, tid, cycle, i,
                          connection, before, after);
-            if (trace_keepalive) {
+            if (trace_keepalive)
                 max_setparam_ticks = std::max (max_setparam_ticks, after - before);
-                if (clock_type::now () >= next_progress) {
+            if (clock_type::now () >= next_progress) {
+                if (trace_keepalive) {
                     report_keepalive ("progress", i + 1, after);
                     samples.sample ("keepalive", cycle, count);
-                    next_progress = clock_type::now () + 1s;
                 }
+                std::fflush (stdout);
+                next_progress = clock_type::now () + 1s;
             }
         }
         if (trace_keepalive)
             report_keepalive ("end", count, qpc ());
+        std::fflush (stdout);
 #endif
         stats = {};
         samples.sample ("open", cycle, count);
@@ -1847,8 +1850,15 @@ int main (int argc, char **argv)
 #else
     constexpr int stdout_buffering = _IOLBF;
 #endif
-    check (std::setvbuf (stdout, nullptr, stdout_buffering, 0) == 0,
-           "setvbuf stdout");
+#ifdef ZLINK_QUIC_V8_WINDOWS_DIAGNOSTICS
+    const bool buffered_client = argc > 1 && std::strcmp (argv[1], "client") == 0
+      && std::setvbuf (stdout, nullptr, _IOFBF, 4096) == 0;
+    if (!buffered_client)
+#endif
+    {
+        check (std::setvbuf (stdout, nullptr, stdout_buffering, 0) == 0,
+               "setvbuf stdout");
+    }
     std::puts (STREAM_QUIC_BUILD_SHA);
 #ifndef _WIN32
     std::signal (SIGPIPE, SIG_IGN);
@@ -1881,6 +1891,7 @@ int main (int argc, char **argv)
                "canceled,send_errors");
     std::puts ("v8_keepalive,pid,cycle,qpc,phase,completed,interval_completed,interval_ticks,max_"
                "setparam_ticks");
+    std::fflush (stdout);
 #endif
     const auto addr = address (o.host, o.control_port);
     const bench_socket_t listener =
