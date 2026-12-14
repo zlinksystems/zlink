@@ -20,32 +20,19 @@ function inMemoryFixture() {
 }
 
 locationContract('in-memory', inMemoryFixture, {
-  skipIds: new Map([
-    ['spi.unknown-commit-reconstruction', 'In-memory writes have no transport response to lose.'],
-    ['spi.retention-upper-bound', 'Base in-memory provider does not enforce the proposed expiry bound.'],
-    ['spi.snapshot-clock', 'Base in-memory provider reports the current clock on later pages.'],
-    ['store.close-drains', 'In-memory Store has no I/O or disposal method.'],
-    ['store.close-from-completion', 'In-memory Store has no I/O or disposal method.']
+  supportsResponseLoss: false,
+  knownDefects: new Map([
+    ['spi.snapshot-clock', '#28 fixture spi.snapshot-clock: later pages report the current clock.']
   ])
 });
 
-const baseLocationSkips = new Map([
-  ['spi.retention-upper-bound', 'Base providers do not enforce the proposed expiry bound.'],
-  ['store.close-drains', 'Base Redis disposal does not drain a held operation.']
-]);
-locationContract('redis', redisFixture, { skipIds: baseLocationSkips });
-relocationContract('redis', redisFixture, {
-  skipIds: new Map([
-    ['put-identity', 'Base Redis keeps the first expiry for an identical blob.'],
-    ['renew-delete-expiry', 'Base Redis follows its existing expiry boundary.'],
-    ['retention-upper-bound', 'Base Redis does not enforce the proposed expiry bound.'],
-    ['reference-bounds', 'Base Redis accepts an unpaired surrogate reference.'],
-    ['store.close-drains', 'Base Redis disposal does not drain a held operation.']
-  ])
-});
+locationContract('redis', redisFixture);
+relocationContract('redis', redisFixture);
 locationContract('etcd', etcdFixture, {
-  skipIds: new Map([
-    ['spi.retention-upper-bound', 'Base etcd does not enforce the proposed expiry bound.'],
-    ['spi.unknown-commit-reconstruction', 'Base etcd returns its stopped error on abort.']
+  knownDefects: new Map([
+    [
+      'spi.unknown-commit-reconstruction',
+      '#28 fixture spi.unknown-commit-reconstruction: etcd returns its stopped error on abort.'
+    ]
   ])
 });
