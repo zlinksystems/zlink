@@ -7,7 +7,7 @@ if(ENABLE_ASAN)
   if(MSVC)
     # Set these before the vendored projects so their objects are instrumented too.
     # MSVC's linker infers the runtime libraries from the marked objects.
-    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/fsanitize=address>")
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/fsanitize=address;/bigobj>")
     add_link_options(/INCREMENTAL:NO)
     # MsQuic's sanitizer mode disables its allocation pools and permits the
     # runtime DLL to load from the developer environment instead of System32.
