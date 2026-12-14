@@ -5368,10 +5368,11 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     internal ValueTask CloseActorBoundSessionAsync(
         string actorId,
+        ZLinkActorBoundSession session,
         CancellationToken cancellationToken
     )
     {
-        return _actorBoundSessionCoordinator.CloseAsync(actorId, cancellationToken);
+        return _actorBoundSessionCoordinator.CloseAsync(actorId, session, cancellationToken);
     }
 }
 
