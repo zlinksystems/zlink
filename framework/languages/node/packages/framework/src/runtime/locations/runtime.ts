@@ -82,7 +82,7 @@ import type { ZLinkDomainLocationStore } from './domain-store-contract';
 import { zlinkLocationAutoConnectTypeName, zlinkLocationRoleName } from './canonical-codec';
 import { ZLinkLocationKeyCodec } from './key-codec';
 import { ZLinkLiveRowFilter, ZLinkOwnerLeaseTracker } from './lease-tracker';
-import { createDeadlineExceededError, isAbortError } from '../abort';
+import { createDeadlineExceededError, isAbortError, isDeadlineExceededError } from '../abort';
 import { DEFAULT_HOST_CONTROL_TIMEOUT_MS } from '../../contracts/Configuration/InternalDefaults';
 import type { ZLinkExecutionRecovery, ZLinkOwnershipLostEvent } from './lifecycle-runtime';
 
@@ -183,7 +183,9 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   private startupStop?: AbortController;
   private nodeRidValue?: RoutingId;
   private started = false;
-  private ownerCleanupComplete = true;
+  private ownerCleanupRequired = false;
+  private ownerCleanupOperation?:
+    Promise<void> | { operation: Promise<void>; join: (signal?: AbortSignal) => void };
   private readonly metrics?: import('../diagnostics').ZLinkRuntimeMetrics;
   private readonly meshNames: readonly string[];
   private readonly leaseScopes: readonly {
@@ -670,7 +672,8 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     }
 
     this.started = true;
-    this.ownerCleanupComplete = false;
+    this.ownerCleanupRequired = true;
+    this.ownerCleanupOperation = undefined;
     this.nodeRidValue = nodeRid;
     const startupStop =
       signal !== undefined && shutdownSignal === undefined ? new AbortController() : undefined;
@@ -688,7 +691,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
         this.heartbeatRenewal = undefined;
       }
       this.started = false;
-      this.ownerCleanupComplete = true;
+      this.ownerCleanupRequired = false;
       throw signal?.aborted === true ? signal.reason : error;
     } finally {
       if (this.startupStop === startupStop) this.startupStop = undefined;
@@ -718,11 +721,21 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       if (stopSignal.aborted) forwardStopDeadline();
     }
     this.endLeaseLifecycle();
+    const cleanup =
+      this.ownerCleanupOperation === undefined
+        ? undefined
+        : this.getOrStartOwnerCleanup(stopSignal);
     try {
-      const pending = await Promise.allSettled(
-        [...this.discardedAuthorities.values()].map((record) => record.pending)
-      );
-      await this.cleanupOwner(stopSignal);
+      const [pending, cleanupResults] = await Promise.all([
+        Promise.allSettled([...this.discardedAuthorities.values()].map((record) => record.pending)),
+        cleanup === undefined ? undefined : Promise.allSettled([cleanup])
+      ]);
+      if (cleanupResults === undefined) {
+        await this.getOrStartOwnerCleanup(stopSignal);
+      } else {
+        const [terminal] = cleanupResults;
+        if (terminal.status === 'rejected') throw terminal.reason;
+      }
       const failures = pending.flatMap((result) =>
         result.status === 'rejected' ? [result.reason] : []
       );
@@ -756,7 +769,52 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     this.ownerLeaseDeadlineMs = undefined;
   }
 
-  async cleanupOwner(signal?: AbortSignal): Promise<void> {
+  cleanupOwner(signal?: AbortSignal): Promise<void> {
+    return this.getOrStartOwnerCleanup(signal);
+  }
+
+  private getOrStartOwnerCleanup(signal?: AbortSignal): Promise<void> {
+    const current = this.ownerCleanupOperation;
+    if (current instanceof Promise) return current;
+    if (current !== undefined) {
+      current.join(signal);
+      return current.operation;
+    }
+
+    const controller = new AbortController();
+    const listeners = new Map<AbortSignal, () => void>();
+    const join = (caller?: AbortSignal) => {
+      if (caller === undefined || controller.signal.aborted || listeners.has(caller)) return;
+      const forwardDeadline = () => {
+        if (isDeadlineExceededError(caller.reason)) controller.abort(caller.reason);
+      };
+      if (caller.aborted) {
+        forwardDeadline();
+      } else {
+        listeners.set(caller, forwardDeadline);
+        caller.addEventListener('abort', forwardDeadline, { once: true });
+      }
+    };
+    const settle = (terminal?: Promise<void>) => {
+      for (const [caller, listener] of listeners) caller.removeEventListener('abort', listener);
+      listeners.clear();
+      if (this.ownerCleanupOperation === attempt) this.ownerCleanupOperation = terminal;
+    };
+    join(signal);
+    const operation: Promise<void> = this.performOwnerCleanup(controller.signal).then(
+      () => settle(operation),
+      (error: unknown) => {
+        // Current callers keep this terminal. A later call can retry the failed attempt.
+        settle();
+        throw error;
+      }
+    );
+    const attempt = { operation, join };
+    this.ownerCleanupOperation = attempt;
+    return operation;
+  }
+
+  private async performOwnerCleanup(signal: AbortSignal): Promise<void> {
     this.endLeaseLifecycle();
     const pending = this.heartbeatRenewal;
     try {
@@ -766,21 +824,20 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     } finally {
       if (this.heartbeatRenewal === pending) this.heartbeatRenewal = undefined;
     }
-    if (this.ownerCleanupComplete) {
+    if (!this.ownerCleanupRequired) {
       return;
     }
     try {
       const owner = this.ownerToken ?? this.lastOwnerToken;
-      signal?.throwIfAborted();
+      signal.throwIfAborted();
       if (owner !== undefined) {
         await this.stores.locationStore.removeAllByOwner(owner, signal);
-        signal?.throwIfAborted();
+        signal.throwIfAborted();
         await this.stores.ownerLeaseStore.releaseOwnerLease(owner, signal);
-        signal?.throwIfAborted();
+        signal.throwIfAborted();
       }
       this.ownerToken = undefined;
       this.lastOwnerToken = undefined;
-      this.ownerCleanupComplete = true;
     } catch (error) {
       this.recordFailure(errorMessage(error));
       throw new ZLinkOwnerCleanupError(error);
