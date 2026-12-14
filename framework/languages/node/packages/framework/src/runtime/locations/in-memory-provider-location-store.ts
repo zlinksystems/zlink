@@ -32,6 +32,7 @@ interface StoredValue {
 
 interface ScanSnapshot {
   readonly items: readonly { readonly key: ZLinkStoreKey; readonly value: StoredValue }[];
+  readonly storeNow: number;
 }
 
 /**
@@ -127,14 +128,16 @@ export class ZLinkInMemoryProviderLocationStore implements ZLinkLocationStore {
   async scan(request: ZLinkStoreScanRequest, signal?: AbortSignal): Promise<ZLinkStoreScanResult> {
     signal?.throwIfAborted();
     requireScanRequest(request);
-    const storeNow = this.now();
+    let storeNow: Date;
     let snapshotId: string;
     let offset: number;
     let snapshot: ScanSnapshot | undefined;
     if (request.cursor === undefined) {
+      storeNow = this.now();
       snapshotId = (++this.nextScan).toString();
       offset = 0;
       snapshot = {
+        storeNow: storeNow.getTime(),
         items: [...this.values.entries()]
           .filter(([key]) => key.startsWith(request.prefix))
           .map(([key, value]) => ({ key: storeKey(key), value }))
@@ -148,6 +151,7 @@ export class ZLinkInMemoryProviderLocationStore implements ZLinkLocationStore {
       offset = cursor?.[1] ?? 0;
       snapshot = this.scans.get(snapshotId);
       if (snapshot === undefined || offset > snapshot.items.length) return { kind: 'expired' };
+      storeNow = new Date(snapshot.storeNow);
     }
 
     let nextOffset = offset;
