@@ -1444,38 +1444,41 @@ if(ZLINK_WITH_QUIC_SERVER)
 endif()
 
 set(ZLINK_QUIC_TEST_CLIENT_LIBRARY "" CACHE FILEPATH
-  "Standalone QUIC client shared library for the Core interop test")
+  "Standalone QUIC client shared library or Windows import library for Core tests")
 set(ZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY "" CACHE FILEPATH
   "Standalone QUIC client fixture library for DATAGRAM replacement and congestion tests")
 if(ZLINK_WITH_QUIC_SERVER)
   include("${ZLINK_CORE_SOURCE_DIR}/quic-client/v2-server.cmake")
 endif()
-if(ZLINK_WITH_QUIC_SERVER AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(ZLINK_WITH_QUIC_SERVER AND (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
   function(add_quic_client_interop_test target source client_library)
-    add_executable(${target}
-      "${ZLINK_CORE_SOURCE_DIR}/quic-client/${source}"
-      "${ZLINK_MSQUIC_OBJECT}")
+    add_executable(${target} "${ZLINK_CORE_SOURCE_DIR}/quic-client/${source}")
     target_include_directories(${target} PRIVATE
       "${ZLINK_CORE_SOURCE_DIR}/quic-client" "${CMAKE_CURRENT_SOURCE_DIR}/integration")
-    target_include_directories(${target} SYSTEM PRIVATE
-      "${ZLINK_CORE_SOURCE_DIR}/third_party/msquic/src/inc")
-    add_dependencies(${target} zlink-msquic-embedded)
+    if(NOT WIN32)
+      target_include_directories(${target} SYSTEM PRIVATE
+        "${ZLINK_CORE_SOURCE_DIR}/third_party/msquic/src/inc")
+      target_sources(${target} PRIVATE "${ZLINK_MSQUIC_OBJECT}")
+      add_dependencies(${target} zlink-msquic-embedded)
+    endif()
     target_link_libraries(${target} PRIVATE testutil "${client_library}" ${ZLINK_MSQUIC_PLATFORM_LIBRARIES})
     add_test(NAME ${target} COMMAND ${target})
     set_tests_properties(${target} PROPERTIES TIMEOUT 45)
   endfunction()
   if(ZLINK_QUIC_TEST_CLIENT_LIBRARY)
-    add_quic_client_interop_test(test_zlink_quic_client_interop test_zlink_quic_client_interop.cpp "${ZLINK_QUIC_TEST_CLIENT_LIBRARY}")
+    if(NOT WIN32)
+      add_quic_client_interop_test(test_zlink_quic_client_interop test_zlink_quic_client_interop.cpp "${ZLINK_QUIC_TEST_CLIENT_LIBRARY}")
+      # Receive-window and unreliable-slot bounds (exact event counts), and unpolled status events.
+      add_test(NAME test_zlink_quic_client_receive_bounds COMMAND test_zlink_quic_client_interop --rss)
+      add_test(NAME test_zlink_quic_client_unpolled_status COMMAND test_zlink_quic_client_interop --status-rss)
+      set_tests_properties(test_zlink_quic_client_receive_bounds test_zlink_quic_client_unpolled_status PROPERTIES TIMEOUT 45)
+    endif()
     add_quic_client_interop_test(test_zlink_quic_client_lifetime test_zlink_quic_client_lifetime.cpp "${ZLINK_QUIC_TEST_CLIENT_LIBRARY}")
-    # 100 connections, each waiting up to the 30 s handshake deadline under sanitizers.
+    # The connected lifetime case exercises 100 connections under sanitizers.
     set_tests_properties(test_zlink_quic_client_lifetime PROPERTIES TIMEOUT 120)
-    # Receive-window and unreliable-slot bounds (exact event counts), and unpolled status events.
-    add_test(NAME test_zlink_quic_client_receive_bounds COMMAND test_zlink_quic_client_interop --rss)
-    add_test(NAME test_zlink_quic_client_unpolled_status COMMAND test_zlink_quic_client_interop --status-rss)
-    set_tests_properties(test_zlink_quic_client_receive_bounds test_zlink_quic_client_unpolled_status PROPERTIES TIMEOUT 45)
   endif()
-  if(ZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY)
-    add_quic_client_interop_test(test_zlink_quic_client_datagram_seams test_zlink_quic_client_interop.cpp "${ZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY}")
+  if(NOT WIN32 AND ZLINK_QUIC_TEST_SEAM_LIBRARY)
+    add_quic_client_interop_test(test_zlink_quic_client_datagram_seams test_zlink_quic_client_interop.cpp "${ZLINK_QUIC_TEST_SEAM_LIBRARY}")
     target_compile_definitions(test_zlink_quic_client_datagram_seams PRIVATE ZLINK_QUIC_CLIENT_INTEROP_TEST)
   endif()
 endif()

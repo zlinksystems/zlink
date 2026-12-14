@@ -9,14 +9,17 @@
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
-#include <dirent.h>
-#include <poll.h>
-#include <sys/syscall.h>
-#include <unistd.h>
 #include <random>
 #include <set>
 #include <string>
 #include <thread>
+
+#ifndef _WIN32
+#include <dirent.h>
+#include <poll.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 namespace
 {
@@ -29,6 +32,7 @@ constexpr int connect_outcome_wait_ms = 35000;
 constexpr std::array<uint8_t, 7> packet = {{0, 0, 0, 0, 0, 1, 42}};
 using clock_type = std::chrono::steady_clock;
 
+#ifndef _WIN32
 unsigned directory_entries (const char *path_)
 {
     DIR *directory = opendir (path_);
@@ -39,6 +43,7 @@ unsigned directory_entries (const char *path_)
     TEST_ASSERT_EQUAL_INT (0, closedir (directory));
     return entries;
 }
+#endif
 
 void require (bool condition_, const char *operation_, int result_ = 0, int error_ = 0)
 {
@@ -294,6 +299,7 @@ struct core_listener_t
     }
 };
 
+#ifndef _WIN32
 void run_core_listener ()
 {
     core_listener_t listener;
@@ -311,6 +317,7 @@ void run_core_listener ()
     }
     listener.shutdown ();
 }
+#endif
 
 uint32_t seed = 0x852e;
 unsigned rounds = 1;
@@ -319,6 +326,9 @@ const char *external_ca = nullptr;
 
 void warm_thread_runtime ()
 {
+#ifdef _WIN32
+    std::thread ([] {}).join ();
+#else
     // TSan starts a process-wide helper on first pthread creation.
     long tid = 0;
     std::thread ([&] { tid = syscall (SYS_gettid); }).join ();
@@ -328,13 +338,16 @@ void warm_thread_runtime ()
         msleep (1);
     require (access (worker.c_str (), F_OK) == -1 && errno == ENOENT,
              "warmup thread still present");
+#endif
 }
 
 void test_connected_lifetime ()
 {
     warm_thread_runtime ();
-    const auto initial_fds = directory_entries ("/proc/self/fd");
+    const auto initial_handles = test_process_handle_count ();
+#ifndef _WIN32
     const auto initial_tasks = directory_entries ("/proc/self/task");
+#endif
     core_listener_t listener;
     const auto port = external_port ? external_port : listener.open ();
     const auto *ca = external_ca ? external_ca : listener.certificates.ca_cert.c_str ();
@@ -368,16 +381,27 @@ void test_connected_lifetime ()
     if (!external_port)
         listener.shutdown ();
 
+    printf ("seed=%#x connections=%zu close-first=%u destroy-overlap=%zu",
+            seed, retired.size (), close_first, retired.size () - close_first);
     const auto deadline = clock_type::now () + std::chrono::milliseconds (wait_ms);
+#ifdef _WIN32
+    while (test_process_handle_count () > initial_handles && clock_type::now () < deadline)
+        msleep (1);
+#else
     while (directory_entries ("/proc/self/task") > initial_tasks && clock_type::now () < deadline)
         msleep (1);
-    const auto final_fds = directory_entries ("/proc/self/fd");
     const auto final_tasks = directory_entries ("/proc/self/task");
-    printf ("seed=%#x connections=%zu close-first=%u destroy-overlap=%zu fds=%u->%u tasks=%u->%u\n",
-            seed, retired.size (), close_first, retired.size () - close_first, initial_fds,
-            final_fds, initial_tasks, final_tasks);
-    TEST_ASSERT_EQUAL_UINT (initial_fds, final_fds);
+#endif
+    const auto final_handles = test_process_handle_count ();
+    printf (" %s=%zu->%zu", test_process_handle_metric (), initial_handles, final_handles);
+#ifndef _WIN32
+    printf (" tasks=%u->%u", initial_tasks, final_tasks);
+#endif
+    puts ("");
+    TEST_ASSERT_EQUAL_UINT64 (initial_handles, final_handles);
+#ifndef _WIN32
     TEST_ASSERT_EQUAL_UINT (initial_tasks, final_tasks);
+#endif
 }
 }
 
@@ -390,12 +414,14 @@ void tearDown ()
 
 int main (int argc, char **argv)
 {
+#ifndef _WIN32
     if (argc == 2 && strcmp (argv[1], "--listener") == 0) {
         setup_test_environment (30 * 60);
         UNITY_BEGIN ();
         RUN_TEST (run_core_listener);
         return UNITY_END ();
     }
+#endif
     if (argc > 1)
         seed = static_cast<uint32_t> (strtoul (argv[1], nullptr, 0));
     if (argc > 2)

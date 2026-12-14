@@ -1563,17 +1563,16 @@ int main (int argc, char **argv)
                  test_process_peak_resident_metric ());
     std::puts ("traffic,cycle,sender,accepted_tx_bytes,rx_before_resume,rx_after_resume,eagain,writable,client_cap_stalls,flow_blocked_us,blocked_routes,send_errors,canceled_sends");
     std::puts ("lifetime,cycle,ready_success,failed_checks,accepted,ready,disconnected,event_mismatches,remaining_ready_routes,close_ms,unpaired_accepted");
+    sampler process{nullptr, o};
+    process.sample ("process_start", 0, 0);
     if (o.server) {
         const QUIC_API_TABLE *api = nullptr;
-        sampler process{nullptr, o};
-        process.sample ("process_start", 0, 0);
         if (!o.tls)
             quic_check (MsQuicOpen2 (&api), "MsQuicOpen2 counters");
         sampler samples{api, o};
         run_server (o, ctl, samples);
         if (api)
             MsQuicClose (api);
-        process.sample ("api_closed", o.cycles, 0);
     } else {
         if (o.tls)
             run_tls_client (o, ctl);
@@ -1581,5 +1580,6 @@ int main (int argc, char **argv)
             run_quic_client (o, ctl);
         ctl.expect ("done");
     }
+    process.sample ("api_closed", o.cycles, 0);
     return 0;
 }

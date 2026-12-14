@@ -94,16 +94,7 @@ set(cxx-sources)
 set(html-docs)
 set(target_outputs)
 
-option(ENABLE_ASAN "Build with address sanitizer" OFF)
-if(ENABLE_ASAN)
-  message(STATUS "Instrumenting with Address Sanitizer")
-  set(CMAKE_BUILD_TYPE "RelWithDebInfo")
-  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=address -fsanitize-address-use-after-scope -fno-omit-frame-pointer")
-  set(CMAKE_CXX_FLAGS
-      "${CMAKE_CXX_FLAGS} -fsanitize=address -fsanitize-address-use-after-scope -fno-omit-frame-pointer")
-  set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -fsanitize=address -fsanitize-address-use-after-scope")
-  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=address -fsanitize-address-use-after-scope")
-endif()
+include(builds/cmake/asan.cmake)
 
 option(ENABLE_TSAN "Build with thread sanitizer" OFF)
 if(ENABLE_TSAN)

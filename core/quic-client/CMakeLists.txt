@@ -3,6 +3,8 @@ cmake_minimum_required(VERSION 3.20)
 set(ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES ON)
 project(zlink_quic_client LANGUAGES C)
 
+include(../builds/cmake/asan.cmake)
+
 set(ZLINK_CLIENT_OPENSSL_ROOT "" CACHE PATH "OpenSSL static installation")
 if(NOT ZLINK_CLIENT_OPENSSL_ROOT)
   message(FATAL_ERROR "Set ZLINK_CLIENT_OPENSSL_ROOT to the OpenSSL static installation")
