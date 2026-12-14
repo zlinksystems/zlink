@@ -318,7 +318,7 @@ final class ZLinkSpotDirectPublishCall implements ZLinkPublishCall, Runnable {
     private final Message payload;
     private final Optional<String> packetName;
     private final String contentType;
-    private final ZLinkApplicationMetadata metadata;
+    private ZLinkApplicationMetadata metadata;
 
     ZLinkSpotDirectPublishCall(
             ZLinkSpotDirectOutbound outbound,
@@ -414,30 +414,14 @@ final class ZLinkSpotDirectPublishCall implements ZLinkPublishCall, Runnable {
 
     @Override
     public ZLinkPublishCall metadata(String key, String value) {
-        return new ZLinkSpotDirectPublishCall(
-                outbound,
-                spot,
-                channelName,
-                topic,
-                payload,
-                packetName,
-                contentType,
-                metadata.with(key, value),
-                submitGate);
+        metadata = metadata.with(key, value);
+        return this;
     }
 
     @Override
     public ZLinkPublishCall metadata(Map<String, String> values) {
-        return new ZLinkSpotDirectPublishCall(
-                outbound,
-                spot,
-                channelName,
-                topic,
-                payload,
-                packetName,
-                contentType,
-                metadata.withAll(values),
-                submitGate);
+        metadata = metadata.withAll(values);
+        return this;
     }
 
     @Override

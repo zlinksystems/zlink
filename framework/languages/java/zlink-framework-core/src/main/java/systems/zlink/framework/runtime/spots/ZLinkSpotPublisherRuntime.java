@@ -490,7 +490,7 @@ final class ZLinkExternalSpotPublishCall implements ZLinkPublishCall, Runnable {
     private final Message payload;
     private final Optional<String> packetName;
     private final String contentType;
-    private final ZLinkApplicationMetadata metadata;
+    private ZLinkApplicationMetadata metadata;
 
     ZLinkExternalSpotPublishCall(
             ZLinkSpotPublisherRuntime publishers,
@@ -618,32 +618,14 @@ final class ZLinkExternalSpotPublishCall implements ZLinkPublishCall, Runnable {
 
     @Override
     public ZLinkPublishCall metadata(String key, String value) {
-        return new ZLinkExternalSpotPublishCall(
-                publishers,
-                meshName,
-                channelName,
-                topic,
-                payload,
-                packetName,
-                contentType,
-                metadata.with(key, value),
-                submitGate,
-                access);
+        metadata = metadata.with(key, value);
+        return this;
     }
 
     @Override
     public ZLinkPublishCall metadata(Map<String, String> values) {
-        return new ZLinkExternalSpotPublishCall(
-                publishers,
-                meshName,
-                channelName,
-                topic,
-                payload,
-                packetName,
-                contentType,
-                metadata.withAll(values),
-                submitGate,
-                access);
+        metadata = metadata.withAll(values);
+        return this;
     }
 
     @Override

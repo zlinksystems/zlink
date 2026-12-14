@@ -50,7 +50,8 @@ final class RouteSendCall
     final ZLinkFrameworkMultipartView payload;
     private final String packetName;
     private final String contentType;
-    private final ZLinkApplicationMetadata metadata;
+    private ZLinkApplicationMetadata metadata;
+    private ZLinkApplicationMetadata submittedMetadata;
 
     RouteSendCall(
             ZLinkChannelCallRuntime runtime,
@@ -129,32 +130,15 @@ final class RouteSendCall
 
     @Override
     public ZLinkSendCall metadata(String key, String value) {
-        return new RouteSendCall(
-                runtime,
-                channelName,
-                sockets,
-                target,
-                payload,
-                packetName,
-                contentType,
-                (metadata == null ? ZLinkApplicationMetadata.empty() : metadata).with(key, value),
-                submitGate,
-                host);
+        metadata =
+                (metadata == null ? ZLinkApplicationMetadata.empty() : metadata).with(key, value);
+        return this;
     }
 
     @Override
     public ZLinkSendCall metadata(Map<String, String> values) {
-        return new RouteSendCall(
-                runtime,
-                channelName,
-                sockets,
-                target,
-                payload,
-                packetName,
-                contentType,
-                (metadata == null ? ZLinkApplicationMetadata.empty() : metadata).withAll(values),
-                submitGate,
-                host);
+        metadata = (metadata == null ? ZLinkApplicationMetadata.empty() : metadata).withAll(values);
+        return this;
     }
 
     @Override
@@ -163,6 +147,7 @@ final class RouteSendCall
         if (duplicate != null) {
             return duplicate;
         }
+        submittedMetadata = metadata;
         try (var flowScope = runtime.enterApplicationFlow()) {
             return sockets.submitToNode(
                     channelName, null, null, (router, timeout) -> submitRouter(router), this, this);
@@ -170,7 +155,7 @@ final class RouteSendCall
     }
 
     private CompletionStage<Void> submitRouter(ZLinkBackendRouterSocket router) {
-        if (metadata != null) {
+        if (submittedMetadata != null) {
             throw new UnsupportedOperationException("send metadata is not available");
         }
         traceSent();
@@ -199,7 +184,7 @@ final class RouteSendCall
     @Override
     public CompletionStage<Void> apply(ZLinkInternalSpotNode node, Duration timeout) {
         ZLinkApplicationMetadata metadata =
-                this.metadata == null ? ZLinkApplicationMetadata.empty() : this.metadata;
+                submittedMetadata == null ? ZLinkApplicationMetadata.empty() : submittedMetadata;
         traceSent();
         List<Message> sendParts =
                 ZLinkChannelCallRuntime.envelopeParts(
@@ -271,11 +256,11 @@ final class RouteRequestCall implements ZLinkRequestCall, Runnable {
     private final RoutingId target;
     final ZLinkFrameworkMultipartView payload;
     private final Optional<String> packetName;
-    private final Duration timeout;
+    private Duration timeout;
     private final String contentType;
     private final ZLinkChannelEnvelope.PreparedNames channelNames;
     private final ZLinkChannelEnvelope.PreparedNames names;
-    private final ZLinkApplicationMetadata metadata;
+    private ZLinkApplicationMetadata metadata;
 
     RouteRequestCall(
             ZLinkChannelCallRuntime runtime,
@@ -396,60 +381,22 @@ final class RouteRequestCall implements ZLinkRequestCall, Runnable {
 
     @Override
     public ZLinkRequestCall metadata(String key, String value) {
-        return new RouteRequestCall(
-                runtime,
-                channelName,
-                sockets,
-                defaultTimeout,
-                target,
-                payload,
-                packetName,
-                timeout,
-                contentType,
-                channelNames,
-                names,
-                (metadata == null ? ZLinkApplicationMetadata.empty() : metadata).with(key, value),
-                submitGate,
-                host);
+        metadata =
+                (metadata == null ? ZLinkApplicationMetadata.empty() : metadata).with(key, value);
+        return this;
     }
 
     @Override
     public ZLinkRequestCall metadata(Map<String, String> values) {
-        return new RouteRequestCall(
-                runtime,
-                channelName,
-                sockets,
-                defaultTimeout,
-                target,
-                payload,
-                packetName,
-                timeout,
-                contentType,
-                channelNames,
-                names,
-                (metadata == null ? ZLinkApplicationMetadata.empty() : metadata).withAll(values),
-                submitGate,
-                host);
+        metadata = (metadata == null ? ZLinkApplicationMetadata.empty() : metadata).withAll(values);
+        return this;
     }
 
     @Override
     public ZLinkRequestCall timeout(Duration value) {
         Objects.requireNonNull(value, "timeout");
-        return new RouteRequestCall(
-                runtime,
-                channelName,
-                sockets,
-                defaultTimeout,
-                target,
-                payload,
-                packetName,
-                value,
-                contentType,
-                channelNames,
-                names,
-                metadata,
-                submitGate,
-                host);
+        timeout = value;
+        return this;
     }
 
     @Override
@@ -471,6 +418,7 @@ final class RouteRequestCall implements ZLinkRequestCall, Runnable {
                         ? runtime.nanoTime()
                         : ZLinkRequestMetrics.NO_START;
         ZLinkRequestMetrics.start(metric);
+        ZLinkApplicationMetadata selectedMetadata = metadata;
         try (var flowScope = runtime.enterApplicationFlow()) {
             return ZLinkSerialExecutionQueue.manageCurrent(
                     sockets.submitToNode(
@@ -479,9 +427,20 @@ final class RouteRequestCall implements ZLinkRequestCall, Runnable {
                             defaultTimeout,
                             (router, effectiveTimeout) ->
                                     submitRouter(
-                                            router, effectiveTimeout, replyType, metric, started),
+                                            router,
+                                            effectiveTimeout,
+                                            replyType,
+                                            metric,
+                                            started,
+                                            selectedMetadata),
                             (node, effectiveTimeout) ->
-                                    submitNode(node, effectiveTimeout, replyType, metric, started),
+                                    submitNode(
+                                            node,
+                                            effectiveTimeout,
+                                            replyType,
+                                            metric,
+                                            started,
+                                            selectedMetadata),
                             failure -> {
                                 payload.close();
                                 this.<TReply>requestResult(replyType, metric, started)
@@ -495,8 +454,9 @@ final class RouteRequestCall implements ZLinkRequestCall, Runnable {
             Duration timeout,
             Class<TReply> replyType,
             ZLinkRequestMetrics.Series metric,
-            long started) {
-        if (metadata != null) {
+            long started,
+            ZLinkApplicationMetadata selectedMetadata) {
+        if (selectedMetadata != null) {
             throw new UnsupportedOperationException("request metadata is not available");
         }
         var operationId = ZLinkServiceOperationIds.next();
@@ -516,9 +476,10 @@ final class RouteRequestCall implements ZLinkRequestCall, Runnable {
             Duration timeout,
             Class<TReply> replyType,
             ZLinkRequestMetrics.Series metric,
-            long started) {
+            long started,
+            ZLinkApplicationMetadata selectedMetadata) {
         ZLinkApplicationMetadata metadata =
-                this.metadata == null ? ZLinkApplicationMetadata.empty() : this.metadata;
+                selectedMetadata == null ? ZLinkApplicationMetadata.empty() : selectedMetadata;
         var operationId = ZLinkServiceOperationIds.next();
         List<Message> requestParts = requestParts(operationId, metadata.values());
         var result = requestResult(replyType, metric, started, operationId, requestParts);
@@ -639,7 +600,8 @@ final class ChannelSendCall
     final ZLinkFrameworkMultipartView payload;
     private final String packetName;
     private final String contentType;
-    private final ZLinkApplicationMetadata metadata;
+    private ZLinkApplicationMetadata metadata;
+    private ZLinkApplicationMetadata submittedMetadata;
 
     ChannelSendCall(
             ZLinkChannelCallRuntime runtime,
@@ -728,30 +690,15 @@ final class ChannelSendCall
 
     @Override
     public ZLinkSendCall metadata(String key, String value) {
-        return new ChannelSendCall(
-                runtime,
-                channelName,
-                sockets,
-                payload,
-                packetName,
-                contentType,
-                (metadata == null ? ZLinkApplicationMetadata.empty() : metadata).with(key, value),
-                submitGate,
-                host);
+        metadata =
+                (metadata == null ? ZLinkApplicationMetadata.empty() : metadata).with(key, value);
+        return this;
     }
 
     @Override
     public ZLinkSendCall metadata(Map<String, String> values) {
-        return new ChannelSendCall(
-                runtime,
-                channelName,
-                sockets,
-                payload,
-                packetName,
-                contentType,
-                (metadata == null ? ZLinkApplicationMetadata.empty() : metadata).withAll(values),
-                submitGate,
-                host);
+        metadata = (metadata == null ? ZLinkApplicationMetadata.empty() : metadata).withAll(values);
+        return this;
     }
 
     @Override
@@ -760,6 +707,7 @@ final class ChannelSendCall
         if (duplicate != null) {
             return duplicate;
         }
+        submittedMetadata = metadata;
         try (var flowScope = runtime.enterApplicationFlow()) {
             return ZLinkOneWayCalls.adaptOneWay(
                     sockets.submitToChannel(
@@ -796,7 +744,7 @@ final class ChannelSendCall
                         packetName,
                         payload,
                         contentType,
-                        metadata == null ? Map.of() : metadata.values());
+                        submittedMetadata == null ? Map.of() : submittedMetadata.values());
         try {
             return ZLinkOneWayCalls.closeAfterAdmission(client.send(parts), parts);
         } catch (RuntimeException | Error failure) {
@@ -813,7 +761,7 @@ final class ChannelSendCall
     @Override
     public CompletionStage<Void> apply(ZLinkInternalSpotNode node, Duration timeout) {
         ZLinkApplicationMetadata metadata =
-                this.metadata == null ? ZLinkApplicationMetadata.empty() : this.metadata;
+                submittedMetadata == null ? ZLinkApplicationMetadata.empty() : submittedMetadata;
         List<Message> parts =
                 ZLinkChannelCallRuntime.envelopeParts(
                         systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.KIND_COMMAND,
@@ -843,11 +791,11 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
     private final Duration defaultTimeout;
     final ZLinkFrameworkMultipartView payload;
     private final Optional<String> packetName;
-    private final Duration timeout;
+    private Duration timeout;
     private final String contentType;
     private final ZLinkChannelEnvelope.PreparedNames channelNames;
     private final ZLinkChannelEnvelope.PreparedNames names;
-    private final ZLinkApplicationMetadata metadata;
+    private ZLinkApplicationMetadata metadata;
 
     ChannelRequestCall(
             ZLinkChannelCallRuntime runtime,
@@ -961,57 +909,22 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
 
     @Override
     public ZLinkRequestCall metadata(String key, String value) {
-        return new ChannelRequestCall(
-                runtime,
-                channelName,
-                sockets,
-                defaultTimeout,
-                payload,
-                packetName,
-                timeout,
-                contentType,
-                channelNames,
-                names,
-                (metadata == null ? ZLinkApplicationMetadata.empty() : metadata).with(key, value),
-                submitGate,
-                host);
+        metadata =
+                (metadata == null ? ZLinkApplicationMetadata.empty() : metadata).with(key, value);
+        return this;
     }
 
     @Override
     public ZLinkRequestCall metadata(Map<String, String> values) {
-        return new ChannelRequestCall(
-                runtime,
-                channelName,
-                sockets,
-                defaultTimeout,
-                payload,
-                packetName,
-                timeout,
-                contentType,
-                channelNames,
-                names,
-                (metadata == null ? ZLinkApplicationMetadata.empty() : metadata).withAll(values),
-                submitGate,
-                host);
+        metadata = (metadata == null ? ZLinkApplicationMetadata.empty() : metadata).withAll(values);
+        return this;
     }
 
     @Override
     public ZLinkRequestCall timeout(Duration value) {
         java.util.Objects.requireNonNull(value, "timeout");
-        return new ChannelRequestCall(
-                runtime,
-                channelName,
-                sockets,
-                defaultTimeout,
-                payload,
-                packetName,
-                value,
-                contentType,
-                channelNames,
-                names,
-                metadata,
-                submitGate,
-                host);
+        timeout = value;
+        return this;
     }
 
     @Override
@@ -1033,6 +946,7 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                         ? runtime.nanoTime()
                         : ZLinkRequestMetrics.NO_START;
         ZLinkRequestMetrics.start(metric);
+        ZLinkApplicationMetadata selectedMetadata = metadata;
         try (var flowScope = runtime.enterApplicationFlow()) {
             return ZLinkSerialExecutionQueue.manageCurrent(
                     sockets.submitToChannel(
@@ -1040,9 +954,21 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                             timeout,
                             defaultTimeout,
                             (client, remaining) ->
-                                    submitClient(client, remaining, replyType, metric, started),
+                                    submitClient(
+                                            client,
+                                            remaining,
+                                            replyType,
+                                            metric,
+                                            started,
+                                            selectedMetadata),
                             (node, effectiveTimeout) ->
-                                    submitMesh(node, effectiveTimeout, replyType, metric, started),
+                                    submitMesh(
+                                            node,
+                                            effectiveTimeout,
+                                            replyType,
+                                            metric,
+                                            started,
+                                            selectedMetadata),
                             failure -> {
                                 payload.close();
                                 this.<TReply>requestResult(
@@ -1060,7 +986,8 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
             Duration timeout,
             Class<TReply> replyType,
             ZLinkRequestMetrics.Series metric,
-            long started) {
+            long started,
+            ZLinkApplicationMetadata selectedMetadata) {
         var operationId = ZLinkServiceOperationIds.next();
         String reqPacket = packetName.orElse(null);
         List<Message> requestParts =
@@ -1070,7 +997,7 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                         packetName,
                         payload,
                         contentType,
-                        metadata == null ? Map.of() : metadata.values(),
+                        selectedMetadata == null ? Map.of() : selectedMetadata.values(),
                         operationId,
                         channelNames,
                         names);
@@ -1119,9 +1046,10 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
             Duration timeout,
             Class<TReply> replyType,
             ZLinkRequestMetrics.Series metric,
-            long started) {
+            long started,
+            ZLinkApplicationMetadata selectedMetadata) {
         ZLinkApplicationMetadata metadata =
-                this.metadata == null ? ZLinkApplicationMetadata.empty() : this.metadata;
+                selectedMetadata == null ? ZLinkApplicationMetadata.empty() : selectedMetadata;
         var operationId = ZLinkServiceOperationIds.next();
         List<Message> parts =
                 runtime.registeredEnvelopeParts(

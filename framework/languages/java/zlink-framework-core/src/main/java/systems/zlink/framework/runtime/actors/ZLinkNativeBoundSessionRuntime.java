@@ -92,17 +92,38 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
         return actorRuntime.closeNativeSessionBindingForDestroy(actor, spotNode, timeout);
     }
 
-    private record SendCall(
-            ZLinkInternalSpotNode spotNode,
-            ZLinkActorRuntime actorRuntime,
-            ZLinkActor actor,
-            RoutingId sourceNodeRid,
-            RoutingId sourceSessionRid,
-            ZLinkFrameworkMultipartView payload,
-            ZLinkBoundSessionSendOptions options,
-            ZLinkRelayMetadataPolicy metadataPolicy,
-            AtomicBoolean submitGate)
-            implements ZLinkBoundSessionSendCall {
+    private static final class SendCall implements ZLinkBoundSessionSendCall {
+        private final ZLinkInternalSpotNode spotNode;
+        private final ZLinkActorRuntime actorRuntime;
+        private final ZLinkActor actor;
+        private final RoutingId sourceNodeRid;
+        private final RoutingId sourceSessionRid;
+        private final ZLinkFrameworkMultipartView payload;
+        private ZLinkBoundSessionSendOptions options;
+        private final ZLinkRelayMetadataPolicy metadataPolicy;
+        private final AtomicBoolean submitGate;
+
+        SendCall(
+                ZLinkInternalSpotNode spotNode,
+                ZLinkActorRuntime actorRuntime,
+                ZLinkActor actor,
+                RoutingId sourceNodeRid,
+                RoutingId sourceSessionRid,
+                ZLinkFrameworkMultipartView payload,
+                ZLinkBoundSessionSendOptions options,
+                ZLinkRelayMetadataPolicy metadataPolicy,
+                AtomicBoolean submitGate) {
+            this.spotNode = spotNode;
+            this.actorRuntime = actorRuntime;
+            this.actor = actor;
+            this.sourceNodeRid = sourceNodeRid;
+            this.sourceSessionRid = sourceSessionRid;
+            this.payload = payload;
+            this.options = options;
+            this.metadataPolicy = metadataPolicy;
+            this.submitGate = submitGate;
+        }
+
         SendCall(
                 ZLinkInternalSpotNode spotNode,
                 ZLinkActorRuntime actorRuntime,
@@ -139,30 +160,14 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
 
         @Override
         public ZLinkBoundSessionSendCall metadata(String key, String value) {
-            return new SendCall(
-                    spotNode,
-                    actorRuntime,
-                    actor,
-                    sourceNodeRid,
-                    sourceSessionRid,
-                    payload,
-                    options.withMetadata(key, value),
-                    metadataPolicy,
-                    submitGate);
+            options = options.withMetadata(key, value);
+            return this;
         }
 
         @Override
         public ZLinkBoundSessionSendCall unreliable(int channel) {
-            return new SendCall(
-                    spotNode,
-                    actorRuntime,
-                    actor,
-                    sourceNodeRid,
-                    sourceSessionRid,
-                    payload,
-                    options.withUnreliableChannel(channel),
-                    metadataPolicy,
-                    submitGate);
+            options = options.withUnreliableChannel(channel);
+            return this;
         }
 
         @Override
@@ -171,6 +176,7 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
             if (duplicate != null) {
                 return duplicate;
             }
+            ZLinkBoundSessionSendOptions selected = options;
             try (var flowScope = actorRuntime.enterApplicationFlow()) {
                 ZLinkBackendActorRef currentActorRef;
                 try {
@@ -182,7 +188,7 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
                 byte[] frameBytes;
                 Message message = payload.detachFirst();
                 try {
-                    frameBytes = metadataPolicy.actorToSession(options).encodeFrame(message);
+                    frameBytes = metadataPolicy.actorToSession(selected).encodeFrame(message);
                 } finally {
                     message.close();
                 }
@@ -192,7 +198,7 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
                         currentActorRef,
                         sourceNodeRid,
                         frame,
-                        options.unreliableChannel());
+                        selected.unreliableChannel());
             }
         }
     }

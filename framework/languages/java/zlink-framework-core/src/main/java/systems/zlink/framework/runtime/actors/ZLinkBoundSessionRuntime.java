@@ -158,17 +158,38 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
         return actorRuntime.closeNativeSessionBindingForDestroy(actor, spotNode, DEFAULT_TIMEOUT);
     }
 
-    private record SendCall(
-            ZLinkBackendStreamSocket stream,
-            RoutingId sessionRid,
-            ZLinkActorRuntime actorRuntime,
-            ZLinkActor actor,
-            Message payload,
-            ZLinkBoundSessionSendOptions options,
-            ZLinkSessionActorsRuntime.ActorSlot actorSlot,
-            ZLinkRelayMetadataPolicy metadataPolicy,
-            AtomicBoolean submitGate)
-            implements ZLinkBoundSessionSendCall {
+    private static final class SendCall implements ZLinkBoundSessionSendCall {
+        private final ZLinkBackendStreamSocket stream;
+        private final RoutingId sessionRid;
+        private final ZLinkActorRuntime actorRuntime;
+        private final ZLinkActor actor;
+        private final Message payload;
+        private ZLinkBoundSessionSendOptions options;
+        private final ZLinkSessionActorsRuntime.ActorSlot actorSlot;
+        private final ZLinkRelayMetadataPolicy metadataPolicy;
+        private final AtomicBoolean submitGate;
+
+        SendCall(
+                ZLinkBackendStreamSocket stream,
+                RoutingId sessionRid,
+                ZLinkActorRuntime actorRuntime,
+                ZLinkActor actor,
+                Message payload,
+                ZLinkBoundSessionSendOptions options,
+                ZLinkSessionActorsRuntime.ActorSlot actorSlot,
+                ZLinkRelayMetadataPolicy metadataPolicy,
+                AtomicBoolean submitGate) {
+            this.stream = stream;
+            this.sessionRid = sessionRid;
+            this.actorRuntime = actorRuntime;
+            this.actor = actor;
+            this.payload = payload;
+            this.options = options;
+            this.actorSlot = actorSlot;
+            this.metadataPolicy = metadataPolicy;
+            this.submitGate = submitGate;
+        }
+
         SendCall(
                 ZLinkBackendStreamSocket stream,
                 RoutingId sessionRid,
@@ -205,30 +226,14 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
 
         @Override
         public ZLinkBoundSessionSendCall metadata(String key, String value) {
-            return new SendCall(
-                    stream,
-                    sessionRid,
-                    actorRuntime,
-                    actor,
-                    payload,
-                    options.withMetadata(key, value),
-                    actorSlot,
-                    metadataPolicy,
-                    submitGate);
+            options = options.withMetadata(key, value);
+            return this;
         }
 
         @Override
         public ZLinkBoundSessionSendCall unreliable(int channel) {
-            return new SendCall(
-                    stream,
-                    sessionRid,
-                    actorRuntime,
-                    actor,
-                    payload,
-                    options.withUnreliableChannel(channel),
-                    actorSlot,
-                    metadataPolicy,
-                    submitGate);
+            options = options.withUnreliableChannel(channel);
+            return this;
         }
 
         @Override
@@ -237,7 +242,8 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
             if (duplicate != null) {
                 return duplicate;
             }
-            int channel = options.unreliableChannel();
+            ZLinkBoundSessionSendOptions selected = options;
+            int channel = selected.unreliableChannel();
             try (ZLinkFlowContext.Scope flowScope =
                     actorRuntime != null ? actorRuntime.enterApplicationFlow() : null) {
                 var authorityFailure = ZLinkActorRuntime.boundSessionAuthorityFailure(actor);
@@ -245,7 +251,7 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                     payload.close();
                     return CompletableFuture.failedFuture(authorityFailure);
                 }
-                ZLinkStreamHeader header = metadataPolicy.actorToSession(options).header();
+                ZLinkStreamHeader header = metadataPolicy.actorToSession(selected).header();
                 if (actorSlot.number() != 0) {
                     header = header.withActorSlot(actorSlot.number());
                 }
