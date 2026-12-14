@@ -5,6 +5,7 @@ import ctypes
 import errno
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 import zlink
@@ -234,6 +235,50 @@ def test_drain_during_core_call_joins_writable_once(send_owner, monkeypatch):
             assert not owner._entries_by_id
 
         asyncio.run(exercise())
+
+
+def test_rejected_send_retires_slot_while_early_writable_is_being_read(
+    send_owner, monkeypatch
+):
+    _, owner, public_owner = send_owner
+    records = deque()
+    record_started = Event()
+    release_record = Event()
+    _install_drain(monkeypatch, records)
+    writable_record = owner._writable_record
+
+    def pause_record(completion):
+        record_started.set()
+        assert release_record.wait(5)
+        return writable_record(completion)
+
+    async def reject():
+        with pytest.raises(zlink.SubmitError) as raised:
+            owner.submit_send(None, b"payload")
+        assert (raised.value.result, raised.value.internal_errno) == (
+            zlink.SubmitResult.INTERNAL_ERROR, errno.EPROTO,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        def submit_initial(_target, _parts, _flags, context):
+            records.append(_writable(71, context))
+            drains.append(threads.submit(owner.drain, public_owner))
+            assert record_started.wait(2)
+            return int(zlink.SubmitResult.BACKPRESSURED), errno.EINVAL, 71
+
+        drains = []
+        monkeypatch.setattr(owner, "_writable_record", pause_record)
+        monkeypatch.setattr(owner, "_submit_initial_send", submit_initial)
+        submit = threads.submit(lambda: asyncio.run(reject()))
+        try:
+            submit.result(timeout=3)
+        finally:
+            release_record.set()
+        assert drains[0].result(timeout=2).total_count == 1
+
+    assert not owner._early_writable
+    assert not owner._entries
+    assert not owner._entries_by_id
 
 
 def test_shutdown_between_core_and_publication_has_terminal(send_owner, monkeypatch):

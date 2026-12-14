@@ -96,34 +96,28 @@ class _CompletedSendAdmission:
         return iter(())
 
 
-def _snapshot_send_part(part):
+def _snapshot_send_part(part, snapshots):
     if isinstance(part, bytes):
         return part
     if isinstance(part, Message):
         if not part._valid:
             raise ConfigError(ConfigResult.INVALID_HANDLE, errno.EFAULT)
         snapshot = Message.__new__(Message)
-        snapshot._msg = _clone_native_msg(part._msg)
+        snapshot._valid = False
+        snapshots.append(snapshot)
         snapshot._keepalive = part._keepalive
+        snapshot._msg = _clone_native_msg(part._msg)
         snapshot._valid = True
         return snapshot
     return bytes(_as_bytes_view(part))
 
 
-def _initial_send_payload(payload):
+def _initial_send_payload(payload, snapshots):
     # Core consumes its input array and releases the GIL. Keep a native
     # reference to each Message and freeze mutable buffers for a possible retry.
     if not isinstance(payload, (tuple, list)):
-        return _snapshot_send_part(payload)
-    parts = []
-    try:
-        for part in _payload_parts(payload):
-            parts.append(_snapshot_send_part(part))
-    except BaseException:
-        if parts:
-            _consume_submitted_messages(parts, SubmitResult.OK)
-        raise
-    return parts
+        return _snapshot_send_part(payload, snapshots)
+    return [_snapshot_send_part(part, snapshots) for part in _payload_parts(payload)]
 
 
 def _submit_error(result, internal_errno):
@@ -663,8 +657,8 @@ class CompletionOwner:
         self._inline_drain_lock = threading.Lock()
         self._entries = {}
         self._entries_by_id = {}
-        # Pending first SEND contexts start with None. A WRITABLE replaces
-        # that marker until publication joins the record (execution model §5).
+        # Pending first SEND contexts start with an empty slot. The drain
+        # fills it in place, so retirement can detach it with a dict pop.
         self._early_writable = {}
         self._completed_sends = WeakKeyDictionary()
         self._public_owner = None
@@ -787,7 +781,7 @@ class CompletionOwner:
             if entry.completion_id == 0 and not entry.settled:
                 # The submit call has not published its token yet. Publication
                 # joins this record (async-execution-model §5).
-                self._early_writable[entry.context] = record
+                self._early_writable[entry.context] = [record]
                 return False
         return self._apply_writable(entry, *record)
 
@@ -826,8 +820,8 @@ class CompletionOwner:
         if not entry.await_writable(completion_id):
             return False
         self._track_native_wait_locked(entry)
-        record = self._early_writable.pop(entry.context, None)
-        return record is not None and self._apply_writable(entry, *record)
+        slot = self._early_writable.pop(entry.context, ())
+        return bool(slot) and self._apply_writable(entry, *slot[0])
 
     def _abandon(self, entry):
         entry.abandon()
@@ -871,11 +865,10 @@ class CompletionOwner:
         context = int(completion.user_context or 0)
         with self._lock:
             entry = self._entries.get(context)
-            if (
-                entry is None and completion_kind == ZLINK_COMPLETION_WRITABLE
-                and context in self._early_writable
-            ):
-                self._early_writable[context] = self._writable_record(completion)
+            if entry is None and completion_kind == ZLINK_COMPLETION_WRITABLE:
+                slot = self._early_writable.get(context)
+                if slot is not None:
+                    slot[:] = (self._writable_record(completion),)
         if entry is None:
             lib().zlink_completion_close(ctypes.byref(completion))
         elif entry.settled and entry.waiting_native:
@@ -1135,13 +1128,16 @@ class CompletionOwner:
                     getattr(errno, "ESHUTDOWN", errno.ECANCELED),
                 )
             context = next(_completion_contexts)
-            self._early_writable[context] = None
+            self._early_writable[context] = []
             return context
 
-    def _finish_initial_send(self, target, payload, parts, loop, context, submitted):
+    def _finish_initial_send(
+        self, target, payload, parts, snapshots, loop, context, submitted
+    ):
         result, internal_errno, completion_id = submitted
         if result == SubmitResult.OK:
-            _consume_submitted_messages(payload, result)
+            if snapshots:
+                _consume_submitted_messages(payload, result)
             if completion_id:
                 raise SubmitError(SubmitResult.INTERNAL_ERROR, errno.EPROTO)
             try:
@@ -1189,7 +1185,7 @@ class CompletionOwner:
                     entry.detach()
                 if entry.releasable:
                     self._unregister(entry)
-            if has_owner:
+            if has_owner and snapshots:
                 _consume_submitted_messages(payload, result, retry_retained=True)
         except BaseException:
             self._abort_rejected_submit(entry)
@@ -1202,20 +1198,20 @@ class CompletionOwner:
 
     def submit_send(self, target, payload):
         loop = asyncio.get_running_loop()
-        parts = _initial_send_payload(payload)
+        snapshots = []
         try:
+            parts = _initial_send_payload(payload, snapshots)
             context = self._begin_send()
             try:
                 submitted = self._submit_initial_send(target, parts, ZLINK_DONTWAIT, context)
                 return self._finish_initial_send(
-                    target, payload, parts, loop, context, submitted
+                    target, payload, parts, snapshots, loop, context, submitted
                 )
             finally:
-                with self._lock:
-                    self._early_writable.pop(context, None)
+                self._early_writable.pop(context, None)
         finally:
-            if not isinstance(parts, bytes):
-                _consume_submitted_messages(parts, SubmitResult.OK)
+            if snapshots:
+                _consume_submitted_messages(snapshots, SubmitResult.OK)
 
     def submit_send_sync(self, target, payload):
         if _native_extension is not None:

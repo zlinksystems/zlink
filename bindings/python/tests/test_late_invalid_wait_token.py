@@ -78,7 +78,7 @@ def test_late_invalid_wait_token_is_discarded(monkeypatch, operation, kind, earl
                 enqueue(kind, contexts[0])
                 drain_one()
                 assert closed == [(kind, contexts[0])]
-                assert not any(record is not None for record in owner._early_writable.values())
+                assert not any(owner._early_writable.values())
 
             def record_submission(context):
                 contexts.append(context)
