@@ -115,6 +115,7 @@ void Submit(int slot)
     peakInFlight = Math.Max(peakInFlight, inFlight);
 }
 
+Exception? runFailure = null;
 try
 {
     for (int slot = 0; slot < concurrency; ++slot)
@@ -220,19 +221,31 @@ try
                 }
             }
         }
-        if (!progressed && !latestAdmissions.Any(task => task?.IsCompleted == true))
+        if (!progressed)
             poller.Wait(events, TimeSpan.FromMilliseconds(STREAM_POLL_INTERVAL_MS));
     }
+}
+catch (Exception error)
+{
+    runFailure = error;
+    throw;
 }
 finally
 {
     sendCancellation.Cancel();
-    await Task.WhenAll(latestAdmissions.Where(task => task is not null).Select(task => task!))
-        .WaitAsync(
-            TimeSpan.FromSeconds(
-                Math.Max(0, (drainEnd - Stopwatch.GetTimestamp()) / (double)Stopwatch.Frequency)
+    try
+    {
+        await Task.WhenAll(
+                latestAdmissions
+                    .Where(task => task is not null)
+                    .Select(task => task!.ContinueWith(_ => { }))
             )
-        );
+            .WaitAsync(TimeSpan.FromMilliseconds(drainTimeoutMs));
+    }
+    catch (TimeoutException) when (runFailure is not null)
+    {
+        // Keep the failure that caused cancellation when cleanup reaches its limit.
+    }
 }
 
 if (peakInFlight != concurrency)

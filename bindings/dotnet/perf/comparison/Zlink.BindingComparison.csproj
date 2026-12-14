@@ -8,6 +8,5 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../common/Zlink.BindingBench.Common/Zlink.BindingBench.Common.csproj" />
-    <EmbeddedResource Include="../multi/stream_drain_timeout_ms.txt" LogicalName="stream_drain_timeout_ms.txt" />
   </ItemGroup>
 </Project>

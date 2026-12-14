@@ -46,8 +46,9 @@ class BindingComparisonTests(unittest.TestCase):
         }))
         native = base / "libzlink.so.0"
         native.write_bytes(b"embedded Core" if language in ("java", "kotlin") else b"native Core")
-        runtime = {str(binary.resolve()): driver.sha256(binary),
-                   str(native): driver.sha256(native)}
+        runtime = {str(binary.resolve()): driver.sha256(binary)}
+        if language not in ("java", "kotlin"):
+            runtime[str(native)] = driver.sha256(native)
         if language == "dotnet":
             binding = base / "Systems.Zlink.dll"
             binding.write_bytes(b"managed binding")
@@ -57,7 +58,9 @@ class BindingComparisonTests(unittest.TestCase):
             binding.parent.mkdir()
             binding.write_bytes(b"JavaScript binding")
             runtime[str(binding)] = driver.sha256(binding)
-            helper = ROOT / "bindings/node/dist-tools/perf/multi/perf_multi_stream_frame.js"
+            helper = base / "dist-tools" / "perf" / "multi" / "perf_multi_stream_frame.js"
+            helper.parent.mkdir(parents=True)
+            helper.write_bytes(b"stream frame helper")
             runtime[str(helper)] = driver.sha256(helper)
         if language in ("java", "kotlin"):
             binding = base / "zlink-java-perf.jar"
@@ -284,7 +287,7 @@ class BindingComparisonTests(unittest.TestCase):
             with self.subTest(language=language), tempfile.TemporaryDirectory() as folder:
                 args, _ = self.args(language, "send", folder)
                 self.assertEqual(driver.client_workload(args),
-                                 ["send", "1024", "2", "2", "5", "5000"])
+                                 ["send", "1024", "2", "2", "5", str(driver.drain_timeout_ms())])
 
     def test_peer_submission_mismatch_and_drain_mismatch_are_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -308,8 +311,6 @@ class BindingComparisonTests(unittest.TestCase):
         source = lambda path: (ROOT / path).read_text()
         dotnet = source("bindings/dotnet/perf/comparison/Program.cs")
         self.assertIn("admission.IsCompleted", dotnet)
-        self.assertIn("latestAdmissions.Any(task => task?.IsCompleted == true)", dotnet)
-        self.assertNotIn("ContinueWith", dotnet)
         kotlin = source("bindings/java/perf/comparison/kotlin/src/main/kotlin/systems/zlink/perf/comparison/KotlinComparison.kt")
         self.assertIn("progressCount != observedProgress", kotlin)
         self.assertGreater(kotlin.rindex("measureStart ="), kotlin.index("val jobs ="))

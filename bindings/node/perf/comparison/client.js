@@ -75,6 +75,7 @@ async function run(
   let submitted = 0;
   let warmupCompleted = 0;
   let failure = null;
+  let runFailure = null;
   let drainDeadline = null;
   try {
     stream.options.recvMode = zlink.StreamRecvMode.Packet;
@@ -247,23 +248,20 @@ async function run(
       ),
       loadedCoreFile: loadedCoreFile(),
     };
+  } catch (error) {
+    runFailure = error;
+    throw error;
   } finally {
     packet.close();
     events.close();
     poller.close();
     let timer;
+    let drained;
     try {
-      await Promise.race([
-        Promise.allSettled(admissions),
-        new Promise((_, reject) => {
-          timer = setTimeout(
-            () => reject(new Error("STREAM admission drain timed out")),
-            Math.max(
-              0,
-              (drainDeadline ?? performance.now() + drainTimeoutMs) -
-                performance.now(),
-            ),
-          );
+      drained = await Promise.race([
+        Promise.allSettled(admissions).then(() => true),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(false), drainTimeoutMs);
         }),
       ]);
     } finally {
@@ -271,6 +269,8 @@ async function run(
       stream.close();
       ctx.close();
     }
+    if (!drained && !runFailure)
+      throw new Error("STREAM admission drain timed out");
   }
 }
 
