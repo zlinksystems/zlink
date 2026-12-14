@@ -276,7 +276,9 @@ public sealed class test_optimization_guard
         Assert.Contains("result[i] = MoveFromNative(ref src[i]);", source,
             StringComparison.Ordinal);
         AssertSourceOrder(source, "Message.NativeVector.cs",
-            "var rc = NativeMethods.zlink_msg_adopt(ref result.NativeMsg, ref source);",
+            "var storage = result.Storage;",
+            "var rc = NativeMethods.zlink_msg_adopt(ref storage.Header, ref source);",
+            "GC.KeepAlive(storage);",
             "throw ZlinkException.CreateConfigException((ConfigResult)rc);",
             "result.Dispose();");
 

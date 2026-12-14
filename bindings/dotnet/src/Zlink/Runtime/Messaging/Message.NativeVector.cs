@@ -126,10 +126,12 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
         var result = RentFromPool(PoolState.Rented);
         try
         {
-            var rc = NativeMethods.zlink_msg_adopt(ref result.NativeMsg, ref source);
+            var storage = result.Storage;
+            var rc = NativeMethods.zlink_msg_adopt(ref storage.Header, ref source);
+            GC.KeepAlive(storage);
             if (rc != 0)
                 throw ZlinkException.CreateConfigException((ConfigResult)rc);
-            result.IsValid = true;
+            storage.KnownSize = StorageOwner.UnknownSize;
             return result;
         }
         catch

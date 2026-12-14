@@ -128,7 +128,9 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
     /// </summary>
     public byte[] ToArray()
     {
-        return AsReadOnlySpan().ToArray();
+        var copy = AsReadOnlySpan().ToArray();
+        GC.KeepAlive(this);
+        return copy;
     }
 
     /// <summary>
@@ -141,7 +143,7 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ReadOnlySpan<byte> AsReadOnlySpan()
     {
-        return AsReadOnlySpanCore();
+        return AsSpanCore();
     }
 
     /// <summary>
@@ -153,7 +155,7 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
     /// </remarks>
     public ReadOnlyMemory<byte> AsReadOnlyMemory()
     {
-        return AsReadOnlyMemoryCore();
+        return ToArray();
     }
 
     /// <summary>
@@ -289,6 +291,8 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
     {
         if (encoding == null)
             throw new ArgumentNullException(nameof(encoding));
-        return encoding.GetString(AsReadOnlySpan());
+        var text = encoding.GetString(AsReadOnlySpan());
+        GC.KeepAlive(this);
+        return text;
     }
 }

@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
-using Systems.Zlink.Runtime.Native;
 
 namespace Systems.Zlink;
 
-public sealed unsafe partial class Message
+public sealed partial class Message
 {
     private const int PoolCapacity = 256;
 
@@ -14,14 +12,8 @@ public sealed unsafe partial class Message
 
     [ThreadStatic] private static int t_poolCount;
 
-    private int _knownSize = -1;
+    private StorageOwner? _storage = StorageOwner.Rent();
 
-    // Core keeps payloads of up to 29 bytes inside zlink_msg_t itself, and
-    // payload views point into it. The struct therefore lives in native memory
-    // that the GC never moves. The block belongs to this wrapper for its whole
-    // managed life, including time spent in the thread-static pool, and is
-    // freed only by ReleaseNativeStorage.
-    private ZlinkMsg* _msg = AllocateNativeStorage();
     private enum PoolState : byte
     {
         Owned,
@@ -40,48 +32,24 @@ public sealed unsafe partial class Message
             Init();
     }
 
-    /// <summary>
-    ///     Releases the native message storage when <see cref="Dispose" /> was
-    ///     not called.
-    /// </summary>
-    ~Message()
-    {
-        ReleaseNativeStorage();
-    }
+    internal StorageOwner? NativeStorage => _storage;
 
-    private static ZlinkMsg* AllocateNativeStorage()
-    {
-        var msg = (ZlinkMsg*)NativeMemory.AlignedAlloc(
-            (nuint)sizeof(ZlinkMsg), (nuint)IntPtr.Size);
-        *msg = default;
-        return msg;
-    }
+    internal static int StoragePoolCapacity => PoolCapacity;
 
-    // The one release rule for the native block, shared by Dispose (when the
-    // wrapper is not kept by the pool) and the finalizer (when Dispose was
-    // missed): close a still-owned payload, then free the block exactly once.
-    private void ReleaseNativeStorage()
-    {
-        var msg = _msg;
-        if (msg == null)
-            return;
-        if (IsValid)
-            NativeMethods.zlink_msg_close(ref *msg);
-        _msg = null;
-        IsValid = false;
-        _knownSize = -1;
-        NativeMemory.AlignedFree(msg);
-    }
+    internal static long StorageOwnerCreationCount => StorageOwner.CreationCount;
 
-    private ref ZlinkMsg NativeMsg
+    private StorageOwner Storage
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get
-        {
-            var msg = _msg;
-            if (msg == null)
-                throw new ObjectDisposedException(nameof(Message));
-            return ref *msg;
-        }
+        get => _storage ?? throw new ObjectDisposedException(nameof(Message));
+    }
+
+    private StorageOwner? LiveStorage =>
+        _storage is { IsValid: true } storage ? storage : null;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private StorageOwner? DetachStorage()
+    {
+        return Interlocked.Exchange(ref _storage, null);
     }
 }

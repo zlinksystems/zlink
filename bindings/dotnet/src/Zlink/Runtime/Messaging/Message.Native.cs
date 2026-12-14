@@ -9,96 +9,88 @@ namespace Systems.Zlink;
 // Message.cs.
 public sealed partial class Message : IDisposable, IAsyncDisposable
 {
-    internal ref ZlinkMsg Handle
-    {
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => ref NativeMsg;
-    }
-
-    internal bool IsValid { get; private set; }
-
-    internal void AdoptInitializedNative()
-    {
-        IsValid = true;
-    }
+    internal bool IsValid => LiveStorage != null;
 
     internal void ReplaceNativeOwned(ref ZlinkMsg source)
     {
-        Close();
-        NativeMsg = source;
-        _knownSize = -1;
-        IsValid = true;
-        source = default;
+        // A reusable receive envelope may still hold a disposed wrapper.
+        var storage = _storage ??= StorageOwner.Rent();
+        storage.Close();
+        storage.Adopt(ref source);
     }
 
     internal void Init()
     {
-        if (IsValid)
+        var storage = Storage;
+        if (storage.IsValid)
             return;
-        var rc = NativeMethods.zlink_msg_init(ref NativeMsg);
+        var rc = NativeMethods.zlink_msg_init(ref storage.Header);
+        GC.KeepAlive(storage);
         if (rc != 0)
             throw ZlinkException.CreateConfigException((ConfigResult)rc);
-        IsValid = true;
-        _knownSize = 0;
+        storage.KnownSize = 0;
     }
 
     private nuint GetPayloadSize()
     {
-        if (_knownSize >= 0)
-            return (nuint)_knownSize;
-        return IsValid ? NativeMethods.zlink_msg_size(ref NativeMsg) : 0;
+        var storage = LiveStorage;
+        return storage == null ? 0 : GetPayloadSize(storage);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static nuint GetPayloadSize(StorageOwner storage)
+    {
+        var knownSize = storage.KnownSize;
+        if (knownSize >= 0)
+            return (nuint)knownSize;
+
+        var size = NativeMethods.zlink_msg_size(ref storage.Header);
+        GC.KeepAlive(storage);
+        return size;
     }
 
     private int GetRefCountCore()
     {
-        if (!IsValid)
+        var storage = LiveStorage;
+        if (storage == null)
             return 0;
-        var refcount = NativeMethods.zlink_msg_refcnt(ref NativeMsg, out var error);
+        var refcount = NativeMethods.zlink_msg_refcnt(ref storage.Header, out var error);
+        GC.KeepAlive(storage);
         ZlinkException.ThrowConfigIfError(error);
         return refcount;
     }
 
     private unsafe void CopyPayloadToStorage(ReadOnlySpan<byte> data)
     {
-        if (data.Length == 0)
-            return;
-        var dest = NativeMethods.zlink_msg_data(ref NativeMsg);
+        var storage = Storage;
+        var dest = NativeMethods.zlink_msg_data(ref storage.Header);
         if (dest == IntPtr.Zero)
+        {
+            GC.KeepAlive(storage);
             throw new InvalidOperationException("Message data is null.");
+        }
         data.CopyTo(new Span<byte>((void*)dest, data.Length));
+        GC.KeepAlive(storage);
     }
 
     private unsafe Span<byte> AsSpanCore()
     {
-        var size = Size;
+        var storage = LiveStorage;
+        if (storage == null)
+            return Span<byte>.Empty;
+        var size = checked((int)GetPayloadSize(storage));
         if (size == 0)
             return Span<byte>.Empty;
-        var data = NativeMethods.zlink_msg_data(ref NativeMsg);
-        if (data == IntPtr.Zero)
-            return Span<byte>.Empty;
-        return new Span<byte>((void*)data, size);
-    }
-
-    private unsafe ReadOnlySpan<byte> AsReadOnlySpanCore()
-    {
-        var size = Size;
-        if (size == 0)
-            return ReadOnlySpan<byte>.Empty;
-        var data = NativeMethods.zlink_msg_data(ref NativeMsg);
-        if (data == IntPtr.Zero)
-            return ReadOnlySpan<byte>.Empty;
-        return new ReadOnlySpan<byte>((void*)data, size);
-    }
-
-    private ReadOnlyMemory<byte> AsReadOnlyMemoryCore()
-    {
-        return ToArray();
+        var data = NativeMethods.zlink_msg_data(ref storage.Header);
+        GC.KeepAlive(storage);
+        return data == IntPtr.Zero ? Span<byte>.Empty : new Span<byte>((void*)data, size);
     }
 
     private unsafe bool TryCopyToCore(Span<byte> destination,
         out int bytesWritten)
     {
-        var size = GetPayloadSize();
+        var storage = LiveStorage;
+        var size = storage == null ? 0 : GetPayloadSize(storage);
         if (size == 0)
         {
             bytesWritten = 0;
@@ -111,40 +103,44 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
             return false;
         }
 
-        var data = NativeMethods.zlink_msg_data(ref NativeMsg);
+        var data = NativeMethods.zlink_msg_data(ref storage!.Header);
         if (data == IntPtr.Zero)
         {
+            GC.KeepAlive(storage);
             bytesWritten = 0;
             return true;
         }
 
         new ReadOnlySpan<byte>((void*)data, (int)size).CopyTo(destination);
+        GC.KeepAlive(storage);
         bytesWritten = (int)size;
         return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    // Public disposal ends the payload. A wrapper still referenced by its
-    // owning envelope stays out of the pool until that owner cleans it up, so
-    // a later receive cannot rent a wrapper the envelope will still release.
     private void DisposeCore()
     {
-        Close();
-        if (_poolState == PoolState.Held)
+        // Only the envelope may return a Held wrapper to the RX pool.
+        var canReturnWrapper = _poolState == PoolState.Rented;
+        var storage = DetachStorage();
+        if (storage == null)
             return;
-        ReturnToPoolOrRelease();
+
+        storage.Return();
+        if (canReturnWrapper)
+            ReturnWrapperToPool();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    // HOT PATH: construction boundaries validate size and supply an invalid
-    // wrapper; keep the native allocation path free of duplicate checks.
+    // Construction boundaries validate the size and supply invalid storage.
     internal void InitSizeOnInvalidMessage(int size)
     {
-        var rc = NativeMethods.zlink_msg_init_size(ref NativeMsg, (nuint)size);
+        var storage = Storage;
+        var rc = NativeMethods.zlink_msg_init_size(ref storage.Header, (nuint)size);
+        GC.KeepAlive(storage);
         if (rc != 0)
             throw ZlinkException.CreateConfigException((ConfigResult)rc);
-        IsValid = true;
-        _knownSize = size;
+        storage.KnownSize = size;
     }
 
     /// <summary>
@@ -154,22 +150,30 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
     /// </summary>
     public Message Copy()
     {
-        return IsValid ? CopyCore() : new Message();
+        var storage = LiveStorage;
+        return storage == null ? new Message() : CopyCore(storage);
     }
 
     internal Message CopyForSubmit()
     {
-        EnsureSubmittable();
-        return CopyCore();
+        return CopyCore(EnsureSubmittable());
     }
 
-    private Message CopyCore()
+    private static Message CopyCore(StorageOwner source)
     {
         var copy = new Message(false);
-        CopyNativeTo(ref copy.NativeMsg);
-        copy._knownSize = _knownSize;
-        copy.IsValid = true;
-        return copy;
+        var storage = copy.Storage;
+        try
+        {
+            CopyNativeTo(source, ref storage.Header);
+            storage.KnownSize = source.KnownSize;
+            return copy;
+        }
+        catch
+        {
+            copy.Dispose();
+            throw;
+        }
     }
 
     /// <summary>
@@ -177,7 +181,9 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
     /// </summary>
     public Message Clone()
     {
-        return new Message(AsReadOnlySpanCore());
+        var copy = new Message(AsReadOnlySpan());
+        GC.KeepAlive(this);
+        return copy;
     }
 
     /// <summary>
@@ -187,57 +193,59 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
     public void Move(Message dest)
     {
         ArgumentNullException.ThrowIfNull(dest);
-        EnsureValid();
-        dest.EnsureValid();
+        var source = EnsureValid();
+        var target = dest.EnsureValid();
 
-        var knownSize = _knownSize;
-        var rc = NativeMethods.zlink_msg_move(ref dest.NativeMsg, ref NativeMsg);
+        var knownSize = source.KnownSize;
+        var rc = NativeMethods.zlink_msg_move(ref target.Header, ref source.Header);
+        GC.KeepAlive(target);
+        GC.KeepAlive(source);
         if (rc != 0)
             throw ZlinkException.CreateConfigException((ConfigResult)rc);
 
-        dest._knownSize = knownSize;
-        dest.IsValid = true;
-        _knownSize = 0;
-        IsValid = true;
+        target.KnownSize = knownSize;
+        source.KnownSize = 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void MoveTo(ref ZlinkMsg dest)
     {
-        EnsureSubmittable();
-        var rc = NativeMethods.zlink_msg_adopt(ref dest, ref NativeMsg);
+        var storage = EnsureSubmittable();
+        var rc = NativeMethods.zlink_msg_adopt(ref dest, ref storage.Header);
+        GC.KeepAlive(storage);
         if (rc != 0)
             throw ZlinkException.CreateConfigException((ConfigResult)rc);
-        Invalidate();
+        storage.Invalidate();
     }
 
     internal void RestoreFrom(ref ZlinkMsg src)
     {
-        if (IsValid)
+        var storage = Storage;
+        if (storage.IsValid)
             throw new InvalidOperationException(
                 "RestoreFrom requires an invalid message state.");
 
-        var rc = NativeMethods.zlink_msg_adopt(ref NativeMsg, ref src);
+        var rc = NativeMethods.zlink_msg_adopt(ref storage.Header, ref src);
+        GC.KeepAlive(storage);
         if (rc != 0)
             throw ZlinkException.CreateConfigException((ConfigResult)rc);
-        _knownSize = -1;
-        IsValid = true;
+        storage.KnownSize = StorageOwner.UnknownSize;
     }
 
     internal void CopyToForSubmit(ref ZlinkMsg dest)
     {
-        EnsureSubmittable();
-        CopyNativeTo(ref dest);
+        CopyNativeTo(EnsureSubmittable(), ref dest);
     }
 
-    private void CopyNativeTo(ref ZlinkMsg dest)
+    private static void CopyNativeTo(StorageOwner source, ref ZlinkMsg dest)
     {
         var rc = NativeMethods.zlink_msg_init(ref dest);
         if (rc != 0)
             throw ZlinkException.CreateConfigException((ConfigResult)rc);
         try
         {
-            rc = NativeMethods.zlink_msg_copy(ref dest, ref NativeMsg);
+            rc = NativeMethods.zlink_msg_copy(ref dest, ref source.Header);
+            GC.KeepAlive(source);
             if (rc != 0)
                 throw ZlinkException.CreateConfigException((ConfigResult)rc);
         }
@@ -251,53 +259,35 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void DetachAfterSend()
     {
-        EnsureValid();
-        Invalidate();
+        EnsureValid().Invalidate();
     }
 
     internal void ConsumeAfterSuccessfulSubmit()
     {
-        EnsureValid();
-        NativeMethods.zlink_msg_close(ref NativeMsg);
-        Invalidate();
+        EnsureValid().Close();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void DisposeNativeOwned()
     {
-        // The owner has dropped its reference: the wrapper may be pooled now.
-        Close();
-        ReturnToPoolOrRelease();
-    }
-
-    private void Close()
-    {
-        if (!IsValid)
-            return;
-        NativeMethods.zlink_msg_close(ref NativeMsg);
-        Invalidate();
+        var held = _poolState == PoolState.Held;
+        var storage = DetachStorage();
+        storage?.Return();
+        if (held || storage != null)
+            ReturnWrapperToPool();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void Invalidate()
+    private StorageOwner EnsureValid()
     {
-        NativeMsg = default;
-        IsValid = false;
-        _knownSize = -1;
+        return LiveStorage ?? throw new ObjectDisposedException(nameof(Message));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void EnsureValid()
+    private StorageOwner EnsureSubmittable()
     {
-        if (!IsValid)
-            throw new ObjectDisposedException(nameof(Message));
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void EnsureSubmittable()
-    {
-        if (!IsValid)
-            throw new ZlinkSubmitException(SubmitResult.InvalidHandle, ErrorCode.EFault);
+        return LiveStorage ?? throw new ZlinkSubmitException(
+            SubmitResult.InvalidHandle, ErrorCode.EFault);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -308,12 +298,10 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
 
     private void InitializeManagedCopy(ReadOnlySpan<byte> data)
     {
-        // Hot path: Message.From(...) feeds request/reply submit loops. Store
-        // the caller snapshot directly in native message storage so submit can
+        // Store the caller snapshot directly in native storage so submit can
         // move it without a second managed-to-native payload copy.
         InitSizeOnInvalidMessage(data.Length);
         if (data.Length != 0)
             CopyPayloadToStorage(data);
-        _knownSize = data.Length;
     }
 }
