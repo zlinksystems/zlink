@@ -125,7 +125,7 @@ void stream_host_service_t::listener_t::run_core_liveness (
   const zlink::submit_error_t &error, bool unreliable, bool admitted,
   stateful::stream_push_diagnostics_t *push_diagnostics)
 {
-    if (push_diagnostics && error.result () == zlink::submit_result_t::not_supported
+    if (unreliable && push_diagnostics && error.result () == zlink::submit_result_t::not_supported
         && push_diagnostics->source_node_rid.empty ())
         throw error; // typed refusal for the local Session owner (§5), not a bare rethrow
     if (push_diagnostics && error.result () == zlink::submit_result_t::backpressured)

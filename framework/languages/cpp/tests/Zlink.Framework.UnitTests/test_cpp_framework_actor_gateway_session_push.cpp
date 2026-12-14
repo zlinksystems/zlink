@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <exception>
 #include <future>
+#include <iostream>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -447,12 +448,14 @@ int bound_session_push_keeps_original_native_writer (bool reliable)
                       : !*terminal))
             return 5;
         const auto expected_id = current.to_hex ();
-        const auto completion = [&] (const auto &event) {
-            if (fails)
-                return event.detail_stage == "session_owner_push"
-                       && event.outcome == message_flow_outcome_t::dropped
-                       && event.reason == message_flow_reason_t::target_closed
-                       && event.stream_session_id == expected_id;
+        // The native unreliable completion can arrive after the owner drop.
+        const auto owner_drop = [&] (const auto &event) {
+            return event.detail_stage == "session_owner_push"
+                   && event.outcome == message_flow_outcome_t::dropped
+                   && event.reason == message_flow_reason_t::target_closed
+                   && event.stream_session_id == expected_id;
+        };
+        const auto detached_completion = [&] (const auto &event) {
             return event.detail_stage == "detached_delivery_complete"
                    && event.detail_result == (fails ? "failed" : "ok")
                    && event.stream_session_id == expected_id;
@@ -460,10 +463,15 @@ int bound_session_push_keeps_original_native_writer (bool reliable)
         {
             std::unique_lock lock (observations->mutex);
             if (!observations->changed.wait_for (lock, std::chrono::seconds (2), [&] {
-                    return std::any_of (observations->events.begin (), observations->events.end (),
-                                        completion);
-                }))
+                    const auto &events = observations->events;
+                    return (!fails || std::any_of (events.begin (), events.end (), owner_drop))
+                           && ((fails && reliable)
+                               || std::any_of (events.begin (), events.end (), detached_completion));
+                })) {
+                std::cerr << "bound Session push trace incomplete: reliable=" << reliable
+                          << ", failed=" << fails << ", session=" << expected_id << '\n';
                 return 6;
+            }
             const auto drops = std::count_if (
               observations->events.begin (), observations->events.end (),
               [] (const auto &event) { return event.outcome == message_flow_outcome_t::dropped; });

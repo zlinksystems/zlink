@@ -793,7 +793,7 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
     catch (const zlink::submit_error_t &error) {
         if (error.result () != zlink::submit_result_t::not_supported)
             throw;
-        // The Core writer only propagates typed capability refusals for local pushes (§5).
+        // The Core writer only propagates this refusal for local unreliable pushes (§5).
         co_return result_t<void>::failure (framework_error_kind_t::invalid_operation,
                                            "Bound STREAM Session has no unreliable push route");
     }
@@ -824,7 +824,7 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
                           ? std::nullopt
                           : std::optional (zlink::routing_id_t::from (source_node_rid.data (),
                                                                     source_node_rid.size ())
-                                             .to_hex ()),
+                                             .to_string ()),
           .actor_id = actor_id,
           .error_reason = error_reason,
           .error_action = dispatch_error_action_t::drop,
