@@ -399,19 +399,6 @@ final class ZLinkSpotDirectPublishCall implements ZLinkPublishCall, Runnable {
         this.metadata = metadata;
     }
 
-    public ZLinkPublishCall packetName(String packetName) {
-        return new ZLinkSpotDirectPublishCall(
-                outbound,
-                spot,
-                channelName,
-                topic,
-                payload,
-                Optional.of(packetName),
-                contentType,
-                metadata,
-                submitGate);
-    }
-
     @Override
     public ZLinkPublishCall metadata(String key, String value) {
         metadata = metadata.with(key, value);

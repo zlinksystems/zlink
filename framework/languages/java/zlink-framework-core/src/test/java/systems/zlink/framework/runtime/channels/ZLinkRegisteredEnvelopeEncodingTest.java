@@ -26,7 +26,7 @@ final class ZLinkRegisteredEnvelopeEncodingTest {
     record Request(String value) {}
 
     @RepeatedTest(100)
-    void actualRequestUsesRegisteredNamesAndDynamicNamesKeepWriterBytes() {
+    void actualRequestUsesRegisteredNamesAndKeepsWriterBytes() {
         for (boolean nodeDirect : List.of(false, true)) {
             var options = new DefaultZLinkFrameworkOptions();
             options.setDefaultRequestTimeout(Duration.ofSeconds(1));
@@ -103,7 +103,7 @@ final class ZLinkRegisteredEnvelopeEncodingTest {
                             new systems.zlink.framework.runtime.messaging
                                     .ZLinkJsonMessageSerializer())) {
                 runtime.registerSpotRouterNode("probe-channel", node);
-                for (String packet : List.of("probe-message", "dynamic-\"\\\n😀")) {
+                for (String packet : List.of("probe-message")) {
                     System.setProperty("envelope.escapes", "0");
                     var call =
                             nodeDirect
@@ -113,19 +113,10 @@ final class ZLinkRegisteredEnvelopeEncodingTest {
                                             new Request("payload"))
                                     : runtime.requestToChannel(
                                             "probe-channel", new Request("payload"));
-                    var selected =
-                            packet.equals("probe-message")
-                                    ? call
-                                    : nodeDirect
-                                            ? ((RouteRequestCall) call).packetName(packet)
-                                            : ((ChannelRequestCall) call).packetName(packet);
                     var failure =
                             assertThrows(
                                     CompletionException.class,
-                                    () ->
-                                            selected.submit(Request.class)
-                                                    .toCompletableFuture()
-                                                    .join());
+                                    () -> call.submit(Request.class).toCompletableFuture().join());
                     Throwable cause = failure;
                     while (cause.getCause() != null) cause = cause.getCause();
                     assertSame(stop, cause);

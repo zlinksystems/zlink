@@ -323,24 +323,6 @@ final class RouteRequestCall implements ZLinkRequestCall, Runnable {
         this.metadata = metadata;
     }
 
-    public ZLinkRequestCall packetName(String name) {
-        return new RouteRequestCall(
-                runtime,
-                channelName,
-                sockets,
-                defaultTimeout,
-                target,
-                payload,
-                Optional.of(name),
-                timeout,
-                contentType,
-                channelNames,
-                names,
-                metadata,
-                submitGate,
-                host);
-    }
-
     RouteRequestCall(
             java.util.function.Supplier<ZLinkChannelRuntime> host,
             String channelName,
@@ -852,23 +834,6 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
         this.channelNames = channelNames;
         this.names = names;
         this.metadata = metadata;
-    }
-
-    public ZLinkRequestCall packetName(String name) {
-        return new ChannelRequestCall(
-                runtime,
-                channelName,
-                sockets,
-                defaultTimeout,
-                payload,
-                Optional.of(name),
-                timeout,
-                contentType,
-                channelNames,
-                names,
-                metadata,
-                submitGate,
-                host);
     }
 
     ChannelRequestCall(

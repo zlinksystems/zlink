@@ -602,20 +602,6 @@ final class ZLinkExternalSpotPublishCall implements ZLinkPublishCall, Runnable {
         publishers.requireChannel(meshName);
     }
 
-    public ZLinkPublishCall packetName(String packetName) {
-        return new ZLinkExternalSpotPublishCall(
-                publishers,
-                meshName,
-                channelName,
-                topic,
-                payload,
-                Optional.of(packetName),
-                contentType,
-                metadata,
-                submitGate,
-                access);
-    }
-
     @Override
     public ZLinkPublishCall metadata(String key, String value) {
         metadata = metadata.with(key, value);

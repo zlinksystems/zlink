@@ -1,9 +1,7 @@
 package systems.zlink.framework.runtime.channels;
 
 import systems.zlink.contracts.messaging.Message;
-import systems.zlink.framework.channels.ZLinkRequestCall;
 import systems.zlink.framework.channels.ZLinkRequestStage;
-import systems.zlink.framework.channels.ZLinkSendCall;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.backend.*;
@@ -131,24 +129,6 @@ final class RouteSpotSendCall implements ZLinkSpotSendCall, Runnable {
         this.stableType = stableType;
         this.selectedMesh = selectedMesh;
         this.metadata = metadata;
-    }
-
-    public ZLinkSendCall packetName(String packetName) {
-        return new RouteSpotSendCall(
-                runtime,
-                channelName,
-                resolver,
-                instanceSpots,
-                target,
-                payload,
-                Optional.of(packetName),
-                contentType,
-                instanceIntent,
-                stableType,
-                selectedMesh,
-                metadata,
-                submitGate,
-                host);
     }
 
     RouteSpotSendCall(
@@ -425,29 +405,6 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
         this.stableType = stableType;
         this.selectedMesh = selectedMesh;
         this.metadata = metadata;
-    }
-
-    public ZLinkRequestCall packetName(String packetName) {
-        return new RouteSpotRequestCall(
-                runtime,
-                channelName,
-                callerMeshName,
-                resolver,
-                instanceSpots,
-                target,
-                payload,
-                Optional.of(packetName),
-                timeout,
-                defaultTimeout,
-                contentType,
-                channelNames,
-                names,
-                instanceIntent,
-                stableType,
-                selectedMesh,
-                metadata,
-                submitGate,
-                host);
     }
 
     RouteSpotRequestCall(

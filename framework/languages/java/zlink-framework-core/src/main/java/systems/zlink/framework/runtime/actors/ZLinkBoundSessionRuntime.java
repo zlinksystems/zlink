@@ -211,19 +211,6 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                     new AtomicBoolean());
         }
 
-        public ZLinkBoundSessionSendCall packetName(String packetName) {
-            return new SendCall(
-                    stream,
-                    sessionRid,
-                    actorRuntime,
-                    actor,
-                    payload,
-                    options.withPacketName(packetName),
-                    actorSlot,
-                    metadataPolicy,
-                    submitGate);
-        }
-
         @Override
         public ZLinkBoundSessionSendCall metadata(String key, String value) {
             options = options.withMetadata(key, value);

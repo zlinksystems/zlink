@@ -155,23 +155,6 @@ final class ZLinkStreamSessionSendCall implements ZLinkSessionSendCall {
         return this;
     }
 
-    public ZLinkSessionSendCall packetName(String messageName) {
-        if (messageName == null || messageName.isBlank()) {
-            throw new IllegalArgumentException("messageName is required");
-        }
-        return new ZLinkStreamSessionSendCall(
-                context,
-                payload,
-                messageName,
-                metadata,
-                compressed,
-                codec,
-                compressionCodec,
-                flow,
-                unreliableChannel,
-                submitGate);
-    }
-
     @Override
     public ZLinkSessionSendCall compress() {
         compressed = true;

@@ -105,21 +105,6 @@ final class PublishCall implements ZLinkFanoutPublishCall, Runnable {
         publisher = live.requirePublisher(publisherChannel);
     }
 
-    public ZLinkFanoutPublishCall packetName(String packetName) {
-        PublishCall copy =
-                new PublishCall(
-                        runtime,
-                        publisher,
-                        topic,
-                        payload,
-                        Optional.of(packetName),
-                        contentType,
-                        submitGate,
-                        host);
-        copy.publisherChannel = publisherChannel;
-        return copy;
-    }
-
     @Override
     public CompletionStage<Void> submit() {
         CompletionStage<Void> duplicate = ZLinkOneWayCalls.beginOneWay(submitGate, this);
