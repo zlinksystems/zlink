@@ -158,7 +158,10 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
                         items =
                                 rows.entrySet().stream()
                                         .filter(entry -> entry.getKey().startsWith(prefix))
-                                        .sorted(Map.Entry.comparingByKey())
+                                        .sorted(
+                                                Map.Entry.comparingByKey(
+                                                        ZLinkInMemoryProviderLocationStore
+                                                                ::compareUtf8))
                                         .map(
                                                 entry ->
                                                         new ZLinkStoreScanItem(
@@ -295,6 +298,19 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
                     "key must be 1.." + MAXIMUM_KEY_BYTES + " UTF-8 bytes");
         }
         return value;
+    }
+
+    private static int compareUtf8(String left, String right) {
+        byte[] leftBytes = left.getBytes(StandardCharsets.UTF_8);
+        byte[] rightBytes = right.getBytes(StandardCharsets.UTF_8);
+        int commonLength = Math.min(leftBytes.length, rightBytes.length);
+        for (int i = 0; i < commonLength; i++) {
+            int comparison =
+                    Integer.compare(
+                            Byte.toUnsignedInt(leftBytes[i]), Byte.toUnsignedInt(rightBytes[i]));
+            if (comparison != 0) return comparison;
+        }
+        return Integer.compare(leftBytes.length, rightBytes.length);
     }
 
     private static byte[] requireBytes(byte[] bytes) {
