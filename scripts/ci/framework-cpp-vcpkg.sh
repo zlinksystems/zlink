@@ -34,10 +34,12 @@ case "${1:-}" in
     esac
     cache_dir="${GITHUB_WORKSPACE}/.cache/${cache_name}"
     cache_prefix="${cache_name}-vcpkg-${RUNNER_OS}-${RUNNER_ARCH}-${revision}-"
-    cache_hash="$(sha256sum "${framework_dir}/vcpkg.json" \
-      "${overlay_triplets}/${host_triplet}.cmake" \
-      "${overlay_triplets}/${triplet}.cmake" scripts/ci/framework-cpp-vcpkg.sh \
-      | sha256sum | cut -d' ' -f1)"
+    cache_hash="$({
+      sha256sum "${framework_dir}/vcpkg.json" \
+        "${overlay_triplets}/${host_triplet}.cmake" \
+        "${overlay_triplets}/${triplet}.cmake" scripts/ci/framework-cpp-vcpkg.sh
+      find vcpkg/ports/libpq -type f -print0 | sort -z | xargs -0 sha256sum
+    } | sha256sum | cut -d' ' -f1)"
 
     {
       echo "VCPKG_ROOT=${vcpkg_root}"

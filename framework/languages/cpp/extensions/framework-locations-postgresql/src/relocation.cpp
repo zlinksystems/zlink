@@ -162,10 +162,13 @@ task_t<blob_put_result_t> postgresql_relocation_store_t::put (blob_reference_t r
     validate_retention (retention);
     if (payload.size () > pg_limits::relocation_blob_bytes)
         throw std::invalid_argument ("PostgreSQL Store blob exceeds its bound.");
+    auto owned_payload = std::vector<std::byte> (payload.begin (), payload.end ());
     const auto deadline = deadline_after (monotonic_t::now (), _impl->db.timeout);
     return _impl->submit<blob_put_result_t> (
       deadline, [self = _impl.get (), deadline, reference = std::move (reference), retention,
-                 payload] { return self->put (reference, payload, retention, deadline); });
+                 payload = std::move (owned_payload)] {
+          return self->put (reference, payload, retention, deadline);
+      });
 }
 
 task_t<blob_read_result_t> postgresql_relocation_store_t::read (blob_reference_t reference)

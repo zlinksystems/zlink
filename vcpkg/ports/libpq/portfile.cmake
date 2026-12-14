@@ -1,3 +1,4 @@
+# Based on microsoft/vcpkg 9d27d5f185 (libpq 18.4#2), lowered to 17.11; VERSION and SHA512 updated, with library-linkage.diff, libpq-and-client-tools.diff, and libintl.diff adapted.
 vcpkg_download_distfile(ARCHIVE
     URLS "https://ftp.postgresql.org/pub/source/v${VERSION}/postgresql-${VERSION}.tar.bz2"
          "https://www.mirrorservice.org/sites/ftp.postgresql.org/source/v${VERSION}/postgresql-${VERSION}.tar.bz2"
