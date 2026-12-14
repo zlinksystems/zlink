@@ -20,6 +20,7 @@ dependencies {
     testImplementation(project(":zlink-framework-spring-boot-starter"))
     testImplementation(project(":zlink-framework-testkit"))
     testImplementation(testFixtures(project(":zlink-framework-core")))
+    add("contractTestImplementation", project(":zlink-framework-locations-postgresql"))
     testImplementation(rootProject.project(":zlink-framework-core").extensions.getByType<SourceSetContainer>()["test"].output)
 }
 
@@ -28,6 +29,10 @@ gradle.projectsEvaluated {
         rootProject.project(":zlink-stream-connector")
             .extensions.getByType<SourceSetContainer>()["test"].output
     project.dependencies.add("testImplementation", connectorTests)
+    val postgresqlTests =
+        rootProject.project(":zlink-framework-locations-postgresql")
+            .extensions.getByType<SourceSetContainer>()["test"].output
+    project.dependencies.add("contractTestImplementation", postgresqlTests)
 }
 
 val detektMain = tasks.named<Detekt>("detektMain")

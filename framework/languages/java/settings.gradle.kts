@@ -38,6 +38,7 @@ include(
     "zlink-framework-codec-msgpack",
     "zlink-framework-locations-redis",
     "zlink-framework-locations-etcd",
+    "zlink-framework-locations-postgresql",
     "zlink-http-client",
     "zlink-framework-spring-boot-starter",
     "zlink-stream-connector",
