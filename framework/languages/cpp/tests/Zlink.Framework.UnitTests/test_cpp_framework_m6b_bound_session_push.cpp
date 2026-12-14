@@ -47,10 +47,16 @@ struct raw_mesh_node_owner_test_access_t
     static task_t<zlink::submit_result_t> push (raw_mesh_node_owner_t &source,
                                                 const std::vector<std::uint8_t> &target,
                                                 zlink::message_t head,
-                                                protocol::application_payload_t payload)
+                                                const protocol::application_payload_t &payload,
+                                                bool extra_body_part)
     {
-        return source.send_with_header_result (target, std::move (head),
-                                               protocol::encode_service_payload_frame (payload));
+        std::vector<zlink::message_t> parts;
+        parts.reserve (extra_body_part ? 3 : 2);
+        parts.push_back (std::move (head));
+        parts.push_back (protocol::encode_service_payload_frame (payload));
+        if (extra_body_part)
+            parts.push_back (protocol::encode_service_payload_frame (payload));
+        return source.submit_owned_send_result (target, parts, {});
     }
 };
 }
@@ -372,7 +378,8 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
         return protocol::encode_bound_session_service_send (send, application, body.size ())
           .to_bytes ();
     };
-    const auto send_frame = [&] (const std::vector<std::uint8_t> &head) {
+    const auto send_frame = [&] (const std::vector<std::uint8_t> &head,
+                                 bool extra_body_part = false) {
         delivered.reset ();
         protocol::application_payload_t application{
           protocol::framework_multipart_packet_name_text (),
@@ -387,7 +394,8 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
                zlink::message_t::from (frame_bytes.subspan (3))});
         }
         assert (await_task (mesh::raw_mesh_node_owner_test_access_t::push (
-                  source->transport (), target_bytes, zlink::message_t::from (head), application))
+                  source->transport (), target_bytes, zlink::message_t::from (head), application,
+                  extra_body_part))
                 == zlink::submit_result_t::ok);
         return pump ();
     };
@@ -434,14 +442,15 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
         return;
     }
     if (fixture_name == "frameCount") {
-        const auto reject_frame = [&] (const nlohmann::json &sample) {
-            const auto ingress = send_frame (canonical_head (sample));
+        const auto reject_frame = [&] (const nlohmann::json &sample, bool extra_body_part = false) {
+            const auto ingress = send_frame (canonical_head (sample), extra_body_part);
             assert (ingress == mesh::raw_mesh_pump_result_t::protocol_error);
             assert (await_task (target->dispatch_ready (discard)) == 0);
             assert (!delivered);
         };
-        expected_frame_count = 2;
         const auto &canonical = golden.at ("canonical");
+        reject_frame (canonical.at (0), true);
+        expected_frame_count = 2;
         for (const auto &sample : canonical)
             reject_frame (sample);
         acknowledge_delivery (clock::now () + 5s);

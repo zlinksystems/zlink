@@ -24,12 +24,21 @@ bool has_original (const service_mailbox_record_t &record) noexcept
 {
     return !record.parts ().empty () || record.application;
 }
+
+zlink::message_t *bound_session_body_part (service_mailbox_record_t &record)
+{
+    const auto body = record.body_parts ();
+    return body.size () == 1 ? &body.front () : nullptr;
+}
 } // namespace
 
 bool service_mailbox_record_t::decode_bound_session_push (const service::v1::BoundSessionSend &send,
                                                           bool capture_flow)
 {
-    const auto wire = protocol::message_bytes (parts ().back ());
+    const auto *part = bound_session_body_part (*this);
+    if (!part)
+        return false;
+    const auto wire = protocol::message_bytes (*part);
     const auto &descriptor = send.payload_descriptor ();
     const auto frame = protocol::decode_application_frame (descriptor.packet_name (),
                                                            descriptor.content_type (), wire);
@@ -58,11 +67,10 @@ std::pair<detail::stream_header_t, zlink::message_t>
 service_mailbox_record_t::take_bound_session_frame ()
 {
     auto &push = *application.bound_session_push ();
-    auto &wire = body_parts ().front ();
     if (push.payload_size == 0)
         return {std::move (push.header), zlink::message_t{}};
 
-    auto owner = std::make_unique<zlink::message_t> (std::move (wire));
+    auto owner = std::make_unique<zlink::message_t> (std::move (*bound_session_body_part (*this)));
     auto payload = zlink::advanced::external_message_t::from (
       owner->bytes ().subspan (push.payload_offset, push.payload_size),
       [] (void *, void *hint) { delete static_cast<zlink::message_t *> (hint); }, owner.get ());
