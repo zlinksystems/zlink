@@ -13,6 +13,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
 import systems.zlink.framework.testutil.PerCallAllocation;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -21,6 +22,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -43,6 +45,185 @@ final class ZLinkStateLaneTest {
         assertTrue(
                 released.toCompletableFuture()
                         .get(POOL_OCCUPATION_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void submittedTurnHasReleasedItsClaimAtPrivateCompletion() throws Exception {
+        var mailbox = new ConcurrentLinkedQueue<ZLinkStateLane.WorkItem>();
+        var dispatched = new ArrayDeque<Runnable>();
+        var lane = new ZLinkStateLane(dispatched::addLast, mailbox);
+        var work = new CompletableFuture<Void>();
+        var submitted = lane.submitTurn(() -> work, false);
+        var publishing = new CompletableFuture<Void>();
+        var observed = new CompletableFuture<Void>();
+        // Hold the completing thread at publication while the test probes the lane.
+        var terminal =
+                ((CompletableFuture<?>) mailbox.element())
+                        .whenComplete(
+                                (value, failure) -> {
+                                    publishing.complete(null);
+                                    observed.join();
+                                });
+        dispatched.removeFirst().run();
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var completion = executor.submit(() -> work.complete(null));
+            try {
+                publishing.get(POOL_OCCUPATION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                assertTrue(lane.closeAsync().toCompletableFuture().isDone());
+            } finally {
+                observed.complete(null);
+            }
+            assertTrue(completion.get(POOL_OCCUPATION_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        }
+        terminal.get(POOL_OCCUPATION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        submitted.toCompletableFuture().get(POOL_OCCUPATION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void submittedTurnPublishesBeforeDispatchingTheNextFifoTurn() throws Exception {
+        for (boolean inline : List.of(false, true)) {
+            var prior = new CompletableFuture<CompletableFuture<Integer>>();
+            var seenAtDispatch = new CompletableFuture<Integer>();
+            var lane =
+                    new ZLinkStateLane(
+                            task -> {
+                                if (prior.isDone()) {
+                                    try {
+                                        seenAtDispatch.complete(
+                                                prior.join()
+                                                        .get(
+                                                                COMPLETION_TIMEOUT_SECONDS,
+                                                                TimeUnit.SECONDS));
+                                    } catch (Exception failure) {
+                                        seenAtDispatch.completeExceptionally(failure);
+                                    }
+                                }
+                                task.run();
+                            });
+            var work = new CompletableFuture<Integer>();
+            var publications = new AtomicInteger();
+            var first =
+                    lane.submitTurn(() -> work, inline)
+                            .thenApply(
+                                    value -> {
+                                        publications.incrementAndGet();
+                                        return value;
+                                    })
+                            .toCompletableFuture();
+            var order = new ArrayList<Integer>();
+            var second =
+                    lane.submitTurn(
+                                    () -> {
+                                        order.add(2);
+                                        return CompletableFuture.completedFuture(22);
+                                    },
+                                    true)
+                            .toCompletableFuture();
+            var third =
+                    lane.runAsync(
+                                    () -> {
+                                        order.add(3);
+                                        return 33;
+                                    })
+                            .toCompletableFuture();
+            prior.complete(first);
+            assertFalse(second.isDone());
+            assertFalse(third.isDone());
+
+            work.complete(11);
+
+            assertEquals(11, seenAtDispatch.join());
+            assertEquals(22, second.get(POOL_OCCUPATION_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            assertEquals(33, third.get(POOL_OCCUPATION_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            assertEquals(List.of(2, 3), order);
+            assertEquals(1, publications.get());
+        }
+    }
+
+    @Test
+    void closingLaneCanObserveTheLastSubmittedResult() throws Exception {
+        var lane = new ZLinkStateLane(Runnable::run);
+        var work = new CompletableFuture<Integer>();
+        var submitted = lane.submitTurn(() -> work, false).toCompletableFuture();
+        var closed = lane.closeAsync().toCompletableFuture();
+        var observed =
+                closed.thenApply(
+                        ignored -> {
+                            try {
+                                return submitted.get(COMPLETION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                            } catch (Exception failure) {
+                                throw new CompletionException(failure);
+                            }
+                        });
+        assertFalse(closed.isDone());
+        work.complete(42);
+        assertEquals(42, observed.get(POOL_OCCUPATION_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void submittedTurnKeepsImmediateSuccessAndExceptionalCompletion() throws Exception {
+        for (boolean inline : List.of(false, true)) {
+            var lane = new ZLinkStateLane(Runnable::run);
+            var result =
+                    lane.submitTurn(() -> CompletableFuture.completedFuture(42), inline)
+                            .toCompletableFuture();
+            assertTrue(result.isDone());
+            assertEquals(42, result.join());
+
+            var failure = new IllegalArgumentException("work failed");
+            var work = new CompletableFuture<Integer>();
+            var submitted = lane.submitTurn(() -> work, inline);
+            var released =
+                    submitted.handle(
+                            (value, error) -> {
+                                assertSame(
+                                        failure,
+                                        assertThrows(
+                                                        CompletionException.class,
+                                                        submitted.toCompletableFuture()::join)
+                                                .getCause());
+                                return lane.closeAsync().toCompletableFuture().isDone();
+                            });
+            work.completeExceptionally(failure);
+            assertTrue(
+                    released.toCompletableFuture()
+                            .get(POOL_OCCUPATION_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void rejectedSubmittedHeadFailsAndTheFollowingTurnDrains() throws Exception {
+        for (var failure :
+                List.of(
+                        new RejectedExecutionException("resume"),
+                        new IllegalStateException("resume"))) {
+            var dispatches = new AtomicInteger();
+            var lane =
+                    new ZLinkStateLane(
+                            task -> {
+                                if (dispatches.incrementAndGet() == 2) throw failure;
+                                task.run();
+                            });
+            var work = new CompletableFuture<Void>();
+            var active = lane.submitTurn(() -> work, false);
+            var rejected = lane.submitTurn(() -> CompletableFuture.completedFuture(2), false);
+            var following = lane.runAsync(() -> 3);
+
+            work.complete(null);
+
+            active.toCompletableFuture().get(POOL_OCCUPATION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            assertSame(
+                    failure,
+                    assertThrows(CompletionException.class, rejected.toCompletableFuture()::join)
+                            .getCause());
+            assertEquals(
+                    3,
+                    following
+                            .toCompletableFuture()
+                            .get(POOL_OCCUPATION_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            assertTrue(lane.closeAsync().toCompletableFuture().isDone());
+        }
     }
 
     @Test
