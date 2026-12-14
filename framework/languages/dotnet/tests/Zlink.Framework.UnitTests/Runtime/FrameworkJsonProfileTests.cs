@@ -257,6 +257,76 @@ public sealed class FrameworkJsonProfileTests
         AssertScalarReaderUnavailable(typeof(CustomConverterScalarMessage));
     }
 
+    [Fact]
+    public void Scalar_converters_have_dedicated_fast_path_dtos()
+    {
+        AssertScalarType<BoolScalarMessage>(
+            ("valid", "{\"value\":true}", true),
+            ("wrong-type", "{\"value\":1}", false),
+            ("duplicate", "{\"value\":true,\"value\":false}", false)
+        );
+        AssertScalarType<IntScalarMessage>(
+            ("valid", "{\"value\":2147483647}", true),
+            ("range", "{\"value\":2147483648}", false),
+            ("missing", "{}", false)
+        );
+        AssertScalarType<UIntScalarMessage>(
+            ("valid", "{\"value\":4294967295}", true),
+            ("range", "{\"value\":-1}", false)
+        );
+        AssertScalarType<LongScalarMessage>(
+            ("valid", "{\"value\":\"-9223372036854775808\"}", true),
+            ("format", "{\"value\":\"01\"}", false),
+            ("range", "{\"value\":\"9223372036854775808\"}", false)
+        );
+        AssertScalarType<ULongScalarMessage>(
+            ("valid", "{\"value\":\"18446744073709551615\"}", true),
+            ("range", "{\"value\":\"18446744073709551616\"}", false)
+        );
+        AssertScalarType<DoubleScalarMessage>(
+            ("valid", "{\"value\":1.25}", true),
+            ("wrong-type", "{\"value\":\"1.25\"}", false),
+            ("finite-range", "{\"value\":1e999}", false)
+        );
+        AssertScalarType<FloatScalarMessage>(
+            ("valid", "{\"value\":1.25}", true),
+            ("range", "{\"value\":1e100}", false)
+        );
+        AssertScalarType<StringScalarMessage>(
+            ("escaped", "{\"value\":\"a\\nb\"}", true),
+            ("surrogate", "{\"value\":\"\\uD800\"}", false)
+        );
+        AssertScalarType<NullableStringScalarMessage>(
+            ("null", "{\"value\":null}", true),
+            ("wrong-type", "{\"value\":1}", false)
+        );
+        AssertScalarType<BytesScalarMessage>(
+            ("valid", "{\"value\":\"AQI=\"}", true),
+            ("null", "{\"value\":null}", false)
+        );
+        AssertScalarType<NullableBytesScalarMessage>(
+            ("null", "{\"value\":null}", true),
+            ("valid", "{\"value\":\"AQI=\"}", true),
+            ("wrong-type", "{\"value\":[]}", false)
+        );
+    }
+
+    private static void AssertScalarType<T>(
+        params (string Name, string Json, bool FastPath)[] inputs
+    )
+    {
+        var typeInfo = ZLinkJsonSerializerOptions.FrameworkPayload.GetTypeInfo(typeof(T));
+        foreach (var (name, json, expectedFastPath) in inputs)
+        {
+            var payload = Encoding.UTF8.GetBytes(json);
+            Assert.Equal(
+                expectedFastPath,
+                ZLinkFrameworkJsonDocument.TryReadScalarObject(payload, typeInfo, out _)
+            );
+            AssertDecoderParity<T>(payload, name);
+        }
+    }
+
     private static void AssertScalarReaderUnavailable(Type type)
     {
         var info = ZLinkJsonSerializerOptions.FrameworkPayload.GetTypeInfo(type);
@@ -512,6 +582,72 @@ public sealed class FrameworkJsonProfileTests
 
         [JsonRequired]
         public byte[]? Bytes { get; init; }
+    }
+
+    private sealed class BoolScalarMessage
+    {
+        [JsonRequired]
+        public bool Value { get; init; }
+    }
+
+    private sealed class IntScalarMessage
+    {
+        [JsonRequired]
+        public int Value { get; init; }
+    }
+
+    private sealed class UIntScalarMessage
+    {
+        [JsonRequired]
+        public uint Value { get; init; }
+    }
+
+    private sealed class LongScalarMessage
+    {
+        [JsonRequired]
+        public long Value { get; init; }
+    }
+
+    private sealed class ULongScalarMessage
+    {
+        [JsonRequired]
+        public ulong Value { get; init; }
+    }
+
+    private sealed class DoubleScalarMessage
+    {
+        [JsonRequired]
+        public double Value { get; init; }
+    }
+
+    private sealed class FloatScalarMessage
+    {
+        [JsonRequired]
+        public float Value { get; init; }
+    }
+
+    private sealed class StringScalarMessage
+    {
+        [JsonRequired]
+        public string Value { get; init; } = "";
+    }
+
+    private sealed class NullableStringScalarMessage
+    {
+        [JsonRequired]
+        public string? Value { get; init; }
+    }
+
+    private sealed class BytesScalarMessage
+    {
+        [JsonRequired]
+        public byte[] Value { get; init; } = [];
+    }
+
+    private sealed class NullableBytesScalarMessage
+    {
+        [JsonRequired]
+        public byte[]? Value { get; init; }
     }
 
     private sealed class GetOnlyScalarMessage
