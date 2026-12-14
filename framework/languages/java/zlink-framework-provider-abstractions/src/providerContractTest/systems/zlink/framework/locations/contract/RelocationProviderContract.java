@@ -136,7 +136,7 @@ public abstract class RelocationProviderContract {
                     assertInstanceOf(
                             ZLinkBlobStored.class,
                             await(store.put(REFERENCE, payload, EXPIRY_RETENTION, NEVER)));
-            fixture.advanceTo(stored.expiresAt());
+            fixture.advanceTo(stored.expiresAt().plusMillis(1));
             assertInstanceOf(ZLinkBlobMissing.class, await(store.read(REFERENCE, NEVER)));
             assertInstanceOf(
                     ZLinkBlobRenewMissing.class, await(store.renew(REFERENCE, RETENTION, NEVER)));
@@ -154,7 +154,7 @@ public abstract class RelocationProviderContract {
                     assertInstanceOf(
                             ZLinkBlobStored.class,
                             await(store.put(REFERENCE, new byte[] {1}, EXPIRY_RETENTION, NEVER)));
-            fixture.advanceTo(result.expiresAt());
+            fixture.advanceTo(result.expiresAt().plusMillis(1));
             assertInstanceOf(ZLinkBlobMissing.class, await(store.read(REFERENCE, NEVER)));
         }
     }

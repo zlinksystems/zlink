@@ -114,7 +114,7 @@ public final class ZLinkPostgresqlLocationStore implements ZLinkLocationStore, A
             throws IOException, SQLException {
         store.checkPrimary(operation, connection);
         long[] locks = keys.stream().mapToLong(lockNumber).distinct().sorted().toArray();
-        connection.setAutoCommit(false);
+        PostgresqlStore.beginWrite(connection);
         while (true) {
             if (locks.length != 0) {
                 operation.query(connection, ACQUIRE_LOCKS, rows -> null, (Object) locks);
@@ -200,6 +200,7 @@ public final class ZLinkPostgresqlLocationStore implements ZLinkLocationStore, A
             if (request.conditions().stream()
                     .anyMatch(condition -> expiryPassed(condition, observed, appliedNow))) {
                 operation.execute(connection, "ROLLBACK");
+                operation.retry();
                 continue;
             }
             operation.execute(connection, "COMMIT");

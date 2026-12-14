@@ -251,6 +251,7 @@ jobs:
         env:
           ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/${{ matrix.target.local_package_root }}
           ZLINK_CI_TEST_PROGRESS: "true"
+          ZLINK_POSTGRESQL_FAILOVER_TEST: ${{ startsWith(matrix.target.name, 'linux-') && '1' || '0' }}
         run: bash ../../../scripts/ci/framework-java-test.sh "${{ matrix.target.name }}"
 
       # Gradle reports a skipped test as a pass, so fail when a connect token suite skipped or the

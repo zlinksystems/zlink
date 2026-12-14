@@ -19,6 +19,7 @@ import systems.zlink.framework.locations.contract.LocationProviderContract;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
@@ -324,6 +325,66 @@ class PostgresqlStoreTest {
             assertInstanceOf(ZLinkStoreWriteConflict.class, await(pending));
             assertInstanceOf(ZLinkStoreReadMissing.class, await(store.read(GUARD, null)));
             assertInstanceOf(ZLinkStoreReadMissing.class, await(store.read(TARGET, null)));
+        }
+    }
+
+    @Test
+    void writeUsesReadCommittedWithRepeatableReadSessionDefault() throws Exception {
+        try (var db = new PostgresqlTestDatabase()) {
+            var url =
+                    PostgresqlTestDatabase.withParameter(
+                            db.options().connectionString(),
+                            "options=-c%20default_transaction_isolation%3Drepeatable%5C%20read");
+            try (var check = DriverManager.getConnection(url);
+                    var statement = check.createStatement();
+                    var rows = statement.executeQuery("SHOW default_transaction_isolation")) {
+                assertTrue(rows.next());
+                assertEquals("repeatable read", rows.getString(1));
+            }
+            var options =
+                    db.options()
+                            .setConnectionString(
+                                    PostgresqlTestDatabase.withParameter(
+                                            url, "ApplicationName=rr-writer"));
+            try (var store = new ZLinkPostgresqlLocationStore(options, key -> ADVISORY_TEST_LOCK);
+                    var blocker = db.connect();
+                    var statement = blocker.createStatement()) {
+                write(store, List.of(), new ZLinkStorePut(GUARD, new byte[] {1}, null));
+                blocker.setAutoCommit(false);
+                statement.execute("SELECT pg_advisory_xact_lock(" + ADVISORY_TEST_LOCK + ")");
+                var pending =
+                        store.write(
+                                request(
+                                        List.of(
+                                                new ZLinkStoreValueCondition(
+                                                        GUARD, new byte[] {1})),
+                                        new ZLinkStorePut(TARGET, new byte[] {2}, null)),
+                                null);
+                db.awaitActivity("rr-writer", "advisory");
+                statement.execute(
+                        "UPDATE "
+                                + db.table("location_record")
+                                + " SET value=decode('03','hex') WHERE namespace='test' AND key=convert_to('guard','UTF8')");
+                blocker.commit();
+                assertInstanceOf(ZLinkStoreWriteConflict.class, await(pending));
+                assertInstanceOf(ZLinkStoreReadMissing.class, await(store.read(TARGET, null)));
+            }
+        }
+    }
+
+    @Test
+    void cancellationAfterWriteRetryIsStoreFailure() throws Exception {
+        var store =
+                new PostgresqlStore(
+                        new ZLinkPostgresqlLocationOptions()
+                                .setConnectionString("jdbc:postgresql://127.0.0.1:1/postgres")
+                                .setNamespace("test"));
+        try {
+            var operation = store.new Operation(() -> true);
+            assertThrows(java.util.concurrent.CancellationException.class, operation::check);
+            assertStoreFailure(assertThrows(IOException.class, operation::retry));
+        } finally {
+            store.close();
         }
     }
 

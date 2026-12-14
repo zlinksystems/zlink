@@ -34,7 +34,6 @@ public final class ZLinkLocationStoreLimits {
     public static final int MAXIMUM_NAMESPACE_BYTES = 64;
     public static final int MAXIMUM_REFERENCE_BYTES = 4096;
     public static final int MAX_ENCODED_BLOB_BYTES = 64 * 1024 * 1024 + 23;
-    public static final int ENCODED_ITEM_OVERHEAD_BYTES = 128;
     public static final int MAXIMUM_ENCODED_PAGE_BYTES = 4 * 1024 * 1024;
     public static final int MAXIMUM_SCAN_ITEMS = 1000;
     public static final long MAXIMUM_ENCODED_BATCH_BYTES = 4L * 1024 * 1024;
@@ -47,10 +46,6 @@ public final class ZLinkLocationStoreLimits {
         WITHIN_LIMITS,
         TOO_MANY_KEYS,
         TOO_MANY_BYTES
-    }
-
-    public static int encodedItemBytes(int keyBytes, int valueBytes) {
-        return keyBytes + valueBytes + ENCODED_ITEM_OVERHEAD_BYTES;
     }
 
     public static BatchLimit batchLimit(ZLinkStoreWriteRequest request) {

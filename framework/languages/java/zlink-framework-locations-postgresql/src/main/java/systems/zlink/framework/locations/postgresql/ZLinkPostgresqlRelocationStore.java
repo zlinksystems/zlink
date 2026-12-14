@@ -48,7 +48,7 @@ public final class ZLinkPostgresqlRelocationStore implements ZLinkRelocationStor
             byte[] payload,
             long retention)
             throws IOException, SQLException {
-        connection.setAutoCommit(false);
+        PostgresqlStore.beginWrite(connection);
         while (true) {
             long now = store.now(operation, connection, false, true);
             long expires = retentionExpiry(now, retention);
@@ -81,6 +81,7 @@ public final class ZLinkPostgresqlRelocationStore implements ZLinkRelocationStor
                             key);
             if (existing == null) {
                 operation.execute(connection, "ROLLBACK");
+                operation.retry();
                 continue;
             }
             time(existing.expiry());
@@ -98,6 +99,7 @@ public final class ZLinkPostgresqlRelocationStore implements ZLinkRelocationStor
                         key);
                 if (store.now(operation, connection, true, false) >= existing.expiry()) {
                     operation.execute(connection, "ROLLBACK");
+                    operation.retry();
                     continue;
                 }
             } else {
@@ -157,7 +159,7 @@ public final class ZLinkPostgresqlRelocationStore implements ZLinkRelocationStor
         return store.run(
                 cancellation,
                 (operation, connection) -> {
-                    connection.setAutoCommit(false);
+                    PostgresqlStore.beginWrite(connection);
                     while (true) {
                         long now = store.now(operation, connection, false, true);
                         long expires = retentionExpiry(now, millis);
@@ -185,6 +187,7 @@ public final class ZLinkPostgresqlRelocationStore implements ZLinkRelocationStor
                                 now);
                         if (store.now(operation, connection, true, false) >= original) {
                             operation.execute(connection, "ROLLBACK");
+                            operation.retry();
                             continue;
                         }
                         operation.execute(connection, "COMMIT");
@@ -200,7 +203,7 @@ public final class ZLinkPostgresqlRelocationStore implements ZLinkRelocationStor
         return store.run(
                 cancellation,
                 (operation, connection) -> {
-                    connection.setAutoCommit(false);
+                    PostgresqlStore.beginWrite(connection);
                     store.now(operation, connection, false, true);
                     operation.execute(
                             connection,

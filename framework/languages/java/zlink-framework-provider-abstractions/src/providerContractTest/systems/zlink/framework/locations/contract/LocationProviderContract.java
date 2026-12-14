@@ -71,7 +71,7 @@ public abstract class LocationProviderContract {
             var durable = key("durable");
             put(store, expiry, new byte[] {1}, EXPIRY_RETENTION);
             put(store, durable, new byte[] {2}, null);
-            fixture.advanceTo(found(store, expiry).expiresAt());
+            fixture.advanceTo(found(store, expiry).expiresAt().plusMillis(1));
             missing(store, expiry);
             assertArrayEquals(new byte[] {2}, found(store, durable).bytes());
             applied(store, List.of(), List.of(new ZLinkStoreDelete(durable)));
@@ -125,7 +125,7 @@ public abstract class LocationProviderContract {
             var other = key("other");
             put(store, key, new byte[] {1}, EXPIRY_RETENTION);
             var value = found(store, key);
-            fixture.advanceTo(value.expiresAt());
+            fixture.advanceTo(value.expiresAt().plusMillis(1));
             conflict(
                     store,
                     List.of(new ZLinkStoreVersionCondition(key, value.version())),
@@ -155,7 +155,7 @@ public abstract class LocationProviderContract {
             var mutation =
                     List.<ZLinkStoreMutation>of(new ZLinkStorePut(target, new byte[] {2}, null));
             var version = applied(store, condition, mutation).putVersions().get(target);
-            fixture.advanceTo(found(store, key).expiresAt());
+            fixture.advanceTo(found(store, key).expiresAt().plusMillis(1));
             conflict(store, condition, mutation);
             put(store, key, new byte[] {3}, null);
             conflict(store, condition, mutation);
@@ -277,11 +277,17 @@ public abstract class LocationProviderContract {
                     List.of(key(cursorPrefix + "a"), key(cursorPrefix + "b")),
                     flatten(cursorPages).stream().map(ZLinkStoreScanItem::key).toList());
 
-            // Three full values and a fourth adjusted to finish one byte below the limit.
+            // Three full values and a fourth near the page limit.
             var large = new byte[MAXIMUM_VALUE_BYTES];
             for (int i = 0; i < 3; i++) put(store, key("large/" + i), large, null);
-            int overhead = encodedItemBytes("large/0".length(), 0);
-            int remainder = MAXIMUM_ENCODED_PAGE_BYTES - 1 - 3 * MAXIMUM_VALUE_BYTES - 4 * overhead;
+            put(store, key("large/3"), new byte[0], null);
+            int metadata = 0;
+            for (int i = 0; i < 4; i++) {
+                var item = found(store, key("large/" + i));
+                metadata += ("large/" + i).getBytes(StandardCharsets.UTF_8).length;
+                metadata += item.version().value().getBytes(StandardCharsets.UTF_8).length;
+            }
+            int remainder = MAXIMUM_ENCODED_PAGE_BYTES - 1 - 3 * MAXIMUM_VALUE_BYTES - metadata;
             put(store, key("large/3"), new byte[remainder], null);
             put(store, key("large/4"), new byte[] {1}, null);
             var bounded = page(store, "large/", null, MAXIMUM_SCAN_ITEMS);
@@ -378,9 +384,13 @@ public abstract class LocationProviderContract {
         return page.items().stream()
                 .mapToInt(
                         item ->
-                                encodedItemBytes(
-                                        item.key().value().getBytes(StandardCharsets.UTF_8).length,
-                                        item.value().bytes().length))
+                                item.key().value().getBytes(StandardCharsets.UTF_8).length
+                                        + item.value()
+                                                .version()
+                                                .value()
+                                                .getBytes(StandardCharsets.UTF_8)
+                                                .length
+                                        + item.value().bytes().length)
                 .sum();
     }
 

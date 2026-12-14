@@ -23,6 +23,7 @@ import java.util.concurrent.locks.ReentrantLock;
 final class PostgresqlScan {
     // A fetch holds at most four values of 1 MiB even when the requested page is larger.
     private static final int FETCH_ROWS = 4;
+    private static final int ENCODED_ITEM_OVERHEAD_BYTES = 128;
     private static final long LIFETIME_NANOS = SNAPSHOT_LIFETIME.toNanos();
     private final PostgresqlStore store;
     private final ConcurrentHashMap<String, Snapshot> snapshots = new ConcurrentHashMap<>();
@@ -247,7 +248,8 @@ final class PostgresqlScan {
                                         page.position = key;
                                         continue;
                                     }
-                                    long size = encodedItemBytes(key.length, value.length);
+                                    long size =
+                                            key.length + value.length + ENCODED_ITEM_OVERHEAD_BYTES;
                                     if (page.items.size() == request.limit()
                                             || page.bytes + size > MAXIMUM_ENCODED_PAGE_BYTES) {
                                         page.more = true;

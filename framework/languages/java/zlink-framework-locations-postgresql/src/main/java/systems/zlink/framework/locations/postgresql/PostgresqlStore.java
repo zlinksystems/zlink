@@ -113,7 +113,7 @@ final class PostgresqlStore {
         return failure(null);
     }
 
-    private static IOException failure(TimeoutException cause) {
+    private static IOException failure(Throwable cause) {
         return new IOException("PostgreSQL Store failure", cause);
     }
 
@@ -238,6 +238,11 @@ final class PostgresqlStore {
         release(connection, operation, false);
     }
 
+    static void beginWrite(Connection connection) throws SQLException {
+        connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+        connection.setAutoCommit(false);
+    }
+
     void release(Connection connection, Operation operation, boolean snapshot) {
         try {
             if (operation.remaining() > 0 && !connection.isClosed()) {
@@ -354,6 +359,7 @@ final class PostgresqlStore {
     final class Operation {
         final long started = System.nanoTime();
         private final ZLinkStoreCancellation cancellation;
+        private boolean retrying;
         private Statement active;
         private PostgresqlConnect connecting;
         private final ScheduledFuture<?> timeout;
@@ -372,8 +378,16 @@ final class PostgresqlStore {
         }
 
         void check() throws IOException {
-            if (cancelled()) throw new CancellationException();
+            if (cancelled()) {
+                if (retrying) throw failure(new CancellationException());
+                throw new CancellationException();
+            }
             if (remaining() <= 0) throw failure(new TimeoutException());
+        }
+
+        void retry() throws IOException {
+            retrying = true;
+            check();
         }
 
         int millis() {

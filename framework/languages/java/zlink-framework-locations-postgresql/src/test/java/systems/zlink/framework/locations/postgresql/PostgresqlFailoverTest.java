@@ -29,6 +29,8 @@ import java.util.concurrent.TimeUnit;
 
 class PostgresqlFailoverTest {
     private static final ZLinkStoreKey KEY = new ZLinkStoreKey("lease");
+    private static final int PRIMARY_PORT = 35432;
+    private static final int STANDBY_PORT = 35433;
 
     @Test
     void standbyRejectsEveryOperation() throws Exception {
@@ -220,13 +222,13 @@ class PostgresqlFailoverTest {
                         "hba",
                         directory + "/primary",
                         "host all postgres " + gateway + "/32 trust");
-                start("primary", primaryPort);
+                start("primary", PRIMARY_PORT);
                 postgres(
                         "pg_basebackup",
                         "-h",
                         "localhost",
                         "-p",
-                        Integer.toString(primaryPort),
+                        Integer.toString(PRIMARY_PORT),
                         "-U",
                         "postgres",
                         "-D",
@@ -234,7 +236,7 @@ class PostgresqlFailoverTest {
                         "-R",
                         "-X",
                         "stream");
-                start("standby", standbyPort);
+                start("standby", STANDBY_PORT);
                 try (var connection = connect(primary);
                         var command = connection.createStatement()) {
                     command.execute("ALTER SYSTEM SET synchronous_standby_names = 'FIRST 1 (*)'");

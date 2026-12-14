@@ -1,9 +1,15 @@
 package systems.zlink.framework.locations.etcd;
 
+import io.grpc.stub.StreamObserver;
+
 import systems.zlink.framework.locations.contract.LocationProviderContract;
 import systems.zlink.framework.locations.contract.WriteResponseHold;
+import systems.zlink.framework.locations.etcd.internal.proto.etcdserverpb.Rpc.TxnResponse;
 
 import java.time.Instant;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 final class EtcdLocationProviderContractTest extends LocationProviderContract {
     @Override
@@ -23,7 +29,45 @@ final class EtcdLocationProviderContractTest extends LocationProviderContract {
 
             @Override
             public WriteResponseHold holdWriteResponse() {
-                throw new UnsupportedOperationException();
+                var held = new CountDownLatch(1);
+                var intercepted = new AtomicBoolean();
+                server.txnFault =
+                        (request, out) -> {
+                            if (!ZLinkEtcdProviderTest.applying(request)
+                                    || !intercepted.compareAndSet(false, true)) {
+                                server.transact(request, out);
+                                return;
+                            }
+                            server.transact(
+                                    request,
+                                    new StreamObserver<TxnResponse>() {
+                                        @Override
+                                        public void onNext(TxnResponse response) {}
+
+                                        @Override
+                                        public void onError(Throwable error) {
+                                            out.onError(error);
+                                            held.countDown();
+                                        }
+
+                                        @Override
+                                        public void onCompleted() {
+                                            held.countDown();
+                                        }
+                                    });
+                        };
+                return new WriteResponseHold() {
+                    @Override
+                    public void awaitHeld() throws InterruptedException {
+                        if (!held.await(5, TimeUnit.SECONDS))
+                            throw new AssertionError("The committed reply was not held");
+                    }
+
+                    @Override
+                    public void close() {
+                        server.txnFault = null;
+                    }
+                };
             }
 
             @Override
@@ -33,9 +77,4 @@ final class EtcdLocationProviderContractTest extends LocationProviderContract {
             }
         };
     }
-
-    // #28 spi.unknown-commit-reconstruction: the current etcd fixture cannot lose a committed
-    // reply.
-    @Override
-    protected void unknownCommitReconstruction() {}
 }

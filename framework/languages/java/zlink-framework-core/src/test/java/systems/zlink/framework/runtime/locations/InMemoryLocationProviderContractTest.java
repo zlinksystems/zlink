@@ -39,10 +39,6 @@ final class InMemoryLocationProviderContractTest extends LocationProviderContrac
     @Override
     protected void snapshotClock() {}
 
-    // #28 spi.cursor-page-bounds: the in-memory page calculation omits the specified item overhead.
-    @Override
-    protected void cursorPageBounds() {}
-
     // #28 spi.unknown-commit-reconstruction: an in-process Store has no transport response to lose.
     @Override
     protected void unknownCommitReconstruction() {}
