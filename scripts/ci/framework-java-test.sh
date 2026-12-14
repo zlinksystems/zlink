@@ -16,6 +16,7 @@ trap stop_watchdog EXIT
 extra_tasks=()
 if [[ "${1}" == linux-* ]]; then
   extra_tasks+=( :zlink-stream-connector:test )
+  export ZLINK_REQUIRE_PG=1
 fi
 ./gradlew --no-daemon --max-workers="${worker_count}" \
   :zlink-framework-core:test \
@@ -25,6 +26,7 @@ fi
   :zlink-framework-spring-boot-starter:integrationTest \
   :zlink-framework-locations-redis:test \
   :zlink-framework-locations-etcd:test \
+  :zlink-framework-locations-postgresql:test \
   :zlink-framework-locations-etcd:contractTest \
   :zlink-framework-testkit:test \
   :zlink-framework-testkit:contractTest \
