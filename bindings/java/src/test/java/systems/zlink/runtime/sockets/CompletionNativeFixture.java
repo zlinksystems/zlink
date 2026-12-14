@@ -469,8 +469,8 @@ final class CompletionNativeFixture {
                 process.destroyForcibly();
                 process.waitFor(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             }
-            String out = outputTail(stdout.get());
-            String err = outputTail(stderr.get());
+            String out = outputTail(awaitOutput(stdout));
+            String err = outputTail(awaitOutput(stderr));
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
             String diagnostic = "completion probe failed: exitCode="
                 + (process.isAlive() ? "unavailable" : process.exitValue())
@@ -489,6 +489,15 @@ final class CompletionNativeFixture {
             return stream.readAllBytes();
         } catch (java.io.IOException failure) {
             return ("<failed to read subprocess output: " + failure + ">").getBytes(StandardCharsets.UTF_8);
+        }
+    }
+
+    // A child that survives destroyForcibly keeps its streams open; bound the read with the same test timeout.
+    private static byte[] awaitOutput(CompletableFuture<byte[]> output) throws InterruptedException {
+        try {
+            return output.get(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (ExecutionException | TimeoutException unavailable) {
+            return "<output unavailable>".getBytes(StandardCharsets.UTF_8);
         }
     }
 
