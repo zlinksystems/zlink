@@ -69,6 +69,15 @@ test('additionalProperties false rejects inherited Object.prototype names', () =
   assert.throws(() => frameworkJson.parseFrameworkJsonV1('{"__proto__":{}}', {}, schema));
 });
 
+test('additionalProperties false rejects inherited Object.prototype names when stringifying', () => {
+  const schema = { type: 'object', properties: {}, required: [], additionalProperties: false };
+
+  // A payload object with an own `constructor` key must not match Object.prototype.constructor.
+  // The Framework stringifier supplies Node primitive brands and takes the schema-walking path.
+  const frameworkStringifier = require('../../packages/framework/dist/runtime/messaging/framework-json-v1');
+  assert.throws(() => frameworkStringifier.stringifyFrameworkJsonV1({ constructor: 1 }, schema));
+});
+
 test('raw control characters in property names reach the property callback before native rejection', () => {
   const rejectedNames = [];
 

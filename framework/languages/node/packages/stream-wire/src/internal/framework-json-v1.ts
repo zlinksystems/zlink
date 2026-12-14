@@ -169,7 +169,9 @@ function stringifyWithSchema(
             frame.seen!.add(key);
             if (frame.error === undefined) {
               path = `${frame.path}.${key}`;
-              const property: unknown = holderSchema.properties[key];
+              const property: unknown = Object.hasOwn(holderSchema.properties, key)
+                ? holderSchema.properties[key]
+                : undefined;
               expected = property as ZLinkJsonSchema | undefined;
               if (property === undefined && holderSchema.additionalProperties === false) {
                 failure = additionalPropertyError(path);
