@@ -187,8 +187,10 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
             .result ();
         assert (native_unsupported.error_kind () == framework_error_kind_t::invalid_operation);
         acknowledge_delivery (clock::now () + 5s);
-        assert (observed->snapshot ().empty ());
-        std::cerr << "same-node unsupported native writer: InvalidOperation, 0 traces\n";
+        const auto native_drops = observed->snapshot ();
+        std::cerr << "same-node unsupported native writer: InvalidOperation, "
+                  << native_drops.size () << " traces\n";
+        assert (native_drops.empty ());
         return;
     }
     host::public_host_runtime_test_access_t::set_dispatch (*target, std::move (diagnostics));
@@ -225,6 +227,8 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
              delivered = record;
              if (submission_at_capacity)
                  *drop_reason = message_flow_reason_t::backpressure;
+             if (fixture_name == "drops" && record.channel)
+                 throw zlink::submit_error_t (zlink::submit_result_t::not_supported, ENOTSUP);
              return task_t<void> (reject_submission || submission_at_capacity
                                     ? result_t<void>::failure (framework_error_kind_t::unavailable,
                                                                "submission rejected")
@@ -509,6 +513,19 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
         assert (drops.front ().error_action == dispatch_error_action_t::drop);
         assert (drops.front ().reason == message_flow_reason_t::backpressure);
         assert (!drops.front ().packet_name && drops.front ().stream_session_id == session_id);
+        observed->clear ();
+        submission_at_capacity = false;
+        submit (golden.at ("canonical").at (2), true);
+        acknowledge_delivery (clock::now () + 5s);
+        drops = observed->snapshot ();
+        // Characterize owner-side NOT_SUPPORTED pending a cross-language trace contract.
+        assert (drops.size () == 1);
+        assert (drops.front ().outcome == message_flow_outcome_t::dropped);
+        assert (drops.front ().error_action == dispatch_error_action_t::drop);
+        assert (drops.front ().reason == message_flow_reason_t::stale_target);
+        assert (!drops.front ().error_reason && drops.front ().stream_session_id == session_id);
+        std::cerr << "remote unsupported unreliable with current binding: "
+                  << drops.size () << " stale_target trace\n";
         observed->clear ();
         const auto replacement =
           target->sessions ().open (zlink::routing_id_t::from ("replacement").to_hex ());
