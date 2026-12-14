@@ -332,10 +332,10 @@ test('SENDSEND submits due sends in the receive turn after 64 paced replies', as
 test('REQREP shares its paced schedule, polls blocked senders and counts timeouts',
   { timeout: 2_000 }, () => checkReqRepTurns('tcp', 64, 2));
 
-test('REQREP bounds active and paced WebSocket turns by the C payload budget',
+test('REQREP visits every sender in each active and paced WebSocket turn',
   { timeout: 2_000 }, async () => {
-    await checkReqRepTurns('ws', 32768, 1);
-    await checkReqRepTurns('wss', 65536, 1);
+    await checkReqRepTurns('ws', 32768, 2);
+    await checkReqRepTurns('wss', 65536, 2);
   });
 
 async function checkReqRepTurns(transport, msgSize, turnLimit) {
@@ -464,8 +464,10 @@ async function checkReqRepTurns(transport, msgSize, turnLimit) {
       else process.env.PERF_PART_COUNT = oldPartCount;
     }
 
-    assert.deepEqual(activeSendsPerPoll, turnLimit === 1 ? [[0], [1]] : [[0, 1]]);
+    assert.deepEqual(activeSendsPerPoll, [[0, 1]]);
     assert.ok(sendsPerPoll.some((indices) => indices.length === turnLimit));
+    assert.deepEqual(sendsPerPoll.find((indices) => indices.length > 0), [0, 1],
+      'the first paced turn must submit every available slot before polling');
     assert.ok(sendsPerPoll.every((indices) => indices.length <= turnLimit));
     assert.equal(pacedWaits[0], 50,
       'all blocked senders must wait on the completion poller');

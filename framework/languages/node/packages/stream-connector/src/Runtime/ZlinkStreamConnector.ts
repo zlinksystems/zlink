@@ -518,6 +518,50 @@ export class DefaultZlinkStreamConnector implements ZlinkStreamConnector {
   }
 
   /**
+   * One-way unreliable send (stream-connector spec §5.1): the frame is built once as `Unreliable`
+   * (kind 6) and accepted into the connection's latest-per-channel queue. An Actor slot uses only
+   * the generation the server announced; without one the send is `ValidationFailed` (§5.6).
+   */
+  sendUnreliableEncoded(
+    name: string,
+    payload: ZlinkStreamEncodedPayload,
+    metadata: ZlinkStreamMetadata,
+    compress: boolean,
+    channel: number,
+    signal?: AbortSignal,
+    actorSlot?: number
+  ): void {
+    throwIfAborted(signal);
+    if (compress) {
+      throw connectorError(
+        ZlinkStreamErrorCode.ValidationFailed,
+        'An unreliable message must not be compressed.'
+      );
+    }
+    const connection = this.lifecycle.connectionForSend();
+    let bindingGeneration = 0;
+    if (actorSlot !== undefined) {
+      const generation = this.boundActors.findSlot(actorSlot)?.bindingGeneration;
+      if (generation === undefined) {
+        throw connectorError(
+          ZlinkStreamErrorCode.ValidationFailed,
+          'The Actor is no longer bound or its binding generation has not arrived.'
+        );
+      }
+      bindingGeneration = generation;
+    }
+    this.frameSender.sendUnreliable(
+      connection,
+      name,
+      payload,
+      metadata,
+      actorSlot,
+      channel,
+      bindingGeneration
+    );
+  }
+
+  /**
    * Per-connector monotonic correlation id (hex). The client generates it on each request
    * and the server echoes it back on the reply.
    */

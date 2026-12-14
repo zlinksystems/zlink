@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
+import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
@@ -37,7 +39,8 @@ final class ZLinkSpotContextActivationTest {
 
     private static <T extends ZLinkSpot<?>> void assertInvalidActivation(Class<T> spotType) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        var store = new ZLinkInMemoryLocationStore();
+        options.addLocationStore(store);
         var node = options.addRouteMesh("context-mesh");
         node.listen("inproc://context-activation-" + UUID.randomUUID());
         node.channelName("context-mesh").server();
@@ -66,6 +69,16 @@ final class ZLinkSpotContextActivationTest {
                             .toCompletableFuture()
                             .join()
                             .isPresent());
+            var terminals =
+                    assertInstanceOf(
+                            ZLinkStoreScanPageResult.class,
+                            store.scan(
+                                            new ZLinkStoreScanRequest(
+                                                    "creation-terminal\0", null, 10),
+                                            () -> false)
+                                    .toCompletableFuture()
+                                    .join());
+            assertEquals(0, terminals.value().items().size());
         }
     }
 

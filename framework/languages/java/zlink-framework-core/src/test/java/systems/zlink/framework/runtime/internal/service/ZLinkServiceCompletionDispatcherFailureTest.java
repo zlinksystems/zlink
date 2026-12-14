@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.internal.service;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.CompletableFuture;
@@ -50,6 +51,55 @@ final class ZLinkServiceCompletionDispatcherFailureTest {
             later.get(2, TimeUnit.SECONDS);
         } finally {
             logger.removeHandler(listener);
+        }
+    }
+
+    @RepeatedTest(30)
+    void failedCompletionDoesNotWaitForBlockedLoggerProvider() throws Exception {
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        Logger logger = Logger.getLogger(ZLinkServiceCompletionDispatcher.class.getName());
+        Handler blocker =
+                new Handler() {
+                    public void publish(LogRecord record) {
+                        entered.countDown();
+                        try {
+                            if (!release.await(5, TimeUnit.SECONDS)) {
+                                throw new AssertionError("logger release timed out");
+                            }
+                        } catch (InterruptedException failure) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError(failure);
+                        }
+                    }
+
+                    public void flush() {}
+
+                    public void close() {}
+                };
+        logger.addHandler(blocker);
+        var returned = new CompletableFuture<Void>();
+        var item =
+                new ZLinkServiceCompletionDispatcher.WorkItem() {
+                    void dispatch() {
+                        throw new IllegalStateException("blocked provider probe");
+                    }
+                };
+        var dispatcher = ZLinkServiceCompletionDispatcher.INSTANCE;
+        dispatcher.register(item);
+        try {
+            var caller =
+                    new Thread(
+                            () -> {
+                                item.run();
+                                returned.complete(null);
+                            });
+            caller.start();
+            returned.get(2, TimeUnit.SECONDS);
+            org.junit.jupiter.api.Assertions.assertTrue(entered.await(2, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+            logger.removeHandler(blocker);
         }
     }
 }

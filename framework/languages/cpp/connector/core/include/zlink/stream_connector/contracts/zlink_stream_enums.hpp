@@ -11,7 +11,8 @@ enum class transport_t
     tcp,
     tls,
     websocket,
-    websocket_secure
+    websocket_secure,
+    udp
 };
 
 enum class codec_t : std::uint8_t

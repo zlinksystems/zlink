@@ -138,6 +138,11 @@ int main (int argc, char **argv)
         std::cerr << "Source management cancellation cases=3 failures=" << test.failures << '\n';
         return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
     }
+    if (argc == 2 && std::string_view (argv[1]) == "--source-settlement-stop-deadline") {
+        test_source_settlement_stop_deadline (test);
+        std::cerr << "Source settlement Stop deadline failures=" << test.failures << '\n';
+        return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     if (argc == 2 && std::string_view (argv[1]) == "--source-settlement-chain") {
         test_source_settlement_after_subsequent_moves (test);
         test_source_settlement_preserve_and_members (test);

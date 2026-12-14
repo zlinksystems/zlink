@@ -1254,7 +1254,10 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         var caller = Task.Run(() =>
         {
             requestCalled = Stopwatch.GetTimestamp();
-            return fixture.Request();
+            // This case checks reply ordering. Leave the short native deadline to
+            // the withheld-reply case so scheduler load cannot expire this request;
+            // a non-positive budget selects the product's default request timeout.
+            return fixture.Request(budget: TimeSpan.Zero);
         });
         try
         {

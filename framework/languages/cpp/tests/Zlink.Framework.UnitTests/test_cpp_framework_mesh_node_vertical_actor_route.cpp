@@ -166,9 +166,7 @@ void verify_actor_route_resolver_preserves_unavailable ()
             == location_write_status_t::stored);
     const object_reserve_request_t reservation{
       .key = {placement_object_kind_t::actor, "expired-actor"},
-      .intent = {.stable_type = "player",
-                 .request_content_reference = "test",
-                 .request_encoded_size = 1},
+      .intent = {.stable_type = "player"},
       .target = {.mesh_name = "actor-route-unavailable",
                  .node_rid = node_rid_t::from_string ("expired-actor-target"),
                  .node_lifecycle_generation = 1,

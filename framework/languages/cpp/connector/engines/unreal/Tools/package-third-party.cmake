@@ -181,6 +181,38 @@ foreach(runtime_artifact IN LISTS connector_runtime_artifacts)
   endif()
 endforeach()
 
+zlink_unreal_cache_value("ZLINK_STREAM_CONNECTOR_WITH_QUIC" quic_enabled)
+if(quic_enabled)
+  zlink_unreal_cache_value("ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY" quic_library)
+  if(NOT quic_library)
+    message(FATAL_ERROR
+      "QUIC is enabled but ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY is not set")
+  endif()
+  get_filename_component(quic_library_name "${quic_library}" NAME)
+  set(quic_link_artifact "${ZLINK_UNREAL_OUTPUT_DIR}/lib/${quic_library_name}")
+  if(NOT EXISTS "${quic_link_artifact}")
+    message(FATAL_ERROR
+      "QUIC is enabled but its installed link artifact is missing: ${quic_link_artifact}")
+  endif()
+  zlink_unreal_append_unique(ZLINK_UNREAL_MANIFEST_LIBRARIES "lib/${quic_library_name}")
+
+  if(ZLINK_UNREAL_PLATFORM STREQUAL windows)
+    zlink_unreal_cache_value("ZLINK_STREAM_CONNECTOR_QUIC_RESOLVED_RUNTIME" quic_runtime)
+    if(NOT quic_runtime)
+      message(FATAL_ERROR "QUIC is enabled but its resolved runtime DLL is not set")
+    endif()
+    get_filename_component(quic_runtime_name "${quic_runtime}" NAME)
+    set(quic_runtime_artifact "${ZLINK_UNREAL_OUTPUT_DIR}/bin/${quic_runtime_name}")
+    if(NOT EXISTS "${quic_runtime_artifact}")
+      message(FATAL_ERROR
+        "QUIC is enabled but its installed runtime artifact is missing: ${quic_runtime_artifact}")
+    endif()
+    zlink_unreal_append_unique(ZLINK_UNREAL_MANIFEST_RUNTIMES "bin/${quic_runtime_name}")
+  elseif(quic_library_name MATCHES "\\.(so(\\.[0-9.]+)?)$")
+    zlink_unreal_append_unique(ZLINK_UNREAL_MANIFEST_RUNTIMES "lib/${quic_library_name}")
+  endif()
+endif()
+
 # Static OpenSSL and LZ4 builds are common in vcpkg-based configurations. Copy
 # the exact libraries selected by the CMake cache so the Unreal module does not
 # depend on an absolute path into the producer's build tree.

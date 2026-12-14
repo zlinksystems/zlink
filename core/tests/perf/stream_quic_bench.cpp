@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "stream_quic_build_info.hpp"
+#include "testutil.hpp"
 
 #include <zlink.h>
 #include <msquic.h>
+
+#ifndef _WIN32
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 
@@ -13,6 +16,7 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -22,7 +26,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -34,6 +37,23 @@
 
 namespace
 {
+#ifdef _WIN32
+using bench_socket_t = SOCKET;
+using bench_socklen_t = int;
+constexpr bench_socket_t invalid_socket = INVALID_SOCKET;
+constexpr int control_send_flags = 0;
+#else
+using bench_socket_t = int;
+using bench_socklen_t = socklen_t;
+constexpr bench_socket_t invalid_socket = -1;
+constexpr int control_send_flags = MSG_NOSIGNAL;
+#endif
+
+bool valid_socket (bench_socket_t socket_)
+{
+    return socket_ != invalid_socket;
+}
+
 using clock_type = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
@@ -163,6 +183,12 @@ options parse (int argc, char **argv)
     check (o.tls || !o.tls_socket_buffer, "--tls-socket-buffer requires TLS");
     check ((!o.server && !o.tls) || !o.cert.empty (), "missing --cert");
     check (!o.server || !o.key.empty (), "missing --key");
+#ifdef _WIN32
+    if (o.tls) {
+        std::fputs ("TLS scenarios are not supported on this platform\n", stderr);
+        std::exit (2);
+    }
+#endif
     return o;
 }
 
@@ -175,13 +201,13 @@ sockaddr_in address (const std::string &host, int port)
     return addr;
 }
 
-int socket_at (const sockaddr_in &addr, int type, bool bind_socket)
+bench_socket_t socket_at (const sockaddr_in &addr, int type, bool bind_socket)
 {
-    const int fd = socket (AF_INET, type, 0);
-    check (fd >= 0, "socket");
+    const bench_socket_t fd = socket (AF_INET, type, 0);
+    check (valid_socket (fd), "socket");
     if (bind_socket) {
         const int yes = 1;
-        check (setsockopt (fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes) == 0, "SO_REUSEADDR");
+        check (setsockopt (fd, SOL_SOCKET, SO_REUSEADDR, as_setsockopt_opt_t (&yes), sizeof yes) == 0, "SO_REUSEADDR");
         check (bind (fd, reinterpret_cast<const sockaddr *> (&addr), sizeof addr) == 0, "bind");
     } else {
         check (connect (fd, reinterpret_cast<const sockaddr *> (&addr), sizeof addr) == 0, "connect");
@@ -189,18 +215,15 @@ int socket_at (const sockaddr_in &addr, int type, bool bind_socket)
     return fd;
 }
 
-bool readable (int fd, int timeout_ms)
+bool readable (bench_socket_t fd, int timeout_ms)
 {
-    pollfd p = {fd, POLLIN, 0};
-    const int rc = poll (&p, 1, timeout_ms);
-    check (rc >= 0 || errno == EINTR, "poll");
-    return rc > 0;
+    return test_socket_poll_events (fd, timeout_ms) != 0;
 }
 
 struct control
 {
-    int fd;
-    explicit control (int fd_) : fd (fd_) {}
+    bench_socket_t fd;
+    explicit control (bench_socket_t fd_) : fd (fd_) {}
     ~control () { close (fd); }
 
     void write (const std::string &line) const
@@ -208,7 +231,10 @@ struct control
         const std::string buffer = line + "\n";
         size_t offset = 0;
         while (offset < buffer.size ()) {
-            const auto n = send (fd, buffer.data () + offset, buffer.size () - offset, MSG_NOSIGNAL);
+            // Fixed control tokens and settings with seven int fields fit in
+            // the 512-byte control line limit, so the remaining length fits in int.
+            const auto n = send (fd, buffer.data () + offset,
+                                 static_cast<int> (buffer.size () - offset), control_send_flags);
             check (n > 0, "write control");
             offset += static_cast<size_t> (n);
         }
@@ -572,7 +598,9 @@ struct quic_client
                 alpns.push_back ({static_cast<uint32_t> (padding[i].size ()), padding[i].data ()});
             }
         }
-        quic_check (api->ConfigurationOpen (registration, alpns.data (), alpns.size (),
+        // The primary ALPN and at most six padding ALPNs fit in uint32_t.
+        quic_check (api->ConfigurationOpen (registration, alpns.data (),
+                                            static_cast<uint32_t> (alpns.size ()),
                                             &settings, sizeof settings,
                                             nullptr, &config), "ConfigurationOpen");
         QUIC_CREDENTIAL_CONFIG credentials = {};
@@ -663,32 +691,6 @@ counters quic_counters (const QUIC_API_TABLE *api)
     return values;
 }
 
-size_t fd_count ()
-{
-    DIR *dir = opendir ("/proc/self/fd");
-    check (dir != nullptr, "/proc/self/fd");
-    size_t count = 0;
-    while (const auto *entry = readdir (dir)) {
-        if (entry->d_name[0] != '.')
-            ++count;
-    }
-    closedir (dir);
-    return count - 1;
-}
-
-uint64_t proc_kib (const char *path, const char *field)
-{
-    std::ifstream in (path);
-    for (std::string name, rest; in >> name; std::getline (in, rest)) {
-        if (name == field) {
-            uint64_t value;
-            check (static_cast<bool> (in >> value), "Rss value");
-            return value;
-        }
-    }
-    fail (field);
-}
-
 uint64_t elapsed_ms (clock_type::time_point from)
 {
     return std::chrono::duration_cast<std::chrono::milliseconds> (clock_type::now () - from).count ();
@@ -709,9 +711,9 @@ struct sampler
           * (server_receive_window_copy + server_retired_receive_chunk_bytes
              + o.rcvhwm + o.sndhwm + quic_fixed_bytes);
         std::printf ("sample,%d,%s,%llu,%zu,%zu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
-                     cycle, phase, ull (elapsed_ms (start)), in_use, fd_count (),
-                     ull (proc_kib ("/proc/self/smaps_rollup", "Rss:")),
-                     ull (proc_kib ("/proc/self/status", "VmHWM:")),
+                     cycle, phase, ull (elapsed_ms (start)), in_use, test_process_handle_count (),
+                     ull (test_process_resident_kib ()),
+                     ull (test_process_peak_resident_kib ()),
                      ull (c[QUIC_PERF_COUNTER_CONN_ACTIVE]), ull (c[QUIC_PERF_COUNTER_CONN_CONNECTED]),
                      ull (c[QUIC_PERF_COUNTER_STRM_ACTIVE]), ull (c[QUIC_PERF_COUNTER_CONN_APP_REJECT]),
                      ull (c[QUIC_PERF_COUNTER_CONN_HANDSHAKE_FAIL]),
@@ -793,44 +795,7 @@ void phase_fill (const options &o, const control &ctl, const char *role, int cyc
     check (t.send_errors == 0, "V9 send errors");
 }
 
-void print_tls_buffers (const char *role, size_t index, int fd)
-{
-    int send_bytes = 0, receive_bytes = 0;
-    socklen_t size = sizeof send_bytes;
-    check (getsockopt (fd, SOL_SOCKET, SO_SNDBUF, &send_bytes, &size) == 0, "SO_SNDBUF query");
-    size = sizeof receive_bytes;
-    check (getsockopt (fd, SOL_SOCKET, SO_RCVBUF, &receive_bytes, &size) == 0, "SO_RCVBUF query");
-    std::printf ("tls_buffers,%s,%zu,%d,%d\n", role, index, send_bytes, receive_bytes);
-}
-
-void print_server_tls_buffers (const options &o)
-{
-    // Core owns the TLS sockets. Inspect this process's connected TCP sockets
-    // on the data port using Linux descriptors and getsockopt.
-    DIR *dir = opendir ("/proc/self/fd");
-    check (dir != nullptr, "/proc/self/fd");
-    size_t count = 0;
-    while (const auto *entry = readdir (dir)) {
-        char *end = nullptr;
-        const long fd = std::strtol (entry->d_name, &end, 10);
-        if (*end)
-            continue;
-        sockaddr_in local = {}, remote = {};
-        socklen_t size = sizeof local;
-        if (getsockname (fd, reinterpret_cast<sockaddr *> (&local), &size) != 0
-            || local.sin_family != AF_INET || ntohs (local.sin_port) != o.port)
-            continue;
-        size = sizeof remote;
-        if (getpeername (fd, reinterpret_cast<sockaddr *> (&remote), &size) == 0)
-            print_tls_buffers ("server", count++, fd);
-    }
-    closedir (dir);
-    if (count != size_t (o.connections)) {
-        std::fprintf (stderr, "could not observe all server TLS socket buffers (observed=%zu, expected=%d)\n",
-                      count, o.connections);
-        std::exit (1);
-    }
-}
+void print_server_tls_buffers (const options &o);
 
 uint64_t shutdown_context (const options &o, core_socket &server, void *ctx, bool live)
 {
@@ -1089,16 +1054,16 @@ void handshake_client (const options &o, const control &ctl, quic_client &client
 {
     // Forward client datagrams and hold all server replies. A ClientHello
     // split across Initial datagrams has to reach the listener in full.
-    const int local = socket_at (address ("127.0.0.1", 0), SOCK_DGRAM, true);
-    const int remote = socket_at (address (o.host, o.port), SOCK_DGRAM, false);
+    const bench_socket_t local = socket_at (address ("127.0.0.1", 0), SOCK_DGRAM, true);
+    const bench_socket_t remote = socket_at (address (o.host, o.port), SOCK_DGRAM, false);
     sockaddr_in local_addr = {};
-    socklen_t size = sizeof local_addr;
+    bench_socklen_t size = sizeof local_addr;
     check (getsockname (local, reinterpret_cast<sockaddr *> (&local_addr), &size) == 0, "getsockname relay");
     quic_peer peer;
     client.open (peer, "127.0.0.1", ntohs (local_addr.sin_port));
     char buffer[65536];
     size_t forwarded = 0, held = 0;
-    std::array<ssize_t, 2> initial_sizes = {};
+    std::array<std::ptrdiff_t, 2> initial_sizes = {};
     until (o, "relay timed out waiting for split Initial and server flight", [&] {
         while (readable (local, 0)) {
             const auto n = recv (local, buffer, sizeof buffer, 0);
@@ -1113,8 +1078,8 @@ void handshake_client (const options &o, const control &ctl, quic_client &client
         }
         return forwarded >= 2 && held > 0;
     });
-    std::printf ("handshake_relay,%zu,%zu,%zd,%zd\n", forwarded, held,
-                 initial_sizes[0], initial_sizes[1]);
+    std::printf ("handshake_relay,%zu,%zu,%lld,%lld\n", forwarded, held,
+                 static_cast<long long> (initial_sizes[0]), static_cast<long long> (initial_sizes[1]));
     ctl.write ("server-flight-held");
     ctl.expect ("listener-stopped");
     check (!peer.connected, "handshake unexpectedly completed");
@@ -1309,6 +1274,46 @@ void run_quic_client (const options &o, const control &ctl)
     }
 }
 
+#ifndef _WIN32
+void print_tls_buffers (const char *role, size_t index, int fd)
+{
+    int send_bytes = 0, receive_bytes = 0;
+    socklen_t size = sizeof send_bytes;
+    check (getsockopt (fd, SOL_SOCKET, SO_SNDBUF, &send_bytes, &size) == 0, "SO_SNDBUF query");
+    size = sizeof receive_bytes;
+    check (getsockopt (fd, SOL_SOCKET, SO_RCVBUF, &receive_bytes, &size) == 0, "SO_RCVBUF query");
+    std::printf ("tls_buffers,%s,%zu,%d,%d\n", role, index, send_bytes, receive_bytes);
+}
+
+void print_server_tls_buffers (const options &o)
+{
+    // Core owns the TLS sockets. Inspect this process's connected TCP sockets
+    // on the data port using Linux descriptors and getsockopt.
+    DIR *dir = opendir ("/proc/self/fd");
+    check (dir != nullptr, "/proc/self/fd");
+    size_t count = 0;
+    while (const auto *entry = readdir (dir)) {
+        char *end = nullptr;
+        const long fd = std::strtol (entry->d_name, &end, 10);
+        if (*end)
+            continue;
+        sockaddr_in local = {}, remote = {};
+        socklen_t size = sizeof local;
+        if (getsockname (fd, reinterpret_cast<sockaddr *> (&local), &size) != 0
+            || local.sin_family != AF_INET || ntohs (local.sin_port) != o.port)
+            continue;
+        size = sizeof remote;
+        if (getpeername (fd, reinterpret_cast<sockaddr *> (&remote), &size) == 0)
+            print_tls_buffers ("server", count++, fd);
+    }
+    closedir (dir);
+    if (count != size_t (o.connections)) {
+        std::fprintf (stderr, "could not observe all server TLS socket buffers (observed=%zu, expected=%d)\n",
+                      count, o.connections);
+        std::exit (1);
+    }
+}
+
 struct tls_peer
 {
     int fd = -1;
@@ -1482,36 +1487,61 @@ void run_tls_client (const options &o, const control &ctl)
     samples.sample ("closed", 1, 0);
     ctl.write ("closed");
 }
+#else
+void print_server_tls_buffers (const options &) {}
+void run_tls_client (const options &, const control &) {}
+#endif
 }
 
 int main (int argc, char **argv)
 {
+#ifdef _WIN32
+    WSADATA winsock_data = {};
+    if (WSAStartup (MAKEWORD (2, 2), &winsock_data) != 0) {
+        std::fputs ("Winsock initialization failed\n", stderr);
+        return 1;
+    }
+#endif
     if (argc == 2 && std::strcmp (argv[1], "--build-info") == 0) {
         std::printf ("build_sha=%s\nbuild_dirty=%s\n", STREAM_QUIC_BUILD_SHA,
                      STREAM_QUIC_BUILD_DIRTY);
         return 0;
     }
-    std::setvbuf (stdout, nullptr, _IOLBF, 0);
+#ifdef _WIN32
+    // The Windows CRT treats _IOLBF as full buffering and rejects size 0.
+    constexpr int stdout_buffering = _IONBF;
+#else
+    constexpr int stdout_buffering = _IOLBF;
+#endif
+    check (std::setvbuf (stdout, nullptr, stdout_buffering, 0) == 0,
+           "setvbuf stdout");
     std::puts (STREAM_QUIC_BUILD_SHA);
+#ifndef _WIN32
     std::signal (SIGPIPE, SIG_IGN);
+#endif
     const auto o = parse (argc, argv);
     const auto addr = address (o.host, o.control_port);
-    const int listener = o.server ? socket_at (addr, SOCK_STREAM, true) : -1;
+    const bench_socket_t listener =
+      o.server ? socket_at (addr, SOCK_STREAM, true) : invalid_socket;
     if (o.server) {
         check (listen (listener, 1) == 0, "listen control");
         std::fprintf (stderr, "waiting for client on %s:%d\n", o.host.c_str (), o.control_port);
         check (readable (listener, o.timeout_ms), "waiting for control client");
     }
     const control ctl (o.server ? accept (listener, nullptr, nullptr) : socket_at (addr, SOCK_STREAM, false));
-    check (ctl.fd >= 0, "accept control");
+    check (valid_socket (ctl.fd), "accept control");
     if (o.server)
         close (listener);
     const auto control_ms = o.timeout_ms
       + std::chrono::milliseconds (o.pressure () ? fill_timeout : 0s).count ();
+#ifdef _WIN32
+    const DWORD timeout = static_cast<DWORD> (control_ms);
+#else
     const timeval timeout = {control_ms / 1000, control_ms % 1000 * 1000};
-    check (setsockopt (ctl.fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) == 0,
+#endif
+    check (setsockopt (ctl.fd, SOL_SOCKET, SO_RCVTIMEO, as_setsockopt_opt_t (&timeout), sizeof timeout) == 0,
            "SO_RCVTIMEO control");
-    check (setsockopt (ctl.fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout) == 0,
+    check (setsockopt (ctl.fd, SOL_SOCKET, SO_SNDTIMEO, as_setsockopt_opt_t (&timeout), sizeof timeout) == 0,
            "SO_SNDTIMEO control");
     const std::string settings = o.scenario + (o.tls ? ",tls," : ",quic,")
       + std::to_string (o.connections) + "," + std::to_string (o.cycles) + ","
@@ -1528,7 +1558,9 @@ int main (int argc, char **argv)
     std::puts ("server_receive_queue,cycle,aggregate_pending_bytes,applied_rcvhwm,route_observation");
     std::puts ("tls_buffers,role,socket_index,kernel_sndbuf_bytes,kernel_rcvbuf_bytes");
     std::puts ("monitor_counts,cycle,hwm_bytes,expected_accepted_ready,expected_disconnected,accepted,ready,disconnected,mismatches");
-    std::puts ("sample,cycle,phase,elapsed_ms,ready_routes,fd_count,rss_kib,vmhwm_kib,quic_conn_active,quic_conn_connected,quic_stream_active,quic_app_reject,quic_handshake_fail,proposed_budget_bytes,configured_budget_bytes");
+    std::printf ("sample,cycle,phase,elapsed_ms,ready_routes,%s,%s,%s,quic_conn_active,quic_conn_connected,quic_stream_active,quic_app_reject,quic_handshake_fail,proposed_budget_bytes,configured_budget_bytes\n",
+                 test_process_handle_metric (), test_process_resident_metric (),
+                 test_process_peak_resident_metric ());
     std::puts ("traffic,cycle,sender,accepted_tx_bytes,rx_before_resume,rx_after_resume,eagain,writable,client_cap_stalls,flow_blocked_us,blocked_routes,send_errors,canceled_sends");
     std::puts ("lifetime,cycle,ready_success,failed_checks,accepted,ready,disconnected,event_mismatches,remaining_ready_routes,close_ms,unpaired_accepted");
     if (o.server) {

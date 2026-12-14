@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.spots;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -16,6 +17,7 @@ import systems.zlink.framework.channels.ZLinkRequestStage;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
+import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactoryTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
@@ -40,6 +42,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 final class ZLinkLocalRequestAdmissionDeadlineTest {
     private static final int IMMEDIATE_FAILURE_REQUEST_COUNT = 128;
@@ -304,11 +309,15 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
     }
 
     @Test
+    @Timeout(60)
     void ownerRejectionBeforeQueueCommitFailsAdmissionWithTheReplyCause() throws Exception {
         var options = admissionOptions();
+        long requestTime = System.nanoTime();
         try (var runtime =
                 ZLinkFrameworkRuntimeTestAccess.start(
-                        options, new ZLinkJavaBackendAdapterFactory())) {
+                        options,
+                        ZLinkJavaBackendAdapterFactoryTestAccess.withMeshRequestClock(
+                                () -> requestTime))) {
             createLocalTargets(runtime);
             var actor =
                     runtime.actorManager()
@@ -321,24 +330,51 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
             try (var held =
                     queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
                             .toCompletableFuture()
-                            .get(2, TimeUnit.SECONDS)) {
-                result = submitLocal(runtime, true, Duration.ofSeconds(1), false);
-                awaitCapacityWaiter(queue);
-                assertTrue(
-                        runtime.actorManager()
-                                .destroy(actor)
-                                .toCompletableFuture()
-                                .get(2, TimeUnit.SECONDS));
-                assertFalse(result.admitted().toCompletableFuture().isDone());
+                            .get()) {
+                // One local waiter primes the queue's backlog event at its capacity of one.
+                var sentinel =
+                        queue.acquire(ZLinkApplicationJobQueue.Origin.LOCAL).toCompletableFuture();
+                var enqueued = new CompletableFuture<Void>();
+                var logger = Logger.getLogger(ZLinkApplicationJobQueue.class.getName());
+                var observer =
+                        new Handler() {
+                            @Override
+                            public void publish(LogRecord record) {
+                                if (record.getMessage()
+                                                .startsWith(
+                                                        "zlink.runtime.host.local_job_backlog_exceeded")
+                                        && queue.snapshot().capacityWaiters() == 2) {
+                                    enqueued.complete(null);
+                                }
+                            }
+
+                            @Override
+                            public void flush() {}
+
+                            @Override
+                            public void close() {}
+                        };
+                logger.addHandler(observer);
+                try {
+                    result = submitLocal(runtime, true, Duration.ofSeconds(1), false);
+                    CompletableFuture.anyOf(enqueued, result.toCompletableFuture()).get();
+                    enqueued.get();
+                    assertTrue(runtime.actorManager().destroy(actor).toCompletableFuture().get());
+                    assertFalse(result.admitted().toCompletableFuture().isDone());
+                } finally {
+                    logger.removeHandler(observer);
+                    sentinel.cancel(false);
+                }
             }
             var replyFailure =
-                    assertThrows(
-                            ExecutionException.class,
-                            () -> result.toCompletableFuture().get(2, TimeUnit.SECONDS));
+                    assertThrows(ExecutionException.class, result.toCompletableFuture()::get);
             var admissionFailure =
                     assertThrows(
-                            ExecutionException.class,
-                            () -> result.admitted().toCompletableFuture().get(2, TimeUnit.SECONDS));
+                            ExecutionException.class, result.admitted().toCompletableFuture()::get);
+            assertEquals(
+                    ZLinkFrameworkErrorKind.NOT_CONFIGURED,
+                    assertInstanceOf(ZLinkFrameworkException.class, replyFailure.getCause())
+                            .kind());
             assertSame(replyFailure.getCause(), admissionFailure.getCause());
         }
     }

@@ -185,11 +185,13 @@ int main ()
     const auto rejects_marker = [] (const char *operation, const auto &invoke) {
         try {
             invoke ();
-            std::cerr << "Protobuf registration marker " << operation << " unexpectedly succeeded\n";
+            std::cerr << "Protobuf registration marker " << operation
+                      << " unexpectedly succeeded\n";
         }
         catch (const fw::framework_exception_t &error) {
             if (error.kind () == fw::framework_error_kind_t::invalid_operation) {
-                std::cout << "Protobuf registration marker " << operation << " rejects with invalid_operation\n";
+                std::cout << "Protobuf registration marker " << operation
+                          << " rejects with invalid_operation\n";
                 return true;
             }
             std::cerr << "Protobuf registration marker " << operation << " returned error kind "
@@ -197,9 +199,8 @@ int main ()
         }
         return false;
     };
-    const bool marker_serialize_rejected = rejects_marker ("serialize", [&] {
-        (void) marker_serializers.serialize (marker_type, &marker);
-    });
+    const bool marker_serialize_rejected = rejects_marker (
+      "serialize", [&] { (void) marker_serializers.serialize (marker_type, &marker); });
     const bool marker_deserialize_rejected = rejects_marker ("deserialize", [&] {
         marker_serializers.deserialize (marker_type, fw::encoded_payload_t{}, &marker);
     });
@@ -214,14 +215,15 @@ int main ()
     replacement.add_serializer<payload_t> (
       [] (const payload_t &) { return fw::encoded_payload_t::from_string ("replacement"); },
       [] (const fw::encoded_payload_t &) { return payload_t{}; }, "application/x-protobuf");
-    const auto replacement_payload = replacement_serializers.get<payload_t> ()
-                                       .serialize_with_content_type (payload_t{});
+    const auto replacement_payload =
+      replacement_serializers.get<payload_t> ().serialize_with_content_type (payload_t{});
     if (replacement_payload.content_type != "application/x-protobuf"
         || replacement_payload.payload.to_string () != "replacement") {
         std::cerr << "Expected the registered Protobuf replacement to encode its payload\n";
         return 36;
     }
-    static_assert (!zlink::detail::json_profile::is_json_candidate<google::protobuf::Int32Value> ());
+    static_assert (
+      !zlink::detail::json_profile::is_json_candidate<google::protobuf::Int32Value> ());
     const auto unmatched_serializer = replacement_serializers.get<google::protobuf::Int32Value> ();
     bool replacement_rejected = false;
     try {
@@ -233,7 +235,8 @@ int main ()
         replacement_rejected = error.kind () == fw::framework_error_kind_t::protocol_error
                                && origin == fw::detail::failure_origin_t::payload_encode;
         if (replacement_rejected) {
-            std::cout << "Unmatched Protobuf serialization rejects with protocol_error and payload_encode\n";
+            std::cout << "Unmatched Protobuf serialization rejects with protocol_error and "
+                         "payload_encode\n";
         } else {
             std::cerr << "Unmatched Protobuf serialization failed with error kind "
                       << static_cast<int> (error.kind ()) << ", failure origin "
@@ -276,9 +279,9 @@ int main ()
           return value;
       },
       "application/x-custom-protobuf");
-    const auto protobuf_override = protobuf_default_serializers
-                                    .get<google::protobuf::StringValue> ()
-                                    .serialize_with_content_type (protobuf_value);
+    const auto protobuf_override =
+      protobuf_default_serializers.get<google::protobuf::StringValue> ()
+        .serialize_with_content_type (protobuf_value);
     if (protobuf_override.content_type != "application/x-custom-protobuf"
         || protobuf_override.payload.to_string () != "custom:registry-default")
         return 35;

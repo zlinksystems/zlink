@@ -193,7 +193,18 @@ direct, [ChannelName](02-glossary.ko.md#channelname), global
 | 수신 | handler context가 변경할 수 없는 [snapshot](02-glossary.ko.md#snapshot)을 제공한다 |
 | lifetime | [handler turn](02-glossary.ko.md#handler-turn)이 끝날 때까지 유효하며 보관하려면 application이 복사한다 |
 | malformed input | handler를 호출하지 않고 protocol 오류로 처리한다 |
+| 예약 key | `__zlink.` 또는 `$zlink.`로 시작하는 key는 Framework 예약 key다(점까지가 prefix다. `zlink.x`와 `__zlinkx`는 예약 key가 아니다). 수신 snapshot에 넣지 않는다 |
 | reply | request metadata를 자동으로 복사하지 않으며 일반 reply에 metadata setter를 제공하지 않는다 |
+
+STREAM header metadata에는 Framework 제어 값과 application 값이 함께 실릴 수 있다. Framework는 예약 key가
+있다는 이유만으로 STREAM frame을 거부하거나 header에서 지우지 않는다. 인증 ticket `$zlink.admission.ticket`처럼
+Framework가 쓰는 header key는 그 값을 판정하는 제어 절차까지 그대로 전달한다
+([인증 admission](../04-session/03-authentication-admission.ko.md)). Handler가 받는 application metadata
+snapshot에는 두 예약 prefix의 key를 넣지 않으며, application metadata를 다른 node로 relay할 때도 같은 snapshot
+규칙을 쓴다. Framework 제어·handoff metadata의 전달은 그 제어 절차가 소유한다
+([Session–Actor binding §5](../04-session/02-session-actor-binding.ko.md#5-bind와-relay)). 예약 key를 snapshot에서
+뺀 것은 protocol 오류가 아니며 handler 호출이나 message relay를 막지 않는다. 예약 key의 값이나 뺀 사실을 따로
+기록하는 trace·metric·log는 두지 않는다.
 
 Metadata의 내부 frame 배치와 encoding은 공개 계약이 아니다. Framework는 payload와 metadata의
 경계를 유지하고, relay가 필요한 경로에서도 application이 frame을 조립하거나 parsing하게 하지

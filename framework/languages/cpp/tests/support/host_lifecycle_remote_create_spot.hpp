@@ -6,14 +6,17 @@
 #include "host_lifecycle_object_message.hpp"
 #include "host_lifecycle_relocation_ready_fixture.hpp"
 
+#include <functional>
+
 namespace zlink::framework::test::host_lifecycle
 {
 class remote_create_entry_spot_t final
     : public zlink::framework::entry_spot_t<configuration_actor_t>
 {
   public:
-    explicit remote_create_entry_spot_t (zlink::framework::entry_spot_context_t context) :
-        _context (std::move (context))
+    explicit remote_create_entry_spot_t (zlink::framework::entry_spot_context_t context,
+                                         std::function<task_t<void> ()> before_accept = {}) :
+        _context (std::move (context)), _before_accept (std::move (before_accept))
     {
     }
 
@@ -33,8 +36,10 @@ class remote_create_entry_spot_t final
     }
 
     zlink::framework::task_t<zlink::framework::actor_create_response_t>
-    on_create_actor (configuration_actor_t &, const zlink::framework::message_t &) override
+    on_create_actor (configuration_actor_t &actor, const zlink::framework::message_t &) override
     {
+        if (_before_accept && actor.context ().actor_id ().value () == "actor-late-accept")
+            co_await _before_accept ();
         created_count.fetch_add (1, std::memory_order_acq_rel);
         co_return zlink::framework::actor_create_response_t::accept ();
     }
@@ -78,5 +83,6 @@ class remote_create_entry_spot_t final
 
   private:
     zlink::framework::entry_spot_context_t _context;
+    std::function<task_t<void> ()> _before_accept;
 };
 }

@@ -11,8 +11,10 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkClassicFanoutLiveness;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.function.LongSupplier;
 
 public final class ZLinkChannelRuntimeTestAccess {
     private ZLinkChannelRuntimeTestAccess() {}
@@ -34,16 +36,26 @@ public final class ZLinkChannelRuntimeTestAccess {
             ZLinkMessageSerializer serializer,
             ZLinkHandlerActivator handlerFactory,
             ZLinkRuntimeEventDispatcher eventDispatcher,
-            ExecutorService infrastructureExecutor) {
+            ExecutorService infrastructureExecutor,
+            LongSupplier requestNanoTime) {
         return new ZLinkChannelRuntime(
                 backend,
                 context,
+                false,
                 backendFactory,
                 adapterOptions,
                 registration,
                 serializer,
                 handlerFactory,
                 eventDispatcher,
+                (ignoredBackend, ignoredKey) ->
+                        (ignoredSubmission, ignoredCleanup) ->
+                                CompletableFuture.failedFuture(
+                                        new IllegalStateException(
+                                                "one-way admission factory is required")),
+                requestNanoTime,
+                null,
+                null,
                 infrastructureExecutor);
     }
 

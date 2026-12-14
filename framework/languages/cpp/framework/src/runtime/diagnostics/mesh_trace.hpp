@@ -6,8 +6,7 @@
 
 namespace zlink::framework::detail
 {
-// ZLINK_CPP_MESH_TRACE writes to stderr synchronously on the calling thread: do not enable it during
-// performance measurement (framework/perf/runner/runner.py sets it only for the diagnostic operation).
+// Enable ZLINK_CPP_MESH_TRACE only for diagnostic runs, as the Framework perf runner does.
 inline bool mesh_trace_enabled () noexcept
 {
     static const bool enabled = [] {

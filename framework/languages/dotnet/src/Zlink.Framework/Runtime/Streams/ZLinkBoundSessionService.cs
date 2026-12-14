@@ -1,4 +1,5 @@
 using Systems.Zlink.Stream.Connector.Runtime;
+using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Messaging;
 
@@ -7,28 +8,24 @@ namespace Zlink.Framework.Runtime.Streams;
 internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
     : IZLinkBoundSessionService
 {
-    public IZLinkBoundSession Create(string actorId)
-    {
-        return new ZLinkBoundSession(this, actorId);
-    }
-
-    internal IZLinkBoundSessionSendCall Send<TMessage>(string actorId, TMessage message)
-    {
-        return new ZLinkBoundSessionSendCall<TMessage>(this, actorId, message);
-    }
+    public IZLinkBoundSession Create(ZLinkActorRuntimeState state) =>
+        new ZLinkBoundSession(this, state);
 
     public async ValueTask DisconnectAsync(
-        string actorId,
+        ZLinkActorRuntimeState retainedState,
         CancellationToken cancellationToken = default
     )
     {
         using var operation = (await runtime.AdmitOperationAsync().ConfigureAwait(false)).Enter();
         cancellationToken.ThrowIfCancellationRequested();
-        await runtime.CloseActorBoundSessionAsync(actorId, cancellationToken).ConfigureAwait(false);
+        var (actorId, route) = ResolveSessionRoute(retainedState, close: true);
+        await runtime
+            .CloseActorBoundSessionAsync(actorId, route, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     internal async ValueTask<ZLinkOneWaySubmitResult> SubmitBoundSessionAsync<TMessage>(
-        string actorId,
+        ZLinkActorRuntimeState retainedState,
         string? packetName,
         IReadOnlyDictionary<string, string> metadata,
         TMessage message,
@@ -38,7 +35,18 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
     {
         using var operation = (await runtime.AdmitOperationAsync().ConfigureAwait(false)).Enter();
         cancellationToken.ThrowIfCancellationRequested();
-        var route = ResolveSessionRoute(actorId);
+        var (actorId, route) = ResolveSessionRoute(retainedState, close: false);
+        // A native binding can outlive its Framework delivery path. Remember a
+        // selected local entry before invoking application serialization.
+        var selectedLocalBinding =
+            unreliableChannel.HasValue
+            && ZLinkActorBoundSessionBindingToken.IsNative(route.BindingToken)
+            && await runtime
+                .GetSessionActorBindingAsync(actorId, route.BindingToken)
+                .ConfigureAwait(false)
+                is { } entry
+            && entry.BindingGeneration == route.BindingGeneration
+            && entry.ObjectGeneration == route.ObjectGeneration;
         using var flow = ZLinkFlowContext.EnterCurrentOrCreate(
             ZLinkFlowOrigin.Application,
             runtime.Flow.CaptureEnabled
@@ -54,6 +62,7 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
                 route,
                 frame,
                 unreliableChannel,
+                selectedLocalBinding,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -90,13 +99,15 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
         ZLinkActorBoundSession route,
         byte[] frame,
         byte? unreliableChannel,
+        bool selectedLocalBinding,
         CancellationToken cancellationToken
     )
     {
         using var message = Message.From(frame);
+        var shutdown = runtime.BoundSessionShutdownToken;
         using var terminal = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
-            runtime.ShutdownToken
+            shutdown
         );
         try
         {
@@ -106,11 +117,12 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
                     route.BindingToken,
                     [message],
                     terminal.Token,
-                    unreliableChannel
+                    unreliableChannel,
+                    selectedLocalBinding
                 )
                 .ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (runtime.ShutdownToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
         {
             return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown);
         }
@@ -118,16 +130,42 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
 
     public ValueTask ResetAsync() => ValueTask.CompletedTask;
 
-    private ZLinkActorBoundSession ResolveSessionRoute(string actorId)
+    private static (string ActorId, ZLinkActorBoundSession Route) ResolveSessionRoute(
+        ZLinkActorRuntimeState retainedState,
+        bool close
+    )
     {
-        if (runtime.TryGetActorBoundSessionForOutbound(actorId, out var route))
-            return route;
-
-        throw new ZLinkFrameworkException(
-            ZLinkFrameworkErrorKind.InvalidOperation,
-            $"No current session binding exists for actor '{actorId}'.",
-            ZLinkRetryAdvice.RetryAfterBackoff
-        );
+        // The state retained by the handle identifies its Actor incarnation.
+        var actorId = retainedState.ActorId;
+        var (route, failure) = retainedState.ResolveBoundSessionPush(close);
+        if (route is { } binding)
+        {
+            if (binding.SessionRid.IsEmpty || binding.BindingGeneration == 0)
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    $"No Session route is ready for actor '{actorId}'.",
+                    ZLinkRetryAdvice.RetryAfterBackoff
+                );
+            return (actorId, binding);
+        }
+        throw failure switch
+        {
+            ZLinkFrameworkErrorKind.NotFound => new ZLinkFrameworkException(
+                failure,
+                $"Actor '{actorId}' was not found.",
+                ZLinkRetryAdvice.DoNotRetry
+            ),
+            ZLinkFrameworkErrorKind.Unavailable => new ZLinkFrameworkException(
+                failure,
+                $"Actor '{actorId}' no longer owns its execution.",
+                ZLinkRetryAdvice.RetryAfterBackoff
+            ),
+            _ => new ZLinkFrameworkException(
+                failure,
+                $"Actor '{actorId}' has no current bound session.",
+                close ? ZLinkRetryAdvice.DoNotRetry : ZLinkRetryAdvice.RetryAfterBackoff
+            ),
+        };
     }
 
     private static byte[] CreateBoundSessionFrame<TPayload>(
@@ -178,23 +216,25 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
     }
 }
 
-internal sealed class ZLinkBoundSession(ZLinkBoundSessionService service, string actorId)
-    : IZLinkBoundSession
+internal sealed class ZLinkBoundSession(
+    ZLinkBoundSessionService service,
+    ZLinkActorRuntimeState retainedState
+) : IZLinkBoundSession
 {
     public IZLinkBoundSessionSendCall Send<TMessage>(TMessage message)
     {
-        return service.Send(actorId, message);
+        return new ZLinkBoundSessionSendCall<TMessage>(service, retainedState, message);
     }
 
     public ValueTask DisconnectAsync(CancellationToken cancellationToken = default)
     {
-        return service.DisconnectAsync(actorId, cancellationToken);
+        return service.DisconnectAsync(retainedState, cancellationToken);
     }
 }
 
 internal sealed class ZLinkBoundSessionSendCall<TMessage>(
     ZLinkBoundSessionService service,
-    string actorId,
+    ZLinkActorRuntimeState retainedState,
     TMessage message
 ) : IZLinkBoundSessionSendCall
 {
@@ -228,13 +268,13 @@ internal sealed class ZLinkBoundSessionSendCall<TMessage>(
         _submission.Claim();
         return service
             .SubmitBoundSessionAsync(
-                actorId,
+                retainedState,
                 ZLinkMessageNameResolver.ResolveFromMessage(message),
                 _metadata,
                 message,
                 _unreliableChannel,
                 cancellationToken
             )
-            .EnsureAcceptedAsync("Bound session send", ZLinkFrameworkErrorKind.InvalidOperation);
+            .EnsureAcceptedAsync("Bound session send");
     }
 }

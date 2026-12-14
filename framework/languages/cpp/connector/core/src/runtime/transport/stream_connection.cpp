@@ -34,9 +34,7 @@ class tcp_stream_connection_t final : public stream_connection_t
     {
     }
 
-    void async_read_some (std::size_t max_size,
-                          std::function<void (boost::system::error_code, std::vector<std::uint8_t>)>
-                            completion) override
+    void async_read_packet (std::size_t max_size, packet_read_completion_t completion) override
     {
         auto buffer = std::make_shared<std::vector<std::uint8_t>> (max_size);
         boost::asio::post (_strand, [this, buffer, completion = std::move (completion)] () mutable {
@@ -47,7 +45,7 @@ class tcp_stream_connection_t final : public stream_connection_t
                            boost::system::error_code error, std::size_t bytes_read) mutable {
                     buffer->resize (bytes_read);
                     if (completion) {
-                        completion (error, std::move (*buffer));
+                        completion (error, std::move (*buffer), std::nullopt);
                     }
                 }));
         });
@@ -121,9 +119,7 @@ class tls_stream_connection_t final : public stream_connection_t
     {
     }
 
-    void async_read_some (std::size_t max_size,
-                          std::function<void (boost::system::error_code, std::vector<std::uint8_t>)>
-                            completion) override
+    void async_read_packet (std::size_t max_size, packet_read_completion_t completion) override
     {
         auto buffer = std::make_shared<std::vector<std::uint8_t>> (max_size);
         boost::asio::post (_strand, [this, buffer, completion = std::move (completion)] () mutable {
@@ -134,7 +130,7 @@ class tls_stream_connection_t final : public stream_connection_t
                            boost::system::error_code error, std::size_t bytes_read) mutable {
                     buffer->resize (bytes_read);
                     if (completion) {
-                        completion (error, std::move (*buffer));
+                        completion (error, std::move (*buffer), std::nullopt);
                     }
                 }));
         });

@@ -431,7 +431,8 @@ final class Scenarios {
         List<Game> players = new ArrayList<>();
         try {
             for (String zone : ZoneWorldSpec.zones()) {
-                Game player = new Game(options, unique(ZoneWorldNames.d1ScenarioPlayerIdPrefix(zone)));
+                Game player =
+                        new Game(options, unique(ZoneWorldNames.d1ScenarioPlayerIdPrefix(zone)));
                 players.add(player);
                 ensure(player.join().error() == null, "JoinWorld succeeds");
                 Point point = center(zone);

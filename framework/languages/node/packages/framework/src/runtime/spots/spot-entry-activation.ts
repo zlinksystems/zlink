@@ -1,3 +1,4 @@
+import { creationPreparationError } from '../creation-preparation-error';
 import { dispatchActorPacketInMailbox } from './spot-actor-admission-coordinator';
 import { currentApplicationJobOrigin } from '../application-jobs/application-job-queue-scope';
 import type {
@@ -358,15 +359,23 @@ export class ZLinkEntrySpotActivation {
     if (errors.length > 1) throw new AggregateError(errors, 'Entry Spot cleanup failed.');
   }
 
-  notifyCreateActor(
+  async notifyCreateActor(
     actor: ZLinkActor,
     createRequest: ZLinkMessage,
     signal?: AbortSignal
   ): Promise<ZLinkActorCreateResponse> {
-    throwIfAborted(signal);
-    return this.serial.execute(
-      async () => (await this.entrySpot.onCreateActor?.(actor, createRequest)) ?? { accepted: true }
-    );
+    const callback = { started: false };
+    try {
+      throwIfAborted(signal);
+      return await this.serial.execute(async () => {
+        throwIfAborted(signal);
+        callback.started = true;
+        return (await this.entrySpot.onCreateActor?.(actor, createRequest)) ?? { accepted: true };
+      });
+    } catch (error) {
+      if (callback.started) throw error;
+      throw creationPreparationError(error);
+    }
   }
 
   notifyJoinActor(

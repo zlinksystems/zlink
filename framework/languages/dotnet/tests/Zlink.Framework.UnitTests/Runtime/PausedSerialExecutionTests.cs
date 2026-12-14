@@ -47,8 +47,6 @@ public sealed class PausedSerialExecutionTests
                 ZLinkSerialPostAdmission.Accepted,
                 queue.TryPostApplicationWithAdmission(
                     Handle,
-                    0,
-                    0,
                     false,
                     out var item,
                     executionState: record
@@ -71,8 +69,6 @@ public sealed class PausedSerialExecutionTests
                     newPayloadRan = true;
                     return ValueTask.CompletedTask;
                 },
-                0,
-                0,
                 false,
                 out var next,
                 executionState: record
@@ -199,8 +195,6 @@ public sealed class PausedSerialExecutionTests
                         order.Add(value);
                         return ValueTask.CompletedTask;
                     },
-                    0,
-                    0,
                     false,
                     out var item,
                     ready: () => setupComplete
@@ -237,7 +231,7 @@ public sealed class PausedSerialExecutionTests
             Assert.Equal(ZLinkSerialPostAdmission.Closed, admission);
             Assert.Null(rejected);
             var failure = Assert.Throws<ZLinkFrameworkException>(() =>
-                queue.Post(_ => ValueTask.CompletedTask, 0, 0, false, CancellationToken.None)
+                queue.Post(_ => ValueTask.CompletedTask, false, CancellationToken.None)
             );
             Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
             queue._applicationQueue.Remove(previous, head);
@@ -335,8 +329,6 @@ public sealed class PausedSerialExecutionTests
                     order.Add(0);
                     return ValueTask.CompletedTask;
                 },
-                0,
-                0,
                 false,
                 out var selected,
                 ready: () => setupComplete
@@ -383,7 +375,7 @@ public sealed class PausedSerialExecutionTests
             await queue.RunLifecycleAsync(_ => ValueTask.CompletedTask, CancellationToken.None);
             Assert.True(lockHeld, "Paused restoration must hold the mailbox admission gate.");
             var failure = Assert.Throws<ZLinkFrameworkException>(() =>
-                queue.Post(_ => ValueTask.CompletedTask, 0, 0, false, CancellationToken.None)
+                queue.Post(_ => ValueTask.CompletedTask, false, CancellationToken.None)
             );
             Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
             Assert.Equal(1, queue.ApplicationPendingCount);
@@ -446,8 +438,6 @@ public sealed class PausedSerialExecutionTests
                         order.Add(1);
                         return ValueTask.CompletedTask;
                     },
-                    0,
-                    0,
                     false,
                     out var head,
                     ready: () => headReady && setupComplete
@@ -461,8 +451,6 @@ public sealed class PausedSerialExecutionTests
                         order.Add(2);
                         return ValueTask.CompletedTask;
                     },
-                    0,
-                    0,
                     false,
                     out var selected,
                     ready: () => setupComplete
@@ -566,8 +554,6 @@ public sealed class PausedSerialExecutionTests
             await queue.RunLifecycleAsync(_ => ValueTask.CompletedTask, CancellationToken.None);
             queue.TryPostApplicationWithAdmission(
                 _ => ValueTask.CompletedTask,
-                0,
-                0,
                 false,
                 out var head,
                 ready: () => headReady

@@ -64,12 +64,14 @@ public interface IZLinkPublishCall : IZLinkMetadataCall<IZLinkPublishCall>
 {
  ValueTask Async(
  CancellationToken cancellationToken = default);
+ void Submit(CancellationToken cancellationToken = default);
 }
 
 public interface IZLinkFanoutPublishCall
 {
  ValueTask Async(
  CancellationToken cancellationToken = default);
+ void Submit(CancellationToken cancellationToken = default);
 }
 
 public interface IZLinkWorkerCall<TResult>

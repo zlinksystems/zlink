@@ -62,4 +62,25 @@ final class ZLinkRelayMetadataPolicyTest {
                                         .withMetadata("private", "p"))
                         .metadata());
     }
+
+    @Test
+    void relayExcludesReservedKeysEvenWhenAllowlisted() {
+        ZLinkRelayMetadataPolicy policy =
+                new ZLinkRelayMetadataPolicy(
+                        Set.of("__zlink.a", "$zlink.b", "zlink.x", "__zlinkx"), Set.of());
+        ZLinkStreamHeader inbound =
+                new ZLinkStreamHeader(
+                        "ActorSend",
+                        Map.of(
+                                "__zlink.a", "internal",
+                                "$zlink.b", "control",
+                                "zlink.x", "application",
+                                "__zlinkx", "application"),
+                        Optional.empty());
+
+        assertEquals(
+                Map.of("zlink.x", "application", "__zlinkx", "application"),
+                policy.sessionToActor(inbound).metadata());
+        assertEquals("internal", inbound.metadata().get("__zlink.a"));
+    }
 }

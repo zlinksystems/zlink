@@ -12,6 +12,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locations.ZLinkActivationConcurrency;
 import systems.zlink.framework.locations.ZLinkCapacityUsage;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
@@ -37,6 +38,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkCreationTerminalS
 import systems.zlink.framework.runtime.internal.locations.ZLinkFanoutPublisherDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkFanoutPublisherDescriptorKey;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteIntent;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStatus;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
@@ -71,6 +73,77 @@ class ZLinkInMemoryLocationStoreTest {
     private static final RoutingId NODE_A = RoutingId.from(new byte[] {0x01});
 
     @Test
+    void oneMiBCreationRequestAuthorityIsStoredAndCommitted() throws Exception {
+        var store = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var owner =
+                assertInstanceOf(
+                                ZLinkOwnerLeaseClaimed.class,
+                                store.claimOwnerLease("one-mib-owner", Duration.ofSeconds(30))
+                                        .toCompletableFuture()
+                                        .get())
+                        .token();
+        store.updateMeshNode(
+                        meshNodeDescriptor(owner, 1, "tcp://127.0.0.1:7000"),
+                        ZLinkLocationWriteIntent.NEW_CLAIM)
+                .toCompletableFuture()
+                .get();
+        byte[] content = new byte[ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES];
+        for (int index = 0; index < content.length; index++) {
+            content[index] = (byte) (index * 31 + 7);
+        }
+        byte[] sha256 = java.security.MessageDigest.getInstance("SHA-256").digest(content);
+        String key = ZLinkAuthorityKeyCodec.actor("one-mib-actor");
+        var reserved =
+                assertInstanceOf(
+                        ZLinkObjectReserved.class,
+                        store.reserve(
+                                        new ZLinkObjectReservationRequest(
+                                                ZLinkPlacementObjectKind.ACTOR,
+                                                key,
+                                                "player",
+                                                content,
+                                                new ZLinkMeshNodeDescriptorKey("mesh", NODE_A),
+                                                7,
+                                                owner,
+                                                new byte[] {1},
+                                                ZLinkPlacementCapacityBundle.actor(1)),
+                                        () -> false)
+                                .toCompletableFuture()
+                                .get());
+        var stored =
+                assertInstanceOf(
+                        ZLinkAuthoritySnapshot.class,
+                        store.read(key, () -> false).toCompletableFuture().get());
+        var pending = stored.pendingCreation().orElseThrow();
+        assertEquals("record-v1", pending.requestContentReference());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(
+                content,
+                store.readCreationRequest(pending.reservationId(), () -> false)
+                        .toCompletableFuture()
+                        .get()
+                        .orElseThrow());
+        assertEquals(content.length, pending.requestEncodedSize());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(sha256, pending.requestSha256());
+        assertEquals(
+                ZLinkObjectCommitResult.COMMITTED,
+                store.commit(reserved.reservation(), new byte[] {2}, () -> false)
+                        .toCompletableFuture()
+                        .get());
+        assertEquals(
+                true,
+                assertInstanceOf(
+                                ZLinkAuthoritySnapshot.class,
+                                store.read(key, () -> false).toCompletableFuture().get())
+                        .pendingCreation()
+                        .isEmpty());
+        assertEquals(
+                Optional.empty(),
+                store.readCreationRequest(pending.reservationId(), () -> false)
+                        .toCompletableFuture()
+                        .get());
+    }
+
+    @Test
     void forceStop2646ReplacementLeasePreservesOldGeneration() throws Exception {
         var store = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
         var owner =
@@ -92,9 +165,7 @@ class ZLinkInMemoryLocationStoreTest {
                                         ZLinkPlacementObjectKind.ACTOR,
                                         key,
                                         "player",
-                                        "root",
                                         new byte[32],
-                                        32,
                                         new ZLinkMeshNodeDescriptorKey("mesh", NODE_A),
                                         7,
                                         owner,
@@ -168,9 +239,7 @@ class ZLinkInMemoryLocationStoreTest {
                                             ZLinkPlacementObjectKind.ACTOR,
                                             key,
                                             "player",
-                                            "root",
                                             new byte[32],
-                                            32,
                                             new ZLinkMeshNodeDescriptorKey("mesh", rid),
                                             7,
                                             token,
@@ -575,9 +644,7 @@ class ZLinkInMemoryLocationStoreTest {
                                                         ZLinkPlacementObjectKind.ACTOR,
                                                         key,
                                                         "player",
-                                                        "creation-root",
                                                         new byte[32],
-                                                        32,
                                                         new ZLinkMeshNodeDescriptorKey(
                                                                 "mesh", NODE_A),
                                                         7,
@@ -1001,9 +1068,7 @@ class ZLinkInMemoryLocationStoreTest {
                         ZLinkPlacementObjectKind.ACTOR,
                         "zla1:a:4:mesh:7:created",
                         "player",
-                        "creation-root",
                         new byte[32],
-                        32,
                         new ZLinkMeshNodeDescriptorKey("mesh", NODE_A),
                         7,
                         owner,
@@ -1399,6 +1464,165 @@ class ZLinkInMemoryLocationStoreTest {
                         .get());
     }
 
+    private enum CreationRequestExit {
+        REJECT,
+        ABORT_WITHOUT_TERMINAL,
+        ABORT_WITH_TERMINAL
+    }
+
+    // Location runtime §7: every path that clears pendingCreation deletes the creation request
+    // record. Commit is covered by oneMiBCreationRequestAuthorityIsStoredAndCommitted.
+    @ParameterizedTest
+    @EnumSource(CreationRequestExit.class)
+    void rejectAndAbortDeleteTheCreationRequestRecord(CreationRequestExit exit) throws Exception {
+        var store = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var owner = claimOwnerWithDescriptor(store, "exit-owner", 1, "tcp://127.0.0.1:6203");
+        var operation = new ZLinkCreationOperationIdentity(NODE_A, 7, 1, 2);
+        String key = ZLinkAuthorityKeyCodec.actor("creation-exit");
+        var reservation =
+                assertInstanceOf(
+                                ZLinkObjectReserved.class,
+                                store.reserve(
+                                                actorRequest(
+                                                        key, owner.descriptor(), owner.token(), 1),
+                                                () -> false)
+                                        .toCompletableFuture()
+                                        .get())
+                        .reservation();
+        String reservationId = pendingReservationId(store, key);
+        assertCreationRequest(store, reservationId, true);
+
+        switch (exit) {
+            case REJECT ->
+                    assertEquals(
+                            ZLinkObjectRejectResult.REJECTED,
+                            store.reject(
+                                            reservation,
+                                            terminal(
+                                                    operation,
+                                                    reservation,
+                                                    ZLinkCreationTerminalState.REJECTED,
+                                                    new byte[] {4}),
+                                            () -> false)
+                                    .toCompletableFuture()
+                                    .get());
+            case ABORT_WITHOUT_TERMINAL ->
+                    assertEquals(
+                            systems.zlink.framework.runtime.internal.locations
+                                    .ZLinkObjectAbortResult.ABORTED,
+                            store.abort(reservation, () -> false).toCompletableFuture().get());
+            case ABORT_WITH_TERMINAL ->
+                    assertEquals(
+                            systems.zlink.framework.runtime.internal.locations
+                                    .ZLinkObjectAbortResult.ABORTED,
+                            store.abort(
+                                            reservation,
+                                            terminal(
+                                                    operation,
+                                                    reservation,
+                                                    ZLinkCreationTerminalState.FAILED,
+                                                    new byte[] {5}),
+                                            () -> false)
+                                    .toCompletableFuture()
+                                    .get());
+        }
+        assertCreationRequest(store, reservationId, false);
+    }
+
+    @Test
+    void staleReclaimDeletesTheCreationRequestRecord() throws Exception {
+        var store =
+                new ZLinkInMemoryLocationStore(
+                        Clock.fixed(NOW, ZoneOffset.UTC),
+                        new AtomicLong()::get,
+                        Duration.ofNanos(1));
+        var oldOwner = claimOwnerWithDescriptor(store, "stale-old", 1, "tcp://127.0.0.1:6200");
+        String key = ZLinkAuthorityKeyCodec.actor("stale-reclaim");
+        assertInstanceOf(
+                ZLinkObjectReserved.class,
+                store.reserve(
+                                actorRequest(key, oldOwner.descriptor(), oldOwner.token(), 1),
+                                () -> false)
+                        .toCompletableFuture()
+                        .get());
+        String oldReservationId = pendingReservationId(store, key);
+        assertCreationRequest(store, oldReservationId, true);
+
+        store.releaseOwnerLease(oldOwner.token()).toCompletableFuture().get();
+        var next = claimOwnerWithDescriptor(store, "stale-next", 2, "tcp://127.0.0.1:6201");
+        assertInstanceOf(
+                ZLinkObjectReserved.class,
+                store.reserve(actorRequest(key, next.descriptor(), next.token(), 2), () -> false)
+                        .toCompletableFuture()
+                        .get());
+        assertCreationRequest(store, oldReservationId, false);
+        assertCreationRequest(store, pendingReservationId(store, key), true);
+    }
+
+    @Test
+    void ownerRemovalDeletesTheCreationRequestRecord() throws Exception {
+        var store = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var owner = claimOwnerWithDescriptor(store, "removal-owner", 1, "tcp://127.0.0.1:6202");
+        String key = ZLinkAuthorityKeyCodec.actor("owner-removal");
+        assertInstanceOf(
+                ZLinkObjectReserved.class,
+                store.reserve(actorRequest(key, owner.descriptor(), owner.token(), 1), () -> false)
+                        .toCompletableFuture()
+                        .get());
+        String reservationId = pendingReservationId(store, key);
+        assertCreationRequest(store, reservationId, true);
+
+        assertEquals(1L, store.removeAllByOwner(owner.token()).toCompletableFuture().get());
+        assertCreationRequest(store, reservationId, false);
+    }
+
+    private record ClaimedOwner(
+            ZLinkLocationOwnerToken token, ZLinkMeshNodeDescriptor descriptor) {}
+
+    private static ClaimedOwner claimOwnerWithDescriptor(
+            ZLinkInMemoryLocationStore store, String ownerId, int ridByte, String endpoint)
+            throws Exception {
+        var token =
+                assertInstanceOf(
+                                ZLinkOwnerLeaseClaimed.class,
+                                store.claimOwnerLease(ownerId, Duration.ofMinutes(1))
+                                        .toCompletableFuture()
+                                        .get())
+                        .token();
+        var descriptor =
+                meshNodeDescriptor(
+                        token,
+                        RoutingId.from(new byte[] {(byte) ridByte}),
+                        7 + ridByte,
+                        1,
+                        endpoint,
+                        ownerId + "-entry");
+        store.updateMeshNode(descriptor, ZLinkLocationWriteIntent.NEW_CLAIM)
+                .toCompletableFuture()
+                .get();
+        return new ClaimedOwner(token, descriptor);
+    }
+
+    private static String pendingReservationId(ZLinkLocationRepository store, String key)
+            throws Exception {
+        return assertInstanceOf(
+                        ZLinkAuthoritySnapshot.class,
+                        store.read(key, () -> false).toCompletableFuture().get())
+                .pendingCreation()
+                .orElseThrow()
+                .reservationId();
+    }
+
+    private static void assertCreationRequest(
+            ZLinkLocationRepository store, String reservationId, boolean present) throws Exception {
+        assertEquals(
+                present,
+                store.readCreationRequest(reservationId, () -> false)
+                        .toCompletableFuture()
+                        .get()
+                        .isPresent());
+    }
+
     private static ZLinkObjectReservationRequest actorRequest(
             String key,
             ZLinkMeshNodeDescriptor descriptor,
@@ -1408,9 +1632,7 @@ class ZLinkInMemoryLocationStoreTest {
                 ZLinkPlacementObjectKind.ACTOR,
                 key,
                 "player",
-                "root",
                 new byte[32],
-                32,
                 new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                 descriptor.lifecycleGeneration(),
                 owner,
@@ -1496,9 +1718,7 @@ class ZLinkInMemoryLocationStoreTest {
                 ZLinkPlacementObjectKind.ACTOR,
                 key,
                 "player",
-                "creation-root",
                 new byte[32],
-                32,
                 new ZLinkMeshNodeDescriptorKey("mesh", NODE_A),
                 7,
                 owner,
@@ -1535,9 +1755,7 @@ class ZLinkInMemoryLocationStoreTest {
                                                         ZLinkPlacementObjectKind.ACTOR,
                                                         key,
                                                         "player",
-                                                        "creation-root",
                                                         new byte[32],
-                                                        32,
                                                         new ZLinkMeshNodeDescriptorKey(
                                                                 "mesh", NODE_A),
                                                         7,

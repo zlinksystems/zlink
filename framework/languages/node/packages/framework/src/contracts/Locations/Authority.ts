@@ -143,12 +143,14 @@ export interface ZLinkObjectCreationTarget {
   readonly owner: ZLinkLocationOwnerToken;
 }
 
-export interface ZLinkObjectCreationIntent {
-  readonly stableType: string;
-  readonly requestContentReference: string;
-  readonly requestSha256: Uint8Array;
-  readonly requestEncodedSize: bigint;
-}
+export type ZLinkObjectCreationIntent = { readonly stableType: string } & (
+  | { readonly requestBytes: Uint8Array }
+  | {
+      readonly requestContentReference: string;
+      readonly requestSha256: Uint8Array;
+      readonly requestEncodedSize: bigint;
+    }
+);
 
 export interface ZLinkCreationOperationId {
   readonly high: bigint;

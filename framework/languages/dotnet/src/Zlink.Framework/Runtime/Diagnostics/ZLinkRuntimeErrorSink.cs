@@ -76,9 +76,8 @@ internal sealed class ZLinkRuntimeErrorSink : IZLinkRuntimeFailureReporter, IDis
     }
 
     private static void ReportProcessFailure(Exception exception) =>
-        System.Diagnostics.Trace.TraceError(
-            "ZLink detached generation cleanup failed: {0}",
-            exception
+        ZLinkMessageFlowDelivery.SubmitTraceError(
+            "ZLink detached generation cleanup failed: " + exception
         );
 
     private void NotifyUnhandledCallbackException(Exception exception)

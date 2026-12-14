@@ -1,4 +1,9 @@
-import { scheduleDeadline } from '../execution/deadline-timer';
+import { creationPreparationError } from '../creation-preparation-error';
+import {
+  isWallClockDeadlineExpired,
+  scheduleDeadline,
+  scheduleWallClockDeadline
+} from '../execution/deadline-timer';
 import { startActorTeardown } from '../actors/actor-runtime-state';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import { ZLinkFrameworkException, ZLinkFrameworkErrorKind } from '../../contracts';
@@ -30,6 +35,7 @@ import {
   type ZLinkListenerKind,
   type ZLinkListenerStatus,
   type ZLinkMeshNodeDescriptor,
+  type ZLinkMessage,
   type ZLinkMessageFlowControl,
   type ZLinkMessageFlowLogMode,
   type ZLinkObservedStatus,
@@ -1261,10 +1267,12 @@ export class ZLinkFrameworkRuntimeHost
     teardown?: Promise<void>
   ): Promise<ZLinkFrameworkTerminationResult> {
     return await this.runWithShutdownDeadline(deadlineMs, async () => {
-      const deadlineAtMs = performance.now() + deadlineMs;
+      const deadline = this.runtimeDeadline!;
+      const deadlineAtMs = deadline.getTime();
       const shutdownSignal = this.shutdownDeadline!.signal;
       this.shutdownRequested.abort(new Error('Shutdown requested.'));
       return traceHostShutdown(deadlineAtMs, shutdownSignal, this.telemetryLease, async (step) => {
+        let reason: ZLinkFrameworkTerminationReason;
         try {
           let drain: Awaited<ReturnType<ZLinkRouteMeshRuntimeCoordinator['shutdownHost']>> = {
             kind: 'drained'
@@ -1290,7 +1298,7 @@ export class ZLinkFrameworkRuntimeHost
                       streams.notifyUnscopedServerDrain(shutdownSignal)
                     );
               drain = await step('host.route_mesh_drain', () =>
-                this.routeMeshCoordinator.shutdownHost(this.runtimeDeadline!, shutdownSignal)
+                this.routeMeshCoordinator.shutdownHost(deadline, shutdownSignal)
               );
               await unscopedStreamDrain;
               if (drain.kind === 'forceStopped' && drain.error !== undefined) {
@@ -1318,34 +1326,27 @@ export class ZLinkFrameworkRuntimeHost
               })
             );
           }
-          if (shutdownSignal.aborted || performance.now() >= deadlineAtMs) {
-            throw createDeadlineExceededError('Shutdown resource cleanup exceeded its deadline.');
-          }
-          if (drain.kind === 'forceStopped') {
-            return this.completeTermination({
-              outcome: ZLinkFrameworkTerminationOutcome.ForceStopped,
-              reason:
-                drain.reason === 'deadline_exceeded'
-                  ? ZLinkFrameworkTerminationReason.DeadlineExceeded
-                  : ZLinkFrameworkTerminationReason.TeardownFailed
-            });
-          }
-          return this.completeTermination({
-            outcome: ZLinkFrameworkTerminationOutcome.Stopped,
-            reason: ZLinkFrameworkTerminationReason.None
-          });
-        } catch (error) {
-          return this.completeTermination({
-            outcome: ZLinkFrameworkTerminationOutcome.ForceStopped,
-            // A stop()-owned deadline controller can be replaced by the retry, so the
-            // absolute shutdown deadline also decides the reason.
-            reason:
-              isDeadlineExceededError(shutdownSignal.reason ?? error) ||
-              performance.now() >= deadlineAtMs
+          reason =
+            drain.kind === 'forceStopped'
+              ? drain.reason === 'deadline_exceeded'
                 ? ZLinkFrameworkTerminationReason.DeadlineExceeded
                 : ZLinkFrameworkTerminationReason.TeardownFailed
-          });
+              : ZLinkFrameworkTerminationReason.None;
+        } catch (error) {
+          reason = isDeadlineExceededError(error)
+            ? ZLinkFrameworkTerminationReason.DeadlineExceeded
+            : ZLinkFrameworkTerminationReason.TeardownFailed;
         }
+        if (shutdownSignal.aborted || isWallClockDeadlineExpired(deadlineAtMs)) {
+          reason = ZLinkFrameworkTerminationReason.DeadlineExceeded;
+        }
+        return this.completeTermination({
+          outcome:
+            reason === ZLinkFrameworkTerminationReason.None
+              ? ZLinkFrameworkTerminationOutcome.Stopped
+              : ZLinkFrameworkTerminationOutcome.ForceStopped,
+          reason
+        });
       });
     });
   }
@@ -1359,9 +1360,8 @@ export class ZLinkFrameworkRuntimeHost
     this.shutdownDeadline = deadline;
     const ownsRuntimeDeadline = this.runtimeDeadline === undefined;
     this.runtimeDeadline ??= new Date(Date.now() + deadlineMs);
-    const timer = scheduleDeadline(
-      () => deadline.abort(createDeadlineExceededError('Shutdown deadline exceeded.')),
-      Math.max(0, this.runtimeDeadline.getTime() - Date.now())
+    const timer = scheduleWallClockDeadline(this.runtimeDeadline.getTime(), () =>
+      deadline.abort(createDeadlineExceededError('Shutdown deadline exceeded.'))
     );
     try {
       return await operation();
@@ -2530,11 +2530,12 @@ export class ZLinkFrameworkRuntimeHost
         spotNodeRuntime: () => this.spotNodeRuntime,
         actorManager: () => this.actorManager,
         locationLifecycle: () => this.locationOwner.currentLifecycle,
-        releaseInstanceAuthority: async (meshName, spotId, objectGeneration) => {
+        releaseInstanceAuthority: async (meshName, spotId, objectGeneration, hostShutdown) => {
           await this.locationOwner.currentLifecycle?.releaseSpot(
             meshName,
             spotId,
-            objectGeneration
+            objectGeneration,
+            hostShutdown
           );
           this.spotNodeRuntime
             ?.meshNode(meshName)
@@ -2705,6 +2706,17 @@ export class ZLinkFrameworkRuntimeHost
       }
       return meshName;
     };
+    const encodeUserSpotCreationReply = (reply: unknown) => {
+      const message = encodeFrameworkPayloadMessage(
+        reply,
+        this.options.registration.messageSerializers
+      );
+      try {
+        return Buffer.from(message.data());
+      } finally {
+        message.close();
+      }
+    };
     const coordinator = (this.userSpotCoordinator = new ZLinkUserSpotCreationCoordinator({
       store: locationStore,
       leaseTracker,
@@ -2739,6 +2751,7 @@ export class ZLinkFrameworkRuntimeHost
         }
         return node.requestUserSpotCreate(targetNodeRid, request, timeoutMs);
       },
+      encodeRemoteReply: encodeUserSpotCreationReply,
       decodeRemoteReply: (payload) => {
         const message = RuntimeMessage.from(payload);
         try {
@@ -2792,12 +2805,14 @@ export class ZLinkFrameworkRuntimeHost
         node.registerUserSpotOperationHandler({
           create: async (record, signal) => {
             const coordinated = await coordinator.handleRemoteCreate(
-              record,
+              { ...record, meshName },
               async (requestPayload, authority, createSignal) => {
                 const selected = factories.get(meshName)?.get(record.stableType);
                 if (selected === undefined) {
-                  throw new ZLinkConfigurationException(
-                    `User Spot factory '${record.stableType}' is not registered on RouteMesh '${meshName}'.`
+                  throw creationPreparationError(
+                    new ZLinkConfigurationException(
+                      `User Spot factory '${record.stableType}' is not registered on RouteMesh '${meshName}'.`
+                    )
                   );
                 }
                 const request = readFrameworkCreationPayload(
@@ -2826,7 +2841,11 @@ export class ZLinkFrameworkRuntimeHost
                     }
                   };
                 } catch (error) {
-                  local.abortUserSpotPublication(meshName, record.spotId as never);
+                  await local.abortUserSpotPublication(
+                    meshName,
+                    record.spotId as never,
+                    createSignal
+                  );
                   throw error;
                 }
               },
@@ -2836,22 +2855,19 @@ export class ZLinkFrameworkRuntimeHost
               signal
             );
             const reply = coordinated.result.reply;
-            let payload;
-            if (reply !== undefined && coordinated.result.state !== ZLinkSpotCreateState.Existing) {
-              const message = encodeFrameworkPayloadMessage(
-                reply,
-                this.options.registration.messageSerializers
-              );
-              try {
-                payload = {
-                  packetName: 'ZLinkFrameworkUserSpotReply',
-                  contentType: ZlinkStreamContentType.Raw,
-                  payload: Buffer.from(message.data())
-                };
-              } finally {
-                message.close();
-              }
-            }
+            const bytes =
+              coordinated.encodedReply ??
+              (reply !== undefined && coordinated.result.state !== ZLinkSpotCreateState.Existing
+                ? encodeUserSpotCreationReply(reply)
+                : undefined);
+            const payload =
+              bytes === undefined
+                ? undefined
+                : {
+                    packetName: 'ZLinkFrameworkUserSpotReply',
+                    contentType: ZlinkStreamContentType.Raw,
+                    payload: Buffer.from(bytes)
+                  };
             return {
               terminalResult: RequestResult.Ok,
               failureCode: 0,
@@ -2901,10 +2917,23 @@ export class ZLinkFrameworkRuntimeHost
                     `RouteMesh '${meshName}' registers no Entry Spot type that accepts Actor type '${record.stableType}'.`
                   );
                 }
-                const request = readFrameworkCreationPayload(
-                  requestPayload,
-                  this.options.registration.messageSerializers
-                );
+                let request: ZLinkMessage;
+                try {
+                  request = readFrameworkCreationPayload(
+                    requestPayload,
+                    this.options.registration.messageSerializers
+                  );
+                } catch (error) {
+                  return {
+                    result: 'failed' as const,
+                    error: createInternalFrameworkException(
+                      ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
+                      'Actor creation request could not be decoded.',
+                      false,
+                      error
+                    )
+                  };
+                }
                 const entrySpotId = this.spotNodeRuntime?.meshNodeDescriptor(meshName)?.entrySpotId;
                 if (entrySpotId === undefined) {
                   throw new ZLinkConfigurationException(
@@ -2912,29 +2941,39 @@ export class ZLinkFrameworkRuntimeHost
                   );
                 }
                 const entrySpot = node.entrySpot().status();
-                const nativeActorRef = node.restoreActorAuthority?.(
-                  record.actorId,
-                  record.stableType,
-                  authority.objectGeneration,
-                  authority.authorityOwnerGeneration,
-                  String(entrySpot.routingId),
-                  entrySpot.lifecycleGeneration,
-                  1n
-                );
-                if (nativeActorRef === undefined) {
-                  throw new ZLinkConfigurationException(
-                    'Remote Actor creation requires native authority restoration support.'
-                  );
-                }
                 const local = await actors.createReservedActorResult(
                   record.actorId,
                   record.stableType,
                   request,
                   createSignal,
-                  nativeActorRef
+                  () => {
+                    const nativeActorRef = node.restoreActorAuthority?.(
+                      record.actorId,
+                      record.stableType,
+                      authority.objectGeneration,
+                      authority.authorityOwnerGeneration,
+                      String(entrySpot.routingId),
+                      entrySpot.lifecycleGeneration,
+                      1n
+                    );
+                    if (nativeActorRef === undefined) {
+                      throw new ZLinkConfigurationException(
+                        'Remote Actor creation requires native authority restoration support.'
+                      );
+                    }
+                    return nativeActorRef;
+                  }
                 );
                 if (local.status === 'failed') {
-                  return { result: 'failed' as const, error: local.error };
+                  return {
+                    result: 'failed' as const,
+                    error: createInternalFrameworkException(
+                      ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
+                      'Actor creation callback failed.',
+                      false,
+                      local.error
+                    )
+                  };
                 }
                 if (local.status === 'rejected') {
                   let reply: Buffer | undefined;
@@ -3102,7 +3141,13 @@ export class ZLinkFrameworkRuntimeHost
         this.destroyedActorRefs.set(actorId, actorRef),
       invalidateActorRoute: (actorId) =>
         this.actorClientLocationResolver?.invalidateActorRoute(actorId),
-      publishActorAuthority: async (actorType, actorRef, ownerNodeGeneration, signal) => {
+      publishActorAuthority: async (
+        actorType,
+        actorRef,
+        ownerNodeGeneration,
+        requestBytes,
+        signal
+      ) => {
         const store = this.locationOwner.currentStores?.locationStore;
         if (store === undefined) return;
         const owner = this.locationOwner.currentRuntime?.currentOwnerToken;
@@ -3128,7 +3173,8 @@ export class ZLinkFrameworkRuntimeHost
             owner,
             spotId: entrySpotId,
             spotGeneration: ownerNodeGeneration,
-            spotKind: ZLinkSpotKind.Entry
+            spotKind: ZLinkSpotKind.Entry,
+            requestBytes
           },
           signal
         );

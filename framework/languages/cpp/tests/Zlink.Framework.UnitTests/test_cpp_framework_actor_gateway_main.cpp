@@ -230,6 +230,12 @@ int main (int argc, char **argv)
             std::cerr << test << " result=" << result << '\n';
             return result;
         }
+        if (test == "--handoff-bytes")
+            return local_relay_preserves_handoff_request_route (true, false, true);
+        if (test == "--handoff-races")
+            return native_handoff_terminal_races ();
+        if (test == "--handoff-alloc")
+            return stable_actor_dispatch_skips_handoff_metadata_allocations ();
         if (test == "--native-relay-route")
             return local_relay_preserves_handoff_request_route (true);
         if (test == "--native-relay-operation")
@@ -370,6 +376,10 @@ int main (int argc, char **argv)
     if (const auto reconnect = reconnect_push_reaches_new_session_across_two_hosts ();
         reconnect != 0) {
         return 240 + reconnect;
+    }
+    if (const auto slotless = slotless_terminal_reply_is_submitted_without_slot_lookup ();
+        slotless != 0) {
+        return 230 + slotless;
     }
     if (const auto detached = bound_session_push_detaches_before_direct_sink_entry ();
         detached != 0) {

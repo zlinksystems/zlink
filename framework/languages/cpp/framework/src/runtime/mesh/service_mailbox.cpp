@@ -2,6 +2,7 @@
 
 #include "runtime/mesh/service_mailbox.hpp"
 #include "runtime/mesh/receive_path_probe.hpp"
+#include "runtime/streams/stream_runtime.hpp"
 
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/spots/activation_admission.hpp"
@@ -21,6 +22,59 @@ bool has_original (const service_mailbox_record_t &record) noexcept
     return !record.parts ().empty () || record.application;
 }
 } // namespace
+
+bool service_mailbox_record_t::decode_bound_session_push (std::uint64_t admitted_generation,
+                                                          bool capture_flow)
+{
+    if (parts ().size () != 2 || reply_token () || admitted_generation == 0)
+        return false;
+    const bool unreliable =
+      (service_header ().flags & static_cast<std::uint8_t> (protocol::flag::unreliable)) != 0;
+    // A multipart application part is one STREAM frame. Record 36 carries one frame.
+    const auto wire = protocol::message_bytes (parts ().back ());
+    const auto frame = protocol::decode_application_frame (wire);
+    if (!frame)
+        return false;
+    auto send = protocol::decode_bound_session_send (protocol::message_bytes (parts ().front ()));
+    if (send.actor.target_node_routing_id != source_routing_id
+        || send.actor.target_node_generation != admitted_generation)
+        return false;
+    try {
+        auto [header, payload] = detail::stream_runtime_t::decode_frame_view (*frame, capture_flow);
+        using detail::stream_header_flags_t;
+        if (unreliable
+            && (header.flags () & stream_header_flags_t::payload_compressed)
+                 != stream_header_flags_t::none)
+            return false;
+        application.emplace_bound_session_push (
+          {std::move (send), std::move (header),
+           static_cast<std::size_t> (payload.data () - wire.data ()), payload.size ()});
+        return true;
+    }
+    catch (const framework_exception_t &error) {
+        if (error.kind () != framework_error_kind_t::protocol_error)
+            throw;
+        return false;
+    }
+}
+
+std::pair<detail::stream_header_t, zlink::message_t>
+service_mailbox_record_t::take_bound_session_frame ()
+{
+    auto &push = *application.bound_session_push ();
+    auto &wire = body_parts ().front ();
+    if (push.payload_size == 0)
+        return {std::move (push.header), zlink::message_t{}};
+
+    auto owner = std::make_unique<zlink::message_t> (std::move (wire));
+    auto payload = zlink::advanced::external_message_t::from (
+      owner->bytes ().subspan (push.payload_offset, push.payload_size),
+      [] (void *, void *hint) { delete static_cast<zlink::message_t *> (hint); }, owner.get ());
+    if (!payload.valid ())
+        throw std::bad_alloc ();
+    owner.release ();
+    return {std::move (push.header), std::move (payload)};
+}
 
 const protocol::service_wire_header_t &service_mailbox_record_t::service_header () const
 {

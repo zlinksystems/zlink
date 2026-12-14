@@ -117,11 +117,17 @@ internal sealed class ZLinkMessageFlowDelivery
     internal long FailureCount(ZLinkTelemetryProviderRole role) =>
         Volatile.Read(ref _failures[(int)role]);
 
+    internal static void SubmitStderr(string message) =>
+        Shared.Submit(new ZLinkStderrRecord(Console.Error, message));
+
+    internal static void SubmitTraceError(string message) =>
+        Shared.Submit(new ZLinkTraceErrorRecord(message));
+
     internal void Submit(ZLinkTelemetryRecord record)
     {
         lock (_gate)
         {
-            if (record.Lease.Retired)
+            if (record.Lease?.Retired == true)
                 return;
             if (_pending.Count == Capacity)
             {
@@ -192,14 +198,23 @@ internal sealed class ZLinkMessageFlowDelivery
             }
             else if (record is ZLinkMessageFlowRecord messageFlow)
                 WriteFlowLog(messageFlow);
+            else if (record is ZLinkStderrRecord stderr)
+                stderr.Writer.WriteLine(stderr.Message);
+            else if (record is ZLinkTraceErrorRecord traceError)
+                Trace.TraceError("{0}", traceError.Message);
         }
         catch (Exception error)
         {
-            Failed(
-                ZLinkTelemetryProviderRole.Logger,
-                error,
-                (record as ZLinkDiagnosticLogRecord)?.ReportLoggerFailure
-            );
+            if (record is ZLinkStderrRecord)
+                Interlocked.Increment(ref _failures[(int)ZLinkTelemetryProviderRole.Stderr]);
+            else
+                Failed(
+                    record is ZLinkTraceErrorRecord
+                        ? ZLinkTelemetryProviderRole.Trace
+                        : ZLinkTelemetryProviderRole.Logger,
+                    error,
+                    (record as ZLinkDiagnosticLogRecord)?.ReportLoggerFailure
+                );
         }
         if (record is not ZLinkMessageFlowRecord { Source: not null } flow)
             return;
@@ -285,10 +300,16 @@ internal enum ZLinkTelemetryProviderRole
 {
     Logger,
     Trace,
+    Stderr,
     Fallback,
 }
 
-internal abstract record ZLinkTelemetryRecord(ZLinkTelemetryLease Lease, ILogger Logger);
+internal abstract record ZLinkTelemetryRecord(ZLinkTelemetryLease? Lease);
+
+internal sealed record ZLinkStderrRecord(TextWriter Writer, string Message)
+    : ZLinkTelemetryRecord(Lease: null);
+
+internal sealed record ZLinkTraceErrorRecord(string Message) : ZLinkTelemetryRecord(Lease: null);
 
 internal sealed record ZLinkMessageFlowRecord(
     ZLinkTelemetryLease Lease,
@@ -297,7 +318,7 @@ internal sealed record ZLinkMessageFlowRecord(
     ActivityContext Parent,
     ZLinkMessageFlowEvent? Flow,
     ZLinkDispatchErrorSnapshot? Error
-) : ZLinkTelemetryRecord(Lease, Logger);
+) : ZLinkTelemetryRecord(Lease);
 
 internal sealed record ZLinkDiagnosticLogRecord(
     ZLinkTelemetryLease Lease,
@@ -309,7 +330,7 @@ internal sealed record ZLinkDiagnosticLogRecord(
     object?[] Arguments,
     ActivityContext Parent,
     Action<Exception>? ReportLoggerFailure
-) : ZLinkTelemetryRecord(Lease, Logger)
+) : ZLinkTelemetryRecord(Lease)
 {
     internal Activity? StartLogActivity()
     {

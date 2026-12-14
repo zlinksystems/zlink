@@ -28,7 +28,8 @@ data class ClientOptions(
                 scenarios = properties.getProperty("sample.scenarios", "all"),
                 streamTrace = properties.getProperty("sample.stream-trace", "false").toBoolean(),
                 faultArmFile = properties.getProperty("sample.fault-arm-file", ""),
-                testD1SourceLeaveFile = properties.getProperty("sample.test-d1-source-leave-file", ""),
+                testD1SourceLeaveFile =
+                    properties.getProperty("sample.test-d1-source-leave-file", ""),
             )
         }
 

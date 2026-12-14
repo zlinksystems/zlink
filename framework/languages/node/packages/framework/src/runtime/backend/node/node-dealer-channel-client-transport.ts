@@ -77,7 +77,13 @@ export class ZLinkDealerChannelClientTransport implements ZLinkChannelClientTran
     } catch (error) {
       return rejectZLinkRequestReply(error);
     }
-    const requestOperation = this.requests.begin(timeoutMs, signal, undefined, undefined, replyType);
+    const requestOperation = this.requests.begin(
+      timeoutMs,
+      signal,
+      undefined,
+      undefined,
+      replyType
+    );
     try {
       throwIfAborted(signal);
       const operation = runWithOutboundFlow(true, () =>

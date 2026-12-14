@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locations.ZLinkActivationConcurrency;
 import systems.zlink.framework.locations.ZLinkCapacityUsage;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
@@ -29,6 +31,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCommitResul
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectConflict;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReservationRequest;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReserved;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOpaqueRecordKey;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseMissing;
@@ -400,6 +403,84 @@ final class ZLinkRedisProviderLocationRepositoryLiveTest {
     }
 
     @Test
+    void oneMiBCreationRequestAuthorityIsStoredAndCommitted() throws Exception {
+        try (var handle = liveRepository("one-mib-creation-live")) {
+            ZLinkLocationRepository store = handle.repository();
+            var owner =
+                    assertInstanceOf(
+                                    ZLinkOwnerLeaseClaimed.class,
+                                    store.claimOwnerLease(
+                                                    "one-mib-owner-live", Duration.ofSeconds(30))
+                                            .toCompletableFuture()
+                                            .get())
+                            .token();
+            var descriptor = descriptor(NODE_A, 1, 1, owner, "player", 1, 0);
+            assertEquals(
+                    ZLinkLocationWriteStatus.STORED,
+                    store.updateMeshNode(descriptor, ZLinkLocationWriteIntent.NEW_CLAIM)
+                            .toCompletableFuture()
+                            .get()
+                            .status());
+
+            byte[] content = new byte[ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES];
+            for (int index = 0; index < content.length; index++) {
+                content[index] = (byte) (index * 31 + 7);
+            }
+            byte[] sha256 = java.security.MessageDigest.getInstance("SHA-256").digest(content);
+            var request =
+                    new ZLinkObjectReservationRequest(
+                            ZLinkPlacementObjectKind.ACTOR,
+                            ZLinkAuthorityKeyCodec.actor("one-mib-live"),
+                            "player",
+                            content,
+                            new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
+                            descriptor.lifecycleGeneration(),
+                            owner,
+                            new byte[] {1},
+                            ZLinkPlacementCapacityBundle.actor(1));
+
+            var reserved =
+                    assertInstanceOf(
+                            ZLinkObjectReserved.class,
+                            store.reserve(request, () -> false).toCompletableFuture().get());
+            var stored =
+                    assertInstanceOf(
+                            ZLinkAuthoritySnapshot.class,
+                            store.read(request.authorityKey(), () -> false)
+                                    .toCompletableFuture()
+                                    .get());
+            var pending = stored.pendingCreation().orElseThrow();
+            assertEquals(content.length, pending.requestEncodedSize());
+            org.junit.jupiter.api.Assertions.assertArrayEquals(sha256, pending.requestSha256());
+            assertEquals("record-v1", pending.requestContentReference());
+            var recordKey = ZLinkOpaqueRecordKey.of("creation-request", pending.reservationId());
+            var record =
+                    assertInstanceOf(
+                                    ZLinkStoreReadFound.class,
+                                    handle.store()
+                                            .read(recordKey, () -> false)
+                                            .toCompletableFuture()
+                                            .get())
+                            .value();
+            org.junit.jupiter.api.Assertions.assertArrayEquals(content, record.bytes());
+            assertEquals(
+                    ZLinkObjectCommitResult.COMMITTED,
+                    store.commit(reserved.reservation(), new byte[] {2}, () -> false)
+                            .toCompletableFuture()
+                            .get());
+            assertEquals(
+                    true,
+                    assertInstanceOf(
+                                    ZLinkAuthoritySnapshot.class,
+                                    store.read(request.authorityKey(), () -> false)
+                                            .toCompletableFuture()
+                                            .get())
+                            .pendingCreation()
+                            .isEmpty());
+        }
+    }
+
+    @Test
     void fullRangeU64GenerationsAndDecimalCounterInteropLive() throws Exception {
         // Cross-language interop regression (java->dotnet relocation):
         // 1) dotnet publishes lifecycleGeneration as a random full-range
@@ -665,9 +746,7 @@ final class ZLinkRedisProviderLocationRepositoryLiveTest {
                 ZLinkPlacementObjectKind.USER_SPOT,
                 key,
                 "room",
-                "creation-root",
                 new byte[32],
-                32,
                 new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                 descriptor.lifecycleGeneration(),
                 owner,
@@ -681,9 +760,7 @@ final class ZLinkRedisProviderLocationRepositoryLiveTest {
                 ZLinkPlacementObjectKind.ACTOR,
                 key,
                 "player",
-                "creation-root",
                 new byte[32],
-                32,
                 new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                 descriptor.lifecycleGeneration(),
                 owner,
@@ -718,9 +795,7 @@ final class ZLinkRedisProviderLocationRepositoryLiveTest {
                 ZLinkPlacementObjectKind.ACTOR,
                 authorityKey,
                 stableType,
-                "creation-root",
                 new byte[32],
-                32,
                 new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                 descriptor.lifecycleGeneration(),
                 owner,

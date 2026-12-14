@@ -234,9 +234,10 @@ export class ZLinkLocationLifecycle {
   async releaseSpot(
     meshName: string,
     spotId: RoutingId,
-    expectedObjectGeneration?: bigint
+    expectedObjectGeneration?: bigint,
+    hostShutdown = false
   ): Promise<void> {
-    await this.spotClaims.release(meshName, spotId, expectedObjectGeneration);
+    await this.spotClaims.release(meshName, spotId, expectedObjectGeneration, hostShutdown);
   }
 
   async beginInstanceSpotClosing(

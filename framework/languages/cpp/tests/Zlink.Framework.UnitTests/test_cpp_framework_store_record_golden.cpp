@@ -16,6 +16,7 @@
 // over a fake in-memory store), which is why this target links zlink::framework
 // unlike the rest of the file's from-scratch/no-link-library checks above it.
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstddef>
@@ -40,7 +41,6 @@
 // above, that does pull in zlink::framework (see the CMakeLists.txt target).
 #include "runtime/locations/base64.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
-#include "runtime/locations/pending_creation_projection.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/sha256.hpp"
 #include <zlink/locations/redis.hpp>
@@ -287,8 +287,16 @@ int main ()
     const auto root = nlohmann::json::parse (fixture);
     const auto prefix = root.at ("prefixExample").get<std::string> ();
     const auto namespace_tag = root.at ("namespace").get<std::string> ();
+    const auto &key_derivations = root.at ("keyDerivation");
+    const auto request_key_vector =
+      std::find_if (key_derivations.begin (), key_derivations.end (),
+                    [] (const auto &vector) { return vector.at ("record") == "creation-request"; });
+    if (request_key_vector == key_derivations.end ()) {
+        std::cerr << "creation-request golden key vector is missing\n";
+        return 1;
+    }
 
-    for (const auto &key : root.at ("keyDerivation")) {
+    for (const auto &key : key_derivations) {
         const auto preimage = from_hex (key.at ("preimageHex").get<std::string> ());
         const auto digest = sha256 (preimage);
         const auto sha256_hex = to_hex (digest.data (), digest.size ());
@@ -377,53 +385,6 @@ int main ()
         checked_base64_payload = true;
     }
     assert (checked_base64_payload);
-
-    // 21-location-runtime.md#2.4: pendingCreation.requestContentReference is
-    // `inline-v1:{base64url}` and no other form is recognized; the node that
-    // runs the creation verifies the decoded bytes against the same record's
-    // requestEncodedSize and requestSha256. Drive the production codec with
-    // the fixture's accepted and rejected vectors so this language
-    // demonstrates rejection as well as acceptance.
-    {
-        const auto &creation = root.at ("creationContentReference");
-        const auto sha_bytes = [] (const std::string &hex) {
-            const auto raw = from_hex (hex);
-            assert (raw.size () == 32);
-            std::array<std::byte, 32> digest{};
-            for (std::size_t index = 0; index < digest.size (); ++index)
-                digest[index] = static_cast<std::byte> (raw[index]);
-            return digest;
-        };
-        bool checked_accepted = false;
-        for (const auto &item : creation.at ("accepted")) {
-            const auto payload = zlink::framework::runtime::decode_inline_creation_content (
-              item.at ("reference").get<std::string> (),
-              sha_bytes (item.at ("requestSha256").get<std::string> ()),
-              item.at ("requestEncodedSize").get<std::uint64_t> ());
-            assert (payload.has_value ());
-            std::vector<std::uint8_t> raw;
-            raw.reserve (payload->size ());
-            for (const auto value : *payload)
-                raw.push_back (std::to_integer<std::uint8_t> (value));
-            assert (to_hex (raw.data (), raw.size ())
-                    == item.at ("payloadHex").get<std::string> ());
-            assert (zlink::framework::runtime::encode_inline_creation_content (*payload)
-                    == item.at ("reference").get<std::string> ());
-            checked_accepted = true;
-        }
-        assert (checked_accepted);
-        bool checked_rejected = false;
-        for (const auto &item : creation.at ("rejected")) {
-            const auto payload = zlink::framework::runtime::decode_inline_creation_content (
-              item.at ("reference").get<std::string> (),
-              sha_bytes (item.at ("requestSha256").get<std::string> ()),
-              item.at ("requestEncodedSize").get<std::uint64_t> ());
-            assert (!payload.has_value ()
-                    && "the fixture's rejected creation references must not decode");
-            checked_rejected = true;
-        }
-        assert (checked_rejected);
-    }
 
     // Production sha256.hpp cross-check, independent of this file's
     // from-scratch sha256() above: every key-derivation vector must also
@@ -659,12 +620,64 @@ int main ()
         actor_request.intent.stable_type = "chat";
         actor_request.target = target;
         actor_request.creating_payload = {std::byte{0}};
+        actor_request.creation_request = bytes (std::string_view ("\x00\x01\x7f\x80\xff", 5));
         actor_request.capacity_bundle.actor_slots = 1;
         const auto reserved = repository.reserve (actor_request).result ().value ();
         const auto *reservation = std::get_if<object_reserved_t> (&reserved);
         assert (reservation != nullptr);
         assert (reservation->fence.object_generation == 7);
         assert (reservation->fence.authority_owner_generation == 3);
+        assert (reservation->creating.pending_creation);
+        auto pending = *reservation->creating.pending_creation;
+        assert (pending.request_content_reference == "record-v1");
+        assert (pending.request_encoded_size == actor_request.creation_request.size ());
+        const auto expected_request_digest =
+          from_hex ("0150a92bb1212cd00516b65fde0704614760000963874fcbb11eaa734ee87809");
+        assert (std::equal (expected_request_digest.begin (), expected_request_digest.end (),
+                            pending.request_sha256.begin (), [] (auto expected, auto actual) {
+                                return expected == std::to_integer<std::uint8_t> (actual);
+                            }));
+        assert (repository.read_creation_request (pending).result ().value ()
+                == actor_request.creation_request);
+
+        // The shared key vector uses r1. Seed its preimage so the production
+        // reader must derive that exact key to retrieve the raw request.
+        const auto request_key_raw =
+          from_hex (request_key_vector->at ("preimageHex").get<std::string> ());
+        const auto request_key_value = std::string (
+          reinterpret_cast<const char *> (request_key_raw.data ()), request_key_raw.size ());
+        assert (request_key_value
+                == unescape_nul (request_key_vector->at ("preimagePrintable").get<std::string> ()));
+        const auto request_key_digest =
+          zlink::framework::redis::detail::sha256_hex (request_key_value);
+        assert (request_key_digest == request_key_vector->at ("sha256Hex").get<std::string> ());
+        assert (prefix + ":" + namespace_tag + ":" + request_key_digest
+                == request_key_vector->at ("redisKey").get<std::string> ());
+        const auto request_seeded =
+          store
+            .write ({.conditions = {store_missing_condition_t{{request_key_value}}},
+                     .mutations = {store_put_t{
+                       {request_key_value}, actor_request.creation_request, std::nullopt}}})
+            .result ()
+            .value ();
+        assert (std::holds_alternative<store_write_applied_t> (request_seeded));
+        pending.reservation_id = "r1";
+        assert (repository.read_creation_request (pending).result ().value ()
+                == actor_request.creation_request);
+
+        auto rejected = pending;
+        rejected.request_content_reference = "inline-v1:AA";
+        assert (!repository.read_creation_request (rejected).result ().value ());
+        rejected = pending;
+        rejected.reservation_id = "missing";
+        assert (!repository.read_creation_request (rejected).result ().value ());
+        rejected = pending;
+        ++rejected.request_encoded_size;
+        assert (!repository.read_creation_request (rejected).result ().value ());
+        rejected = pending;
+        rejected.request_sha256.front () ^= std::byte{1};
+        assert (!repository.read_creation_request (rejected).result ().value ());
+
         const auto object_counter = std::get<store_found_t> (
           store
             .read ({std::string ("zlink:v12:object-counter") + '\0' + "actor" + '\0' + "user:42"})
@@ -701,7 +714,7 @@ int main ()
                        actor_found->value.bytes.size ()));
         assert (authority_produced == authority_vector.at ("decoded"));
 
-        // The sixth opaque key uses the same NUL-delimited preimage builder
+        // The creation terminal key uses the same NUL-delimited preimage builder
         // as the records above. Its value is the terminal envelope itself.
         object_reserve_request_t terminal_request = actor_request;
         terminal_request.key.global_id = "user:43";
@@ -733,7 +746,6 @@ int main ()
             std::cerr << "creation terminal golden publication failed\n";
             return 1;
         }
-        const auto &key_derivations = root.at ("keyDerivation");
         const auto terminal_key_vector =
           std::find_if (key_derivations.begin (), key_derivations.end (), [] (const auto &vector) {
               return vector.at ("record").template get<std::string> () == "creation-terminal";

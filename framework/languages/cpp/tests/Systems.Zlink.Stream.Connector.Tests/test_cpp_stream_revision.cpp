@@ -32,11 +32,7 @@ std::vector<std::uint8_t> to_stream_payload (const empty_named_payload_t &)
 class blocked_connection_t final : public detail::stream_connection_t
 {
   public:
-    void async_read_some (
-      std::size_t,
-      std::function<void (boost::system::error_code, std::vector<std::uint8_t>)>) override
-    {
-    }
+    void async_read_packet (std::size_t, packet_read_completion_t) override {}
     void async_write (std::vector<std::uint8_t>,
                       std::function<void (boost::system::error_code)> completion) override
     {

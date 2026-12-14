@@ -1,10 +1,12 @@
 package systems.zlink.framework.runtime.spots;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -19,6 +21,8 @@ import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.actors.ZLinkSessionDisconnected;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
@@ -96,7 +100,6 @@ final class ZLinkSpotOutboundTurnTest {
                 var next =
                         ((DefaultSpotContext) room.context())
                                 .enqueueDispatch(
-                                        0,
                                         () -> {
                                             nextRan.set(true);
                                             return CompletableFuture.completedFuture(null);
@@ -116,6 +119,104 @@ final class ZLinkSpotOutboundTurnTest {
         }
     }
 
+    @RepeatedTest(15)
+    void entryDisconnectReturnsPermitBeforeCallback() throws Exception {
+        assertDisconnectReturnsPermit(false);
+    }
+
+    @RepeatedTest(15)
+    void userSpotDisconnectReturnsPermitBeforeCallback() throws Exception {
+        assertDisconnectReturnsPermit(true);
+    }
+
+    private static void assertDisconnectReturnsPermit(boolean joinUserSpot) throws Exception {
+        var options = new DefaultZLinkFrameworkOptions();
+        options.configureInboundDispatch().setMaxQueuedApplicationJobs(1);
+        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        var objects =
+                options.addRouteMesh("mesh")
+                        .listen("inproc://disconnect-permit-" + System.nanoTime())
+                        .objects()
+                        .server();
+        objects.addEntrySpot(Entry.class);
+        objects.addSpotFactory("room", Room.class, factory -> factory.disableRelocation());
+        objects.addActorFactory(
+                "player", Player.class, Factory.class, factory -> factory.disableRelocation());
+
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            for (String id : java.util.List.of("player", "probe")) {
+                runtime.actorManager()
+                        .create(id, "player")
+                        .submit()
+                        .toCompletableFuture()
+                        .get(3, TimeUnit.SECONDS);
+            }
+            var spots = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
+            var actor = (Player) spots.actorSessions().localActor("player").orElseThrow();
+            if (joinUserSpot) {
+                runtime.spotManager()
+                        .getOrCreate("room", "room")
+                        .submit()
+                        .toCompletableFuture()
+                        .get(3, TimeUnit.SECONDS);
+                runtime.actorClient()
+                        .requestToActor("player", new Join())
+                        .submit(String.class)
+                        .toCompletableFuture()
+                        .get(3, TimeUnit.SECONDS);
+                assertInstanceOf(
+                        ZLinkActorJoinCompletion.Accepted.class,
+                        actor.joined.get(3, TimeUnit.SECONDS));
+            }
+
+            var queue = options.registration().applicationJobQueue();
+            var atEntry = new CompletableFuture<ZLinkApplicationJobQueue.Snapshot>();
+            var release = new CompletableFuture<Void>();
+            actor.disconnect =
+                    () -> {
+                        atEntry.complete(queue.snapshot());
+                        return release;
+                    };
+            var permit =
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .toCompletableFuture()
+                            .get(3, TimeUnit.SECONDS);
+            try {
+                CompletableFuture<Void> callback;
+                try (var ignored = ZLinkApplicationJobContext.enter(permit)) {
+                    callback =
+                            spots.actorSessions()
+                                    .runtime()
+                                    .notifyDisconnected(
+                                            actor,
+                                            new ZLinkSessionDisconnected(
+                                                    RoutingId.from("session"), 1, 1))
+                                    .toCompletableFuture();
+                } finally {
+                    permit.abandonReservation();
+                }
+
+                var snapshot = atEntry.get(3, TimeUnit.SECONDS);
+                assertEquals(0, snapshot.queuedApplicationJobs(), "queued at callback entry");
+                assertEquals(0, snapshot.permitsInUse(), "permits at callback entry");
+                assertFalse(callback.isDone());
+                assertEquals(
+                        "probe",
+                        runtime.actorClient()
+                                .requestToActor("probe", new Probe())
+                                .submit(String.class)
+                                .toCompletableFuture()
+                                .get(3, TimeUnit.SECONDS));
+                assertFalse(callback.isDone());
+                release.complete(null);
+                callback.get(3, TimeUnit.SECONDS);
+            } finally {
+                release.complete(null);
+                permit.close();
+            }
+        }
+    }
+
     public record Join() {}
 
     public record Probe() {}
@@ -123,6 +224,7 @@ final class ZLinkSpotOutboundTurnTest {
     public static final class Player implements ZLinkActor {
         private final ZLinkActorContext context;
         final CompletableFuture<ZLinkActorJoinCompletion> joined = new CompletableFuture<>();
+        volatile java.util.function.Supplier<CompletionStage<Void>> disconnect;
 
         public Player(ZLinkActorContext context) {
             this.context = context;
@@ -162,6 +264,7 @@ final class ZLinkSpotOutboundTurnTest {
         @Override
         public void configure() {
             context.handlers().addHandler(JoinHandler.class);
+            context.handlers().addHandler(EntryProbeHandler.class);
         }
 
         @Override
@@ -172,6 +275,20 @@ final class ZLinkSpotOutboundTurnTest {
         @Override
         public CompletionStage<Void> onLeaveActor(Player actor) {
             return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletionStage<Void> onDisconnectActor(Player actor) {
+            return actor.disconnect.get();
+        }
+    }
+
+    public static final class EntryProbeHandler
+            implements ZLinkEntrySpotActorRequestHandler<Entry, Player, Probe, String> {
+        @Override
+        public CompletionStage<String> handle(
+                Entry spot, Player actor, ZLinkMessageContext context, Probe request) {
+            return CompletableFuture.completedFuture(actor.context().actorId());
         }
     }
 
@@ -222,6 +339,7 @@ final class ZLinkSpotOutboundTurnTest {
 
         @Override
         public CompletionStage<Void> onDisconnectActor(Player actor) {
+            if (actor.disconnect != null) return actor.disconnect.get();
             entered.complete(null);
             return release;
         }

@@ -1,5 +1,6 @@
 export const ZLINK_PROVIDER_MAX_PAGE_SIZE = 1000;
 export const ZLINK_PROVIDER_MAX_KEY_BYTES = 1024;
+// Node Store spec 08 §1 (08-location-maintenance.ko.md:140) caps a value at 1 MiB.
 export const ZLINK_PROVIDER_MAX_VALUE_BYTES = 1024 * 1024;
 export const ZLINK_PROVIDER_MAX_VERSION_BYTES = 4096;
 export const ZLINK_PROVIDER_MAX_WRITE_KEYS = 2048;

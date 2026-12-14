@@ -16,6 +16,7 @@ import {
   createInternalFrameworkException
 } from '../framework-errors-internal';
 import { routingIdsEqual } from '../routing-id';
+import type { DefaultZLinkActorContext } from './actor-context';
 import { lookupNativeActorRef } from './actor-native-lookup';
 
 export interface ZLinkRemoteBoundSessionTarget {
@@ -180,7 +181,7 @@ export function startActorTeardown(
 export class ZLinkActorRuntimeState {
   private creationTask: Promise<ZLinkActorCreationAttemptResult> | undefined;
   private configured = false;
-  private context: ZLinkActorContext | undefined;
+  private context: DefaultZLinkActorContext | undefined;
   private actorTypeValue: string | undefined;
   private meshNameValue: string | undefined;
   private actorValue: ZLinkActor | undefined;
@@ -422,7 +423,11 @@ export class ZLinkActorRuntimeState {
     }
   }
 
-  ensureContext(createContext: () => ZLinkActorContext): ZLinkActorContext {
+  ownsContext(context: ZLinkActorContext): boolean {
+    return this.context === context;
+  }
+
+  ensureContext(createContext: () => DefaultZLinkActorContext): DefaultZLinkActorContext {
     this.context ??= createContext();
     return this.context;
   }
@@ -469,6 +474,8 @@ export class ZLinkActorRuntimeState {
 
   clearFailedCreation(task: Promise<ZLinkActorCreationAttemptResult>): boolean {
     if (this.creationTask === task && this.actorValue === undefined) {
+      this.context?.markAuthorityAbsent();
+      this.context = undefined;
       this.creationTask = undefined;
       this.actorTypeValue = undefined;
       this.createRequestPayloadValue = undefined;
@@ -596,7 +603,8 @@ export class ZLinkActorRuntimeState {
     this.spotMembershipEpochValue = 0n;
   }
 
-  clearAfterDestroy(): void {
+  clearAfterDestroy(authorityAbsent = false): void {
+    if (authorityAbsent) this.context?.markAuthorityAbsent();
     this.creationTask = undefined;
     this.configured = false;
     this.context = undefined;

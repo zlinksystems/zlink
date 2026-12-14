@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "runtime/spots/actor_handoff_identity.hpp"
+
 #include <zlink/Contracts/Messaging/message.hpp>
 #include <zlink/framework/contracts/actors/actor.hpp>
 
@@ -14,8 +16,24 @@
 #include <string>
 #include <vector>
 
+namespace zlink::framework::runtime::messaging
+{
+struct envelope_header_t;
+class message_parts_t;
+} // namespace zlink::framework::runtime::messaging
+
 namespace zlink::framework::detail
 {
+
+void stamp_handoff_actor_route (handoff_metadata_t &metadata,
+                                const runtime::protocol::actor_route_fence_t &route,
+                                std::optional<std::uint64_t> hop_count = std::nullopt);
+
+runtime::messaging::message_parts_t
+encode_legacy_handoff_terminal (runtime::messaging::envelope_header_t header,
+                                const handoff_identity_t &identity,
+                                const runtime::protocol::actor_route_fence_t &source_fence,
+                                const result_t<zlink::message_t> &terminal);
 
 struct spot_actor_admission_route_request_t
 {
@@ -52,6 +70,7 @@ struct spot_actor_handoff_packet_t
     std::string content_type;
     std::map<std::string, std::string> metadata;
     bool is_request = false;
+    handoff_identity_t identity;
 };
 
 struct spot_actor_commit_route_request_t
@@ -206,7 +225,8 @@ spot_actor_packet_route_request_t make_spot_actor_packet_route_request (
   std::string_view packet_name,
   const zlink::message_t &payload,
   const spot_inbound_message_t &metadata,
-  std::optional<runtime::protocol::actor_route_fence_t> target_fence = std::nullopt);
+  std::optional<runtime::protocol::actor_route_fence_t> target_fence = std::nullopt,
+  const handoff_identity_t *identity = nullptr);
 
 actor_ref_t actor_ref_from_spot_route (const spot_actor_packet_route_request_t &request);
 

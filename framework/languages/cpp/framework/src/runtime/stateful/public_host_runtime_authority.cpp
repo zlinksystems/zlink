@@ -13,7 +13,6 @@
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
-#include "runtime/locations/pending_creation_projection.hpp"
 #include "runtime/locations/sha256.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
 #include "runtime/messaging/request_deadline.hpp"
@@ -1348,7 +1347,8 @@ task_t<std::size_t> public_host_runtime_t::dispatch_user_spot_operations (
         actor_join_target = _actor_join_target;
         session_route_owner_resolver = _session_route_owner_resolver;
         message_follow_handler = _message_follow_handler;
-        bound_session_operations = _bound_session_operations;
+        if (_bound_session_operations)
+            bound_session_operations = *_bound_session_operations;
         late_session_route_update_reporter = _late_session_route_update_reporter;
     });
     std::size_t count = 0;

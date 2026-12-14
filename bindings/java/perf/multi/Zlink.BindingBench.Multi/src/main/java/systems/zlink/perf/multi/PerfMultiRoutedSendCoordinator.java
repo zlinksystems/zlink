@@ -74,34 +74,47 @@ final class PerfMultiRoutedSendCoordinator {
         submissions.awaitPendingWhileReceiving(terminalTimeout, label, received,
             waitMillis -> pollAndDrain(pollSet, replyDrainer, waitMillis, true, null));
         submissions.throwIfFailed(label);
-        return new PhaseStats(
-            submissions.admittedCount() - submissions.postDeadlineActiveAdmissions.get(),
-            submissions.lateCount.get());
+        return submissions.phaseStats();
     }
 
     record PhaseStats(long admittedCount, long lateCount) {}
 
-    static void runAdmissions(int socketCount,
+    static PhaseStats runAdmissions(int socketCount,
                               long activeEnd,
                               CompletionPoller completionPoller,
                               Submitter submitter,
                               Duration terminalTimeout,
                               String label) {
+        return runAdmissions(socketCount, activeEnd, completionPoller, submitter,
+            terminalTimeout, label, null);
+    }
+
+    static PhaseStats runAdmissions(int socketCount,
+                              long phaseEnd,
+                              CompletionPoller completionPoller,
+                              Submitter submitter,
+                              Duration terminalTimeout,
+                              String label,
+                              PerfMultiPacing.Schedule schedule) {
         Objects.requireNonNull(completionPoller, "completionPoller");
         Objects.requireNonNull(terminalTimeout, "terminalTimeout");
         BackpressureCoordinator submissions = new BackpressureCoordinator(
-            socketCount, activeEnd, submitter);
+            socketCount, phaseEnd, submitter, schedule);
 
-        while (System.nanoTime() < activeEnd && !submissions.hasFailure()) {
-            boolean submitted = submissions.submitRound();
+        while (System.nanoTime() < phaseEnd && !submissions.hasFailure()) {
+            boolean submitted = schedule == null
+                ? submissions.submitRound() : submissions.submitDue();
             if (submissions.hasFailure()) {
                 break;
             }
-            completionPoller.poll(submitted ? 0 : pollWaitMillis(activeEnd));
+            int waitMillis = submitted ? 0
+                : schedule == null ? pollWaitMillis(phaseEnd) : submissions.pacedWaitMillis();
+            completionPoller.poll(waitMillis);
         }
 
         submissions.awaitPending(terminalTimeout, label, completionPoller);
         submissions.throwIfFailed(label);
+        return submissions.phaseStats();
     }
 
     @FunctionalInterface
@@ -329,6 +342,11 @@ final class PerfMultiRoutedSendCoordinator {
                 postDeadlineActiveAdmissions.incrementAndGet();
             }
             admittedCount.incrementAndGet();
+        }
+
+        PhaseStats phaseStats() {
+            return new PhaseStats(admittedCount() - postDeadlineActiveAdmissions.get(),
+                lateCount.get());
         }
 
         boolean hasFailure() {

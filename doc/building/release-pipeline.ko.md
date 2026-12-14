@@ -82,8 +82,9 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
    > 이벤트가 생긴다(0.12.0에서 실제로 겪었다).
 
 4. Conan·vcpkg(Core·binding C++): **릴리스가 끝나면 `sync-recipes` job이 `release-check.sh --write`로
-   `conandata.yml`과 `portfile.cmake`를 갱신해 `main`으로 PR을 연다**(Issue #378).
-   사람이 할 일은 그 PR의 값을 확인하고 merge하는 것이다. 값은 릴리스 자산의 해시라
+   `conandata.yml`과 `portfile.cmake`를 갱신해 `release-recipes/core-vX` 브랜치를 push한다**.
+   저장소 설정이 Actions의 PR 생성을 막으므로 그 브랜치를 `main`으로 PR로 여는 일은 릴리스 담당 봇이 한다
+   (Issue #378, PM 판정 2026-12-14). 사람이 할 일은 그 PR의 값을 확인하고 merge하는 것이다. 값은 릴리스 자산의 해시라
    태그가 나온 뒤에만 계산할 수 있으므로 이 단계는 3번 뒤에 온다. Framework C++ 레시피는 3번에서
    태그 전에 쓴다.
    upstream 저장소(`microsoft/vcpkg`·`conan-io/conan-center-index`)에 PR을 내는 것은 여전히
@@ -155,7 +156,7 @@ gh workflow run framework-templates.yml --ref main -f source=public
 | --- | --- | --- | --- | --- | --- |
 | linux-x64 | ✅ | ✅ | ✅ | ✅ | ubuntu-24.04, GCC 13, glibc ≥ 2.38 필요 |
 | linux-arm64 | ✅ | ✅ | 소스 빌드 | Core 아카이브 | ubuntu-24.04-arm, GCC 13 |
-| macos-arm64 | ✅ | ✅ | 소스 빌드 | Core 아카이브 | macos-15, Xcode 16.4 / Apple Clang, 사전 빌드 패키지에는 macOS 아카이브가 재배치 가능한 Core 릴리스(Core ≥ 1.3) 필요 |
+| macos-arm64 | ✅ | ✅ | 소스 빌드 | Core 아카이브 | macos-15-intel(x86_64) runner에서 교차 빌드, Xcode 16.4 / Apple Clang. 호스트 arm64 macOS runner가 2026-12-10부터 job을 받지 못해서이며 시험은 x86_64에서 실행(macos-15가 다시 배정되면 되돌림), 사전 빌드 패키지에는 macOS 아카이브가 재배치 가능한 Core 릴리스(Core ≥ 1.3) 필요 |
 | windows-x64 | ✅ | ✅ | 소스 빌드 | Core 아카이브 | windows-2022, MSVC, Core 아카이브에 OpenSSL DLL 포함 |
 | windows-arm64 | ❌ | ❌ | ❌ | ❌ | 미지원(2026-09-14 결정) |
 | macos-x64 (Intel) | ❌ | ❌ | ❌ | ❌ | Core부터 미지원(2026-09-09 결정) |

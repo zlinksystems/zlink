@@ -1,7 +1,9 @@
 package systems.zlink.contract;
 
 import systems.zlink.TestSupport;
+import systems.zlink.contracts.errors.CloseResult;
 import systems.zlink.contracts.errors.ConfigResult;
+import systems.zlink.contracts.errors.ZlinkCloseException;
 import systems.zlink.contracts.errors.ZlinkConfigException;
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
@@ -26,6 +28,7 @@ import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -176,15 +179,18 @@ public class SocketPollingContractTest {
         try (Context ctx = Zlink.createContext();
              RouterSocket server = ctx.createRouterSocket();
              DealerSocket client = ctx.createDealerSocket();
+             DealerSocket wake = ctx.createDealerSocket();
              Poller serverPoller = Zlink.createPoller();
              Poller clientPoller = Zlink.createPoller()) {
             String endpoint = TestSupport.inprocEndpoint("poller-completion-owner");
             client.setRoutingId(RoutingId.from("completion-client"));
             server.bind(endpoint);
             client.connect(endpoint);
+            wake.connect(endpoint);
             serverPoller.add(server, 18L, PollEventFlags.POLLIN);
             clientPoller.add(client, 19L,
                 PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION);
+            clientPoller.add(wake, 20L, PollEventFlags.POLLCOMPLETION);
 
             try (Message request = Message.from("completion-request")) {
                 client.request()
@@ -202,12 +208,29 @@ public class SocketPollingContractTest {
                             callbackFailure.set(failure);
                         } finally {
                             Message.closeAll(received);
-                            // Closing from the completion callback is a
-                            // reentrant poller destroy. Core must report
-                            // BUSY until wait returns, and the binding must
-                            // finish the close after that wait.
-                            clientPoller.close();
-                            completed.countDown();
+                            try {
+                                // A second wait on another thread keeps Core busy
+                                // while this strand requests close, so close reports
+                                // BUSY and leaves the poller valid until that wait returns.
+                                TestSupport.awaitCondition(() -> {
+                                    try {
+                                        clientPoller.size();
+                                        return false;
+                                    } catch (ZlinkConfigException busy) {
+                                        assertEquals(ConfigResult.BUSY, busy.getResult());
+                                        return true;
+                                    }
+                                });
+                                ZlinkCloseException busy =
+                                    assertThrows(ZlinkCloseException.class,
+                                        clientPoller::close);
+                                assertEquals(CloseResult.BUSY,
+                                    busy.getResult());
+                            } catch (Throwable failure) {
+                                callbackFailure.compareAndSet(null, failure);
+                            } finally {
+                                completed.countDown();
+                            }
                         }
                         });
             }
@@ -225,12 +248,32 @@ public class SocketPollingContractTest {
             PollEvents clientEvents = new PollEvents(1);
             long deadline = System.nanoTime()
                 + TimeUnit.MILLISECONDS.toNanos(TestSupport.DEFAULT_TIMEOUT_MS);
-            while (completed.getCount() != 0 && System.nanoTime() < deadline) {
+            do {
                 clientPoller.wait(clientEvents, Duration.ofMillis(25));
+                if (clientEvents.readyCount() != 0
+                        && clientEvents.hasEvent(0, PollEventFlags.POLLCOMPLETION))
+                    break;
+            } while (System.nanoTime() < deadline);
+            assertTrue(clientEvents.hasEvent(0, PollEventFlags.POLLCOMPLETION));
+            var wakeReply = wake.request().message(Message.from("wake"))
+                .timeout(Duration.ofMillis(TestSupport.DEFAULT_TIMEOUT_MS))
+                .submit().reply().toCompletableFuture();
+            var wakeWait = new FutureTask<>(() ->
+                clientPoller.wait(new PollEvents(1),
+                    Duration.ofNanos(Math.max(0, deadline - System.nanoTime()))));
+            Thread.ofPlatform().daemon().start(wakeWait);
+            try (Received received = new Received()) {
+                TestSupport.awaitCondition(() -> server.recv(received, RecvFlags.DONT_WAIT));
+                assertEquals("wake", received.firstPart().toUtf8String());
+                assertTrue(completed.await(Math.max(0, deadline - System.nanoTime()),
+                    TimeUnit.NANOSECONDS),
+                    "public POLLIN|POLLCOMPLETION poller did not dispatch request callback");
+                received.reply().message(received.firstPart()).submit();
             }
-            assertTrue(completed.await(0, TimeUnit.MILLISECONDS),
-                "public POLLIN|POLLCOMPLETION poller did not dispatch request callback");
             assertNull(callbackFailure.get(), "request callback raised");
+            assertEquals(1, wakeWait.get(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS));
+            Message.closeAll(wakeReply.get(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS));
+            clientPoller.close();
             assertEquals("completion-reply",
                 new String(replyPayload.get(), java.nio.charset.StandardCharsets.UTF_8));
         }
@@ -308,6 +351,7 @@ public class SocketPollingContractTest {
             assertEquals(ConfigResult.INVALID_ARGUMENT, failure.getResult());
         }
     }
+
 
     @Test
     public void pollerCapacityLeavesRemainingReadySource() {

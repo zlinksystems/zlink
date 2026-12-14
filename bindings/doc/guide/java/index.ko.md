@@ -154,10 +154,16 @@ Request는 reply까지 blocking하는 `submit_sync()`과 socket completion queue
 `CompletionStage<List<Message>>`를 반환하는 `submit()`을 제공합니다. Reply는 terminal
 결과이며 별도 DATA receive가 아닙니다.
 
-Core가 pre-admission operation을 접수한 뒤 retry를 소유하므로 caller retry queue를 만들거나
-payload를 재전송하지 않습니다. 공용 native `ZLINK_OPT_PENDING_MAX_MSGS/BYTES` 제한은 pending
-SEND와 REQUEST에 함께 적용되고 send 전용 pending 이름은 없습니다. Completion은 local
-admission일 뿐 peer delivery나 application acknowledgement가 아닙니다.
+Core는 admission 전에 payload를 보관하지 않습니다. Submit이 대기 토큰과 함께 `BACKPRESSURED`로
+돌아오면 binding이 payload를 보관했다가 WRITABLE 뒤 같은 operation을 다시 제출하므로, caller
+retry queue를 만들거나 같은 payload를 다시 submit하지 않습니다. `ZLINK_OPT_PENDING_MAX_MSGS/BYTES`는
+ABI 호환을 위해 set한 값을 저장할 뿐 어떤 pending도 제한하지 않습니다. Completion은 local
+admission을 뜻할 뿐 peer delivery나 application acknowledgement가 아닙니다.
+
+Binding은 비동기 제출이 보관하는 상태의 총량에 따로 상한을 두지 않습니다. 동시에 진행 중인 제출 수는 Core가 socket당 정한 completion
+reservation까지이며, 차면 새 제출은 기다리지 않고 바로 실패합니다. Core에서 끝났지만 아직 꺼내지 않은 결과(`CompletionStage`)와 느린 후속 처리를
+기다리는 완료는 그 한도에 들지 않고 소비하거나 버릴 때까지 메모리에 남습니다. 메모리 상한이 필요하면 이전 제출의 admission(`admitted()`)을 기다려 제출 속도를
+맞춥니다. 계약: [Submit 결과 투영](../../spec/README.ko.md#submit-결과-투영).
 
 Java Future/coroutine 취소는 language waiter의 대기를 멈출 수 있습니다. Core submit 전에는
 Core를 호출하지 않고 중단하지만, Core가 payload를 접수한 뒤에는 admission이나 request가
@@ -169,6 +175,16 @@ public poller가 socket의 `PollEventFlags.POLLCOMPLETION` owner이면 blocking 
 CompletionStage가 남아 있는 동안 다른 thread가 `wait()` loop를 계속 실행해야 합니다.
 `wait()`가 native completion을 drain해 Java state를 settle/cleanup하므로 같은 thread에서
 wait 사이에 blocking terminal을 호출하면 진행이 멈출 수 있습니다.
+
+socket이 열려 있는 동안 public poller가 drain한 완료에 미리 등록한 비-async 후속
+코드(예: `whenComplete`, `thenApply`)는 poller의 `wait()` 스레드 밖에서 해당
+socket의 completion strand를 통해 `ForkJoinPool.commonPool()`에서 차례로
+실행됩니다. 서로 다른 socket의 strand는 병렬로 실행될 수 있습니다. poller owner가
+없으면 `submit_sync()` 같은 blocking terminal은 호출자 스레드에서 바로 완료합니다.
+close가 반환할 때 실행 중인 후속 코드 뒤에 완료 항목이 대기 중이면, 해당 strand의
+실행자가 남은 항목을 각각 정확히 한 번 완료합니다. close 뒤 늦은 drain은 실행 중인
+strand에 목록을 붙인 뒤 바로 반환합니다. 닫힌 strand에 실행자가 없으면 drain을 부른
+스레드가 그 자리에서 완료하며, 이 스레드는 poller의 `wait()` 스레드일 수 있습니다.
 
 직접 `recv(..., RecvFlags.NONE)`를 호출하면 현재 Java thread가 native recv에서
 대기합니다. 이 표면은 low-level socket API입니다. 많은 session이나 handler를 처리하는

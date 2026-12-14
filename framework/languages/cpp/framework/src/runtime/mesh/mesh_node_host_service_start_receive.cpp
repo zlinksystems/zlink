@@ -162,7 +162,8 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
               [&] (const host::ready_record_t &owner, host::receive_record_t &record,
                    std::vector<zlink::message_t> parts, application_job_queue_t::permit_t permit) {
                   record.received_at = std::chrono::system_clock::now ();
-                  trace_mesh_application ("callback", record, parts.size ());
+                  trace_mesh_application ("callback", record, parts.size (), {},
+                                          host._dispatch_options);
                   detail::spot_node_runtime_t spot_runtime (registration->spot_state);
                   const bool transfer_dispatch =
                     owner.owner_kind == host::owner_kind_t::actor

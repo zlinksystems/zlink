@@ -5,6 +5,7 @@
 
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/dispatch/receive_batch_budget.hpp"
 #include "runtime/execution/serial_application_record.hpp"
@@ -22,7 +23,6 @@
 #include <cassert>
 #include <exception>
 #include <functional>
-#include <iostream>
 #include <runtime/locations/location_repository.hpp>
 #include <service_wire_codec_application.hpp>
 #include <service_wire_constants.hpp>
@@ -91,7 +91,8 @@ std::pair<std::uint32_t, std::uint32_t> stateful_failure_pair (stateful::statefu
 
 void trace_mesh_host_enabled (std::string_view stage, std::string_view detail)
 {
-    std::cerr << "zlink mesh-host stage=" << stage << " " << detail << '\n';
+    ::zlink::framework::detail::format_diagnostic_stderr (
+      [&] (std::ostream &line) { line << "zlink mesh-host stage=" << stage << " " << detail; });
 }
 
 bool is_actor_application (record_kind_t kind)
@@ -572,7 +573,8 @@ void public_host_runtime_t::configure_bound_session_operations (
     _lifecycle_configuration_lane.run_sync ([&] {
         if (_started)
             throw std::logic_error ("bound Session operations must be configured before start");
-        _bound_session_operations = std::move (operations);
+        _bound_session_operations =
+          std::make_shared<const bound_session_operations_t> (std::move (operations));
     });
 }
 
@@ -785,47 +787,30 @@ stateful::stream_session_registry_t &public_host_runtime_t::sessions () noexcept
     return _sessions;
 }
 
-task_t<bool> public_host_runtime_t::dispatch_bound_session_send (
-  const mesh::service_mailbox_record_t &mailbox_record)
+task_t<bool>
+public_host_runtime_t::dispatch_bound_session_send (mesh::service_mailbox_record_t &mailbox_record)
 {
-    if (mailbox_record.parts ().size () != 2)
+    handler_entry_t entry (std::exchange (mailbox_record.before_application_handler, {}),
+                           mailbox_record.application_permit
+                             ? std::move (*mailbox_record.application_permit)
+                             : application_job_queue_t::permit_t{});
+    auto *push = mailbox_record.application.bound_session_push ();
+    if (!push)
         co_return false;
-    const auto record = protocol::decode_bound_session_send (
-      protocol::message_bytes (mailbox_record.parts ().front ()));
-    if (mailbox_record.source_routing_id != record.actor.target_node_routing_id
-        || mailbox_record.source_node_generation == 0
-        || mailbox_record.source_node_generation != record.actor.target_node_generation)
-        co_return false;
-    bound_session_operations_t operations;
-    _lifecycle_configuration_lane.run_sync ([&] { operations = _bound_session_operations; });
-    if (!operations.capture_send && !operations.send)
-        co_return false;
-    const auto application = protocol::decode_application_payload (
-      protocol::message_bytes (mailbox_record.parts ().back ()), capture_flow ());
-    auto parts = protocol::decode_application_parts (application);
-    bound_session_operations_t::delivery_capability_t delivery;
-    std::optional<task_t<stateful::stateful_error_t>> submitted;
-    const auto admitted = _sessions.capture_outbound (
+    const auto &record = push->head;
+    auto operations =
+      _lifecycle_configuration_lane.run_sync ([&] { return _bound_session_operations; });
+    const auto submitted = co_await _sessions.submit_outbound (
       record.actor.actor_id, record.actor.object_generation, record.expected_binding_generation,
-      [&] {
-          if (operations.capture_send) {
-              auto capability = operations.capture_send (record);
-              if (!capability)
-                  return false;
-              delivery = std::move (*capability);
-          } else {
-              delivery = [operations, record] (std::vector<zlink::message_t> payload) {
-                  return task_t<stateful::stateful_error_t> (
-                    result_t<stateful::stateful_error_t>::success (
-                      operations.send (record, std::move (payload))));
-              };
-          }
-          submitted.emplace (delivery (std::move (parts)));
-          return true;
+      _options.mesh.dispatch, [&] (const stateful::stream_binding_t &binding, auto *reason) {
+          entry ();
+          if (operations)
+              return operations->send (record, binding, mailbox_record.take_bound_session_frame (),
+                                       reason);
+          return task_t<void> (detail::boundary_failure<void> (
+            detail::boundary_error_t::disconnected, "Session writer is not configured"));
       });
-    if (admitted != stateful::stateful_error_t::none)
-        co_return false;
-    co_return (co_await *submitted) == stateful::stateful_error_t::none;
+    co_return static_cast<bool> (submitted);
 }
 
 task_t<std::size_t>
@@ -1165,6 +1150,7 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
                 accepted = std::make_shared<runtime::serial_application_record_t> ();
                 accepted->admission = std::move (previous->admission);
                 accepted->native_reply = std::move (previous->native_reply);
+                accepted->actor_handoff_identity = std::move (previous->actor_handoff_identity);
                 previous->admission.reservation
                   .emplace<serial_application_admission_t::initial_t> ();
             } else if (!accepted) {
@@ -1908,9 +1894,6 @@ public_host_runtime_t::dispatch_application_claim (
             if (mailbox_record.parts ().size () != 2)
                 throw protocol::service_wire_error_t ("application wire requires two parts");
             if (wire.kind == protocol::command::boundSessionSend) {
-                // The outbound stream delivery is a transport handoff, not an application handler.
-                mailbox_record.before_application_handler = {};
-                mailbox_record.application_permit.reset ();
                 const auto deliver =
                   [] (std::shared_ptr<public_host_runtime_t> self,
                       std::shared_ptr<application_claim_batch_t> batch, task_t<bool> delivery,

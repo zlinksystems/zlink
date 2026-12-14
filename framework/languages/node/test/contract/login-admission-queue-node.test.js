@@ -6,6 +6,7 @@ const {
   ZLinkAuthenticationAdmission
 } = require('../../packages/framework/dist/runtime/streams/authentication-admission');
 const streamProtocol = require('../../packages/framework/dist/runtime/streams/protocol');
+const wire = require('@zlink-systems/stream-wire');
 const { ZLinkStreamMessageKind } = streamProtocol;
 
 const key = Buffer.alloc(32, 1).toString('base64url');
@@ -135,11 +136,13 @@ for (const { name, given, steps } of fixture.nodeScenarios) {
         if (expect.errorCode !== undefined) {
           const frame = streamProtocol.decodeStreamFrame(sent.at(-1).bytes);
           const header = streamProtocol.decodeStreamHeader(frame.header);
+          const control = wire.decodeStreamWireHeader(frame.header);
           assert.equal(header.kind, ZLinkStreamMessageKind.Error);
           assert.equal(
-            header.metadata.get('$zlink.admission.queueRequired'),
+            control.metadata.get('$zlink.admission.queueRequired'),
             expect.metadata?.['$zlink.admission.queueRequired']
           );
+          assert.equal(header.metadata.get('$zlink.admission.queueRequired'), undefined);
           assert.equal(JSON.parse(Buffer.from(frame.payload).toString()).code, expect.errorCode);
         }
         if (expect.admitPermitRequests !== undefined)

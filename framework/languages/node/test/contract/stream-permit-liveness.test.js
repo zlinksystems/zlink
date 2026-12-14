@@ -38,6 +38,60 @@ const key = path.resolve(__dirname, '../fixtures/tls/server-key.pem');
 const transports = ['tcp', 'tls', 'ws', 'wss', 'inproc'];
 if (zlink.has('ipc')) transports.push('ipc');
 
+test('an INPROC STREAM Session receives its ConnectionReady from Core', async (t) => {
+  const factory = new ZLinkNodeBackendAdapterFactory();
+  const context = factory.createChannelAdapter().createContext();
+  const adapter = factory.createStreamAdapter();
+  const socket = adapter.createStreamSocket(context);
+  const monitor = factory.createMonitoringAdapter().openSocketMonitor(socket);
+  const ready = [];
+  const connected = new Set();
+  const packets = [];
+  const errors = [];
+  monitor.onEvent((event) => ready.push(event));
+  socket.bind('inproc://stream-core-ready');
+  const runtime = new ZLinkStreamSessionNodeRuntime({
+    socket,
+    monitor,
+    readablePoller: adapter.createReadablePoller(socket),
+    createPacket: () => adapter.createStreamPacket(),
+    applicationJobQueue: new ApplicationJobQueue(resolveApplicationJobQueueConfiguration()),
+    onError: (error) => errors.push(error.message),
+    sessionFactory(sessionContext) {
+      const rid = sessionContext.sessionId;
+      return {
+        context: sessionContext,
+        onConnected() { connected.add(rid); },
+        onDispatch() { packets.push({ rid, connected: connected.has(rid) }); }
+      };
+    }
+  });
+  const peer = await openPeer(socket.lastEndpoint, 'inproc', context.nativeInstance);
+  t.after(async () => {
+    await runtime.dispose();
+    await monitor.dispose();
+    await peer.close();
+    await socket.dispose();
+    await context.dispose();
+  });
+  runtime.start();
+  await peer.send(encode(
+    'core-ready',
+    connector.ZlinkStreamMessageKind.Send,
+    connector.ZlinkStreamCodec.Json,
+    Buffer.from('null')
+  ));
+  await until(() => packets.length > 0 || errors.length > 0, 'INPROC Session dispatch from Core Ready');
+  assert.deepEqual(errors, []);
+  assert.equal(packets.length, 1);
+  const [{ rid, connected: connectedBeforePacket }] = packets;
+  assert.equal(connectedBeforePacket, true);
+  assert.ok(ready.some((event) => event.readyEdge && event.routingId?.toHex() === rid),
+    `Packet RID ${rid}; Ready: ${JSON.stringify(ready.filter((event) => event.readyEdge).map(
+      ({ routingId, localAddr, remoteAddr }) => ({ rid: routingId?.toHex(), localAddr, remoteAddr })
+    ))}`);
+});
+
 for (const transport of transports) {
   for (const [name, hold, reason] of [
     ['unsaturated', 0],
@@ -61,9 +115,11 @@ for (const transport of transports) {
       const socket = adapter.createStreamSocket(context);
       let tempDir;
       let runtime;
+      let monitor;
       const peers = [];
       t.after(async () => {
         await runtime?.dispose();
+        await monitor?.dispose();
         for (const peer of peers) await peer.close();
         await socket.dispose();
         await context.dispose();
@@ -87,8 +143,11 @@ for (const transport of transports) {
         await submit(rid, message);
         captures.push({ rid: rid.toHex(), name: header.name, at, reason: frame.payload[1] });
       });
+      // Core reports one ConnectionReady edge per INPROC STREAM peer.
+      monitor = factory.createMonitoringAdapter().openSocketMonitor(socket);
       runtime = new ZLinkStreamSessionNodeRuntime({
         socket,
+        monitor,
         readablePoller: adapter.createReadablePoller(socket),
         createPacket: () => adapter.createStreamPacket(),
         applicationJobQueue: queue,
@@ -130,7 +189,6 @@ for (const transport of transports) {
           `initial application frame on ${tag}`
         );
         const rid = sessions.get(tag);
-        runtime.markConnected(rid);
         await clock.flush();
         return { peer, rid };
       }

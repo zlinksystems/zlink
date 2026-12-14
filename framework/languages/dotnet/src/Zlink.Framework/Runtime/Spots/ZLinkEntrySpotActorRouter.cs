@@ -241,7 +241,8 @@ internal sealed class ZLinkEntrySpotActorRouter(ZLinkFrameworkRuntime runtime)
         IZLinkActor actor,
         ZLinkMessage createRequest,
         RoutingId? targetNodeRid,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool durableCreation
     )
     {
         foreach (var node in state.SpotNodes.Values)
@@ -256,7 +257,13 @@ internal sealed class ZLinkEntrySpotActorRouter(ZLinkFrameworkRuntime runtime)
                 continue;
 
             return await activation
-                .InvokeActorCreateAsync(descriptor, actor, createRequest, cancellationToken)
+                .InvokeActorCreateAsync(
+                    descriptor,
+                    actor,
+                    createRequest,
+                    cancellationToken,
+                    durableCreation
+                )
                 .ConfigureAwait(false);
         }
 
