@@ -14,10 +14,7 @@ import systems.zlink.contracts.errors.CloseResult;
 import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.contracts.eventing.MonitorEventType;
-import systems.zlink.contracts.eventing.PollEvents;
-import systems.zlink.contracts.eventing.PollSourceKind;
 import systems.zlink.contracts.eventing.Poller;
-import systems.zlink.internal.ContractAccess;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.SendOperation;
 import systems.zlink.contracts.messaging.SendSubmitOperation;
@@ -591,12 +588,12 @@ final class ZLinkStreamEgressAdmissionOrderTest {
     }
 
     @Test
-    void closeWaitsForFirstBoundReturnAndAllowsReceive() throws Exception {
+    void closeWaitsForFirstBoundReturnWithoutReaderDeadlock() throws Exception {
         exerciseCloseDuringFirstCall(false);
     }
 
     @Test
-    void closeWaitsForSyncSendReturnAndAllowsReceive() throws Exception {
+    void closeWaitsForSyncSendReturnWithoutReaderDeadlock() throws Exception {
         exerciseCloseDuringFirstCall(true);
     }
 
@@ -742,35 +739,9 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                                     });
             var nativePoller = Zlink.createPoller();
             var timer = Zlink.createTimer();
-            var ownerWake = new AtomicReference<PollEvents>();
-            var batchedPoller =
-                    (Poller) Proxy.newProxyInstance(
-                            Poller.class.getClassLoader(),
-                            new Class<?>[] {Poller.class},
-                            (proxy, method, arguments) -> {
-                                try {
-                                    Object result = method.invoke(nativePoller, arguments);
-                                    if (method.getName().equals("wait")) {
-                                        var wake = ownerWake.getAndSet(null);
-                                        if (wake != null) {
-                                            int count = (int) result;
-                                            assertEquals(1, count);
-                                            var events = (PollEvents) arguments[0];
-                                            ContractAccess.pollEventsMarkEvent(
-                                                    events, count, wake.sourceKind(0).value(),
-                                                    wake.slot(0), wake.revents(0), wake.fd(0));
-                                            ContractAccess.pollEventsMarkReadyCount(events, count + 1);
-                                            return count + 1;
-                                        }
-                                    }
-                                    return result;
-                                } catch (InvocationTargetException failure) {
-                                    throw failure.getCause();
-                                }
-                            });
             var receivePoller =
                     new ZLinkJavaSocketReceivePoller(
-                            nativeSocket, true, false, () -> batchedPoller, () -> timer);
+                            nativeSocket, true, false, () -> nativePoller, () -> timer);
             try (var stream =
                     new ZLinkJavaStreamSocket(
                             instrumented,
@@ -809,36 +780,26 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                     CompletableFuture<Void> close = null;
                     try {
                         firstEntered.get(5, TimeUnit.SECONDS);
-                        try (var laterPeer = new Socket(endpoint.getHost(), endpoint.getPort())) {
-                            var laterRid = peers.poll(5, TimeUnit.SECONDS);
-                            assertNotNull(laterRid);
-                            // Stage the native timer and packet separately, then hand both
-                            // readiness bits to the same reader that the runtime uses.
-                            stream.wakeReceive();
-                            var wake = new PollEvents(2);
-                            assertEquals(1, nativePoller.wait(wake, Duration.ofSeconds(5)));
-                            assertEquals(PollSourceKind.TIMER, wake.sourceKind(0));
-                            assertTrue(nativePoller.remove(timer));
-                            laterPeer.getOutputStream()
-                                    .write(ZLinkStreamFrameCodec.encode(
-                                            ZLinkStreamHeader.HEARTBEAT_PING, new byte[0]));
-                            assertTrue(receivePoller.waitForReadable(Duration.ofSeconds(5)));
-                            ownerWake.set(wake);
-                            captureCloseTurn.set(true);
-                            close = CompletableFuture.runAsync(stream::close, Thread::startVirtualThread);
-                            var closeTurn = executorEvents.poll(5, TimeUnit.SECONDS);
-                            assertInstanceOf(Runnable.class, closeTurn, "close entered Core too early");
-                            ((Runnable) closeTurn).run();
-                            assertFalse(close.isDone());
-                            try (var afterSnapshot = new Socket(endpoint.getHost(), endpoint.getPort())) {
-                                assertNotNull(peers.poll(5, TimeUnit.SECONDS));
-                            }
-                            awaitReceivedPing(stream, laterRid);
-                        }
+                        // Arm an owner wake before close holds the socket turn. Wake consumption
+                        // stays on the state lane (ZLinkJavaSocketReceivePoller contract), so the
+                        // reader waits for close instead of mutating poller state beside it.
+                        stream.wakeReceive();
+                        captureCloseTurn.set(true);
+                        close = CompletableFuture.runAsync(stream::close, Thread::startVirtualThread);
+                        var closeTurn = executorEvents.poll(5, TimeUnit.SECONDS);
+                        assertInstanceOf(Runnable.class, closeTurn, "close entered Core too early");
+                        var reader =
+                                CompletableFuture.supplyAsync(
+                                        () -> stream.waitForReadable(Duration.ofSeconds(5)),
+                                        Thread::startVirtualThread);
+                        ((Runnable) closeTurn).run();
+                        assertFalse(close.isDone(), "close completed before the first call returned");
                         var later = stream.sendAsync(rid, data("later", 0), List.of(payload));
                         releaseFirst.complete(null);
                         // The private close turn can finish on the infrastructure executor.
                         close.get(5, TimeUnit.SECONDS);
+                        // No deadlock: once close completes, the reader leaves its turn wait.
+                        reader.get(5, TimeUnit.SECONDS);
                         assertTerminated(later);
                         if (sync) {
                             assertEquals(Boolean.TRUE, first.get(5, TimeUnit.SECONDS));
@@ -847,12 +808,8 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                         }
                         assertEquals(
                                 sync
-                                        ? List.of("receive", "returned", "close")
-                                        : List.of(
-                                                ZLinkStreamActorControl.BOUND,
-                                                "receive",
-                                                "returned",
-                                                "close"),
+                                        ? List.of("returned", "close")
+                                        : List.of(ZLinkStreamActorControl.BOUND, "returned", "close"),
                                 observed);
                     } finally {
                         releaseFirst.complete(null);
@@ -896,25 +853,6 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                                 if (submit) observed.add("returned");
                             }
                         });
-    }
-
-    private static void awaitReceivedPing(ZLinkJavaStreamSocket stream, RoutingId rid)
-            throws Exception {
-        CompletableFuture.runAsync(
-                        () -> {
-                            assertTrue(stream.waitForReceive(), "heartbeat must be readable");
-                            try (var packet = stream.recv()) {
-                                assertNotNull(packet);
-                                assertEquals(rid, packet.routingId().orElseThrow());
-                                assertEquals(
-                                        ZLinkStreamHeader.HEARTBEAT_PING.name(),
-                                        ZLinkStreamHeaderCodec.decodeOrPlain(
-                                                        packet.header().toByteArray())
-                                                .name());
-                            }
-                        },
-                        Thread::startVirtualThread)
-                .get(5, TimeUnit.SECONDS);
     }
 
     private static void assertTerminated(CompletionStage<?> stage) {

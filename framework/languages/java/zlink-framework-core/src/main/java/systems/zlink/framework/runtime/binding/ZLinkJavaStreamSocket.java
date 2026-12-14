@@ -306,9 +306,17 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
     @Override
     public boolean waitForReadable(Duration timeout) {
-        // Wake consumption belongs to the reader and shares the poller's close boundary.
-        // A suspended socket close can hold its turn while the reader consumes ready events.
-        return receivePoller.waitForReadable(timeout);
+        int ready = receivePoller.waitForOwnerReady(timeout);
+        if ((ready & ZLinkJavaSocketReceivePoller.OWNER_WAKE) != 0) {
+            inStateLane(
+                    () -> {
+                        if (!closed.get()) {
+                            receivePoller.consumeOwnerWake();
+                        }
+                        return null;
+                    });
+        }
+        return (ready & ZLinkJavaSocketReceivePoller.READABLE) != 0;
     }
 
     @Override
