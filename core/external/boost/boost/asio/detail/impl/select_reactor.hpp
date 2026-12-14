@@ -29,6 +29,10 @@
 # include <boost/asio/detail/scheduler.hpp>
 #endif // defined(BOOST_ASIO_HAS_IOCP)
 
+#if defined(ZLINK_CASE9_DIAG)
+# include <boost/asio/detail/handler_tracking.hpp>
+#endif
+
 #include <boost/asio/detail/push_options.hpp>
 
 namespace boost {
@@ -70,7 +74,12 @@ void select_reactor::schedule_timer(timer_queue<Time_Traits>& queue,
   bool earliest = queue.enqueue_timer(time, timer, op);
   scheduler_.work_started();
   if (earliest)
+  {
+#if defined(ZLINK_CASE9_DIAG)
+    ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::reactor_interrupt);
+#endif
     interrupter_.interrupt();
+  }
 }
 
 template <typename Time_Traits>

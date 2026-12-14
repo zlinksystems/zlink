@@ -38,6 +38,10 @@
 # include <boost/asio/detail/scheduler.hpp>
 #endif // defined(BOOST_ASIO_HAS_IOCP)
 
+#if defined(ZLINK_CASE9_DIAG)
+# include <boost/asio/detail/handler_tracking.hpp>
+#endif
+
 #include <boost/asio/detail/push_options.hpp>
 
 namespace boost {
@@ -93,7 +97,12 @@ void select_reactor::shutdown()
 #if defined(BOOST_ASIO_HAS_IOCP)
   stop_thread_ = true;
   if (thread_)
+  {
+#if defined(ZLINK_CASE9_DIAG)
+    ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::reactor_interrupt);
+#endif
     interrupter_.interrupt();
+  }
 #endif // defined(BOOST_ASIO_HAS_IOCP)
   lock.unlock();
 
@@ -151,6 +160,9 @@ int select_reactor::register_internal_descriptor(
   boost::asio::detail::mutex::scoped_lock lock(mutex_);
 
   op_queue_[op_type].enqueue_operation(descriptor, op);
+#if defined(ZLINK_CASE9_DIAG)
+  ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::reactor_interrupt);
+#endif
   interrupter_.interrupt();
 
   return 0;
@@ -185,7 +197,12 @@ void select_reactor::start_op(int op_type, socket_type descriptor,
   bool first = op_queue_[op_type].enqueue_operation(descriptor, op);
   scheduler_.work_started();
   if (first)
+  {
+#if defined(ZLINK_CASE9_DIAG)
+    ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::reactor_interrupt);
+#endif
     interrupter_.interrupt();
+  }
 }
 
 void select_reactor::cancel_ops(socket_type descriptor,
@@ -205,7 +222,12 @@ void select_reactor::cancel_ops_by_key(socket_type descriptor,
       descriptor, ops, cancellation_key, boost::asio::error::operation_aborted);
   scheduler_.post_deferred_completions(ops);
   if (need_interrupt)
+  {
+#if defined(ZLINK_CASE9_DIAG)
+    ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::reactor_interrupt);
+#endif
     interrupter_.interrupt();
+  }
 }
 
 void select_reactor::deregister_descriptor(socket_type descriptor,
@@ -282,10 +304,17 @@ void select_reactor::run(long usec, op_queue<operation>& ops)
   boost::system::error_code ec;
   int retval = socket_ops::select(static_cast<int>(max_fd + 1),
       fd_sets_[read_op], fd_sets_[write_op], fd_sets_[except_op], tv, ec);
+#if defined(ZLINK_CASE9_DIAG)
+  ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::reactor_wait,
+      retval > 0 ? retval : 0, retval);
+#endif
 
   // Reset the interrupter.
   if (retval > 0 && fd_sets_[read_op].is_set(interrupter_.read_descriptor()))
   {
+#if defined(ZLINK_CASE9_DIAG)
+    ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::reactor_reset);
+#endif
     if (!interrupter_.reset())
     {
       lock.lock();
@@ -320,6 +349,9 @@ void select_reactor::run(long usec, op_queue<operation>& ops)
 
 void select_reactor::interrupt()
 {
+#if defined(ZLINK_CASE9_DIAG)
+  ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::reactor_interrupt);
+#endif
   interrupter_.interrupt();
 }
 
@@ -397,7 +429,12 @@ void select_reactor::cancel_ops_unlocked(socket_type descriptor,
         descriptor, ops, ec) || need_interrupt;
   scheduler_.post_deferred_completions(ops);
   if (need_interrupt)
+  {
+#if defined(ZLINK_CASE9_DIAG)
+    ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::reactor_interrupt);
+#endif
     interrupter_.interrupt();
+  }
 }
 
 } // namespace detail

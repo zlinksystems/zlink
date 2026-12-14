@@ -25,6 +25,10 @@
 #include <boost/asio/detail/throw_error.hpp>
 #include <boost/asio/error.hpp>
 
+#if defined(ZLINK_CASE9_DIAG)
+# include <boost/asio/detail/handler_tracking.hpp>
+#endif
+
 #if defined(__NetBSD__)
 # include <sys/param.h>
 #endif
@@ -57,6 +61,9 @@ kqueue_reactor::kqueue_reactor(boost::asio::execution_context& ctx)
   struct kevent events[1];
   BOOST_ASIO_KQUEUE_EV_SET(&events[0], interrupter_.read_descriptor(),
       EVFILT_READ, EV_ADD, 0, 0, &interrupter_);
+#if defined(ZLINK_CASE9_DIAG)
+  ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::kevent_change);
+#endif
   if (::kevent(kqueue_fd_, events, 1, 0, 0, 0) == -1)
   {
     boost::system::error_code error(errno,
@@ -105,6 +112,9 @@ void kqueue_reactor::notify_fork(
     struct kevent events[2];
     BOOST_ASIO_KQUEUE_EV_SET(&events[0], interrupter_.read_descriptor(),
         EVFILT_READ, EV_ADD, 0, 0, &interrupter_);
+#if defined(ZLINK_CASE9_DIAG)
+    ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::kevent_change);
+#endif
     if (::kevent(kqueue_fd_, events, 1, 0, 0, 0) == -1)
     {
       boost::system::error_code ec(errno,
@@ -123,6 +133,9 @@ void kqueue_reactor::notify_fork(
             EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, state);
         BOOST_ASIO_KQUEUE_EV_SET(&events[1], state->descriptor_,
             EVFILT_WRITE, EV_ADD | EV_CLEAR, 0, 0, state);
+#if defined(ZLINK_CASE9_DIAG)
+        ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::kevent_change);
+#endif
         if (::kevent(kqueue_fd_, events, state->num_kevents_, 0, 0, 0) == -1)
         {
           boost::system::error_code ec(errno,
@@ -177,6 +190,9 @@ int kqueue_reactor::register_internal_descriptor(
   struct kevent events[1];
   BOOST_ASIO_KQUEUE_EV_SET(&events[0], descriptor, EVFILT_READ,
       EV_ADD | EV_CLEAR, 0, 0, descriptor_data);
+#if defined(ZLINK_CASE9_DIAG)
+  ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::kevent_change);
+#endif
   if (::kevent(kqueue_fd_, events, 1, 0, 0, 0) == -1)
     return errno;
 
@@ -241,6 +257,9 @@ void kqueue_reactor::start_op(int op_type, socket_type descriptor,
             EV_ADD | EV_CLEAR, 0, 0, descriptor_data);
         BOOST_ASIO_KQUEUE_EV_SET(&events[1], descriptor, EVFILT_WRITE,
             EV_ADD | EV_CLEAR, 0, 0, descriptor_data);
+#if defined(ZLINK_CASE9_DIAG)
+        ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::kevent_change);
+#endif
         if (::kevent(kqueue_fd_, events, num_kevents[op_type], 0, 0, 0) != -1)
         {
           descriptor_data->num_kevents_ = num_kevents[op_type];
@@ -264,6 +283,9 @@ void kqueue_reactor::start_op(int op_type, socket_type descriptor,
           EV_ADD | EV_CLEAR, 0, 0, descriptor_data);
       BOOST_ASIO_KQUEUE_EV_SET(&events[1], descriptor, EVFILT_WRITE,
           EV_ADD | EV_CLEAR, 0, 0, descriptor_data);
+#if defined(ZLINK_CASE9_DIAG)
+      ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::kevent_change);
+#endif
       ::kevent(kqueue_fd_, events, descriptor_data->num_kevents_, 0, 0, 0);
     }
   }
@@ -347,6 +369,9 @@ void kqueue_reactor::deregister_descriptor(socket_type descriptor,
           EVFILT_READ, EV_DELETE, 0, 0, 0);
       BOOST_ASIO_KQUEUE_EV_SET(&events[1], descriptor,
           EVFILT_WRITE, EV_DELETE, 0, 0, 0);
+#if defined(ZLINK_CASE9_DIAG)
+      ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::kevent_change);
+#endif
       ::kevent(kqueue_fd_, events, descriptor_data->num_kevents_, 0, 0, 0);
     }
 
@@ -398,6 +423,9 @@ void kqueue_reactor::deregister_internal_descriptor(socket_type descriptor,
         EVFILT_READ, EV_DELETE, 0, 0, 0);
     BOOST_ASIO_KQUEUE_EV_SET(&events[1], descriptor,
         EVFILT_WRITE, EV_DELETE, 0, 0, 0);
+#if defined(ZLINK_CASE9_DIAG)
+    ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::kevent_change);
+#endif
     ::kevent(kqueue_fd_, events, descriptor_data->num_kevents_, 0, 0, 0);
 
     op_queue<operation> ops;
@@ -447,6 +475,10 @@ void kqueue_reactor::run(long usec, op_queue<operation>& ops)
   // Block on the kqueue descriptor.
   struct kevent events[128];
   int num_events = kevent(kqueue_fd_, 0, 0, events, 128, timeout);
+#if defined(ZLINK_CASE9_DIAG)
+  ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::reactor_wait,
+      num_events > 0 ? num_events : 0, num_events);
+#endif
 
 #if defined(BOOST_ASIO_ENABLE_HANDLER_TRACKING)
   // Trace the waiting events.
@@ -479,6 +511,9 @@ void kqueue_reactor::run(long usec, op_queue<operation>& ops)
     void* ptr = reinterpret_cast<void*>(events[i].udata);
     if (ptr == &interrupter_)
     {
+#if defined(ZLINK_CASE9_DIAG)
+      ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::reactor_reset);
+#endif
       interrupter_.reset();
     }
     else
@@ -497,6 +532,9 @@ void kqueue_reactor::run(long usec, op_queue<operation>& ops)
         struct kevent delete_events[1];
         BOOST_ASIO_KQUEUE_EV_SET(&delete_events[0],
             descriptor_data->descriptor_, EVFILT_WRITE, EV_DELETE, 0, 0, 0);
+#if defined(ZLINK_CASE9_DIAG)
+        ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::kevent_change);
+#endif
         ::kevent(kqueue_fd_, delete_events, 1, 0, 0, 0);
         descriptor_data->num_kevents_ = 1;
       }
@@ -545,6 +583,9 @@ void kqueue_reactor::run(long usec, op_queue<operation>& ops)
 
 void kqueue_reactor::interrupt()
 {
+#if defined(ZLINK_CASE9_DIAG)
+  ::zlink::case9_diag::record_owner(&context(), ::zlink::case9_diag::event_t::reactor_interrupt);
+#endif
   interrupter_.interrupt();
 }
 
