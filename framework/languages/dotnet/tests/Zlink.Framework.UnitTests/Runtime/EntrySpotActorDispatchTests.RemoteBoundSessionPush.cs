@@ -996,6 +996,36 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
+    public async Task Bound_push_rejects_retained_native_binding_without_a_current_actor_ref()
+    {
+        var node = new CapturingSpotNode();
+        var (runtime, actor) = await CreateStartedRuntimeAsync(node);
+        try
+        {
+            var bound = CreateNativeBoundSession(runtime, actor);
+            Assert.True(runtime.TryGetActorState(actor.ActorId, out var state));
+            Assert.True(state.TryGetBoundSession(out var binding));
+            Assert.Equal(actor, state.NativeActorRef);
+
+            await state.PrepareForTransferredActivationAsync(CancellationToken.None);
+
+            Assert.Null(state.NativeActorRef);
+            Assert.True(state.TryGetBoundSession(out var retained));
+            Assert.Equal(binding.BindingToken, retained.BindingToken);
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                bound.Send(new ProbeRouteMessage("native-actor-ref-missing")).Async().AsTask()
+            );
+            Assert.Equal(0, node.BoundSessionSendAttempts);
+            Assert.Empty(node.BoundSessionReplies);
+            Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, failure.Kind);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task Bound_push_completes_unavailable_when_core_cannot_find_its_target()
     {
         var node = new CapturingSpotNode

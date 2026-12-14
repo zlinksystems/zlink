@@ -941,20 +941,24 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                         "A native Actor bound-session send does not support unreliable delivery.",
                         ZLinkRetryAdvice.DoNotRetry
                     );
-                if (state.NativeActorRef is { } nativeActorRef)
-                {
-                    var submitted = await SendNativeBoundSessionAsync(
-                            node,
-                            nativeActorRef,
-                            session.BindingGeneration,
-                            parts,
-                            cancellationToken
-                        )
-                        .ConfigureAwait(false);
-                    // Native NotFound can also mean the selected target route was lost.
-                    if (submitted.Status != ZLinkOneWaySubmitStatus.TargetNotFound)
-                        return submitted;
-                }
+                var nativeActorRef =
+                    state.NativeActorRef
+                    ?? throw Error(
+                        state.BoundSessionPushFailure(),
+                        $"Actor '{actorId}' has no current native bound session.",
+                        ZLinkRetryAdvice.RetryAfterBackoff
+                    );
+                var submitted = await SendNativeBoundSessionAsync(
+                        node,
+                        nativeActorRef,
+                        session.BindingGeneration,
+                        parts,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                // Native NotFound can also mean the selected target route was lost.
+                if (submitted.Status != ZLinkOneWaySubmitStatus.TargetNotFound)
+                    return submitted;
             }
 
             TraceRejectedSessionPush(actorId, session.SessionNodeRid, admission);

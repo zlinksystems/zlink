@@ -1266,8 +1266,8 @@ internal sealed class ZLinkActorRuntimeState(
             return (failure.HasValue ? null : route, failure.GetValueOrDefault());
         });
 
-    internal ZLinkFrameworkErrorKind? BoundSessionPushFailure() =>
-        RunState(() => BoundSessionPushFailureOnLane(hasRoute: false));
+    internal ZLinkFrameworkErrorKind BoundSessionPushFailure() =>
+        RunState(() => BoundSessionPushFailureOnLane(hasRoute: false).GetValueOrDefault());
 
     private ZLinkFrameworkErrorKind? BoundSessionPushFailureOnLane(bool hasRoute)
     {

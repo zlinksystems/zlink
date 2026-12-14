@@ -895,7 +895,7 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
-    public async Task ReturningTarget_BoundSessionPushBeforeNativeRefInstallation_IsUnavailable()
+    public async Task ReturningTarget_BoundSessionPushBeforeNativeRefInstallation_IsInvalidOperation()
     {
         var node = new CapturingSpotNode();
         var (runtime, source) = await CreateStartedRuntimeAsync(node);
@@ -977,7 +977,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 runtime.PublishReservedActor(source.ActorId);
             }
 
-            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+            Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, failure.Kind);
             Assert.Equal(source, state.NativeActorRef);
             Assert.Null(state.RetiredLocalActorRef);
         }
