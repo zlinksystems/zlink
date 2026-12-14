@@ -790,7 +790,8 @@ public sealed partial class StreamSessionForcedCleanupTests
             );
             Assert.False(observed.Packets.Reader.TryRead(out _));
 
-            var boundSession = new ZLinkBoundSessionService(runtime).Create(actor.ActorId);
+            Assert.True(runtime.TryGetActorState(actor.ActorId, out var boundActorState));
+            var boundSession = new ZLinkBoundSessionService(runtime).Create(boundActorState);
             await boundSession
                 .Send(new UdpUpdate(14))
                 .Unreliable(26)

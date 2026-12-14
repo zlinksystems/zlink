@@ -15,6 +15,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.calls.ZLinkRequestCalls;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
@@ -931,7 +932,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                                         actor.ref()
                                                                                 .objectGeneration(),
                                                                         actor.bindingGeneration(),
-                                                                        actor.actorSlot());
+                                                                        actor.actorSlot(),
+                                                                        actor.udpGeneration());
                                                         return new BindingPublication(
                                                                 cleanup, physical, publication);
                                                     }))
@@ -1508,7 +1510,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
      * Session-Actor binding §8.1 seals ingress only; outbound pushes never wait for command 44.
      */
     public CompletionStage<Boolean> acceptBoundSessionSendAsync(
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
+            ZLinkBoundSessionPushCodec.Header command,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
         return bindingIndex.submit(command, payload);
     }

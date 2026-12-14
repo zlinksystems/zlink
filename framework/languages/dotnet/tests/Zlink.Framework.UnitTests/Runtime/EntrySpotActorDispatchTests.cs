@@ -9592,28 +9592,6 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
-    public async Task BoundSession_Submit_Rejects_Missing_Binding_On_The_Caller()
-    {
-        var node = new CapturingSpotNode();
-        var (runtime, _) = await CreateStartedRuntimeAsync(node);
-        try
-        {
-            var boundSession = new ZLinkBoundSessionService(runtime).Create("missing-actor");
-
-            var exception = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-                await boundSession.Send(new ProbeRouteMessage("push")).Async()
-            );
-
-            Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, exception.Kind);
-            Assert.Empty(node.BoundSessionReplies);
-        }
-        finally
-        {
-            await runtime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [Fact]
     public async Task Actor_Send_TokenlessBackpressure_IsUnavailableWithoutRetry()
     {
         var node = new CapturingSpotNode();
@@ -10460,7 +10438,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 ownerLeaseGeneration: 1,
                 sessionOwnerNodeGeneration: 1
             );
-            var retained = new ZLinkBoundSessionService(runtime).Create(actor.ActorId);
+            Assert.True(runtime.TryGetActorState(actor.ActorId, out var state));
+            var retained = new ZLinkBoundSessionService(runtime).Create(state);
             Assert.Null(ZLinkFlowContext.Current);
 
             await retained.Send(new ProbeRouteMessage("push")).Async();
@@ -10513,7 +10492,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 ownerLeaseGeneration: 1,
                 sessionOwnerNodeGeneration: 1
             );
-            var retained = new ZLinkBoundSessionService(runtime).Create(actor.ActorId);
+            Assert.True(runtime.TryGetActorState(actor.ActorId, out var state));
+            var retained = new ZLinkBoundSessionService(runtime).Create(state);
             using var lifecycle = ZLinkFlowContext.Enter(
                 flowId: null,
                 origin: null,
@@ -10561,7 +10541,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 ownerLeaseGeneration: 1,
                 sessionOwnerNodeGeneration: 1
             );
-            var retained = new ZLinkBoundSessionService(runtime).Create(actor.ActorId);
+            Assert.True(runtime.TryGetActorState(actor.ActorId, out var state));
+            var retained = new ZLinkBoundSessionService(runtime).Create(state);
 
             var pending = retained.Send(new ProbeRouteMessage("queued")).Async().AsTask();
             Assert.Empty(node.BoundSessionReplies);
@@ -10845,6 +10826,88 @@ public sealed partial class EntrySpotActorDispatchTests
         );
     }
 
+    [Theory]
+    [InlineData("discard-reserved", "send", ZLinkFrameworkErrorKind.NotFound)]
+    [InlineData("discard-reserved", "unreliable", ZLinkFrameworkErrorKind.NotFound)]
+    [InlineData("discard-reserved", "disconnect", ZLinkFrameworkErrorKind.NotFound)]
+    [InlineData("ownership-loss", "send", ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData("ownership-loss", "unreliable", ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData("ownership-loss", "disconnect", ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData("destroy", "send", ZLinkFrameworkErrorKind.NotFound)]
+    [InlineData("destroy", "unreliable", ZLinkFrameworkErrorKind.NotFound)]
+    [InlineData("destroy", "disconnect", ZLinkFrameworkErrorKind.NotFound)]
+    [InlineData("live-unbound", "send", ZLinkFrameworkErrorKind.InvalidOperation)]
+    [InlineData("live-unbound", "unreliable", ZLinkFrameworkErrorKind.InvalidOperation)]
+    [InlineData("live-unbound", "disconnect", ZLinkFrameworkErrorKind.InvalidOperation)]
+    public async Task Retained_BoundSession_After_Actor_Cleanup(
+        string cleanup,
+        string operation,
+        ZLinkFrameworkErrorKind expected
+    )
+    {
+        var node = new CapturingSpotNode();
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(node);
+        try
+        {
+            var actor = RegisterProbeActor(runtime, actorRef);
+            if (cleanup != "live-unbound")
+                BindExactLocalSession(runtime, actorRef);
+            var retained = actor.Context.BoundSession;
+            Assert.True(runtime.TryGetActorState(actorRef.ActorId, out var state));
+
+            switch (cleanup)
+            {
+                case "discard-reserved":
+                    await runtime.DiscardReservedActorAsync(actorRef.ActorId);
+                    break;
+                case "ownership-loss":
+                    await runtime.DeactivateActorOnOwnershipLossAsync(state);
+                    break;
+                case "destroy":
+                    await runtime._actorSessionManager.DestroyActorAsync(actorRef.NodeRid, actor);
+                    break;
+            }
+
+            if (cleanup == "live-unbound")
+                Assert.Empty(node.DestroyedActors);
+            else
+            {
+                Assert.False(runtime.TryGetActorState(actorRef.ActorId, out _));
+                Assert.Single(node.DestroyedActors);
+            }
+            await AssertBoundPushKindAsync(retained, operation, expected);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    internal static async Task AssertBoundPushKindAsync(
+        IZLinkBoundSession session,
+        string operation,
+        ZLinkFrameworkErrorKind expected
+    )
+    {
+        var failure = await Record.ExceptionAsync(() =>
+            operation switch
+            {
+                "send" => session.Send(new ProbeRouteMessage("push")).Async().AsTask(),
+                "unreliable" => session
+                    .Send(new ProbeRouteMessage("push"))
+                    .Unreliable(7)
+                    .Async()
+                    .AsTask(),
+                "disconnect" => session.DisconnectAsync().AsTask(),
+                _ => throw new ArgumentOutOfRangeException(nameof(operation)),
+            }
+        );
+        Assert.True(
+            failure is ZLinkFrameworkException error && error.Kind == expected,
+            $"Expected {expected}; actual {((failure as ZLinkFrameworkException)?.Kind.ToString() ?? failure?.ToString() ?? "Success")}."
+        );
+    }
+
     private static IZLinkBoundSession CreateNativeBoundSession(
         ZLinkFrameworkRuntime runtime,
         ZLinkBackendActorRef actor
@@ -10864,7 +10927,8 @@ public sealed partial class EntrySpotActorDispatchTests
             ownerLeaseGeneration: 1,
             sessionOwnerNodeGeneration: 1
         );
-        return new ZLinkBoundSessionService(runtime).Create(actor.ActorId);
+        Assert.True(runtime.TryGetActorState(actor.ActorId, out var state));
+        return new ZLinkBoundSessionService(runtime).Create(state);
     }
 
     [Fact]

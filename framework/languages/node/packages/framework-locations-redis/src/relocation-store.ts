@@ -16,6 +16,7 @@ import {
 } from './opaque-redis-scripts';
 import { asArray, asString, toNumber } from './redis-values';
 
+// Relocation Store Redis spec §3 (03-relocation-store-redis.ko.md:138-141) adds a 23-byte envelope.
 const MAX_ENCODED_BLOB_BYTES = 64 * 1024 * 1024 + 23;
 
 /** Redis implementation of immutable relocation blob storage. */
