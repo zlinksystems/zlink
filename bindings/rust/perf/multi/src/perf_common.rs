@@ -340,19 +340,27 @@ macro_rules! perf_submit_measurement_async {
 }
 
 type RoutedReplyFuture = Pin<Box<dyn Future<Output = Result<(), SubmitError>> + Send>>;
+pub(crate) type RoutedReplySubmit =
+    dyn FnMut(Received) -> Result<Option<RoutedReplyFuture>, Received>;
 
 /// Submits every received reply immediately and tracks backpressured
 /// admissions independently through the shared completion poller.
 pub struct RoutedReplySender {
     active: ConcurrentTasks<RoutedReplyFuture>,
     reservation_full: Option<Received>,
+    submit: Box<RoutedReplySubmit>,
 }
 
 impl RoutedReplySender {
     pub fn new() -> Self {
+        Self::with_submit(Box::new(Self::submit))
+    }
+
+    pub(crate) fn with_submit(submit: Box<RoutedReplySubmit>) -> Self {
         Self {
             active: ConcurrentTasks::new(0),
             reservation_full: None,
+            submit,
         }
     }
 
@@ -378,7 +386,7 @@ impl RoutedReplySender {
     }
 
     fn submit_or_retain(&mut self, received: Received) {
-        match Self::submit(received) {
+        match (self.submit)(received) {
             Ok(Some(admitted)) => {
                 self.active.push(admitted);
             }
