@@ -19,7 +19,7 @@ internal interface IZLinkBackendStreamSocket : IAsyncDisposable
         ushort bindingGeneration,
         ushort headerLength,
         ReadOnlySpan<byte> body
-    ) => false;
+    ) => throw new NotSupportedException("The backend does not implement STREAM unreliable send.");
 
     IZLinkBackendSocketPoller CreateReceivePoller() =>
         throw new NotSupportedException(
