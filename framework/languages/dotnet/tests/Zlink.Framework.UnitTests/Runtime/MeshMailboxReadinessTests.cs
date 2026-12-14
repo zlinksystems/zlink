@@ -47,11 +47,7 @@ public sealed class MeshMailboxReadinessTests(Xunit.Abstractions.ITestOutputHelp
                 Cycle();
                 Control();
             }
-            var pairs = PerCallAllocation.WindowPairs(
-                _ => Cycle(),
-                _ => Control(),
-                iterations
-            );
+            var pairs = PerCallAllocation.WindowPairs(_ => Cycle(), _ => Control(), iterations);
             output.WriteLine(
                 $"target record cycle / record + inline turns B/window: {string.Join(", ", pairs)}"
             );
