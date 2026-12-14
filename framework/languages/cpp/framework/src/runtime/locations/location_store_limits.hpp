@@ -15,6 +15,9 @@ inline constexpr std::size_t write_keys = 2048;
 inline constexpr std::size_t value_bytes = 1024u * 1024u;
 inline constexpr std::size_t write_bytes = 4u * 1024u * 1024u;
 inline constexpr std::size_t scan_cursor_bytes = 4096;
+inline constexpr std::size_t scan_page_bytes = 4u * 1024u * 1024u;
+inline constexpr std::size_t scan_page_items = 1000;
+inline constexpr std::size_t relocation_blob_bytes = 64u * 1024u * 1024u + 23u;
 
 inline void validate_scan_cursor (std::string_view cursor)
 {

@@ -32,13 +32,6 @@ template <typename Store> struct provider_spi_fixture_t
 using location_spi_fixture_t = provider_spi_fixture_t<location_store_t>;
 using relocation_spi_fixture_t = provider_spi_fixture_t<relocation_store_t>;
 
-template <typename T> void expect_store_failure (const result_t<T> &result)
-{
-    ASSERT_FALSE (result);
-    ASSERT_NE (result.error (), nullptr);
-    EXPECT_EQ (result.error_kind (), framework_error_kind_t::internal_failure);
-}
-
 template <typename Observe>
 void visit_scan_pages (location_store_t &store, store_scan_request_t request, Observe observe)
 {
@@ -332,7 +325,6 @@ TEST_P (LocationCursorPageBoundsContract, CursorPageBounds)
                               EXPECT_LE (bytes, scan_page_bytes);
                               append_items (contents, page);
                           });
-        std::ranges::sort (contents, {}, &scan_contents_t::value_type::first);
         EXPECT_EQ (contents, expected);
     };
 
@@ -349,12 +341,10 @@ TEST_P (LocationCursorPageBoundsContract, CursorPageBounds)
 
     const auto prefix = "\xc3\xa9" + std::string (key_bytes - 3, 'p');
     const std::string payload (value_bytes, 'x');
-    const auto last_size = value_bytes;
     scan_contents_t bytes_expected;
     for (const auto suffix : std::string_view ("abcd")) {
         const auto key = prefix + suffix;
-        const auto value =
-          std::string_view (payload).substr (0, suffix == 'd' ? last_size : value_bytes);
+        const auto value = std::string_view (payload);
         put (key, value);
         bytes_expected.emplace_back (key, spi_bytes (value));
     }
@@ -462,7 +452,8 @@ TEST_P (RelocationSpiContract, RenewDeleteExpiry)
     const auto payload = spi_bytes ("first");
     const auto initial =
       std::get<blob_stored_t> (store->put (reference, payload, 500ms).result ().value ());
-    store->renew (reference, 2s).result ().value ();
+    EXPECT_TRUE (
+      std::holds_alternative<blob_renewed_t> (store->renew (reference, 2s).result ().value ()));
     const auto renewed = std::get<blob_renewed_t> (store->renew (reference, 2s).result ().value ());
     fixture.advance_clock (initial.expires_at + 1ms);
     EXPECT_EQ (std::get<blob_found_t> (store->read (reference).result ().value ()).bytes, payload);

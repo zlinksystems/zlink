@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "client.hpp"
 #include "postgresql_test_database.hpp"
+#include "../../../tests/support/provider_spi_boundaries.hpp"
 
 #include <cstdlib>
 #include <filesystem>
@@ -61,13 +62,13 @@ TEST (PostgreSqlFailover, SynchronousCommitAndPromotion)
     replica_options.connection_string = standby;
     postgresql_location_store_t replica (replica_options);
     postgresql_relocation_store_t replica_blobs (replica_options);
-    EXPECT_FALSE (replica.read ({"key"}).result ());
-    EXPECT_FALSE (replica.write (put ("key")).result ());
-    EXPECT_FALSE (replica.scan ({}).result ());
-    EXPECT_FALSE (replica_blobs.read ({"blob"}).result ());
-    EXPECT_FALSE (replica_blobs.put ({"blob"}, {&payload, 1}, 1s).result ());
-    EXPECT_FALSE (replica_blobs.renew ({"blob"}, 1s).result ());
-    EXPECT_FALSE (replica_blobs.erase ({"blob"}).result ());
+    expect_store_failure (replica.read ({"key"}).result ());
+    expect_store_failure (replica.write (put ("key")).result ());
+    expect_store_failure (replica.scan ({}).result ());
+    expect_store_failure (replica_blobs.read ({"blob"}).result ());
+    expect_store_failure (replica_blobs.put ({"blob"}, {&payload, 1}, 1s).result ());
+    expect_store_failure (replica_blobs.renew ({"blob"}, 1s).result ());
+    expect_store_failure (replica_blobs.erase ({"blob"}).result ());
 
     postgresql_location_store_t leader (db.options);
     const auto write =
@@ -83,7 +84,7 @@ TEST (PostgreSqlFailover, SynchronousCommitAndPromotion)
         auto options = db.options;
         options.operation_timeout = disconnected_deadline;
         postgresql_location_store_t deadline_store (options);
-        EXPECT_FALSE (deadline_store.write (put ("timeout")).result ());
+        expect_store_failure (deadline_store.write (put ("timeout")).result ());
     }
     // A write that ended at its deadline has an unknown outcome (08 section 11, 328):
     // PostgreSQL may keep the local commit after the cancel. Found with that write's
@@ -98,7 +99,7 @@ TEST (PostgreSqlFailover, SynchronousCommitAndPromotion)
 
     auto pending = leader.write (put ("unknown"));
     request_phase (control, "await-commit");
-    EXPECT_FALSE (pending.result ());
+    expect_store_failure (pending.result ());
     ASSERT_TRUE (wait_for_phase (control, "standby-promoted"));
     db.connection.reset (PQconnectdb (standby));
     ASSERT_EQ (PQstatus (db.connection.get ()), CONNECTION_OK);

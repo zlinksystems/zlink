@@ -10,6 +10,8 @@
 #include <openssl/rand.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <map>
 #include <ranges>
 #include <set>
@@ -23,9 +25,20 @@ using namespace detail::pg_limits;
 
 #ifdef ZLINK_FRAMEWORK_CPP_TEST_PROBES
 thread_local lock_number_override_t lock_override = nullptr;
+std::atomic<monotonic_t::duration::rep> snapshot_clock_offset{0};
 #else
 constexpr lock_number_override_t lock_override = nullptr;
 #endif
+
+deadline_t snapshot_now ()
+{
+#ifdef ZLINK_FRAMEWORK_CPP_TEST_PROBES
+    return monotonic_t::now ()
+           + monotonic_t::duration (snapshot_clock_offset.load (std::memory_order_relaxed));
+#else
+    return monotonic_t::now ();
+#endif
+}
 
 constexpr auto snapshot_lifetime = std::chrono::minutes (5);
 constexpr std::size_t max_snapshots = 4;
@@ -87,6 +100,18 @@ key_set_t batch_keys (const store_write_request_t &request)
                                          [&] (const auto &key) { keys.insert (key.value); });
     for (const auto &mutation : request.mutations)
         std::visit ([&] (const auto &item) { keys.insert (item.key.value); }, mutation);
+    return keys;
+}
+
+key_set_t decision_keys (const store_write_request_t &request)
+{
+    key_set_t keys;
+    for (const auto &condition : request.conditions)
+        runtime::for_each_condition_key (condition,
+                                         [&] (const auto &key) { keys.insert (key.value); });
+    for (const auto &mutation : request.mutations)
+        if (const auto *add = std::get_if<store_add_t> (&mutation))
+            keys.insert (add->key.value);
     return keys;
 }
 
@@ -164,20 +189,25 @@ void detail::set_lock_number_override_for_test (lock_number_override_t mapping)
 {
     lock_override = mapping;
 }
+
+void detail::set_snapshot_clock_offset_for_test (monotonic_t::duration offset)
+{
+    snapshot_clock_offset.store (offset.count (), std::memory_order_relaxed);
+}
 #endif
 
 struct postgresql_location_store_t::impl_t final : store_worker_t
 {
     explicit impl_t (postgresql_location_options_t options) : db (std::move (options)) {}
+    void discard_operation_connection () override { db.discard_operation_connection (); }
 
     store_read_result_t read (const store_key_t &key, deadline_t deadline) const
     {
-        auto connection = db.connect (deadline);
+        auto &connection = db.operation_connection (deadline);
         const auto result = connection.query (
           deadline,
           "SELECT c.now_ms,r.value,r.version,r.expires_ms FROM " + db.clock + " c LEFT JOIN "
-            + db.records + " r ON r.namespace=c.namespace AND r.key=$1 WHERE c.namespace=$2 AND "
-            + primary_predicate,
+            + db.records + " r ON r.namespace=c.namespace AND r.key=$1 WHERE c.namespace=$2",
           {sql_parameter_t::binary (key.value), db.ns});
         if (result.rows () != 1)
             throw database_error_t ();
@@ -192,20 +222,13 @@ struct postgresql_location_store_t::impl_t final : store_worker_t
     read_decision (connection_t &connection, deadline_t deadline, const key_set_t &keys) const
     {
         if (keys.empty ())
-            return {db.now (connection, deadline, database_t::clock_read_t::check_primary), {}};
-        std::string sql = "WITH keys(key) AS (VALUES ";
-        std::vector<sql_parameter_t> parameters;
-        for (const auto key : keys) {
-            if (!parameters.empty ())
-                sql += ',';
-            sql += "($" + std::to_string (parameters.size () + 1) + "::bytea)";
-            parameters.push_back (sql_parameter_t::binary (key));
-        }
-        parameters.emplace_back (db.ns);
-        sql += ") SELECT c.now_ms,k.key,r.value,r.version,r.expires_ms FROM " + db.clock
-               + " c CROSS JOIN keys k LEFT JOIN " + db.records
-               + " r ON r.namespace=c.namespace AND r.key=k.key WHERE c.namespace=$"
-               + std::to_string (parameters.size ()) + " AND " + primary_predicate;
+            return {db.now (connection, deadline), {}};
+        const std::vector<std::string_view> input (keys.begin (), keys.end ());
+        const auto payload = byte_array (input);
+        const std::array parameters{sql_parameter_t::binary (payload), sql_parameter_t (db.ns)};
+        const auto sql = "SELECT c.now_ms,k.key,r.value,r.version,r.expires_ms FROM " + db.clock
+                         + " c CROSS JOIN unnest($1::bytea[]) AS k(key) LEFT JOIN " + db.records
+                         + " r ON r.namespace=c.namespace AND r.key=k.key WHERE c.namespace=$2";
         std::optional<std::int64_t> now;
         decision_rows_t rows;
         connection.each_row (deadline, sql, parameters, [&] (const auto &reply) {
@@ -288,7 +311,7 @@ struct postgresql_location_store_t::impl_t final : store_worker_t
                                 deadline_t deadline,
                                 lock_number_override_t override) const
     {
-        auto connection = db.connect (deadline);
+        auto &connection = db.operation_connection (deadline);
         const auto keys = batch_keys (request);
         std::vector<std::int64_t> numbers;
         numbers.reserve (keys.size ());
@@ -301,20 +324,24 @@ struct postgresql_location_store_t::impl_t final : store_worker_t
             connection.query (deadline, "BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED");
             if (!numbers.empty ())
                 connection.query (deadline, acquire_locks, {sql_parameter_t::binary (locks)});
-            const auto decision = read_decision (connection, deadline, keys);
+            const auto decision = read_decision (connection, deadline, decision_keys (request));
             const auto clock = store_time (decision.now);
             (void) retention_expiry (decision.now, longest_retention);
             switch (evaluate (request, decision)) {
                 case runtime::location_sum_result_t::exceeds:
+                    connection.query (deadline, "ROLLBACK");
                     return store_write_conflict_t{clock};
                 case runtime::location_sum_result_t::corrupt:
+                    connection.query (deadline, "ROLLBACK");
                     return store_write_corrupt_t{clock};
                 case runtime::location_sum_result_t::matches:
                     break;
             }
             store_write_applied_t applied{.store_now = clock};
-            if (!apply (connection, deadline, request, decision, applied))
+            if (!apply (connection, deadline, request, decision, applied)) {
+                connection.query (deadline, "ROLLBACK");
                 return store_write_corrupt_t{clock};
+            }
             const auto apply_time = db.now (connection, deadline, database_t::clock_read_t::share);
             if (std::ranges::any_of (request.conditions, [&] (const auto &condition) {
                     return expired_at_commit (condition, decision, apply_time);
@@ -432,14 +459,15 @@ struct postgresql_location_store_t::impl_t final : store_worker_t
         try {
             auto page = read_page (found->second, found->first, std::move (position), request.limit,
                                    std::min (deadline, expires));
-            (void) remaining (expires);
+            if (snapshot_now () >= expires)
+                throw deadline_error_t ();
             if (!page.next_cursor)
                 snapshots.erase (found);
             return page;
         }
         catch (const database_error_t &error) {
             snapshots.erase (found);
-            if ((request.cursor && error.disconnected) || monotonic_t::now () >= expires)
+            if ((request.cursor && error.disconnected) || snapshot_now () >= expires)
                 return store_scan_expired_t{};
             throw;
         }
@@ -451,7 +479,7 @@ struct postgresql_location_store_t::impl_t final : store_worker_t
 
     deadline_t close_expired_snapshots () override
     {
-        const auto now = monotonic_t::now ();
+        const auto now = snapshot_now ();
         auto next = deadline_t::max ();
         for (auto it = snapshots.begin (); it != snapshots.end ();) {
             if (it->second.expires <= now)
@@ -509,8 +537,8 @@ task_t<store_write_result_t> postgresql_location_store_t::write (store_write_req
 task_t<store_scan_result_t> postgresql_location_store_t::scan (store_scan_request_t request)
 {
     validate_scan_request (request);
-    const auto start = monotonic_t::now ();
-    const auto deadline = deadline_after (start, _impl->db.timeout);
+    const auto start = snapshot_now ();
+    const auto deadline = deadline_after (monotonic_t::now (), _impl->db.timeout);
     return _impl->submit<store_scan_result_t> (
       deadline, [self = _impl.get (), start, deadline, request = std::move (request)] {
           return self->scan (request, start, deadline);

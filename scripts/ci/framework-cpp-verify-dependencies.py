@@ -81,8 +81,6 @@ def main():
     required = {"abseil", "protobuf", "yyjson"}
     if args.with_etcd:
         required.add("grpc")
-    if args.with_postgresql:
-        required.add("libpq")
 
     failures = []
     if args.with_postgresql and "libpq" not in installed:

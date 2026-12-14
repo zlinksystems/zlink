@@ -51,6 +51,10 @@
   },
   "overrides": [
     {
+      "name": "libpq",
+      "version": "17.11"
+    },
+    {
       "name": "abseil",
       "version": "20260107.1",
       "port-version": 3

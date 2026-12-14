@@ -22,6 +22,14 @@ using namespace postgresql_test;
 
 constexpr std::string_view locked_key = "locked";
 
+TEST (PostgreSqlLockNumber, CrossLanguageVectors)
+{
+    EXPECT_EQ (postgresql::detail::lock_number ("suite", "locked"), 7973678376895488228LL);
+    EXPECT_EQ (postgresql::detail::lock_number ("suite", "key"), -4903933695557809067LL);
+    EXPECT_EQ (postgresql::detail::lock_number ("alpha", std::string_view ("\0\xff", 2)),
+               5597525102446641567LL);
+}
+
 void lock_key (database_t &db)
 {
     const auto number = postgresql::detail::lock_number (db.options.key_namespace, locked_key);
@@ -213,13 +221,13 @@ TEST_F (PostgreSqlProvider, ReadOnlySessionRejectsEveryOperation)
     }
     postgresql_location_store_t store (options);
     postgresql_relocation_store_t blobs (options);
-    EXPECT_FALSE (store.read ({"key"}).result ());
-    EXPECT_FALSE (store.write (put ("key", "data")).result ());
-    EXPECT_FALSE (store.scan ({}).result ());
-    EXPECT_FALSE (blobs.read ({"blob"}).result ());
-    EXPECT_FALSE (blobs.put ({"blob"}, spi_bytes ("data"), 1s).result ());
-    EXPECT_FALSE (blobs.renew ({"blob"}, 1s).result ());
-    EXPECT_FALSE (blobs.erase ({"blob"}).result ());
+    expect_store_failure (store.read ({"key"}).result ());
+    expect_store_failure (store.write (put ("key", "data")).result ());
+    expect_store_failure (store.scan ({}).result ());
+    expect_store_failure (blobs.read ({"blob"}).result ());
+    expect_store_failure (blobs.put ({"blob"}, spi_bytes ("data"), 1s).result ());
+    expect_store_failure (blobs.renew ({"blob"}, 1s).result ());
+    expect_store_failure (blobs.erase ({"blob"}).result ());
 }
 
 TEST_F (PostgreSqlProvider, FifthSnapshotFails)
@@ -233,7 +241,7 @@ TEST_F (PostgreSqlProvider, FifthSnapshotFails)
           std::get<store_scan_page_t> (store.scan ({.limit = 1}).result ().value ()).next_cursor;
         ASSERT_TRUE (cursor);
     }
-    EXPECT_FALSE (store.scan ({.limit = 1}).result ());
+    expect_store_failure (store.scan ({.limit = 1}).result ());
     visit_scan_pages (store, {.cursor = cursor, .limit = 1}, [] (const store_scan_page_t &) {});
     EXPECT_TRUE (store.scan ({.limit = 1}).result ());
 }
@@ -272,10 +280,78 @@ TEST_F (PostgreSqlProvider, MissingAndCorruptClockFail)
 {
     postgresql_location_store_t store (db->options);
     db->query ("UPDATE " + db->clock + " SET now_ms=9223372036855");
-    EXPECT_FALSE (store.read ({"key"}).result ());
+    expect_store_failure (store.read ({"key"}).result ());
     db->query ("DELETE FROM " + db->clock);
-    EXPECT_FALSE (store.read ({"key"}).result ());
-    EXPECT_FALSE (store.write (put ("key", "data")).result ());
+    expect_store_failure (store.read ({"key"}).result ());
+    expect_store_failure (store.write (put ("key", "data")).result ());
+}
+
+TEST_F (PostgreSqlProvider, ReusesConnectionAndClosesConflictTransaction)
+{
+    postgresql_location_store_t store (db->options);
+    ASSERT_TRUE (store.write (put ("key", "first")).result ());
+    const auto backend = [&] {
+        const auto rows =
+          db->query ("SELECT pid,state FROM pg_stat_activity WHERE pid<>pg_backend_pid() AND "
+                     "query LIKE '%"
+                     + db->provider_records () + "%' ORDER BY pid");
+        EXPECT_EQ (PQntuples (rows.get ()), 1);
+        if (PQntuples (rows.get ()) != 1)
+            return std::string{};
+        EXPECT_STREQ (PQgetvalue (rows.get (), 0, 1), "idle");
+        return std::string (PQgetvalue (rows.get (), 0, 0));
+    };
+    ASSERT_TRUE (store.read ({"key"}).result ());
+    const auto first_pid = backend ();
+    ASSERT_FALSE (first_pid.empty ());
+    ASSERT_TRUE (store.read ({"key"}).result ());
+    EXPECT_EQ (backend (), first_pid);
+
+    auto conflict = put ("key", "second");
+    conflict.conditions.emplace_back (store_version_condition_t{{"key"}, {"p1:0"}});
+    ASSERT_TRUE (
+      std::holds_alternative<store_write_conflict_t> (store.write (conflict).result ().value ()));
+    ASSERT_TRUE (store.read ({"key"}).result ());
+    EXPECT_EQ (backend (), first_pid);
+    EXPECT_EQ (std::get<store_found_t> (store.read ({"key"}).result ().value ()).value.bytes,
+               spi_bytes ("first"));
+
+    ASSERT_TRUE (store.write (put ("counter", "invalid")).result ());
+    store_write_request_t add{{}, {store_add_t{{"counter"}, 1}}};
+    ASSERT_TRUE (
+      std::holds_alternative<store_write_corrupt_t> (store.write (add).result ().value ()));
+    ASSERT_TRUE (store.read ({"key"}).result ());
+    EXPECT_EQ (backend (), first_pid);
+}
+
+TEST_F (PostgreSqlProvider, RelocationNonAppliedResultsCloseTransactions)
+{
+    postgresql_relocation_store_t blobs (db->options);
+    ASSERT_TRUE (std::holds_alternative<blob_stored_t> (
+      blobs.put ({"blob"}, spi_bytes ("first"), 1min).result ().value ()));
+    ASSERT_TRUE (std::holds_alternative<blob_conflict_t> (
+      blobs.put ({"blob"}, spi_bytes ("second"), 1min).result ().value ()));
+    ASSERT_TRUE (
+      std::holds_alternative<blob_missing_t> (blobs.renew ({"missing"}, 1min).result ().value ()));
+    const auto open =
+      db->query ("SELECT pid FROM pg_stat_activity WHERE state='idle in transaction' "
+                 "AND pid<>pg_backend_pid()");
+    EXPECT_EQ (PQntuples (open.get ()), 0);
+    EXPECT_EQ (std::get<blob_found_t> (blobs.read ({"blob"}).result ().value ()).bytes,
+               spi_bytes ("first"));
+}
+
+TEST_F (PostgreSqlProvider, ReconnectsAfterBrokenConnection)
+{
+    postgresql_location_store_t store (db->options);
+    ASSERT_TRUE (store.read ({"key"}).result ());
+    const auto killed = db->query (
+      "SELECT pg_terminate_backend(pid,5000) FROM pg_stat_activity WHERE pid<>pg_backend_pid() "
+      "AND state='idle' AND query LIKE '%"
+      + db->provider_records () + "%'");
+    ASSERT_EQ (PQntuples (killed.get ()), 1);
+    expect_store_failure (store.read ({"key"}).result ());
+    EXPECT_TRUE (store.read ({"key"}).result ());
 }
 
 TEST_F (PostgreSqlProvider, ConcurrentCounterEnforcesOneLimit)
@@ -295,32 +371,36 @@ TEST_F (PostgreSqlProvider, ConcurrentCounterEnforcesOneLimit)
     EXPECT_EQ (std::get<store_found_t> (first.read ({"counter"}).result ().value ()).value.bytes,
                spi_bytes ("1"));
 }
+#ifdef ZLINK_FRAMEWORK_CPP_TEST_PROBES
 TEST_F (PostgreSqlProvider, LiveSnapshotExpiresAfterFiveMinutes)
 {
-    if (!std::getenv ("ZLINK_POSTGRESQL_LONG_TESTS"))
-        GTEST_SKIP () << "Set ZLINK_POSTGRESQL_LONG_TESTS to exercise the snapshot lifetime";
+    struct reset_clock_t
+    {
+        ~reset_clock_t () { postgresql::detail::set_snapshot_clock_offset_for_test ({}); }
+    } reset_clock;
     postgresql_location_store_t store (db->options);
     ASSERT_TRUE (store.write (put ("a", "a")).result ());
     ASSERT_TRUE (store.write (put ("b", "b")).result ());
     const auto snapshot =
       std::get<store_scan_page_t> (store.scan ({.limit = 1}).result ().value ());
     ASSERT_TRUE (snapshot.next_cursor);
-    std::this_thread::sleep_for (5min);
+    postgresql::detail::set_snapshot_clock_offset_for_test (5min);
+    EXPECT_TRUE (std::holds_alternative<store_scan_expired_t> (
+      store.scan ({.cursor = snapshot.next_cursor, .limit = 1}).result ().value ()));
     auto remaining = db->query ("SELECT pid FROM pg_stat_activity WHERE pid<>pg_backend_pid() "
                                 "AND state='idle in transaction' AND query LIKE '%"
                                 + db->provider_records () + "%'");
     EXPECT_EQ (PQntuples (remaining.get ()), 0);
-    EXPECT_TRUE (std::holds_alternative<store_scan_expired_t> (
-      store.scan ({.cursor = snapshot.next_cursor, .limit = 1}).result ().value ()));
 }
+#endif
 
 TEST_F (PostgreSqlProvider, CorruptExpiryIsStoreFailure)
 {
     postgresql_location_store_t store (db->options);
     ASSERT_TRUE (store.write (put ("key", "value")).result ());
     db->query ("UPDATE " + db->records + " SET expires_ms=-1");
-    EXPECT_FALSE (store.read ({"key"}).result ());
-    EXPECT_FALSE (store.scan ({}).result ());
+    expect_store_failure (store.read ({"key"}).result ());
+    expect_store_failure (store.scan ({}).result ());
 }
 
 TEST_F (PostgreSqlProvider, ScanPassesMoreThanOneThousandExpiredRecords)
@@ -401,7 +481,7 @@ TEST_F (PostgreSqlProvider, DeadlineIncludesAdvisoryLockWait)
     lock_key (*db);
     const auto start = std::chrono::steady_clock::now ();
     const auto blocked = store.write (put (std::string (locked_key), "late")).result ();
-    EXPECT_FALSE (blocked);
+    expect_store_failure (blocked);
     EXPECT_LT (std::chrono::steady_clock::now () - start, 2s);
     db->query ("SELECT pg_advisory_unlock_all()");
     EXPECT_TRUE (std::holds_alternative<store_missing_t> (

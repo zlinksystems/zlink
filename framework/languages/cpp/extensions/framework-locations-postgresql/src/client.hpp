@@ -145,11 +145,12 @@ class database_t
   public:
     explicit database_t (postgresql_location_options_t options);
     connection_t connect (deadline_t deadline) const;
+    connection_t &operation_connection (deadline_t deadline) const;
+    void discard_operation_connection () const { _operation_connection.reset (); }
     void check_primary (connection_t &connection, deadline_t deadline) const;
     enum class clock_read_t
     {
         ordinary,
-        check_primary,
         share
     };
     std::int64_t now (connection_t &connection,
@@ -165,6 +166,8 @@ class database_t
 
   private:
     const std::string _conninfo;
+    // All operations of one provider instance run on its single worker thread.
+    mutable std::unique_ptr<connection_t> _operation_connection;
 };
 
 class store_worker_t
@@ -177,31 +180,32 @@ class store_worker_t
     {
         auto completion = zlink::framework::detail::make_task_completion_source<T> ();
         auto task = completion->task ();
-        if (!enqueue ([completion, deadline, work = std::move (work)] () mutable {
+        if (!enqueue ([this, completion, deadline, work = std::move (work)] () mutable {
                 cancel_connection_t cancellation;
                 auto result = [&] () -> result_t<T> {
                     try {
                         (void) remaining (deadline);
                         if constexpr (std::is_void_v<T>) {
                             work ();
-                            (void) remaining (deadline);
                             return result_t<void>::success ();
                         } else {
                             auto value = work ();
-                            (void) remaining (deadline);
                             return result_t<T>::success (std::move (value));
                         }
                     }
                     catch (const query_deadline_error_t &error) {
+                        discard_operation_connection ();
                         cancellation = error.cancellation;
                         return result_t<T>::failure (framework_error_kind_t::internal_failure,
                                                      failure_message);
                     }
                     catch (const database_error_t &) {
+                        discard_operation_connection ();
                         return result_t<T>::failure (framework_error_kind_t::internal_failure,
                                                      failure_message);
                     }
                     catch (const std::exception &) {
+                        discard_operation_connection ();
                         return zlink::framework::detail::current_exception_result<T> ();
                     }
                 }();
@@ -216,6 +220,7 @@ class store_worker_t
     }
 
   protected:
+    virtual void discard_operation_connection () {}
     virtual deadline_t close_expired_snapshots () { return deadline_t::max (); }
     virtual void close_snapshots () {}
     ~store_worker_t () = default;

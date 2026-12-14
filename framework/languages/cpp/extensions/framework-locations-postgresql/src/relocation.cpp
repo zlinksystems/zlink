@@ -10,19 +10,20 @@ using pg_limits::validate_relocation_reference;
 struct postgresql_relocation_store_t::impl_t final : store_worker_t
 {
     explicit impl_t (postgresql_location_options_t options) : db (std::move (options)) {}
+    void discard_operation_connection () override { db.discard_operation_connection (); }
 
     blob_put_result_t put (const blob_reference_t &reference,
                            std::span<const std::byte> payload,
                            std::chrono::milliseconds retention,
                            deadline_t deadline) const
     {
-        auto connection = db.connect (deadline);
+        auto &connection = db.operation_connection (deadline);
         const auto key = sql_parameter_t::binary (reference.value);
         const auto incoming = byte_view (payload);
         const auto bytes = sql_parameter_t::binary (incoming);
         for (;;) {
             connection.query (deadline, "BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED");
-            const auto now = db.now (connection, deadline, database_t::clock_read_t::check_primary);
+            const auto now = db.now (connection, deadline);
             const auto expiry = retention_expiry (now, retention);
             const auto insert = connection.query (deadline,
                                                   "INSERT INTO " + db.blobs
@@ -44,8 +45,10 @@ struct postgresql_relocation_store_t::impl_t final : store_worker_t
             }
             const auto original = existing.integer (0, 1);
             (void) store_time (original);
-            if (original > now && existing.bytes (0, 0) != incoming)
+            if (original > now && existing.bytes (0, 0) != incoming) {
+                connection.query (deadline, "ROLLBACK");
                 return blob_conflict_t{store_time (now)};
+            }
             if (original <= now) {
                 connection.query (
                   deadline,
@@ -72,12 +75,11 @@ struct postgresql_relocation_store_t::impl_t final : store_worker_t
 
     blob_read_result_t read (const blob_reference_t &reference, deadline_t deadline) const
     {
-        auto connection = db.connect (deadline);
+        auto &connection = db.operation_connection (deadline);
         const auto result = connection.query (
           deadline,
           "SELECT c.now_ms,b.payload,b.expires_ms FROM " + db.clock + " c LEFT JOIN " + db.blobs
-            + " b ON b.namespace=c.namespace AND b.reference=$1 WHERE c.namespace=$2 AND "
-            + primary_predicate,
+            + " b ON b.namespace=c.namespace AND b.reference=$1 WHERE c.namespace=$2",
           {sql_parameter_t::binary (reference.value), db.ns});
         if (result.rows () != 1)
             throw database_error_t ();
@@ -96,11 +98,11 @@ struct postgresql_relocation_store_t::impl_t final : store_worker_t
                                std::chrono::milliseconds retention,
                                deadline_t deadline) const
     {
-        auto connection = db.connect (deadline);
+        auto &connection = db.operation_connection (deadline);
         const auto key = sql_parameter_t::binary (reference.value);
         for (;;) {
             connection.query (deadline, "BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED");
-            const auto now = db.now (connection, deadline, database_t::clock_read_t::check_primary);
+            const auto now = db.now (connection, deadline);
             const auto renewed = retention_expiry (now, retention);
             const auto original =
               connection.query (deadline,
@@ -108,8 +110,10 @@ struct postgresql_relocation_store_t::impl_t final : store_worker_t
                                   + " WHERE namespace=$1 AND reference=$2 FOR UPDATE",
                                 {db.ns, key});
             const auto expiry = original.rows () == 1 ? original.expiry (0, 0) : std::nullopt;
-            if (!expiry || *expiry <= now)
+            if (!expiry || *expiry <= now) {
+                connection.query (deadline, "ROLLBACK");
                 return blob_missing_t{store_time (now)};
+            }
             connection.query (
               deadline,
               "UPDATE " + db.blobs
@@ -126,9 +130,9 @@ struct postgresql_relocation_store_t::impl_t final : store_worker_t
 
     void erase (const blob_reference_t &reference, deadline_t deadline) const
     {
-        auto connection = db.connect (deadline);
+        auto &connection = db.operation_connection (deadline);
         connection.query (deadline, "BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED");
-        (void) db.now (connection, deadline, database_t::clock_read_t::check_primary);
+        (void) db.now (connection, deadline);
         connection.query (deadline,
                           "DELETE FROM " + db.blobs + " WHERE namespace=$1 AND reference=$2",
                           {db.ns, sql_parameter_t::binary (reference.value)});
@@ -161,9 +165,7 @@ task_t<blob_put_result_t> postgresql_relocation_store_t::put (blob_reference_t r
     const auto deadline = deadline_after (monotonic_t::now (), _impl->db.timeout);
     return _impl->submit<blob_put_result_t> (
       deadline, [self = _impl.get (), deadline, reference = std::move (reference), retention,
-                 bytes = std::vector<std::byte> (payload.begin (), payload.end ())] {
-          return self->put (reference, bytes, retention, deadline);
-      });
+                 payload] { return self->put (reference, payload, retention, deadline); });
 }
 
 task_t<blob_read_result_t> postgresql_relocation_store_t::read (blob_reference_t reference)

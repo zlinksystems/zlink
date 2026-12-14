@@ -26,21 +26,17 @@ class provider_response_proxy_t
     using tcp = boost::asio::ip::tcp;
 
   public:
-    using request_transform_t = std::function<std::string (std::string_view)>;
-
     provider_response_proxy_t (std::string_view host,
                                std::string_view port,
                                response_loss_t loss,
                                std::string_view marker,
-                               bool armed = true,
-                               std::function<request_transform_t ()> make_request_transform = {}) :
+                               bool armed = true) :
         _target (tcp::resolver (_io).resolve (host, port)),
         _listener (_io, {boost::asio::ip::address_v4::loopback (), 0}),
         _port (_listener.local_endpoint ().port ()),
         _loss (loss),
         _marker (marker),
-        _armed (armed),
-        _make_request_transform (std::move (make_request_transform))
+        _armed (armed)
     {
         accept ();
         _thread = std::thread ([this] { _io.run (); });
@@ -55,29 +51,14 @@ class provider_response_proxy_t
     unsigned short port () const { return _port; }
     void arm () { _armed = true; }
     bool held () const { return _held; }
-    bool idle () const { return _connections == 0; }
-    void release ()
-    {
-        boost::asio::post (_io, [this] {
-            if (auto resume = std::exchange (_resume_response, {}))
-                resume ();
-        });
-    }
 
   private:
     struct connection_t : std::enable_shared_from_this<connection_t>
     {
         explicit connection_t (provider_response_proxy_t &proxy, tcp::socket client) :
-            proxy (proxy),
-            client (std::move (client)),
-            server (proxy._io),
-            transform_request (proxy._make_request_transform ? proxy._make_request_transform ()
-                                                             : request_transform_t{})
+            proxy (proxy), client (std::move (client)), server (proxy._io)
         {
-            ++proxy._connections;
         }
-
-        ~connection_t () { --proxy._connections; }
 
         void start ()
         {
@@ -146,14 +127,6 @@ class provider_response_proxy_t
             auto &output = downstream ? client : server;
             auto &buffer = downstream ? response : request;
             auto data = boost::asio::buffer (buffer, length);
-            if (!downstream && transform_request) {
-                transformed_request = transform_request ({request.data (), length});
-                if (transformed_request.empty ()) {
-                    forward (false);
-                    return;
-                }
-                data = boost::asio::buffer (transformed_request);
-            }
             boost::asio::async_write (
               output, data, [self = shared_from_this (), downstream] (auto error, std::size_t) {
                   if (error)
@@ -169,8 +142,6 @@ class provider_response_proxy_t
         std::array<char, 8192> request;
         std::array<char, 8192> response;
         std::string tail;
-        request_transform_t transform_request;
-        std::string transformed_request;
     };
 
     void accept ()
@@ -183,7 +154,6 @@ class provider_response_proxy_t
         });
     }
 
-    std::atomic<std::size_t> _connections{0};
     boost::asio::io_context _io;
     const tcp::resolver::results_type _target;
     tcp::acceptor _listener;
@@ -193,7 +163,6 @@ class provider_response_proxy_t
     std::atomic<bool> _armed;
     std::atomic<bool> _held{false};
     std::function<void ()> _resume_response;
-    const std::function<request_transform_t ()> _make_request_transform;
     std::thread _thread;
 };
 } // namespace zlink::framework::test

@@ -16,12 +16,12 @@ namespace zlink::framework::postgresql::detail::pg_limits
 inline constexpr std::int64_t max_time = 9223372036854LL;
 inline constexpr auto key_bytes = runtime::location_store_limits::key_bytes;
 inline constexpr auto value_bytes = runtime::location_store_limits::value_bytes;
-inline constexpr std::size_t scan_page_bytes = 4u * 1024u * 1024u;
-inline constexpr std::size_t scan_page_items = 1000;
+inline constexpr auto scan_page_bytes = runtime::location_store_limits::scan_page_bytes;
+inline constexpr auto scan_page_items = runtime::location_store_limits::scan_page_items;
 inline constexpr std::size_t scan_item_overhead = 128;
 inline constexpr std::size_t relocation_reference_bytes =
   runtime::protocol::relocationReferenceBytes;
-inline constexpr std::size_t relocation_blob_bytes = 64u * 1024u * 1024u + 23u;
+inline constexpr auto relocation_blob_bytes = runtime::location_store_limits::relocation_blob_bytes;
 
 inline std::int64_t retention_expiry (std::int64_t now, std::chrono::milliseconds retention)
 {

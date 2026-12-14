@@ -378,6 +378,16 @@ connection_t database_t::connect (deadline_t deadline) const
     return connection_t (_conninfo, deadline);
 }
 
+connection_t &database_t::operation_connection (deadline_t deadline) const
+{
+    if (!_operation_connection) {
+        auto connection = std::make_unique<connection_t> (_conninfo, deadline);
+        check_primary (*connection, deadline);
+        _operation_connection = std::move (connection);
+    }
+    return *_operation_connection;
+}
+
 void database_t::check_primary (connection_t &connection, deadline_t deadline) const
 {
     const auto result = connection.query (deadline, std::string ("SELECT ") + primary_predicate);
@@ -389,8 +399,6 @@ std::int64_t
 database_t::now (connection_t &connection, deadline_t deadline, clock_read_t mode) const
 {
     auto sql = "SELECT now_ms FROM " + clock + " WHERE namespace=$1";
-    if (mode == clock_read_t::check_primary)
-        sql += std::string (" AND ") + primary_predicate;
     if (mode == clock_read_t::share)
         sql += " FOR SHARE";
     const auto result = connection.query (deadline, sql, {ns});
