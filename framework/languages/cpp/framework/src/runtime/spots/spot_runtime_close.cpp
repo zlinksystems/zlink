@@ -422,6 +422,7 @@ void spot_context_state_t::run_local_close_steps (
             [self, owner, member_disposal] () -> task_t<bool> {
                 const auto node = owner;
                 const auto context = self;
+                const auto disposal = member_disposal;
                 auto members = co_await node->lane.run_task ([node, context] {
                     std::vector<actor_ref_t> result;
                     for (const auto &[id, type] : node->actor_types_by_id) {
@@ -439,7 +440,7 @@ void spot_context_state_t::run_local_close_steps (
                 for (const auto &member : members) {
                     const auto removed = co_await spots.discard_local_actor_async (
                       member, runtime::serial_execution_queue_t::execution_status_t::stopped,
-                      member_disposal);
+                      disposal);
                     if (!removed)
                         co_return removed;
                 }
