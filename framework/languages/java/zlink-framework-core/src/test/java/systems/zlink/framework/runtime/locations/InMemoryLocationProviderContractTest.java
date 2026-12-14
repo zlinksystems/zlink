@@ -34,11 +34,6 @@ final class InMemoryLocationProviderContractTest extends LocationProviderContrac
         };
     }
 
-    // #28 spi.snapshot-clock: the current in-memory scan stores items but reads a new clock on each
-    // page.
-    @Override
-    protected void snapshotClock() {}
-
     // #28 spi.unknown-commit-reconstruction: an in-process Store has no transport response to lose.
     @Override
     protected void unknownCommitReconstruction() {}
