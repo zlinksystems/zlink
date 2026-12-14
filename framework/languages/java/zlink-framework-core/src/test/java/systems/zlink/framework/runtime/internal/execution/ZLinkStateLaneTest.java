@@ -22,6 +22,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -42,6 +43,31 @@ final class ZLinkStateLaneTest {
         assertTrue(
                 released.toCompletableFuture()
                         .get(POOL_OCCUPATION_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void rejectedResumeDrainsQueuedResultOnCompletingThreadWithoutAnotherEntry() throws Exception {
+        var dispatched = new CompletableFuture<Runnable>();
+        var rejectedOn = new CompletableFuture<Thread>();
+        var lane =
+                new ZLinkStateLane(
+                        task -> {
+                            if (!dispatched.complete(task)) {
+                                rejectedOn.complete(Thread.currentThread());
+                                throw new RejectedExecutionException("resume");
+                            }
+                        });
+        var work = new CompletableFuture<Void>();
+        var submitted = lane.submitTurn(() -> work, false).toCompletableFuture();
+        dispatched.get(5, TimeUnit.SECONDS).run();
+        var queued = lane.runAsync(Thread::currentThread).toCompletableFuture();
+        assertFalse(queued.isDone());
+
+        work.complete(null);
+
+        assertSame(Thread.currentThread(), rejectedOn.get(5, TimeUnit.SECONDS));
+        assertSame(rejectedOn.join(), queued.get(5, TimeUnit.SECONDS));
+        submitted.get(5, TimeUnit.SECONDS);
     }
 
     @Test

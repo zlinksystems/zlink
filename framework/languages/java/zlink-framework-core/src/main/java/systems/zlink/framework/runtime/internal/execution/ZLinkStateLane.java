@@ -16,7 +16,9 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -192,7 +194,7 @@ public final class ZLinkStateLane {
         boolean queued = false;
         try {
             if (inlineIfIdle && tryClaimInlineTurn()) {
-                turn.run(this);
+                turn.run(this, ZLinkStateLane::releaseInlineTurn);
             } else {
                 mailbox().add(turn);
                 queued = true;
@@ -317,13 +319,15 @@ public final class ZLinkStateLane {
     }
 
     private void releaseInlineTurn() {
+        if (releaseAndReclaimDrain()) dispatchInitialDrain();
+    }
+
+    private boolean releaseAndReclaimDrain() {
         clearTurnObservation();
         scheduled = 0;
-        if (!mailboxEmpty()) {
-            scheduleDrain();
-            return;
-        }
+        if (!mailboxEmpty()) return SCHEDULED.compareAndSet(this, 0, 1);
         completeCloseIfDrained();
+        return false;
     }
 
     public boolean tryPost(Supplier<? extends CompletionStage<Void>> work) {
@@ -413,25 +417,34 @@ public final class ZLinkStateLane {
     }
 
     private void scheduleDrain() {
-        if (SCHEDULED.compareAndSet(this, 0, 1)) {
-            try {
-                dispatchNext(0);
-            } catch (RuntimeException rejected) {
-                scheduled = 0;
-                throw rejected;
+        if (SCHEDULED.compareAndSet(this, 0, 1)) dispatchInitialDrain();
+    }
+
+    private void dispatchInitialDrain() {
+        var head = mailbox().peek();
+        try {
+            dispatchNext(head, 0);
+        } catch (RuntimeException rejected) {
+            if (failSubmittedDispatch(head, rejected)) {
+                releaseInlineTurn();
+                return;
             }
+            scheduled = 0;
+            throw rejected;
         }
     }
 
-    private void dispatchNext(int processed) {
-        var head = mailbox().peek();
+    private void dispatchNext(WorkItem head, int processed) {
         if (grantWaitingTurn(head)) return;
-        try {
-            executor.execute(() -> runNext(processed));
-        } catch (RuntimeException rejected) {
-            if (!(head instanceof SubmittedTurn<?> turn) || !mailbox().remove(turn)) throw rejected;
-            finishSubmittedTurn(turn, null, rejected);
+        executor.execute(() -> runNext(processed, DRAIN_BATCH_LIMIT));
+    }
+
+    private boolean failSubmittedDispatch(WorkItem head, RuntimeException failure) {
+        if (head instanceof SubmittedTurn<?> turn && mailbox().remove(turn)) {
+            turn.completeExceptionally(failure);
+            return true;
         }
+        return false;
     }
 
     // Only the scheduled owner examines/removes the head. Completing the private grant
@@ -446,10 +459,10 @@ public final class ZLinkStateLane {
         return false;
     }
 
-    private void runNext(int processed) {
+    private void runNext(int processed, int batchLimit) {
         // Keep a suspended turn visible until the scheduled drain begins to run.
         clearTurnObservation();
-        while (processed < DRAIN_BATCH_LIMIT) {
+        while (processed < batchLimit) {
             WorkItem work = mailbox().peek();
             if (work == null) break;
             if (grantWaitingTurn(work)) return;
@@ -472,20 +485,26 @@ public final class ZLinkStateLane {
             }
             clearTurnObservation();
         }
-        releaseInlineTurn();
+        releaseCompletedDrain();
     }
 
-    private <T> void finishSubmittedTurn(SubmittedTurn<T> turn, T value, Throwable failure) {
-        if (failure == null) turn.complete(value);
-        else turn.completeExceptionally(failure);
-        // Same release as an inline turn: the next drain must win the claim again.
-        releaseInlineTurn();
+    private void releaseCompletedDrain() {
+        if (releaseAndReclaimDrain()) resumeDrain(0);
     }
 
     private void resumeDrain(int processed) {
+        var head = mailbox().peek();
         try {
-            dispatchNext(processed);
+            dispatchNext(head, processed);
+        } catch (RejectedExecutionException rejected) {
+            failSubmittedDispatch(head, rejected);
+            // The resumer still owns the claim. Drain without depending on another dispatch.
+            runNext(0, Integer.MAX_VALUE);
         } catch (RuntimeException rejected) {
+            if (failSubmittedDispatch(head, rejected)) {
+                releaseInlineTurn();
+                return;
+            }
             clearTurnObservation();
             scheduled = 0;
             if (admission < 0) completed.completeExceptionally(rejected);
@@ -537,18 +556,29 @@ public final class ZLinkStateLane {
 
         @Override
         public CompletionStage<Void> run(ZLinkStateLane owner) {
+            run(owner, ZLinkStateLane::releaseCompletedDrain);
+            return TURN_FINISHED;
+        }
+
+        private void run(ZLinkStateLane owner, Consumer<ZLinkStateLane> release) {
             var invocation = work;
             work = null;
             try {
                 owner.runTurn(() -> Objects.requireNonNull(invocation.get(), "work result"))
-                        .whenComplete(
-                                (value, failure) ->
-                                        owner.finishSubmittedTurn(this, value, failure));
+                        .whenComplete((value, failure) -> finish(owner, release, value, failure));
             } catch (RuntimeException | Error failure) {
-                owner.finishSubmittedTurn(this, null, failure);
+                finish(owner, release, null, failure);
             }
-            // This item releases its own claim when its result settles.
-            return TURN_FINISHED;
+        }
+
+        private void finish(
+                ZLinkStateLane owner,
+                Consumer<ZLinkStateLane> release,
+                T value,
+                Throwable failure) {
+            if (failure == null) complete(value);
+            else completeExceptionally(failure);
+            release.accept(owner);
         }
     }
 

@@ -84,6 +84,7 @@ import javax.net.ssl.TrustManagerFactory;
 final class StreamPermitLivenessTest {
     private static final Duration INTERVAL = Duration.ofMillis(200);
     private static final Duration HEARTBEAT = Duration.ofMillis(1000);
+    // A virtual clock drives the assertions. The 5 s wall-clock cap only bounds receive waits.
     private static final Duration FIXTURE_WAIT = Duration.ofSeconds(5);
     private static final Duration IDLE = Duration.ofMillis(450);
     private static final Path CERTS = Path.of("../../../../bindings/java/tests/certs");

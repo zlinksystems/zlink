@@ -775,7 +775,7 @@ final class ZLinkStreamEgressAdmissionOrderTest {
     }
 
     @Test
-    void rejectedCloseResumeLeavesQueuedSocketResultForTheNextDrain() throws Exception {
+    void rejectedCloseResumeDrainsQueuedSocketResult() throws Exception {
         var capturedClose = new CompletableFuture<Runnable>();
         var firstEntered = new CompletableFuture<Void>();
         var releaseFirst = new CompletableFuture<Void>();
@@ -845,11 +845,6 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                             CloseResult.BUSY,
                             assertInstanceOf(ZlinkCloseException.class, failure.getCause())
                                     .getResult());
-                    assertFalse(queuedResult.toCompletableFuture().isDone());
-                    assertTrue(
-                            owner.runAsync(() -> true)
-                                    .toCompletableFuture()
-                                    .get(5, TimeUnit.SECONDS));
                     assertTrue(queuedResult.toCompletableFuture().get(5, TimeUnit.SECONDS));
                     assertFalse(first.isDone(), "the send terminal must not be needed to resume");
                 } finally {
