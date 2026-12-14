@@ -100,23 +100,29 @@ check(
 );
 
 check(
-  'PostgreSQL Location Store rejects non-positive and non-integer retention',
+  'PostgreSQL Location Store rejects invalid retention and rounds fractions up',
   async ({ location }) => {
-    for (const retentionMs of [1.5, 0, -1, Infinity, NaN]) {
+    for (const retentionMs of [0, -1, Infinity, NaN]) {
       await assert.rejects(
         write(location, [put(`invalid-retention-${String(retentionMs)}`, 'value', retentionMs)]),
         RangeError
       );
     }
+    const fractional = await write(location, [put('fractional-retention', 'value', 1.5)]);
+    assert.equal(fractional.kind, 'applied');
+    assert.equal(
+      (await read(location, 'fractional-retention')).value.expiresAt.getTime(),
+      fractional.storeNow.getTime() + 2
+    );
     const accepted = await write(location, [put('integer-retention', 'value', 2)]);
     assert.equal(accepted.kind, 'applied');
   }
 );
 
 check(
-  'PostgreSQL Relocation Store rejects non-positive and non-integer retention',
+  'PostgreSQL Relocation Store rejects invalid retention and rounds fractions up',
   async ({ relocation }) => {
-    for (const retentionMs of [1.5, 0, -1, Infinity, NaN]) {
+    for (const retentionMs of [0, -1, Infinity, NaN]) {
       await assert.rejects(
         relocation.put(
           key(`invalid-retention-${String(retentionMs)}`),
@@ -130,6 +136,15 @@ check(
         RangeError
       );
     }
+    const fractional = await relocation.put(key('fractional-retention'), Buffer.from('value'), 1.5);
+    assert.equal(fractional.kind, 'stored');
+    assert.equal(fractional.expiresAt.getTime(), fractional.storeNow.getTime() + 2);
+    const fractionalRenewal = await relocation.renew(key('fractional-retention'), 1.5);
+    assert.equal(fractionalRenewal.kind, 'renewed');
+    assert.equal(
+      fractionalRenewal.expiresAt.getTime(),
+      fractionalRenewal.storeNow.getTime() + 2
+    );
     const stored = await relocation.put(key('integer-retention'), Buffer.from('value'), 2);
     assert.equal(stored.kind, 'stored');
     const renewed = await relocation.renew(key('integer-retention'), 3);

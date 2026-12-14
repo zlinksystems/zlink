@@ -119,6 +119,16 @@ if(UNIX AND NOT APPLE)
       URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
     FetchContent_MakeAvailable(nlohmann_json)
   endif()
+  add_executable(cpp_binding_raw_peer
+    "${PERF_ROOT_DIR}/comparison/raw_peer.cpp")
+  configure_perf_target(cpp_binding_raw_peer "comparison")
+  target_link_libraries(cpp_binding_raw_peer PRIVATE nlohmann_json::nlohmann_json)
+  set_target_properties(cpp_binding_raw_peer PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  add_custom_command(TARGET cpp_binding_raw_peer POST_BUILD
+    COMMAND "${Python3_EXECUTABLE}"
+      "${PERF_ROOT_DIR}/comparison/write_build_provenance.py"
+      "$<TARGET_FILE:cpp_binding_raw_peer>" --peer)
   add_executable(cpp_binding_stream_comparison
     "${PERF_ROOT_DIR}/comparison/stream_comparison.cpp")
   configure_perf_target(cpp_binding_stream_comparison "comparison")
@@ -128,7 +138,7 @@ if(UNIX AND NOT APPLE)
   add_custom_command(TARGET cpp_binding_stream_comparison POST_BUILD
     COMMAND "${Python3_EXECUTABLE}"
       "${PERF_ROOT_DIR}/comparison/write_build_provenance.py"
-      "$<TARGET_FILE:cpp_binding_stream_comparison>" "${ZLINK_REPO_ROOT_DIR}")
+      "$<TARGET_FILE:cpp_binding_stream_comparison>")
 endif()
 
 # Multi client suite

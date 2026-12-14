@@ -1,10 +1,4 @@
-import {
-  STORE_COUNTER_MAX,
-  ZLINK_PROVIDER_MAX_KEY_BYTES,
-  ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES,
-  ZLINK_PROVIDER_MAX_PAGE_SIZE,
-  validateStoreWriteRequest
-} from './framework-internal';
+import { framework } from './framework-internal';
 import { createHash, randomUUID } from 'node:crypto';
 import type {
   ZLinkLocationStore,
@@ -27,6 +21,13 @@ import {
   OPAQUE_WRITE_SCRIPT
 } from './opaque-redis-scripts';
 import { asArray, asString, toNumber } from './redis-values';
+
+const {
+  STORE_COUNTER_MAX,
+  ZLINK_PROVIDER_MAX_KEY_BYTES,
+  ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES,
+  validateStoreWriteRequest
+} = framework;
 
 // {prefix}:{zlink-location-v3}:opaque:{sha256hex(preimage)} is the public
 // contract (21-location-runtime.md#2.4, 22-location-store-redis.md#7). The
@@ -275,7 +276,9 @@ function encodeWrite(request: ZLinkStoreWriteRequest): EncodedWrite {
     }
     putBytes.push(Buffer.from(mutation.bytes));
     const retentionMs =
-      mutation.retentionMs === undefined ? false : Math.ceil(mutation.retentionMs);
+      mutation.retentionMs === undefined
+        ? false
+        : framework.roundStoreRetentionMs(mutation.retentionMs);
     return [REDIS_STORE_TOKEN.Put, keyIndex.get(key), key, retentionMs];
   });
   return { keys, conditions, mutations, expectedBytes, putBytes };
@@ -292,16 +295,15 @@ function requireScanRequest(request: ZLinkStoreScanRequest): void {
       `Location Store scan prefix exceeds ${ZLINK_PROVIDER_MAX_KEY_BYTES.toLocaleString('en-US')} UTF-8 bytes.`
     );
   }
-  if (
-    !Number.isSafeInteger(request.limit) ||
-    request.limit < 1 ||
-    request.limit > ZLINK_PROVIDER_MAX_PAGE_SIZE
-  ) {
-    throw new RangeError(
-      `Location Store scan limit must be in 1..${ZLINK_PROVIDER_MAX_PAGE_SIZE}.`
-    );
+  framework.validateStoreScanLimit(request.limit);
+  if (request.cursor !== undefined) {
+    const bytes = Buffer.byteLength(request.cursor.value, 'utf8');
+    if (bytes < 1 || bytes > ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES) {
+      throw new RangeError(
+        `Location Store cursor must contain 1..${ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES.toLocaleString('en-US')} UTF-8 bytes.`
+      );
+    }
   }
-  if (request.cursor !== undefined) requireCursor(request.cursor);
 }
 
 function requireKey(key: ZLinkStoreKey): string {
@@ -319,17 +321,6 @@ function requireMatchingKey(actual: string, expected: string): void {
   if (actual !== expected) {
     throw new Error('Redis opaque record key digest resolved to a different logical key.');
   }
-}
-
-function requireCursor(cursor: ZLinkStoreScanCursor): string {
-  const value = cursor.value;
-  const bytes = Buffer.byteLength(value, 'utf8');
-  if (bytes < 1 || bytes > ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES) {
-    throw new RangeError(
-      `Location Store cursor must contain 1..${ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES.toLocaleString('en-US')} UTF-8 bytes.`
-    );
-  }
-  return value;
 }
 
 function parseCursor(cursor: ZLinkStoreScanCursor):
