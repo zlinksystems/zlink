@@ -124,8 +124,7 @@ final class ZLinkRedisProviderLocationRepositoryLiveTest {
             // (01-location-runtime.ko.md:621, exact read compares StoreNow). The test checks
             // the recorded duration and then waits on Store time, never on JVM time.
             assertEquals(
-                    shortLived.storeNow().plus(shortLeaseDuration),
-                    shortLived.leaseExpiresAt());
+                    shortLived.storeNow().plus(shortLeaseDuration), shortLived.leaseExpiresAt());
             assertEquals(
                     token.leaseGeneration() + 1,
                     shortLived.token().leaseGeneration(),
