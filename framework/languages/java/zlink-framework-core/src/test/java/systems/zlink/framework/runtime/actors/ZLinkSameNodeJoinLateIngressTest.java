@@ -149,7 +149,7 @@ final class ZLinkSameNodeJoinLateIngressTest {
                                         failureMessage(elapsed, player)),
                         () -> assertEquals(0, player.requests.get()));
                 await(client.sendToActor(ACTOR, new Notice()).submit());
-                assertTrue(await(drops.notice).contains("reason=activation_rejected"));
+                assertTrue(await(drops.notice).contains("reason=stale_target"));
                 assertEquals("stale_target", actorDropReason.getNow(null));
                 assertEquals(0, player.notices.get());
             } else {
@@ -258,7 +258,7 @@ final class ZLinkSameNodeJoinLateIngressTest {
                     () -> assertEquals(0, player.notices.get()),
                     () ->
                             assertTrue(
-                                    drops.notice.getNow("").contains("reason=activation_rejected"),
+                                    drops.notice.getNow("").contains("reason=stale_target"),
                                     "receiver did not report the send drop"));
         } else {
             assertTrue(noticeSettled, "notice was not delivered");
