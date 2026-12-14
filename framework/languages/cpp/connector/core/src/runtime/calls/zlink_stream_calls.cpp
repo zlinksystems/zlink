@@ -17,7 +17,7 @@
 
 #include <nlohmann/json.hpp>
 #include <zlink/detail/stream_packet_name.hpp>
-#include <unreliable_channel_queue.hpp>
+#include <zlink/detail/stream_unreliable_header.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -2076,16 +2076,15 @@ result_t<void> send_unreliable (const std::shared_ptr<connector_state_t> &state,
             generation = actor->binding_generation;
         }
     }
-    const auto stream_fields =
-      connection->has_unreliable_datagram_path ()
-        ? std::nullopt
-        : std::optional<unreliable_fields_t>{{channel, generation}};
+    const auto stream_fields = connection->has_unreliable_datagram_path ()
+                                 ? std::nullopt
+                                 : std::optional<unreliable_fields_t>{{channel, generation}};
     auto header =
       encode_packet_header (message_kind_t::send, packet, std::nullopt, binding, {}, stream_fields);
     if (!header)
         return result_t<void>::failure (header.error ()->code, header.error ()->message);
     if (stream_fields) {
-        constexpr auto max_body = zlink::unreliable::MaxUnreliableBodyBytes;
+        constexpr auto max_body = zlink::detail::stream_wire::max_unreliable_body_bytes;
         if (header.value ().size () > max_body
             || packet.payload.size () > max_body - header.value ().size ()) {
             return result_t<void>::failure (error_code_t::validation_failed,

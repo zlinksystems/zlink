@@ -191,7 +191,7 @@ result_t<std::vector<std::uint8_t>> header_codec_t::encode (const stream_header_
             || !zlink::detail::stream_wire::valid_unreliable_fields (
               *header.unreliable, static_cast<std::uint8_t> (flags)))) {
         return result_t<std::vector<std::uint8_t>>::failure (error_code_t::validation_failed,
-                                        "Invalid unreliable STREAM header.");
+                                                             "Invalid unreliable STREAM header.");
     }
     if (header.correlation_id.size () > std::numeric_limits<std::uint8_t>::max ()) {
         return result_t<std::vector<std::uint8_t>>::failure (error_code_t::validation_failed,

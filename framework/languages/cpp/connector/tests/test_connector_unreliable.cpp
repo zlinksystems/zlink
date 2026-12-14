@@ -2,6 +2,9 @@
 #include <zlink/stream_connector.hpp>
 #include "runtime/connector_runtime.hpp"
 
+#include <unreliable_channel_queue.hpp>
+#include <zlink/detail/stream_unreliable_header.hpp>
+
 #include <boost/asio.hpp>
 #ifdef ZLINK_CONNECTOR_UNRELIABLE_TLS
 #include <boost/asio/ssl.hpp>
@@ -28,6 +31,10 @@ using namespace std::chrono_literals;
 
 namespace
 {
+static_assert (zlink::detail::stream_wire::max_unreliable_body_bytes
+                 == zlink::unreliable::MaxUnreliableBodyBytes,
+               "The STREAM wire body limit must match Core");
+
 void write_frame (tcp::socket &socket,
                   std::uint8_t kind,
                   std::string_view name,
@@ -70,23 +77,34 @@ bytes_t read_frame (auto &stream, boost::system::error_code &error)
             payload = (payload << 8) | prefix[i];
         bytes_t frame (prefix.size () + header + payload);
         std::copy (prefix.begin (), prefix.end (), frame.begin ());
-        boost::asio::read (stream, boost::asio::buffer (frame.data () + prefix.size (),
-                                                       header + payload), error);
+        boost::asio::read (
+          stream, boost::asio::buffer (frame.data () + prefix.size (), header + payload), error);
         return frame;
     }
 }
 
 bytes_t expected_frame (std::uint8_t channel, const bytes_t &payload)
 {
-    bytes_t frame{0, 9, 0, 0, static_cast<std::uint8_t> (payload.size () >> 8),
-                  static_cast<std::uint8_t> (payload.size ()), 0xf2, 6, 0, 0,
-                  channel, 0, 0, 1, 'u'};
+    bytes_t frame{0,
+                  9,
+                  0,
+                  0,
+                  static_cast<std::uint8_t> (payload.size () >> 8),
+                  static_cast<std::uint8_t> (payload.size ()),
+                  0xf2,
+                  6,
+                  0,
+                  0,
+                  channel,
+                  0,
+                  0,
+                  1,
+                  'u'};
     frame.insert (frame.end (), payload.begin (), payload.end ());
     return frame;
 }
 
-template <typename Stream>
-void accept_peer (tcp::acceptor &acceptor, Stream &stream)
+template <typename Stream> void accept_peer (tcp::acceptor &acceptor, Stream &stream)
 {
     if constexpr (requires { stream.accept (); }) {
         accept_peer (acceptor, stream.next_layer ());
@@ -109,8 +127,8 @@ bool test_wire (std::string_view scheme, tcp::acceptor &acceptor, auto &stream)
     bool peer_finished = false;
     std::vector<sc::error_code_t> errors;
     sc::connector_options_t options;
-    options.endpoint = std::string (scheme) + "://127.0.0.1:"
-                       + std::to_string (acceptor.local_endpoint ().port ());
+    options.endpoint =
+      std::string (scheme) + "://127.0.0.1:" + std::to_string (acceptor.local_endpoint ().port ());
     options.skip_server_certificate_validation = true;
     options.dispatch_mode = sc::dispatch_mode_t::immediate;
     options.heartbeat.enabled = false;
@@ -120,8 +138,8 @@ bool test_wire (std::string_view scheme, tcp::acceptor &acceptor, auto &stream)
         const std::lock_guard lock (mutex);
         errors.push_back (error.code);
         if (error.code == sc::error_code_t::send_failed)
-            std::cerr << scheme << ": public unreliable send => send_failed: "
-                      << error.message << '\n';
+            std::cerr << scheme << ": public unreliable send => send_failed: " << error.message
+                      << '\n';
         ready.notify_all ();
     });
     std::jthread peer ([&] {
@@ -149,9 +167,12 @@ bool test_wire (std::string_view scheme, tcp::acceptor &acceptor, auto &stream)
     const bytes_t payload (881, 'p'); // 9-byte kind 6 header + 881-byte payload.
     if (connected) {
         connector.send (sc::packet_t{.name = "u", .payload = {'c'}})
-          .unreliable (7).compress ().submit ();
+          .unreliable (7)
+          .compress ()
+          .submit ();
         connector.send (sc::packet_t{.name = "u", .payload = bytes_t (882, 'x')})
-          .unreliable (7).submit ();
+          .unreliable (7)
+          .submit ();
         connector.send (sc::packet_t{.name = "u", .payload = payload}).unreliable (7).submit ();
         std::unique_lock lock (mutex);
         ready.wait_for (lock, 2s, [&] {
@@ -162,10 +183,10 @@ bool test_wire (std::string_view scheme, tcp::acceptor &acceptor, auto &stream)
     }
     connector.close ();
     peer.join ();
-    const auto validations = std::count (errors.begin (), errors.end (),
-                                         sc::error_code_t::validation_failed);
-    const bool passed = connected && validations == 2
-                        && frames == std::vector<bytes_t>{expected_frame (7, payload)};
+    const auto validations =
+      std::count (errors.begin (), errors.end (), sc::error_code_t::validation_failed);
+    const bool passed =
+      connected && validations == 2 && frames == std::vector<bytes_t>{expected_frame (7, payload)};
     std::cout << scheme << ": kind 6, channel 7, generation 0, uncompressed payload, "
               << "890-byte boundary and rejected frames absent: " << (passed ? "PASS" : "FAIL")
               << " (validation_failed=" << validations << ", frames=" << frames.size () << ")\n";
@@ -237,8 +258,8 @@ bool test_replacement ()
         state->connection = peer;
     }
     auto failure = connector.on_error ([] (const auto &error) {
-        std::cerr << "queue: public send error " << static_cast<int> (error.code)
-                  << ": " << error.message << '\n';
+        std::cerr << "queue: public send error " << static_cast<int> (error.code) << ": "
+                  << error.message << '\n';
     });
     connector.send (sc::packet_t{.name = "gate"}).submit ();
     bool passed = peer->wait_for_frames (1);

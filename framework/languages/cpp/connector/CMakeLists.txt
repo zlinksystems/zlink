@@ -70,8 +70,7 @@ target_include_directories(zlink_stream_connector PUBLIC
   $<BUILD_INTERFACE:${ZLINK_FRAMEWORK_CPP_DIR}/common/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_include_directories(zlink_stream_connector PRIVATE
-  ${CMAKE_CURRENT_LIST_DIR}/core/src
-  "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/core/src/runtime/sockets/stream")
+  ${CMAKE_CURRENT_LIST_DIR}/core/src)
 zlink_framework_cpp_add_boost_headers(zlink_stream_connector)
 zlink_framework_cpp_add_asio_system_libraries(zlink_stream_connector)
 target_link_libraries(zlink_stream_connector
@@ -415,7 +414,9 @@ endif()
 if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   add_executable(test_connector_unreliable tests/test_connector_unreliable.cpp)
   target_compile_features(test_connector_unreliable PRIVATE cxx_std_20)
-  target_include_directories(test_connector_unreliable PRIVATE ${CMAKE_CURRENT_LIST_DIR}/core/src)
+  target_include_directories(test_connector_unreliable PRIVATE
+    ${CMAKE_CURRENT_LIST_DIR}/core/src
+    "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/core/src/runtime/sockets/stream")
   target_link_libraries(test_connector_unreliable PRIVATE zlink::stream_connector Threads::Threads)
   zlink_framework_cpp_add_boost_headers(test_connector_unreliable)
   set(_unreliable_modes one-way actor tcp queue)
