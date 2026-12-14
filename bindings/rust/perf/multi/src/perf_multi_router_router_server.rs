@@ -60,9 +60,8 @@ fn main() {
             }
         }
     });
-    // POLLCOMPLETION drives the single active admission Future. Received
-    // snapshots remain in the FIFO while that head is backpressured, so receive
-    // progress continues without submitting the next reply early.
+    // POLLCOMPLETION drives active admissions. A tokenless reservation failure
+    // pauses receive progress until a completion releases reservation capacity.
     let poller = Poller::new().expect("poller");
     poller
         .add_socket(&router, POLLIN | POLLCOMPLETION, 0)
@@ -87,7 +86,7 @@ fn main() {
                 continue;
             }
 
-            if event.revents & POLLIN != 0 {
+            if event.revents & POLLIN != 0 && replies.can_receive() {
                 loop {
                     match router.recv(&mut received, RecvFlags::DONT_WAIT) {
                         Ok(true) => {
@@ -109,6 +108,10 @@ fn main() {
                                 continue;
                             }
                             replies.enqueue(std::mem::take(&mut received));
+                            if !replies.can_receive() {
+                                // Same as the C relay: stop receiving while a tokenless reply is held.
+                                break;
+                            }
                         }
                         Ok(false) => break,
                         Err(err) if err.code() == RecvResult::NoData => break,

@@ -345,44 +345,75 @@ type RoutedReplyFuture = Pin<Box<dyn Future<Output = Result<(), SubmitError>> + 
 /// admissions independently through the shared completion poller.
 pub struct RoutedReplySender {
     active: ConcurrentTasks<RoutedReplyFuture>,
+    reservation_full: Option<Received>,
 }
 
 impl RoutedReplySender {
     pub fn new() -> Self {
         Self {
             active: ConcurrentTasks::new(0),
+            reservation_full: None,
         }
     }
 
     pub fn enqueue(&mut self, received: Received) {
-        self.advance();
-        if let Some(admitted) = Self::submit(received) {
-            self.active.push(admitted);
-        }
+        self.submit_or_retain(received);
     }
 
     pub fn advance(&mut self) {
-        for (_, result) in self.active.poll_ready() {
+        let completed = self.active.poll_ready();
+        let made_progress = !completed.is_empty();
+        for (_, result) in completed {
             Self::check_result(result);
+        }
+        if made_progress {
+            if let Some(received) = self.reservation_full.take() {
+                self.submit_or_retain(received);
+            }
+        }
+    }
+
+    pub fn can_receive(&self) -> bool {
+        self.reservation_full.is_none()
+    }
+
+    fn submit_or_retain(&mut self, received: Received) {
+        match Self::submit(received) {
+            Ok(Some(admitted)) => {
+                self.active.push(admitted);
+            }
+            Ok(None) => {}
+            Err(received) => {
+                if self.reservation_full.replace(received).is_some() {
+                    panic!("routed reply failed: second tokenless Backpressured submission");
+                }
+            }
         }
     }
 
     fn submit(
         received: Received,
-    ) -> Option<Pin<Box<dyn Future<Output = Result<(), SubmitError>> + Send>>> {
+    ) -> Result<Option<Pin<Box<dyn Future<Output = Result<(), SubmitError>> + Send>>>, Received>
+    {
         let send = received.send();
-        let mut parts = received.into_parts().into_iter();
+        let mut parts = received
+            .parts()
+            .iter()
+            .map(|part| part.try_clone().expect("clone routed reply payload"));
         let first = parts.next().expect("routed reply payload");
         let mut operation = send.message(first);
         for part in parts {
             operation = operation.message(part);
         }
         match operation.submit() {
-            Ok(submission) if submission.result == SubmitResult::Ok => None,
-            Ok(submission) => Some(submission.admitted),
+            Ok(submission) if submission.result == SubmitResult::Ok => Ok(None),
+            Ok(submission) => Ok(Some(submission.admitted)),
             Err(error) => {
+                if error.code() == SubmitResult::Backpressured {
+                    return Err(received);
+                }
                 Self::check_result(Err(error));
-                None
+                Ok(None)
             }
         }
     }
@@ -400,7 +431,7 @@ impl RoutedReplySender {
     }
 
     pub fn any_pending(&self) -> bool {
-        self.active.any_pending()
+        self.active.any_pending() || self.reservation_full.is_some()
     }
 }
 
