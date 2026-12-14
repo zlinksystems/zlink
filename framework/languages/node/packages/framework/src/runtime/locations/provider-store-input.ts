@@ -59,19 +59,16 @@ export function storeExpiryMs(now: number, duration: number): number {
   return expiry;
 }
 
-function requireStoreRetentionMs(milliseconds: number): number {
-  if (
-    typeof milliseconds !== 'number' ||
-    !Number.isSafeInteger(milliseconds) ||
-    milliseconds <= 0
-  ) {
-    throw new RangeError('Invalid Store retention.');
+export function roundStoreRetentionMs(
+  milliseconds: number,
+  message = 'Invalid Store retention.'
+): number {
+  if (typeof milliseconds !== 'number' || !Number.isFinite(milliseconds) || milliseconds <= 0) {
+    throw new RangeError(message);
   }
-  return milliseconds;
-}
-
-export function validateStoreRetentionMs(milliseconds: number): number {
-  return storeExpiryMs(0, requireStoreRetentionMs(milliseconds));
+  const rounded = Math.ceil(milliseconds);
+  if (!Number.isSafeInteger(rounded)) throw new RangeError(message);
+  return rounded;
 }
 
 function batchTextSize(value: string, max: number): number {
@@ -131,10 +128,7 @@ export function validateStoreWriteRequest(
       case 'put': {
         batchValueSize(mutation.bytes);
         const retention = mutation.retentionMs;
-        if (
-          retention !== undefined &&
-          (!Number.isFinite(retention) || retention <= 0 || Math.ceil(retention) > maxRetentionMs)
-        )
+        if (retention !== undefined && roundStoreRetentionMs(retention) > maxRetentionMs)
           throw new RangeError('Invalid Store retention.');
         break;
       }
@@ -204,7 +198,7 @@ export function storeWriteExpiries(
       expiries ??= new Map();
       expiries.set(
         mutation.key.value,
-        storeExpiryMs(storeNow, requireStoreRetentionMs(mutation.retentionMs))
+        storeExpiryMs(storeNow, roundStoreRetentionMs(mutation.retentionMs))
       );
     }
   }

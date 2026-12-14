@@ -37,7 +37,7 @@ export class ZLinkPostgresqlRelocationStore implements ZLinkRelocationStore {
     if (!(payload instanceof Uint8Array)) throw new TypeError('Relocation blob must be bytes.');
     if (payload.byteLength > framework.ZLINK_RELOCATION_MAX_ENCODED_BLOB_BYTES)
       throw new RangeError('Relocation blob exceeds its bound.');
-    const duration = framework.validateStoreRetentionMs(retentionMs);
+    const duration = framework.storeExpiryMs(0, framework.roundStoreRetentionMs(retentionMs));
     return await this.#run(signal, (session, deadline) =>
       this.#put(session, deadline, key, payload, duration)
     );
@@ -77,7 +77,7 @@ export class ZLinkPostgresqlRelocationStore implements ZLinkRelocationStore {
     signal?: AbortSignal
   ): Promise<ZLinkBlobRenewResult> {
     const key = referenceBytes(reference);
-    const duration = framework.validateStoreRetentionMs(retentionMs);
+    const duration = framework.storeExpiryMs(0, framework.roundStoreRetentionMs(retentionMs));
     return await this.#run(signal, (session, deadline) =>
       this.#renew(session, deadline, key, duration)
     );

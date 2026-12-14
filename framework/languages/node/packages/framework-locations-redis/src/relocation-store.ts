@@ -42,7 +42,10 @@ export class ZLinkRedisRelocationStore implements ZLinkRelocationStore {
   ): Promise<ZLinkBlobPutResult> {
     const referenceValue = requireReference(reference);
     requirePayload(payload);
-    const retention = requireRetention(retentionMs);
+    const retention = framework.roundStoreRetentionMs(
+      retentionMs,
+      'Relocation Store retention must round to a positive safe integer.'
+    );
     const result = asArray(
       await this.connection.eval(
         BLOB_PUT_SCRIPT,
@@ -82,7 +85,10 @@ export class ZLinkRedisRelocationStore implements ZLinkRelocationStore {
     signal?: AbortSignal
   ): Promise<ZLinkBlobRenewResult> {
     const referenceValue = requireReference(reference);
-    const retention = requireRetention(retentionMs);
+    const retention = framework.roundStoreRetentionMs(
+      retentionMs,
+      'Relocation Store retention must round to a positive safe integer.'
+    );
     const result = asArray(
       await this.connection.eval(
         BLOB_RENEW_SCRIPT,
@@ -131,17 +137,6 @@ function requirePayload(payload: Uint8Array): void {
       `Relocation Store encoded blob exceeds ${Math.floor(MAX_ENCODED_BLOB_BYTES / (1024 * 1024))} MiB + ${MAX_ENCODED_BLOB_BYTES % (1024 * 1024)} bytes.`
     );
   }
-}
-
-function requireRetention(retentionMs: number): number {
-  if (
-    !Number.isFinite(retentionMs) ||
-    retentionMs <= 0 ||
-    !Number.isSafeInteger(Math.ceil(retentionMs))
-  ) {
-    throw new RangeError('Relocation Store retention must round to a positive safe integer.');
-  }
-  return Math.ceil(retentionMs);
 }
 
 function asBuffer(value: unknown): Buffer {
