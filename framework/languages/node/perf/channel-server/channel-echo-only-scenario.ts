@@ -105,11 +105,10 @@ export class ChannelEchoOnlyScenario {
 
   private async loop(stream: number): Promise<void> {
     const { config, measurement } = this;
-    if (!measurement.canIssue) return;
-    let request = measurement.request(stream, ++this.sequences[stream]);
+    const request = measurement.request(stream, ++this.sequences[stream]);
     const started = measurement.beginOperation(config.mode === 'send' ? 'send' : 'request');
     if (started === undefined) return;
-    request = request.with({ sentTicks: DecimalText.of(started) });
+    request.sentTicks = DecimalText.of(started);
     if (config.mode === 'send') {
       try {
         await this.client.sendToChannel(config.channelName!, request).submit();
