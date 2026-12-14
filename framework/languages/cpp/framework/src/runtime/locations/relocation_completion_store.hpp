@@ -65,6 +65,7 @@ class repository_t final
     record_result (row_t identity, std::vector<std::byte> reply, std::vector<std::byte> failure);
     task_t<bool> confirm (row_t identity, delivery_t state);
     task_t<bool> source_lease_live (const source_t &source);
+    task_t<void> renew_active (location_owner_token_t writer);
 
   private:
     task_t<std::optional<row_t>> update (row_t identity,

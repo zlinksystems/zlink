@@ -5,6 +5,7 @@
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
+#include "runtime/locations/relocation_completion_store.hpp"
 
 namespace zlink::framework::runtime
 {
@@ -123,6 +124,8 @@ task_t<void> location_runtime_t::heartbeat_accept (std::shared_ptr<heartbeat_att
         if (recovery->await_ready () && detail::task_result_access_t::read (*recovery))
             co_await finishing;
     }
+    if (auto *replies = runtime->_store->relocation_replies ())
+        co_await replies->renew_active (token);
     runtime->wake_owner_lease_observers ();
     co_await lease_lane (attempt, [runtime, token, renewal, recovering, publishing] {
         for (const auto &operation : *runtime->_repository_operations) {
