@@ -114,9 +114,7 @@ func (s *routedSocket) Recv(out *Received, flags RecvFlags) (bool, error) {
 }
 
 func (s *RouterSocket) SendTo(target RoutingID) SendOp {
-	return newSendBuilder(func(ctx context.Context, parts []sendBuilderPart) (SendSubmission, error) {
-		return submitManagedSend(ctx, s.socketCore, &target, parts)
-	})
+	return newManagedSendBuilder(s.socketCore, &target)
 }
 
 func (s *RouterSocket) Request(peerRID RoutingID) RequestOp {

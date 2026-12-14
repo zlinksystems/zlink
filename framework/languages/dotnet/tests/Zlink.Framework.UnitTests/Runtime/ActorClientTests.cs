@@ -390,8 +390,9 @@ public sealed class ActorClientTests
             "actor",
             new OneWayMessage("actor")
         );
+        runtime.TryGetActorState("actor", out var boundSessionActorState);
         IZLinkBoundSessionSendCall boundSessionSend = new ZLinkBoundSessionService(runtime)
-            .Create("actor")
+            .Create(boundSessionActorState)
             .Send(new OneWayMessage("bound-session"));
         IZLinkSessionSendCall sessionSend = session.Client.Send(new OneWayMessage("session"));
         IZLinkSessionReplyCall sessionReply = session.Client.Reply(new OneWayMessage("reply"));

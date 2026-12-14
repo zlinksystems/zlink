@@ -215,7 +215,18 @@ STREAM send/request all use the same contract.
 | Receiving | The handler context provides an unmodifiable [snapshot](02-glossary.en.md#snapshot) |
 | Lifetime | Valid until the [handler turn](02-glossary.en.md#handler-turn) ends; the application copies a value if it needs to keep it |
 | Malformed input | Treated as a protocol error, without calling the handler |
+| Reserved key | A key beginning with `__zlink.` or `$zlink.` is reserved for the Framework (the prefix includes the dot; `zlink.x` and `__zlinkx` aren't reserved). It is left out of the receiving snapshot |
 | Reply | Request metadata isn't auto-copied, and a regular reply provides no metadata setter |
+
+A STREAM header may carry both Framework control values and application values. The Framework doesn't reject a
+STREAM frame or remove a header key only because the key is reserved. Header keys the Framework uses, such as the
+authentication ticket `$zlink.admission.ticket`, reach the control procedure that decides on them unchanged
+([authentication admission](../04-session/03-authentication-admission.en.md)). The application metadata snapshot a
+handler receives leaves out keys under either reserved prefix, and the same snapshot rule applies when application
+metadata is relayed to another node. The control procedure owns the transfer of Framework control and handoff
+metadata ([Session–Actor binding §5](../04-session/02-session-actor-binding.en.md#5-bind-and-relay)). Leaving a
+reserved key out of the snapshot isn't a protocol error and doesn't stop handler invocation or message relay. No
+trace, metric, or log records reserved key values or their removal.
 
 Metadata's internal frame layout and encoding aren't part of the public contract.
 The framework maintains the boundary between payload and metadata, and never makes

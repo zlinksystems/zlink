@@ -78,11 +78,24 @@ type sendBuilder struct {
 	parts []sendBuilderPart
 	count int
 	submitOnce
-	submit func(context.Context, []sendBuilderPart) (SendSubmission, error)
+	submit     func(context.Context, []sendBuilderPart) (SendSubmission, error)
+	core       *socketCore
+	target     RoutingID
+	routed     bool
+	submission sendSubmission
 }
 
 func newSendBuilder(submit func(context.Context, []sendBuilderPart) (SendSubmission, error)) SendOp {
 	return &sendBuilder{submit: submit}
+}
+
+func newManagedSendBuilder(core *socketCore, target *RoutingID) SendOp {
+	b := &sendBuilder{core: core}
+	if target != nil {
+		b.target = *target
+		b.routed = true
+	}
+	return b
 }
 
 func (b *sendBuilder) Message(message *Message) SendSubmitOp {
@@ -130,7 +143,26 @@ func (b *sendBuilder) Submit(ctx context.Context) (SendSubmission, error) {
 	if err := b.markSubmitted(); err != nil {
 		return nil, err
 	}
-	return b.submit(ctx, b.builderParts())
+	parts := b.builderParts()
+	if b.submit != nil {
+		return b.submit(ctx, parts)
+	}
+	if b.routed {
+		if err := submitManagedSend(ctx, b.core, &b.target, parts, &b.submission); err != nil {
+			return nil, err
+		}
+		return b, nil
+	}
+	if err := submitManagedSend(ctx, b.core, nil, parts, &b.submission); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+func (b *sendBuilder) Result() SubmitResult { return b.submission.Result() }
+
+func (b *sendBuilder) Admitted(ctx context.Context) error {
+	return b.submission.Admitted(ctx)
 }
 
 type sendSubmission struct {
