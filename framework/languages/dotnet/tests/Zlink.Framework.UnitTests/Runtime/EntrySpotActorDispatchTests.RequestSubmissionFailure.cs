@@ -1,4 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
+using Systems.Zlink.Stream.Connector.Contracts;
+using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Dispatch;
@@ -11,6 +13,162 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed partial class EntrySpotActorDispatchTests
 {
+    [Theory]
+    [InlineData("channel")]
+    [InlineData("spot-channel")]
+    [InlineData("mesh-node")]
+    [InlineData("resolved-spot")]
+    [InlineData("instance-spot")]
+    [InlineData("actor")]
+    public async Task RepeatedRequestSubmission_DoesNotSendOrAffectFirstReply(string path)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstParts = new TaskCompletionSource<IReadOnlyList<Message>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        IReadOnlyList<Message>? firstReplyParts = null;
+        var submissions = 0;
+
+        async ValueTask<IReadOnlyList<Message>> Reply(IReadOnlyList<Message> parts)
+        {
+            var submission = Interlocked.Increment(ref submissions);
+            var reply = new ProbeReply(submission == 1 ? "first" : "duplicate");
+            IReadOnlyList<Message> replyParts;
+            if (path == "actor")
+            {
+                var header = ZLinkStreamProtocolDefaults.DecodeHeader(parts[0].AsReadOnlyMemory());
+                replyParts =
+                [
+                    Message.From(
+                        ZLinkStreamFrameCodec.Encode(
+                            ZLinkStreamProtocolDefaults
+                                .EncodeHeader(
+                                    header with
+                                    {
+                                        Kind = ZlinkStreamMessageKind.Response,
+                                        Name = string.Empty,
+                                    }
+                                )
+                                .Span,
+                            ZLinkEnvelopeCodec.EncodeJsonBytes(reply)
+                        )
+                    ),
+                ];
+            }
+            else
+            {
+                var header = ZLinkEnvelopeCodec.DecodeHeader(parts);
+                replyParts = ZLinkEnvelopeCodec.EncodeParts(
+                    header with
+                    {
+                        Kind = ZLinkMessageKind.Response,
+                        MessageName = string.Empty,
+                    },
+                    reply,
+                    typeof(ProbeReply),
+                    codecs: null
+                );
+            }
+            if (submission == 1)
+            {
+                firstReplyParts = replyParts;
+                firstParts.SetResult(parts);
+                await release.Task;
+            }
+            return replyParts;
+        }
+
+        async ValueTask<ZLinkBackendRouteReceived> RouteReply(IReadOnlyList<Message> parts) =>
+            new(await Reply(parts), null, null, null, null);
+
+        var node = new CapturingSpotNode
+        {
+            NodeRequestHandler = (parts, _) => RouteReply(parts),
+            ChannelRequestSubmissionHandler = RouteReply,
+            SpotRequestSubmissionHandler = (_, parts) => RouteReply(parts),
+            ActorRequestSubmissionHandler = (_, _, parts) => Reply(parts),
+        };
+        var (runtime, actor) = await CreateStartedRuntimeAsync(
+            node,
+            includeInstanceSpotRoute: true,
+            includeEntryChannelMembership: true
+        );
+        try
+        {
+            var request = new ProbeRouteMessage("request");
+            var routes = new ZLinkRouteClient(runtime);
+            Func<ZLinkRequest<ProbeReply>> submit;
+            if (path == "actor")
+            {
+                var call = new ZLinkActorClient(runtime).RequestToActor(actor.ActorId, request);
+                submit = () => call.Async<ProbeReply>();
+            }
+            else
+            {
+                IZLinkRequestCall call = path switch
+                {
+                    "channel" => routes.RequestToChannel("entry", request),
+                    "spot-channel" => runtime
+                        .GetSpotNodeRuntime("entry")
+                        .EntrySpotActivation!.Outbound.RequestToChannel("entry", request),
+                    "mesh-node" => routes.RequestToNode(
+                        "entry",
+                        RoutingId.From("target-node"),
+                        request
+                    ),
+                    "resolved-spot" => new ZLinkRouteSpotRequestCall<ProbeRouteMessage>(
+                        runtime,
+                        (
+                            await runtime.ResolveSpotHandleAsync(
+                                "spot-ready",
+                                CancellationToken.None
+                            )
+                        )!,
+                        request
+                    ),
+                    "instance-spot" => (IZLinkRequestCall)
+                        new ZLinkSpotClient(runtime)
+                            .RequestToSpot("spot-ready", request)
+                            .InstanceSpot(),
+                    _ => throw new ArgumentOutOfRangeException(nameof(path)),
+                };
+                submit = () => call.Async<ProbeReply>();
+            }
+
+            var first = submit();
+            var parts = await firstParts.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var duplicate = await Record.ExceptionAsync(async () =>
+                await submit().AsTask().WaitAsync(TimeSpan.FromSeconds(5))
+            );
+            Assert.False(first.Reply.IsCompleted);
+            if (path != "actor")
+                Assert.All(parts, part => Assert.False(MessageTestAssertions.IsDisposed(part)));
+            Assert.NotNull(firstReplyParts);
+            Assert.All(
+                firstReplyParts,
+                part => Assert.False(MessageTestAssertions.IsDisposed(part))
+            );
+            release.SetResult();
+            Assert.Equal("first", (await first).Value);
+            await first.Admitted;
+            Assert.All(parts, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
+            Assert.All(
+                firstReplyParts,
+                part => Assert.True(MessageTestAssertions.IsDisposed(part))
+            );
+            Assert.Equal(1, Volatile.Read(ref submissions));
+            Assert.Equal(
+                ZLinkFrameworkErrorKind.InvalidOperation,
+                Assert.IsType<ZLinkFrameworkException>(duplicate).Kind
+            );
+        }
+        finally
+        {
+            release.TrySetResult();
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
     [Theory]
     [InlineData("channel", false)]
     [InlineData("node", false)]

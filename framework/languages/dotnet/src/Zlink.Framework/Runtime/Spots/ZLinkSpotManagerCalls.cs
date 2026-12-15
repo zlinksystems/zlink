@@ -18,7 +18,7 @@ internal abstract class ZLinkSpotCall
     private ZLinkMessage _request = ZLinkMessage.Empty;
     private TimeSpan? _timeout;
     private bool _requestSet;
-    private int _submitted;
+    private ZLinkCallSubmissionGate _submission = new("The User Spot call");
 
     protected ZLinkSpotCall(
         TimeSpan defaultTimeout,
@@ -77,11 +77,7 @@ internal abstract class ZLinkSpotCall
 
     private ValueTask<ZLinkSpotCreateResult> SubmitAsync(CancellationToken cancellationToken)
     {
-        if (Interlocked.Exchange(ref _submitted, 1) != 0)
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.InvalidOperation,
-                "The User Spot call was already submitted."
-            );
+        _submission.Claim();
         return _submit(_meshName, _request, _timeout ?? _defaultTimeout, cancellationToken);
     }
 
