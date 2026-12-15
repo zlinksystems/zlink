@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "allocation_counter.hpp"
 #include <cstdlib>
+#include <mutex>
 #include <new>
 #include <sstream>
 #include <cstdint>
@@ -29,10 +30,37 @@ thread_local std::size_t tracked_allocation_bytes = 0;
 thread_local std::size_t largest_allocation = 0;
 thread_local allocation_event_log_t *allocation_event_log = nullptr;
 
+namespace
+{
+std::mutex process_allocation_mutex;
+std::span<std::size_t> process_allocation_sizes;
+}
+
+process_allocation_scope_t::process_allocation_scope_t (std::span<std::size_t> sizes)
+{
+    const std::lock_guard lock (process_allocation_mutex);
+    process_allocation_count.store (0, std::memory_order_relaxed);
+    process_allocation_sizes = sizes;
+    tracking_process_allocations.store (true, std::memory_order_relaxed);
+}
+
+process_allocation_scope_t::~process_allocation_scope_t ()
+{
+    const std::lock_guard lock (process_allocation_mutex);
+    tracking_process_allocations.store (false, std::memory_order_relaxed);
+    process_allocation_sizes = {};
+}
+
 void record_allocation (const void *memory, std::size_t size) noexcept
 {
-    if (tracking_process_allocations.load (std::memory_order_relaxed))
-        process_allocation_count.fetch_add (1, std::memory_order_relaxed);
+    if (tracking_process_allocations.load (std::memory_order_relaxed)) {
+        const std::lock_guard lock (process_allocation_mutex);
+        if (tracking_process_allocations.load (std::memory_order_relaxed)) {
+            const auto index = process_allocation_count.fetch_add (1, std::memory_order_relaxed);
+            if (index < process_allocation_sizes.size ())
+                process_allocation_sizes[index] = size;
+        }
+    }
     if (tracking_allocations && (tracked_allocation_size == 0 || tracked_allocation_size == size)) {
         if (allocation_event_log != nullptr) {
             if (allocation_event_log->count < allocation_event_log->capacity) {

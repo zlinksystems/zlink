@@ -46,7 +46,9 @@ import systems.zlink.framework.streams.ZLinkSessionActor
 import systems.zlink.framework.streams.ZLinkSessionActors
 
 suspend fun <TReply> ZLinkRequestCall.awaitReply(replyType: Class<TReply>): TReply =
-    awaitFrameworkStage(submit(replyType))
+    awaitFrameworkSubmission {
+        submit(replyType)
+    }
 
 inline suspend fun <reified TReply> ZLinkRequestCall.awaitReply(): TReply =
     awaitReply(TReply::class.java)
@@ -58,7 +60,9 @@ inline suspend fun <reified TReply> ZLinkRequestCall.yieldReply(): TReply =
     yieldReply(TReply::class.java)
 
 suspend fun <TReply> ZLinkActorRequestCall.awaitReply(replyType: Class<TReply>): TReply =
-    awaitFrameworkStage(submit(replyType))
+    awaitFrameworkSubmission {
+        submit(replyType)
+    }
 
 inline suspend fun <reified TReply> ZLinkActorRequestCall.awaitReply(): TReply =
     awaitReply(TReply::class.java)

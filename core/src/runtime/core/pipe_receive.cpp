@@ -748,6 +748,26 @@ bool zlink::pipe_t::try_reserve_request_correlation (
     return true;
 }
 
+void zlink::pipe_t::take_request_correlation_room (uint64_t *count_room_,
+                                                   uint64_t *work_room_,
+                                                   bool *empty_out_)
+{
+    scoped_lock_t lock (_out_sync);
+    const uint64_t count_budget =
+      transport_pair_policy::request_correlation_count_budget;
+    const uint64_t work_budget =
+      transport_pair_policy::request_correlation_work_budget;
+    *count_room_ = _request_correlation_count < count_budget
+                     ? count_budget - _request_correlation_count
+                     : 0;
+    *work_room_ = _request_correlation_work < work_budget
+                    ? work_budget - _request_correlation_work
+                    : 0;
+    *empty_out_ =
+      _request_correlation_count == 0 && _request_correlation_work == 0;
+    _request_correlation_waiting = true;
+}
+
 uint64_t zlink::pipe_t::request_correlation_release_epoch () const
 {
     return _request_correlation_release_epoch.load (std::memory_order_acquire);
