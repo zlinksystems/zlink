@@ -99,12 +99,6 @@ class quic_category_t final : public boost::system::error_category
 
 const quic_category_t quic_category;
 
-boost::system::error_code disconnect_error (int reason)
-{
-    // error_code reserves zero for success.
-    return {reason == 0 ? -1 : reason, quic_category};
-}
-
 boost::system::error_code native_error ()
 {
     return {errno, boost::system::generic_category ()};
@@ -373,7 +367,7 @@ class quic_connection_t final : public stream_connection_t
             } else if (count != 0) {
                 const auto &event = item.packet.event;
                 if (event.type == ZLINK_QUIC_DISCONNECTED) {
-                    error = disconnect_error (event.reason);
+                    error = quic_disconnect_error (event.reason);
                 } else if (event.type == ZLINK_QUIC_MESSAGE && event.len != 0) {
                     bytes.assign (event.data, event.data + event.len);
                     if (item.packet.info.unreliable)
@@ -438,7 +432,7 @@ void await_connect (const std::shared_ptr<quic_waiter_t> &waiter,
                     }
                     error = boost::asio::error::operation_aborted;
                 } else if (count != 0 && item.packet.event.type == ZLINK_QUIC_DISCONNECTED) {
-                    error = disconnect_error (item.packet.event.reason);
+                    error = quic_disconnect_error (item.packet.event.reason);
                 } else {
                     await_connect (waiter, control, std::move (completion));
                     return;
@@ -454,6 +448,19 @@ void await_connect (const std::shared_ptr<quic_waiter_t> &waiter,
 
 } // namespace
 
+boost::system::error_code quic_disconnect_error (int reason) noexcept
+{
+    // error_code reserves zero for success.
+    return {reason == 0 ? -1 : reason, quic_category};
+}
+
+std::optional<int> quic_disconnect_reason (const boost::system::error_code &error) noexcept
+{
+    if (error.category () != quic_category)
+        return std::nullopt;
+    return error.value ();
+}
+
 quic_failure_t classify_quic_failure (int reason) noexcept
 {
     const auto &mapping = reason_for (reason);
@@ -466,9 +473,9 @@ quic_failure_t classify_quic_failure (int reason) noexcept
 
 std::optional<quic_failure_t> quic_failure (const boost::system::error_code &error) noexcept
 {
-    if (error.category () != quic_category)
-        return std::nullopt;
-    return classify_quic_failure (error.value ());
+    if (const auto reason = quic_disconnect_reason (error))
+        return classify_quic_failure (*reason);
+    return std::nullopt;
 }
 
 std::optional<quic_endpoint_t> parse_quic_endpoint (const std::string &endpoint)

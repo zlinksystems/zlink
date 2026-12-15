@@ -371,8 +371,9 @@ assembly Systems.Zlink.Stream.Connector
     method System.Threading.Tasks.ValueTask<Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMessage<TPayload?>> Async(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTypedWaitBuilder<TPayload?> Timeout(System.TimeSpan timeout [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTypedWaitBuilder<TPayload?> Where(System.Func<Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMessage<TPayload?>, System.Boolean> predicate [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
-  type sealed-class Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamUdpOptions required-members
+  type sealed-class Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamUdpOptions
     ctor ZlinkStreamUdpOptions()
     property System.String? CaCertificatePath { get; init; } [nullability=read:nullable,write:nullable]
-    property required System.Uri FallbackEndpoint { get; init; } [nullability=read:not-null,write:not-null]
     property System.String? ServerName { get; init; } [nullability=read:nullable,write:nullable]
+    property System.Uri? TlsFallbackEndpoint { get; init; } [nullability=read:nullable,write:nullable]
+    property System.Uri? WssFallbackEndpoint { get; init; } [nullability=read:nullable,write:nullable]

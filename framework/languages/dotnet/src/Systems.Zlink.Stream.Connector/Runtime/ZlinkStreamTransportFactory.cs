@@ -19,13 +19,12 @@ internal static class ZlinkStreamTransportFactory
             throw ConfigurationError("The UDP endpoint requires a host and port.");
         if (options.Udp is not { } udp)
             throw ConfigurationError("The UDP endpoint requires UDP options.");
-        if (
-            udp.FallbackEndpoint is not { IsAbsoluteUri: true } fallback
-            || fallback.Scheme is not (TlsScheme or WebSocketSecureScheme)
-            || fallback.Host.Length == 0
-            || fallback.Port <= 0
-        )
-            throw ConfigurationError("The UDP fallback endpoint must use tls:// or wss://.");
+        ValidateFallback(udp.TlsFallbackEndpoint, TlsScheme, nameof(udp.TlsFallbackEndpoint));
+        ValidateFallback(
+            udp.WssFallbackEndpoint,
+            WebSocketSecureScheme,
+            nameof(udp.WssFallbackEndpoint)
+        );
         if (options.SkipServerCertificateValidation)
             throw ConfigurationError("The UDP endpoint requires server certificate validation.");
         if (string.IsNullOrWhiteSpace(udp.CaCertificatePath) && RequiresQuicCaFile())
@@ -49,25 +48,45 @@ internal static class ZlinkStreamTransportFactory
             );
 
         var udp = options.Udp!;
-        var fallback = udp.FallbackEndpoint;
-        var fallbackTransport =
-            fallback.Scheme == TlsScheme
-                ? ZlinkStreamTransport.Tls
-                : ZlinkStreamTransport.WebSocketSecure;
+        var candidates = new List<ZlinkStreamUdpFallback.Candidate>(2);
+        if (udp.TlsFallbackEndpoint is { } tls)
+            candidates.Add(
+                new(tls, token => ConnectStreamAsync(options, tls, ZlinkStreamTransport.Tls, token))
+            );
+        if (udp.WssFallbackEndpoint is { } wss)
+            candidates.Add(new(wss, token => ConnectWebSocketAsync(options, wss, token)));
 
         return ZlinkStreamUdpFallback.ConnectAsync(
-            () =>
-                createUdpClient is null
-                    ? ZlinkUdpNativeClient.Create(
-                        options.Endpoint,
-                        udp.CaCertificatePath,
-                        udp.ServerName
-                    )
-                    : createUdpClient(options.Endpoint),
-            token => ConnectStreamOrWebSocketAsync(options, fallback, fallbackTransport, token),
-            udpFallbackDelay ?? UdpFallbackDelay,
-            cancellationToken
+            options.Endpoint,
+            token =>
+                UdpStreamConnection.ConnectAsync(
+                    createUdpClient is null
+                        ? ZlinkUdpNativeClient.Create(
+                            options.Endpoint,
+                            udp.CaCertificatePath,
+                            udp.ServerName
+                        )
+                        : createUdpClient(options.Endpoint),
+                    token
+                ),
+            candidates,
+            cancellationToken,
+            udpFallbackDelay
         );
+    }
+
+    private static void ValidateFallback(Uri? endpoint, string scheme, string option)
+    {
+        if (
+            endpoint is not null
+            && (
+                !endpoint.IsAbsoluteUri
+                || endpoint.Scheme != scheme
+                || endpoint.Host.Length == 0
+                || endpoint.Port <= 0
+            )
+        )
+            throw ConfigurationError($"The UDP {option} must use {scheme}://.");
     }
 
     private static bool RequiresQuicCaFile()
@@ -167,10 +186,6 @@ internal static class ZlinkStreamTransportFactory
 
     private static ZlinkStreamException ConfigurationError(string message) =>
         ZlinkStreamConnector.Error(ZlinkStreamErrorCode.ConfigurationError, message);
-
-    // UDP gets this head start before the tls:// or wss:// attempt joins (zlink-docs
-    // 02-udp-transport.md §6, proposed 1.5 s). Both attempts share the one ConnectTimeout.
-    private static readonly TimeSpan UdpFallbackDelay = TimeSpan.FromMilliseconds(1500);
 
     private const string UdpScheme = "udp";
     private const string TcpScheme = "tcp";

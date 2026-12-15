@@ -83,6 +83,7 @@ struct pending_write_t
     bool ready = true;
     std::uint64_t retry_request_id = 0;
     std::uint64_t admission_enqueue_seq = 0;
+    std::uint64_t fallback_request_id = 0;
 };
 
 struct pending_request_t
@@ -99,6 +100,22 @@ struct pending_request_t
     std::weak_ptr<stream_connection_t> connection;
     std::string correlation_id;
     std::uint64_t attempt_seq = 0;
+    std::uint64_t authentication_seq = 0;
+    std::function<void ()> fallback_authenticated;
+
+    void claim_fallback_authentication (stream_connection_t &transport)
+    {
+        authentication_seq = attempt_seq;
+        fallback_authenticated = std::exchange (transport.fallback_authenticated, {});
+    }
+
+    void complete_fallback_authentication (bool succeeded, std::optional<std::uint64_t> reply_seq)
+    {
+        auto record = std::exchange (fallback_authenticated, {});
+        if (succeeded && reply_seq && *reply_seq == authentication_seq && record)
+            record ();
+    }
+
     request_clock_t::time_point deadline;
     std::chrono::milliseconds max_admission_wait{0};
     std::optional<request_clock_t::time_point> first_rejection;

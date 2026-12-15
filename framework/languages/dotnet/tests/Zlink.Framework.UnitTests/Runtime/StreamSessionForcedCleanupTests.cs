@@ -716,7 +716,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                     Reconnect = new ZlinkStreamReconnectOptions { Enabled = false },
                     Udp = new ZlinkStreamUdpOptions
                     {
-                        FallbackEndpoint = new Uri("tls://127.0.0.1:1"),
+                        TlsFallbackEndpoint = new Uri("tls://127.0.0.1:1"),
                         CaCertificatePath = Path.Combine(certs, "ca.crt"),
                         ServerName = "localhost",
                     },

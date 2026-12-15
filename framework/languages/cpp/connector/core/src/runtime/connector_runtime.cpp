@@ -8,6 +8,7 @@
 #include "runtime/transport/stream_transport_factory.hpp"
 #ifdef ZLINK_STREAM_CONNECTOR_WITH_QUIC
 #include "runtime/transport/quic_connection.hpp"
+#include "runtime/udp_fallback.hpp"
 #endif
 #include "runtime/transport/websocket_connection.hpp"
 
@@ -23,6 +24,7 @@
 #endif
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -1165,8 +1167,24 @@ struct parsed_endpoint_options_t
     std::optional<detail::websocket_endpoint_parts_t> websocket_secure;
 #ifdef ZLINK_STREAM_CONNECTOR_WITH_QUIC
     std::optional<detail::quic_endpoint_t> quic;
+    std::optional<detail::endpoint_parts_t> fallback_tls;
+    std::optional<detail::websocket_endpoint_parts_t> fallback_wss;
 #endif
 };
+
+#ifdef ZLINK_STREAM_CONNECTOR_WITH_QUIC
+bool valid_secure_fallback_address (std::string_view endpoint,
+                                    std::string_view host,
+                                    std::string_view service)
+{
+    std::uint16_t port = 0;
+    const auto parsed = std::from_chars (service.data (), service.data () + service.size (), port);
+    return !host.empty () && host.find_first_of ("/?#@") == std::string_view::npos
+           && endpoint.find_first_of (" \t\r\n") == std::string_view::npos
+           && endpoint.find ('\0') == std::string_view::npos && parsed.ec == std::errc{}
+           && parsed.ptr == service.data () + service.size () && port != 0;
+}
+#endif
 
 result_t<parsed_endpoint_options_t>
 parse_connect_options (const std::shared_ptr<detail::connector_state_t> &state)
@@ -1211,6 +1229,34 @@ parse_connect_options (const std::shared_ptr<detail::connector_state_t> &state)
             || state->options.server_name.find ('\0') != std::string::npos) {
             return result_t<parsed_endpoint_options_t>::failure (
               error_code_t::configuration_error, "QUIC certificate options contain a NUL byte");
+        }
+        if (const auto &endpoint = state->options.fallback_tls_endpoint) {
+            parsed.fallback_tls = detail::parse_tls_endpoint (*endpoint);
+            if (!parsed.fallback_tls
+                || !valid_secure_fallback_address (*endpoint, parsed.fallback_tls->host,
+                                                   parsed.fallback_tls->port)) {
+                return result_t<parsed_endpoint_options_t>::failure (
+                  error_code_t::configuration_error,
+                  "fallback_tls_endpoint must use tls://host:port");
+            }
+            if (!detail::stream_transport_factory_t::is_supported (transport_t::tls)) {
+                return result_t<parsed_endpoint_options_t>::failure (
+                  error_code_t::configuration_error, "fallback_tls_endpoint requires TLS support");
+            }
+        }
+        if (const auto &endpoint = state->options.fallback_wss_endpoint) {
+            parsed.fallback_wss = detail::parse_websocket_secure_endpoint (*endpoint);
+            if (!parsed.fallback_wss
+                || !valid_secure_fallback_address (*endpoint, parsed.fallback_wss->host,
+                                                   parsed.fallback_wss->port)) {
+                return result_t<parsed_endpoint_options_t>::failure (
+                  error_code_t::configuration_error,
+                  "fallback_wss_endpoint must use wss://host:port/path");
+            }
+            if (!detail::stream_transport_factory_t::is_supported (transport_t::websocket_secure)) {
+                return result_t<parsed_endpoint_options_t>::failure (
+                  error_code_t::configuration_error, "fallback_wss_endpoint requires WSS support");
+            }
         }
         if (auto error = detail::keep_native_module_loaded ()) {
             return result_t<parsed_endpoint_options_t>::failure (error->code,
@@ -1384,8 +1430,47 @@ connect_transport (const std::shared_ptr<detail::connector_state_t> &state,
 #endif
 #ifdef ZLINK_STREAM_CONNECTOR_WITH_QUIC
         } else if (state->effective_transport == transport_t::udp) {
-            detail::connect_quic_async (state->io_context, *parsed.quic, state->options, control,
-                                        std::move (completion));
+            std::vector<detail::udp_fallback_t::candidate_t> candidates;
+#ifdef ZLINK_STREAM_CONNECTOR_WITH_OPENSSL
+            if (parsed.fallback_tls) {
+                candidates.push_back ({*state->options.fallback_tls_endpoint,
+                                       [state, endpoint = *parsed.fallback_tls,
+                                        close_completion] (auto dial_control, auto ready) {
+                                           detail::connect_tls_async (
+                                             state->io_context, endpoint,
+                                             state->options.skip_server_certificate_validation,
+                                             std::move (dial_control), close_completion,
+                                             std::move (ready));
+                                       }});
+            }
+            if (parsed.fallback_wss) {
+                candidates.push_back ({*state->options.fallback_wss_endpoint,
+                                       [state, endpoint = *parsed.fallback_wss,
+                                        close_completion] (auto dial_control, auto ready) {
+                                           detail::connect_websocket_secure_async (
+                                             state->io_context, endpoint,
+                                             state->options.skip_server_certificate_validation,
+                                             std::move (dial_control), close_completion,
+                                             std::move (ready));
+                                       }});
+            }
+#endif
+            detail::udp_fallback_t::start (
+              state->io_context, *parsed.quic,
+              [state, endpoint = *parsed.quic] (auto udp_control, auto udp_completion) {
+                  detail::connect_quic_async (state->io_context, endpoint, state->options,
+                                              std::move (udp_control), std::move (udp_completion));
+              },
+              std::move (candidates), control, std::move (completion),
+              [state] (const std::string &endpoint, const std::string &reason,
+                       std::chrono::milliseconds elapsed) {
+                  if (detail::stream_trace_enabled ()) {
+                      std::cerr << "zlink-cpp-stream-trace side=client connector="
+                                << state->connector_id << " stage=udp-fallback transport="
+                                << endpoint.substr (0, endpoint.find (':')) << " reason=" << reason
+                                << " elapsed_ms=" << elapsed.count () << '\n';
+                  }
+              });
 #endif
         } else {
             const auto connect_strand = boost::asio::make_strand (state->io_context);

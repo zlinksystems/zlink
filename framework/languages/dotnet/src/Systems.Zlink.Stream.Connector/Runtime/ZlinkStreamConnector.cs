@@ -712,6 +712,7 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
             {
                 var frame = originalFrame;
                 var attempt = _pending.Create(name);
+                ZlinkStreamUdpFallback.Authentication? authentication = null;
                 ZlinkStreamPendingCompletion completion;
                 long sentTicketVersion;
                 try
@@ -753,6 +754,19 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
                     }
                     requestToken.ThrowIfCancellationRequested();
                     connection = _lifecycle.RegisterRequest(attempt, connection.Ended);
+                    if (
+                        initial
+                        && ZlinkStreamUdpFallback.AuthenticationFor(connection.Transport)
+                            is { } fallback
+                    )
+                        frame = frame with
+                        {
+                            ValidateWrite = () =>
+                            {
+                                if (fallback.TryClaim())
+                                    authentication = fallback;
+                            },
+                        };
                     sentTicketVersion = _admissionQueue.TicketVersion;
                     written = _oneWaySubmits.SubmitRequestAsync(
                         connection.Transport,
@@ -782,6 +796,11 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
                 if (!completion.QueueRequired && completion.RetryAfterMs is null)
                 {
                     var replyHeader = completion.Header;
+                    if (
+                        completion.Error is null
+                        && replyHeader.Kind == ZlinkStreamMessageKind.Response
+                    )
+                        authentication?.RecordSuccess();
                     return completion.Error is { } error
                         ? new ZlinkStreamRequestCompletion(null, error, replyHeader.Metadata)
                         : new ZlinkStreamRequestCompletion(

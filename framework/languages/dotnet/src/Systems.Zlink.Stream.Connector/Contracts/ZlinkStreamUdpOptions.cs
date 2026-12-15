@@ -2,7 +2,11 @@ namespace Systems.Zlink.Stream.Connector.Contracts;
 
 public sealed class ZlinkStreamUdpOptions
 {
-    public required Uri FallbackEndpoint { get; init; }
+    /// <summary>The optional tls:// endpoint to try if the UDP connection cannot be made.</summary>
+    public Uri? TlsFallbackEndpoint { get; init; }
+
+    /// <summary>The optional wss:// endpoint to try if the UDP connection cannot be made.</summary>
+    public Uri? WssFallbackEndpoint { get; init; }
 
     /// <summary>
     ///     Path to the PEM CA bundle for QUIC server verification. Required on Windows,

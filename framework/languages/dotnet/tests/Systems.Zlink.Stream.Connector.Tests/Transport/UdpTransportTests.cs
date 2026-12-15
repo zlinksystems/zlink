@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -1028,29 +1029,45 @@ public sealed partial class StreamConnectorTests
     }
 
     [Fact]
-    public async Task UdpHandshakeWinsOverPendingTlsAndClosesItsSocket()
+    public async Task UdpHandshakeWinsOverPendingTlsAndWssAndClosesTheirSockets()
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
+        using var tlsListener = new TcpListener(IPAddress.Loopback, 0);
+        using var wssListener = new TcpListener(IPAddress.Loopback, 0);
+        tlsListener.Start();
+        wssListener.Start();
         var native = new FakeUdpClient();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var tlsPort = ((IPEndPoint)tlsListener.LocalEndpoint).Port;
+        var wssPort = ((IPEndPoint)wssListener.LocalEndpoint).Port;
         await using var connector = CreateUdpConnector(
-            UdpOptions(new Uri($"tls://127.0.0.1:{port}")),
+            UdpOptions(
+                new Uri($"tls://127.0.0.1:{tlsPort}"),
+                wssFallbackEndpoint: new Uri($"wss://127.0.0.1:{wssPort}/echo")
+            ),
             native
         );
         var echo = ObserveUdpEcho(connector);
 
         var connecting = connector.Connect.Async().AsTask();
-        using var secure = await listener.AcceptTcpClientAsync().WaitAsync(UdpTestTimeout);
+        using var tls = await tlsListener.AcceptTcpClientAsync().WaitAsync(UdpTestTimeout);
+        using var wss = await wssListener.AcceptTcpClientAsync().WaitAsync(UdpTestTimeout);
         native.EnqueueEvent(new(ZlinkUdpEventType.Connected));
         await connecting;
         Assert.Equal(0, native.Disposals);
 
         await SendUdpEchoAsync(connector);
         Assert.Equal("payload"u8.ToArray(), await echo.WaitAsync(UdpTestTimeout));
-        using var stream = secure.GetStream();
-        var buffer = new byte[4096];
-        while (await stream.ReadAsync(buffer).AsTask().WaitAsync(UdpTestTimeout) != 0) { }
+        // The WebSocket HTTP stack can retain an in-progress TLS connection briefly after cancellation.
+        await Task.WhenAll(
+            WaitForClose(tls, UdpTestTimeout),
+            WaitForClose(wss, TimeSpan.FromSeconds(10))
+        );
+
+        static async Task WaitForClose(TcpClient client, TimeSpan timeout)
+        {
+            using var stream = client.GetStream();
+            var buffer = new byte[4096];
+            while (await stream.ReadAsync(buffer).AsTask().WaitAsync(timeout) != 0) { }
+        }
     }
 
     [Theory]
@@ -1103,11 +1120,11 @@ public sealed partial class StreamConnectorTests
     [InlineData(4, ZlinkStreamErrorCode.Disconnected)]
     [InlineData(5, null)]
     [InlineData(6, null)]
-    [InlineData(7, null)]
-    [InlineData(8, null)]
-    [InlineData(9, null)]
-    [InlineData(10, null)]
-    [InlineData(42, null)]
+    [InlineData(7, ZlinkStreamErrorCode.Disconnected)]
+    [InlineData(8, ZlinkStreamErrorCode.Disconnected)]
+    [InlineData(9, ZlinkStreamErrorCode.ConnectTimeout)]
+    [InlineData(10, ZlinkStreamErrorCode.FrameDecodeFailed)]
+    [InlineData(42, ZlinkStreamErrorCode.Disconnected)]
     public async Task QuicPreConnectedReasonControlsFallback(
         int reason,
         ZlinkStreamErrorCode? error
@@ -1124,11 +1141,13 @@ public sealed partial class StreamConnectorTests
                 ++secureStarts;
                 return ValueTask.FromResult<IZlinkStreamConnection>(secure);
             },
-            UdpTestTimeout
+            Timeout.InfiniteTimeSpan
         );
         if (error is { } expected)
         {
-            var failure = await Assert.ThrowsAsync<ZlinkStreamException>(() => connecting);
+            var failure = await Assert.ThrowsAsync<ZlinkStreamException>(() =>
+                connecting.WaitAsync(UdpTestTimeout)
+            );
             Assert.Equal(expected, failure.Error.Code);
             Assert.Equal(0, secureStarts);
         }
@@ -1327,49 +1346,192 @@ public sealed partial class StreamConnectorTests
         Assert.Equal(1, native.Disposals);
     }
 
-    [Fact]
-    public async Task UdpDenialAfterFallbackStartsFailsTheAttemptAndClosesTls()
+    [Theory]
+    [InlineData(1, ZlinkStreamErrorCode.TlsValidationFailed)]
+    [InlineData(2, ZlinkStreamErrorCode.Disconnected)]
+    [InlineData(3, ZlinkStreamErrorCode.Disconnected)]
+    [InlineData(4, ZlinkStreamErrorCode.Disconnected)]
+    [InlineData(7, ZlinkStreamErrorCode.Disconnected)]
+    [InlineData(8, ZlinkStreamErrorCode.Disconnected)]
+    [InlineData(9, ZlinkStreamErrorCode.ConnectTimeout)]
+    [InlineData(10, ZlinkStreamErrorCode.FrameDecodeFailed)]
+    [InlineData(42, ZlinkStreamErrorCode.Disconnected)]
+    public async Task UdpDenialAfterFallbackStartsFailsTheAttemptAndClosesTls(
+        int reason,
+        ZlinkStreamErrorCode expected
+    )
     {
         var native = new FakeUdpClient();
         var tls = new RecordingCloseConnection();
+        using var cancellation = new CancellationTokenSource();
         var connecting = StartUdpFallback(
             native,
-            token => CompleteTlsOnCancellationAsync(tls, token)
+            token => CompleteTlsOnCancellationAsync(tls, token),
+            cancellationToken: cancellation.Token
         );
 
-        native.EnqueueEvent(QuicDisconnected((int)ZlinkQuicDisconnectReason.Refused));
+        try
+        {
+            native.EnqueueEvent(QuicDisconnected(reason));
 
-        var failure = await Assert.ThrowsAsync<ZlinkStreamException>(() =>
-            connecting.WaitAsync(UdpTestTimeout)
-        );
-        Assert.Equal(ZlinkStreamErrorCode.Disconnected, failure.Error.Code);
-        Assert.Contains("UDP connection denied", failure.Error.Message);
-        Assert.Equal(1, native.Disposals);
-        Assert.Equal(1, tls.CloseCount);
+            var failure = await Assert.ThrowsAsync<ZlinkStreamException>(() =>
+                connecting.WaitAsync(UdpTestTimeout)
+            );
+            Assert.Equal(expected, failure.Error.Code);
+            Assert.Equal(1, native.Disposals);
+            await tls.Closed.Task.WaitAsync(UdpTestTimeout);
+            Assert.Equal(1, tls.CloseCount);
+        }
+        finally
+        {
+            cancellation.Cancel();
+        }
     }
 
     [Fact]
-    public async Task TlsSuccessBeforeLateUdpDenialKeepsTls()
+    public async Task LateUdpConnectionIsClosedAfterTlsWins()
     {
         var tls = new RecordingCloseConnection();
-        // Complete TLS inline before the fake returns the denial to the UDP attempt.
-        var tlsConnected = new TaskCompletionSource<IZlinkStreamConnection>();
-        var native = new FakeUdpClient
+        var udp = new TaskCompletionSource<IZlinkStreamConnection>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var message = Guid.NewGuid().ToString();
+        var late = new FaultingCloseConnection(new IOException(message));
+        using var trace = new UdpLoserCloseTrace(message);
+        Trace.Listeners.Add(trace);
+        try
         {
-            OnEventPolled = entry =>
+            var connecting = ZlinkStreamUdpFallback
+                .ConnectAsync(
+                    new Uri("udp://localhost:1"),
+                    _ => new(udp.Task),
+                    [
+                        new(
+                            new Uri("tls://localhost:1"),
+                            _ => ValueTask.FromResult<IZlinkStreamConnection>(tls)
+                        ),
+                    ],
+                    CancellationToken.None,
+                    TimeSpan.Zero,
+                    new ZlinkStreamUdpFallback.Memory(() => TimeSpan.Zero)
+                )
+                .AsTask();
+
+            Assert.Same(tls, await connecting.WaitAsync(UdpTestTimeout));
+            udp.SetResult(late);
+            await trace.Seen.Task.WaitAsync(UdpTestTimeout);
+            Assert.Equal(1, late.CloseCount);
+            Assert.Equal(0, tls.CloseCount);
+            await tls.CloseAsync(CancellationToken.None);
+        }
+        finally
+        {
+            Trace.Listeners.Remove(trace);
+        }
+    }
+
+    private sealed class UdpLoserCloseTrace(string message) : TraceListener
+    {
+        public TaskCompletionSource Seen { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override void Write(string? value) { }
+
+        public override void WriteLine(string? value)
+        {
+            if (value == $"UDP fallback loser close failed: {message}")
+                Seen.TrySetResult();
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SecureFallbackRacesBothCandidatesAndClosesTheLoser(bool tlsWins)
+    {
+        var tls = new TaskCompletionSource<IZlinkStreamConnection>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var wss = new TaskCompletionSource<IZlinkStreamConnection>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var bothStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var starts = 0;
+        ValueTask<IZlinkStreamConnection> Dial(Task<IZlinkStreamConnection> connection)
+        {
+            if (Interlocked.Increment(ref starts) == 2)
+                bothStarted.SetResult();
+            return new(connection);
+        }
+        var native = new FakeUdpClient();
+        var connecting = ZlinkStreamUdpFallback
+            .ConnectAsync(
+                new Uri("udp://localhost:1"),
+                token => UdpStreamConnection.ConnectAsync(native, token),
+                [
+                    new(new Uri("tls://localhost:2"), _ => Dial(tls.Task)),
+                    new(new Uri("wss://localhost:3/echo"), _ => Dial(wss.Task)),
+                ],
+                CancellationToken.None,
+                Timeout.InfiniteTimeSpan,
+                new ZlinkStreamUdpFallback.Memory(() => TimeSpan.Zero)
+            )
+            .AsTask();
+
+        Assert.Equal(0, Volatile.Read(ref starts));
+        native.EnqueueEvent(QuicDisconnected(6));
+        await bothStarted.Task.WaitAsync(UdpTestTimeout);
+        var first = new RecordingCloseConnection();
+        (tlsWins ? tls : wss).SetResult(first);
+        Assert.Same(first, await connecting.WaitAsync(UdpTestTimeout));
+        var late = new RecordingCloseConnection();
+        (tlsWins ? wss : tls).SetResult(late);
+        await late.Closed.Task.WaitAsync(UdpTestTimeout);
+        Assert.Equal(1, late.CloseCount);
+        Assert.Equal(0, first.CloseCount);
+        await first.CloseAsync(CancellationToken.None);
+    }
+
+    [Theory]
+    [InlineData("tcp://localhost:443", true)]
+    [InlineData("ws://localhost:443", false)]
+    [InlineData("relative", true)]
+    [InlineData("wss://localhost:443", true)]
+    [InlineData("relative", false)]
+    [InlineData("tls://localhost:443", false)]
+    public void UdpFallbackEndpointRequiresItsOwnAbsoluteScheme(string address, bool tls)
+    {
+        var endpoint = new Uri(address, UriKind.RelativeOrAbsolute);
+        var options = new ZlinkStreamConnectorOptions
+        {
+            Endpoint = new Uri("udp://localhost:1"),
+            Udp = new ZlinkStreamUdpOptions
             {
-                if (entry.DisconnectReason == ZlinkQuicDisconnectReason.Refused)
-                    tlsConnected.SetResult(tls);
+                CaCertificatePath = "fixture.pem",
+                TlsFallbackEndpoint = tls ? endpoint : null,
+                WssFallbackEndpoint = tls ? null : endpoint,
             },
         };
-        var connecting = StartUdpFallback(native, _ => new(tlsConnected.Task));
 
-        native.EnqueueEvent(QuicDisconnected((int)ZlinkQuicDisconnectReason.Refused));
+        var failure = Assert.Throws<ZlinkStreamException>(() =>
+            ZlinkStreamConnectorFactory.Create(options)
+        );
+        Assert.Equal(ZlinkStreamErrorCode.ConfigurationError, failure.Error.Code);
+    }
 
-        Assert.Same(tls, await connecting.WaitAsync(UdpTestTimeout));
+    [Fact]
+    public async Task UdpWithoutFallbackReturnsItsOwnFailure()
+    {
+        var native = new FakeUdpClient();
+        native.EnqueueEvent(QuicDisconnected(5));
+        await using var connector = CreateUdpConnector(UdpOptions(), native);
+        var failure = await Assert.ThrowsAsync<ZlinkStreamException>(() =>
+            connector.Connect.Async().AsTask()
+        );
+        Assert.Equal(ZlinkStreamErrorCode.ConnectTimeout, failure.Error.Code);
         Assert.Equal(1, native.Disposals);
-        Assert.Equal(0, tls.CloseCount);
-        await tls.CloseAsync(CancellationToken.None);
     }
 
     [Fact]
@@ -1389,12 +1551,56 @@ public sealed partial class StreamConnectorTests
         {
             Assert.IsType<UdpStreamConnection>(winner);
             Assert.Equal(0, native.Disposals);
+            await tls.Closed.Task.WaitAsync(UdpTestTimeout);
             Assert.Equal(1, tls.CloseCount);
         }
         finally
         {
             await winner.CloseAsync(CancellationToken.None);
         }
+    }
+
+    [Fact]
+    public async Task UdpWinnerSurvivesFailureToCloseLosingTls()
+    {
+        var native = new FakeUdpClient();
+        var tls = new FaultingCloseConnection(new IOException("TLS close failed."));
+        var connecting = StartUdpFallback(
+            native,
+            token => CompleteTlsOnCancellationAsync(tls, token)
+        );
+
+        native.EnqueueEvent(new(ZlinkUdpEventType.Connected));
+
+        var winner = await connecting.WaitAsync(UdpTestTimeout);
+        try
+        {
+            Assert.IsType<UdpStreamConnection>(winner);
+            await tls.Closed.Task.WaitAsync(UdpTestTimeout);
+            Assert.Equal(1, tls.CloseCount);
+            Assert.Equal(0, native.Disposals);
+        }
+        finally
+        {
+            await winner.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task TlsWinnerSurvivesFailureToCloseLosingUdp()
+    {
+        var native = new FakeUdpClient { CloseFailure = new IOException("UDP close failed.") };
+        var tls = new RecordingCloseConnection();
+        var winner = await StartUdpFallback(
+                native,
+                _ => ValueTask.FromResult<IZlinkStreamConnection>(tls)
+            )
+            .WaitAsync(UdpTestTimeout);
+        Assert.Same(tls, winner);
+        Assert.Equal(1, native.Disposals);
+        Assert.Equal(0, tls.CloseCount);
+        await tls.WriteAsync(ReadOnlyMemory<byte>.Empty, CancellationToken.None);
+        await tls.CloseAsync(CancellationToken.None);
     }
 
     [Fact]
@@ -1416,6 +1622,7 @@ public sealed partial class StreamConnectorTests
         );
         Assert.Equal(cancellation.Token, failure.CancellationToken);
         Assert.Equal(1, native.Disposals);
+        await tls.Closed.Task.WaitAsync(UdpTestTimeout);
         Assert.Equal(1, tls.CloseCount);
     }
 
@@ -1453,6 +1660,204 @@ public sealed partial class StreamConnectorTests
     }
 
     [Fact]
+    public async Task CancelledQueuedRequestLeavesFallbackAuthenticationForFirstWrittenRequest()
+    {
+        var tls = new ScriptedConnection();
+        tls.HoldWrites();
+        var native = new FakeUdpClient();
+        native.EnqueueEvent(QuicDisconnected((int)ZlinkQuicDisconnectReason.NetworkError));
+        var memory = new ZlinkStreamUdpFallback.Memory(() => TimeSpan.Zero);
+        var options = UdpOptions(new Uri("tls://localhost:31418"));
+        var key = new ZlinkStreamUdpFallback.Key(
+            options.Endpoint.IdnHost,
+            options.Endpoint.Port,
+            options.Udp!.TlsFallbackEndpoint!
+        );
+        await using var connector = new ZlinkStreamConnector(
+            options,
+            token =>
+                ZlinkStreamUdpFallback.ConnectAsync(
+                    options.Endpoint,
+                    udpToken => UdpStreamConnection.ConnectAsync(native, udpToken),
+                    [new(key.Endpoint, _ => ValueTask.FromResult<IZlinkStreamConnection>(tls))],
+                    token,
+                    Timeout.InfiniteTimeSpan,
+                    memory
+                )
+        );
+        await connector.Connect.Async().AsTask().WaitAsync(UdpTestTimeout);
+
+        var payload = new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, "app-token"u8.ToArray());
+        var occupyingWrite = connector.Send(payload).PacketName("hold-write").Async().AsTask();
+        try
+        {
+            await tls.WaitForWritesAsync(1);
+            using var cancellation = new CancellationTokenSource();
+            var cancelled = connector
+                .Request(payload)
+                .PacketName("cancelled")
+                .Async(cancellation.Token)
+                .AsTask();
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                cancelled.WaitAsync(UdpTestTimeout)
+            );
+            Assert.Equal("hold-write", Assert.Single(tls.WrittenNames()));
+            Assert.False(memory.ShouldSkip(key));
+
+            var pending = connector.Request(payload).PacketName("authenticate").Async().AsTask();
+            tls.ReleaseWrites();
+            await occupyingWrite.WaitAsync(UdpTestTimeout);
+            await tls.WaitForWritesAsync(1);
+            Assert.Equal(new[] { "hold-write", "authenticate" }, tls.WrittenNames());
+            var codec = new ZlinkStreamHeaderCodec();
+            var request = codec.Decode(tls.Written.Last().Header);
+            Assert.Equal(ZlinkStreamMessageKind.Request, request.Kind);
+            Assert.False(memory.ShouldSkip(key));
+            var reply = new ZlinkStreamHeader(
+                ZlinkStreamMessageKind.Response,
+                ZlinkStreamCodec.Raw,
+                ZlinkStreamHeaderFlags.HasRequestSeq,
+                request.RequestSeq,
+                string.Empty,
+                ZlinkStreamMetadata.Empty
+            );
+            tls.Deliver(ZlinkStreamFrameCodec.Encode(codec.Encode(reply).Span, "ok"u8));
+            await pending.WaitAsync(UdpTestTimeout);
+            Assert.True(memory.ShouldSkip(key));
+        }
+        finally
+        {
+            tls.ReleaseWrites();
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UdpRetrySkipsQuicOnlyAfterSuccessfulFallbackAuthReply(bool accepted)
+    {
+        const string authenticationPacketName = "authenticate";
+        var now = TimeSpan.Zero;
+        var memory = new ZlinkStreamUdpFallback.Memory(() => now);
+        var receivedRequest = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseReply = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var certificate = CreateSelfSignedCertificate();
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var options = UdpOptions(
+            new Uri($"tls://127.0.0.1:{port}"),
+            endpoint: new Uri($"udp://127.0.0.1:{port}")
+        );
+        var native = new FakeUdpClient();
+        native.EnqueueEvent(QuicDisconnected((int)ZlinkQuicDisconnectReason.NetworkError));
+
+        async Task ReplyToAuthenticationAsync()
+        {
+            using var client = await listener.AcceptTcpClientAsync().WaitAsync(UdpTestTimeout);
+            await using var stream = new SslStream(client.GetStream());
+            await stream.AuthenticateAsServerAsync(certificate).WaitAsync(UdpTestTimeout);
+            var codec = new ZlinkStreamHeaderCodec();
+            var (header, payload) = await ReadPacketAsync(stream).WaitAsync(UdpTestTimeout);
+            var request = codec.Decode(header);
+            Assert.Equal(ZlinkStreamMessageKind.Request, request.Kind);
+            Assert.Equal(authenticationPacketName, request.Name);
+            Assert.Equal("app-token"u8.ToArray(), payload);
+            var reply = new ZlinkStreamHeader(
+                accepted ? ZlinkStreamMessageKind.Response : ZlinkStreamMessageKind.Error,
+                accepted ? ZlinkStreamCodec.Raw : ZlinkStreamCodec.Json,
+                ZlinkStreamHeaderFlags.HasRequestSeq,
+                request.RequestSeq,
+                string.Empty,
+                ZlinkStreamMetadata.Empty
+            );
+            var replyPayload = accepted
+                ? "ok"u8.ToArray()
+                : System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+                    new { code = "denied", message = "authentication failed" }
+                );
+            receivedRequest.SetResult();
+            await releaseReply.Task.WaitAsync(UdpTestTimeout);
+            await WritePacketAsync(stream, codec.Encode(reply).ToArray(), replyPayload);
+        }
+
+        var server = ReplyToAuthenticationAsync();
+        var key = new ZlinkStreamUdpFallback.Key(
+            options.Endpoint.IdnHost,
+            port,
+            options.Udp!.TlsFallbackEndpoint!
+        );
+        await using (
+            var connector = CreateUdpConnectorWithTestSecureFallback(options, native, memory)
+        )
+        {
+            await connector.Connect.Async();
+            Assert.Equal(1, native.ConnectCalls);
+            Assert.Empty(native.Frames);
+            var request = connector
+                .Request(
+                    new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, "app-token"u8.ToArray())
+                )
+                .PacketName(authenticationPacketName)
+                .Timeout(UdpTestTimeout);
+            var pending = request.Async().AsTask();
+            await receivedRequest.Task.WaitAsync(UdpTestTimeout);
+            Assert.False(memory.ShouldSkip(key));
+            releaseReply.SetResult();
+            if (accepted)
+                await pending;
+            else
+            {
+                var error = await Assert.ThrowsAsync<ZlinkStreamException>(() => pending);
+                Assert.Equal(ZlinkStreamErrorCode.RemoteError, error.Error.Code);
+            }
+            await server;
+        }
+
+        using var retryTimeout = new CancellationTokenSource(UdpTestTimeout);
+        var retryServer = listener.AcceptTcpClientAsync(retryTimeout.Token).AsTask();
+        var nextNative = new FakeUdpClient { ConnectImmediately = true };
+        await using var next = CreateUdpConnectorWithTestSecureFallback(
+            options,
+            nextNative,
+            memory
+        );
+        var connecting = next.Connect.Async().AsTask();
+        try
+        {
+            if (await Task.WhenAny(connecting, retryServer) == retryServer)
+            {
+                using var client = await retryServer;
+                await using var stream = new SslStream(client.GetStream());
+                await stream.AuthenticateAsServerAsync(certificate).WaitAsync(UdpTestTimeout);
+                await connecting;
+            }
+            else
+                await connecting;
+
+            Assert.Equal(accepted ? 0 : 1, nextNative.ConnectCalls);
+            now = ZlinkStreamUdpFallback.InitialBackoff - TimeSpan.FromTicks(1);
+            Assert.Equal(accepted, memory.ShouldSkip(key));
+            now += TimeSpan.FromTicks(1);
+            Assert.False(memory.ShouldSkip(key));
+        }
+        finally
+        {
+            retryTimeout.Cancel();
+            try
+            {
+                using var client = await retryServer;
+            }
+            catch (OperationCanceledException) when (retryTimeout.IsCancellationRequested) { }
+        }
+    }
+
+    [Fact]
     public void UdpRejectsSkippingServerCertificateValidation()
     {
         var error = Assert.Throws<ZlinkStreamException>(() =>
@@ -1462,7 +1867,7 @@ public sealed partial class StreamConnectorTests
                     Endpoint = new Uri("udp://127.0.0.1:12345"),
                     Udp = new ZlinkStreamUdpOptions
                     {
-                        FallbackEndpoint = new Uri("tls://127.0.0.1:12345"),
+                        TlsFallbackEndpoint = new Uri("tls://127.0.0.1:12345"),
                         CaCertificatePath = "fixture.pem",
                     },
                     SkipServerCertificateValidation = true,
@@ -1471,20 +1876,6 @@ public sealed partial class StreamConnectorTests
         );
 
         Assert.Equal(ZlinkStreamErrorCode.ConfigurationError, error.Error.Code);
-    }
-
-    [Theory]
-    [InlineData("tcp")]
-    [InlineData("ws")]
-    public void UdpRejectsPlaintextFallback(string scheme)
-    {
-        var options = UdpOptions(new Uri($"{scheme}://127.0.0.1:12345"));
-        var error = Assert.Throws<ZlinkStreamException>(() =>
-            ZlinkStreamConnectorFactory.Create(options)
-        );
-
-        Assert.Equal(ZlinkStreamErrorCode.ConfigurationError, error.Error.Code);
-        Assert.Contains("must use tls:// or wss://", error.Error.Message);
     }
 
     [Fact]
@@ -1650,18 +2041,21 @@ public sealed partial class StreamConnectorTests
     }
 
     private static ZlinkStreamConnectorOptions UdpOptions(
-        Uri fallback,
+        Uri? fallback = null,
         Uri? endpoint = null,
         TimeSpan? connectTimeout = null,
         string? caCertificatePath = "fixture.pem",
-        string? serverName = null
+        string? serverName = null,
+        Uri? wssFallbackEndpoint = null
     ) =>
         new()
         {
             Endpoint = endpoint ?? new Uri("udp://127.0.0.1:12345"),
             Udp = new ZlinkStreamUdpOptions
             {
-                FallbackEndpoint = fallback,
+                TlsFallbackEndpoint = fallback?.Scheme == "tls" ? fallback : null,
+                WssFallbackEndpoint =
+                    wssFallbackEndpoint ?? (fallback?.Scheme == "wss" ? fallback : null),
                 CaCertificatePath = caCertificatePath,
                 ServerName = serverName,
             },
@@ -1692,25 +2086,137 @@ public sealed partial class StreamConnectorTests
 
     private static ZlinkStreamConnector CreateUdpConnectorWithTestSecureFallback(
         ZlinkStreamConnectorOptions options,
-        FakeUdpClient native
+        FakeUdpClient native,
+        ZlinkStreamUdpFallback.Memory? memory = null
     )
     {
+        memory ??= new ZlinkStreamUdpFallback.Memory(() => ZlinkStreamRequestClock.System.Now);
         var secureOptions = new ZlinkStreamConnectorOptions
         {
-            Endpoint = options.Udp!.FallbackEndpoint,
+            Endpoint = options.Udp!.TlsFallbackEndpoint ?? options.Udp.WssFallbackEndpoint!,
             SkipServerCertificateValidation = true,
         };
         return new ZlinkStreamConnector(
             options,
             token =>
                 ZlinkStreamUdpFallback.ConnectAsync(
-                    () => native,
-                    secureToken =>
-                        ZlinkStreamTransportFactory.ConnectAsync(secureOptions, secureToken),
+                    options.Endpoint,
+                    udpToken => UdpStreamConnection.ConnectAsync(native, udpToken),
+                    [
+                        new(
+                            secureOptions.Endpoint,
+                            secureToken =>
+                                ZlinkStreamTransportFactory.ConnectAsync(secureOptions, secureToken)
+                        ),
+                    ],
+                    token,
                     TimeSpan.FromMilliseconds(25),
-                    token
+                    memory
                 )
         );
+    }
+
+    [Fact]
+    public async Task UdpFallbackMemoryExpiresBacksOffAndResetsOnUdpSuccess()
+    {
+        var now = TimeSpan.Zero;
+        var memory = new ZlinkStreamUdpFallback.Memory(() => now);
+        var udpEndpoint = new Uri("udp://localhost:31417");
+        var tlsEndpoint = new Uri("tls://localhost:31418");
+        Task<IZlinkStreamConnection> Connect(
+            FakeUdpClient udp,
+            Uri? host = null,
+            Uri? secure = null
+        ) =>
+            ZlinkStreamUdpFallback
+                .ConnectAsync(
+                    host ?? udpEndpoint,
+                    token => UdpStreamConnection.ConnectAsync(udp, token),
+                    [
+                        new(
+                            secure ?? tlsEndpoint,
+                            _ =>
+                                ValueTask.FromResult<IZlinkStreamConnection>(
+                                    new RecordingCloseConnection()
+                                )
+                        ),
+                    ],
+                    CancellationToken.None,
+                    Timeout.InfiniteTimeSpan,
+                    memory
+                )
+                .AsTask()
+                .WaitAsync(UdpTestTimeout);
+
+        async Task AuthenticateFallback()
+        {
+            var udp = new FakeUdpClient();
+            udp.EnqueueEvent(QuicDisconnected((int)ZlinkQuicDisconnectReason.NetworkError));
+            var selected = await Connect(udp);
+            Assert.Equal(1, udp.ConnectCalls);
+            var auth = Assert.IsType<ZlinkStreamUdpFallback.Authentication>(
+                ZlinkStreamUdpFallback.AuthenticationFor(selected)
+            );
+            Assert.True(auth.TryClaim());
+            auth.RecordSuccess();
+            Assert.False(auth.TryClaim());
+            await selected.CloseAsync(CancellationToken.None);
+        }
+
+        var backoff = ZlinkStreamUdpFallback.InitialBackoff;
+        var maximumBackoff = ZlinkStreamUdpFallback.MaximumBackoff;
+        var atMaximum = false;
+        while (true)
+        {
+            await AuthenticateFallback();
+            now += backoff - TimeSpan.FromTicks(1);
+            var skipped = new FakeUdpClient { ConnectImmediately = true };
+            var selected = await Connect(skipped);
+            Assert.IsType<RecordingCloseConnection>(selected);
+            Assert.Equal(0, skipped.ConnectCalls);
+            Assert.Null(ZlinkStreamUdpFallback.AuthenticationFor(selected));
+            await selected.CloseAsync(CancellationToken.None);
+
+            foreach (
+                var (host, secure) in new (Uri?, Uri?)[]
+                {
+                    (new Uri("udp://other:31417"), null),
+                    (new Uri("udp://localhost:31419"), null),
+                    (null, new Uri("wss://localhost:31418")),
+                }
+            )
+            {
+                var other = new FakeUdpClient { ConnectImmediately = true };
+                var connection = await Connect(other, host, secure);
+                Assert.Equal(1, other.ConnectCalls);
+                await connection.CloseAsync(CancellationToken.None);
+            }
+            now += TimeSpan.FromTicks(1);
+            if (atMaximum)
+                break;
+            atMaximum = backoff == maximumBackoff;
+            backoff = TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, maximumBackoff.Ticks));
+        }
+
+        var recovered = new FakeUdpClient { ConnectImmediately = true };
+        var winner = await Connect(recovered);
+        Assert.Equal(1, recovered.ConnectCalls);
+        await winner.CloseAsync(CancellationToken.None);
+        await AuthenticateFallback();
+
+        var key = new ZlinkStreamUdpFallback.Key(
+            udpEndpoint.IdnHost,
+            udpEndpoint.Port,
+            tlsEndpoint
+        );
+        now += ZlinkStreamUdpFallback.InitialBackoff - TimeSpan.FromTicks(1);
+        Assert.True(memory.ShouldSkip(key));
+        now += TimeSpan.FromTicks(1);
+        Assert.False(memory.ShouldSkip(key));
+        var afterReset = new FakeUdpClient { ConnectImmediately = true };
+        var connectionAfterReset = await Connect(afterReset);
+        Assert.Equal(1, afterReset.ConnectCalls);
+        await connectionAfterReset.CloseAsync(CancellationToken.None);
     }
 
     private static Task<IZlinkStreamConnection> StartUdpFallback(
@@ -1721,7 +2227,14 @@ public sealed partial class StreamConnectorTests
     )
     {
         return ZlinkStreamUdpFallback
-            .ConnectAsync(() => native, connectTls, udpFallbackDelay, cancellationToken)
+            .ConnectAsync(
+                new Uri("udp://localhost:1"),
+                token => UdpStreamConnection.ConnectAsync(native, token),
+                [new(new Uri("tls://localhost:1"), connectTls)],
+                cancellationToken,
+                udpFallbackDelay,
+                new ZlinkStreamUdpFallback.Memory(() => TimeSpan.Zero)
+            )
             .AsTask();
     }
 
@@ -1802,11 +2315,11 @@ public sealed partial class StreamConnectorTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource FirstBusySend { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal Action<ZlinkUdpEvent>? OnEventPolled { get; init; }
         internal Func<byte[], byte[]>? Reply { get; init; }
         internal List<byte> UnreliableChannels { get; } = [];
         internal bool ConnectImmediately { get; init; }
         internal bool CloseWakesWait { get; init; } = true;
+        internal IOException? CloseFailure { get; init; }
 
         internal async Task WaitUntilNativeWaitAsync(int count)
         {
@@ -1880,7 +2393,6 @@ public sealed partial class StreamConnectorTests
                     return default;
             }
 
-            OnEventPolled?.Invoke(entry);
             return entry;
         }
 
@@ -1925,6 +2437,8 @@ public sealed partial class StreamConnectorTests
                 if (_closed)
                     Monitor.Pulse(_eventGate);
             }
+            if (CloseFailure is { } failure)
+                throw failure;
         }
 
         public void Dispose()

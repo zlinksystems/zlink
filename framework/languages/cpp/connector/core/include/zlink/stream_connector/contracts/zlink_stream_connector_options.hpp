@@ -112,6 +112,10 @@ struct connector_options_t
 
     /// Maximum admission wait from the first rejection. Empty uses the request timeout.
     std::optional<std::chrono::milliseconds> max_admission_wait;
+
+    /// Optional TLS and WSS endpoints to race when the UDP connection cannot be made.
+    std::optional<std::string> fallback_tls_endpoint;
+    std::optional<std::string> fallback_wss_endpoint;
 };
 
 } // namespace zlink::stream_connector
