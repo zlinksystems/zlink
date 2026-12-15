@@ -24,7 +24,6 @@ from zlink._native.ffi import (
     ZlinkCompletion,
     lib,
 )
-from zlink._runtime.messaging import routed_async
 from zlink._runtime.messaging.request_reply import _timeout_to_ms
 
 from test_completion_projection_contract import completion_runtime  # noqa: F401
@@ -82,13 +81,20 @@ def test_submit_call_holds_no_owner_lock(completion_runtime, operation):  # noqa
     owner, _ = _owner(completion_runtime)
     seen = []
 
+    def submit_initial(_target, _parts, _flags, _context):
+        seen.append(_lock_is_free_for_another_thread(owner))
+        return OK[0], 0, 0
+
     def submit(target, native_parts, flags, entry, timeout_ms=None):
         seen.append(_lock_is_free_for_another_thread(owner))
         owner._close_unsubmitted(native_parts)
-        return OK[0], 0, 0 if operation == "send" else 41
+        return OK[0], 0, 41
 
     async def exercise():
-        with patch.object(owner, "_submit_parts", side_effect=submit):
+        with (
+            patch.object(owner, "_submit_initial_send", side_effect=submit_initial),
+            patch.object(owner, "_submit_parts", side_effect=submit),
+        ):
             _submit(owner, operation)
 
     asyncio.run(exercise())
@@ -100,11 +106,26 @@ def test_writable_read_during_the_submit_call_is_joined(
     completion_runtime, operation  # noqa: F811
 ):
     owner, _ = _owner(completion_runtime)
+    joined = []
+    publish = owner._publish_writable_locked
+
+    def publish_writable(entry, completion_id):
+        joined.append(entry)
+        return publish(entry, completion_id)
     submissions = []
+
+    def submit_initial(_target, _parts, flags, context):
+        assert flags == ZLINK_DONTWAIT
+        submissions.append(context)
+        assert context not in owner._entries
+        retries = []
+        owner._process_completion(_writable(71, context), retries)
+        assert not retries
+        return BACKPRESSURED[0], BACKPRESSURED[1], 71
 
     def submit(target, native_parts, flags, entry, timeout_ms=None):
         assert flags == ZLINK_DONTWAIT
-        submissions.append(entry)
+        submissions.append(entry.context if operation == "send" else entry)
         owner._close_unsubmitted(native_parts)
         if len(submissions) == 1:
             # A drain on another thread reads the WRITABLE record before the
@@ -116,7 +137,11 @@ def test_writable_read_during_the_submit_call_is_joined(
         return OK[0], 0, 0 if operation == "send" else 72
 
     async def exercise():
-        with patch.object(owner, "_submit_parts", side_effect=submit):
+        with (
+            patch.object(owner, "_submit_initial_send", side_effect=submit_initial),
+            patch.object(owner, "_submit_parts", side_effect=submit),
+            patch.object(owner, "_publish_writable_locked", side_effect=publish_writable),
+        ):
             submission = _submit(owner, operation)
             assert submission[0] == zlink.SubmitResult.BACKPRESSURED
             admitted = submission[1]
@@ -125,15 +150,23 @@ def test_writable_read_during_the_submit_call_is_joined(
 
     asyncio.run(exercise())
     assert len(submissions) == 2
-    assert submissions[0] is submissions[1]
+    if operation == "send":
+        assert submissions[0] == submissions[1]
+        assert joined[0].payload is None
+    else:
+        assert submissions[0] is submissions[1]
+        assert submissions[0].payload is None
     assert not owner._early_writable
-    assert submissions[0].payload is None
 
 
 @pytest.mark.parametrize("operation", ("send", "request"))
 def test_abandoned_operation_is_not_resubmitted(completion_runtime, operation):  # noqa: F811
     owner, public_owner = _owner(completion_runtime)
     submissions = []
+
+    def submit_initial(_target, _parts, _flags, context):
+        submissions.append(context)
+        return BACKPRESSURED[0], BACKPRESSURED[1], 71
 
     def submit(target, native_parts, flags, entry, timeout_ms=None):
         submissions.append(entry)
@@ -146,17 +179,19 @@ def test_abandoned_operation_is_not_resubmitted(completion_runtime, operation): 
         receives.append(None)
         if len(receives) > 1:
             return int(zlink.RecvResult.NO_DATA)
-        completion = _writable(71, submissions[0].context)
+        first = submissions[0]
+        completion = _writable(71, first if operation == "send" else first.context)
         ctypes.memmove(output, ctypes.byref(completion), ctypes.sizeof(completion))
         return int(zlink.RecvResult.OK)
 
     async def exercise():
         with (
+            patch.object(owner, "_submit_initial_send", side_effect=submit_initial),
             patch.object(owner, "_submit_parts", side_effect=submit),
             patch.object(lib(), "zlink_completion_recv", side_effect=receive),
         ):
             submission = _submit(owner, operation)
-            entry = submissions[0]
+            entry = owner._entries[submissions[0]] if operation == "send" else submissions[0]
             assert entry.payload is not None
             # The caller drops the awaitable before the WRITABLE arrives.
             submission[1].cancel()

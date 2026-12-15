@@ -7,6 +7,7 @@ import ctypes
 import errno
 import threading
 from itertools import count
+from weakref import WeakKeyDictionary, ref
 
 from ..._native.ffi import (
     ZLINK_COMPLETION_REQUEST,
@@ -30,6 +31,7 @@ from ...contracts.errors.errors import (
 )
 from ...contracts.sockets.codes import RecvResult, RequestResult, SubmitResult
 from ..handles.native_support import (
+    _as_bytes_view,
     _close_multipart,
     _clone_native_msg,
     _copy_routing_id,
@@ -41,11 +43,89 @@ from .message_materializer import Message
 from .native_parts import (
     _consume_submitted_messages,
     _materialize_native_parts,
+    _payload_parts,
     _submit_native_payload_sync,
 )
 
 
 _completion_contexts = count(1)
+
+
+class _CompletedSendAdmission:
+    """The completed Future protocol, shared by successful sends on a loop."""
+
+    __slots__ = ("_loop_ref",)
+    _asyncio_future_blocking = False
+
+    def __init__(self, loop):
+        try:
+            self._loop_ref = ref(loop)
+        except TypeError:
+            # A loop without weak-reference support is held strongly; such an
+            # admission is per send and never stored in the per-loop cache.
+            self._loop_ref = lambda: loop
+
+    def get_loop(self):
+        return self._loop_ref()
+
+    def done(self):
+        return True
+
+    def cancelled(self):
+        return False
+
+    def cancel(self, msg=None):
+        return False
+
+    def result(self):
+        return None
+
+    def exception(self):
+        return None
+
+    def add_done_callback(self, fn, *, context=None):
+        loop = self.get_loop()
+        if loop is None:
+            raise RuntimeError("Event loop is closed")
+        loop.call_soon(fn, self, context=context)
+
+    def remove_done_callback(self, fn):
+        return 0
+
+    def __await__(self):
+        return iter(())
+
+
+def _snapshot_send_part(part, snapshots):
+    if isinstance(part, bytes):
+        return part
+    if isinstance(part, Message):
+        if not part._valid:
+            raise ConfigError(ConfigResult.INVALID_HANDLE, errno.EFAULT)
+        snapshot = Message.__new__(Message)
+        snapshot._valid = False
+        snapshots.append(snapshot)
+        snapshot._keepalive = part._keepalive
+        snapshot._msg = _clone_native_msg(part._msg)
+        snapshot._valid = True
+        return snapshot
+    return bytes(_as_bytes_view(part))
+
+
+def _initial_send_payload(payload, snapshots):
+    # Core consumes its input array and releases the GIL. Keep a native
+    # reference to each Message and freeze mutable buffers for a possible retry.
+    if not isinstance(payload, (tuple, list)):
+        return _snapshot_send_part(payload, snapshots)
+    return [_snapshot_send_part(part, snapshots) for part in _payload_parts(payload)]
+
+
+def _submit_error(result, internal_errno):
+    try:
+        result = SubmitResult(int(result))
+    except ValueError:
+        result = int(result)
+    return SubmitError(result, int(internal_errno))
 
 
 def _close_messages(messages):
@@ -577,9 +657,10 @@ class CompletionOwner:
         self._inline_drain_lock = threading.Lock()
         self._entries = {}
         self._entries_by_id = {}
-        # WRITABLE records that reached the drain before their submit call
-        # published the token (async-execution-model §5, early record).
+        # Pending first SEND contexts start with an empty slot. The drain
+        # fills it in place, so retirement can detach it with a dict pop.
         self._early_writable = {}
+        self._completed_sends = WeakKeyDictionary()
         self._public_owner = None
         self._closing_entries = []
         self._shutdown = False
@@ -667,23 +748,15 @@ class CompletionOwner:
         if self._public_owner is None:
             raise SubmitError(SubmitResult.INVALID_STATE, 0)
 
-    def _finish_rejected_submit_locked(
-        self, entry, result, internal_errno, completion_id, initial_send=False
-    ):
+    def _finish_rejected_submit_locked(self, entry, result, internal_errno, completion_id):
         if completion_id != 0:
             if result == SubmitResult.BACKPRESSURED and internal_errno != errno.EAGAIN:
                 result, internal_errno = SubmitResult.INTERNAL_ERROR, errno.EPROTO
             else:
                 resubmit = self._publish_writable_locked(entry, completion_id)
                 if result == SubmitResult.BACKPRESSURED:
-                    if not initial_send or self._public_owner is not None:
-                        return result, resubmit
-                    result, internal_errno = SubmitResult.INVALID_STATE, 0
-        try:
-            typed_result = SubmitResult(int(result))
-        except ValueError:
-            typed_result = int(result)
-        error = SubmitError(typed_result, int(internal_errno))
+                    return result, resubmit
+        error = _submit_error(result, internal_errno)
         entry._submit_failed(error)
         return error, False
 
@@ -691,20 +764,24 @@ class CompletionOwner:
         self._unregister(entry)
         entry._release_payload()
 
-    def _capture_writable(self, entry, completion):
-        record = (
+    @staticmethod
+    def _writable_record(completion):
+        return (
             int(completion.completion_id),
             int(completion.user_context or 0),
             int(completion.kind),
             int(completion.send_result),
             int(completion.send_terminal_errno),
         )
+
+    def _capture_writable(self, entry, completion):
+        record = self._writable_record(completion)
         lib().zlink_completion_close(ctypes.byref(completion))
         with self._lock:
             if entry.completion_id == 0 and not entry.settled:
                 # The submit call has not published its token yet. Publication
                 # joins this record (async-execution-model §5).
-                self._early_writable[entry.context] = record
+                self._early_writable[entry.context] = [record]
                 return False
         return self._apply_writable(entry, *record)
 
@@ -743,8 +820,8 @@ class CompletionOwner:
         if not entry.await_writable(completion_id):
             return False
         self._track_native_wait_locked(entry)
-        record = self._early_writable.pop(entry.context, None)
-        return record is not None and self._apply_writable(entry, *record)
+        slot = self._early_writable.pop(entry.context, ())
+        return bool(slot) and self._apply_writable(entry, *slot[0])
 
     def _abandon(self, entry):
         entry.abandon()
@@ -788,6 +865,10 @@ class CompletionOwner:
         context = int(completion.user_context or 0)
         with self._lock:
             entry = self._entries.get(context)
+            if entry is None and completion_kind == ZLINK_COMPLETION_WRITABLE:
+                slot = self._early_writable.get(context)
+                if slot is not None:
+                    slot[:] = (self._writable_record(completion),)
         if entry is None:
             lib().zlink_completion_close(ctypes.byref(completion))
         elif entry.settled and entry.waiting_native:
@@ -840,18 +921,33 @@ class CompletionOwner:
         for native in native_parts[start:]:
             lib().zlink_msg_close(ctypes.byref(native))
 
+    def _submit_initial_send(self, target, parts, flags, context):
+        if _native_extension is not None:
+            if isinstance(target, RoutingId):
+                target = target.to_bytes()
+            return _native_extension.start_send(
+                self._socket._handle or 0, target, parts, flags, context, Message
+            )
+        return self._submit_parts_ctypes(
+            target, _materialize_native_parts(parts), flags, context, None
+        )
+
     def _submit_parts(self, target, native_parts, flags, entry=None, timeout_ms=None):
+        context = 0 if entry is None else entry.context
         if _native_extension is not None:
             try:
                 if isinstance(target, RoutingId):
                     target = target.to_bytes()
                 return _native_extension.submit_storage(
                     self._socket._handle, target, native_parts, flags,
-                    0 if entry is None else entry.context, timeout_ms,
+                    context, timeout_ms,
                 )
             finally:
                 # A submission error can retain this frame through its traceback.
                 del native_parts
+        return self._submit_parts_ctypes(target, native_parts, flags, context, timeout_ms)
+
+    def _submit_parts_ctypes(self, target, native_parts, flags, context, timeout_ms):
         try:
             native_rid = None if target is None else _copy_routing_id(target)
         except BaseException:
@@ -859,8 +955,8 @@ class CompletionOwner:
             raise
         completion_id = ctypes.c_uint64(0)
         part_count = len(native_parts)
-        context = ctypes.c_void_p(entry.context) if entry is not None else None
-        completion_out = ctypes.byref(completion_id) if entry is not None else None
+        completion_out = ctypes.byref(completion_id) if context else None
+        context = ctypes.c_void_p(context) if context else None
         try:
             if timeout_ms is not None:
                 rc = lib().zlink_request(
@@ -903,12 +999,7 @@ class CompletionOwner:
             if self._shutdown or entry.settled:
                 entry._release_payload()
                 return None
-            initial_attempt = self._entries.get(entry.context) is not entry
-            abandoned = not initial_attempt and entry.abandoned
-            if initial_attempt:
-                # Register before the Core call: a completion can be drained
-                # before the call returns. The call runs outside this lock.
-                self._entries[entry.context] = entry
+            abandoned = entry.abandoned
         if abandoned:
             self._abandon(entry)
             return None
@@ -933,7 +1024,7 @@ class CompletionOwner:
             return None
         resubmit = False
         with self._lock:
-            # A successful SEND never enters either completion registry.
+            # A successful retry retires its existing SEND entry.
             if rc == int(SubmitResult.OK):
                 outcome = rc
                 if completion_id != 0:
@@ -944,7 +1035,7 @@ class CompletionOwner:
             else:
                 try:
                     outcome, resubmit = self._finish_rejected_submit_locked(
-                        entry, rc, internal_errno, completion_id, initial_attempt
+                        entry, rc, internal_errno, completion_id
                     )
                 except BaseException:
                     self._abort_rejected_submit(entry)
@@ -1029,29 +1120,103 @@ class CompletionOwner:
         )
         return SubmitResult(outcome)
 
-    def submit_send(self, target, payload):
-        loop = asyncio.get_running_loop()
-        if _native_extension is not None:
-            outcome, entry = _native_extension.start_send(
-                self, target, payload, loop
-            )
-        else:
-            native_parts = _materialize_native_parts(payload)
-            entry = _SendEntry(
-                loop,
-                target,
-                native_parts,
-                condition=self._lock,
-            )
+    def _begin_send(self):
+        with self._lock:
+            if self._shutdown:
+                raise SubmitError(
+                    SubmitResult.INVALID_STATE,
+                    getattr(errno, "ESHUTDOWN", errno.ECANCELED),
+                )
+            context = next(_completion_contexts)
+            self._early_writable[context] = []
+            return context
+
+    def _finish_initial_send(
+        self, target, payload, parts, snapshots, loop, context, submitted
+    ):
+        result, internal_errno, completion_id = submitted
+        if result == SubmitResult.OK:
+            if snapshots:
+                _consume_submitted_messages(payload, result)
+            if completion_id:
+                raise SubmitError(SubmitResult.INTERNAL_ERROR, errno.EPROTO)
+            try:
+                admission = self._completed_sends.get(loop)
+            except TypeError:
+                admission = _CompletedSendAdmission(loop)
+            if admission is None:
+                try:
+                    admission = self._completed_sends.setdefault(
+                        loop, _CompletedSendAdmission(loop)
+                    )
+                except TypeError:
+                    admission = _CompletedSendAdmission(loop)
+            return SubmitResult.OK, admission
+
+        if result != SubmitResult.BACKPRESSURED or not completion_id:
+            raise _submit_error(result, internal_errno)
+        if internal_errno != errno.EAGAIN:
+            raise SubmitError(SubmitResult.INTERNAL_ERROR, errno.EPROTO)
+
+        materialize = (
+            _materialize_native_parts if _native_extension is None
+            else _native_extension.stage_send_parts
+        )
+        staged = materialize(parts)
+        try:
+            entry = _SendEntry(loop, target, staged, condition=self._lock)
+        except BaseException:
+            if _native_extension is None:
+                self._close_unsubmitted(staged)
+            raise
+        del staged
+        entry.context = context
+        try:
             with self._lock:
                 if self._shutdown:
-                    entry._release_payload()
-                    raise SubmitError(
-                        SubmitResult.INVALID_STATE,
-                        getattr(errno, "ESHUTDOWN", errno.ECANCELED),
-                    )
-            outcome = self._attempt_send(entry)
-        return self._finish_initial_submit(entry, payload, outcome), entry.admitted
+                    # Close discarded the Core token and ended the public owner.
+                    raise SubmitError(SubmitResult.INVALID_STATE, 0)
+                self._entries[context] = entry
+                resubmit = self._publish_writable_locked(entry, completion_id)
+                has_owner = self._public_owner is not None
+                if not has_owner:
+                    error = SubmitError(SubmitResult.INVALID_STATE, 0)
+                    entry._submit_failed(error)
+                    entry.detach()
+                if entry.releasable:
+                    self._unregister(entry)
+            if has_owner and snapshots:
+                _consume_submitted_messages(payload, result, retry_retained=True)
+        except BaseException:
+            self._abort_rejected_submit(entry)
+            raise
+        if not has_owner:
+            raise error
+        if resubmit:
+            self._defer_retry(entry)
+        return SubmitResult.BACKPRESSURED, entry.admitted
+
+    def submit_send(self, target, payload):
+        loop = asyncio.get_running_loop()
+        snapshots = []
+        try:
+            parts = _initial_send_payload(payload, snapshots)
+            context = self._begin_send()
+            try:
+                submitted = self._submit_initial_send(target, parts, ZLINK_DONTWAIT, context)
+                return self._finish_initial_send(
+                    target, payload, parts, snapshots, loop, context, submitted
+                )
+            finally:
+                # Outside the owner lock: the outcome is already decided, and the
+                # drain only fills this slot under the lock, so retiring it cannot
+                # drop a record. Relies on dict.pop being atomic, which holds on
+                # GIL builds and on free-threaded CPython (per-object locking,
+                # PEP 703); this package ships and tests GIL builds only.
+                self._early_writable.pop(context, None)
+        finally:
+            if snapshots:
+                _consume_submitted_messages(snapshots, SubmitResult.OK)
 
     def submit_send_sync(self, target, payload):
         if _native_extension is not None:
