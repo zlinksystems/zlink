@@ -576,10 +576,11 @@ class socket_base_t : public own_t,
       socket_completion::request_writable_wait_t *request_wait_ = NULL,
       uint64_t record_bytes_ = 0);
     bool has_send_writable_wait () const;
+    bool has_send_credit_wait () const;
     // The recheck points of the WRITABLE wake budget (05-polling §3): once the
     // caller that took woken records finds the completion queue empty (a
     // NO_DATA receive, a blocking receive or a poller about to wait), and an
-    // admitted submit to a target that still has waiters. Each takes its own
+    // admitted submit while tokens wait for target credit. Each takes its own
     // socket turn.
     void recheck_send_writable_after_receive ();
     void recheck_send_writable_after_admission (

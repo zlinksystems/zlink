@@ -20,6 +20,7 @@ int send_terminal_errno (zlink_send_complete_result_t result_);
 class pipe_t;
 namespace socket_completion
 {
+struct writable_wait_list_t;
 // Refused candidates and their pipe-owned reservation-return edge. No payload.
 typedef std::vector<std::pair<std::shared_ptr<pipe_t>, uint64_t> >
   request_writable_wait_t;
@@ -44,7 +45,8 @@ struct reservation_t
     reservation_t *outstanding_previous;
     reservation_t *outstanding_next;
     bool ready;
-    bool writable_wait_linked;
+    // The FIFO this token waits in; NULL when not waiting.
+    writable_wait_list_t *writable_wait_list;
     bool heap_owned;
     request_writable_wait_t request_wait;
     // Accounted bytes of the refused record behind a WRITABLE wait token. It
@@ -53,6 +55,19 @@ struct reservation_t
     uint64_t writable_bytes;
     // The route whose correlation room this woken token took; a key only.
     const pipe_t *correlation_claim_pipe;
+};
+
+// FIFO of WRITABLE wait tokens of one kind. A token waits either for target
+// credit or, when request correlation room refused it, for that room. The
+// kinds wake on different events, so each publication walks only its own FIFO
+// instead of skipping the other kind's tokens.
+struct writable_wait_list_t
+{
+    writable_wait_list_t ();
+
+    reservation_t *head;
+    reservation_t *tail;
+    std::atomic<size_t> count;
 };
 
 struct queue_state_t
@@ -64,8 +79,8 @@ struct queue_state_t
     std::condition_variable changed;
     reservation_t *ready_head;
     reservation_t *ready_tail;
-    reservation_t *writable_wait_head;
-    reservation_t *writable_wait_tail;
+    writable_wait_list_t credit_waits;
+    writable_wait_list_t correlation_waits;
     reservation_t *outstanding_head;
     reservation_t *cached_head;
     reservation_t inline_cache[inline_cached_reservations];
@@ -75,7 +90,6 @@ struct queue_state_t
     int lifecycle_errno;
     std::atomic<bool> ready_available;
     std::atomic<size_t> ready_writable_count;
-    std::atomic<size_t> writable_waiting_count;
 
     // Credit wake budget per target (05-polling §3): bytes of ADMITTED
     // WRITABLE records published but not yet received, and whether the caller
@@ -174,6 +188,8 @@ int recv (queue_state_t *state_,
 bool has_ready (queue_state_t *state_);
 bool has_ready_writable (queue_state_t *state_);
 bool has_writable_wait (queue_state_t *state_);
+// A token waits for target credit; only credit or a terminal result wakes it.
+bool has_credit_writable_wait (queue_state_t *state_);
 size_t outstanding (queue_state_t *state_);
 void close (queue_state_t *state_, int lifecycle_errno_);
 }

@@ -99,6 +99,12 @@ bool zlink::socket_base_t::has_send_writable_wait () const
       const_cast<socket_completion::queue_state_t *> (&completion_runtime ()));
 }
 
+bool zlink::socket_base_t::has_send_credit_wait () const
+{
+    return socket_completion::has_credit_writable_wait (
+      const_cast<socket_completion::queue_state_t *> (&completion_runtime ()));
+}
+
 uint64_t zlink::socket_base_t::xsend_writable_target_room (
   const zlink_routing_id_t *target_rid_or_null_)
 {
@@ -184,7 +190,8 @@ void zlink::socket_base_t::recheck_send_writable_after_receive ()
 void zlink::socket_base_t::recheck_send_writable_after_admission (
   const zlink_routing_id_t *target_rid_or_null_)
 {
-    if (!has_send_writable_wait ())
+    // Admission frees no correlation room, so only credit waiters can wake.
+    if (!has_send_credit_wait ())
         return;
     const int saved_errno = errno;
     socket_public_send_scope_t scope (lifecycle_coordinator (), true);
@@ -216,7 +223,8 @@ void zlink::socket_base_t::publish_send_writable_correlation (pipe_t *pipe_)
 
 void zlink::socket_base_t::notify_send_writable (pipe_t *pipe_)
 {
-    if (!has_send_writable_wait ())
+    // Pipe credit wakes credit waiters only.
+    if (!has_send_credit_wait ())
         return;
 
     const int type = options.type;

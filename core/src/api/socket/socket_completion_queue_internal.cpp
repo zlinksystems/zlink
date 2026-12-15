@@ -80,7 +80,7 @@ void reset_reservation (
     node_->outstanding_previous = NULL;
     node_->outstanding_next = NULL;
     node_->ready = false;
-    node_->writable_wait_linked = false;
+    node_->writable_wait_list = NULL;
     node_->request_wait.clear ();
     node_->writable_bytes = 0;
     node_->correlation_claim_pipe = NULL;
@@ -152,28 +152,26 @@ int acquire_reservation_locked (
     return 0;
 }
 
-void unlink_writable_wait_locked (
-  zlink::socket_completion::queue_state_t *state_,
-  zlink::socket_completion::reservation_t *node_)
+void unlink_writable_wait_locked (zlink::socket_completion::reservation_t *node_)
 {
-    if (!node_->writable_wait_linked)
+    zlink::socket_completion::writable_wait_list_t *const list = node_->writable_wait_list;
+    if (!list)
         return;
 
     if (node_->writable_wait_previous)
         node_->writable_wait_previous->writable_wait_next =
           node_->writable_wait_next;
     else
-        state_->writable_wait_head = node_->writable_wait_next;
+        list->head = node_->writable_wait_next;
     if (node_->writable_wait_next)
         node_->writable_wait_next->writable_wait_previous =
           node_->writable_wait_previous;
-    if (state_->writable_wait_tail == node_)
-        state_->writable_wait_tail = node_->writable_wait_previous;
+    if (list->tail == node_)
+        list->tail = node_->writable_wait_previous;
     node_->writable_wait_previous = NULL;
     node_->writable_wait_next = NULL;
-    node_->writable_wait_linked = false;
-    const size_t previous_count = state_->writable_waiting_count.fetch_sub (
-      1, std::memory_order_release);
+    node_->writable_wait_list = NULL;
+    const size_t previous_count = list->count.fetch_sub (1, std::memory_order_release);
     zlink_assert (previous_count > 0);
 }
 
@@ -284,7 +282,7 @@ zlink::socket_completion::reservation_t::reservation_t () :
     outstanding_previous (NULL),
     outstanding_next (NULL),
     ready (false),
-    writable_wait_linked (false),
+    writable_wait_list (NULL),
     heap_owned (true),
     writable_bytes (0),
     correlation_claim_pipe (NULL)
@@ -293,11 +291,14 @@ zlink::socket_completion::reservation_t::reservation_t () :
     completion.struct_size = sizeof (completion);
 }
 
+zlink::socket_completion::writable_wait_list_t::writable_wait_list_t () :
+    head (NULL), tail (NULL), count (0)
+{
+}
+
 zlink::socket_completion::queue_state_t::queue_state_t () :
     ready_head (NULL),
     ready_tail (NULL),
-    writable_wait_head (NULL),
-    writable_wait_tail (NULL),
     outstanding_head (NULL),
     cached_head (NULL),
     outstanding (0),
@@ -306,7 +307,6 @@ zlink::socket_completion::queue_state_t::queue_state_t () :
     lifecycle_errno (0),
     ready_available (false),
     ready_writable_count (0),
-    writable_waiting_count (0),
     writable_recheck_pending (false)
 {
     for (size_t i = 0; i != inline_cached_reservations; ++i) {
@@ -370,15 +370,17 @@ int zlink::socket_completion::reserve_writable_wait (queue_state_t *state_,
     if (request_wait_)
         node->request_wait.swap (*request_wait_);
     node->writable_bytes = record_bytes_;
-    node->writable_wait_previous = state_->writable_wait_tail;
+    writable_wait_list_t *const list =
+      node->request_wait.empty () ? &state_->credit_waits : &state_->correlation_waits;
+    node->writable_wait_previous = list->tail;
     node->writable_wait_next = NULL;
-    node->writable_wait_linked = true;
-    if (state_->writable_wait_tail)
-        state_->writable_wait_tail->writable_wait_next = node;
+    node->writable_wait_list = list;
+    if (list->tail)
+        list->tail->writable_wait_next = node;
     else
-        state_->writable_wait_head = node;
-    state_->writable_wait_tail = node;
-    state_->writable_waiting_count.fetch_add (1, std::memory_order_release);
+        list->head = node;
+    list->tail = node;
+    list->count.fetch_add (1, std::memory_order_release);
     std::atomic_thread_fence (std::memory_order_seq_cst);
     // Check only this token while the queue mutex still owns its lifetime.
     // An earlier release is observed here; a later publisher finds the linked
@@ -401,7 +403,7 @@ void zlink::socket_completion::release (queue_state_t *state_,
         std::lock_guard<std::mutex> lock (state_->mutex);
         if (reservation_->ready)
             return;
-        unlink_writable_wait_locked (state_, reservation_);
+        unlink_writable_wait_locked (reservation_);
         unlink_outstanding_locked (state_, reservation_);
     }
 
@@ -483,7 +485,7 @@ void finish_writable_wait_locked (
   zlink::socket_completion::reservation_t *current_,
   zlink_send_complete_result_t result_, int terminal_errno_)
 {
-    unlink_writable_wait_locked (state_, current_);
+    unlink_writable_wait_locked (current_);
     current_->request_wait.clear ();
     if (result_ == ZLINK_SEND_ADMITTED && !current_->correlation_claim_pipe)
         writable_claim_locked (state_, current_->completion.peer_rid)
@@ -523,29 +525,30 @@ int zlink::socket_completion::publish_writable_waiters (
         const uint64_t claimed = claim ? claim->unreceived_bytes : 0;
         budget = room_bytes_ > claimed ? room_bytes_ - claimed : 0;
     }
-    reservation_t *current = state_->writable_wait_head;
+    // Credit wakes only credit waiters and a correlation release only
+    // correlation waiters; a terminal result ends every token of the target.
+    writable_wait_list_t *const lists[] = {
+      result_ != ZLINK_SEND_ADMITTED || !correlation_released_ ? &state_->credit_waits : NULL,
+      result_ != ZLINK_SEND_ADMITTED || correlation_released_ ? &state_->correlation_waits : NULL};
     int published = 0;
     uint64_t woken_bytes = 0;
-    while (current && woken_bytes < budget) {
-        reservation_t *const next = current->writable_wait_next;
-        bool matches = writable_target_matches (current, target_rid_or_null_);
-        if (result_ == ZLINK_SEND_ADMITTED) {
-            if (correlation_released_)
-                matches = request_correlation_released (current);
-            else
-                matches = matches && current->request_wait.empty ();
-        }
-        if (!matches) {
-            current = next;
+    for (size_t i = 0; i != sizeof (lists) / sizeof (lists[0]); ++i) {
+        if (!lists[i])
             continue;
+        reservation_t *current = lists[i]->head;
+        while (current && woken_bytes < budget) {
+            reservation_t *const next = current->writable_wait_next;
+            const bool matches = result_ == ZLINK_SEND_ADMITTED && correlation_released_
+                                   ? request_correlation_released (current)
+                                   : writable_target_matches (current, target_rid_or_null_);
+            if (matches) {
+                if (budget != UINT64_MAX)
+                    woken_bytes += current->writable_bytes;
+                finish_writable_wait_locked (state_, current, result_, terminal_errno_);
+                ++published;
+            }
+            current = next;
         }
-
-        if (budget != UINT64_MAX)
-            woken_bytes += current->writable_bytes;
-        finish_writable_wait_locked (state_, current, result_,
-                                     terminal_errno_);
-        ++published;
-        current = next;
     }
 
     if (published != 0)
@@ -581,13 +584,9 @@ int zlink::socket_completion::publish_correlation_waiters (
         empty = empty && claim->unreceived_count == 0;
     }
     int woken = 0;
-    for (reservation_t *node = state_->writable_wait_head;
-         node && count_room != 0;) {
+    for (reservation_t *node = state_->correlation_waits.head; node && count_room != 0;) {
         reservation_t *const next = node->writable_wait_next;
-        pipe_t *const route =
-          node->request_wait.empty ()
-            ? NULL
-            : released_correlation_pipe (node, room_.route);
+        pipe_t *const route = released_correlation_pipe (node, room_.route);
         if (route) {
             const uint64_t charge =
               transport_pair_policy::request_correlation_work_charge (
@@ -618,7 +617,7 @@ std::shared_ptr<zlink::pipe_t> zlink::socket_completion::retain_correlation_rout
   queue_state_t *state_, const pipe_t *route_)
 {
     std::lock_guard<std::mutex> lock (state_->mutex);
-    for (const reservation_t *node = state_->writable_wait_head; node;
+    for (const reservation_t *node = state_->correlation_waits.head; node;
          node = node->writable_wait_next)
         for (request_writable_wait_t::const_iterator it =
                node->request_wait.begin ();
@@ -783,7 +782,15 @@ bool zlink::socket_completion::has_writable_wait (queue_state_t *state_)
 {
     if (!state_)
         return false;
-    return state_->writable_waiting_count.load (std::memory_order_acquire) != 0;
+    return state_->credit_waits.count.load (std::memory_order_acquire) != 0
+           || state_->correlation_waits.count.load (std::memory_order_acquire) != 0;
+}
+
+bool zlink::socket_completion::has_credit_writable_wait (queue_state_t *state_)
+{
+    if (!state_)
+        return false;
+    return state_->credit_waits.count.load (std::memory_order_acquire) != 0;
 }
 
 size_t zlink::socket_completion::outstanding (queue_state_t *state_)
@@ -804,19 +811,22 @@ void zlink::socket_completion::close (queue_state_t *state_,
         if (state_->lifecycle_errno == 0)
             state_->lifecycle_errno = lifecycle_errno_;
 
-        reservation_t *waiter = state_->writable_wait_head;
-        while (waiter) {
-            reservation_t *const next = waiter->writable_wait_next;
-            waiter->writable_wait_previous = NULL;
-            waiter->writable_wait_next = NULL;
-            waiter->writable_wait_linked = false;
-            waiter->request_wait.clear ();
-            append_ready_locked (state_, waiter);
-            waiter = next;
+        writable_wait_list_t *const lists[] = {&state_->credit_waits, &state_->correlation_waits};
+        for (size_t i = 0; i != sizeof (lists) / sizeof (lists[0]); ++i) {
+            reservation_t *waiter = lists[i]->head;
+            while (waiter) {
+                reservation_t *const next = waiter->writable_wait_next;
+                waiter->writable_wait_previous = NULL;
+                waiter->writable_wait_next = NULL;
+                waiter->writable_wait_list = NULL;
+                waiter->request_wait.clear ();
+                append_ready_locked (state_, waiter);
+                waiter = next;
+            }
+            lists[i]->head = NULL;
+            lists[i]->tail = NULL;
+            lists[i]->count.store (0, std::memory_order_release);
         }
-        state_->writable_wait_head = NULL;
-        state_->writable_wait_tail = NULL;
-        state_->writable_waiting_count.store (0, std::memory_order_release);
 
         // Close drops public delivery, but keeps reservation nodes alive until
         // their in-flight resolver releases them or the socket is destroyed.
