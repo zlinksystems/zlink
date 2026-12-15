@@ -675,6 +675,16 @@ jobs:
             Write-Host "$target : $cases cases"
           }
 
+      - name: Install procdump as postmortem debugger (diagnostic branch, #85)
+        shell: pwsh
+        run: |
+          $d = "$env:RUNNER_TEMP\dumps"
+          New-Item -ItemType Directory -Force $d | Out-Null
+          Invoke-WebRequest -Uri https://download.sysinternals.com/files/Procdump.zip -OutFile "$env:RUNNER_TEMP\procdump.zip"
+          Expand-Archive "$env:RUNNER_TEMP\procdump.zip" -DestinationPath "$env:RUNNER_TEMP\procdump" -Force
+          & "$env:RUNNER_TEMP\procdump\procdump64.exe" -accepteula -ma -i $d
+          Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AeDebug" | Format-List | Out-String | Write-Host
+
       - name: Run Framework C++ unit and contract tests
         continue-on-error: ${{ inputs.warm_cache == true }}
         shell: pwsh
@@ -691,6 +701,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "Framework C++ tests failed with exit code $LASTEXITCODE"
           }
+
+      - name: Upload crash dumps (diagnostic branch, #85)
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: framework-cpp-crash-dumps-win-x64
+          path: |
+            ${{ runner.temp }}/dumps/**
+            ${{ runner.temp }}/framework-cpp-windows-build/Release/test_cpp_framework_host_lifecycle.*
+            ${{ runner.temp }}/framework-cpp-windows-build/Release/*.dll
+            ${{ runner.temp }}/framework-cpp-windows-build/Release/*.pdb
+          retention-days: 7
 
       - name: Upload test results on failure
         if: failure()
