@@ -4196,19 +4196,29 @@ static PyMethodDef message_close_def = {"close", message_close, METH_NOARGS, NUL
  * packet's own threading.Lock, used through its acquire/release methods exactly
  * as the Python bodies use it. */
 
-/* Release the lock after a failed step. The step's exception wins unless the
- * release itself fails, in which case the release error is raised (as a failing
- * release inside the Python except/with would). */
+/* Release the lock after a failed step. The step's exception is raised again
+ * unless the release itself fails; then the release error is raised with the
+ * step's exception as its __context__, as a failing release inside the Python
+ * except block or with statement does. */
 static void packet_release_after_failure (PyObject *lock)
 {
     PyObject *type, *value, *tb;
     PyErr_Fetch (&type, &value, &tb);
+    PyErr_NormalizeException (&type, &value, &tb);
+    if (tb && value)
+        PyException_SetTraceback (value, tb);
     PyObject *released = PyObject_CallMethodNoArgs (lock, hp_release);
     if (released) {
         Py_DECREF (released);
         PyErr_Restore (type, value, tb);
         return;
     }
+    PyObject *release_type, *release_value, *release_tb;
+    PyErr_Fetch (&release_type, &release_value, &release_tb);
+    PyErr_NormalizeException (&release_type, &release_value, &release_tb);
+    if (release_value && value)
+        PyException_SetContext (release_value, Py_NewRef (value));
+    PyErr_Restore (release_type, release_value, release_tb);
     Py_XDECREF (type);
     Py_XDECREF (value);
     Py_XDECREF (tb);

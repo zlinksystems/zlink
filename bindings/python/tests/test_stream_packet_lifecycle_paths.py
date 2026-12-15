@@ -164,6 +164,49 @@ def test_begin_receive_releases_the_lock_when_reset_fails(path):
     packet._receive_lock.release()
 
 
+class _LockFailingRelease:
+    """A lock whose release fails, to compare the exception both paths raise."""
+
+    def __init__(self):
+        self.held = False
+
+    def acquire(self, blocking=True, timeout=-1):
+        if self.held:
+            return False
+        self.held = True
+        return True
+
+    def release(self):
+        raise RuntimeError("release failed")
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self, exc_type, exc, tb):
+        self.release()
+
+
+def test_close_release_failure_chains_the_part_error(path):
+    packet = zlink.StreamPacket()
+    packet._receive_lock = _LockFailingRelease()
+    packet.header = _Part(ValueError("header close failed"))
+    with pytest.raises(RuntimeError, match="release failed") as raised:
+        packet.close()
+    assert isinstance(raised.value.__context__, ValueError)
+    assert str(raised.value.__context__) == "header close failed"
+    assert packet.is_empty
+
+
+def test_begin_receive_release_failure_chains_the_reset_error(path):
+    packet = zlink.StreamPacket()
+    packet._receive_lock = _LockFailingRelease()
+    packet.body = _Part(KeyError("stale body"))
+    with pytest.raises(RuntimeError, match="release failed") as raised:
+        packet._begin_receive()
+    assert isinstance(raised.value.__context__, KeyError)
+    assert packet.is_empty
+
+
 def test_concurrent_close_waits_for_the_active_receive(path):
     packet = zlink.StreamPacket()
     packet._begin_receive()
