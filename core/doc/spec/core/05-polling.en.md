@@ -107,12 +107,15 @@ for that edge. A credit or attach edge that occurs after the refusal therefore n
 WRITABLE record.
 
 **How many tokens wake when one target has several.** On a target that gained credit, Core publishes
-WRITABLE records only for as many tokens as the messages the target can take now (message HWM minus
-messages the peer has not yet read) minus the WRITABLE records already published but not yet received
-by the caller, taking them from the front in registration (FIFO) order. The other tokens stay in order
+WRITABLE records from the front in registration (FIFO) order, each token taking the accounted size of
+its refused record, until the room the target can take now (pipe HWM minus what the peer has not yet
+read, in the same accounted bytes as pipe admission: payload size plus frame metadata per frame), less
+the share of WRITABLE records already published but not yet received by the caller, is used up. If the
+room is smaller than the head token alone, that one token still wakes (progress). The other tokens stay in order
 and wake later. If the byte limit fills first and a woken resubmission is refused again, that
 resubmission joins the end of the list with a new wait token. When the caller receives a woken token's
-WRITABLE record (whether or not it submits again) and when a submit to that target is admitted, Core
+WRITABLE record (with any receive mode, whether or not it submits again — including before an
+unbounded blocking receive waits for the next record) and when a submit to that target is admitted, Core
 rechecks the target and wakes more tokens by the same rule, so that a caller that stopped waiting and
 only receives the record without submitting again does not stall the tokens behind it. So no wait
 token stays asleep while there is room (user decision 2026-12-15, #56, replacing the
