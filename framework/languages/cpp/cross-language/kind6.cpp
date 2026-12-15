@@ -97,7 +97,6 @@ int server (char **argv)
                     stream = connected.get ();
                 auto send = stream->write_packet (
                   fw::message_t::from (probe_payload_t{value + std::string (padding, 'x')}));
-                send.packet_name (probe_payload_t::packet_name);
                 if (channel != "-")
                     send.unreliable (static_cast<std::uint8_t> (std::stoi (channel)));
                 send.async ().result ().value ();
