@@ -1611,7 +1611,6 @@ static PyMethodDef zlink_native_methods[] = {
   {"install_message_methods", py_install_message_methods, METH_O, "Install the native Message.close."},
   {"install_stream_packet_methods", py_install_stream_packet_methods, METH_O, "Install the native StreamPacket receive lifecycle."},
   {"stream_recv_packet", py_stream_recv_packet, METH_VARARGS, "Receive one STREAM packet."},
-  {"start_send", py_start_send, METH_VARARGS, "Make the first Core SEND submission."},
   {"stage_send_parts", py_stage_send_parts, METH_O, "Retain native parts for a backpressured SEND."},
   {"start_request", py_start_request, METH_VARARGS, "Materialize, register and submit one managed request."},
   {"completion_messages", py_completion_messages, METH_VARARGS, "Clone completion payload into independent Messages."},
