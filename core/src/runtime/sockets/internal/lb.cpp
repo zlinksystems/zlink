@@ -734,6 +734,20 @@ void zlink::lb_t::rollback ()
     _weighted_multipart_pipe = NULL;
 }
 
+uint64_t zlink::lb_t::out_room ()
+{
+    if (!has_out ())
+        return 0;
+    if (_more)
+        return 1;
+    uint64_t room = 0;
+    for (pipes_t::size_type i = 0; i != _active; ++i) {
+        const uint64_t pipe_room = _pipes[i]->check_write_room ();
+        room = UINT64_MAX - room > pipe_room ? room + pipe_room : UINT64_MAX;
+    }
+    return room != 0 ? room : 1;
+}
+
 bool zlink::lb_t::has_out ()
 {
     //  If one part of the message was already written we can definitely

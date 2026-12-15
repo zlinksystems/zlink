@@ -958,6 +958,12 @@ int zlink::socket_base_t::get_events_for_poller (int events_, uint32_t *out_,
                                                  bool transport_output_,
                                                  bool primary_poller_drain_)
 {
+    // A poller about to wait for completions on an empty queue is the same
+    // quiet point as NO_DATA: recheck the targets of woken records the caller
+    // took, so a caller that waits by polling never leaves later tokens asleep.
+    if ((events_ & (ZLINK_POLLCOMPLETION | ZLINK_POLLOUT)) != 0
+        && !socket_completion::has_ready (&completion_runtime ()))
+        recheck_send_writable_after_receive ();
     return get_events_internal (events_, out_, primary_poller_drain_, transport_output_);
 }
 

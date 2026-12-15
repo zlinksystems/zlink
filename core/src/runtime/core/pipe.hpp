@@ -319,6 +319,12 @@ class pipe_t ZLINK_FINAL : public object_t,
     bool try_reserve_request_correlation (
       uint64_t accounted_bytes_, uint64_t *release_epoch_out_ = NULL);
     uint64_t request_correlation_release_epoch () const;
+    // Free correlation count and work on this route for waking refused
+    // requests. Re-arms the release edge, so the next reservation return
+    // publishes again for the tokens this room leaves asleep.
+    void take_request_correlation_room (uint64_t *count_room_,
+                                        uint64_t *work_room_,
+                                        bool *empty_out_);
     void release_request_correlation (uint64_t accounted_bytes_);
     static uint64_t frame_accounted_bytes (const msg_t *msg_);
     uint64_t planned_in_hwm () const;
@@ -394,6 +400,10 @@ class pipe_t ZLINK_FINAL : public object_t,
     bool check_write ();
 
     pipe_message_admission_t check_write_admission ();
+    // Accounted bytes this pipe can still admit: 0 when admission would be
+    // refused, UINT64_MAX without a byte HWM, otherwise at least 1 (a record
+    // is admitted while in-flight bytes stay below the HWM).
+    uint64_t check_write_room ();
 
     //  Consumes the HWM-credit wake marker. Transport-pair activation also
     //  produces write activation, but must not be reported as credit recovery.
