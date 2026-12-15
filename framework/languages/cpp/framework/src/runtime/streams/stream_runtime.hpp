@@ -41,6 +41,7 @@ class session_serial_executor_t;
 namespace stateful
 {
 class stream_session_registry_t;
+struct stream_push_diagnostics_t;
 }
 }
 
@@ -77,7 +78,7 @@ class stream_state_t
       std::function<task_t<void> (const stream_header_t &,
                                   const zlink::message_t &,
                                   const std::shared_ptr<stream_reply_submission_t> &,
-                                  std::optional<message_flow_reason_t> *)>;
+                                  runtime::stateful::stream_push_diagnostics_t *)>;
 
     std::string session_id;
     std::optional<zlink::routing_id_t> routing_id;
@@ -190,13 +191,13 @@ class stream_runtime_t
                          const stream_header_t &header,
                          const zlink::message_t &payload,
                          const std::shared_ptr<stream_reply_submission_t> &admission_reply,
-                         std::optional<message_flow_reason_t> *drop_reason);
+                         runtime::stateful::stream_push_diagnostics_t *push_diagnostics);
     // The awaiting caller owns the optional outcome until the writer settles.
     static task_t<void>
     submit_bound_session_push (const stream_t &stream,
                                stream_header_t header,
                                const zlink::message_t &payload,
-                               std::optional<message_flow_reason_t> *drop_reason);
+                               runtime::stateful::stream_push_diagnostics_t *push_diagnostics);
     static stream_header_t make_terminal_header (stream_message_kind_t kind,
                                                  const stream_header_t &request_header,
                                                  stream_metadata_t admission_metadata = {});

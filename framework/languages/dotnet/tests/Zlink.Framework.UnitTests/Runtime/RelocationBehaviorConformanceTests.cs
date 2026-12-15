@@ -1601,6 +1601,15 @@ public sealed partial class RelocationBehaviorConformanceTests
                 .Async<BehaviorAck>()
                 .AsTask()
             : null;
+        if (replacePrepared)
+        {
+            Assert.True(source.Runtime.TryGetActorState(actorId, out var sourceState));
+            // Wait for saved to enter the handoff prefix captured by Prepare, as required by R §4.4 and W's ordered relay boundary.
+            await WaitUntilAsync(() =>
+                sourceState.Handoff._lane.RunAsync(() => sourceState.Handoff._frames.Count != 0)
+            );
+            Assert.False(saved!.IsCompleted);
+        }
         trace.ReleaseJoinHandler.TrySetResult();
         _ = await join.WaitAsync(TimeSpan.FromSeconds(15));
         await trace.WaitAsync("targetAdmissionReplied");

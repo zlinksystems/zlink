@@ -32,7 +32,7 @@ public interface StreamSocket extends Socket {
      * body over 890 bytes (STREAM_UDP_MAX_UNRELIABLE_BODY) fails with EMSGSIZE.
      *
      * <p>Returns true when queued. Returns false when Core reports NOT_SUPPORTED because the
-     * route has no unreliable queue (an inproc peer); treat it as a failure. There is no
+     * route has no unreliable queue; treat it as a failure. There is no
      * reliable fallback (stream-connector spec 5.1).
      */
     boolean sendUnreliable(

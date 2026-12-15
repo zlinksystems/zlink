@@ -208,6 +208,36 @@ zlink_redis_remove_attempt() {
   fi
 }
 
+zlink_redis_wait_ready() {
+  local container_id="$1" host_port="$2"
+  local timeout_seconds="${ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS}"
+  local logs_fd logs_pid log_status=0
+
+  exec {logs_fd}< <(
+    exec timeout -k 2s "${timeout_seconds}s" docker logs --follow "$container_id" 2>&1
+  ) || return 1
+  logs_pid=$!
+  grep -Eq ' \* Ready to accept connections( tcp)?$' <&"$logs_fd" || log_status=$?
+  exec {logs_fd}<&-
+  kill "$logs_pid" 2>/dev/null || true
+  wait "$logs_pid" 2>/dev/null || true
+  if (( log_status != 0 )); then
+    printf 'Redis container %s did not report TCP readiness.\n' "$container_id" >&2
+    return 1
+  fi
+
+  if ! timeout -k 2s "${timeout_seconds}s" bash -c '
+    exec 3<>"/dev/tcp/127.0.0.1/$1" &&
+      printf "PING\r\n" >&3 &&
+      IFS= read -r reply <&3 &&
+      [[ "$reply" == "$2" ]]
+  ' _ "$host_port" $'+PONG\r'; then
+    printf 'Redis container %s did not answer PING on 127.0.0.1:%s.\n' \
+      "$container_id" "$host_port" >&2
+    return 1
+  fi
+}
+
 zlink_redis_start_scoped() {
   local scope="$1"
   local image="${2:-redis:7.2-alpine}"
@@ -288,6 +318,11 @@ zlink_redis_start_scoped() {
       zlink_redis_remove_attempt "${container_id}" "${name}"
       printf 'Redis container %s did not publish the selected host port %s.\n' \
         "${name}" "${port}" >&2
+      return 1
+    fi
+
+    if ! zlink_redis_wait_ready "$container_id" "$host_port"; then
+      zlink_redis_remove_by_id "$container_id" || true
       return 1
     fi
 

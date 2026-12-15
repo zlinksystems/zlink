@@ -817,14 +817,16 @@ public_host_runtime_t::dispatch_bound_session_send (mesh::service_mailbox_record
       _lifecycle_configuration_lane.run_sync ([&] { return _bound_session_operations; });
     const auto submitted = co_await _sessions.submit_outbound (
       record.actor.actor_id, record.actor.object_generation, record.expected_binding_generation,
-      _options.mesh.dispatch, [&] (const stateful::stream_binding_t &binding, auto *reason) {
+      _options.mesh.dispatch,
+      [&] (const stateful::stream_binding_t &binding, auto *reason) {
           entry ();
           if (operations)
               return operations->send (record, binding, mailbox_record.take_bound_session_frame (),
                                        reason);
           return task_t<void> (detail::boundary_failure<void> (
             detail::boundary_error_t::disconnected, "Session writer is not configured"));
-      });
+      },
+      mailbox_record.source_routing_id);
     co_return static_cast<bool> (submitted);
 }
 

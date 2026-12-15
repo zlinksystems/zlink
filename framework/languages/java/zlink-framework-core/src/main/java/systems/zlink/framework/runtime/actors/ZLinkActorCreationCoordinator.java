@@ -309,7 +309,7 @@ public final class ZLinkActorCreationCoordinator
                                                         actorId,
                                                         actorType,
                                                         requestEnvelope,
-                                                        true,
+                                                        getOrCreate,
                                                         deadline,
                                                         excludedTargets,
                                                         terminal));
@@ -463,11 +463,6 @@ public final class ZLinkActorCreationCoordinator
             String actorType,
             boolean getOrCreate,
             Supplier<CompletionStage<ZLinkActorCreateResult>> observe) {
-        if (!getOrCreate) {
-            return CompletableFuture.failedFuture(
-                    frameworkFailure(
-                            ZLinkFrameworkErrorKind.ALREADY_EXISTS, "Actor already exists"));
-        }
         var authority = snapshot.requireActor(actorId);
         if (!authority.actorId().equals(actorId) || !authority.stableType().equals(actorType)) {
             return failed("Actor authority identity does not match");
@@ -475,8 +470,14 @@ public final class ZLinkActorCreationCoordinator
         if (authority.state() == ZLinkActorAuthorityPayloadCodec.State.CLOSING) {
             return awaitConflict().thenCompose(ignored -> observe.get());
         }
-        if (authority.state() != ZLinkActorAuthorityPayloadCodec.State.READY) {
+        if (authority.state() != ZLinkActorAuthorityPayloadCodec.State.READY
+                || snapshot.allocation().state() != ZLinkPlacementAllocationState.ACTIVE) {
             return failed("Actor authority is not Ready");
+        }
+        if (!getOrCreate) {
+            return CompletableFuture.failedFuture(
+                    frameworkFailure(
+                            ZLinkFrameworkErrorKind.ALREADY_EXISTS, "Actor already exists"));
         }
         return CompletableFuture.completedFuture(
                 new ZLinkActorCreateResult.Existing(
