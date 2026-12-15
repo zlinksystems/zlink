@@ -4749,7 +4749,17 @@ final class ZLinkProviderAuthorityRepository {
                 active,
                 raw -> {
                     var conditions = new ArrayList<ZLinkStoreCondition>();
-                    return readConditioned(generationKey("object-counter", key), conditions, active)
+                    // A new claim must invalidate the holder scan before deletion.
+                    return readConditioned(
+                                    ZLinkProviderOwnerLeaseRepository.OWNER_COUNTER,
+                                    conditions,
+                                    active)
+                            .thenCompose(
+                                    counter ->
+                                            readConditioned(
+                                                    generationKey("object-counter", key),
+                                                    conditions,
+                                                    active))
                             .thenCompose(
                                     object ->
                                             readConditioned(

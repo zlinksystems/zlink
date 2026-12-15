@@ -19,10 +19,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <initializer_list>
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -100,6 +102,7 @@ class provider_location_repository_t final : public location_repository_t
     explicit provider_location_repository_t (
       location_store_t &store,
       std::shared_ptr<framework::detail::monitoring_runtime_state_t> monitoring = {});
+    ~provider_location_repository_t () override;
 
     task_t<void> ensure_store_format (std::stop_token cancellation) override;
 
@@ -663,6 +666,8 @@ class provider_location_repository_t final : public location_repository_t
         std::chrono::system_clock::time_point started;
     };
     task_t<isolation_scan_t> scan_isolation ();
+    void schedule_isolation_cleanup (isolation_scan_t scan, std::chrono::milliseconds lease_ttl);
+    void wait_isolation_cleanup ();
     static store_put_t isolation_ack (const json_t &marker, const location_owner_token_t &token);
     task_t<bool> confirm_isolation_holders (const json_t &marker, store_write_request_t &batch);
     task_t<void> record_isolation_time (const store_key_t &key, const store_value_t &value);
@@ -817,6 +822,8 @@ class provider_location_repository_t final : public location_repository_t
     std::shared_ptr<framework::detail::monitoring_runtime_state_t> _monitoring;
     capacity_metrics_t _capacity_metrics;
     provider_boundary_t _store;
+    std::mutex _isolation_cleanup_mutex;
+    std::future<void> _isolation_cleanup;
 };
 
 } // namespace zlink::framework::runtime

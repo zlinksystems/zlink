@@ -62,8 +62,35 @@ internal sealed partial class ZLinkLocationRuntime
             .RunAsync(() =>
             {
                 _isolatedAuthorities = keys.Count == 0 ? null : scan;
-                if (keys.Count != 0 && CaptureExecutions is { } capture)
-                    DiscardExecutionsOnLane(capture().Where(IsIsolated).ToHashSet());
+                if (keys.Count != 0)
+                {
+                    var failed = _discardedExecutions
+                        .Where(item =>
+                            item.Value.Key is { } key
+                            && keys.Contains(key)
+                            && item.Value.LocalCompletion.IsFaulted
+                        )
+                        .Select(item => item.Key)
+                        .ToHashSet();
+                    while (failed.Count != 0)
+                    {
+                        var descendants = _discardedExecutions
+                            .Where(item =>
+                                item.Value.Parent is { } parent
+                                && failed.Contains(parent)
+                                && !failed.Contains(item.Key)
+                            )
+                            .Select(item => item.Key)
+                            .ToArray();
+                        if (descendants.Length == 0)
+                            break;
+                        failed.UnionWith(descendants);
+                    }
+                    foreach (var execution in failed)
+                        _discardedExecutions.Remove(execution);
+                    if (CaptureExecutions is { } capture)
+                        DiscardExecutionsOnLane(capture().Where(IsIsolated).ToHashSet());
+                }
                 return _discardedExecutions
                     .Values.Where(item => item.Key is { } key && keys.Contains(key))
                     .Select(item => item.LocalCompletion)

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/provider_location_repository_test_access.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/location_store_limits.hpp"
@@ -34,6 +35,7 @@ namespace
 {
 using namespace zlink::framework;
 using zlink::framework::runtime::in_memory_location_store_t;
+using zlink::framework::runtime::provider_location_repository_test_access_t;
 namespace fwruntime = zlink::framework::runtime;
 using namespace std::chrono_literals;
 
@@ -148,6 +150,7 @@ TEST_P (LocationStoreCounters, AuthorityIsolationPreservesRawVersionAndFencesRen
     EXPECT_EQ (std::get<store_found_t> (read (raw)).value.version.value, version.value);
     ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
       repository.renew_owner_lease (token, 30s).result ().value ()));
+    provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
     const auto acks =
       store->scan ({"authority-isolation-ack" + suffix + '\0', {}, 10}).result ().value ();
     ASSERT_EQ (std::get<store_scan_page_t> (acks).items.size (), 1u);
@@ -164,6 +167,7 @@ TEST_P (LocationStoreCounters, AuthorityIsolationPreservesRawVersionAndFencesRen
     put (marker, record.dump ());
     ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
       repository.renew_owner_lease (token, 30s).result ().value ()));
+    provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
     EXPECT_TRUE (std::holds_alternative<store_missing_t> (read (raw)));
     EXPECT_TRUE (std::holds_alternative<store_missing_t> (read (marker)));
     EXPECT_TRUE (std::holds_alternative<store_missing_t> (read (ack.key)));

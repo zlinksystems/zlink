@@ -18,7 +18,7 @@ import java.util.function.Function;
 /** Keeps owner generation allocation and lease fencing inside the Framework. */
 final class ZLinkProviderOwnerLeaseRepository {
     private static final String PREFIX = "zlink:v11:";
-    private static final ZLinkStoreKey OWNER_COUNTER = new ZLinkStoreKey(PREFIX + "owner-counter");
+    static final ZLinkStoreKey OWNER_COUNTER = new ZLinkStoreKey(PREFIX + "owner-counter");
     private final ZLinkLocationStore provider;
     private final ZLinkAuthorityIsolation isolation;
 

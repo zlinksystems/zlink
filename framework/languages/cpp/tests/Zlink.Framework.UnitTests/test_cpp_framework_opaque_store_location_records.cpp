@@ -180,6 +180,8 @@ TEST (ProviderLocationRepositoryTest, CorruptActiveActorFailsLookupAndIsIsolated
         return key;
     };
     auto corrupt = ready_actor_record ("actor-a", "player", "entry", target);
+    ASSERT_GE (corrupt.size (), 4u);
+    EXPECT_EQ (std::string_view (reinterpret_cast<const char *> (corrupt.data ()), 4), "ZLAU");
     corrupt.back () ^= std::byte{1};
     const auto bad_key = seed ("actor-a", corrupt);
     const auto intact = ready_actor_record ("actor-b", "player", "entry", target);

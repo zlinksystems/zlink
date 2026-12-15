@@ -41,7 +41,7 @@ interface Marker {
   id: string;
   isolationGeneration: string;
   brokenRawVersion: string;
-  isolatedAtStoreMs: number | null;
+  isolatedAtStoreMs: unknown;
 }
 
 interface Isolation {
@@ -113,11 +113,7 @@ function decodeMarker(row: ZLinkStoreScanItem): Isolation {
     typeof marker.isolationGeneration !== 'string' ||
     !/^[0-9a-f]{32}$/.test(marker.isolationGeneration) ||
     typeof marker.brokenRawVersion !== 'string' ||
-    marker.brokenRawVersion.length === 0 ||
-    (marker.isolatedAtStoreMs !== null &&
-      (typeof marker.isolatedAtStoreMs !== 'number' ||
-        !Number.isSafeInteger(marker.isolatedAtStoreMs) ||
-        marker.isolatedAtStoreMs < 0))
+    marker.brokenRawVersion.length === 0
   )
     throw unavailable();
   return {
@@ -356,18 +352,30 @@ export class AuthorityIsolation {
 
   private async scan(host: IsolationHost | undefined, signal?: AbortSignal) {
     const { before, markers } = await this.markerSnapshot(signal);
-    if (host === undefined) {
-      if (markers.length > 0) throw unavailable();
-    } else {
-      await host.close(new Set(markers.map(({ key }) => key.value)));
-      for (const { row, marker } of markers) {
-        if (marker.isolatedAtStoreMs !== null) continue;
-        const exact = await this.provider.read(row.key, signal);
-        if (exact.kind === 'found') await this.recoverTimestamp(row.key, exact.value, signal);
-      }
-      signal?.throwIfAborted();
+    const closed = new Set(markers.map(({ key }) => key.value));
+    if (host === undefined && closed.size > 0) throw unavailable();
+    await host?.close(closed);
+    signal?.throwIfAborted();
+    return { before, markers, closed };
+  }
+
+  async eligible({ before, markers }: IsolationScan, releaseAfterMs: number) {
+    if (before.kind === 'missing') return [];
+    const started = before.value.storeNow.getTime();
+    const ready: Isolation[] = [];
+    for (const item of markers) {
+      const when = item.marker.isolatedAtStoreMs;
+      if (when === null) {
+        const exact = await this.provider.read(item.row.key);
+        if (exact.kind === 'found') await this.recoverTimestamp(item.row.key, exact.value);
+      } else if (typeof when !== 'number' || !Number.isSafeInteger(when) || when < 0) {
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.DataLost,
+          'Invalid isolation timestamp at ' + JSON.stringify(item.row.key.value)
+        );
+      } else if (when + releaseAfterMs <= started) ready.push(item);
     }
-    return { before, markers };
+    return ready;
   }
 
   /** Remove each qualified row, its marker and its acknowledgments under the same revision. */
@@ -504,6 +512,25 @@ export class AuthorityIsolation {
     if (!(await this.revisionUnchanged(before, signal))) throw unavailable();
   }
 
+  // Split only the acknowledgments. The last write alone can advance the lease deadline.
+  private async stageAcknowledgments(
+    fence: ZLinkStoreCondition,
+    mutations: ZLinkStoreMutation[],
+    signal?: AbortSignal
+  ): Promise<boolean> {
+    const batch = { conditions: [fence], mutations };
+    try {
+      validateStoreWriteRequest(batch);
+    } catch (error) {
+      if (!(error instanceof StoreBatchBoundError) || mutations.length < 2) throw error;
+      const middle = Math.floor(mutations.length / 2);
+      if (!(await this.stageAcknowledgments(fence, mutations.slice(0, middle), signal)))
+        return false;
+      return this.stageAcknowledgments(fence, mutations.slice(middle), signal);
+    }
+    return (await this.provider.write(batch, signal)).kind === 'applied';
+  }
+
   async writeLease(
     owner: ZLinkLocationOwnerToken,
     request: ZLinkStoreWriteRequest,
@@ -511,20 +538,29 @@ export class AuthorityIsolation {
     signal?: AbortSignal
   ) {
     for (;;) {
-      const { before, markers } = await this.scan(host, signal);
-      const conditions = [...request.conditions, conditionFor(revisionKey, before)];
-      const mutations = [...request.mutations];
+      const { before, markers, closed } = await this.scan(host, signal);
+      const fence = conditionFor(revisionKey, before);
+      const conditions = [...request.conditions, fence];
+      const missing: ZLinkStoreMutation[] = [];
       for (const { marker } of markers) {
         const { key, record } = acknowledgment(marker, owner);
-        mutations.push({ kind: 'put', key, bytes: Buffer.from(JSON.stringify(record)) });
+        const ack = await this.provider.read(key, signal);
+        if (ack.kind === 'missing')
+          missing.push({ kind: 'put', key, bytes: Buffer.from(JSON.stringify(record)) });
+        else if (!confirms(record, ack.value.bytes)) throw unavailable();
       }
+      const batch = { conditions, mutations: [...request.mutations, ...missing] };
       try {
-        validateStoreWriteRequest({ conditions, mutations });
+        validateStoreWriteRequest(batch);
       } catch (error) {
-        if (!(error instanceof StoreBatchBoundError)) throw error;
-        throw unavailable();
+        if (!(error instanceof StoreBatchBoundError) || missing.length === 0) throw error;
+        if (!(await this.stageAcknowledgments(fence, missing, signal))) {
+          if (!(await this.revisionUnchanged(before, signal))) continue;
+          throw unavailable();
+        }
+        batch.mutations = [...request.mutations];
       }
-      const result = await this.provider.write({ conditions, mutations }, signal);
+      const result = await this.provider.write(batch, signal);
       if (result.kind === 'applied' && this.unconfirmed.size > 0) {
         const current = new Set(markers.map(({ marker }) => marker.isolationGeneration));
         for (const generation of this.unconfirmed.keys()) {
@@ -532,7 +568,7 @@ export class AuthorityIsolation {
         }
       }
       if (result.kind !== 'conflict' || (await this.revisionUnchanged(before, signal)))
-        return { result, before, markers };
+        return { result, before, markers, closed };
     }
   }
 }

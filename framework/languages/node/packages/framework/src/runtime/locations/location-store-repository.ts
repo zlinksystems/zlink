@@ -38,6 +38,7 @@ import {
   decodeServiceReadySpotAuthority,
   decodeSpotAuthority
 } from '../foundation/service-authority-payload-codec';
+import { inspectRuntime } from '../internal-observation';
 import { logDiagnostic } from '../diagnostics/diagnostic-log';
 import { decodeActorAuthorityPayload } from '../actors/actor-authority-payload-codec';
 import { projectRelocationAuthorityPayload } from './authority-payload-projection';
@@ -250,6 +251,7 @@ interface OwnerCleanupCandidate {
 export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   private readonly provider: ZLinkLocationStore;
   private readonly isolation: AuthorityIsolation;
+  private isolationRelease?: Promise<void>;
   private readonly confirmedCapacities = new Map<string, ReadonlyMap<string, number> | undefined>();
   private generationFloor?: Promise<bigint>;
   private storeFormatConverted = false;
@@ -303,6 +305,10 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     this.relocationReplies = new RelocationReplyStore(this.provider, (owner) =>
       leaseValueCondition(ownerKey(owner.ownerId), owner)
     );
+  }
+
+  [inspectRuntime]() {
+    return { isolationRelease: this.isolationRelease };
   }
 
   private writeBounded(request: ZLinkStoreWriteRequest, failure: string, signal?: AbortSignal) {
@@ -399,17 +405,33 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     };
   }
 
-  // Claims advance OWNER_COUNTER_KEY. A concurrent claim invalidates the entire holder snapshot.
-  private async releaseIsolations(scan: IsolationScan, host: IsolationHost, signal?: AbortSignal) {
-    if (scan.before.kind === 'missing' || scan.markers.length === 0) return;
-    // The complete marker scan and holder observations must both start after the lower bound.
-    const scanStart = scan.before.value.storeNow.getTime();
-    const markers = scan.markers.filter(
-      ({ marker }) =>
-        marker.isolatedAtStoreMs !== null &&
-        marker.isolatedAtStoreMs + host.releaseAfterMs <= scanStart
-    );
+  // The lease deadline covers the complete acknowledgment scan, never the holder scan (§3.5).
+  private scheduleIsolationRelease(
+    scan: IsolationScan & { closed: Set<string> },
+    host: IsolationHost
+  ) {
+    if (this.isolationRelease !== undefined || scan.markers.length === 0) return;
+    this.isolationRelease = this.releaseIsolations(scan, host.releaseAfterMs)
+      .catch((error: unknown) => {
+        logDiagnostic(undefined, 'error', 'location', 'authority_isolation_release_failed', {
+          message: 'Authority isolation cleanup failed. The next heartbeat will check it again.',
+          detail: { storeKeys: scan.markers.map(({ row }) => row.key.value) },
+          error
+        });
+      })
+      .finally(() => {
+        this.isolationRelease = undefined;
+      });
+  }
+
+  private async releaseIsolations(
+    scan: IsolationScan & { closed: Set<string> },
+    releaseAfterMs: number,
+    signal?: AbortSignal
+  ) {
+    const markers = await this.isolation.eligible(scan, releaseAfterMs);
     if (markers.length === 0) return;
+    // Claims advance OWNER_COUNTER_KEY. A concurrent claim invalidates the holder snapshot.
     const counter = await this.provider.read(OWNER_COUNTER_KEY, signal);
     if (counter.kind === 'missing') return;
     const nextGeneration = counterNextValue(counter);
@@ -447,11 +469,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       },
       signal
     );
-    if (released !== undefined) {
-      const remaining = new Set(scan.markers.map(({ key }) => key.value));
-      for (const key of released) remaining.delete(key);
-      await host.close(remaining);
-    }
+    // A later scan installs its own set. A delayed release must never reopen that set.
+    if (released !== undefined) for (const key of released) scan.closed.delete(key);
   }
 
   private async isolationCleanup(
@@ -472,10 +491,19 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     let record: AuthorityRecord;
     try {
       record = parseAuthorityEnvelope(value.bytes, 'cleanup');
-    } catch {
+    } catch (error) {
+      unreadableAuthorityRecord(authorityKey(key.value), error);
       return undefined;
     }
     const snapshot = record.snapshot;
+    // Preserve valid legacy relocation slots. An unreadable ZLAU cannot supply cleanup
+    // fields. The independently decoded aggregate and allocation own them (§3.5 4a).
+    try {
+      if (hasRelocationAuthority(snapshot.payload)) return undefined;
+    } catch (error) {
+      if (!isAuthorityDataLost(error)) throw error;
+      unreadableAuthorityRecord(authorityKey(key.value), error);
+    }
     const { allocation, pendingCreation } = snapshot;
     const identity = decodeAuthorityKey(key);
     const actor = allocation.objectKind === 'actor';
@@ -486,7 +514,6 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       record.aggregate !== undefined ||
       record.visibleStoreVersion !== undefined ||
       snapshot.relocation !== undefined ||
-      hasRelocationAuthority(snapshot.payload) ||
       (identity.kind === 'actor') !== actor ||
       (allocation.state === 'reserved') !== (pendingCreation !== undefined) ||
       (actor
@@ -2809,7 +2836,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     );
     const { result } = scan;
     if (result.kind === 'conflict') return { kind: 'stale' };
-    if (host !== undefined) await this.releaseIsolations(scan, host, signal);
+    if (host !== undefined) this.scheduleIsolationRelease(scan, host);
     return {
       kind: 'renewed',
       leaseExpiresAt: new Date(result.storeNow.getTime() + leaseTtlMs),

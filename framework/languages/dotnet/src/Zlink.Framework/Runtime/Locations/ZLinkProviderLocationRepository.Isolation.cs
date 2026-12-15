@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Zlink.Framework.Internal;
 
@@ -21,7 +22,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         string Id,
         string IsolationGeneration,
         string BrokenRawVersion,
-        [property: JsonRequired] long? IsolatedAtStoreMs
+        [property: JsonRequired] JsonElement IsolatedAtStoreMs
     )
     {
         internal ZLinkStoreKey Key => OpaqueRecordKey("authority-isolation", Kind, Id);
@@ -176,31 +177,137 @@ internal sealed partial class ZLinkProviderLocationRepository
             else if (markers.Count != 0)
                 throw new InvalidOperationException("Cannot acknowledge isolation without a host.");
 
-            // The lease and all acknowledgments become visible in the same transaction.
-            var mutations = new List<ZLinkStoreMutation>(lease.Mutations);
+            // Existing acknowledgments are already proof for this marker and lease
+            // generation. Stage only missing values when the combined renew would
+            // exceed the provider limit; every stage and the final renew use the
+            // same revision condition.
+            var acknowledgments = new List<ZLinkStoreMutation.Put>();
             foreach (var marker in markers)
-                mutations.Add(
-                    new ZLinkStoreMutation.Put(
-                        marker.AckKey(owner),
-                        Encode(Acknowledgment(marker, owner)),
-                        null
+            {
+                var key = marker.AckKey(owner);
+                var read = await _provider.ReadAsync(key, cancellationToken).ConfigureAwait(false);
+                var expected = Acknowledgment(marker, owner);
+                if (read is ZLinkStoreReadResult.Found existing)
+                {
+                    if (Decode<IsolationAck>(existing.Value.Bytes) != expected)
+                        throw new InvalidDataException(
+                            "Invalid authority isolation acknowledgment."
+                        );
+                    continue;
+                }
+                acknowledgments.Add(new ZLinkStoreMutation.Put(key, Encode(expected), null));
+            }
+
+            var combined = new ZLinkStoreWriteRequest(
+                [
+                    .. lease.Conditions,
+                    revision,
+                    .. acknowledgments.Select(put =>
+                        (ZLinkStoreCondition)new ZLinkStoreCondition.Missing(put.Key)
+                    ),
+                ],
+                [.. lease.Mutations, .. acknowledgments]
+            );
+            ZLinkStoreWriteResult result;
+            if (acknowledgments.Count == 0 || FitsProviderBatch(combined))
+            {
+                result = await _provider
+                    .WriteAsync(combined, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                result = await WriteIsolationAcknowledgmentsAsync(
+                        revision,
+                        acknowledgments,
+                        0,
+                        acknowledgments.Count,
+                        cancellationToken
                     )
-                );
-            var batch = new ZLinkStoreWriteRequest([.. lease.Conditions, revision], mutations);
-            if (markers.Count != 0 && !FitsProviderBatch(batch))
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    "Isolation acknowledgments exceed one Location Store batch."
-                );
-            var result = await _provider.WriteAsync(batch, cancellationToken).ConfigureAwait(false);
+                    .ConfigureAwait(false);
+                if (result is ZLinkStoreWriteResult.Applied)
+                {
+                    result = await _provider
+                        .WriteAsync(
+                            new([.. lease.Conditions, revision], lease.Mutations),
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                }
+            }
             if (result is ZLinkStoreWriteResult.Applied)
                 ForgetReleasedHolders(markers);
             if (result is not ZLinkStoreWriteResult.Conflict)
                 return result;
             var current = await ReadIsolationRevisionAsync(cancellationToken).ConfigureAwait(false);
             if (current.Condition == revision)
+            {
+                if (acknowledgments.Count != 0)
+                {
+                    var allAcknowledged = true;
+                    foreach (var acknowledgment in acknowledgments)
+                    {
+                        var read = await _provider
+                            .ReadAsync(acknowledgment.Key, cancellationToken)
+                            .ConfigureAwait(false);
+                        allAcknowledged &=
+                            read is ZLinkStoreReadResult.Found found
+                            && found.Value.Bytes.Span.SequenceEqual(acknowledgment.Bytes.Span);
+                    }
+                    if (allAcknowledged)
+                        continue;
+                }
                 return result;
+            }
         }
+    }
+
+    private async ValueTask<ZLinkStoreWriteResult> WriteIsolationAcknowledgmentsAsync(
+        ZLinkStoreCondition revision,
+        IReadOnlyList<ZLinkStoreMutation.Put> acknowledgments,
+        int offset,
+        int count,
+        CancellationToken cancellationToken
+    )
+    {
+        var batch = acknowledgments.Skip(offset).Take(count).ToArray();
+        var request = new ZLinkStoreWriteRequest(
+            [
+                revision,
+                .. batch.Select(put =>
+                    (ZLinkStoreCondition)new ZLinkStoreCondition.Missing(put.Key)
+                ),
+            ],
+            batch
+        );
+        if (!FitsProviderBatch(request))
+        {
+            if (count == 1)
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    "An isolation acknowledgment exceeds the Location Store batch limit."
+                );
+            var firstCount = count / 2;
+            var first = await WriteIsolationAcknowledgmentsAsync(
+                    revision,
+                    acknowledgments,
+                    offset,
+                    firstCount,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            if (first is not ZLinkStoreWriteResult.Applied)
+                return first;
+            return await WriteIsolationAcknowledgmentsAsync(
+                    revision,
+                    acknowledgments,
+                    offset + firstCount,
+                    count - firstCount,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        return await _provider.WriteAsync(request, cancellationToken).ConfigureAwait(false);
     }
 
     private static ZLinkStoreKey IsolationKey(ZLinkStoreKey authority) =>
@@ -254,10 +361,20 @@ internal sealed partial class ZLinkProviderLocationRepository
             || marker.IsolationGeneration is not { Length: 32 }
             || !marker.IsolationGeneration.All(char.IsAsciiHexDigitLower)
             || string.IsNullOrEmpty(marker.BrokenRawVersion)
-            || marker.IsolatedAtStoreMs < 0
         )
             throw new InvalidDataException("Invalid authority isolation marker.");
         return marker;
+    }
+
+    private static long IsolationTime(IsolationMarker marker)
+    {
+        if (
+            marker.IsolatedAtStoreMs.ValueKind != JsonValueKind.Number
+            || !marker.IsolatedAtStoreMs.TryGetInt64(out var q)
+            || q < 0
+        )
+            throw new InvalidDataException("Invalid authority isolation timestamp.");
+        return q;
     }
 
     private async ValueTask<(
@@ -312,9 +429,17 @@ internal sealed partial class ZLinkProviderLocationRepository
         CancellationToken cancellationToken
     )
     {
-        if (marker.IsolatedAtStoreMs is not null)
+        if (marker.IsolatedAtStoreMs.ValueKind != JsonValueKind.Null)
+        {
+            _ = IsolationTime(marker);
             return;
-        var timed = marker with { IsolatedAtStoreMs = storeNow.ToUnixTimeMilliseconds() };
+        }
+        var timed = marker with
+        {
+            IsolatedAtStoreMs = JsonSerializer.SerializeToElement<long?>(
+                storeNow.ToUnixTimeMilliseconds()
+            ),
+        };
         try
         {
             await _provider
@@ -332,7 +457,11 @@ internal sealed partial class ZLinkProviderLocationRepository
         {
             // The exact read on the next heartbeat resolves a lost reply. A null q
             // still fences admission and permits acknowledgments, never release.
-            ZLinkLocationStoreFailure.ObserveDataLost(marker.Authority, error, marker.Key.Value);
+            System.Diagnostics.Trace.TraceWarning(
+                "Could not record authority isolation timestamp at Store key '{0}': {1}",
+                marker.Key.Value.Replace("\0", @"\0", StringComparison.Ordinal),
+                error.Message
+            );
         }
     }
 
@@ -397,7 +526,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                     segments[2],
                     Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant(),
                     value.Version.Value,
-                    null
+                    JsonSerializer.SerializeToElement<long?>(null)
                 );
                 var batch = new ZLinkStoreWriteRequest(
                     [

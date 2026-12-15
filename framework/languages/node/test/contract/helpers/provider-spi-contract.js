@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { inspectRuntime } = require('../../../packages/framework/dist/runtime/internal-observation');
 const { createServer, connect } = require('node:net');
 const { setTimeout: delay } = require('node:timers/promises');
 const test = require('node:test');
@@ -185,12 +186,12 @@ function locationContract(name, fixture, { supportsResponseLoss = true } = {}) {
       const host = {
         releaseAfterMs: liveRetentionMs + expiryRetentionMs,
         async close(keys) {
-          closed = [...keys];
+          closed = keys;
         }
       };
       const owner = await repository.claimOwnerLease('new', liveRetentionMs, undefined, host);
       assert.equal(owner.kind, 'claimed');
-      assert.deepEqual(closed, [id.value]);
+      assert.deepEqual([...closed], [id.value]);
       const ackKey = [
         'authority-isolation-ack',
         'actor',
@@ -221,7 +222,8 @@ function locationContract(name, fixture, { supportsResponseLoss = true } = {}) {
           );
           assert.equal(renewed.kind, 'renewed');
           const released = elapsed === host.releaseAfterMs;
-          assert.deepEqual(closed, released ? [] : [id.value]);
+          await current[inspectRuntime]().isolationRelease;
+          assert.deepEqual([...closed], released ? [] : [id.value]);
           for (const key of [authority, isolated, ackKey]) {
             assert.equal((await read(store, key)).kind, released ? 'missing' : 'found');
           }

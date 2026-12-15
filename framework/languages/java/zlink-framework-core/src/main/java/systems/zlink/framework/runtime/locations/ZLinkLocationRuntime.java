@@ -8,6 +8,7 @@ import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionAvailability;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectFound;
@@ -52,6 +53,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -102,6 +104,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private volatile boolean executionOpen;
     private final Map<Object, Execution> executions = new HashMap<>();
     private Set<String> isolatedAuthorities = Set.of();
+    private final AtomicBoolean isolationCleanupRunning = new AtomicBoolean();
     private ScheduledFuture<?> ownerDeadlineTask;
     private StartupLifecycle startupLifecycle;
     private RoutingId nodeRid;
@@ -361,10 +364,23 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         () -> {
                             if (!started)
                                 throw new CancellationException("Owner lease lifecycle ended");
+                            var previous = isolatedAuthorities;
                             isolatedAuthorities =
                                     isolated.isEmpty()
                                             ? Set.of()
                                             : new java.util.HashSet<>(isolated);
+                            if (!previous.isEmpty()) {
+                                for (Execution execution : List.copyOf(executions.values())) {
+                                    if (execution.key != null
+                                            && previous.contains(execution.key)
+                                            && !isolated.contains(execution.key)
+                                            && execution.cleanup.get() == null
+                                            && execution.confirmed == null) {
+                                        executions.remove(execution, execution);
+                                        executions.remove(execution.key, execution);
+                                    }
+                                }
+                            }
                             if (isolated.isEmpty())
                                 return CompletableFuture.<Void>completedFuture(null);
                             var pending = new ArrayList<CompletableFuture<Void>>();
@@ -376,6 +392,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                 execution.confirmed = null;
                                 pending.add(execution.discardAsync().toCompletableFuture());
                             }
+                            if (pending.stream().anyMatch(completion -> !completion.isDone()))
+                                return CompletableFuture.<Void>failedFuture(
+                                        new IllegalStateException(
+                                                "Cannot acknowledge authority isolation before local completion"));
                             return CompletableFuture.allOf(
                                     pending.toArray(CompletableFuture[]::new));
                         })
@@ -691,7 +711,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     /**
-     * Location runtime §5 and §5.1: the admission deadline and the retention cutoff T are recorded
+     * Location runtime 짠5 and 짠5.1: the admission deadline and the retention cutoff T are recorded
      * when they arrive, by one task at the earlier of the two. Execution checks read the recorded
      * state and never read the clock on a turn.
      */
@@ -837,7 +857,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     /**
      * The owner token a new Store change may carry. It is empty once the local admission deadline
      * has passed: accepted work may still finish and clean up, but an expired owner makes no new
-     * Store change (Location runtime §5).
+     * Store change (Location runtime 짠5).
      */
     public Optional<ZLinkLocationOwnerToken> admittedOwnerToken() {
         return inStateLane(this::admittedOwnerTokenCore);
@@ -1367,39 +1387,58 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             for (Execution execution : discarded)
                 attempts.add(cleanupExecution(execution, owner).toCompletableFuture());
             if (!pendingIsolation.isEmpty()) {
-                // Each successful deletion advances the domain revision. Read the next marker
-                // only after its predecessor has finished.
-                var cleanups = new ArrayList<Supplier<CompletionStage<Void>>>();
-                for (String key : pendingIsolation)
-                    cleanups.add(
-                            () ->
-                                    locationStore()
-                                            .cleanupIsolation(
-                                                    key,
-                                                    ownerLeaseTtl.plus(heartbeatInterval),
-                                                    lifecycle::isCancelled)
-                                            .thenCompose(
-                                                    done -> {
-                                                        if (!done)
-                                                            return CompletableFuture
-                                                                    .<Void>completedFuture(null);
-                                                        return stateLane.runAsync(
-                                                                () -> {
-                                                                    if (isolatedAuthorities
-                                                                            == isolated)
-                                                                        isolatedAuthorities.remove(
-                                                                                key);
-                                                                    return null;
-                                                                });
-                                                    }));
-                attempts.add(
-                        systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.completeAll(
-                                        cleanups)
-                                .toCompletableFuture());
+                cleanupIsolationInBackground(pendingIsolation, isolated, lifecycle);
             }
             attempts.add(recovery.get().toCompletableFuture());
             return CompletableFuture.allOf(attempts.toArray(CompletableFuture[]::new));
         };
+    }
+
+    private void cleanupIsolationInBackground(
+            List<String> keys, Set<String> observed, CompletableFuture<Void> lifecycle) {
+        if (!isolationCleanupRunning.compareAndSet(false, true)) return;
+        // Deleting a marker advances the revision. Re-read each marker after the preceding CAS.
+        var work = new ArrayList<Supplier<CompletionStage<Void>>>();
+        for (String key : keys)
+            work.add(
+                    () ->
+                            locationStore()
+                                    .cleanupIsolation(
+                                            key,
+                                            ownerLeaseTtl.plus(heartbeatInterval),
+                                            lifecycle::isCancelled)
+                                    .thenCompose(
+                                            deleted -> {
+                                                if (!deleted)
+                                                    return CompletableFuture.completedFuture(null);
+                                                return stateLane.runAsync(
+                                                        () -> {
+                                                            if (isolatedAuthorities == observed)
+                                                                observed.remove(key);
+                                                            return null;
+                                                        });
+                                            }));
+        CompletableFuture.completedFuture(null)
+                .thenComposeAsync(
+                        ignored ->
+                                systems.zlink.framework.runtime.handlers.ZLinkHandlerStages
+                                        .completeAll(work),
+                        ZLinkExecutionSubmission.infrastructureExecutor())
+                .whenComplete(
+                        (ignored, failure) -> {
+                            isolationCleanupRunning.set(false);
+                            if (failure != null
+                                    && !(unwrap(failure) instanceof CancellationException))
+                                ZLinkTelemetryOwner.log(
+                                        null,
+                                        LOGGER,
+                                        Level.WARNING,
+                                        () ->
+                                                "location.authority_isolation_cleanup_failed keys="
+                                                        + String.join(",", keys)
+                                                                .replace("\0", "\\0"),
+                                        unwrap(failure));
+                        });
     }
 
     private Supplier<CompletionStage<Void>> prepareOutageRecoveryCore(
@@ -1790,7 +1829,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                     "Preserved authority fence changed"));
                                 return CompletableFuture.completedFuture(current);
                             }
-                            // §10: exact intended bytes confirm a previous indeterminate Preserve.
+                            // 짠10: exact intended bytes confirm a previous indeterminate Preserve.
                             if (matchesRecovery(preserved, current, owner, put))
                                 return CompletableFuture.completedFuture(current);
                             long started = monotonicNow.getAsLong();

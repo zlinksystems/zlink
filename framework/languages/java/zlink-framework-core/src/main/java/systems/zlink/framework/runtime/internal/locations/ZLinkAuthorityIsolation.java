@@ -78,7 +78,8 @@ final class ZLinkAuthorityIsolation {
         var key = markerKey(authority);
         var generation = new byte[16];
         RANDOM.nextBytes(generation);
-        var marker = new Marker(authority, HexFormat.of().formatHex(generation), version, null);
+        var marker =
+                new Marker(authority, HexFormat.of().formatHex(generation), version, null, false);
         var batch =
                 new ZLinkStoreWriteRequest(
                         List.of(
@@ -127,7 +128,10 @@ final class ZLinkAuthorityIsolation {
             ZLinkStoreCancellation cancellation) {
         var marker = Marker.read(key, value);
         if (!marker.version().equals(broken))
-            throw new IllegalStateException("Isolation marker and authority version disagree");
+            throw unreadable(
+                    key,
+                    new IllegalStateException("Isolation marker and authority version disagree"));
+        if (marker.invalidIsolatedAt()) return CompletableFuture.completedFuture(true);
         return marker.isolatedAt() == null
                 ? stamp(marker, value.version(), value.storeNow(), cancellation)
                 : CompletableFuture.completedFuture(true);
@@ -140,7 +144,8 @@ final class ZLinkAuthorityIsolation {
             Instant storeNow,
             ZLinkStoreCancellation cancellation) {
         var stamped =
-                new Marker(marker.authority(), marker.generation(), marker.version(), storeNow);
+                new Marker(
+                        marker.authority(), marker.generation(), marker.version(), storeNow, false);
         var request =
                 new ZLinkStoreWriteRequest(
                         List.of(
@@ -202,9 +207,7 @@ final class ZLinkAuthorityIsolation {
                                             null,
                                             item -> {
                                                 markers.add(Marker.read(item.key(), item.value()));
-                                                return markers.size()
-                                                        <= ZLinkLocationStoreLimits
-                                                                .MAXIMUM_BATCH_KEYS;
+                                                return true;
                                             },
                                             cancellation)
                                     .thenApply(
@@ -236,7 +239,7 @@ final class ZLinkAuthorityIsolation {
         }
     }
 
-    /** The lease and its acknowledgments become visible in one conditional write. */
+    /** The lease commit is fenced by the revision after missing acknowledgments are written. */
     CompletionStage<ZLinkStoreWriteResult> writeLease(
             ZLinkStoreWriteRequest request,
             ZLinkLocationOwnerToken token,
@@ -247,19 +250,125 @@ final class ZLinkAuthorityIsolation {
                         snapshot ->
                                 discard.apply(snapshot.keys())
                                         .thenCompose(
-                                                ignored -> {
-                                                    var mutations =
-                                                            new ArrayList<>(request.mutations());
-                                                    for (var marker : snapshot.markers())
-                                                        mutations.add(marker.acknowledge(token));
-                                                    var batch = snapshot.guard(request, mutations);
-                                                    if (ZLinkLocationStoreLimits.batchLimit(batch)
-                                                            != ZLinkLocationStoreLimits.BatchLimit
-                                                                    .WITHIN_LIMITS)
-                                                        throw new IllegalStateException(
-                                                                "Authority isolation exceeds the lease batch limit");
-                                                    return provider.write(batch, cancellation);
-                                                }));
+                                                ignored ->
+                                                        missingAcknowledgments(
+                                                                        snapshot.markers(),
+                                                                        token,
+                                                                        cancellation)
+                                                                .thenCompose(
+                                                                        acknowledgments ->
+                                                                                writeLeaseBatches(
+                                                                                        snapshot,
+                                                                                        request,
+                                                                                        acknowledgments,
+                                                                                        cancellation))));
+    }
+
+    private CompletionStage<List<ZLinkStoreMutation>> missingAcknowledgments(
+            List<Marker> markers,
+            ZLinkLocationOwnerToken token,
+            ZLinkStoreCancellation cancellation) {
+        CompletionStage<List<ZLinkStoreMutation>> result =
+                CompletableFuture.completedFuture(new ArrayList<>());
+        for (var marker : markers) {
+            var expected = marker.acknowledge(token);
+            result =
+                    result.thenCompose(
+                            missing ->
+                                    provider.read(expected.key(), cancellation)
+                                            .thenApply(
+                                                    read -> {
+                                                        if (read
+                                                                instanceof
+                                                                ZLinkStoreReadFound found) {
+                                                            if (!sameJson(
+                                                                    expected.bytes(),
+                                                                    found.value().bytes()))
+                                                                throw unreadable(
+                                                                        markerKey(
+                                                                                marker.authority()),
+                                                                        malformed());
+                                                        } else {
+                                                            missing.add(expected);
+                                                        }
+                                                        return missing;
+                                                    }));
+        }
+        return result.thenApply(List::copyOf);
+    }
+
+    private static boolean sameJson(byte[] left, byte[] right) {
+        try {
+            return JSON.readTree(left).equals(JSON.readTree(right));
+        } catch (IOException invalid) {
+            return false;
+        }
+    }
+
+    private CompletionStage<ZLinkStoreWriteResult> writeLeaseBatches(
+            Snapshot snapshot,
+            ZLinkStoreWriteRequest request,
+            List<ZLinkStoreMutation> acknowledgments,
+            ZLinkStoreCancellation cancellation) {
+        var completeMutations = new ArrayList<>(request.mutations());
+        completeMutations.addAll(acknowledgments);
+        var completeBatch = snapshot.guard(request, completeMutations);
+        if (ZLinkLocationStoreLimits.batchLimit(completeBatch)
+                == ZLinkLocationStoreLimits.BatchLimit.WITHIN_LIMITS)
+            return provider.write(completeBatch, cancellation);
+
+        var batch = snapshot.guard(request, request.mutations());
+        if (ZLinkLocationStoreLimits.batchLimit(batch)
+                != ZLinkLocationStoreLimits.BatchLimit.WITHIN_LIMITS)
+            throw new IllegalStateException("Owner lease batch exceeds the Location Store limit");
+
+        var chunks = splitAcknowledgments(snapshot, acknowledgments);
+
+        CompletionStage<ZLinkStoreWriteResult> staged = CompletableFuture.completedFuture(null);
+        for (var chunk : chunks) {
+            var write = acknowledgmentBatch(snapshot, chunk);
+            staged =
+                    staged.thenCompose(
+                            previous -> {
+                                if (previous != null)
+                                    return CompletableFuture.completedFuture(previous);
+                                return provider.write(write, cancellation)
+                                        .thenApply(
+                                                result ->
+                                                        result instanceof ZLinkStoreWriteApplied
+                                                                ? null
+                                                                : result);
+                            });
+        }
+        return staged.thenCompose(
+                result ->
+                        result == null
+                                ? provider.write(batch, cancellation)
+                                : CompletableFuture.completedFuture(result));
+    }
+
+    private static ZLinkStoreWriteRequest acknowledgmentBatch(
+            Snapshot snapshot, List<ZLinkStoreMutation> acknowledgments) {
+        return new ZLinkStoreWriteRequest(
+                List.of(snapshot.revision().condition()), acknowledgments);
+    }
+
+    private static List<List<ZLinkStoreMutation>> splitAcknowledgments(
+            Snapshot snapshot, List<ZLinkStoreMutation> acknowledgments) {
+        if (acknowledgments.isEmpty()) return List.of();
+        if (ZLinkLocationStoreLimits.batchLimit(acknowledgmentBatch(snapshot, acknowledgments))
+                == ZLinkLocationStoreLimits.BatchLimit.WITHIN_LIMITS)
+            return List.of(List.copyOf(acknowledgments));
+        if (acknowledgments.size() == 1)
+            throw new IllegalStateException(
+                    "An authority isolation acknowledgment exceeds the Location Store limit");
+        int middle = acknowledgments.size() / 2;
+        var chunks = new ArrayList<List<ZLinkStoreMutation>>();
+        chunks.addAll(splitAcknowledgments(snapshot, acknowledgments.subList(0, middle)));
+        chunks.addAll(
+                splitAcknowledgments(
+                        snapshot, acknowledgments.subList(middle, acknowledgments.size())));
+        return List.copyOf(chunks);
     }
 
     /** A lost claim reply can establish a deadline only if the same lease and ACKs still hold. */
@@ -274,32 +383,44 @@ final class ZLinkAuthorityIsolation {
                         snapshot ->
                                 discard.apply(snapshot.keys())
                                         .thenCompose(
-                                                ignored -> {
-                                                    List<ZLinkStoreCondition> conditions =
-                                                            new ArrayList<>();
-                                                    conditions.add(
-                                                            new ZLinkStoreVersionCondition(
-                                                                    key, version));
-                                                    conditions.add(snapshot.revision().condition());
-                                                    for (var marker : snapshot.markers()) {
-                                                        var ack = marker.acknowledge(token);
-                                                        conditions.add(
-                                                                new ZLinkStoreValueCondition(
-                                                                        ack.key(), ack.bytes()));
-                                                    }
-                                                    return provider.write(
-                                                                    new ZLinkStoreWriteRequest(
-                                                                            conditions, List.of()),
-                                                                    cancellation)
-                                                            .thenAccept(
-                                                                    result -> {
-                                                                        if (!(result
-                                                                                instanceof
-                                                                                ZLinkStoreWriteApplied))
-                                                                            throw new IllegalStateException(
-                                                                                    "Cannot confirm owner lease acknowledgments");
-                                                                    });
-                                                }));
+                                                ignored ->
+                                                        missingAcknowledgments(
+                                                                        snapshot.markers(),
+                                                                        token,
+                                                                        cancellation)
+                                                                .thenCompose(
+                                                                        missing -> {
+                                                                            if (!missing.isEmpty())
+                                                                                return CompletableFuture
+                                                                                        .failedFuture(
+                                                                                                new IllegalStateException(
+                                                                                                        "Cannot confirm owner lease acknowledgments"));
+                                                                            List<
+                                                                                            ZLinkStoreCondition>
+                                                                                    conditions =
+                                                                                            new ArrayList<>();
+                                                                            conditions.add(
+                                                                                    new ZLinkStoreVersionCondition(
+                                                                                            key,
+                                                                                            version));
+                                                                            conditions.add(
+                                                                                    snapshot.revision()
+                                                                                            .condition());
+                                                                            return provider.write(
+                                                                                            new ZLinkStoreWriteRequest(
+                                                                                                    conditions,
+                                                                                                    List
+                                                                                                            .of()),
+                                                                                            cancellation)
+                                                                                    .thenAccept(
+                                                                                            result -> {
+                                                                                                if (!(result
+                                                                                                        instanceof
+                                                                                                        ZLinkStoreWriteApplied))
+                                                                                                    throw new IllegalStateException(
+                                                                                                            "Cannot confirm owner lease acknowledgments");
+                                                                                            });
+                                                                        })));
     }
 
     /** A large aggregate cannot carry one independent condition per participant. */
@@ -341,6 +462,7 @@ final class ZLinkAuthorityIsolation {
                             if (!(read instanceof ZLinkStoreReadFound found))
                                 return CompletableFuture.completedFuture(true);
                             var marker = Marker.read(key, found.value());
+                            if (marker.invalidIsolatedAt()) throw unreadable(key, malformed());
                             if (marker.isolatedAt() == null)
                                 return stamp(
                                                 marker,
@@ -585,12 +707,17 @@ final class ZLinkAuthorityIsolation {
                             if (raw instanceof ZLinkStoreReadMissing)
                                 return new Revision(new ZLinkStoreMissingCondition(REVISION), 0);
                             var value = ((ZLinkStoreReadFound) raw).value();
-                            var text = field(parse(value), "revision");
-                            long revision = Long.parseUnsignedLong(text);
-                            if (!Long.toUnsignedString(revision).equals(text)) throw malformed();
-                            return new Revision(
-                                    new ZLinkStoreVersionCondition(REVISION, value.version()),
-                                    revision);
+                            try {
+                                var text = field(parse(value), "revision");
+                                long revision = Long.parseUnsignedLong(text);
+                                if (!Long.toUnsignedString(revision).equals(text))
+                                    throw malformed();
+                                return new Revision(
+                                        new ZLinkStoreVersionCondition(REVISION, value.version()),
+                                        revision);
+                            } catch (RuntimeException invalid) {
+                                throw unreadable(REVISION, invalid);
+                            }
                         });
     }
 
@@ -606,29 +733,39 @@ final class ZLinkAuthorityIsolation {
     }
 
     private record Marker(
-            String authority, String generation, ZLinkStoreVersion version, Instant isolatedAt) {
+            String authority,
+            String generation,
+            ZLinkStoreVersion version,
+            Instant isolatedAt,
+            boolean invalidIsolatedAt) {
         static Marker read(ZLinkStoreKey key, ZLinkStoreValue value) {
-            var json = parse(value);
-            var id = field(json, "id");
-            String authority =
-                    switch (field(json, "kind")) {
-                        case "actor" -> ZLinkAuthorityKeyCodec.actor(id);
-                        case "spot" -> ZLinkAuthorityKeyCodec.spot(id);
-                        default -> throw malformed();
-                    };
-            var generation = field(json, "isolationGeneration");
-            var at = json.path("isolatedAtStoreMs");
-            if (!markerKey(authority).equals(key)
-                    || !generation.matches("[0-9a-f]{32}")
-                    || !at.isNull()
-                            && (!at.isIntegralNumber()
-                                    || !at.canConvertToLong()
-                                    || at.longValue() < 0)) throw malformed();
-            return new Marker(
-                    authority,
-                    generation,
-                    new ZLinkStoreVersion(field(json, "brokenRawVersion")),
-                    at.isNull() ? null : Instant.ofEpochMilli(at.longValue()));
+            try {
+                var json = parse(value);
+                var id = field(json, "id");
+                String authority =
+                        switch (field(json, "kind")) {
+                            case "actor" -> ZLinkAuthorityKeyCodec.actor(id);
+                            case "spot" -> ZLinkAuthorityKeyCodec.spot(id);
+                            default -> throw malformed();
+                        };
+                var generation = field(json, "isolationGeneration");
+                var at = json.path("isolatedAtStoreMs");
+                boolean invalidAt =
+                        !at.isNull()
+                                && (!at.isIntegralNumber()
+                                        || !at.canConvertToLong()
+                                        || at.longValue() < 0);
+                if (!markerKey(authority).equals(key) || !generation.matches("[0-9a-f]{32}"))
+                    throw malformed();
+                return new Marker(
+                        authority,
+                        generation,
+                        new ZLinkStoreVersion(field(json, "brokenRawVersion")),
+                        at.isNull() || invalidAt ? null : Instant.ofEpochMilli(at.longValue()),
+                        invalidAt);
+            } catch (RuntimeException invalid) {
+                throw unreadable(key, invalid);
+            }
         }
 
         ZLinkStorePut put() {
@@ -665,6 +802,24 @@ final class ZLinkAuthorityIsolation {
 
     private static IllegalStateException malformed() {
         return new IllegalStateException("Invalid authority isolation record");
+    }
+
+    private static systems.zlink.framework.errors.ZLinkFrameworkException unreadable(
+            ZLinkStoreKey key, Throwable cause) {
+        var parts = key.value().split("\u0000", -1);
+        if (parts.length == 3 && parts[0].equals(PREFIX)) {
+            var authority =
+                    switch (parts[1]) {
+                        case "actor" -> ZLinkAuthorityKeyCodec.actor(parts[2]);
+                        case "spot" -> ZLinkAuthorityKeyCodec.spot(parts[2]);
+                        default -> null;
+                    };
+            if (authority != null) return ZLinkAuthoritySnapshot.unreadable(authority, cause);
+        }
+        return new systems.zlink.framework.errors.ZLinkFrameworkException(
+                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST,
+                "Unreadable authority isolation Store key=" + key.value().replace("\0", "\\0"),
+                cause);
     }
 
     private static String field(JsonNode json, String name) {

@@ -1186,13 +1186,11 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             _isolatedAuthorities is { } isolated
             && _store is ZLinkProviderLocationRepository provider
         )
-            await provider
-                .ReleaseIsolatedAuthoritiesAsync(
-                    isolated,
-                    _options.OwnerLeaseRenewInterval + _options.OwnerLeaseTtl,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            provider.ScheduleIsolatedAuthorityRelease(
+                isolated,
+                _options.OwnerLeaseRenewInterval + _options.OwnerLeaseTtl,
+                _heartbeatCts?.Token ?? CancellationToken.None
+            );
         OwnerLeaseRenewed?.Invoke(
             new ZLinkOwnerLeaseRenewal(result.LeaseExpiresAt, result.StoreNow)
         );

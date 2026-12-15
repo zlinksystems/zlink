@@ -4,6 +4,7 @@
 
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include <functional>
+#include <vector>
 
 namespace zlink::framework::test::opaque_store
 {
@@ -22,6 +23,7 @@ class counter_conflict_store_t final : public location_store_t
     }
     task_t<store_write_result_t> write (store_write_request_t request) override
     {
+        writes.push_back (request);
         if (conflict_key) {
             // Awaited: the repository may resume on the inner store's lane.
             const auto key = std::exchange (conflict_key, std::nullopt).value ();
@@ -45,6 +47,7 @@ class counter_conflict_store_t final : public location_store_t
 
     in_memory_location_store_t inner;
     std::optional<store_key_t> conflict_key;
+    std::vector<store_write_request_t> writes;
     std::size_t remaining_conflicts = 0;
     std::size_t rejected = 0;
     std::function<task_t<void> ()> on_conflict;

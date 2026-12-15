@@ -2078,69 +2078,79 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         if (scenario == "differentLeaseGeneration")
             _ = await ClaimAsync(repository, owner.OwnerId);
         var revisionConflicts = 0;
-        if (scenario is "race" or "versionRace" or "revisionRace" or "notReadyRace")
-            provider.Inspect = async batch =>
-            {
-                if (
-                    !batch
-                        .Conditions.OfType<ZLinkStoreCondition.Version>()
-                        .Any(c =>
-                            c.Key
-                            == ZLinkProviderLocationRepository.AuthorityMetaKey(
-                                actor.Reservation.Key
-                            )
-                        )
+        ZLinkStoreWriteRequest? membershipCommit = null;
+        provider.Inspect = async batch =>
+        {
+            var actorKey = ZLinkProviderLocationRepository.AuthorityMetaKey(actor.Reservation.Key);
+            if (
+                batch.Mutations.Any(mutation =>
+                    ZLinkStoreBatchKeys.ForMutation(mutation) == actorKey
                 )
-                    return;
-                if (scenario is "revisionRace" or "notReadyRace")
-                {
-                    revisionConflicts++;
-                    if (revisionConflicts == 6 || scenario == "notReadyRace")
-                        provider.Inspect = null;
-                    var current = Assert.IsType<ZLinkAuthorityReadResult.Found>(
-                        await repository.ReadAuthorityAsync(spot.Reservation.Key)
-                    );
-                    Assert.True(
-                        ZLinkUserSpotAuthorityPayloadCodec.TryDecode(
-                            current.Snapshot.Payload.Span,
-                            out var ready
+                && batch.Conditions.Any(condition =>
+                    condition is ZLinkStoreCondition.Version version && version.Key == actorKey
+                )
+            )
+                membershipCommit = batch;
+            if (scenario is not ("race" or "versionRace" or "revisionRace" or "notReadyRace"))
+                return;
+            if (
+                !batch
+                    .Conditions.OfType<ZLinkStoreCondition.Version>()
+                    .Any(c =>
+                        c.Key
+                        == ZLinkProviderLocationRepository.AuthorityMetaKey(actor.Reservation.Key)
+                    )
+            )
+                return;
+            if (scenario is "revisionRace" or "notReadyRace")
+            {
+                revisionConflicts++;
+                if (revisionConflicts == 6 || scenario == "notReadyRace")
+                    provider.Inspect = null;
+                var current = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+                    await repository.ReadAuthorityAsync(spot.Reservation.Key)
+                );
+                Assert.True(
+                    ZLinkUserSpotAuthorityPayloadCodec.TryDecode(
+                        current.Snapshot.Payload.Span,
+                        out var ready
+                    )
+                );
+                Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
+                    await repository.CompareExchangeAuthorityAsync(
+                        spot.Reservation.Key,
+                        current.Snapshot.StoreVersion,
+                        new ZLinkAuthorityMutation.Put(
+                            ZLinkUserSpotAuthorityPayloadCodec.Encode(
+                                ready with
+                                {
+                                    NodeGeneration = ready.NodeGeneration + 1,
+                                    State =
+                                        scenario == "notReadyRace"
+                                            ? ZLinkUserSpotAuthorityState.Closing
+                                            : ready.State,
+                                }
+                            ),
+                            ZLinkAuthorityGenerationTransition.Preserve,
+                            null,
+                            null
                         )
-                    );
-                    Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
-                        await repository.CompareExchangeAuthorityAsync(
-                            spot.Reservation.Key,
-                            current.Snapshot.StoreVersion,
-                            new ZLinkAuthorityMutation.Put(
-                                ZLinkUserSpotAuthorityPayloadCodec.Encode(
-                                    ready with
-                                    {
-                                        NodeGeneration = ready.NodeGeneration + 1,
-                                        State =
-                                            scenario == "notReadyRace"
-                                                ? ZLinkUserSpotAuthorityState.Closing
-                                                : ready.State,
-                                    }
-                                ),
-                                ZLinkAuthorityGenerationTransition.Preserve,
-                                null,
-                                null
-                            )
-                        )
-                    );
-                    return;
-                }
-                provider.Inspect = null;
-                if (scenario == "race")
-                    await repository.ReleaseOwnerLeaseAsync(owner);
-                else
-                    Assert.IsType<ZLinkAuthorityCompareExchangeResult.Deleted>(
-                        await repository.CompareExchangeAuthorityAsync(
-                            spot.Reservation.Key,
-                            spotReady.Snapshot.StoreVersion,
-                            new ZLinkAuthorityMutation.Delete()
-                        )
-                    );
-            };
+                    )
+                );
+                return;
+            }
+            provider.Inspect = null;
+            if (scenario == "race")
+                await repository.ReleaseOwnerLeaseAsync(owner);
+            else
+                Assert.IsType<ZLinkAuthorityCompareExchangeResult.Deleted>(
+                    await repository.CompareExchangeAuthorityAsync(
+                        spot.Reservation.Key,
+                        spotReady.Snapshot.StoreVersion,
+                        new ZLinkAuthorityMutation.Delete()
+                    )
+                );
+        };
         var result = await repository.CompareExchangeAuthorityAsync(
             actor.Reservation.Key,
             actorReady.Snapshot.StoreVersion,
@@ -2163,6 +2173,16 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         if (scenario is "live" or "revisionRace")
         {
             Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(result);
+            if (scenario == "live" && !inMemory)
+            {
+                Assert.NotNull(membershipCommit);
+                Assert.Contains(
+                    new ZLinkStoreCondition.Missing(
+                        new ZLinkStoreKey("authority-isolation\0spot\0join-spot")
+                    ),
+                    membershipCommit!.Conditions
+                );
+            }
             if (scenario == "revisionRace")
                 Assert.Equal(6, revisionConflicts);
         }

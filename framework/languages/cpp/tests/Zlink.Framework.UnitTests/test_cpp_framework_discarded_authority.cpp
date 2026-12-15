@@ -1,12 +1,80 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/discarded_authority_fixture.hpp"
+#include "../support/provider_location_repository_test_access.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
+#include "runtime/locations/base64.hpp"
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <nlohmann/json.hpp>
+#include <optional>
+#include <span>
 
 namespace
 {
+class delayed_isolation_cleanup_store_t final : public location_store_t
+{
+  public:
+    task_t<store_read_result_t> read (store_key_t key) override
+    {
+        return inner.read (std::move (key));
+    }
+
+    task_t<store_write_result_t> write (store_write_request_t request) override
+    {
+        return inner.write (std::move (request));
+    }
+
+    task_t<store_scan_result_t> scan (store_scan_request_t request) override
+    {
+        if (request.prefix == std::string ("owner-lease") + '\0') {
+            ++owner_lease_scan_count;
+            if (fail_owner_lease_scan)
+                throw framework_exception_t (framework_error_kind_t::unavailable,
+                                             "injected owner-lease scan failure");
+            if (!block_owner_lease_scan)
+                co_return co_await inner.scan (std::move (request));
+            {
+                const std::lock_guard lock (mutex);
+                blocked_request = request;
+                owner_scan_started = true;
+            }
+            changed.notify_all ();
+            co_return co_await blocked_scan.task ();
+        }
+        co_return co_await inner.scan (std::move (request));
+    }
+
+    bool wait_for_owner_scan (std::chrono::milliseconds timeout)
+    {
+        std::unique_lock lock (mutex);
+        return changed.wait_for (lock, timeout, [&] { return owner_scan_started; });
+    }
+
+    void release_owner_scan ()
+    {
+        store_scan_request_t request;
+        {
+            const std::lock_guard lock (mutex);
+            request = *blocked_request;
+        }
+        auto result = inner.scan (std::move (request)).result ().value ();
+        blocked_scan.complete (result_t<store_scan_result_t>::success (std::move (result)));
+    }
+
+    in_memory_location_store_t inner;
+    task_completion_source_t<store_scan_result_t> blocked_scan;
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::optional<store_scan_request_t> blocked_request;
+    bool block_owner_lease_scan = false;
+    bool fail_owner_lease_scan = false;
+    bool owner_scan_started = false;
+    std::size_t owner_lease_scan_count = 0;
+};
+
 TEST (DiscardedAuthorityStore, IsolatesTheSameBrokenVersionOnceWithoutChangingTheAuthority)
 {
     observed_store_t store;
@@ -88,6 +156,7 @@ TEST (DiscardedAuthorityStore, RevisionRaceRescansBeforeAckAndIncompleteScanCann
     store.before_write = [&] { return break_row ("first"); };
     const auto renewed = repository.renew_owner_lease (token, 1h).result ().value ();
     ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (renewed));
+    provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
     EXPECT_EQ (discarded, std::set<std::string>{actor_authority_key ("first").value});
     ASSERT_TRUE (break_row ("second").result ());
     const store_key_t lease{std::string ("owner-lease") + '\0' + "host"};
@@ -99,7 +168,152 @@ TEST (DiscardedAuthorityStore, RevisionRaceRescansBeforeAckAndIncompleteScanCann
     EXPECT_EQ (after.value.expires_at, before.value.expires_at);
     store.expire_scan = false;
     ASSERT_TRUE (repository.renew_owner_lease (token, 1h).result ());
+    provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
     EXPECT_EQ (discarded.size (), 2u);
+}
+
+TEST (DiscardedAuthorityStore, RenewalAcknowledgmentsStayWithinProviderBatchLimit)
+{
+    for (const auto marker_count : {2045u, 2046u, 2047u, 2048u, 2049u}) {
+        SCOPED_TRACE (marker_count);
+        observed_store_t store;
+        provider_location_repository_t repository (store);
+        const auto token = std::get<owner_lease_claimed_t> (
+                             repository.claim_owner_lease ("host", 1h).result ().value ())
+                             .token;
+        const store_key_t revision_key{"authority-isolation-revision"};
+        const std::string revision = R"({"recordVersion":1,"revision":"1"})";
+        const auto revision_bytes = std::as_bytes (std::span (revision));
+        ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+          store.inner
+            .write (
+              {{store_missing_condition_t{revision_key}},
+               {store_put_t{
+                 revision_key, {revision_bytes.begin (), revision_bytes.end ()}, std::nullopt}}})
+            .result ()
+            .value ()));
+        store_write_request_t seed;
+        seed.mutations.reserve (marker_count);
+        for (std::size_t index = 0; index < marker_count; ++index) {
+            const auto id = std::to_string (index);
+            const store_key_t key{std::string ("authority-isolation") + '\0' + "actor" + '\0' + id};
+            const nlohmann::ordered_json marker{
+              {"recordVersion", 1},
+              {"kind", "actor"},
+              {"id", id},
+              {"isolationGeneration", "00112233445566778899aabbccddeeff"},
+              {"brokenRawVersion", "17"},
+              {"isolatedAtStoreMs", 2000000000000LL}};
+            const auto encoded = marker.dump ();
+            const auto value = std::as_bytes (std::span (encoded));
+            seed.mutations.emplace_back (
+              store_put_t{key, {value.begin (), value.end ()}, std::nullopt});
+            if (seed.mutations.size () == 2048) {
+                ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+                  store.inner.write (std::move (seed)).result ().value ()))
+                  << "marker fixture chunk must fit in one seed batch";
+                seed = {};
+            }
+        }
+        if (!seed.mutations.empty ())
+            ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+              store.inner.write (std::move (seed)).result ().value ()))
+              << "marker fixture tail must fit in one seed batch";
+
+        const auto renewed = repository.renew_owner_lease (token, 1h).result ().value ();
+        ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (renewed));
+        provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
+        const auto &renewal = store.writes.back ();
+        const auto has_revision_fence = [] (const auto &request, const auto &key) {
+            return std::ranges::any_of (request.conditions, [&] (const auto &condition) {
+                const auto *version = std::get_if<store_version_condition_t> (&condition);
+                return version && version->key.value == key.value;
+            });
+        };
+        const auto renewal_mutations =
+          std::ranges::count_if (renewal.mutations, [] (const auto &mutation) {
+              const auto *put = std::get_if<store_put_t> (&mutation);
+              return put && put->key.value.starts_with (std::string_view ("owner-lease\0", 12));
+          });
+        EXPECT_EQ (renewal_mutations, 1);
+        EXPECT_TRUE (has_revision_fence (renewal, revision_key));
+        for (auto iterator = store.writes.begin () + 1; iterator != store.writes.end (); ++iterator)
+            EXPECT_TRUE (has_revision_fence (*iterator, revision_key));
+        if (marker_count <= 2046) {
+            EXPECT_EQ (renewal.mutations.size (), marker_count + 1);
+        } else {
+            EXPECT_EQ (renewal.mutations.size (), 1u);
+            EXPECT_GT (store.writes.size (), 2u);
+            for (auto iterator = store.writes.begin () + 1; iterator != store.writes.end () - 1;
+                 ++iterator)
+                EXPECT_LE (iterator->mutations.size (), 2047u);
+        }
+
+        store.writes.clear ();
+        const auto repeated = repository.renew_owner_lease (token, 1h).result ().value ();
+        ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (repeated));
+        provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
+        ASSERT_EQ (store.writes.size (), 1u);
+        EXPECT_EQ (store.writes.front ().mutations.size (), 1u);
+        EXPECT_TRUE (has_revision_fence (store.writes.front (), revision_key));
+    }
+}
+
+TEST (DiscardedAuthorityStore, CleanupStoreDelayDoesNotDelayLeaseRenewal)
+{
+    delayed_isolation_cleanup_store_t store;
+    provider_location_repository_t repository (store);
+    const auto token =
+      std::get<owner_lease_claimed_t> (repository.claim_owner_lease ("host", 1h).result ().value ())
+        .token;
+    const auto other = std::get<owner_lease_claimed_t> (
+                         repository.claim_owner_lease ("other", 1h).result ().value ())
+                         .token;
+    const store_key_t revision_key{"authority-isolation-revision"};
+    const store_key_t raw{std::string ("authority") + '\0' + "actor" + '\0' + "damaged"};
+    const auto put = [&] (const store_key_t &key, const std::string &value) {
+        const auto bytes = std::as_bytes (std::span (value));
+        return store.inner.write ({{}, {store_put_t{key, {bytes.begin (), bytes.end ()}, {}}}})
+          .result ();
+    };
+    ASSERT_TRUE (put (revision_key, R"({"recordVersion":1,"revision":"1"})"));
+    ASSERT_TRUE (put (raw, "{"));
+    const auto version =
+      std::get<store_found_t> (store.inner.read (raw).result ().value ()).value.version.value;
+    const store_key_t marker{std::string ("authority-isolation") + '\0' + "actor" + '\0'
+                             + "damaged"};
+    const nlohmann::ordered_json record{{"recordVersion", 1},
+                                        {"kind", "actor"},
+                                        {"id", "damaged"},
+                                        {"isolationGeneration", "00112233445566778899aabbccddeeff"},
+                                        {"brokenRawVersion", version},
+                                        {"isolatedAtStoreMs", 0}};
+    ASSERT_TRUE (put (marker, record.dump ()));
+
+    store.block_owner_lease_scan = true;
+    const auto result = repository.renew_owner_lease (token, 1h).result ().value ();
+    ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (result));
+    const bool cleanup_started = store.wait_for_owner_scan (5s);
+    if (cleanup_started)
+        store.release_owner_scan ();
+    provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
+    EXPECT_TRUE (cleanup_started);
+
+    store.fail_owner_lease_scan = true;
+    const auto scans_before_failure = store.owner_lease_scan_count;
+    const auto after_cleanup_failure = repository.renew_owner_lease (token, 1h).result ().value ();
+    EXPECT_TRUE (std::holds_alternative<owner_lease_renewed_t> (after_cleanup_failure));
+    provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
+    EXPECT_TRUE (
+      std::holds_alternative<store_found_t> (store.inner.read (marker).result ().value ()));
+    EXPECT_EQ (store.owner_lease_scan_count, scans_before_failure + 1);
+
+    store.fail_owner_lease_scan = false;
+    const auto retry = repository.renew_owner_lease (other, 1h).result ().value ();
+    EXPECT_TRUE (std::holds_alternative<owner_lease_renewed_t> (retry));
+    provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
+    EXPECT_TRUE (
+      std::holds_alternative<store_missing_t> (store.inner.read (marker).result ().value ()));
 }
 
 TEST (DiscardedAuthorityStore, WaitsForObservedUnacknowledgedLeaseAndRechecksBeforeDelete)
@@ -138,6 +352,7 @@ TEST (DiscardedAuthorityStore, WaitsForObservedUnacknowledgedLeaseAndRechecksBef
     const auto renew = [&] {
         ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
           repository.renew_owner_lease (local, 1h).result ().value ()));
+        provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
     };
     renew ();
     const auto recovered = std::get<store_found_t> (read (marker)).value;
@@ -154,6 +369,13 @@ TEST (DiscardedAuthorityStore, WaitsForObservedUnacknowledgedLeaseAndRechecksBef
     renew ();
     EXPECT_TRUE (std::holds_alternative<store_found_t> (read (authority)));
     clock.advance (1ms);
+    record["isolatedAtStoreMs"] = "not-an-integer";
+    put (marker, record.dump ());
+    renew ();
+    EXPECT_TRUE (std::holds_alternative<store_found_t> (read (authority)));
+    EXPECT_TRUE (std::holds_alternative<store_found_t> (read (marker)));
+    record["isolatedAtStoreMs"] = 0;
+    put (marker, record.dump ());
     renew ();
     EXPECT_TRUE (std::holds_alternative<store_missing_t> (read (authority)));
     EXPECT_TRUE (std::holds_alternative<store_missing_t> (read (marker)));
@@ -209,6 +431,7 @@ TEST_P (ProviderIsolation, ReleasesActiveAllocationAndPreservesIssuedGenerations
     const auto before = create ("actor");
     damage_payload ();
     ASSERT_TRUE (provider.renew_owner_lease (owner, 1h).result ());
+    provider_location_repository_test_access_t::wait_isolation_cleanup (provider);
     ASSERT_TRUE (
       std::holds_alternative<store_missing_t> (opaque.inner.read (raw).result ().value ()));
     EXPECT_TRUE (
@@ -221,6 +444,25 @@ TEST_P (ProviderIsolation, ReleasesActiveAllocationAndPreservesIssuedGenerations
     EXPECT_EQ (nodes.items.front ().capacity.actors.active, 1u);
 }
 
+TEST_P (ProviderIsolation, ChecksumOnlyDamageAllowsRenewalAndReleasesActiveAllocation)
+{
+    auto payload = create ("actor").payload;
+    ASSERT_GT (payload.size (), 4u);
+    ASSERT_EQ (std::string_view (reinterpret_cast<const char *> (payload.data ()), 4), "ZLAU");
+    payload.back () ^= std::byte{1};
+    damage_payload (base64_encode (payload));
+    ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
+      provider.renew_owner_lease (owner, 1h).result ().value ()));
+    provider_location_repository_test_access_t::wait_isolation_cleanup (provider);
+    EXPECT_TRUE (
+      std::holds_alternative<store_missing_t> (opaque.inner.read (raw).result ().value ()));
+    EXPECT_TRUE (
+      std::holds_alternative<store_missing_t> (opaque.inner.read (marker).result ().value ()));
+    const auto nodes = provider.list_mesh_nodes_core (descriptor.mesh_name).result ().value ();
+    ASSERT_EQ (nodes.items.size (), 1u);
+    EXPECT_EQ (nodes.items.front ().capacity.actors.active, 0u);
+}
+
 TEST_P (ProviderIsolation, InconsistentAllocationCannotDebitAnotherActor)
 {
     (void) create ("actor");
@@ -231,6 +473,7 @@ TEST_P (ProviderIsolation, InconsistentAllocationCannotDebitAnotherActor)
     damage_payload ();
     const auto version = value (raw).version;
     ASSERT_TRUE (provider.renew_owner_lease (owner, 1h).result ());
+    provider_location_repository_test_access_t::wait_isolation_cleanup (provider);
     EXPECT_EQ (value (raw).version.value, version.value);
     EXPECT_TRUE (
       std::holds_alternative<store_found_t> (opaque.inner.read (marker).result ().value ()));
@@ -253,6 +496,7 @@ TEST_P (ProviderIsolation, ChangedRequestCannotBeRemovedWithDamagedReservation)
     const auto request_version = value (index).version;
     const auto version = value (raw).version;
     ASSERT_TRUE (provider.renew_owner_lease (owner, 1h).result ());
+    provider_location_repository_test_access_t::wait_isolation_cleanup (provider);
     EXPECT_EQ (value (index).version.value, request_version.value);
     EXPECT_EQ (value (raw).version.value, version.value);
     EXPECT_TRUE (
@@ -271,6 +515,7 @@ TEST_P (ProviderIsolation, ReplacementOrMissingAloneCannotEndIsolation)
     const auto replacement = value (raw).version;
     expect_isolated ();
     ASSERT_TRUE (provider.renew_owner_lease (owner, 1h).result ());
+    provider_location_repository_test_access_t::wait_isolation_cleanup (provider);
     EXPECT_EQ (value (raw).version.value, replacement.value);
     ASSERT_TRUE (opaque.inner.write ({{}, {store_delete_t{raw}}}).result ());
     expect_isolated ();

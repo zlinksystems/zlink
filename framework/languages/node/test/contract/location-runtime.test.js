@@ -370,6 +370,7 @@ async function isolationFixture(t, kind = 'actor') {
   async function renew(at) {
     now = at;
     assert.equal(await runtime.renewOwnerLeaseOnce(), true);
+    await repository[inspectRuntime]().isolationRelease;
   }
   return {
     provider,
@@ -1027,6 +1028,187 @@ for (const invalid of [
     }
   });
 }
+
+test('isolation writes the shared Store key and canonical value vectors', async (t) => {
+  const fixture = JSON.parse(fs.readFileSync(goldenPath('store-record-v1.json'), 'utf8'));
+  const values = fixture.valueVectors.genericOpaqueRecord;
+  const vector = (name) => values.find((entry) => entry.name === 'authorityIsolation' + name);
+  const marker = vector('Marker-confirmed').decoded;
+  const owner = vector('Ack').decoded;
+  const provider = new internal.ZLinkInMemoryProviderLocationStore(
+    () => new Date(marker.isolatedAtStoreMs)
+  );
+  const repository = new internal.ZLinkLocationStoreRepository(provider);
+  const key = authorityKeys.encodeAuthorityKey(marker.kind, marker.id);
+  const put = (value, bytes) => ({ kind: 'put', key: { value }, bytes: Buffer.from(bytes) });
+  // Advance the in-memory provider's opaque version to the fixture's brokenRawVersion.
+  const mutations = Array.from({ length: Number(marker.brokenRawVersion) - 3 }, (_, i) =>
+    put('padding-' + i, '')
+  );
+  mutations.push(
+    put('zlink:v11:owner-counter', owner.leaseGeneration),
+    put('authority-isolation-revision', JSON.stringify({
+      recordVersion: 1, revision: String(BigInt(vector('Revision').decoded.revision) - 1n)
+    })),
+    put(['authority', marker.kind, marker.id].join('\0'), '{')
+  );
+  await provider.write({ conditions: [], mutations });
+  const writes = t.mock.method(provider, 'write');
+  const random = t.mock.method(crypto, 'randomBytes', () => Buffer.from(marker.isolationGeneration, 'hex'));
+  await assert.rejects(repository.readAuthority(key), { kind: framework.ZLinkFrameworkErrorKind.DataLost });
+  random.mock.restore();
+  const claim = await repository.claimOwnerLease(owner.ownerId, 1000, undefined, {
+    async close() {}, releaseAfterMs: 1250
+  });
+  assert.equal(claim.kind, 'claimed');
+  function check(batch, record, name) {
+    const { preimageHex } = fixture.keyDerivation.find((entry) => entry.record === record);
+    const mutation = writes.mock.calls[batch].arguments[0].mutations.find(
+      (entry) => Buffer.from(entry.key.value).toString('hex') === preimageHex
+    );
+    assert.ok(mutation, name);
+    assert.equal(Buffer.from(mutation.bytes).toString('hex'), vector(name).jsonBytesHex);
+  }
+  check(0, 'authority-isolation-revision', 'Revision');
+  check(0, 'authority-isolation', 'Marker-pending');
+  check(1, 'authority-isolation', 'Marker-confirmed');
+  check(2, 'authority-isolation-ack', 'Ack');
+});
+
+const { ZLINK_PROVIDER_MAX_WRITE_KEYS: writeLimit } =
+  require('../../packages/framework/dist/contracts/Locations/Stores');
+
+async function seedIsolations(provider, count) {
+  const revision = { value: 'authority-isolation-revision' };
+  const markers = Array.from({ length: count }, (_, i) => ({
+    kind: 'put',
+    key: { value: 'authority-isolation\0actor\0' + i },
+    bytes: Buffer.from(JSON.stringify({
+      recordVersion: 1, kind: 'actor', id: String(i),
+      isolationGeneration: (i + 1).toString(16).padStart(32, '0'),
+      brokenRawVersion: '17', isolatedAtStoreMs: 0
+    }))
+  }));
+  for (let i = 0; i < count; i += writeLimit - 1) {
+    const mutations = markers.slice(i, i + writeLimit - 1);
+    mutations.push({
+      kind: 'put', key: revision,
+      bytes: Buffer.from(JSON.stringify({ recordVersion: 1, revision: String(i + 1) }))
+    });
+    await provider.write({ conditions: [], mutations });
+  }
+  return (await provider.read(revision)).value.version;
+}
+
+for (const count of [writeLimit - 3, writeLimit - 2, writeLimit - 1, writeLimit, writeLimit + 1]) {
+  test('isolation renew fences every batch and reuses acknowledgments for ' + count + ' markers', async (t) => {
+    const { provider, renew } = await isolationFixture(t);
+    const revision = await seedIsolations(provider, count);
+    const writes = t.mock.method(provider, 'write');
+    await renew(250);
+    const batches = writes.mock.calls.map((call) => call.arguments[0]);
+    let acknowledgments = 0;
+    for (const batch of batches) {
+      assert.ok(batch.conditions.some((c) => c.key.value === 'authority-isolation-revision' &&
+        c.kind === 'version' && c.expected.value === revision.value));
+      acknowledgments += batch.mutations.filter((m) => m.key.value.startsWith('authority-isolation-ack\0')).length;
+    }
+    assert.equal(acknowledgments, count);
+    assert.equal(batches.length === 1, count + 2 <= writeLimit);
+    assert.ok(batches.at(-1).mutations.some((m) => m.key.value.startsWith('owner-lease\0')));
+    if (batches.length > 1) assert.equal(batches.at(-1).mutations.length, 1);
+    writes.mock.resetCalls();
+    await renew(500);
+    assert.equal(writes.mock.callCount(), 1);
+    assert.equal(writes.mock.calls[0].arguments[0].mutations.length, 1);
+  });
+}
+
+test('isolation never extends the lease after a partial acknowledgment write', async (t) => {
+  const { provider, runtime, advance } = await isolationFixture(t);
+  await seedIsolations(provider, writeLimit + 1);
+  const lease = { value: 'owner-lease\0isolating' };
+  const before = await provider.read(lease);
+  const write = provider.write.bind(provider);
+  let calls = 0;
+  t.mock.method(provider, 'write', (request, signal) => {
+    if (++calls === 2) throw new Error('Second batch unavailable');
+    return write(request, signal);
+  });
+  advance(250);
+  assert.equal(await runtime.renewOwnerLeaseOnce(), false);
+  assert.equal(calls, 2);
+  const after = await provider.read(lease);
+  assert.deepEqual(after.value.version, before.value.version);
+  assert.deepEqual(after.value.expiresAt, before.value.expiresAt);
+});
+
+test('isolation releases a ZLAU record with only its checksum damaged', async (t) => {
+  const { provider, row, marker, damage, renew } = await isolatedReservation(t);
+  const record = JSON.parse(Buffer.from((await provider.read(row)).value.bytes));
+  const payload = Buffer.from(record.payload, 'base64');
+  assert.equal(payload.subarray(0, 4).toString(), 'ZLAU');
+  payload[payload.length - 1] ^= 1;
+  record.payload = payload.toString('base64');
+  await damage(Buffer.from(JSON.stringify(record)));
+  await renew(500);
+  await renew(1250);
+  for (const key of [row, marker]) assert.equal((await provider.read(key)).kind, 'missing');
+});
+
+test('isolation does not use a malformed cleanup timestamp to reject the lease or delete the row', async (t) => {
+  const { provider, marker, row, damage, renew } = await isolationFixture(t);
+  await damage(Buffer.from('{'));
+  const original = JSON.parse(Buffer.from((await provider.read(marker)).value.bytes));
+  await provider.write({
+    conditions: [],
+    mutations: [{ kind: 'put', key: marker,
+      bytes: Buffer.from(JSON.stringify({ ...original, isolatedAtStoreMs: '0' })) }]
+  });
+  await renew(500);
+  await renew(1250);
+  for (const key of [row, marker]) assert.equal((await provider.read(key)).kind, 'found');
+});
+
+test('isolation holder scan may stall and fail without delaying renewals', async (t) => {
+  const { provider, repository, runtime, marker, damage, renew, advance } = await isolationFixture(t);
+  await damage(Buffer.from('{'));
+  await renew(500);
+  const { messageFlowDelivery } =
+    require('../../packages/framework/dist/runtime/diagnostics/message-flow-delivery');
+  const diagnostics = t.mock.method(messageFlowDelivery(), 'submit', () => {});
+  const scan = provider.scan.bind(provider);
+  const started = deferred();
+  const blocked = deferred();
+  let attempts = 0;
+  t.mock.method(provider, 'scan', async (request, signal) => {
+    if (request.prefix === 'owner-lease\0' && ++attempts === 1) {
+      started.resolve();
+      await blocked.promise;
+      throw new Error('Holder scan failed');
+    }
+    return scan(request, signal);
+  });
+  advance(1250);
+  const renewal = runtime.renewOwnerLeaseOnce();
+  await started.promise;
+  try {
+    assert.equal(await renewal, true);
+    advance(1500);
+    assert.equal(await runtime.renewOwnerLeaseOnce(), true);
+    assert.equal(attempts, 1);
+  } finally {
+    blocked.resolve();
+    await repository[inspectRuntime]().isolationRelease;
+  }
+  assert.equal((await provider.read(marker)).kind, 'found');
+  const failure = diagnostics.mock.calls.map((call) => call.arguments[1])
+    .find((entry) => entry.marker === 'authority_isolation_release_failed');
+  assert.equal(failure.level, 'error');
+  assert.deepEqual(failure.detail.storeKeys, [marker.value]);
+  await renew(1750);
+  assert.equal((await provider.read(marker)).kind, 'missing');
+});
 
 test('isolation returns reserved Actor capacity only from independently readable JSON', async (t) => {
   const {

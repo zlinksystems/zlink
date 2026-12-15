@@ -7,6 +7,10 @@ namespace Zlink.Framework.Runtime.Locations;
 
 internal sealed partial class ZLinkProviderLocationRepository
 {
+    private readonly object _isolationCleanupGate = new();
+    private Task? _isolationCleanupTask;
+    internal Task? IsolationCleanupTask => Volatile.Read(ref _isolationCleanupTask);
+
     // Remember only unacknowledged tokens actually observed after the release floor.
     // The existing owner wait owns the monotonic observation of invalidity.
     private readonly ConcurrentDictionary<
@@ -26,7 +30,41 @@ internal sealed partial class ZLinkProviderLocationRepository
 
     // Work only on the set for which this heartbeat closed local admission.
     // Re-read the marker and raw record after the lease and acknowledgments commit.
-    internal async ValueTask ReleaseIsolatedAuthoritiesAsync(
+    internal void ScheduleIsolatedAuthorityRelease(
+        IsolationScan isolated,
+        TimeSpan minimumAge,
+        CancellationToken cancellationToken
+    )
+    {
+        lock (_isolationCleanupGate)
+        {
+            if (_isolationCleanupTask is { IsCompleted: false })
+                return;
+            _isolationCleanupTask = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
+                Task.Run(async () =>
+                {
+                    try
+                    {
+                        await ReleaseIsolatedAuthoritiesCoreAsync(
+                                isolated,
+                                minimumAge,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception error)
+                    {
+                        System.Diagnostics.Trace.TraceWarning(
+                            "Authority isolation cleanup scan remains pending: {0}",
+                            error.Message
+                        );
+                    }
+                })
+            );
+        }
+    }
+
+    private async ValueTask ReleaseIsolatedAuthoritiesCoreAsync(
         IsolationScan isolated,
         TimeSpan minimumAge,
         CancellationToken cancellationToken
@@ -52,11 +90,27 @@ internal sealed partial class ZLinkProviderLocationRepository
                             or OverflowException
                             or EndOfStreamException
                     || error is ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.DataLost }
-                    || ZLinkLocationStoreFailure.IsUnavailable(error, cancellationToken)
                 )
             {
-                // A cleanup failure keeps the marker. It cannot invalidate an acknowledged lease.
+                // Malformed cleanup evidence keeps the marker and cannot invalidate an acknowledged lease.
                 ZLinkLocationStoreFailure.ObserveDataLost(authority, error, rawKey.Value);
+            }
+            catch (Exception error)
+                when (ZLinkLocationStoreFailure.IsUnavailable(error, cancellationToken))
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    "Authority isolation cleanup unavailable for Store key '{0}': {1}",
+                    rawKey.Value.Replace("\0", @"\0", StringComparison.Ordinal),
+                    error.Message
+                );
+            }
+            catch (Exception error)
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    "Authority isolation cleanup remains pending for Store key '{0}': {1}",
+                    rawKey.Value.Replace("\0", @"\0", StringComparison.Ordinal),
+                    error.Message
+                );
             }
         }
     }
@@ -73,7 +127,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         if (read is not ZLinkStoreReadResult.Found isolated)
             return;
         var marker = DecodeIsolation(markerKey, isolated.Value);
-        if (marker.IsolatedAtStoreMs is not { } q)
+        if (marker.IsolatedAtStoreMs.ValueKind == System.Text.Json.JsonValueKind.Null)
         {
             await RecordIsolationTimeAsync(
                     marker,
@@ -84,6 +138,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                 .ConfigureAwait(false);
             return;
         }
+        var q = IsolationTime(marker);
         // Only a complete scan started after the lower bound can exclude expired
         // generations without a separate history of all lease holders.
         if (scanStartedAt.ToUnixTimeMilliseconds() - q < minimumAge.TotalMilliseconds)

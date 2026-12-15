@@ -1,4 +1,4 @@
 repo=zlinksystems/zlink-wire
-tag=v0.1.15
-commit=bc1e03235ecfe45c049f50b3c4925ee3a23633bb
-sha256=7773730f95bdc218a3847a0e7feef72109daad5822402d6553b697a79d133cca
+branch=astra/129-isolation
+commit=89189c2a0b77039be2e637ef8b3d32922e885f73
+sha256=d90be3187b8420ca4a049546c02eba7f062e8a8ce6fd1a4ba64b3cc6d3d965ea
