@@ -82,6 +82,12 @@ if(ZLINK_CONNECT_TOKEN_BUILD_TESTS)
     target_link_libraries(udp_issuer_abi_tests PRIVATE zlink_connect_token_codec)
     add_test(NAME udp_issuer_abi COMMAND udp_issuer_abi_tests)
 
+    add_executable(udp_token_crypto_kat_tests tests/token_crypto_kat.c)
+    target_include_directories(udp_token_crypto_kat_tests PRIVATE src)
+    target_compile_features(udp_token_crypto_kat_tests PRIVATE c_std_11)
+    target_link_libraries(udp_token_crypto_kat_tests PRIVATE zlink_connect_token_codec)
+    add_test(NAME udp_token_crypto_kat COMMAND udp_token_crypto_kat_tests)
+
     add_executable(udp_issuer_open_probe tests/issuer_open_probe.c)
     target_link_libraries(udp_issuer_open_probe PRIVATE zlink_udp_issuer)
     add_test(NAME udp_issuer_open COMMAND "${CMAKE_COMMAND}"
