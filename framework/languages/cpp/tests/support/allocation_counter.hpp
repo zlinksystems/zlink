@@ -13,11 +13,21 @@ extern std::atomic_bool tracking_process_allocations;
 extern std::atomic<std::size_t> process_allocation_count;
 extern std::atomic<std::size_t> process_allocation_failure_size;
 extern std::atomic<std::size_t> process_allocation_failure_count;
+struct allocation_event_t
+{
+    const void *memory;
+    std::size_t size;
+    std::array<void *, 16> stack{};
+    std::size_t stack_depth = 0;
+};
+
 // Records the first sizes.size() process-wide requests and counts all requests.
+// With events, it also keeps each recorded request's call stack for diagnostics.
 class process_allocation_scope_t
 {
   public:
-    explicit process_allocation_scope_t (std::span<std::size_t> sizes);
+    explicit process_allocation_scope_t (std::span<std::size_t> sizes,
+                                         std::span<allocation_event_t> events = {});
     ~process_allocation_scope_t ();
     process_allocation_scope_t (const process_allocation_scope_t &) = delete;
     process_allocation_scope_t &operator= (const process_allocation_scope_t &) = delete;
@@ -29,13 +39,6 @@ extern thread_local std::size_t tracked_allocation_count;
 extern thread_local std::size_t tracked_allocation_size;
 extern thread_local std::size_t tracked_allocation_bytes;
 extern thread_local std::size_t largest_allocation;
-struct allocation_event_t
-{
-    const void *memory;
-    std::size_t size;
-    std::array<void *, 16> stack{};
-    std::size_t stack_depth = 0;
-};
 
 struct allocation_event_log_t
 {

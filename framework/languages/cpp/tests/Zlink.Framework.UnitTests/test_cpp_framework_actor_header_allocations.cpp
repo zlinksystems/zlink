@@ -856,6 +856,36 @@ TEST (ActorHeaderAllocations, StreamEncodedForwardingDoesNotExceedRawMain)
         if (encoded_minimum > raw_minimum) {
             print_sizes (names[path], "raw", raw_sample);
             print_sizes (names[path], "encoded", encoded_sample);
+            // Diagnostic (#55): call stacks of one more window per variant, formatted afterwards.
+            // These extra packets are not part of the write and relay totals below.
+            const auto measured_writes = writes, measured_relays = relays;
+            for (const bool raw_variant : {true, false}) {
+                std::array<fw::tests::allocation_event_t, 256> events{};
+                std::array<std::size_t, 256> sizes{};
+                std::promise<void> done;
+                auto ready = done.get_future ();
+                std::size_t count = 0;
+                {
+                    const fw::tests::process_allocation_scope_t tracking (sizes, events);
+                    const auto submitted =
+                      raw_variant ? raw_runtime.dispatch_packet_async (
+                                      raw_session, raw_stream, header, body,
+                                      [&] (const fw::result_t<void> &) { done.set_value (); })
+                                  : runtime.dispatch_packet_async (
+                                      session, stream, header, body,
+                                      [&] (const fw::result_t<void> &) { done.set_value (); });
+                    if (submitted)
+                        ready.get ();
+                    count = fw::tests::process_allocation_count.load ();
+                }
+                fw::tests::allocation_event_log_t log{events.data (), events.size (),
+                                                      std::min (count, events.size ())};
+                std::fprintf (stderr, "STREAM allocation stacks %s %s count=%zu\n%s", names[path],
+                              raw_variant ? "raw" : "encoded", count,
+                              fw::tests::describe_allocations (log).c_str ());
+            }
+            writes = measured_writes;
+            relays = measured_relays;
         }
         EXPECT_LE (encoded_minimum, raw_minimum) << names[path];
     }
