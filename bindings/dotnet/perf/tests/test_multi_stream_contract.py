@@ -5,6 +5,7 @@
 
 import argparse
 import array
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import os
 from pathlib import Path
@@ -299,17 +300,19 @@ def pressure(binary, audit, clients, verify_bound):
                   for index in range(9)]
         index, first_block = block_head(peer, trace, frames)
         assert len(frames) - index - 1 >= clients, "burst must exceed remaining FIFO room"
-        send_burst(peer, frames[index + 1:])
+        producer = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+        burst = producer.submit(send_burst, peer, frames[index + 1:])
 
         # Keep the reader stopped until the dispatcher enters a completion-only
-        # wait. A POLLOUT registration or an overfull FIFO fails at that event.
+        # wait. TCP backpressure may hold part of the burst until echo reads resume.
         trace.wait_for(lambda events: b"p" in events or b"o" in events
                        or (verify_bound and fifo_state(events)[1] > clients))
         _, peak = fifo_state(trace.log)
         if verify_bound:
             assert peak <= clients, (
                 f"FIFO peak pending={peak} exceeds capacity={clients}", bytes(trace.log))
-            assert trace.log.count(b"r") < len(frames), "no TCP-acknowledged ingress left"
+            assert trace.log.count(b"r") < len(frames), (
+                "burst fully consumed before completion-only wait")
         assert b"o" not in trace.log, ("registered POLLOUT", bytes(trace.log))
         full_wait = trace.log.index(b"p", first_block + 1)
         before_wait = trace.log[:full_wait]
@@ -322,6 +325,7 @@ def pressure(binary, audit, clients, verify_bound):
 
         for index, frame in enumerate(frames):
             assert receive(peer, len(frame)) == frame, f"echo {index} changed or reordered"
+        burst.result()
         server.signal("STOP")
         assert peer.recv(1) == b"", "duplicate or trailing echo"
         assert server.process.wait(TIMEOUT) == 0

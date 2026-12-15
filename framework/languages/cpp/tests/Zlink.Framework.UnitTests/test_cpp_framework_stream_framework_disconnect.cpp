@@ -739,4 +739,142 @@ int stream_close_completion (metric_test::provider_t &metrics,
               << '\n';
     return 0;
 }
+int stream_send_after_listener_stop_is_shutting_down ()
+{
+    using namespace std::chrono_literals;
+    detail::configure_stream_dispatch_executor ();
+    struct dispatch_executor_guard_t
+    {
+        ~dispatch_executor_guard_t () { detail::shutdown_stream_dispatch_executor (); }
+    } dispatch_executor_guard;
+
+    class send_after_disconnect_session_t final : public packet_stream_session_t
+    {
+      public:
+        send_after_disconnect_session_t (std::promise<stream_t> &connected,
+                                         shutdown_session_control_t &disconnected) :
+            _connected (connected), _disconnected (disconnected)
+        {
+        }
+
+        task_t<void> on_connected (stream_t &stream) override
+        {
+            _connected.set_value (stream);
+            co_return;
+        }
+
+        task_t<void> on_disconnected (stream_t &) override
+        {
+            _disconnected.record_disconnected ();
+            co_await _disconnected.wait_for_release ();
+        }
+
+        task_t<void> on_error (stream_t &, const stream_error_t &) override { co_return; }
+
+      private:
+        std::promise<stream_t> &_connected;
+        shutdown_session_control_t &_disconnected;
+    };
+
+    for (const bool listener_stop : {true, false}) {
+        std::promise<stream_t> connected;
+        auto ready = connected.get_future ();
+        shutdown_session_control_t disconnected;
+        std::stop_source cleanup_stop;
+        service_collection_t services;
+        handler_registry_t handlers;
+        serializer_registry_t serializers;
+        auto builder = test::runtime_failure_builder ();
+        services.add_singleton<detail::actor_gateway_runtime_t> ();
+        services.add_factory<session_actor_manager_t> (
+          [] (service_provider_t &provider) {
+              return std::make_unique<session_actor_manager_t> (
+                provider.get_required<detail::actor_gateway_runtime_t> ().manager ());
+          },
+          service_lifetime_t::scoped);
+        services.add_factory<send_after_disconnect_session_t> (
+          [&] (service_provider_t &) {
+              return std::make_unique<send_after_disconnect_session_t> (connected, disconnected);
+          },
+          service_lifetime_t::scoped);
+        zlink_framework_options_t options (services, handlers, serializers, builder);
+        options.add_stream_node ("send-after-disconnect")
+          .bind (loopback_tcp_any_port)
+          .register_session ("send-after-disconnect");
+        options.apply ();
+        auto provider = services.build_provider ();
+        detail::bind_stream_serializers (builder, serializers);
+        auto streams = detail::stream_runtime_t::from (builder);
+        auto listeners = std::make_shared<runtime::listener_status_registry_t> ();
+        runtime::stream_host_service_t host (
+          std::make_shared<runtime::runtime_failure_collector_t> (), streams, streams.snapshots (),
+          {{"send-after-disconnect",
+            [] (service_provider_t &scope) -> packet_stream_session_t & {
+                return scope.get_required<send_after_disconnect_session_t> ();
+            }}},
+          30s, {}, {}, listeners);
+        host.bind_shutdown_cancellation (cleanup_stop.get_token ());
+        host.bind_monitoring (test::runtime_failure_monitoring ());
+        host.start (provider).result ().value ();
+        auto client = connect_loopback (endpoint_port (
+          listener_endpoint (*listeners, listener_kind_t::stream, "send-after-disconnect")));
+        std::jthread stop_thread;
+        struct cleanup_t
+        {
+            shutdown_session_control_t &disconnected;
+            std::jthread &stop_thread;
+            runtime::stream_host_service_t &host;
+            service_provider_t &provider;
+
+            ~cleanup_t ()
+            {
+                disconnected.release ();
+                if (stop_thread.joinable ())
+                    stop_thread.join ();
+                host.stop ();
+                provider.close ();
+            }
+        } cleanup{disconnected, stop_thread, host, provider};
+        if (!client || ready.wait_for (2s) != std::future_status::ready)
+            return 366;
+
+        auto stream = ready.get ();
+        const std::string probe_name = "shutdown.probe";
+        auto call = stream.write_packet (message_t::from (std::string ("probe")));
+        call.packet_name (probe_name);
+        if (listener_stop)
+            stop_thread = std::jthread ([&] { host.stop (); });
+        else
+            close_native_client (client);
+        if (!disconnected.wait_disconnected () || cleanup_stop.stop_requested ())
+            return 367;
+
+        const auto terminal = call.async ().result_for (2s);
+        const auto expected = listener_stop ? framework_error_kind_t::shutting_down
+                                            : framework_error_kind_t::unavailable;
+        if (!terminal || *terminal || terminal->error_kind () != expected) {
+            std::cerr << "FAIL STREAM send after "
+                      << (listener_stop ? "listener stop" : "peer close") << ": expected "
+                      << static_cast<int> (expected) << ", got "
+                      << (terminal ? (*terminal ? "success" : terminal->error ()->what ())
+                                   : "pending")
+                      << '\n';
+            return 368;
+        }
+
+        disconnected.release ();
+        if (listener_stop) {
+            stop_thread.join ();
+            const auto received = read_until_peer_close (client, 2s);
+            // A heartbeat already on the wire is independent of this submission.
+            if (!received
+                || std::search (received->begin (), received->end (), probe_name.begin (),
+                                probe_name.end ())
+                     != received->end ())
+                return 369;
+        }
+    }
+    return 0;
+}
+
 } // namespace zlink::framework::test::stream_framework

@@ -1,6 +1,5 @@
 using System.Buffers;
 using System.Text.Json;
-using System.Text.Json.Serialization.Metadata;
 
 namespace Zlink.Framework.Runtime.Messaging;
 
@@ -9,24 +8,15 @@ internal static class ZLinkFrameworkJsonPayloadCodec
     internal static IZLinkMessageSerializer ReceiveSerializer { get; } =
         new JsonMessageSerializer();
 
-    internal static T? Deserialize<T>(ReadOnlySpan<byte> payload)
-    {
-        var type =
-            (JsonTypeInfo<T>)ZLinkJsonSerializerOptions.FrameworkPayload.GetTypeInfo(typeof(T));
-        try
-        {
-            ZLinkFrameworkJsonDocument.ValidateDocument(payload, type);
-            return JsonSerializer.Deserialize(payload, type);
-        }
-        catch (JsonException error) when (IsProfileFailure(error))
-        {
-            throw DescribeDecodeFailure(type.Type, error, payload);
-        }
-    }
+    internal static T? Deserialize<T>(ReadOnlySpan<byte> payload) =>
+        (T?)Deserialize(payload, typeof(T));
 
     internal static object? Deserialize(ReadOnlySpan<byte> payload, Type type)
     {
         var typeInfo = ZLinkJsonSerializerOptions.FrameworkPayload.GetTypeInfo(type);
+        if (ZLinkFrameworkJsonDocument.TryReadScalarObject(payload, typeInfo, out var value))
+            return value;
+
         try
         {
             ZLinkFrameworkJsonDocument.ValidateDocument(payload, typeInfo);

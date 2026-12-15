@@ -65,10 +65,15 @@ class ZlinkFrameworkConan(ConanFile):
     homepage = "https://github.com/zlinksystems/zlink"
     description = "C++ framework, HTTP client and stream connector for zlink"
     settings = "os", "arch", "compiler", "build_type"
-    options = {"fPIC": [True, False], "with_etcd": [True, False]}
+    options = {
+        "fPIC": [True, False],
+        "with_etcd": [True, False],
+        "with_postgresql": [True, False],
+    }
     default_options = {
         "fPIC": True,
         "with_etcd": False,
+        "with_postgresql": False,
         "boost/*:header_only": True,
         # Mirrors vcpkg.json's redis-plus-plus async-std feature.
         "redis-plus-plus/*:build_async": True,
@@ -82,6 +87,8 @@ class ZlinkFrameworkConan(ConanFile):
         cmake_layout(self)
 
     def configure(self):
+        if self.options.with_postgresql:
+            self.options["libpq/*"].with_openssl = True
         if self.options.with_etcd:
             self.options["grpc/*"].secure = True
             for plugin in ("csharp", "node", "objective_c", "php", "python", "ruby"):
@@ -94,6 +101,8 @@ class ZlinkFrameworkConan(ConanFile):
             self.requires(dependency, transitive_headers=True, transitive_libs=True)
         if self.options.with_etcd:
             self.requires("grpc/1.84.0", transitive_headers=False, transitive_libs=True)
+        if self.options.with_postgresql:
+            self.requires("libpq/17.11", transitive_headers=False, transitive_libs=True)
 
     def build_requirements(self):
         if cross_building(self):
@@ -125,6 +134,7 @@ class ZlinkFrameworkConan(ConanFile):
         tc.variables["ZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST"] = True
         tc.variables["ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK"] = True
         tc.variables["ZLINK_FRAMEWORK_CPP_WITH_ETCD"] = bool(self.options.with_etcd)
+        tc.variables["ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL"] = bool(self.options.with_postgresql)
         tc.variables["ZLINK_FRAMEWORK_CPP_STAGE_STANDALONE_DEPENDENCIES"] = False
         for suffix in ("TESTS", "FOUNDATION_TESTS", "SAMPLES", "E2E", "CROSS_LANGUAGE"):
             tc.variables["ZLINK_FRAMEWORK_CPP_BUILD_" + suffix] = False

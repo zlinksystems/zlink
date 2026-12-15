@@ -121,9 +121,16 @@ void stream_host_service_t::listener_t::run_core_liveness (
  * failed submit, so the Core result stays attached as the cause (std::rethrow_if_nested yields the
  * zlink::submit_error_t with its result and errno). An unreliable submission can fail on a
  * disconnected session or a body over Core's limit (INVALID_ARGUMENT with EMSGSIZE). */
-[[noreturn]] static void
-throw_core_submit_failure (const zlink::submit_error_t &error, bool unreliable, bool admitted)
+[[noreturn]] void throw_core_submit_failure (const zlink::submit_error_t &error,
+                                             bool unreliable,
+                                             bool admitted,
+                                             stateful::stream_push_diagnostics_t *push_diagnostics)
 {
+    if (unreliable && push_diagnostics && error.result () == zlink::submit_result_t::not_supported
+        && push_diagnostics->source_node_rid.empty ())
+        throw error; // typed refusal for the local Session owner (§5), not a bare rethrow
+    if (push_diagnostics && error.result () == zlink::submit_result_t::backpressured)
+        push_diagnostics->drop_reason = message_flow_reason_t::backpressure;
     if (unreliable && error.result () == zlink::submit_result_t::not_connected) {
         std::throw_with_nested (detail_make_boundary_exception (
           detail::boundary_error_t::disconnected, "STREAM session is disconnected"));
@@ -176,7 +183,7 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
   stream_header_t header,
   zlink::message_t payload,
   std::shared_ptr<detail::stream_reply_submission_t> admission_reply,
-  std::optional<message_flow_reason_t> *drop_reason)
+  stateful::stream_push_diagnostics_t *push_diagnostics)
 {
     if (header.kind () == stream_message_kind_t::error
         && stream_host_core_test_faults ().fail_core_error_frame_send.load (
@@ -252,9 +259,8 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
         }
     }
     catch (const zlink::submit_error_t &error) {
-        if (drop_reason && error.result () == zlink::submit_result_t::backpressured)
-            *drop_reason = message_flow_reason_t::backpressure;
-        throw_core_submit_failure (error, header.unreliable.has_value (), pending.has_value ());
+        throw_core_submit_failure (error, header.unreliable.has_value (), pending.has_value (),
+                                   push_diagnostics);
     }
     trace_stream_host ("core-write", _stream, header,
                        "rid=" + rid.to_hex () + " bytes=" + std::to_string (frame_bytes)
@@ -629,8 +635,8 @@ stream_host_service_t::listener_t::get_or_create_core_session (
     detail::session_actor_manager_access_t::attach (actors, stream);
     _runtime.attach_transport_writer (
       stream, [this, rid] (const stream_header_t &header, const zlink::message_t &payload,
-                           const auto &admission_reply, auto *drop_reason) {
-          return send_core_frame (rid, header, payload, admission_reply, drop_reason);
+                           const auto &admission_reply, auto *push_diagnostics) {
+          return send_core_frame (rid, header, payload, admission_reply, push_diagnostics);
       });
     auto created =
       std::make_shared<core_session_t> (std::move (scope), *session, actors, std::move (stream),
@@ -816,7 +822,7 @@ void stream_host_service_t::listener_t::begin_core_session_close (
             }
         }
         if (dispatch_disconnected)
-            _runtime.mark_disconnected (current->stream);
+            _runtime.mark_disconnected (current->stream, stop_reason);
 
         const auto session_rid = current->stream.routing_id ().value_or (
           zlink::routing_id_t::from (current->stream.session_id ()));

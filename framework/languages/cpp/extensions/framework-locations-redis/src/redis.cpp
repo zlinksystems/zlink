@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include <zlink/locations/redis.hpp>
+#include "runtime/locations/location_store_limits.hpp"
 #include "runtime/locations/location_store_write.hpp"
 
 #include <array>
@@ -460,6 +461,8 @@ class location_store_backend_t final : public location_store_t
         validate_prefix (request.prefix);
         if (request.limit == 0 || request.limit > 1000)
             throw std::invalid_argument ("location scan limit must be 1..1000");
+        if (request.cursor)
+            runtime::location_store_limits::validate_scan_cursor (request.cursor->value);
 #if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
         return _worker.submit<store_scan_result_t> ([this, request = std::move (request)] {
             const auto steady_now = std::chrono::steady_clock::now ();
@@ -472,26 +475,15 @@ class location_store_backend_t final : public location_store_t
             std::uint64_t snapshot_id = 0;
             std::size_t offset = 0;
             if (request.cursor) {
-                const auto first_separator = request.cursor->value.find (':');
-                const auto second_separator =
-                  first_separator == std::string::npos
-                    ? std::string::npos
-                    : request.cursor->value.find (':', first_separator + 1);
-                if (first_separator == std::string::npos || second_separator == std::string::npos)
+                std::uint64_t cursor_epoch = 0;
+                std::uint64_t cursor_snapshot = 0;
+                std::uint64_t cursor_offset = 0;
+                if (!runtime::location_store_limits::parse_scan_cursor (
+                      request.cursor->value, cursor_epoch, cursor_snapshot, cursor_offset)
+                    || cursor_epoch != _scan_epoch)
                     return store_scan_result_t{store_scan_expired_t {}};
-                try {
-                    const auto epoch =
-                      std::stoull (request.cursor->value.substr (0, first_separator));
-                    if (epoch != _scan_epoch)
-                        return store_scan_result_t{store_scan_expired_t {}};
-                    snapshot_id = std::stoull (request.cursor->value.substr (
-                      first_separator + 1, second_separator - first_separator - 1));
-                    offset = static_cast<std::size_t> (
-                      std::stoull (request.cursor->value.substr (second_separator + 1)));
-                }
-                catch (...) {
-                    return store_scan_result_t{store_scan_expired_t {}};
-                }
+                snapshot_id = cursor_snapshot;
+                offset = static_cast<std::size_t> (cursor_offset);
             } else {
                 if (_scan_snapshots.size () >= max_scan_snapshots)
                     _scan_snapshots.erase (_scan_snapshots.begin ());

@@ -206,7 +206,7 @@ jobs:
               -o APT::Keep-Downloaded-Packages=true \
               -o Binary::apt::APT::Keep-Downloaded-Packages=true \
               install -y \
-                build-essential cmake ninja-build git pkg-config curl openssl libssl-dev time
+                build-essential cmake ninja-build git pkg-config curl openssl libssl-dev bison flex time
           '
 
       - name: Resolve the runner vcpkg
@@ -327,12 +327,18 @@ jobs:
         if: ${{ !inputs.skip_tests }}
         uses: ./.github/actions/test-redis
 
+      - name: Start PostgreSQL for PostgreSQL-backed tests
+        if: ${{ !inputs.skip_tests }}
+        uses: ./.github/actions/test-postgres
+
       - name: Run Framework C++ unit and contract tests
         continue-on-error: ${{ inputs.warm_cache == true }}
         if: ${{ !inputs.skip_tests }}
         working-directory: framework/languages/cpp
         env:
           ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
+          ZLINK_REQUIRE_PG: "1"
+          ZLINK_POSTGRESQL_CONNECTION_STRING: ${{ env.ZLINK_CPP_POSTGRESQL_CONNECTION_STRING }}
           # The engine e2e and connector package tests run on schedule and nightly stress (#5865).
           ZLINK_CPP_NIGHTLY: ${{ inputs.single_worker }}
           # Dispatch-only repeat of chosen tests; empty on every other trigger.
@@ -340,6 +346,15 @@ jobs:
           ZLINK_CPP_TEST_REPEAT: ${{ inputs.linux_test_repeat }}
           ZLINK_CPP_GTEST_FILTER: ${{ inputs.linux_gtest_filter }}
         run: bash ../../../scripts/ci/framework-cpp-test.sh
+
+      - name: Verify PostgreSQL failover
+        continue-on-error: ${{ inputs.warm_cache == true }}
+        if: ${{ !inputs.skip_tests }}
+        working-directory: framework/languages/cpp
+        run: |
+          bash extensions/framework-locations-postgresql/tests/failover.sh \
+            "${ZLINK_TEST_POSTGRES_CONTAINER}" \
+            "${PWD}/build/linux-ninja-release/test_cpp_framework_locations_postgresql"
 
       # Nightly only (#4082): the etcd Location Store 4x4 cross-language
       # conformance run reuses this job's etcd-enabled static build on the
@@ -448,6 +463,11 @@ jobs:
         with:
           job-status: ${{ job.status }}
 
+      - name: Stop PostgreSQL test container
+        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
+        shell: bash
+        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
+
   framework-cpp-windows:
     name: win-x64 / Framework C++ unit and contract tests
     # Windows runs on schedule, manual and release runs; PR verification checks (queue_checks_only) use Linux only.
@@ -513,7 +533,7 @@ jobs:
         uses: ./.github/actions/main-cache
         with:
           path: ${{ env.VCPKG_INSTALLED_DIR }}
-          key: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('framework/languages/cpp/vcpkg.json') }}-v1
+          key: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('framework/languages/cpp/vcpkg.json', 'vcpkg/ports/libpq/**') }}-v1
           restore-keys: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install Framework C++ dependencies

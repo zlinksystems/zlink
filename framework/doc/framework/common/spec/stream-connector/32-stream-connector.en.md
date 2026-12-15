@@ -1050,7 +1050,7 @@ queue (§10). A method of the connector instance.
 The surfaces below offer both packet name forms (§5). The exact argument and overload, and the
 completion terminator (`.Async`/`.submit`/`.run`), are owned by each
 language's document, and the remaining conditions are narrowed by
-builder chaining.
+builder chaining. A builder method changes that builder and returns the same builder; the run uses the changed condition even when the return value is ignored (the same rule as server call objects, [Interaction model §2](../server/00-foundation/04-interaction-model.en.md), user decision 2026-12-15, #29).
 
 - **The predicate and the return value carry messages, not payloads.**
   A payload alone hides the metadata and the packet name from the

@@ -79,12 +79,11 @@ def test_ownerless_backpressured_send_fails_fast_without_runtime_drain():
             with zlink.create_dealer_socket(context) as client:
                 owner = client._completion_owner
 
-                def backpressure(_target, native_parts, _flags, _entry):
-                    owner._close_unsubmitted(native_parts)
+                def backpressure(_target, _parts, _flags, _context):
                     return int(zlink.SubmitResult.BACKPRESSURED), errno.EAGAIN, 91
 
                 with patch.object(
-                    owner, "_submit_parts", side_effect=backpressure
+                    owner, "_submit_initial_send", side_effect=backpressure
                 ):
                     with pytest.raises(zlink.SubmitError) as raised:
                         client.send().message(b"ownerless").submit()

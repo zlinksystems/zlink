@@ -472,7 +472,7 @@ def test_public_routed_send_without_route_has_no_wait_token():
             with zlink.create_router_socket(context) as router:
                 router.options.linger_ms = 0
                 owner = router._completion_owner
-                native_submit = owner._submit_parts
+                native_submit = owner._submit_initial_send
                 submissions = []
 
                 def observe(*args, **kwargs):
@@ -482,7 +482,7 @@ def test_public_routed_send_without_route_has_no_wait_token():
 
                 missing = zlink.RoutingId.from_(b"missing-route")
                 with (
-                    patch.object(owner, "_submit_parts", side_effect=observe),
+                    patch.object(owner, "_submit_initial_send", side_effect=observe),
                     pytest.raises(zlink.SubmitError) as raised,
                 ):
                     router.send(missing).message(b"payload").submit()
@@ -542,28 +542,16 @@ def test_public_managed_routed_send_retries_after_exact_writable_completion():
             )
 
             owner = router._completion_owner
+            native_initial = owner._submit_initial_send
             native_submit = owner._submit_parts
             native_capture = owner._capture_writable
             submit_records = []
             writable_records = []
 
-            def observe_submit(
-                submit_target,
-                native_parts,
-                flags,
-                entry=None,
-                timeout_ms=None,
-            ):
-                result = native_submit(
-                    submit_target,
-                    native_parts,
-                    flags,
-                    entry,
-                    timeout_ms,
-                )
+            def record_submission(submit_target, flags, context, result):
                 submit_records.append(
                     {
-                        "context": 0 if entry is None else entry.context,
+                        "context": context,
                         "target": (
                             None
                             if submit_target is None
@@ -576,6 +564,16 @@ def test_public_managed_routed_send_retries_after_exact_writable_completion():
                     }
                 )
                 return result
+
+            def observe_initial(target, parts, flags, context):
+                result = native_initial(target, parts, flags, context)
+                return record_submission(target, flags, context, result)
+
+            def observe_submit(target, parts, flags, entry=None, timeout_ms=None):
+                result = native_submit(target, parts, flags, entry, timeout_ms)
+                return record_submission(
+                    target, flags, 0 if entry is None else entry.context, result
+                )
 
             def observe_writable(entry, completion):
                 writable_records.append(
@@ -595,6 +593,7 @@ def test_public_managed_routed_send_retries_after_exact_writable_completion():
             blocked_source = None
             blocked_payload = None
             with (
+                patch.object(owner, "_submit_initial_send", side_effect=observe_initial),
                 patch.object(owner, "_submit_parts", side_effect=observe_submit),
                 patch.object(
                     owner, "_capture_writable", side_effect=observe_writable

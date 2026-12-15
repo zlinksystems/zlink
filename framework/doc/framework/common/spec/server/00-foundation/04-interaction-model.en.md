@@ -123,6 +123,8 @@ public interface IZLinkSessionClient
 }
 ```
 
+**A call object's option methods change that call object and return the same object.** This covers methods called before `Async()`, such as `Unreliable(channel)` and `Compress()`; the submission uses the changed option even when the return value is ignored. All four languages behave the same so that a call whose return value is dropped in one language does not silently go out on a different transfer (such as reliable send) (user decision 2026-12-15, #29). A call object is used for one submission and is not reused as a template for several. Submitting a call object that was already submitted sends nothing and fails (`ValidationFailed` on a client connector, the language's invalid-use error on the server). The first submission's result and its message ownership are unchanged (user decision 2026-12-15, #29).
+
 A `Send...` call uses `Async()`; its one-way completion boundary is defined by
 [Submit and completion §4](../01-execution/01-submit-and-completion.en.md#4-one-way-submit--the-admission-boundary). A `Request...` call waits for a reply via `Async<TReply>()`.
 Even in a language declaring `Yield<TReply>()`, this operation can only be used on

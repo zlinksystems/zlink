@@ -219,7 +219,8 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
                         new ZLinkJavaStreamSocket(
                                 context.createStreamSocket(), new ZLinkStateLane(), admission);
                 var payload = Message.from("payload")) {
-            ready(stream, PEER, "inproc://stream");
+            // The admission stub injects a generic Core refusal on this route.
+            ready(stream, PEER, "tcp://127.0.0.1:1");
             var failed = stream.sendUnreliableAsync(PEER, send("Push"), List.of(payload), 1, 0);
             var failure =
                     assertThrows(

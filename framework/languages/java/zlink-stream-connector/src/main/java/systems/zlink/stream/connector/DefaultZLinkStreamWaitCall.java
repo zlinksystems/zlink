@@ -10,42 +10,35 @@ import java.util.function.Predicate;
 final class DefaultZLinkStreamWaitCall implements ZLinkStreamWaitCall {
     private final ZLinkStreamConnector connector;
     private final String name;
-    private final Duration timeout;
+    private final ZLinkStreamCallSubmission submission = new ZLinkStreamCallSubmission();
+    private Duration timeout;
     private final ZLinkStreamTypedCodec codec;
-    private final Predicate<ZLinkStreamMessage<ZLinkStreamEncodedPayload>> predicate;
+    private Predicate<ZLinkStreamMessage<ZLinkStreamEncodedPayload>> predicate;
 
     DefaultZLinkStreamWaitCall(
             ZLinkStreamConnector connector,
             String name,
             Duration timeout,
             ZLinkStreamTypedCodec codec) {
-        this(connector, name, timeout, codec, ignored -> true);
-    }
-
-    private DefaultZLinkStreamWaitCall(
-            ZLinkStreamConnector connector,
-            String name,
-            Duration timeout,
-            ZLinkStreamTypedCodec codec,
-            Predicate<ZLinkStreamMessage<ZLinkStreamEncodedPayload>> predicate) {
         this.connector = Objects.requireNonNull(connector, "connector");
         this.name = Objects.requireNonNull(name, "name");
         this.timeout = Objects.requireNonNull(timeout, "timeout");
         this.codec = codec;
-        this.predicate = Objects.requireNonNull(predicate, "predicate");
+        this.predicate = ignored -> true;
     }
 
     @Override
     public ZLinkStreamWaitCall timeout(Duration timeout) {
-        return new DefaultZLinkStreamWaitCall(connector, name, timeout, codec, predicate);
+        this.timeout = Objects.requireNonNull(timeout, "timeout");
+        return this;
     }
 
     @Override
     public ZLinkStreamWaitCall where(
             Predicate<ZLinkStreamMessage<ZLinkStreamEncodedPayload>> predicate) {
         Objects.requireNonNull(predicate, "predicate");
-        return new DefaultZLinkStreamWaitCall(
-                connector, name, timeout, codec, this.predicate.and(predicate));
+        this.predicate = this.predicate.and(predicate);
+        return this;
     }
 
     @Override
@@ -62,6 +55,10 @@ final class DefaultZLinkStreamWaitCall implements ZLinkStreamWaitCall {
 
     @Override
     public CompletionStage<ZLinkStreamMessage<ZLinkStreamEncodedPayload>> submit() {
+        if (!submission.tryClaim()) {
+            return ZLinkStreamCallSubmission.duplicate();
+        }
+        var predicate = this.predicate;
         if (connector instanceof DefaultZLinkStreamConnector concrete) {
             return ZLinkStreamWaitFailure.asValidationFailure(
                     ZLinkStreamExecutionResources.withTimeout(

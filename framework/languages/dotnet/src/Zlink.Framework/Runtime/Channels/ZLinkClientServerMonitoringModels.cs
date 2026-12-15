@@ -31,7 +31,6 @@ internal sealed record ZLinkClientServerChannelSnapshot(
     bool IsReady,
     int ReadyServerCount,
     int ConnectionIntentCount,
-    int PendingRequestCount,
     ulong Sequence,
     DateTimeOffset ObservedAt,
     IReadOnlyList<ZLinkClientServerServerSnapshot> Servers,

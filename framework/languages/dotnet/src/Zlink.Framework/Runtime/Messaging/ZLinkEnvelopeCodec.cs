@@ -528,7 +528,7 @@ internal static class ZLinkEnvelopeCodec
             foreach (
                 var (key, value) in metadata.OrderBy(
                     pair => pair.Key,
-                    ZLinkMeshMetadataCodec.Utf8ByteComparer
+                    ZLinkUtf8ByteComparer.Instance
                 )
             )
                 proto.Metadata.Add(new ProtoMetadataEntry { Key = key, Value = value });
