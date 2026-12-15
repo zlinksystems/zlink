@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "fake_etcd.hpp"
+#include "../../../tests/support/provider_location_repository_test_access.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
-#include "runtime/locations/provider_location_repository.hpp"
 
 #include <gtest/gtest.h>
 
@@ -11,6 +11,7 @@ namespace
 {
 using namespace zlink::framework;
 using namespace zlink::framework::etcd;
+using zlink::framework::runtime::provider_location_repository_test_access_t;
 using namespace etcd_test;
 using namespace std::chrono_literals;
 
@@ -37,11 +38,13 @@ TEST (EtcdCounterTransaction, AuthorityIsolationWaitsForStoreClockAndNewLeaseGen
     ASSERT_EQ (failure.error_kind (), framework_error_kind_t::data_lost);
     ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
       repository.renew_owner_lease (first, 30s).result ().value ()));
+    provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
     EXPECT_TRUE (std::holds_alternative<store_found_t> (store.read (marker).result ().value ()));
     EXPECT_TRUE (std::holds_alternative<store_found_t> (store.read (raw).result ().value ()));
     backend.clock (120000);
     const auto next = claim ();
     EXPECT_GT (next.lease_generation, first.lease_generation);
+    provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
     EXPECT_TRUE (std::holds_alternative<store_missing_t> (store.read (raw).result ().value ()));
     EXPECT_TRUE (std::holds_alternative<store_missing_t> (store.read (marker).result ().value ()));
     const auto acks =
