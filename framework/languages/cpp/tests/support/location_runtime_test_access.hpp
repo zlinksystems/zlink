@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
-#include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/execution/infrastructure_wait_guard.hpp"
 #include "runtime/locations/location_runtime.hpp"
 #include <thread>
@@ -16,15 +15,6 @@ struct location_runtime_test_access_t
         ambient.infrastructure_wait = true;
         const auto context = detail::enter_ambient_context (ambient);
         return runtime.drain_repository_operations ();
-    }
-
-    static void settle_publication (location_runtime_t &runtime)
-    {
-        runtime._lane->run_checked ([] {}).get ();
-        task_completion_source_t<void> completion;
-        infrastructure_executor ()->submit (
-          [&] { completion.complete (result_t<void>::success ()); });
-        completion.task ().result ();
     }
 
     static void wait_reply_renewal (location_runtime_t &runtime)

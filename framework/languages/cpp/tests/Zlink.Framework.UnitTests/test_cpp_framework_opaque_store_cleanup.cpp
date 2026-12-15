@@ -163,7 +163,7 @@ void expect_cleanup3462_descriptor_deadline (bool expire)
     opaque.armed = true;
     auto removing =
       repository.remove_mesh_node ({descriptor.mesh_name, descriptor.rid}, owner, deadline);
-    ASSERT_TRUE (opaque.held);
+    ASSERT_TRUE (opaque.held.task ().await_ready ());
     EXPECT_FALSE (removing.await_ready ());
     if (expire) {
         EXPECT_FALSE (removing.result_for (std::chrono::ceil<std::chrono::milliseconds> (
