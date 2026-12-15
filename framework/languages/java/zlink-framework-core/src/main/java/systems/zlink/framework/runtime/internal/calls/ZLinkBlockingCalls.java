@@ -14,6 +14,7 @@ import java.util.function.Supplier;
 /** Application-thread blocking terminals over the existing submission and completion owners. */
 public final class ZLinkBlockingCalls {
     private static final ThreadLocal<Boolean> INFRASTRUCTURE_THREAD = new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> SUSPENDING_SUBMISSION = new ThreadLocal<>();
 
     private ZLinkBlockingCalls() {}
 
@@ -68,6 +69,22 @@ public final class ZLinkBlockingCalls {
 
     public static boolean mayWaitForLaneTurn() {
         return !isRuntimeExecutionContext()
-                && !ZLinkServiceCompletionDispatcher.isCurrentCompletion();
+                && !ZLinkServiceCompletionDispatcher.isCurrentCompletion()
+                && !Boolean.TRUE.equals(SUSPENDING_SUBMISSION.get());
+    }
+
+    /**
+     * Starts an asynchronous submission for a caller that suspends on the returned stage instead of
+     * holding its thread. A busy owner lane queues the submission rather than parking the thread,
+     * which may be shared by many suspended callers (a coroutine dispatcher worker).
+     */
+    public static <T> T submitSuspending(Supplier<T> submission) {
+        Boolean outer = SUSPENDING_SUBMISSION.get();
+        SUSPENDING_SUBMISSION.set(Boolean.TRUE);
+        try {
+            return submission.get();
+        } finally {
+            if (outer == null) SUSPENDING_SUBMISSION.remove();
+        }
     }
 }
