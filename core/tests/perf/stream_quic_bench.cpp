@@ -80,9 +80,15 @@ constexpr uint64_t quic_fixed_bytes = 21 * 1024;
 // (msquic/src/platform/datapath_epoll.c:251,276-282 and
 // msquic/src/inc/quic_platform_posix.h:569).
 constexpr uint64_t udp_receive_io_block_bytes = 1744;
-// Rounded-up live blocks per connection at the first drain in the 10K V9
-// pause-both measurements. Includes both checked-out and cached blocks.
-constexpr uint64_t udp_receive_io_blocks_per_connection = 21;
+// Regression watch value, not a guaranteed bound: twice the largest live
+// block count seen at the first drain of the 10K V9 pause-both/pause-server
+// runs (200,164 blocks, checked-out plus cached), per connection, rounded up.
+// The guaranteed bound comes from MsQuic's own limits (connection receive
+// queue max(10, ConnFlowControlWindow >> 10) plus one 53-datagram batch, a
+// 100-datagram processing batch and 45 key-pending datagrams: 325 blocks per
+// connection once the global window matches the listener's, #85 V9 notes);
+// it is several times larger and would not catch a regression.
+constexpr uint64_t udp_receive_io_blocks_per_connection = 41;
 constexpr uint64_t udp_receive_io_bytes_per_connection =
   udp_receive_io_block_bytes * udp_receive_io_blocks_per_connection;
 #else
