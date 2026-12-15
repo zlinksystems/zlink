@@ -75,6 +75,20 @@ constexpr uint64_t server_receive_window_copy = 128 * 1024;
 constexpr uint64_t server_retired_receive_chunk_bytes = server_receive_window_copy / 2;
 constexpr uint64_t quic_fixed_bytes = 21 * 1024;
 
+#if defined(__linux__)
+// Linux epoll, without receive coalescing: aligned IO block plus pool header
+// (msquic/src/platform/datapath_epoll.c:251,276-282 and
+// msquic/src/inc/quic_platform_posix.h:569).
+constexpr uint64_t udp_receive_io_block_bytes = 1744;
+// Rounded-up live blocks per connection at the first drain in the 10K V9
+// pause-both measurements. Includes both checked-out and cached blocks.
+constexpr uint64_t udp_receive_io_blocks_per_connection = 21;
+constexpr uint64_t udp_receive_io_bytes_per_connection =
+  udp_receive_io_block_bytes * udp_receive_io_blocks_per_connection;
+#else
+constexpr uint64_t udp_receive_io_bytes_per_connection = 0;
+#endif
+
 [[noreturn]] void fail (const char *what)
 {
     std::fprintf (stderr, "%s (errno=%d, zlink_errno=%d)\n", what, errno, zlink_errno ());
@@ -735,7 +749,8 @@ struct sampler
         const uint64_t proposed = uint64_t (o.connections) * (65536 + 65536 + 21 * 1024);
         const uint64_t configured = uint64_t (o.connections)
           * (server_receive_window_copy + server_retired_receive_chunk_bytes
-             + o.rcvhwm + o.sndhwm + quic_fixed_bytes);
+             + o.rcvhwm + o.sndhwm + quic_fixed_bytes
+             + udp_receive_io_bytes_per_connection);
         std::printf (
           "sample,%d,%s,%llu,%zu,%zu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
           cycle, phase, ull (elapsed_ms (start)), in_use, test_process_handle_count (),
