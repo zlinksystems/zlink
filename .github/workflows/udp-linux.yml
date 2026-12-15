@@ -460,6 +460,45 @@ jobs:
           ctest --test-dir $build --no-tests=error --output-on-failure -R $filter
       - name: Build Windows native V2 client
         run: ./core/quic-client/run-v2-windows.ps1 -Step BuildClient
+      - name: Build and test the C++ QUIC connector through the Windows DLL
+        # #85 S3 (PM 7682624265): the Windows DLL import path and missing-pem run only here.
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $core = "$env:RUNNER_TEMP/quic-core"
+          $client = "$env:RUNNER_TEMP/quic-v2-client"
+          $build = "$env:RUNNER_TEMP/quic-connector"
+          $coreLib = "$core/lib/zlink.lib"
+          foreach ($file in @($coreLib, "$client/zlink_quic_client.lib", "$client/zlink_quic_client.dll")) {
+            if (!(Test-Path $file)) {
+              Get-ChildItem "$core/lib", $client | Out-String | Write-Host
+              throw "Missing $file"
+            }
+          }
+          # The connector's install export needs a found nlohmann_json (run 49487971316).
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg" install nlohmann-json:x64-windows
+          cmake -S framework/languages/cpp/connector -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            "-DCMAKE_PREFIX_PATH=$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows" `
+            -DZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST=OFF -DZLINK_STREAM_CONNECTOR_WITH_LZ4=OFF `
+            -DZLINK_STREAM_CONNECTOR_BUILD_E2E_CLIENT=OFF -DZLINK_STREAM_CONNECTOR_BUILD_UNREAL=OFF `
+            -DZLINK_STREAM_CONNECTOR_BUILD_GODOT=OFF -DZLINK_STREAM_CONNECTOR_BUILD_AXMOL=OFF `
+            "-DOPENSSL_ROOT_DIR=$env:QUIC_OPENSSL_PREFIX" -DOPENSSL_USE_STATIC_LIBS=TRUE `
+            "-DZLINK_STREAM_CONNECTOR_QUIC_LIBRARY=$client/zlink_quic_client.lib" `
+            "-DZLINK_STREAM_CONNECTOR_QUIC_RUNTIME=$client/zlink_quic_client.dll" `
+            "-DZLINK_STREAM_CONNECTOR_QUIC_TEST_CORE_LIBRARY=$coreLib"
+          cmake --build $build --parallel 4 --target test_cpp_stream_connector_quic
+          if (!(Test-Path "$build/zlink_quic_client.dll")) { throw 'The connector build did not copy the QUIC client DLL' }
+          $env:PATH = "$core/bin;$env:PATH"
+          $expected = @('test_cpp_stream_connector_quic_reason_mapping',
+            'test_cpp_stream_connector_quic_unreliable_disconnected',
+            'test_cpp_stream_connector_quic_missing_pem',
+            'test_cpp_stream_connector_quic_close_pending',
+            'test_cpp_stream_connector_quic_packet_round_trip')
+          $registered = (ctest --test-dir $build --show-only=json-v1 -R '^test_cpp_stream_connector_quic_' |
+            ConvertFrom-Json).tests.name
+          if (Compare-Object ($expected | Sort-Object) (@($registered) | Sort-Object)) {
+            throw "Unexpected connector QUIC registration: $registered"
+          }
+          ctest --test-dir $build --no-tests=error --output-on-failure -R '^test_cpp_stream_connector_quic_'
       - name: Run ten native Windows V2 trials with reconnect
         run: |
           ./core/quic-client/run-v2-windows.ps1 -Step NativeInterop `
