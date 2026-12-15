@@ -710,7 +710,7 @@ jobs:
       - name: Verify Linux QUIC artifacts
         run: |
           for arch in x64 arm64; do
-            root="artifacts/libzlink-${arch}"
+            root="artifacts/libzlink-linux-${arch}"
             bash core/builds/common/verify-linux-quic.sh "${root}/libzlink.so" "${root}/lib/libzlink.a"
           done
 
