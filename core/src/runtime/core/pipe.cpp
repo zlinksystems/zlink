@@ -13,6 +13,7 @@
 #include "core/flow_state_frame.hpp"
 #include "protocol/zmp_protocol.hpp"
 #include "protocol/zmp_peer_weight.hpp"
+#include "sockets/stream/stream_unreliable_outbox.hpp"
 #include "utils/err.hpp"
 #include "utils/debug_log.hpp"
 #include "utils/heap_owner.hpp"
@@ -709,6 +710,41 @@ void zlink::pipe_t::set_peer_routing_id (const unsigned char *data_, size_t size
     if (data_ && size_ > 0)
         routing_id.set (data_, size_);
     set_router_socket_routing_id (routing_id);
+}
+
+zlink::transport_lifetime_t::~transport_lifetime_t ()
+{
+    delete inproc_stream_outbox.load (std::memory_order_relaxed);
+}
+
+void zlink::pipe_t::set_inproc_socket_types (pipe_t *connector_,
+                                            int connector_type_,
+                                            int binder_type_)
+{
+    // STREAM does not connect. The bind-side pipe is still unpublished, but
+    // a connect-before-bind reader may already be receiving or tearing down.
+    if (binder_type_ == ZLINK_CORE_SOCKET_STREAM) {
+        scoped_lock_t lock (connector_->_out_sync);
+        stream_unreliable_outbox_t *const outbox =
+          new (std::nothrow) stream_unreliable_outbox_t;
+        alloc_assert (outbox);
+        if (connector_->is_lifecycle_active ())
+            outbox->has_pending_or_park ();
+        else
+            outbox->close ();
+        _transport_lifetime->inproc_stream_outbox.store (
+          outbox, std::memory_order_release);
+    }
+    connector_->set_peer_socket_type (binder_type_);
+    set_peer_socket_type (connector_type_);
+}
+
+zlink::stream_unreliable_outbox_t *zlink::pipe_t::stream_unreliable_outbox () const
+{
+    if (_session_pipe)
+        return engine_unreliable_outbox.get ();
+    return _transport_lifetime->inproc_stream_outbox.load (
+      std::memory_order_acquire);
 }
 
 void zlink::pipe_t::set_peer_socket_type (int socket_type_)

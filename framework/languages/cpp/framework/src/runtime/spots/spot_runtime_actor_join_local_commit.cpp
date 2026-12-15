@@ -200,7 +200,7 @@ spot_node_runtime_t::commit_accepted_actor_join (
                 if (!target || target->_state.get () != context._state.get ()
                     || !target_state.accepts_membership_core (*_state)
                     || target_state.spot_instance.get () != plan.target_spot_instance.get ()
-                    || _state->destroyed_actor_keys.contains (key)
+                    || _state->actor_disposed (key)
                     || (generation != _state->actor_generations.end ()
                         && generation->second != committed.object_generation ())) {
                     return false;
@@ -324,7 +324,7 @@ spot_node_runtime_t::commit_accepted_actor_join (
                 decrement_actor_count_unlocked (*previous_context->_state);
             // Replace the native projection without discarding the committed owner fence.
             _state->native_actors.erase (key);
-            _state->destroyed_actor_keys.erase (key);
+            _state->actor_cleanups.erase (key);
             if (native_actor && !_state->native_actors.contains (key)
                 && !_state->mesh_runtime_owned_native_actor_ids.contains (
                   std::string (committed.actor_id ().value ()))) {

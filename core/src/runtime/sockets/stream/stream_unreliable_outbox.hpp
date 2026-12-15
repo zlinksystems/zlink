@@ -17,10 +17,10 @@ namespace zlink
 {
 //  Per-connection latest-per-channel queue behind zlink_stream_send_unreliable
 //  (#6860). The API thread submits under the socket public API turn; the
-//  connection's io thread takes. A UDP connection drains it as unreliable
+//  connection's reader takes. A UDP connection drains it as unreliable
 //  datagrams. A STREAM-route raw engine (tcp, tls, ws, wss,
-//  ipc) drains it with take(), which turns one slot into one ordinary STREAM
-//  PACKET: the 10-byte ChannelLayer prefix never reaches a byte-stream wire.
+//  ipc) or an INPROC peer drains it with take(), which turns one slot into one
+//  ordinary STREAM PACKET: the 10-byte ChannelLayer prefix never reaches a byte-stream wire.
 class stream_unreliable_outbox_t
 {
   public:
@@ -33,8 +33,8 @@ class stream_unreliable_outbox_t
     virtual ~stream_unreliable_outbox_t () {}
 
     //  Returns 0 or -1 with errno (ENOTCONN, EMSGSIZE, EINVAL, in that order).
-    //  *wake_out_ is true when the taking engine had parked on an empty queue:
-    //  the caller must then wake the engine once (pipe_t::wake_peer_reader).
+    //  *wake_out_ is true when the reader had parked on an empty queue:
+    //  the caller must then wake the reader once (pipe_t::wake_peer_reader).
     int submit (uint8_t channel_, uint16_t generation_, uint16_t header_length_,
                 const void *body_, size_t size_, bool *wake_out_ = NULL)
     {
@@ -56,8 +56,8 @@ class stream_unreliable_outbox_t
         _outgoing.QueueUnreliable (channel_, generation_, header_length_,
                                    static_cast<const uint8_t *> (body_), size_);
         _pending.store (_outgoing.PendingCount (), std::memory_order_release);
-        if (_engine_parked) {
-            _engine_parked = false;
+        if (_reader_parked) {
+            _reader_parked = false;
             if (wake_out_)
                 *wake_out_ = true;
         }
@@ -67,12 +67,38 @@ class stream_unreliable_outbox_t
     //  Moves the next slot (channel round-robin) into msg_ as one STREAM
     //  PACKET: u16 header_size | u32 body_size | header | body, big endian.
     //  Returns false when nothing was taken. With park_if_empty_ an empty queue
-    //  marks the engine parked, so the next submit asks for one wake.
+    //  marks the reader parked, so the next submit asks for one wake.
     bool take (msg_t *msg_, bool park_if_empty_)
     {
         return take_with (msg_, park_if_empty_, [] (msg_t *m_, size_t size_) {
             return m_->init_size (size_);
         });
+    }
+
+    // One reader owns the turn. Both transports offer one unreliable packet
+    // after a reliable record; either queue can make progress on its own.
+    template <typename ReadReliable>
+    bool pull (msg_t *msg_, const ReadReliable &read_reliable_)
+    {
+        if (_unreliable_turn) {
+            _unreliable_turn = false;
+            if (take (msg_, false))
+                return true;
+        }
+        if (read_reliable_ ()) {
+            _unreliable_turn = true;
+            return true;
+        }
+        return take (msg_, true);
+    }
+
+    bool has_pending_or_park ()
+    {
+        std::lock_guard<std::mutex> guard (_mutex);
+        if (_outgoing.PendingCount () != 0)
+            return true;
+        _reader_parked = _connected;
+        return false;
     }
 
     //  take() with an injectable message allocator (unittest fault injection).
@@ -141,18 +167,18 @@ class stream_unreliable_outbox_t
     bool take_pending (Builder builder_, bool park_if_empty_)
     {
         //  Hot path: a reliable pull asks on every alternate turn. An empty
-        //  queue answers without the lock unless the engine is about to park.
+        //  queue answers without the lock unless the reader is about to park.
         if (!park_if_empty_ && _pending.load (std::memory_order_acquire) == 0)
             return false;
         std::lock_guard<std::mutex> guard (_mutex);
         const size_t taken = _outgoing.SendFromPending (builder_);
         _pending.store (_outgoing.PendingCount (), std::memory_order_release);
         if (taken == 1) {
-            _engine_parked = false;
+            _reader_parked = false;
             return true;
         }
-        if (park_if_empty_ && _outgoing.PendingCount () == 0)
-            _engine_parked = true;
+        if (park_if_empty_ && _connected && _outgoing.PendingCount () == 0)
+            _reader_parked = true;
         return false;
     }
 
@@ -163,7 +189,7 @@ class stream_unreliable_outbox_t
     {
         std::lock_guard<std::mutex> guard (_mutex);
         _connected = false;
-        _engine_parked = false;
+        _reader_parked = false;
         _outgoing.ClearPending ();
         _pending.store (0, std::memory_order_release);
     }
@@ -195,10 +221,14 @@ class stream_unreliable_outbox_t
     size_t _max_body = max_body;
     std::mutex _mutex;
     bool _connected = true;
-    bool _engine_parked = false;
+    bool _reader_parked = false;
     std::atomic<size_t> _pending{0};
     zlink::unreliable::ChannelLayer _outgoing{zlink::unreliable::ChannelClockMilliseconds, 0};
     std::vector<uint8_t> _scratch;
+
+  private:
+    // Accessed only by the connection's single reader.
+    bool _unreliable_turn = false;
 };
 }
 

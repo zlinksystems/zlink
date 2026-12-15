@@ -21,9 +21,7 @@ function inMemoryFixture() {
 
 locationContract('in-memory', inMemoryFixture, {
   // The fixture uses hold-proxy transport infrastructure, which in-memory does not have.
-  supportsResponseLoss: false,
-  // #28: in-memory does not satisfy fixture spi.snapshot-clock.
-  excludedIds: new Set(['spi.snapshot-clock'])
+  supportsResponseLoss: false
 });
 
 locationContract('redis', redisFixture);

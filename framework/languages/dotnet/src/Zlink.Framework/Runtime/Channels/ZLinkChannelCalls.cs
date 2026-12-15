@@ -10,7 +10,7 @@ internal sealed class ZLinkPublishCall(
     object? message
 ) : IZLinkFanoutPublishCall
 {
-    private ZLinkOneWayCallGate _submission = new("Fanout publish");
+    private ZLinkCallSubmissionGate _submission = new("Fanout publish");
 
     public ValueTask Async(CancellationToken cancellationToken = default)
     {

@@ -68,14 +68,20 @@ the context's slot registry for command routing.
 
 ### 3.1 Event loop
 
-Each I/O thread owns a Boost ASIO-based poller (`asio_poller.cpp`). The main loop in
-`poller_t::loop()` repeats the following cycle:
+Each I/O thread owns a Boost.Asio-based poller (`asio_poller.cpp`).
+`asio_poller_t::loop()` repeats the following cycle.
 
-1. Execute expired timers.
-2. Batch-process ready I/O events with a non-blocking `io_context.poll()` to improve throughput.
-3. If no events are ready, block for up to 100 ms with `io_context.run_for(≤100ms)` to prevent
-   busy-wait CPU consumption.
-4. Clean up retired poll entries and return to step 1.
+1. If the earliest Core poller timer is due, remove it from the timer store and execute it.
+2. Use `io_context.poll_one()` to run at most one ready Asio handler. I/O completions and
+   handlers that dispatch mailbox commands run on the same `io_context`.
+3. If no handler is ready, check the first entry in the timer store again. If a timer is due,
+   start the next iteration without waiting. Otherwise, use `io_context.run_one_for()` to wait
+   until the earlier of the next timer deadline or 100 ms from now, returning after one handler
+   runs. If the timer store is empty, wait for up to 100 ms.
+4. Reclaim retired poll entries with no pending callbacks and return to step 1.
+
+If a Core timer or Asio handler stops the poller, the current iteration ends. The poller
+calls `io_context.restart()` and `io_context.poll()` to run the remaining Asio handlers.
 
 ### 3.2 Socket I/O handling
 
@@ -105,8 +111,9 @@ sequenceDiagram
 - **Write completion** → Encode and send the message pulled from the send pipe, then issue the next
   asynchronous write operation (`async_write_some()` or `async_writev()`) if data remains.
 
-The `asio_poller` `async_wait` readiness path is used only to wake up mailbox command processing,
-not for network data.
+Network data is handled by the asynchronous read and write completions above. Production code does not
+use the `asio_poller` fd registration (`add_fd`) and `async_wait` readiness path today; mailbox commands are
+also handled by the posted handler in §3.3, not by that path.
 
 ### 3.3 Command processing
 

@@ -16,7 +16,9 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -82,11 +84,6 @@ public final class ZLinkStateLane {
 
     public ZLinkStateLane(Executor executor) {
         this(executor, null);
-    }
-
-    /** Creates an independent FIFO that uses this lane's executor. */
-    public ZLinkStateLane newSiblingLane() {
-        return new ZLinkStateLane(executor);
     }
 
     ZLinkStateLane(ConcurrentLinkedQueue<WorkItem> mailbox) {
@@ -178,6 +175,38 @@ public final class ZLinkStateLane {
         } finally {
             releaseInlineTurn();
         }
+    }
+
+    /**
+     * Submits a FIFO turn, optionally running it on the caller when the lane is idle. The turn owns
+     * the lane until the returned stage settles. Its result or submission failure is published
+     * after that turn releases its claim and before it resumes a drain it reclaimed. The
+     * observation can be cancelled independently.
+     */
+    public <T> CompletionStage<T> submitTurn(
+            Supplier<? extends CompletionStage<T>> work, boolean inlineIfIdle) {
+        Objects.requireNonNull(work, "work");
+        throwIfReentrant();
+        if (!tryAdmit()) {
+            return CompletableFuture.failedFuture(
+                    new IllegalStateException("state lane is closed"));
+        }
+        var turn = new SubmittedTurn<T>(work);
+        boolean queued = false;
+        try {
+            if (inlineIfIdle && tryClaimInlineTurn()) {
+                turn.run(this, ZLinkStateLane::dispatchInitialDrain);
+            } else {
+                mailbox().add(turn);
+                queued = true;
+                scheduleDrain();
+            }
+        } catch (RuntimeException failure) {
+            if (!queued || mailbox().remove(turn)) turn.completeExceptionally(failure);
+        } finally {
+            releaseAdmission();
+        }
+        return turn.isDone() ? turn.copy() : publishOutsideLane(turn);
     }
 
     private <T> CompletableFuture<T> submit(Supplier<T> work, boolean runIdleTurnNow) {
@@ -291,13 +320,14 @@ public final class ZLinkStateLane {
     }
 
     private void releaseInlineTurn() {
+        if (releaseAndReclaimDrain()) dispatchInitialDrain();
+        else completeCloseIfDrained();
+    }
+
+    private boolean releaseAndReclaimDrain() {
         clearTurnObservation();
         scheduled = 0;
-        if (!mailboxEmpty()) {
-            scheduleDrain();
-            return;
-        }
-        completeCloseIfDrained();
+        return !mailboxEmpty() && SCHEDULED.compareAndSet(this, 0, 1);
     }
 
     public boolean tryPost(Supplier<? extends CompletionStage<Void>> work) {
@@ -387,19 +417,31 @@ public final class ZLinkStateLane {
     }
 
     private void scheduleDrain() {
-        if (SCHEDULED.compareAndSet(this, 0, 1)) {
-            try {
-                dispatchNext(0);
-            } catch (RuntimeException rejected) {
-                scheduled = 0;
-                throw rejected;
+        if (SCHEDULED.compareAndSet(this, 0, 1)) dispatchInitialDrain();
+    }
+
+    private void dispatchInitialDrain() {
+        var head = mailbox().peek();
+        try {
+            dispatchNext(head, 0);
+        } catch (RuntimeException rejected) {
+            var turn = removeRejectedSubmission(head);
+            if (turn != null) {
+                turn.finish(this, ZLinkStateLane::dispatchInitialDrain, null, rejected);
+                return;
             }
+            scheduled = 0;
+            throw rejected;
         }
     }
 
-    private void dispatchNext(int processed) {
-        if (grantWaitingTurn(mailbox().peek())) return;
-        executor.execute(() -> runNext(processed));
+    private void dispatchNext(WorkItem head, int processed) {
+        if (grantWaitingTurn(head)) return;
+        executor.execute(() -> runNext(processed, DRAIN_BATCH_LIMIT));
+    }
+
+    private SubmittedTurn<?> removeRejectedSubmission(WorkItem head) {
+        return head instanceof SubmittedTurn<?> turn && mailbox().remove(turn) ? turn : null;
     }
 
     // Only the scheduled owner examines/removes the head. Completing the private grant
@@ -414,14 +456,18 @@ public final class ZLinkStateLane {
         return false;
     }
 
-    private void runNext(int processed) {
+    private void runNext(int processed, int batchLimit) {
         // Keep a suspended turn visible until the scheduled drain begins to run.
         clearTurnObservation();
-        while (processed < DRAIN_BATCH_LIMIT) {
+        while (processed < batchLimit) {
             WorkItem work = mailbox().peek();
             if (work == null) break;
             if (grantWaitingTurn(work)) return;
             mailbox().poll();
+            if (work instanceof SubmittedTurn<?> turn) {
+                turn.run(this);
+                return;
+            }
             CompletionStage<Void> execution;
             try {
                 execution = work.run(this);
@@ -436,16 +482,32 @@ public final class ZLinkStateLane {
             }
             clearTurnObservation();
         }
-        releaseInlineTurn();
+        releaseCompletedDrain();
+    }
+
+    private void releaseCompletedDrain() {
+        if (releaseAndReclaimDrain()) resumeDrain(0);
+        else completeCloseIfDrained();
     }
 
     private void resumeDrain(int processed) {
+        var head = mailbox().peek();
         try {
-            dispatchNext(processed);
+            dispatchNext(head, processed);
         } catch (RuntimeException rejected) {
-            clearTurnObservation();
-            scheduled = 0;
-            if (admission < 0) completed.completeExceptionally(rejected);
+            var turn = removeRejectedSubmission(head);
+            if (rejected instanceof RejectedExecutionException) {
+                // Drain without depending on another dispatch.
+                if (turn == null) runNext(0, Integer.MAX_VALUE);
+                else
+                    turn.finish(this, owner -> owner.runNext(0, Integer.MAX_VALUE), null, rejected);
+            } else if (turn != null) {
+                turn.finish(this, ZLinkStateLane::dispatchInitialDrain, null, rejected);
+            } else {
+                clearTurnObservation();
+                scheduled = 0;
+                if (admission < 0) completed.completeExceptionally(rejected);
+            }
         }
     }
 
@@ -482,6 +544,40 @@ public final class ZLinkStateLane {
         } finally {
             // Keep the thread's diagnostic slot, without retaining an inactive owner.
             CURRENT.set(previous);
+        }
+    }
+
+    private static final class SubmittedTurn<T> extends CompletableFuture<T> implements WorkItem {
+        private Supplier<? extends CompletionStage<T>> work;
+
+        private SubmittedTurn(Supplier<? extends CompletionStage<T>> work) {
+            this.work = work;
+        }
+
+        @Override
+        public CompletionStage<Void> run(ZLinkStateLane owner) {
+            run(owner, lane -> lane.resumeDrain(0));
+            return TURN_FINISHED;
+        }
+
+        private void run(ZLinkStateLane owner, Consumer<ZLinkStateLane> resume) {
+            var invocation = work;
+            work = null;
+            try {
+                owner.runTurn(() -> Objects.requireNonNull(invocation.get(), "work result"))
+                        .whenComplete((value, failure) -> finish(owner, resume, value, failure));
+            } catch (RuntimeException | Error failure) {
+                finish(owner, resume, null, failure);
+            }
+        }
+
+        private void finish(
+                ZLinkStateLane owner, Consumer<ZLinkStateLane> resume, T value, Throwable failure) {
+            boolean reclaimed = owner.releaseAndReclaimDrain();
+            if (failure == null) complete(value);
+            else completeExceptionally(failure);
+            if (reclaimed) resume.accept(owner);
+            else owner.completeCloseIfDrained();
         }
     }
 

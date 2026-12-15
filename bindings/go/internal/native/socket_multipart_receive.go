@@ -9,9 +9,12 @@ package native
 
 enum { GO_RECV_SKIP_CLOSE, GO_RECV_CLOSE, GO_RECV_CLOSE_FAILED };
 
+// Pointer-free on purpose: Go passes this array to C on every receive, and a
+// pointer field would make cgo walk the whole array per call. data is a C
+// address (Core payload storage), never a Go pointer.
 typedef struct {
     zlink_msg_t msg;
-    void *data;
+    uintptr_t data;
     size_t size;
     size_t inline_offset;
     int close_state;
@@ -78,7 +81,7 @@ static inline zlink_recv_result_t go_recv_record(
         }
 
         slot->size = zlink_msg_size(&slot->msg);
-        slot->data = NULL;
+        slot->data = 0;
         slot->inline_offset = 0;
         if (slot->size != 0) {
             void *data = zlink_msg_data(&slot->msg);
@@ -88,7 +91,7 @@ static inline zlink_recv_result_t go_recv_record(
             if (offset < sizeof(slot->msg))
                 slot->inline_offset = offset;
             else
-                slot->data = data;
+                slot->data = (uintptr_t)data;
         }
     }
     zlink_multipart_close(parts, count);
@@ -193,8 +196,11 @@ func (b *receiveBuffer) recv(
 			slot := &b.slots[i]
 			msg.msg = slot.msg
 			msg.closed = false
-			data := slot.data
-			if data == nil && slot.size != 0 {
+			var data unsafe.Pointer
+			if slot.data != 0 {
+				// A C address from the shim; Core owns the storage until msg closes.
+				data = unsafe.Add(nil, uintptr(slot.data))
+			} else if slot.size != 0 {
 				data = unsafe.Add(unsafe.Pointer(&msg.msg), slot.inline_offset)
 			}
 			msg.cachedData = unsafe.Slice((*byte)(data), int(slot.size))

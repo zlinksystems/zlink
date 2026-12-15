@@ -481,25 +481,22 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, UnansweredDescriptorPublicationEndsAtR
                 return pending;
             });
         }();
-        ASSERT_TRUE (provider.held);
+        const auto timeout = runtime.options ().owner_lease_renew_timeout;
+        ASSERT_TRUE (provider.held.task ().result_for (timeout));
         EXPECT_FALSE (startup_publication.await_ready ());
-        detail::deadline_scheduler_test_access_t::advance_to (
-          std::chrono::steady_clock::now () + runtime.options ().owner_lease_renew_timeout);
-        location_runtime_test_access_t::settle_publication (runtime);
+        detail::deadline_scheduler_test_access_t::advance_to (std::chrono::steady_clock::now ()
+                                                              + timeout);
         // A startup publisher must return unknown while the provider remains unanswered.
-        const bool completed = startup_publication.await_ready ();
-        EXPECT_TRUE (completed);
-        if (completed)
-            EXPECT_FALSE (startup_publication.result ().value ());
+        const auto completed = startup_publication.result_for (timeout);
+        ASSERT_TRUE (completed);
+        EXPECT_FALSE (completed->value ());
         EXPECT_TRUE (runtime.owner_lease_usable ());
         EXPECT_FALSE (actual->task ().await_ready ());
         provider.release.complete (result_t<void>::success ());
         EXPECT_EQ (location_write_status_t::stored, actual->task ().result ().value ().status);
-        startup_publication.result ();
         EXPECT_TRUE (provider.input_stable);
         // Late success does not turn the expired observation into confirmed publication.
-        if (completed)
-            EXPECT_FALSE (startup_publication.result ().value ());
+        EXPECT_FALSE (startup_publication.result ().value ());
         provider.armed = false;
         EXPECT_TRUE (infrastructure_result ([&] {
                          return runtime.descriptor_write_confirmed ([&] {
@@ -542,10 +539,10 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, ProviderCompletionAfterDeadlineCannotC
           },
           [clock] { return clock->load (std::memory_order_acquire); });
     }();
-    EXPECT_TRUE (provider.held);
+    const auto timeout = runtime.options ().owner_lease_renew_timeout;
+    ASSERT_TRUE (provider.held.task ().result_for (timeout));
     EXPECT_FALSE (publication.await_ready ());
-    clock->store (clock->load () + runtime.options ().owner_lease_renew_timeout,
-                  std::memory_order_release);
+    clock->store (clock->load () + timeout, std::memory_order_release);
     // Provider completes before the due timer is dispatched: the operation's
     // one deadline still prevents a late success from confirming startup.
     provider.release.complete (result_t<void>::success ());

@@ -118,7 +118,7 @@ ZLINK_CPP_SAMPLE_REDIS_PORT_MAX=20099
 ZLINK_CPP_SAMPLE_APP_PORT_MIN=20100
 ZLINK_CPP_SAMPLE_APP_PORT_MAX=21999
 # Runner setting, not an environment interface (sample-e2e-configuration-policy §5): every
-# docker create/start/rm of a sample Redis container waits at most this many seconds.
+# Docker commands for a sample Redis container wait at most this many seconds.
 readonly ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS=10
 declare -n zlink_cpp_sample_redis_port_min=ZLINK_CPP_SAMPLE_REDIS_PORT_MIN
 declare -n zlink_cpp_sample_redis_port_max=ZLINK_CPP_SAMPLE_REDIS_PORT_MAX
@@ -251,6 +251,37 @@ zlink_redis_remove_attempt() {
   fi
 }
 
+zlink_redis_wait_ready() {
+  local container_id="$1" host_port="$2"
+  local timeout_seconds="${zlink_runner_redis_docker_timeout_seconds}"
+  local logs_fd logs_pid log_status=0
+
+  # The Docker port can accept TCP before Redis starts listening.
+  exec {logs_fd}< <(
+    exec timeout -k 2s "${timeout_seconds}s" docker logs --follow "$container_id" 2>&1
+  ) || return 1
+  logs_pid=$!
+  grep -Eq ' \* Ready to accept connections( tcp)?$' <&"$logs_fd" || log_status=$?
+  exec {logs_fd}<&-
+  kill "$logs_pid" 2>/dev/null || true
+  wait "$logs_pid" 2>/dev/null || true
+  if (( log_status != 0 )); then
+    printf 'Redis container %s did not report TCP readiness.\n' "$container_id" >&2
+    return 1
+  fi
+
+  if ! timeout -k 2s "${timeout_seconds}s" bash -c '
+    exec 3<>"/dev/tcp/127.0.0.1/$1" &&
+      printf "PING\r\n" >&3 &&
+      IFS= read -r reply <&3 &&
+      [[ "$reply" == "$2" ]]
+  ' _ "$host_port" $'+PONG\r'; then
+    printf 'Redis container %s did not answer PING on 127.0.0.1:%s.\n' \
+      "$container_id" "$host_port" >&2
+    return 1
+  fi
+}
+
 zlink_redis_start_scoped() {
   local scope="$1"
   local image="${2:-redis:7-alpine}"
@@ -308,6 +339,10 @@ zlink_redis_start_scoped() {
       -f '{{(index (index .NetworkSettings.Ports "6379/tcp") 0).HostPort}}' \
       "${container_id}" 2>/dev/null || true)"
     if [[ "${running}" == "true" && "${host_port}" == "${port}" ]]; then
+      if ! zlink_redis_wait_ready "$container_id" "$host_port"; then
+        zlink_redis_remove_by_id "$container_id" || true
+        return 1
+      fi
       printf '%s %s\n' "${container_id}" "${host_port}"
       return 0
     fi

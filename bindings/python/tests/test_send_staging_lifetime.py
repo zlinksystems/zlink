@@ -18,13 +18,13 @@ def test_close_before_send_registration_releases_staging(monkeypatch):
         ):
             owner = dealer._completion_owner
             initial_refs = source.ref_count()
-            attempt_send = owner._attempt_send
+            begin_send = owner._begin_send
 
-            def close_then_attempt(entry):
+            def close_then_begin():
                 dealer.close()
-                return attempt_send(entry)
+                return begin_send()
 
-            monkeypatch.setattr(owner, "_attempt_send", close_then_attempt)
+            monkeypatch.setattr(owner, "_begin_send", close_then_begin)
             with pytest.raises(zlink.SubmitError):
                 dealer.send().message(source).submit()
 

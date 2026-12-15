@@ -19,8 +19,11 @@ export interface StreamSocket extends Socket {
    */
   send(routingId: RoutingId): SendOperation;
   /**
-   * Submit a UDP message as header bytes followed by payload bytes.
-   * Returns false for a connection that does not support UDP.
+   * Submit header bytes followed by payload bytes to Core's per-connection
+   * unreliable queue. UDP adds the unreliable prefix. TCP, TLS, WS, WSS, and IPC
+   * send an ordinary length-prefixed packet.
+   * Returns true when queued and false when Core reports NotSupported.
+   * Throws SubmitError with NotConnected when the peer is gone or closing.
    */
   sendUnreliable(
     routingId: RoutingId, channel: number, bindingGeneration: number,

@@ -32,16 +32,25 @@ def test_tokenless_backpressure_preserves_core_result(monkeypatch, operation, te
             calls = []
             results = []
 
-            def reject(_target, parts, _flags, _entry=None, _timeout_ms=None):
-                owner._close_unsubmitted(parts)
+            def reject_initial(_target, _parts, _flags, _context):
                 calls.append(None)
                 return int(zlink.SubmitResult.BACKPRESSURED), errno.EAGAIN, 0
 
-            attempt_name = f"_attempt_{operation}"
+            def reject(_target, parts, _flags, _entry=None, _timeout_ms=None):
+                owner._close_unsubmitted(parts)
+                return reject_initial(_target, parts, _flags, None)
+
+            first_send = operation == "send" and terminal == "submit"
+            attempt_name = "_finish_initial_send" if first_send else f"_attempt_{operation}"
             attempt = getattr(owner, attempt_name)
 
-            def observe_attempt(entry):
-                outcome = attempt(entry)
+            def observe_attempt(*args):
+                try:
+                    outcome = attempt(*args)
+                except zlink.SubmitError as error:
+                    if first_send:
+                        results.append(error.result)
+                    raise
                 results.append(getattr(outcome, "result", outcome))
                 return outcome
 
@@ -53,6 +62,8 @@ def test_tokenless_backpressure_preserves_core_result(monkeypatch, operation, te
                     return int(zlink.SubmitResult.BACKPRESSURED), errno.EAGAIN
 
                 monkeypatch.setattr(_native_extension, "submit_payload_sync", reject_native)
+            elif first_send:
+                monkeypatch.setattr(owner, "_submit_initial_send", reject_initial)
             else:
                 monkeypatch.setattr(owner, "_submit_parts", reject)
             monkeypatch.setattr(owner, attempt_name, observe_attempt)

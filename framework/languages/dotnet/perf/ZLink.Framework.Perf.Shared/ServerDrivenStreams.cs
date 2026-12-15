@@ -32,6 +32,19 @@ public static class ServerDrivenStreams
         }
     }
 
+    public static Task RunRequestsAsync(
+        Measurement measurement,
+        int streamCount,
+        Func<int, (ValueTask Admitted, Task Completed)> operation
+    ) =>
+        measurement.Config is { scenario: "stream-clientserver-comparison", mode: "request" }
+            ? RunTerminalStreamsAsync(measurement, streamCount, stream => operation(stream).Completed)
+            : RunRequestsAsync(measurement, streamCount, stream =>
+            {
+                var (admitted, completed) = operation(stream);
+                return AwaitAdmissionAsync(admitted, completed);
+            });
+
     public static Task RunTerminalStreamsAsync(
         Measurement measurement,
         int streamCount,

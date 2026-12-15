@@ -240,7 +240,14 @@ class spot_node_builder_state_t
      * leaves the Actor Ready, so a request in that window is retryable. After
      * it succeeds the incarnation is gone. Lane only. */
     std::optional<framework_error_kind_t> actor_destroy_rejection (const std::string &key) const;
-    std::set<std::string> destroyed_actor_keys;
+    struct actor_cleanup_t
+    {
+        std::uint64_t generation;
+        // A rolled-back transfer never installed authority and must leave ingress retryable.
+        std::optional<framework_error_kind_t> disposal;
+    };
+    std::map<std::string, actor_cleanup_t> actor_cleanups;
+    bool actor_disposed (const std::string &key) const;
     // A request id is reserved before dispatch and receives one terminal
     // reply. The table owns both states so replay and retry use the same
     // exactly-once transition.
@@ -916,10 +923,10 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
                     service::spot_close_done_t done,
                     detail::task_scheduler_t resume,
                     spot_close_reason_t reason,
-                    std::shared_ptr<spot_serial_executor_t::preparation_t> operation = {},
-                    std::chrono::system_clock::time_point deadline =
-                      std::chrono::system_clock::time_point::max (),
-                    std::stop_token cleanup_cancellation = {});
+                    std::shared_ptr<spot_serial_executor_t::preparation_t> operation,
+                    std::chrono::system_clock::time_point deadline,
+                    std::stop_token cleanup_cancellation,
+                    framework_error_kind_t member_disposal);
 
     /* Runs a Close on this Spot's lifecycle lane after the lifecycle work
      * accepted before it (Spot address messaging §7). */
@@ -1157,7 +1164,8 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
       spot_close_reason_t reason,
       std::shared_ptr<spot_serial_executor_t::preparation_t> operation,
       std::chrono::system_clock::time_point deadline,
-      std::stop_token cleanup_cancellation);
+      std::stop_token cleanup_cancellation,
+      framework_error_kind_t member_disposal);
 
     struct application_detach_work_t
     {
@@ -1353,6 +1361,8 @@ class spot_node_runtime_t
     std::optional<std::string> spot_name_for (spot_id_t spot_id) const;
     std::optional<spot_route_t> resolve_spot (spot_id_t spot_id) const;
     std::optional<spot_id_t> actor_spot (const actor_ref_t &actor_ref) const;
+    std::optional<result_t<void>>
+    bound_session_cleanup_failure (const actor_ref_t &actor_ref) const;
     task_t<result_t<bool>>
     run_actor_turn (actor_ref_t actor_ref,
                     std::function<task_t<result_t<bool>> (actor_t &, std::stop_token)> work,
@@ -1411,8 +1421,8 @@ class spot_node_runtime_t
                                      std::string expected_owner);
     task_t<result_t<bool>>
     discard_local_actor_async (actor_ref_t actor,
-                               runtime::serial_execution_queue_t::execution_status_t status =
-                                 runtime::serial_execution_queue_t::execution_status_t::stopped);
+                               runtime::serial_execution_queue_t::execution_status_t status,
+                               framework_error_kind_t disposal);
     task_t<runtime::serial_execution_queue_t::ready_confirmation_t>
     prepare_store_ready (runtime::stateful::object_ref_t object);
     void bind_spot_location_resolver (std::shared_ptr<runtime::spot_address_resolver_t> resolver);
@@ -1879,11 +1889,14 @@ class spot_node_runtime_t
       std::shared_ptr<spot_node_builder_state_t> state,
       std::optional<std::chrono::steady_clock::time_point> next);
     friend struct spot_node_runtime_test_access_t;
+
+    template <typename Work> auto read_on_lane (Work work) const;
     std::shared_ptr<runtime::serial_execution_queue_t>
     execution_queue_on_lane (const runtime::stateful::object_ref_t &object);
     result_t<bool> validate_local_actor_release_on_lane (const actor_ref_t &actor_ref) const;
-    result_t<bool> release_local_actor_on_lane (const actor_ref_t &actor_ref);
-    void erase_local_actor_on_lane (const actor_ref_t &actor_ref);
+    result_t<bool> release_local_actor_on_lane (const actor_ref_t &actor_ref,
+                                                framework_error_kind_t disposal);
+    void erase_local_actor_on_lane (const actor_ref_t &actor_ref, framework_error_kind_t disposal);
     task_t<void>
     finish_actor_destroy (actor_ref_t actor,
                           std::shared_ptr<spot_node_builder_state_t::actor_destroy_t> operation);

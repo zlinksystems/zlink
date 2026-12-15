@@ -86,7 +86,7 @@ export class StreamSocket extends SocketBase {
     }
   }
 
-  /** Returns false when Core reports that the connection does not support UDP. */
+  /** Returns false when Core reports NotSupported for an unreliable submission. */
   sendUnreliable(
     routingId: RoutingId, channel: number, bindingGeneration: number,
     headerLength: number, body: Uint8Array

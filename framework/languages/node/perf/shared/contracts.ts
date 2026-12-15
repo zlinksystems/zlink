@@ -207,6 +207,11 @@ export interface RoleConfig {
   provenance: Record<string, unknown>;
 }
 
+// Comparison request slots advance after typed echo validation (§11.4).
+export function waitForRequestCompletion(config: RoleConfig): boolean {
+  return config.scenario === 'stream-clientserver-comparison' && config.mode === 'request';
+}
+
 export interface EndpointRole {
   role: string;
   roleInstance: number;
