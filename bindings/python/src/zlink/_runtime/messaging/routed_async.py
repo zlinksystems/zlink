@@ -922,12 +922,6 @@ class CompletionOwner:
             lib().zlink_msg_close(ctypes.byref(native))
 
     def _submit_initial_send(self, target, parts, flags, context):
-        if _native_extension is not None:
-            if isinstance(target, RoutingId):
-                target = target.to_bytes()
-            return _native_extension.start_send(
-                self._socket._handle or 0, target, parts, flags, context, Message
-            )
         return self._submit_parts_ctypes(
             target, _materialize_native_parts(parts), flags, context, None
         )
@@ -1197,6 +1191,10 @@ class CompletionOwner:
         return SubmitResult.BACKPRESSURED, entry.admitted
 
     def submit_send(self, target, payload):
+        # With the extension, install_owner_methods replaces this method,
+        # _begin_send and _submit_initial_send with native copies that keep
+        # these steps and their order (hotpath.h owner_submit_send). Only a
+        # successful SEND without Message parts finishes natively.
         loop = asyncio.get_running_loop()
         snapshots = []
         try:

@@ -215,6 +215,8 @@ foreach(test ${unittests})
   if(test STREQUAL "unittest_request_writable_registration")
     set_property(TARGET ${test} APPEND_STRING PROPERTY LINK_FLAGS
       " -Wl,--wrap=_ZNK5zlink6pipe_t33request_correlation_release_epochEv")
+    set_property(TARGET ${test} APPEND_STRING PROPERTY LINK_FLAGS
+      " -Wl,--wrap=_ZN5zlink17socket_completion24publish_writable_waitersEPNS0_13queue_state_tEPK18zlink_routing_id_t28zlink_send_complete_result_tibm")
   endif()
   set_property(TARGET ${test} PROPERTY INTERPROCEDURAL_OPTIMIZATION OFF)
 

@@ -106,6 +106,22 @@ implementation rechecks the target state after registering the token (register â
 for that edge. A credit or attach edge that occurs after the refusal therefore never loses its
 WRITABLE record.
 
+**How many tokens wake when one target has several.** On a target that gained credit, Core publishes
+WRITABLE records from the front in registration (FIFO) order, each token taking the accounted size of
+its refused record, until the room the target can take now (pipe HWM minus what the peer has not yet
+read, in the same accounted bytes as pipe admission: payload size plus frame metadata per frame), less
+the share of WRITABLE records already published but not yet received by the caller, is used up. While any room
+remains the next token wakes, so the last token woken may exceed the room, and a head token larger than
+the room still wakes (progress). The other tokens stay in order
+and wake later. If the byte limit fills first and a woken resubmission is refused again, that
+resubmission joins the end of the list with a new wait token. When the queue becomes empty after the caller
+received a woken token's WRITABLE record (`NO_DATA` from a DONTWAIT receive, or a bounded or unbounded
+blocking receive or a poller about to wait on an empty queue, whether or not the caller submits again) and when a submit to that target is admitted, Core
+rechecks the target and wakes more tokens by the same rule, so that a caller that stopped waiting and
+only receives the record without submitting again does not stall the tokens behind it. So no wait
+token stays asleep while there is room (user decision 2026-12-15, #56, replacing the
+behaviour of waking every waiter so that most were refused again).
+
 ## 4. Completion polling
 
 `ZLINK_POLLCOMPLETION` is level-triggered readiness indicating that a PAIR,
