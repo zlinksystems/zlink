@@ -4452,7 +4452,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   # Diagnostic stacks (#55): a PDB with public symbols names library frames on MSVC.
   if(MSVC)
     target_link_options(test_cpp_framework_actor_header_allocations PRIVATE /DEBUG)
-    target_link_libraries(test_cpp_framework_actor_header_allocations PRIVATE Dbghelp)
   endif()
   add_zlink_framework_test(
     test_cpp_framework_envelope_allocations

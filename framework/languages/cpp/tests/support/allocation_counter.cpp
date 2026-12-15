@@ -11,6 +11,10 @@
 #endif
 #include <windows.h>
 #include <dbghelp.h>
+#if defined(_MSC_VER)
+// Every test target that compiles this file needs the symbol API it calls.
+#pragma comment(lib, "dbghelp.lib")
+#endif
 #elif defined(__linux__) || defined(__APPLE__)
 #include <execinfo.h>
 #endif
