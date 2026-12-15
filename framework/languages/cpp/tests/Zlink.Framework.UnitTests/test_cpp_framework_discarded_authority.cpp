@@ -1,9 +1,54 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/discarded_authority_fixture.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
+#include <algorithm>
 
 namespace
 {
+TEST (DiscardedAuthorityStore, IsolatesTheSameBrokenVersionOnceWithoutChangingTheAuthority)
+{
+    observed_store_t store;
+    provider_location_repository_t repository (store);
+    const auto key = actor_authority_key ("broken");
+    const store_key_t raw{std::string ("authority") + '\0' + "actor" + '\0' + "broken"};
+    const std::vector<std::byte> bytes{std::byte{'{'}};
+    store_write_request_t seed;
+    seed.mutations.emplace_back (store_put_t{raw, bytes, std::nullopt});
+    const auto seeded = store.inner.write (std::move (seed)).result ().value ();
+    const auto version = std::get<store_write_applied_t> (seeded).put_versions.front ().version;
+
+    const auto missing = repository.read_authority (actor_authority_key ("other")).result ();
+    ASSERT_TRUE (missing);
+    EXPECT_TRUE (std::holds_alternative<authority_missing_t> (missing.value ()));
+    ASSERT_TRUE (store.writes.empty ());
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto lookup = repository.read_authority (key).result ();
+        ASSERT_FALSE (lookup);
+        EXPECT_EQ (lookup.error_kind (), framework_error_kind_t::data_lost);
+        const auto after = std::get<store_found_t> (store.inner.read (raw).result ().value ());
+        EXPECT_EQ (after.value.version.value, version.value);
+        EXPECT_EQ (after.value.bytes, bytes);
+        ASSERT_EQ (store.writes.size (), 1u);
+    }
+
+    const auto &batch = store.writes.front ();
+    EXPECT_TRUE (std::ranges::any_of (batch.conditions, [&] (const auto &condition) {
+        const auto *match = std::get_if<store_version_condition_t> (&condition);
+        return match && match->key.value == raw.value && match->expected.value == version.value;
+    }));
+    ASSERT_EQ (batch.mutations.size (), 2u);
+    const auto *first = std::get_if<store_put_t> (&batch.mutations.front ());
+    const auto *second = std::get_if<store_put_t> (&batch.mutations.back ());
+    ASSERT_NE (first, nullptr);
+    ASSERT_NE (second, nullptr);
+    EXPECT_NE (first->key.value, second->key.value);
+    EXPECT_TRUE (std::ranges::any_of (batch.conditions, [&] (const auto &condition) {
+        const auto *absent = std::get_if<store_missing_condition_t> (&condition);
+        return absent
+               && (absent->key.value == first->key.value || absent->key.value == second->key.value);
+    }));
+}
+
 TEST_P (DiscardedAuthority, PreserveReplacesOnlyLeaseToken)
 {
     const auto before = create ("actor");

@@ -51,7 +51,7 @@ async function assertStoreRowPreserved(provider, key, before) {
   assert.deepEqual(after.value.bytes, before.value.bytes);
 }
 
-test('a corrupt Spot authority payload surfaces DataLost and leaves the Store row intact', async () => {
+test('a corrupt Spot authority payload surfaces DataLost and leaves the Store row intact', async (t) => {
   const spotId = RoutingId.from('damaged-room');
   const nodeRid = RoutingId.from('node');
   const storeKey = { value: 'authority\0spot\0damaged-room' };
@@ -95,7 +95,9 @@ test('a corrupt Spot authority payload surfaces DataLost and leaves the Store ro
   }
   const resolver = new ZLinkAuthoritySpotRouteResolver(repository, (name) => name);
   await put(Buffer.from(JSON.stringify(row)));
+  const writes = t.mock.method(provider, 'write');
   assert.equal((await resolver.resolve(spotId)).authorityState, 'ready');
+  assert.equal(writes.mock.callCount(), 0);
 
   payload[payload.length - 1] ^= 1;
   row.payload = payload.toString('base64');
@@ -107,16 +109,76 @@ test('a corrupt Spot authority payload surfaces DataLost and leaves the Store ro
     assert.equal(error.kind, ZLinkFrameworkErrorKind.DataLost, error.message);
     return true;
   };
-  await assert.rejects(uncached.resolve(spotId), isDataLost);
+  async function observeIsolation(key, read) {
+    const original = await provider.read(key);
+    assert.equal(original.kind, 'found');
+    writes.mock.resetCalls();
+    await assert.rejects(read(), isDataLost);
+    await assertStoreRowPreserved(provider, key, original);
+    assert.equal(writes.mock.callCount(), 1, 'isolation must commit in one batch');
+    const {
+      arguments: [batch],
+      result
+    } = writes.mock.calls[0];
+    assert.equal((await result).kind, 'applied');
+    assert.ok(
+      batch.conditions.some(
+        (condition) =>
+          condition.kind === 'version' &&
+          condition.key.value === key.value &&
+          condition.expected.value === original.value.version.value
+      )
+    );
+    assert.equal(batch.mutations.length, 2);
+    for (const mutation of batch.mutations) {
+      assert.notEqual(mutation.key.value, key.value);
+      assert.equal((await provider.read(mutation.key)).kind, 'found');
+    }
+    return batch;
+  }
+
+  const first = await observeIsolation(storeKey, () => uncached.resolve(spotId));
   const authority = encodeAuthorityKey('user_spot', String(spotId));
   const before = await provider.read(storeKey);
+  const isolated = new Map();
+  for (const { key } of first.mutations) isolated.set(key.value, await provider.read(key));
+  await assert.rejects(repository.readAuthority(authority), isDataLost);
   await assert.rejects(
     repository.compareExchangeAuthority(authority, before.value.version, { kind: 'delete' }),
     isDataLost
   );
+  for (const { key } of first.mutations) {
+    await assertStoreRowPreserved(provider, key, isolated.get(key.value));
+  }
   const after = await provider.read(storeKey);
   assert.deepEqual(after.value.version, before.value.version);
   assert.deepEqual(after.value.bytes, corrupt);
+
+  // Only the domain revision is shared by two isolated IDs (Location runtime §3.5).
+  const other = { value: 'authority\0actor\0damaged-player' };
+  await provider.write({
+    conditions: [],
+    mutations: [{ kind: 'put', key: other, bytes: Buffer.from('{') }]
+  });
+  const second = await observeIsolation(other, () =>
+    repository.readAuthority(encodeAuthorityKey('actor', 'damaged-player'))
+  );
+  const shared = second.mutations.filter(({ key }) => isolated.has(key.value));
+  assert.equal(shared.length, 1);
+  const revision = shared[0].key;
+  assert.notDeepEqual(
+    (await provider.read(revision)).value.version,
+    isolated.get(revision.value).value.version
+  );
+  for (const batch of [first, second]) {
+    const marker = batch.mutations.find(({ key }) => key.value !== revision.value);
+    assert.equal(marker.kind, 'put');
+    assert.ok(
+      batch.conditions.some(
+        (condition) => condition.kind === 'missing' && condition.key.value === marker.key.value
+      )
+    );
+  }
 
   payload[payload.length - 1] ^= 1;
   row.payload = payload.toString('base64');

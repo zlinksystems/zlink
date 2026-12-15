@@ -24,6 +24,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStoreMissingCondition;
+import systems.zlink.framework.locationprovider.ZLinkStoreMutation;
 import systems.zlink.framework.locationprovider.ZLinkStorePut;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadMissing;
@@ -32,6 +33,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreValue;
+import systems.zlink.framework.locationprovider.ZLinkStoreVersionCondition;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
@@ -70,11 +72,16 @@ final class ZLinkProviderAuthorityRepositoryTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void unreadableAuthorityBlocksReadsAndDeletion(boolean corruptPayload) {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var provider = fixture.provider;
         var repository = new ZLinkProviderAuthorityRepository(provider);
-        String id = "broken-actor";
-        String authorityKey = ZLinkAuthorityKeyCodec.actor(id);
-        var key = ZLinkAuthorityKeyCodec.storeKey(authorityKey);
+        assertInstanceOf(
+                ZLinkAuthoritySnapshot.class,
+                repository
+                        .read(fixture.reservation.authorityKey(), () -> false)
+                        .toCompletableFuture()
+                        .join());
+        assertTrue(provider.writes.isEmpty());
         var allocation =
                 new ZLinkPlacementAllocation(
                         ZLinkPlacementAllocationState.ACTIVE,
@@ -95,42 +102,81 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                         allocation,
                                         Optional.empty()))
                         : new byte[] {'{'};
-        var open = (ZLinkStoreCancellation) () -> false;
-        provider.write(
+
+        // Two IDs share the domain revision and each has its own marker (§3.5).
+        var first = assertIsolation(provider, repository, "broken-actor", original);
+        var second = assertIsolation(provider, repository, "another-actor", original);
+        for (var batch : List.of(first, second)) {
+            var other = batch == first ? second : first;
+            var otherKeys = other.mutations().stream().map(ZLinkStoreMutation::key).toList();
+            var markers =
+                    batch.mutations().stream()
+                            .map(ZLinkStoreMutation::key)
+                            .filter(key -> !otherKeys.contains(key))
+                            .toList();
+            assertEquals(1, markers.size());
+            var missing = new ZLinkStoreMissingCondition(markers.getFirst());
+            assertTrue(batch.conditions().contains(missing));
+        }
+    }
+
+    private static ZLinkStoreWriteRequest assertIsolation(
+            ZLinkProviderCreationTerminalTest.RecordingProvider provider,
+            ZLinkProviderAuthorityRepository repository,
+            String id,
+            byte[] original) {
+        String authorityKey = ZLinkAuthorityKeyCodec.actor(id);
+        var key = ZLinkAuthorityKeyCodec.storeKey(authorityKey);
+        provider.delegate
+                .write(
                         new ZLinkStoreWriteRequest(
                                 List.of(), List.of(new ZLinkStorePut(key, original, null))),
-                        open)
+                        () -> false)
                 .toCompletableFuture()
                 .join();
-        var before =
-                assertInstanceOf(
-                        ZLinkStoreReadFound.class,
-                        provider.read(key, open).toCompletableFuture().join());
+        var before = storedValue(provider, key);
+        provider.writes.clear();
+        assertUnreadable(id, repository.read(authorityKey, () -> false));
+        assertEquals(1, provider.writes.size(), "isolate the unreadable version in one batch");
+        var batch = provider.writes.getFirst();
+        var expected = new ZLinkStoreVersionCondition(key, before.version());
+        assertTrue(batch.conditions().contains(expected));
+        var keys = batch.mutations().stream().map(ZLinkStoreMutation::key).toList();
+        assertEquals(2, keys.size());
+        assertFalse(keys.contains(key));
+        var versions = keys.stream().map(k -> storedValue(provider, k).version()).toList();
 
-        var reads = repository.read(authorityKey, () -> false).toCompletableFuture();
-        var deletion =
-                repository
-                        .compareExchange(
-                                authorityKey,
-                                new ZLinkAuthorityExpectFound(before.value().version().value()),
-                                new ZLinkAuthorityDelete(),
-                                () -> false)
-                        .toCompletableFuture();
-        for (var attempt : List.of(reads, deletion)) {
-            var completion =
-                    assertThrows(java.util.concurrent.CompletionException.class, attempt::join);
-            var failure = assertInstanceOf(ZLinkFrameworkException.class, completion.getCause());
-            assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, failure.kind());
-            assertTrue(failure.getMessage().contains(id));
-            assertTrue(failure.getMessage().contains("storeKey="));
-        }
+        assertUnreadable(id, repository.read(authorityKey, () -> false));
+        assertUnreadable(
+                id,
+                repository.compareExchange(
+                        authorityKey,
+                        new ZLinkAuthorityExpectFound(before.version().value()),
+                        new ZLinkAuthorityDelete(),
+                        () -> false));
+        assertEquals(versions, keys.stream().map(k -> storedValue(provider, k).version()).toList());
+        var after = storedValue(provider, key);
+        assertEquals(before.version(), after.version());
+        assertArrayEquals(original, after.bytes());
+        return batch;
+    }
 
-        var after =
-                assertInstanceOf(
+    private static ZLinkStoreValue storedValue(ZLinkLocationStore provider, ZLinkStoreKey key) {
+        return assertInstanceOf(
                         ZLinkStoreReadFound.class,
-                        provider.read(key, open).toCompletableFuture().join());
-        assertEquals(before.value().version(), after.value().version());
-        assertArrayEquals(original, after.value().bytes());
+                        provider.read(key, () -> false).toCompletableFuture().join())
+                .value();
+    }
+
+    private static void assertUnreadable(String id, CompletionStage<?> attempt) {
+        var completion =
+                assertThrows(
+                        java.util.concurrent.CompletionException.class,
+                        attempt.toCompletableFuture()::join);
+        var failure = assertInstanceOf(ZLinkFrameworkException.class, completion.getCause());
+        assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, failure.kind());
+        assertTrue(failure.getMessage().contains(id));
+        assertTrue(failure.getMessage().contains("storeKey="));
     }
 
     @Test
