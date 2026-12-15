@@ -383,6 +383,9 @@ publisher descriptor의 key가 참조하는, message를 보낼 Channel 범위를
 | Authority | `authority\0{actor \| spot}\0{Id}` |
 | Creation terminal | `creation-terminal\0{hex(SourceNodeRid)}\0{SourceHostGeneration}\0{hex(OperationId)}` |
 | Creation request | `creation-request\0{reservationId}` |
+| Authority isolation revision | `authority-isolation-revision` |
+| Authority isolation marker | `authority-isolation\0{actor \| spot}\0{Id}` |
+| Authority isolation acknowledgment | `authority-isolation-ack\0{actor \| spot}\0{Id}\0{hex(IsolationGeneration)}\0{OwnerId}\0{LeaseGeneration}` |
 
 `{hex(RoutingId)}`와 `{hex(SourceNodeRid)}`는 각 식별자의 raw bytes를 소문자 16진수로 표기한
 값이다. `{SourceHostGeneration}`은 부호와 선행 0이 없는 10진수이고, `{hex(OperationId)}`는
@@ -539,13 +542,13 @@ record를 사용하지 않는다. 별도로 버전을 매긴 key 공간과 raw b
 
 §3.4의 `DataLost` record는 다음 순서로만 지운다. 목적은 두 가지다: 깨진 record 때문에 그 ID를 영원히 쓰지 못하는 일을 없애고, 지우는 동안 옛 owner와 새 owner가 같은 ID를 함께 실행하는 일을 막는다. 운영자 도구·CLI·운영 HTTP는 두지 않는다(2026-12-15 사용자 결정, #129).
 
-1. **격리.** `DataLost`를 확인한 Framework는 provider raw read로 얻은 그 record의 raw version을 조건으로, 그 ID에 격리 marker가 없을 때만 marker를 만든다. 두 조건은 한 batch에서 검사한다. Marker는 `(object 종류, ID, 깨진 raw version)`마다 고유한 격리 세대를 가진다. 같은 raw version을 본 다른 호출자는 새 marker를 만들지 않고 기존 격리 세대를 쓴다. 격리하는 동안 authority bytes는 그대로 둔다. Provider envelope 자체가 깨져 raw version을 얻을 수 없는 record는 자동 제거하지 않고 §3.4의 `DataLost`로만 남는다.
+1. **격리.** `DataLost`를 확인한 Framework는 provider raw read로 얻은 그 record의 raw version을 조건으로, 그 ID에 격리 marker가 없을 때만 marker를 만든다. 두 조건은 한 batch에서 검사한다. Marker는 `(object 종류, ID, 깨진 raw version)`마다 고유한 격리 세대를 가진다. 같은 raw version을 본 다른 호출자는 새 marker를 만들지 않고 기존 격리 세대를 쓴다. 격리하는 동안 authority bytes는 그대로 둔다. `DataLost`와 격리는 provider의 exact read가 성공해 bytes와 raw version을 돌려준 record에만 적용한다. Provider가 자기 저장 형식 손상이나 전송 실패를 Store failure로 돌려준 경우([etcd §3.2](07-location-store-etcd.ko.md#32-metadata-형식)의 알 수 없는 `formatTag`·한쪽만 있는 key, [PostgreSQL](08-location-store-postgresql.ko.md)의 범위 밖 만료 시각 등)는 `DataLost`가 아니며 격리하지 않고 [§10](#10-store-응답을-받지-못했을-때)으로 처리한다.
 2. **실행권을 닫는다.** 격리된 ID에 대해 각 host는 그 ID의 이전 incarnation과 관련된 local admission을 영구히 닫고, 기존 gate에서 시작 전 queue·timer와 늦게 온 completion을 정리한다. 조회, 생성·복구 확정, token 재결합, relocation 확정·되돌리기 어느 경로도 격리를 우회하지 않는다. 한 번 닫은 incarnation은 다시 열지 않으며, [§5.1](#51-짧은-장애의-보존과-재참여)의 보존 재참여와 새 host의 시작에도 같은 규칙을 적용한다.
 3. **각 host가 손을 뗐음을 기록한다.** 격리 marker 집합을 바꾸는 batch는 domain의 격리 revision을 함께 바꾼다. Owner lease claim·renew는 격리 revision을 **scan 전에** 읽고, 격리 목록을 끝까지 읽어 2를 마친 뒤 `(격리 세대, 깨진 raw version, OwnerId, LeaseGeneration)` 확인을 기록한다. Claim·renew의 조건부 쓰기는 읽은 격리 revision이 그대로인지도 함께 검사한다. 이번 회차의 scan과 확인을 증명하지 못하면 그 renew로 deadline을 늘리지 않는다. 격리 revision 충돌은 소유권 상실이 아니며, 정확한 read로 확인한 뒤 다시 scan한다.
-4. **지운다.** 그 ID를 가질 수 있는 모든 owner lease가 3의 확인을 남겼거나, 확인을 남기지 못한 token은 [§6.1](#61-read와-cas)과 같이 무효를 처음 관찰한 뒤 `3·margin`을 기다리고 최종 batch에서 무효를 다시 검사한 경우에만 지운다. 최종 batch는 같은 격리 세대·같은 raw version과 인덱스·수용 공간·membership·relocation 정리 조건을 함께 검사하고, authority 삭제와 marker 종료를 같은 batch로 commit한다. 그 뒤에야 그 ID의 생성은 일반 `Missing` 경로를 탄다. 깨진 record에서만 얻을 수 있는 정리 입력이 있거나 결과를 알 수 없으면 격리를 유지하고 [§10](#10-store-응답을-받지-못했을-때)으로 다시 확인한다.
+4. **지운다.** 격리 marker를 commit한 Store 시각을 `q`라 한다(marker value에 기록). 지울 수 있는 가장 이른 시각은 `q + renew interval + owner lease TTL`이다 — 그때까지 `q`에 살아 있던 모든 owner lease generation은 3의 확인을 남기며 renew했거나 만료됐다. `q` 전에 이미 만료된 generation은 §5에 따라 admission이 이미 닫혔으므로 holder에서 뺀다. 따라서 지난 generation 목록(inventory)은 따로 저장하지 않는다. 그 시각 뒤, 그 ID를 가질 수 있는 모든 owner lease가 3의 확인을 남겼거나, 확인을 남기지 못한 token은 [§6.1](#61-read와-cas)과 같이 무효를 처음 관찰한 뒤 `3·margin`을 기다리고 최종 batch에서 무효를 다시 검사한 경우에만 지운다. 최종 batch는 같은 격리 세대·같은 raw version과 인덱스·수용 공간·membership·relocation 정리 조건을 함께 검사하고, authority 삭제와 marker 종료를 같은 batch로 commit한다. 그 뒤에야 그 ID의 생성은 일반 `Missing` 경로를 탄다. 깨진 record에서만 얻을 수 있는 정리 입력이 있거나 결과를 알 수 없으면 격리를 유지하고 [§10](#10-store-응답을-받지-못했을-때)으로 다시 확인한다.
 5. **격리 중에는 바꾸지 않는다.** Authority를 바꾸는 모든 batch는 그 ID가 격리 중이 아님을 같은 요청에서 확인한다. 격리 전에 다른 batch가 먼저 commit해 raw version이 바뀌었으면 격리는 새 record부터 다시 판정한다.
 
-새 durable 상태는 격리 lifecycle 하나다: domain 격리 revision 1개, 격리 ID마다 marker 1개, 격리 ID × 확인한 lease generation마다 확인 1개. 새 periodic timer와 object별 lease 갱신은 두지 않고 기존 heartbeat 주기를 쓴다. 동시에 처리할 격리·holder 수가 provider batch 한도를 넘으면 나눠 지우지 않고 격리를 유지한다.
+새 durable 상태는 격리 lifecycle 하나다: domain 격리 revision 1개, 격리 ID마다 marker 1개, 격리 ID × 확인한 lease generation마다 확인 1개. Key preimage는 §3.4 표의 세 행이다. Value는 authority와 같은 canonical JSON이며 `recordVersion`은 1이다 — revision은 `{"recordVersion":1,"revision":"<부호 없는 10진수>"}`, marker는 `{"recordVersion":1,"kind":"actor|spot","id":…,"isolationGeneration":"<32자리 소문자 hex, 128-bit 무작위>","brokenRawVersion":"<provider raw version 문자열>","isolatedAtStoreMs":<q>}`, 확인은 `{"recordVersion":1,"isolationGeneration":…,"brokenRawVersion":…,"ownerId":…,"leaseGeneration":"<10진수>"}`. Key의 `{hex(IsolationGeneration)}`는 같은 32자리 hex, `{LeaseGeneration}`은 부호와 선행 0이 없는 10진수다. 같은 key·value 벡터를 zlink-wire Store record golden fixture에 더한다. 새 periodic timer와 object별 lease 갱신은 두지 않고 기존 heartbeat 주기를 쓴다. 동시에 처리할 격리·holder 수가 provider batch 한도를 넘으면 나눠 지우지 않고 격리를 유지한다.
 
 ## 4. 실행 중인 node와 제공 기능을 찾는다
 
