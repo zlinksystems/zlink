@@ -1032,10 +1032,21 @@ var ZlinkStreamConnectorBundle = (() => {
     if (text.charCodeAt(0) === 65279) {
       throw new SyntaxError("framework-json-v1 does not allow a UTF-8 BOM.");
     }
-    new JsonPropertyScanner(text, options).scan(schema);
-    const parsed = JSON.parse(text, reviver);
-    return schema === void 0 ? parsed : visitJsonWireValue(parsed, schema, "$", decodeBytes);
+    const useNativeReviver = typeof reviver === "function";
+    const escapeFree = text.indexOf("\\") === -1;
+    const useNativeParse = escapeFree || useNativeReviver;
+    const value = new FrameworkJsonParser(text, options, !useNativeParse, escapeFree).parse();
+    const parsed = useNativeParse ? JSON.parse(text, reviver) : value;
+    return schema === void 0 ? parsed : visitJsonWireValue(parsed, schema, "$", decodeBytes, useNativeReviver);
   }
+  var PLAIN_STRING_CHARACTER = /[^"\\\x00-\x1f]/.source;
+  var PLAIN_STRING_RUN = new RegExp(
+    "(?:" + PLAIN_STRING_CHARACTER.repeat(4) + ")*" + PLAIN_STRING_CHARACTER + "{0,3}",
+    "y"
+  );
+  var HEX_ESCAPE = /[0-9a-fA-F]{4}/y;
+  var JSON_ESCAPE_NAMES = '"\\/bfnrt';
+  var JSON_ESCAPE_VALUES = '"\\/\b\f\n\r	';
   var NUMBER_TOKEN_PATTERN = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/uy;
   var BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
   var INT32_MIN = -2147483648;
@@ -1089,9 +1100,9 @@ var ZlinkStreamConnectorBundle = (() => {
         return value;
     }
   }
-  function visitJsonWireValue(value, schema, path, decodeBytes) {
+  function visitJsonWireValue(value, schema, path, decodeBytes, snapshotEntries = false) {
     if (schema.type === "nullable") {
-      return value === null ? null : visitJsonWireValue(value, schema.value, path, decodeBytes);
+      return value === null ? null : visitJsonWireValue(value, schema.value, path, decodeBytes, snapshotEntries);
     }
     const validated = validateJsonWireValue(value, schema, path);
     switch (schema.type) {
@@ -1102,12 +1113,18 @@ var ZlinkStreamConnectorBundle = (() => {
         return decodeBytes === void 0 ? value : validated;
       case "array":
         return value.map(
-          (item, index) => visitJsonWireValue(item, schema.items, `${path}[${index}]`, decodeBytes)
+          (item, index) => visitJsonWireValue(item, schema.items, `${path}[${index}]`, decodeBytes, snapshotEntries)
         );
       case "record": {
         const result = {};
         for (const [name, item] of Object.entries(value)) {
-          result[name] = visitJsonWireValue(item, schema.values, `${path}.${name}`, decodeBytes);
+          result[name] = visitJsonWireValue(
+            item,
+            schema.values,
+            `${path}.${name}`,
+            decodeBytes,
+            snapshotEntries
+          );
         }
         return result;
       }
@@ -1122,10 +1139,10 @@ var ZlinkStreamConnectorBundle = (() => {
           }
         }
         const result = {};
-        const entries = Object.entries(input);
-        for (let index = 0; index < entries.length; index++) {
-          const entry = entries[index];
-          const name = entry[0];
+        const fields = snapshotEntries ? Object.entries(input) : Object.keys(input);
+        for (let index = 0; index < fields.length; index++) {
+          const field = fields[index];
+          const name = typeof field === "string" ? field : field[0];
           const hasPropertySchema = Object.prototype.hasOwnProperty.call(properties, name);
           const propertySchema = hasPropertySchema ? properties[name] : void 0;
           if (!hasPropertySchema || propertySchema === void 0) {
@@ -1135,10 +1152,11 @@ var ZlinkStreamConnectorBundle = (() => {
             continue;
           }
           result[name] = visitJsonWireValue(
-            entry[1],
+            typeof field === "string" ? input[name] : field[1],
             propertySchema,
             `${path}.${name}`,
-            decodeBytes
+            decodeBytes,
+            snapshotEntries
           );
         }
         return result;
@@ -1173,75 +1191,59 @@ var ZlinkStreamConnectorBundle = (() => {
   function schemaFailure(path, expected) {
     throw new TypeError(`framework-json-v1 value '${path}' must be ${expected}.`);
   }
-  var propertyPlans = /* @__PURE__ */ new WeakMap();
-  function knownProperties(properties) {
-    const cached = propertyPlans.get(properties);
-    if (cached !== void 0) return cached;
-    const plan = /* @__PURE__ */ new Map();
-    let index = 0;
-    for (const [name, schema] of Object.entries(properties)) {
-      plan.set(name, { schema, mask: index >= 32 ? 0 : 1 << index });
-      index++;
-    }
-    if (Object.isFrozen(properties)) propertyPlans.set(properties, plan);
-    return plan;
-  }
-  var JsonPropertyScanner = class {
-    constructor(text, options) {
+  var FrameworkJsonParser = class {
+    constructor(text, options, materialize, escapeFree) {
       this.text = text;
       this.options = options;
+      this.materialize = materialize;
+      this.escapeFree = escapeFree;
       __publicField(this, "index", 0);
-      __publicField(this, "firstEscape");
-      const escape = text.indexOf("\\");
-      this.firstEscape = escape === -1 ? text.length : escape;
+      __publicField(this, "rawStringControl", false);
     }
-    scan(schema) {
-      this.scanValue(this.options.onDuplicateProperty === void 0 ? void 0 : [], schema);
+    parse() {
+      const value = this.readValue(this.options.onDuplicateProperty === void 0 ? void 0 : []);
       this.skipWhitespace();
       if (this.index !== this.text.length) this.fail("trailing data");
+      if (this.rawStringControl) return JSON.parse(this.text);
+      return value;
     }
-    scanValue(path, schema) {
+    readValue(path) {
       this.skipWhitespace();
       const token = this.text[this.index];
-      if (token === "{" || token === "[") {
-        while ((schema == null ? void 0 : schema.type) === "nullable") schema = schema.value;
-        return token === "{" ? this.scanObject(path, schema) : this.scanArray(path, (schema == null ? void 0 : schema.type) === "array" ? schema.items : void 0);
+      switch (token) {
+        case "{":
+          return this.readObject(path);
+        case "[":
+          return this.readArray(path);
+        case '"':
+          return this.readString(this.materialize);
+        case "t":
+          this.readLiteral("true");
+          return true;
+        case "f":
+          this.readLiteral("false");
+          return false;
+        case "n":
+          this.readLiteral("null");
+          return null;
+        default:
+          return this.readNumber();
       }
-      if (token === '"') {
-        this.scanString(false);
-        return;
-      }
-      if (token === "t") return this.scanLiteral("true");
-      if (token === "f") return this.scanLiteral("false");
-      if (token === "n") return this.scanLiteral("null");
-      this.scanNumber();
     }
-    scanObject(path, schema) {
-      var _a, _b, _c, _d;
+    readObject(path) {
+      var _a, _b;
+      const result = this.materialize ? {} : void 0;
+      const names = result === void 0 ? /* @__PURE__ */ new Set() : void 0;
       this.index++;
       this.skipWhitespace();
       if (this.text[this.index] === "}") {
         this.index++;
-        return;
+        return result;
       }
-      const plan = (schema == null ? void 0 : schema.type) === "object" ? knownProperties(schema.properties) : void 0;
-      const recordValue = (schema == null ? void 0 : schema.type) === "record" ? schema.values : void 0;
-      let seen = 0;
-      let other;
       for (; ; ) {
         if (this.text[this.index] !== '"') this.fail("object property name");
-        const property = this.scanString(true);
-        const known = plan == null ? void 0 : plan.get(property);
-        const mask = (_a = known == null ? void 0 : known.mask) != null ? _a : 0;
-        let duplicate;
-        if (mask === 0) {
-          other != null ? other : other = /* @__PURE__ */ new Set();
-          duplicate = other.has(property);
-          other.add(property);
-        } else {
-          duplicate = (seen & mask) !== 0;
-          seen |= mask;
-        }
+        const property = this.readString(true);
+        const duplicate = names === void 0 ? Object.prototype.hasOwnProperty.call(result, property) : names.has(property);
         if (duplicate) {
           if (this.options.onDuplicateProperty !== void 0) {
             this.options.onDuplicateProperty(property, path != null ? path : []);
@@ -1249,81 +1251,139 @@ var ZlinkStreamConnectorBundle = (() => {
             throw new SyntaxError(`framework-json-v1 duplicate property '${property}'.`);
           }
         }
-        if (((_c = (_b = this.options).rejectPropertyName) == null ? void 0 : _c.call(_b, property)) === true) {
+        if (((_b = (_a = this.options).rejectPropertyName) == null ? void 0 : _b.call(_a, property)) === true) {
           throw new SyntaxError(`framework-json-v1 property '${property}' is not allowed.`);
         }
-        this.skipWhitespace();
+        if (this.text[this.index] !== ":") this.skipWhitespace();
         if (this.text[this.index] !== ":") this.fail("':' after object property");
         this.index++;
-        this.scanValue(
-          path === void 0 ? void 0 : [...path, property],
-          (_d = known == null ? void 0 : known.schema) != null ? _d : recordValue
-        );
-        this.skipWhitespace();
+        const item = this.readValue(path === void 0 ? void 0 : [...path, property]);
+        if (names !== void 0) {
+          names.add(property);
+        } else if (property in Object.prototype) {
+          Object.defineProperty(result, property, {
+            value: item,
+            writable: true,
+            enumerable: true,
+            configurable: true
+          });
+        } else {
+          result[property] = item;
+        }
+        const next = this.text[this.index];
+        if (next !== "}" && next !== ",") this.skipWhitespace();
         const delimiter = this.text[this.index++];
-        if (delimiter === "}") return;
+        if (delimiter === "}") return result;
         if (delimiter !== ",") this.fail("',' or '}' after object property");
-        this.skipWhitespace();
+        if (this.text[this.index] !== '"') this.skipWhitespace();
       }
     }
-    scanArray(path, itemSchema) {
+    readArray(path) {
+      const result = this.materialize ? [] : void 0;
       this.index++;
       this.skipWhitespace();
       if (this.text[this.index] === "]") {
         this.index++;
-        return;
+        return result;
       }
       for (; ; ) {
-        this.scanValue(path === void 0 ? void 0 : [...path, "[]"], itemSchema);
+        const item = this.readValue(path === void 0 ? void 0 : [...path, "[]"]);
+        result == null ? void 0 : result.push(item);
         this.skipWhitespace();
         const delimiter = this.text[this.index++];
-        if (delimiter === "]") return;
+        if (delimiter === "]") return result;
         if (delimiter !== ",") this.fail("',' or ']' after array item");
       }
     }
-    scanString(readProperty) {
+    readString(materialize) {
       const text = this.text;
       const start = this.index;
-      let index = start + 1;
-      const end = text.indexOf('"', index);
-      if (end !== -1 && end < this.firstEscape) {
-        this.index = end + 1;
-        return readProperty ? text.slice(index, end) : void 0;
-      }
-      let sawEscape = false;
-      for (; ; ) {
-        if (index >= text.length) {
-          this.index = index;
+      if (this.escapeFree) {
+        const quote = text.indexOf('"', start + 1);
+        if (quote === -1) {
+          this.index = text.length;
           this.fail("unterminated string");
         }
-        const character = text[index++];
+        this.index = quote + 1;
+        return materialize ? text.slice(start + 1, quote) : void 0;
+      }
+      PLAIN_STRING_RUN.lastIndex = start + 1;
+      PLAIN_STRING_RUN.test(text);
+      let end = PLAIN_STRING_RUN.lastIndex;
+      if (text[end] === '"') {
+        this.index = end + 1;
+        return materialize ? text.slice(start + 1, end) : void 0;
+      }
+      let chunkStart = start + 1;
+      let value = "";
+      let sawEscape = false;
+      let rawControl = false;
+      let invalidEscape = false;
+      for (; ; ) {
+        if (end >= text.length) {
+          this.index = end;
+          this.fail("unterminated string");
+        }
+        const character = text[end];
         if (character === '"') {
-          this.index = index;
-          if (sawEscape) return JSON.parse(text.slice(start, index));
-          return readProperty ? text.slice(start + 1, index - 1) : void 0;
+          this.index = end + 1;
+          if (invalidEscape || rawControl && sawEscape) {
+            return JSON.parse(text.slice(start, this.index));
+          }
+          this.rawStringControl || (this.rawStringControl = rawControl);
+          return materialize ? value + text.slice(chunkStart, end) : void 0;
         }
         if (character === "\\") {
           sawEscape = true;
-          if (index >= text.length) {
-            this.index = index;
+          const escape = text.charAt(end + 1);
+          if (escape === "") {
+            this.index = end + 1;
             this.fail("unterminated escape");
           }
-          if (text[index++] === "u") index += 4;
+          if (materialize) value += text.slice(chunkStart, end);
+          end += 2;
+          if (escape === "u") {
+            HEX_ESCAPE.lastIndex = end;
+            if (!HEX_ESCAPE.test(text)) invalidEscape = true;
+            else if (materialize)
+              value += String.fromCharCode(Number.parseInt(text.slice(end, end + 4), 16));
+            end += 4;
+          } else {
+            const decoded = JSON_ESCAPE_NAMES.indexOf(escape);
+            if (decoded === -1) invalidEscape = true;
+            else if (materialize) value += JSON_ESCAPE_VALUES[decoded];
+          }
+          chunkStart = end;
+        } else {
+          rawControl = true;
+          end++;
         }
+        if (end >= text.length) continue;
+        PLAIN_STRING_RUN.lastIndex = end;
+        PLAIN_STRING_RUN.test(text);
+        end = PLAIN_STRING_RUN.lastIndex;
       }
     }
-    scanLiteral(value) {
+    readLiteral(value) {
       if (!this.text.startsWith(value, this.index)) this.fail(value);
       this.index += value.length;
     }
-    scanNumber() {
+    readNumber() {
+      const digit = this.text.charCodeAt(this.index) - 48;
+      const next = this.text[this.index + 1];
+      if (digit >= 0 && digit <= 9 && (next === "," || next === "}" || next === "]")) {
+        this.index++;
+        return digit;
+      }
       NUMBER_TOKEN_PATTERN.lastIndex = this.index;
       const match = NUMBER_TOKEN_PATTERN.exec(this.text);
       if (match === null) this.fail("JSON value");
-      if (!Number.isFinite(Number(match[0]))) {
+      const value = Number(match[0]);
+      if (!Number.isFinite(value)) {
         throw new TypeError("framework-json-v1 only accepts finite JSON numbers.");
       }
       this.index += match[0].length;
+      return value;
     }
     skipWhitespace() {
       for (; ; ) {
