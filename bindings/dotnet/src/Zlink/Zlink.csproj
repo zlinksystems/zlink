@@ -29,8 +29,8 @@
             <CopyToOutputDirectory>Never</CopyToOutputDirectory>
         </None>
     </ItemGroup>
-    <!-- zlink.dll links OpenSSL (libcrypto/libssl) and the MSVC runtime, which the Core
-         Windows archive ships next to it in bin/. LoadLibrary resolves those from the loaded
+    <!-- The Core Windows archive ships zlinkquic.dll, OpenSSL (libcrypto/libssl),
+         and the MSVC runtime alongside zlink.dll in bin/. LoadLibrary resolves those from the loaded
          DLL's own directory, so the runtime DLLs travel with zlink.dll. The exclusion
          also covers input Core archives that still contain the 0.36.0 UDP client. -->
     <ItemGroup Condition="'$(ZLinkWindowsX64NativeRoot)' != ''">

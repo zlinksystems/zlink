@@ -653,28 +653,28 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential cmake pkg-config libssl-dev libboost-dev
 
-      - name: Build Linux x64 core runtime
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+
+      - name: Prepare verified Linux x64 Core release
+        id: cpp-core
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ZLINK_CORE_RELEASE_VERSION: ${{ needs.resolve.outputs.core_version }}
+          ZLINK_CORE_CACHE_DIR: ${{ runner.temp }}/zlink-core
         run: |
-          cmake -S core -B core/build_bindings_release \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_SHARED=ON \
-            -DBUILD_STATIC=OFF \
-            -DBUILD_TESTS=OFF \
-            -DENABLE_LTO=OFF \
-            -DZLINK_CXX_STANDARD=17
-          cmake --build core/build_bindings_release --parallel 2
-          mkdir -p bindings/cpp/native/linux-x86_64
-          install -m755 \
-            core/build_bindings_release/lib/libzlink.so.${{ needs.resolve.outputs.core_version }} \
-            bindings/cpp/native/linux-x86_64/libzlink.so.${{ needs.resolve.outputs.core_version }}
-          abi_soversion="${{ needs.resolve.outputs.core_abi_soversion }}"
-          ln -sfn libzlink.so.${{ needs.resolve.outputs.core_version }} "bindings/cpp/native/linux-x86_64/libzlink.so.${abi_soversion}"
-          ln -sfn "libzlink.so.${abi_soversion}" bindings/cpp/native/linux-x86_64/libzlink.so
+          core_prefix=$(bash scripts/local-package/core/fetch-release.sh \
+            --version "${ZLINK_CORE_RELEASE_VERSION}" \
+            --platform linux-x64 \
+            --cache-dir "${ZLINK_CORE_CACHE_DIR}")
+          echo "prefix=${core_prefix}" >> "${GITHUB_OUTPUT}"
 
       - name: Build and test
         run: |
           cmake -S bindings/cpp -B build_cpp_release \
-            -DZLINK_CPP_CORE_BUILD_DIR="${{ github.workspace }}/core/build_bindings_release" \
+            -DZLINK_CPP_CORE_PACKAGE_PREFIX="${{ steps.cpp-core.outputs.prefix }}" \
             -DZLINK_CPP_BUILD_TESTS=ON \
             -DZLINK_CPP_BUILD_BENCHMARKS=ON
           cmake --build build_cpp_release --parallel 2

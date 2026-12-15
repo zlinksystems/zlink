@@ -13,13 +13,12 @@ cache_root="${ZLINK_CORE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/zlink/core}"
 platform="${ZLINK_CORE_RELEASE_PLATFORM:-}"
 force=0
 allow_version_mismatch=0
-client_runtime=0
 
 usage() {
   cat <<'EOF'
 Usage: fetch-release.sh [--version VERSION] [--platform PLATFORM]
                         [--cache-dir ABSOLUTE_DIR] [--force]
-                        [--allow-version-mismatch] [--client-runtime]
+                        [--allow-version-mismatch]
 
 Downloads a tagged Core release, verifies its release provenance and platform
 checksums, and materializes a standard Core install prefix. The final prefix
@@ -36,7 +35,6 @@ while [[ $# -gt 0 ]]; do
     --cache-dir) cache_root="${2:-}"; shift 2 ;;
     --force) force=1; shift ;;
     --allow-version-mismatch) allow_version_mismatch=1; shift ;;
-    --client-runtime) client_runtime=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -104,10 +102,6 @@ sha256_of() {
 }
 cache_root="$(normalize_path "$cache_root")"
 prefix="$cache_root/release/$version/$platform"
-if [[ "$client_runtime" -eq 1 ]]; then
-  [[ "$platform" == linux-x64 ]] || { echo "Client runtime selection requires linux-x64" >&2; exit 2; }
-  prefix+="-client"
-fi
 case "$prefix" in
   "$cache_root"/*) ;;
   *) echo "Core release prefix escaped cache root: $prefix" >&2; exit 2 ;;
@@ -271,24 +265,6 @@ cp "$release_provenance" "$stage/share/zlink/release-provenance.txt"
 case "$platform" in
   linux-*)
     runtime="$binary_prefix/libzlink.so"
-    if [[ "$client_runtime" -eq 1 ]]; then
-      client="$binary_prefix/share/zlink/client/libzlink.so"
-      if [[ -f "$client" ]]; then
-        grep -Fq "  ./$binary_name/share/zlink/client/libzlink.so" "$work/platform-checksums.txt" || {
-          echo "Missing release checksum for $client" >&2
-          exit 1
-        }
-        runtime="$client"
-      fi
-      # Older releases ship one runtime. Verify it is safe to use for the client.
-      symbols=$(LC_ALL=C nm "$runtime")
-      dependencies=$(LC_ALL=C readelf -d "$runtime")
-      if grep -Eq 'MsQuic(OpenVersion|Close)|quic_listener' <<< "$symbols" ||
-          grep -Eq 'NEEDED.*\[lib(msquic|zlinkquic)\.so([.]|\])' <<< "$dependencies"; then
-        echo "Client Core must exclude the QUIC server: $runtime" >&2
-        exit 1
-      fi
-    fi
     [[ -f "$runtime" ]] || { echo "Linux Core runtime is missing: $runtime" >&2; exit 1; }
     mkdir -p "$stage/lib"
     install -m 0755 "$runtime" "$stage/lib/libzlink.so.$version"
@@ -330,7 +306,7 @@ esac
 # already have whatever CMake package and static library it carries; redoing
 # the copy here would nest lib/cmake/zlink inside itself.
 has_archive_config=0
-if [[ "$client_runtime" -eq 0 && -f "$binary_prefix/lib/cmake/zlink/zlinkConfig.cmake" ]]; then
+if [[ -f "$binary_prefix/lib/cmake/zlink/zlinkConfig.cmake" ]]; then
   has_archive_config=1
   if [[ ! -f "$stage/lib/cmake/zlink/zlinkConfig.cmake" ]]; then
     mkdir -p "$stage/lib/cmake"
@@ -359,7 +335,8 @@ const files = [];
 
 if (process.env.PLATFORM.startsWith('linux-') && process.env.HAS_ARCHIVE_CONFIG !== '1') {
   console.error(
-    `Synthesizing a shared-only zlinkConfig.cmake for Core ${version}/${process.env.PLATFORM}.`
+    `Core release ${version}/${process.env.PLATFORM} has no CMake package ` +
+    '(pre-#397 archive); synthesizing a shared-only zlinkConfig.cmake.'
   );
   const cmakeDir = path.join(root, 'lib', 'cmake', 'zlink');
   fs.mkdirSync(cmakeDir, {recursive: true});

@@ -20,14 +20,6 @@ cmake -S "$repo/core" -B $BuildDir -G 'Visual Studio 17 2022' -A x64 `
 cmake --build $BuildDir --config Release --parallel $Jobs
 cmake --install $BuildDir --config Release --prefix $DistDir
 
-$clientBuild = "$BuildDir-client"
-cmake -S "$repo/core" -B $clientBuild -G 'Visual Studio 17 2022' -A x64 `
-    -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED=ON -DBUILD_STATIC=OFF -DBUILD_TESTS=OFF -DZLINK_CXX_STANDARD=17 `
-    "-DOPENSSL_ROOT_DIR=$env:OPENSSL_ROOT_DIR" -DZLINK_WITH_QUIC_SERVER=OFF
-cmake --build $clientBuild --config Release --parallel $Jobs --target libzlink
-$clientDir = New-Item -ItemType Directory -Path "$DistDir/share/zlink/client" -Force
-Copy-Item "$clientBuild/bin/Release/zlink.dll" $clientDir.FullName -Force
-
 $pdb = Join-Path $BuildDir 'bin/Release/zlink.pdb'
 if (Test-Path $pdb) { Copy-Item $pdb "$DistDir/bin" -Force }
 Get-ChildItem "$env:OPENSSL_ROOT_DIR/bin" -File | Where-Object Name -Match '^lib(ssl|crypto)-.*\.dll$' |

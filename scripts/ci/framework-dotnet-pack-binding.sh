@@ -7,7 +7,6 @@ test -n "${core_version}" || { echo "::error::Core version is missing" >&2; exit
 core_prefix=$(bash scripts/local-package/core/fetch-release.sh \
   --version "${core_version}" \
   --platform linux-x64 \
-  --client-runtime \
   --cache-dir "${ZLINK_CORE_CACHE_DIR:-.artifacts/core-release}")
 package_root="${RUNNER_TEMP}/zlink-dotnet-binding"
 mkdir -p "${package_root}"
@@ -18,10 +17,7 @@ dotnet pack bindings/dotnet/src/Zlink/Zlink.csproj \
   "-p:ZLinkCoreSource=local" \
   "-p:ZLinkLinuxX64NativeRoot=${core_prefix}/lib" \
   "-p:ZLinkCoreProvenancePath=${core_prefix}/share/zlink/core-package-provenance.json"
-test -s "${package_root}/Zlink.${binding_version}.nupkg" || {
-  echo "::error::binding package was not created" >&2
-  exit 1
-}
+bash scripts/ci/verify-dotnet-binding-native.sh "${package_root}/Zlink.${binding_version}.nupkg"
 artifact_name="zlink-dotnet-binding-${binding_version}"
 echo "binding_version=${binding_version}" >> "${GITHUB_OUTPUT}"
 echo "artifact_name=${artifact_name}" >> "${GITHUB_OUTPUT}"

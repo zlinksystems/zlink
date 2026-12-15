@@ -18,9 +18,3 @@ if ($quicDeps -match '(?im)^\s*(libssl|libcrypto)\S*\.dll\s*$') {
     throw 'zlinkquic.dll must link OpenSSL statically'
 }
 Write-Host 'Verified Windows QUIC release: Core imports zlinkquic.dll and its OpenSSL is static'
-
-$clientDeps = dumpbin /dependents "$Prefix/share/zlink/client/zlink.dll" | Out-String
-if ($clientDeps -match '(?im)^\s*(zlinkquic|msquic)\.dll\s*$') {
-    throw 'Client Core must exclude the QUIC server'
-}
-Write-Host 'Verified Windows client Core has no MsQuic imports'

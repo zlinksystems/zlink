@@ -176,19 +176,6 @@ echo "Copied public headers -> $INCLUDE_DIR/"
 
 cd "$REPO_ROOT"
 
-# The .NET binding consumes a shared Linux x64 runtime with QUIC server disabled.
-if [ "$ARCH" = "x64" ]; then
-    CLIENT_BUILD_DIR="$BUILD_DIR-client"
-    cmake -S "$LIBZLINK_SRC_ABS" -B "$CLIENT_BUILD_DIR" \
-        -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DCMAKE_MAKE_PROGRAM="$MAKE_BIN" \
-        -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DZLINK_CXX_STANDARD=17 \
-        -DBUILD_SHARED=ON -DBUILD_STATIC=OFF -DBUILD_TESTS=OFF -DBUILD_BENCHMARKS=OFF \
-        -DZLINK_WITH_QUIC_SERVER=OFF
-    cmake --build "$CLIENT_BUILD_DIR" --parallel "$BUILD_JOBS" --target libzlink
-    install -D -m 0755 "$CLIENT_BUILD_DIR/lib/libzlink.so.$LIBZLINK_VERSION" \
-        "$OUTPUT_DIR/share/zlink/client/libzlink.so"
-fi
-
 # Step 5: Run tests (if enabled)
 if [ "$RUN_TESTS" = "ON" ]; then
     echo ""
@@ -205,7 +192,7 @@ echo "Step 6: Verifying build for ${ARCH}..."
 FINAL_SO="$OUTPUT_DIR/libzlink.so"
 
 if [ -f "$FINAL_SO" ]; then
-    bash "$SCRIPT_DIR/../common/verify-linux-quic.sh" "$OUTPUT_DIR"
+    bash "$SCRIPT_DIR/../common/verify-linux-quic.sh" "$FINAL_SO" "$OUTPUT_DIR/lib/libzlink.a"
     echo "File size: $(stat -c%s "$FINAL_SO") bytes"
 
     # Verify architecture using readelf (if available)

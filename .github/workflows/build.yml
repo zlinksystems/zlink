@@ -714,7 +714,8 @@ jobs:
       - name: Verify Linux QUIC artifacts
         run: |
           for arch in x64 arm64; do
-            bash core/builds/common/verify-linux-quic.sh "artifacts/libzlink-${arch}"
+            root="artifacts/libzlink-${arch}"
+            bash core/builds/common/verify-linux-quic.sh "${root}/libzlink.so" "${root}/lib/libzlink.a"
           done
 
       - name: Generate SHA256 checksums
@@ -749,13 +750,9 @@ jobs:
                 exit 1
               }
             done
-            if [ "$platform" = "linux-x64" ]; then
-              test -s "${root}/share/zlink/client/libzlink.so"
-            fi
             if [ "$platform" = "windows-x64" ]; then
               test -s "${root}/bin/zlinkquic.dll"
               test -s "${root}/lib/zlinkquic.lib"
-              test -s "${root}/share/zlink/client/zlink.dll"
               # The shared import library (lib/zlink.lib) is not the static
               # archive: the static target keeps the "lib" OUTPUT_NAME
               # prefix plus an MSVC toolset/runtime postfix, e.g.
