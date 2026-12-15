@@ -1148,17 +1148,17 @@ REQUEST는 target의 write credit, correlation work·count 한도로 거절된 R
 `send_result`는 `ZLINK_SEND_ADMITTED`, `send_terminal_errno`는 `0`이며 `peer_rid`는 ROUTER·STREAM에서
 submit RID, PAIR·DEALER에서 empty다. 이 record를 아직 꺼내지 않은 동안 socket의 `ZLINK_POLLOUT`과
 `ZLINK_POLLCOMPLETION`은 모두 level로 true다. Application은 `zlink_completion_recv()`를 `NO_DATA`까지
-반복해 queue를 비운 뒤 같은 record를 `DONTWAIT`로 다시 제출한다. 토큰 하나는 정확히 WRITABLE
+반복해 queue를 비운 뒤 같은 record를 `DONTWAIT`로, WRITABLE record와 같은 target·같은 `user_context` 값으로 다시 제출한다. 그 재제출은 token을 거절했던 자원으로는 거절되지 않는다([Polling §3](../05-polling.ko.md#3-source-종류와-readiness) 줄 순서와 hold). 토큰 하나는 정확히 WRITABLE
 record 하나를 만든다. 재submit도 admission을 한 번만 시도하며 다시 backpressure이면 새 토큰을
 반환한다. `ZLINK_POLLOUT`은 socket 전체의 재시도 가능성을 나타내는 aggregate hint이고, target별
 정확한 신호는 WRITABLE record의 토큰·context·RID다.
 
 Target 단위는 PAIR의 단일 logical route, DEALER의 candidate peer 집합, ROUTER·STREAM의 지정한 RID
-하나다. PAIR의 물리 pipe가 바뀌어도 같은 token target이다. DEALER는 candidate 중 하나가 열리면 WRITABLE 한 건을 만들고 재submit 시 열린 peer를 다시
-선택하며 이전 호출에서 endpoint를 고정하지 않는다. ROUTER·STREAM은 다른 RID의 credit으로 해당 토큰을
+하나다. PAIR의 물리 pipe가 바뀌어도 같은 token target이다. DEALER는 candidate 중 하나가 열리면 WRITABLE 한 건을 만들고 재submit은 그 token의 hold가 남아 있으면 그 hold를 가진 peer로, 없으면 열린 peer를 다시
+선택해 admission하며 이전 호출에서 endpoint를 고정하지 않는다. ROUTER·STREAM은 다른 RID의 credit으로 해당 토큰을
 발행하지 않는다. WRITABLE을 발행하는 wake edge는 peer drain으로 LWM 아래 도달·credit refill,
 pipe attach(connect 완료), peer weight 0 → 양수, ROUTER route 채택·standby 승격, flow RESUME이다.
-Core는 SEND·REQUEST payload를 admission 전에 보관하지 않으며 Core 소유의 재시도 FIFO도 없다.
+Core는 SEND·REQUEST payload를 admission 전에 보관하지 않으며, 유지하는 것은 대기 token의 순서와 깨운 token의 자리(hold)뿐이다.
 PAIR·DEALER·ROUTER의 일시적인 transport 종료는 대기 토큰이나 진행 중인 `NONE` wait의 terminal 결과가 아니다.
 STREAM은 물리 연결 종료 시 RID가 끝나므로 [STREAM routed send](08-stream.ko.md#4-routed-send)의
 `ZLINK_SEND_NOT_CONNECTED`·`ENOTCONN` 결과를 따른다.
@@ -1167,7 +1167,7 @@ STREAM은 물리 연결 종료 시 RID가 끝나므로 [STREAM routed send](08-s
 
 대기 토큰에는 기한이 없다. `SNDTIMEO`는 `NONE` wait에만 적용하며 대기 토큰을 끝내지 않는다.
 대기를 중단한 application은 뒤에 오는 WRITABLE record를 `zlink_completion_recv()`로 꺼내
-reservation을 반환한다. 끝나지 않은 대기 토큰의 수는 위의 completion reservation 상한이 제한한다.
+reservation을 반환한다. 깨운 token의 자리(hold)는 hold 시간이 지나면 Core가 돌려준다. 끝나지 않은 대기 토큰의 수는 위의 completion reservation 상한이 제한한다.
 
 PAIR·DEALER·ROUTER의 대기 토큰은 위의 자원 회복 WRITABLE record 외에 다음으로 종료된다. (a) target의 명시적
 제거(`zlink_disconnect_rid`, 해당 RID의 endpoint termination)로 `send_result == ZLINK_SEND_NOT_FOUND`,
@@ -1236,7 +1236,7 @@ pair 미준비, peer weight 0, connect 직후 peer가 0개인 DEALER)에는 REQU
 모든 입력 슬롯은 소비되므로 caller는 보관한 record 전체로 같은 request를 다시 제출한다. Target에 write
 credit이 생기면 같은 토큰·context와 ROUTER의 submit RID를 담은 `ZLINK_COMPLETION_WRITABLE`
 record(`send_result == ZLINK_SEND_ADMITTED`)가 정확히 한 건 뒤따르고, caller는 queue를 `NO_DATA`까지
-비운 뒤 같은 request를 `DONTWAIT`로 다시 제출한다. 재제출도 admission을 한 번만 시도하며 다시
+비운 뒤 같은 request를 `DONTWAIT`로 다시 제출한다. Correlation 한도로 거절되었던 토큰이 깨어나면 그 pair의 correlation count 1과 work charge가 그 토큰의 hold로 남고, 같은 target·`user_context`의 재제출은 correlation 한도로 거절되지 않는다. 재제출도 admission을 한 번만 시도하며 다시
 거절되면 새 토큰을 받는다. 거절 원인이 pair의 correlation work·count 한도 부족(systems/06-auto-hwm §work budget)이면
 아직 종료되지 않은 그 토큰은 **해당 pair의 correlation reservation이 반환될 때(terminal reply·timeout·disconnect)만** 자원 회복에 따른 `ZLINK_SEND_ADMITTED` WRITABLE을 발행하고,
 physical write credit만 회복된 상태에서는 발행하지 않는다(거절 원인이 되는 자원의 회복만 wake 조건이다 — 규칙 하나). 토큰의 target 단위, wake edge, `ZLINK_POLLOUT`·`ZLINK_POLLCOMPLETION`

@@ -97,14 +97,33 @@ target의 credit 회복이나 pipe attach가 동시에 일어났다면, 구현�
 
 **한 target에 대기 token이 여럿일 때 깨우는 수.** Credit이 생긴 target에서 Core는 그 target이 지금
 받을 수 있는 양(pipe HWM − 상대가 아직 읽지 않은 양, pipe admission과 같은 accounted byte 단위:
-frame마다 payload 크기 + frame metadata)에서 이미 깨웠지만 caller가 아직 꺼내지 않은 WRITABLE record의
-몫을 뺀 만큼, 등록 순서(FIFO) 앞에서부터 각 token이 거절된 record의 accounted 크기를 차지하며
+frame마다 payload 크기 + frame metadata)에서 아직 끝나지 않은 hold의
+몫을 뺀 만큼(아래 hold 중인 몫), 등록 순서(FIFO) 앞에서부터 각 token이 거절된 record의 accounted 크기를 차지하며
 WRITABLE record를 낸다. 남은 자리가 0보다 크면 다음 token을 깨우므로 마지막으로 깨운 token은 자리를 넘을 수 있고, 자리가 머리 token 하나에도 모자라도 그 하나는 깨운다(진행 보장). 나머지
 token은 순서를 지킨 채 남아 이어서 깨어난다. 바이트 상한이 먼저 차서 깨어난 재제출이 다시 막히면 그
-재제출은 새 wait token으로 목록 끝에 선다. Caller가 깨운 token의 WRITABLE record를 꺼낸 뒤 queue가 빈 시점(DONTWAIT receive의 `NO_DATA`, 기한 있거나
-없는 blocking receive와 poller가 빈 queue에서 기다리기 전 — 그 뒤 다시 제출하는지와 무관하게)과 그 target으로 submit이 admission될 때 Core는 그 target을 다시 확인해 같은
-규칙으로 더 깨운다 — 대기를 그만둔 caller가 record를 꺼내기만 하고 다시 내지 않아도 뒤의 token이 멈추지
+재제출은 새 wait token으로 목록 끝에 선다. Hold가 끝날 때, caller가 WRITABLE record를 꺼낸 뒤 queue가 빈 시점(DONTWAIT receive의 `NO_DATA`, 기한 있거나
+없는 blocking receive와 poller가 빈 queue에서 기다리기 전)과 그 target으로 submit이 admission될 때 Core는 그 target을 다시 확인해 같은
+규칙으로 더 깨운다 — 대기를 그만둔 caller가 record를 꺼내기만 하고 다시 내지 않아도 뒤의 token이 hold 시간 뒤에는 멈추지
 않게 하기 위해서다. 따라서 자리가 남아 있는 동안 대기 token이 계속 잠들어 있지 않는다(2026-12-15 사용자 결정, #56 — 대기자 전부를 깨워 대부분이 다시 막히던 동작을 대체).
+
+**줄 순서와 깨운 token의 자리(hold).** 대기 token은 target별·거절 자원별 FIFO 줄에 선다. Write credit 줄은 그
+target의 SEND와 REQUEST를, correlation 줄은 그 pair의 REQUEST만 줄 세운다. 그 줄에 아직 깨우지 않은 token이
+있으면 같은 target으로 새로 들어온 `ZLINK_SEND_FLAGS_DONTWAIT` submit은 자리가 있어도 admission되지 않고
+`ZLINK_SUBMIT_BACKPRESSURED`와 새 wait token을 받아 줄 끝에 선다(register → recheck는 같다).
+`ZLINK_SEND_FLAGS_NONE` submit은 token이 아니므로 줄에 서지 않으며, 깨우지 않은 token이 있어도 hold가 아닌
+빈 자리는 먼저 쓸 수 있다. Core가 token을 깨울 때(WRITABLE record를 낼 때) 그 token이 차지한 몫(accounted
+byte, 또는 correlation count 1과 work charge)은 그 token의 자리(hold)로 남는다. Hold는 같은 target에 WRITABLE
+record의 `user_context`와 같은 값으로 다시 제출한 submit이 쓰며, 그 submit은 그 자원으로는 거절되지 않는다.
+Core는 pointer 값만 비교하고 pointee를 읽지 않으며, 같은 target에 같은 `user_context`로 낸 submit 여럿은
+구별하지 않는다. 다른 submit(`ZLINK_SEND_FLAGS_NONE` 포함)은 hold된 자리를 쓰지 못한다. Hold는 일치하는
+재제출, record를 꺼낸 뒤 hold 시간(구현 상수, 공개 option 아님) 경과, target 제거, socket close·context
+termination, 그 transport pair 종료 중 먼저 오는 것으로 끝난다. 같은 hold에 만료와 일치 재제출이 겹치면 그
+자원의 owner(pipe)가 한 번에 판정해 정확히 하나만 이긴다 — 재제출이 이기면 hold가 그 submit의 admission
+몫이 되고, 만료가 이기면 그 재제출은 hold 없는 보통 admission(줄 판정 포함)을 받는다. 끝난 hold의 자리는
+자원 회복으로 다뤄 같은 규칙으로 뒤 token을 깨운다. 그래서 대기를 그만둔 application이 record를 꺼내기만
+하고 다시 내지 않아도 자리는 hold 시간 뒤 돌아오며, application이 잠들어 있어도 Core가 hold를 끝내고 뒤
+token을 깨운다(lost wake 없음). 일치 재제출이 다른 이유(flow pause, 다른 자원 부족, hold보다 큰 record)로
+거절되면 hold는 끝나고 그 재제출은 새 token을 받는다. Core는 payload를 보관하지 않는다.
 
 ## 4. Completion polling
 

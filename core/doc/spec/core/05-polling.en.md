@@ -110,17 +110,41 @@ WRITABLE record.
 WRITABLE records from the front in registration (FIFO) order, each token taking the accounted size of
 its refused record, until the room the target can take now (pipe HWM minus what the peer has not yet
 read, in the same accounted bytes as pipe admission: payload size plus frame metadata per frame), less
-the share of WRITABLE records already published but not yet received by the caller, is used up. While any room
+the share still held for woken tokens (see below), is used up. While any room
 remains the next token wakes, so the last token woken may exceed the room, and a head token larger than
 the room still wakes (progress). The other tokens stay in order
 and wake later. If the byte limit fills first and a woken resubmission is refused again, that
-resubmission joins the end of the list with a new wait token. When the queue becomes empty after the caller
-received a woken token's WRITABLE record (`NO_DATA` from a DONTWAIT receive, or a bounded or unbounded
-blocking receive or a poller about to wait on an empty queue, whether or not the caller submits again) and when a submit to that target is admitted, Core
+resubmission joins the end of the list with a new wait token. When a hold ends, when the queue becomes empty after the caller
+received a WRITABLE record (`NO_DATA` from a DONTWAIT receive, or a bounded or unbounded
+blocking receive or a poller about to wait on an empty queue), and when a submit to that target is admitted, Core
 rechecks the target and wakes more tokens by the same rule, so that a caller that stopped waiting and
-only receives the record without submitting again does not stall the tokens behind it. So no wait
+only receives the record without submitting again stalls the tokens behind it for at most the hold time. So no wait
 token stays asleep while there is room (user decision 2026-12-15, #56, replacing the
 behaviour of waking every waiter so that most were refused again).
+
+**Queue order and the woken token's room (hold).** Wait tokens queue in a FIFO per target and per
+refusing resource. The write-credit queue orders SEND and REQUEST submits to that target; the
+correlation queue orders only REQUEST submits to that pair. While that queue holds a token that has not
+been woken, a new `ZLINK_SEND_FLAGS_DONTWAIT` submit to the same target is not admitted even if room
+exists; it returns `ZLINK_SUBMIT_BACKPRESSURED` with a new wait token at the end of the queue (register →
+recheck is unchanged). A `ZLINK_SEND_FLAGS_NONE` submit is not a token and does not queue; it may use
+free room that is not held even while unwoken tokens exist. When Core wakes a token (publishes its
+WRITABLE record), the share that token took (accounted bytes, or one correlation count and its work
+charge) stays reserved for it as a hold. The hold is used by a submit to the same target whose
+`user_context` equals the WRITABLE record's value, and that submit is not refused by that resource. Core
+compares the pointer value only and never reads the pointee; several submits to one target with the
+same `user_context` are not distinguished. Other submits, `ZLINK_SEND_FLAGS_NONE` included, cannot use
+held room. A hold ends at the first of: the matching resubmit, the hold time (an implementation
+constant, not a public option) elapsing after the record is received, target removal, socket close or
+context termination, or termination of that transport pair. If expiry and a matching resubmit race for
+one hold, the resource owner (the pipe) decides once and exactly one wins: if the resubmit wins, the
+hold becomes that submit's admission share; if expiry wins, the resubmit gets ordinary admission
+without a hold, queue order included. The room of an ended hold is treated as a resource recovery and
+wakes later tokens under the same rule, so an application that stops waiting and only receives the
+record gets the room back after the hold time, and Core ends the hold and wakes later tokens even while
+the application sleeps (no lost wake). If a matching resubmit is refused for another reason (flow
+pause, another resource, a record larger than the hold), the hold ends and the resubmit receives a new
+token. Core does not retain payloads.
 
 ## 4. Completion polling
 

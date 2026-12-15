@@ -1230,7 +1230,10 @@ the completion queue. Its
 DEALER. While that record is unread, both `ZLINK_POLLOUT` and
 `ZLINK_POLLCOMPLETION` are level-true for the socket. The application drains
 the queue with `zlink_completion_recv()` until `NO_DATA`, then resubmits the
-same record with `DONTWAIT`. One token produces exactly one WRITABLE record. A
+same record with `DONTWAIT`, using the same target and the same `user_context`
+value as the WRITABLE record; that resubmit is then not refused by the resource
+that refused the token ([Polling §3](../05-polling.en.md#3-source-types-and-readiness),
+queue order and hold). One token produces exactly one WRITABLE record. A
 resubmit again makes one admission attempt and returns a new token if it is
 backpressured again. `ZLINK_POLLOUT` is the socket-wide aggregate hint that a
 submit retry is worth trying; the precise per-target signal is the WRITABLE
@@ -1238,13 +1241,15 @@ record itself with its token, context, and RID.
 
 Target granularity is PAIR's single logical route, DEALER's candidate peer set, and the exact
 submitted RID for ROUTER and STREAM. A replacement PAIR physical pipe retains the same token target. For DEALER, any
-candidate opening publishes one WRITABLE, the resubmit selects an open peer
-again, and no endpoint is fixed by an earlier call. For ROUTER and STREAM, credit on
+candidate opening publishes one WRITABLE; the resubmit is admitted to the peer
+that holds the token's room while that hold lasts, and otherwise selects an open
+peer again, and no endpoint is fixed by an earlier call. For ROUTER and STREAM, credit on
 another RID does not publish the token. The wake edges that publish WRITABLE
 are a peer drain below LWM or a credit refill, a pipe attach (connect
 completes), a peer weight change from 0 to positive, ROUTER route adoption or
 standby promotion, and flow RESUME. Core never retains a SEND or REQUEST
-payload before admission and has no Core-owned retry FIFO. A transient transport shutdown is not terminal for a PAIR, DEALER, or ROUTER wait token
+payload before admission; it keeps only the order of wait tokens and the room
+held for woken tokens. A transient transport shutdown is not terminal for a PAIR, DEALER, or ROUTER wait token
 or an in-progress NONE wait. A STREAM physical disconnect ends its RID; its
 [STREAM routed-send contract](08-stream.en.md#4-routed-send) returns `ZLINK_SEND_NOT_CONNECTED` with `ENOTCONN`. NONE creates no
 token; it waits for reconnect and admission to the same target within the
@@ -1252,7 +1257,7 @@ snapshotted `SNDTIMEO`.
 
 A wait token has no deadline. `SNDTIMEO` applies only to a `NONE` wait and does not end a wait token.
 An application that abandons the wait receives the later WRITABLE record with `zlink_completion_recv()`
-to release the reservation. The completion reservation limit above bounds the number of wait tokens
+to release the reservation; Core returns the woken token's held room once the hold time elapses. The completion reservation limit above bounds the number of wait tokens
 that have not ended.
 
 Besides the resource-recovery WRITABLE record above, a PAIR, DEALER, or
@@ -1338,7 +1343,9 @@ and discarded, so the caller resubmits the same request from its own copy.
 When the target has write credit again, exactly one `ZLINK_COMPLETION_WRITABLE`
 record (`send_result == ZLINK_SEND_ADMITTED`) with the same token and context,
 and the submitted RID on ROUTER, follows; the caller drains the queue to
-`NO_DATA` and resubmits the same request with `DONTWAIT`. The resubmit also
+`NO_DATA` and resubmits the same request with `DONTWAIT`. When a token refused by the
+correlation limit is woken, one correlation count and its work charge on that pair stay held for it,
+and a resubmit with the same target and `user_context` is not refused by the correlation limit. The resubmit also
 makes one admission attempt and receives a new token if refused again. When the refusal is due to the pair's
 correlation work/count limit (systems/06-auto-hwm, work budget), that token, while outstanding, emits the resource-recovery `ZLINK_SEND_ADMITTED` WRITABLE **only when
 the pair's correlation reservation is returned** (terminal reply, timeout, disconnect), not when physical
