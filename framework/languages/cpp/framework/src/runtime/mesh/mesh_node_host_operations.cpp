@@ -151,7 +151,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
     std::string request_content_type;
     if (request) {
         request_body = detail::message_to_raw (*request, *_serializers).to_bytes ();
-        if (!request->_packet_name.empty ())
+        if (request->typed ())
             request_content_type = _serializers->content_type (request->_type);
     }
     auto request_bytes = encode_creation_intent (request_content_type, std::move (request_body));
