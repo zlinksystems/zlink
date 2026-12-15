@@ -11,6 +11,7 @@
 #include "utils/err.hpp"
 #include "utils/likely.hpp"
 #include "utils/routing_id.hpp"
+#include <algorithm>
 #include <cstring>
 #include <limits>
 
@@ -62,6 +63,41 @@ int write_stream_message (zlink::pipe_t *pipe_, zlink::msg_t *msg_,
     if (admission != zlink::pipe_message_admission_too_large)
         errno = EAGAIN;
     return -1;
+}
+
+int append_packet_fragment (zlink::msg_t &backing_,
+                            size_t used_,
+                            size_t limit_,
+                            const unsigned char *data_,
+                            size_t size_,
+                            bool coalesced_)
+{
+    const size_t required = used_ + size_;
+    const size_t capacity = backing_.size ();
+    if (required > capacity) {
+        // Grow by at most half the existing capacity, capped at the validated
+        // part size. Completion then transfers the exact size without a copy.
+        const size_t growth = std::min (capacity / 2, limit_ - capacity);
+        const size_t next_capacity = std::max (required, capacity + growth);
+#ifdef ZLINK_BUILD_TESTS
+        if (coalesced_ && zlink::test_consume_stream_packet_allocation_failpoint (
+                            zlink::stream_packet_allocation_backing)) {
+            errno = ENOMEM;
+            return -1;
+        }
+#else
+        LIBZLINK_UNUSED (coalesced_);
+#endif
+        zlink::msg_t expanded;
+        if (expanded.init_size (next_capacity) != 0)
+            return -1;
+        if (used_ != 0)
+            memcpy (expanded.data (), backing_.data (), used_);
+        const int rc = backing_.move (expanded);
+        errno_assert (rc == 0);
+    }
+    memcpy (static_cast<unsigned char *> (backing_.data ()) + used_, data_, size_);
+    return 0;
 }
 
 bool stream_exact_target_identity (const zlink::pipe_t *pipe_,
@@ -575,27 +611,9 @@ int zlink::stream_t::decode_packet_bytes (uint32_t source_rid_,
             if (!packet_total_size (state.header_size, state.body_size, &packet_size))
                 return fail_packet (EMSGSIZE);
 
-            int allocation_rc = 0;
             if (state.header_size > msg_t::max_vsm_size
-                && state.body_size > msg_t::max_vsm_size) {
+                && state.body_size > msg_t::max_vsm_size)
                 state.storage = pipe_t::stream_packet_state_t::coalesced_storage;
-#ifdef ZLINK_BUILD_TESTS
-                if (test_consume_stream_packet_allocation_failpoint (
-                      stream_packet_allocation_backing)) {
-                    errno = ENOMEM;
-                    allocation_rc = -1;
-                } else
-#endif
-                    allocation_rc = state.header.init_size (packet_size);
-            } else {
-                allocation_rc = state.header.init_size (state.header_size);
-                if (allocation_rc == 0)
-                    allocation_rc = state.body.init_size (state.body_size);
-            }
-            if (allocation_rc != 0) {
-                const int saved_errno = errno;
-                return fail_packet (saved_errno);
-            }
 
             state.header_used = 0;
             state.body_used = 0;
@@ -611,15 +629,21 @@ int zlink::stream_t::decode_packet_bytes (uint32_t source_rid_,
             }
         }
 
+        const bool coalesced =
+          state.storage == pipe_t::stream_packet_state_t::coalesced_storage;
+        const size_t header_backing_limit =
+          coalesced ? state.header_size + state.body_size : state.header_size;
+
         if (state.stage == pipe_t::stream_packet_state_t::header_stage) {
             const size_t remaining_header = state.header_size - state.header_used;
             const size_t to_copy =
               payload_size - offset < remaining_header ? payload_size - offset
                                                        : remaining_header;
             if (to_copy > 0) {
-                unsigned char *const header_data =
-                  static_cast<unsigned char *> (state.header.data ());
-                memcpy (header_data + state.header_used, payload + offset, to_copy);
+                if (append_packet_fragment (state.header, state.header_used,
+                                            header_backing_limit, payload + offset,
+                                            to_copy, coalesced) != 0)
+                    return fail_packet (errno);
                 state.header_used += to_copy;
                 offset += to_copy;
             }
@@ -634,16 +658,12 @@ int zlink::stream_t::decode_packet_bytes (uint32_t source_rid_,
               payload_size - offset < remaining_body ? payload_size - offset
                                                      : remaining_body;
             if (to_copy > 0) {
-                unsigned char *const body_data = static_cast<unsigned char *> (
-                  state.storage == pipe_t::stream_packet_state_t::coalesced_storage
-                    ? state.header.data ()
-                    : state.body.data ());
-                const size_t body_offset =
-                  state.storage == pipe_t::stream_packet_state_t::coalesced_storage
-                    ? state.header_size
-                    : 0;
-                memcpy (body_data + body_offset + state.body_used,
-                        payload + offset, to_copy);
+                msg_t &backing = coalesced ? state.header : state.body;
+                const size_t used = state.body_used + (coalesced ? state.header_size : 0);
+                const size_t limit = coalesced ? header_backing_limit : state.body_size;
+                if (append_packet_fragment (backing, used, limit, payload + offset,
+                                            to_copy, coalesced) != 0)
+                    return fail_packet (errno);
                 state.body_used += to_copy;
                 offset += to_copy;
             }
