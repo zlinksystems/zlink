@@ -110,12 +110,13 @@ WRITABLE record.
 WRITABLE records from the front in registration (FIFO) order, each token taking the accounted size of
 its refused record, until the room the target can take now (pipe HWM minus what the peer has not yet
 read, in the same accounted bytes as pipe admission: payload size plus frame metadata per frame), less
-the share of WRITABLE records already published but not yet received by the caller, is used up. If the
-room is smaller than the head token alone, that one token still wakes (progress). The other tokens stay in order
+the share of WRITABLE records already published but not yet received by the caller, is used up. While any room
+remains the next token wakes, so the last token woken may exceed the room, and a head token larger than
+the room still wakes (progress). The other tokens stay in order
 and wake later. If the byte limit fills first and a woken resubmission is refused again, that
-resubmission joins the end of the list with a new wait token. When the caller receives a woken token's
-WRITABLE record (with any receive mode, whether or not it submits again — including before an
-unbounded blocking receive waits for the next record) and when a submit to that target is admitted, Core
+resubmission joins the end of the list with a new wait token. When the queue becomes empty after the caller
+received a woken token's WRITABLE record (`NO_DATA` from a DONTWAIT receive, or a bounded or unbounded
+blocking receive or a poller about to wait on an empty queue, whether or not the caller submits again) and when a submit to that target is admitted, Core
 rechecks the target and wakes more tokens by the same rule, so that a caller that stopped waiting and
 only receives the record without submitting again does not stall the tokens behind it. So no wait
 token stays asleep while there is room (user decision 2026-12-15, #56, replacing the
