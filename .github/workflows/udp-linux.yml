@@ -474,7 +474,10 @@ jobs:
               throw "Missing $file"
             }
           }
+          # The connector's install export needs a found nlohmann_json (run 49487971316).
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg" install nlohmann-json:x64-windows
           cmake -S framework/languages/cpp/connector -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            "-DCMAKE_PREFIX_PATH=$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows" `
             -DZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST=OFF -DZLINK_STREAM_CONNECTOR_WITH_LZ4=OFF `
             -DZLINK_STREAM_CONNECTOR_BUILD_E2E_CLIENT=OFF -DZLINK_STREAM_CONNECTOR_BUILD_UNREAL=OFF `
             -DZLINK_STREAM_CONNECTOR_BUILD_GODOT=OFF -DZLINK_STREAM_CONNECTOR_BUILD_AXMOL=OFF `
