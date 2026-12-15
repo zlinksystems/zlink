@@ -152,6 +152,8 @@ def result_from_artifact(args, command, artifact, build):
         "submitted": observation["submitted"],
         "provenance": provenance,
     }
+    if "metrics" in observation:
+        result["metrics"] = observation["metrics"]
     for key in PEER_METRIC_FIELDS:
         result[key] = observation[key]
     result["sendHwmBytes"] = observation["sendHwmBytes"]

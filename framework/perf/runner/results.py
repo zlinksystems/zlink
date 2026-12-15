@@ -336,6 +336,9 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
                 metrics["load.inflight.max"] = None
                 reasons["/metrics/load.inflight.max"] = null_reason(
                     "MULTIPLE_OWNERS", "Separate process maxima have no verified simultaneous global observation; see owner originals.")
+                metrics["load.inflight.mean"] = None
+                reasons["/metrics/load.inflight.mean"] = null_reason(
+                    "MULTIPLE_OWNERS", "Separate process means have no verified common measurement window; see owner originals.")
             for name, original in originals.items():
                 if any(original["metrics"][key] for key in ("errors.byKind", "errors.harness", "errors.language")):
                     issues.append({"code": "PublicOrApplicationFailure", "message": "See original error namespaces and firstErrors evidence.", "sourceFile": name})

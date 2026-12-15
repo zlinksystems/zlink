@@ -23,6 +23,7 @@ const {
 const {
   S2sSpotToChannelSendSendEchoScenario
 } = require('../build/spot-server/s2s-spot-to-channel-send-send-echo-scenario.js');
+const { ChannelEchoOnlyScenario } = require('../build/channel-server/channel-echo-only-scenario.js');
 const { FanoutReceipts } = require('../build/subscriber-server/fanout-receipts.js');
 const { ObjectsReadiness } = require('../build/server-support/server-application.js');
 const {
@@ -111,6 +112,115 @@ test('request streams wait for the previous admission before starting another ca
   release();
   await running;
   assert.equal(started, 2);
+});
+
+test('comparison request slots stay occupied through typed echo validation', async () => {
+  let issued = 0;
+  let outstanding = 0;
+  let peak = 0;
+  let release;
+  const reply = new Promise(resolve => { release = resolve; });
+  const running = runRequestStreams(2, () => issued < 4, () => {
+    issued++;
+    peak = Math.max(peak, ++outstanding);
+    return {
+      admitted: Promise.resolve(),
+      completed: reply.then(() => { outstanding--; })
+    };
+  }, error => { throw error; }, true);
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  const beforeReply = issued;
+  release();
+  await running;
+  assert.equal(beforeReply, 2);
+  assert.equal(issued, 4);
+  assert.ok(peak <= 2, `in-flight peak ${peak} exceeded two slots`);
+});
+
+test('STREAM comparison Channel source reuses each slot only after its typed echo', async (t) => {
+  const logicalStreams = 2;
+  const roleConfig = config({
+    role: 'channel',
+    scenario: 'stream-clientserver-comparison',
+    mode: 'request',
+    topology: 'clientserver',
+    channelName: 'echo',
+    workload: { ...config().workload, logicalStreams }
+  });
+  let now = 1000n;
+  t.mock.method(PerfClock, 'now', () => now);
+  const measurement = openMeasurement(roleConfig);
+  measurement.end = now + 100n;
+  const pending = [];
+  const client = {
+    requestToChannel(_channel, request) {
+      return {
+        timeout() { return this; },
+        submit() {
+          const echo = () => PayloadPattern.reply(request, now);
+          const reply = request.phase === 'warmup'
+            ? Promise.resolve(echo())
+            : new Promise(resolve => pending.push({ request, release: () => resolve(echo()) }));
+          return Object.assign(reply, { admitted: Promise.resolve() });
+        }
+      };
+    }
+  };
+  const scenario = new ChannelEchoOnlyScenario(client, measurement, roleConfig, undefined, {
+    snapshot: () => ({ isReady: true, readyTargetCount: 1 })
+  }, new ObjectsReadiness(false, ''));
+  await scenario.prepare();
+  assert.equal(measurement.hasErrors, false);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  now += 10n;
+  const running = scenario.run();
+  try {
+    await tick();
+    await tick();
+    assert.ok(pending.length <= logicalStreams,
+      `in-flight peak ${pending.length} exceeded ${logicalStreams} slots before any typed echo`);
+    assert.deepEqual(pending.map(({ request }) => request.clientId), [0, 1]);
+
+    now += 40n;
+    pending[1].release();
+    await tick();
+    assert.deepEqual(pending.map(({ request }) => request.clientId), [0, 1, 1]);
+
+    now = measurement.end + 25n;
+    const atEnd = measurement.snapshot(null).metrics;
+    assert.equal(atEnd['load.inflight.max'], '2');
+    assert.equal(atEnd['load.inflight.mean'], 1.8);
+    for (const operation of pending) operation.release();
+    await running;
+    const afterDrain = measurement.snapshot(null).metrics;
+    assert.equal(afterDrain['load.inflight.mean'], atEnd['load.inflight.mean']);
+    assert.equal(afterDrain['messages.completed'], '1');
+    assert.equal(afterDrain['messages.inflightAtEnd'], '2');
+  } finally {
+    now = measurement.end;
+    for (const operation of pending) operation.release();
+    await running;
+  }
+});
+
+test('shared measurement records window occupancy for a regular request scenario', (t) => {
+  let now = 1000n;
+  t.mock.method(PerfClock, 'now', () => now);
+  const measurement = openMeasurement(config({ scenario: 'channel-echo-only' }));
+  measurement.end = now + 100n;
+  now += 10n;
+  const first = measurement.beginOperation();
+  now += 20n;
+  const second = measurement.beginOperation();
+  now += 20n;
+  assert.equal(measurement.completeOperation(first), true);
+  now = measurement.end + 25n;
+  const atEnd = measurement.snapshot(null).metrics;
+  assert.equal(atEnd['load.inflight.max'], '2');
+  assert.equal(atEnd['load.inflight.mean'], 1.1);
+  assert.equal(measurement.completeOperation(second), false);
+  assert.equal(measurement.snapshot(null).metrics['load.inflight.mean'], 1.1);
 });
 
 test('request admission failure records one reply outcome without a second diagnostic', async () => {

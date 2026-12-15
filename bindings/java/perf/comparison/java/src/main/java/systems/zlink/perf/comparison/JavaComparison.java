@@ -87,6 +87,7 @@ public final class JavaComparison {
         long completed = 0;
         long submitted = 0;
         int startedStreams = 0;
+        InflightWindow inflight;
         long measurementStart;
         long measurementEnd;
         long sendHwmBytes;
@@ -134,6 +135,7 @@ public final class JavaComparison {
                             PollEventFlags.POLLCOMPLETION)) {
                 measurementStart = System.nanoTime() + TimeUnit.SECONDS.toNanos(warmup);
                 measurementEnd = measurementStart + TimeUnit.SECONDS.toNanos(duration);
+                inflight = new InflightWindow(measurementStart, measurementEnd);
                 long drainEnd = measurementEnd + TimeUnit.MILLISECONDS.toNanos(drainTimeoutMs);
                 while (true) {
                     long now = System.nanoTime();
@@ -143,8 +145,9 @@ public final class JavaComparison {
                             admission[stream].join();
                             admission[stream] = null;
                             if (mode.equals("send")) {
-                                if (startedAt[stream] >= measurementStart
-                                        && System.nanoTime() < measurementEnd) completed++;
+                                long terminal = System.nanoTime();
+                                inflight.change(-1, terminal);
+                                if (startedAt[stream] >= measurementStart && terminal < measurementEnd) completed++;
                             }
                             worked = true;
                         }
@@ -185,6 +188,7 @@ public final class JavaComparison {
                                         .putInt(body.length)
                                         .put(body)
                                         .array();
+                        inflight.change(1, System.nanoTime());
                         admission[stream] =
                                 socket.send(route)
                                         .message(Message.from(frame))
@@ -220,8 +224,9 @@ public final class JavaComparison {
                             }
                             Long.parseLong(reply.receivedTicks());
                             awaitingReply[stream] = false;
-                            if (startedAt[stream] >= measurementStart
-                                    && System.nanoTime() < measurementEnd) completed++;
+                            long terminal = System.nanoTime();
+                            inflight.change(-1, terminal);
+                            if (startedAt[stream] >= measurementStart && terminal < measurementEnd) completed++;
                             packet.close();
                             worked = true;
                         }
@@ -247,6 +252,7 @@ public final class JavaComparison {
         artifact.put("payloadSize", size);
         artifact.put("concurrency", concurrency);
         artifact.put("peakInFlight", startedStreams);
+        artifact.set("metrics", JSON.valueToTree(inflight.metrics()));
         artifact.put("sendHwmBytes", sendHwmBytes);
         artifact.put("warmupSeconds", warmup);
         artifact.put("durationSeconds", duration);
