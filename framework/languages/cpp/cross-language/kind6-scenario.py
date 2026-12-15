@@ -110,6 +110,9 @@ def decode_wire(raw, transport):
     cursor = 0
     frames = []
     held = None
+    # Core alternates its reliable and unreliable queues, not packet names: a
+    # control frame (server heartbeat ping, echo reply) takes a reliable turn too.
+    queue_order = []
 
     def raw_at(position):
         return next(raw_offset + position - start for start, end, raw_offset in locations
@@ -132,8 +135,15 @@ def decode_wire(raw, transport):
             # Kind 3 with an empty name is the reply to the fixture's echo request.
             if kind not in CONTROL_FRAME_KINDS and (kind != 3 or name):
                 raise ValueError(f"unexpected control frame: kind {kind}, name {name!r}")
+            if held is not None and queue_order[-1:] != ["END"]:
+                queue_order.append("R")
             continue
         value = unpack_value(json.loads(data[payload_at:cursor])["value"])
+        if value["stream"] == "END" or (held is None and value != packet("R", 0)):
+            if held is not None and queue_order[-1:] != ["END"]:
+                queue_order.append("END")
+        else:
+            queue_order.append("U" if kind == 6 else "R")
         if value == packet("R", 0):
             if held is not None:
                 raise ValueError("repeated R/0")
@@ -144,7 +154,7 @@ def decode_wire(raw, transport):
                            generation=generation, body_bytes=header_size + payload_size))
     if held is None:
         raise ValueError("R/0 absent from the wire")
-    return frames, held
+    return frames, held, "".join(item for item in queue_order if item != "END")
 
 
 def prove_barrier(trace, blocked, blocked_at, send_queue, first_submit, last_submit,
@@ -377,12 +387,13 @@ async def scenario(server_lang, connector_lang, transport, cell):
         await asyncio.wait_for(asyncio.gather(upstream, downstream), TIMEOUT)
         capture.seek(0)
         raw = capture.read()
-        frames, held = decode_wire(raw, transport)
+        frames, held, queue_order = decode_wire(raw, transport)
         barrier = prove_barrier(list(writes(observation)), blocked, blocked_at, send_queue,
                                 times[0], times[-1], release, held, len(raw), len(reliable) - 1)
         return dict(run=env["XLANG_RUN"], sha=env["XLANG_SHA"], server=server_lang,
                     connector=connector_lang, transport=transport, submitted=offered,
                     reliable_submitted=reliable, barrier=barrier, wire=frames,
+                    queue_order=queue_order,
                     received=client.received,
                     connector_errors=[error for _, error in client.errors],
                     connector_close_reasons=client.closed,

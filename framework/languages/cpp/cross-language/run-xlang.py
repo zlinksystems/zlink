@@ -95,11 +95,18 @@ def check_evidence(doc, run_id, sha, server, connector, transport):
     if sorted(actual, key=lambda item: item["channel"]) != expected:
         raise ValueError("unreliable latest value, count or payload mismatch")
 
-    # R/0 was selected before the burst. Allow either initial queue after it.
-    # With five reliable frames still queued, both queues must alternate until
-    # the third unreliable frame is sent. The remaining reliable frames drain.
-    order = "".join(value["stream"] for value in readable[:-1])
-    if order not in {"RURURURRR", "RRURURURR"}:
+    # R/0 was selected before the burst; either queue may come next. While both
+    # queues hold data the engine takes one from each in turn, so from there to
+    # the last unreliable frame no queue appears twice in a row. Every frame on
+    # the reliable queue counts, including control frames such as a server
+    # heartbeat ping that the probe list above leaves out.
+    order = doc["queue_order"]
+    if (not order.startswith("R")
+            or order.count("U") != len(CHANNELS)
+            or order.count("R") < len(reliable)):
+        raise ValueError(f"queue order does not hold R/0, the probes and the burst: {order}")
+    window = order[1:order.rindex("U") + 1]
+    if any(left == right for left, right in zip(window, window[1:])):
         raise ValueError(f"Core did not alternate the two nonempty queues: {order}")
 
     if doc.get("received") != readable:

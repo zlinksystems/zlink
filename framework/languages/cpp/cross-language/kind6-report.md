@@ -47,6 +47,8 @@ Java와 C++은 시험 전용 Gradle·CMake 설정으로 드라이버를 빌드�
    kind 6, unbound generation 0이며 STREAM body가 890바이트 이하여야 한다.
 5. 신뢰 6건의 FIFO와 비신뢰 채널별 마지막 값 한 건을 확인한다. 두 큐에 데이터가
    남아 있는 동안 전송이 교대해야 한다. 처음 선택한 큐의 두 경우를 모두 허용한다.
+   교대는 packet 이름이 아니라 큐 단위로 판정한다. 서버 heartbeat ping 같은 control
+   frame도 신뢰 큐의 한 차례로 센다(`evidence.json`의 `queue_order`).
    신뢰 `END`와 마지막 nonce 응답까지 확인한 뒤 공개 API로 닫는다. 종료까지
    수집한 connector 콜백의 순서·개수·payload는 wire 캡처와 같아야 한다.
 
