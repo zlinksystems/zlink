@@ -12,6 +12,7 @@
 #include "runtime/host/app_internal.hpp"
 #include "runtime/host/bound_session_bind.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/stateful_object_runtime.hpp"
 #include "runtime/stateful/stream_session_registry.hpp"
@@ -472,13 +473,14 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     const auto valid_frame =
       streams.encode_frame (header, zlink::message_t::from (payload)).value ();
     auto frame_bytes = std::span<const std::uint8_t> (valid_frame);
-    const auto canonical_head = [&] (const nlohmann::json &sample) {
-        const auto name = sample.at ("name").get<std::string> ();
-        const auto channel = name == "reliable"
-                               ? std::optional<std::uint8_t>{}
-                               : std::optional<std::uint8_t>{static_cast<std::uint8_t> (
-                                   name == "unreliableChannel0" ? 0 : 255)};
-        const protocol::bound_session_send_t send{{"actor-a", 1, source_rid, 2, 3, 4}, 5, channel};
+    const auto canonical_send = [&] (const nlohmann::json &sample) {
+        const auto bytes = golden_head (sample);
+        service::v1::ServiceRecord record;
+        assert (protocol::parse_service_record_head (bytes, record));
+        assert (record.has_bound_session_send ());
+        return protocol::read_bound_session_send (record.bound_session_send ());
+    };
+    const auto encode_head = [&] (const protocol::bound_session_send_t &send) {
         const auto application =
           protocol::application_payload_t::from_parts ({zlink::message_t::from (frame_bytes)});
         const auto body = protocol::encode_service_payload_frame (application);
@@ -510,7 +512,7 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
         const auto name = sample.at ("name").get<std::string> ();
         const bool canonical =
           name == "reliable" || name == "unreliableChannel0" || name == "unreliableChannel255";
-        const auto head = canonical ? canonical_head (sample) : golden_head (sample);
+        const auto head = canonical ? encode_head (canonical_send (sample)) : golden_head (sample);
         const auto ingress = send_frame (head);
         if (!valid) {
             assert (ingress == mesh::raw_mesh_pump_result_t::protocol_error);
@@ -535,7 +537,8 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     if (compression) {
         const auto &canonical = golden.at ("canonical");
         for (const bool unreliable : {false, true}) {
-            const auto ingress = send_frame (canonical_head (canonical.at (unreliable ? 1 : 0)));
+            const auto ingress =
+              send_frame (encode_head (canonical_send (canonical.at (unreliable ? 1 : 0))));
             const auto dispatched = await_task (target->dispatch_ready (discard));
             acknowledge_delivery (clock::now () + 5s);
             const auto drops = observed->snapshot ().size ();
@@ -550,7 +553,8 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     }
     if (fixture_name == "frameCount") {
         const auto reject_frame = [&] (const nlohmann::json &sample, bool extra_body_part = false) {
-            const auto ingress = send_frame (canonical_head (sample), extra_body_part);
+            const auto ingress =
+              send_frame (encode_head (canonical_send (sample)), extra_body_part);
             assert (ingress == mesh::raw_mesh_pump_result_t::protocol_error);
             assert (await_task (target->dispatch_ready (discard)) == 0);
             assert (!delivered);
@@ -642,11 +646,9 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
                                              stream.session_id (), updated.binding_generation,
                                              actor_ref, 11);
         attach_refusing_writer (true);
-        auto send =
-          protocol::decode_bound_session_send (golden_head (golden.at ("canonical").at (2)));
+        auto send = canonical_send (golden.at ("canonical").at (2));
         send.expected_binding_generation = updated.binding_generation;
-        const auto head = protocol::encode_bound_session_send (send);
-        const auto ingress = send_frame (head);
+        const auto ingress = send_frame (encode_head (send));
         const auto dispatched = await_task (target->dispatch_ready (discard));
         acknowledge_delivery (clock::now () + 5s);
         drops = observed->snapshot ();
@@ -663,7 +665,7 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
                   << '\n';
         assert (ingress == mesh::raw_mesh_pump_result_t::application);
         assert (dispatched == 0);
-        assert (delivered && protocol::encode_bound_session_send (*delivered) == head);
+        assert (delivered && *delivered == send);
         assert (drops.empty ());
         failures->rethrow_if_failed ();
         std::cerr << "runtime failure collector: empty\n";
