@@ -172,7 +172,7 @@ QUIC 서버는 Core의 `udp://` bind를 사용하고, 클라이언트는 통합 
 ```bash
 cmake -S core -B build-quic -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DZLINK_BUILD_TESTS=ON -DZLINK_WITH_QUIC_SERVER=ON -DWITH_TLS=ON \
-  -DWITH_UDP=OFF -DENABLE_LTO=OFF -DZLINK_QUIC_OPENSSL_ROOT="$quic_openssl"
+  -DENABLE_LTO=OFF -DZLINK_QUIC_OPENSSL_ROOT="$quic_openssl"
 cmake --build build-quic -j4 --target stream_quic_bench
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost \
   -addext 'subjectAltName=DNS:localhost' -keyout key.pem -out cert.pem

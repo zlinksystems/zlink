@@ -55,7 +55,7 @@ const { ZLinkNodeBackendAdapterFactory } = require(
 
 function hasQuicServer() {
   // Core has() does not expose QUIC. A TLS-configured UDP bind requires QUIC;
-  // Core without UDP reports NotSupported, and legacy UDP requires a separate key.
+  // Core without QUIC reports NotSupported.
   const certs = resolve(__dirname, '../../../../../core/tests/certs/gen');
   const context = zlink.createContext();
   try {

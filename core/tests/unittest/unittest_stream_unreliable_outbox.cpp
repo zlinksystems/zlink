@@ -3,7 +3,7 @@
 //  Pins the per-connection unreliable outbox that serves
 //  zlink_stream_send_unreliable on tcp/tls/ws/wss/ipc STREAM routes (#6860):
 //  the STREAM PACKET it emits, the park/wake handshake with the raw engine,
-//  allocation-failure retention and close. Builds without WITH_UDP.
+//  allocation-failure retention and close. Builds without ZLINK_WITH_QUIC_SERVER.
 
 #include "../testutil.hpp"
 

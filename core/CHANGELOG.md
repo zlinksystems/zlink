@@ -12,6 +12,15 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+### Changed
+
+- STREAM `udp://` now uses QUIC with the MsQuic server and the ZLink QUIC client. The yojimbo transport and its client library have been removed. UDP clients from Framework 0.36.0 are incompatible with this release (#85).
+
+### Removed
+
+- The `WITH_UDP` build option. Enable the QUIC listener with `ZLINK_WITH_QUIC_SERVER=ON`.
+- The Framework 0.36.0 Core STREAM listener options `ZLINK_STREAM_OPT_UDP_PRIVATE_KEY` (`0x3503`), `ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY` (`0x3504`), `ZLINK_STREAM_OPT_UDP_PROTOCOL_ID` (`0x3505`), and `ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS` (`0x3507`). Framework validates the connect token on the first reliable authentication request.
+
 ## [1.31.0]
 
 ### Added

@@ -22,6 +22,9 @@
 - `core` 계약과 `bindings` 계약을 직접 바꾸지 않고, 그 위에서 별도 라이브러리
   또는 패키지로 발전할 수 있는 구조를 잡는다.
 
+`udp://`에 연결하는 STREAM client는 QUIC을 사용합니다. Client는 첫 신뢰 인증
+요청에 접속 토큰을 담습니다.
+
 문서 진입점:
 
 - [ZLink Framework 문서](doc/README.ko.md) — 전체 진입점

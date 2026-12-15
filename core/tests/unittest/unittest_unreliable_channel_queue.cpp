@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 //  Pins the transport-neutral latest-per-channel unreliable queue (#6860).
-//  It builds without WITH_UDP: the queue must not depend on UDP-only headers.
+//  It builds without ZLINK_WITH_QUIC_SERVER: the queue must not depend on UDP-only headers.
 
 #include "../testutil.hpp"
 

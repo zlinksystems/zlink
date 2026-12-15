@@ -4,7 +4,7 @@
 //  ipc, tls, ws and wss connections queue one latest message per channel and
 //  send it as an ordinary STREAM PACKET (u16 header_size | u32 body_size |
 //  header | body), without the 10-byte unreliable prefix. Builds without
-//  WITH_UDP.
+//  ZLINK_WITH_QUIC_SERVER.
 
 #include "testutil.hpp"
 #include "testutil_unity.hpp"

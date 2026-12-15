@@ -409,7 +409,7 @@ int zlink::stream_t::decode_packet_bytes (uint32_t source_rid_,
     const size_t payload_size = raw_->size ();
     size_t offset = start_offset_;
     *next_offset_out_ = start_offset_;
-#if defined(ZLINK_HAVE_UDP) || defined(ZLINK_WITH_QUIC_SERVER)
+#ifdef ZLINK_WITH_QUIC_SERVER
     const auto udp_info = raw_->stream_udp_message_info ();
     if (udp_info.unreliable && (state.stage != pipe_t::stream_packet_state_t::prefix_stage
                                 || state.prefix_used != 0)) {
@@ -541,7 +541,7 @@ int zlink::stream_t::decode_packet_bytes (uint32_t source_rid_,
                             return fail_packet (saved_errno);
                         }
 
-#if defined(ZLINK_HAVE_UDP) || defined(ZLINK_WITH_QUIC_SERVER)
+#ifdef ZLINK_WITH_QUIC_SERVER
                         if (udp_info.unreliable)
                             header_out.set_stream_udp_message_info (udp_info);
 #endif
@@ -1218,19 +1218,6 @@ int zlink::stream_t::send_unreliable (
 
 int zlink::stream_t::xsetsockopt (int option_, const void *optval_, size_t optvallen_)
 {
-    switch (option_) {
-    case ZLINK_INTERNAL_OPT_STREAM_UDP_PRIVATE_KEY:
-    case ZLINK_INTERNAL_OPT_STREAM_UDP_PREVIOUS_PRIVATE_KEY:
-    case ZLINK_INTERNAL_OPT_STREAM_UDP_PROTOCOL_ID:
-    case ZLINK_INTERNAL_OPT_STREAM_UDP_PUBLIC_ADDRESS:
-        if (socket_has_endpoint_history ()) {
-            errno = EBUSY;
-            return -1;
-        }
-        return options.setsockopt (option_, optval_, optvallen_);
-    default:
-        break;
-    }
     if (option_ == ZLINK_INTERNAL_OPT_STREAM_NOTIFY
         || option_ == ZLINK_INTERNAL_OPT_STREAM_RECV_MODE
 #ifdef ZLINK_WITH_QUIC_SERVER

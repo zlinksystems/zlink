@@ -41,7 +41,6 @@ mkdir -p -- "$1" "$2"
 build=$(realpath "$1")
 package=$(realpath "$2")
 
-# Match the Unity UDP client's Android API floor (core/udp/unity/native/build_android.sh:12).
 api=26
 export ANDROID_NDK_ROOT="$ndk"
 openssl_builder="$source_dir/build-openssl-linux.sh"

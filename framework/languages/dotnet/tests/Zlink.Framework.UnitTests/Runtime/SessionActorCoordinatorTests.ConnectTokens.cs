@@ -75,7 +75,7 @@ public sealed partial class SessionActorCoordinatorTests
         retryAdmission.Release();
     }
 
-    // Offsets in the 2048-byte netcode token (core/udp/external/yojimbo/netcode/netcode.c:2278 layout).
+    // Offsets in the 2048-byte netcode token (core/connect-token/src/netcode_token.c layout).
     // 21 create_timestamp, 1085 timeout_seconds, 1164 and 2047 padding are not covered by the AEAD tag.
     [Theory]
     [InlineData(21)]

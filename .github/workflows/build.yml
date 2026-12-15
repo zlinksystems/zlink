@@ -182,15 +182,6 @@ jobs:
           # Reset it now that the guard above has judged the real outcome.
           $global:LASTEXITCODE = 0
 
-      - name: Build and stage the UDP client
-        shell: pwsh
-        run: |
-          cmake -S core/udp/unity/native -B build-win-x64/udp-client -G "Visual Studio 17 2022" -A x64
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build build-win-x64/udp-client --config Release --target zlink_udp_client --parallel
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --install build-win-x64/udp-client --config Release --prefix core/dist/windows-x64
-
       # libzlink-static compiles its own sources directly on MSVC (see
       # core/CMakeLists.txt's MSVC branch), not through the shared OBJECT
       # library Linux/macOS use, and already has
@@ -643,7 +634,7 @@ jobs:
           test "$(lipo -archs "$prefix/lib/libcrypto.3.dylib")" = "arm64"
           echo "ZLINK_ARM64_OPENSSL_ROOT=$prefix" >> "$GITHUB_ENV"
 
-      - name: Cross build libzlink and the UDP client for arm64 (not run)
+      - name: Cross build libzlink for arm64 (not run)
         run: |
           # build.sh refuses an OpenSSL whose arch is not arm64, and skips the
           # tests and the clean-consumer run (an Intel host cannot execute arm64).
@@ -659,7 +650,6 @@ jobs:
         run: |
           set -euo pipefail
           test -f core/dist/macos-arm64/lib/libzlink.a
-          test -f core/dist/macos-arm64/lib/libzlink_udp_client.dylib
           count=0
           while IFS= read -r lib; do
             archs="$(lipo -archs "$lib")"
@@ -667,8 +657,8 @@ jobs:
             [ "$archs" = "arm64" ] || { echo "::error::$lib is '$archs', expected arm64" >&2; exit 1; }
             count=$((count + 1))
           done < <(find core/dist/macos-arm64/lib -type f \( -name '*.dylib' -o -name 'libzlink.a' \))
-          # libzlink, libzlink_udp_client, libssl, libcrypto, libzlink.a
-          [ "$count" -ge 5 ] || { echo "::error::expected at least 5 arm64 libraries, found $count" >&2; exit 1; }
+          # libzlink, libssl, libcrypto, libzlink.a
+          [ "$count" -ge 4 ] || { echo "::error::expected at least 4 arm64 libraries, found $count" >&2; exit 1; }
           lipo -info core/dist/macos-arm64/libzlink.dylib
 
       # Same class of problem as build-linux's check, and the same lesson
@@ -739,51 +729,6 @@ jobs:
           path: core/dist/macos-arm64/
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
-  build-ios:
-    name: Build iOS ARM64 UDP client
-    # GitHub-hosted arm64 macOS runners have not picked up jobs since 2026-12-10 ("not acquired"); the Intel
-    # label is assigned and builds the same arm64 iOS output with Xcode 16.4. Return to macos-15 once it is assigned again.
-    runs-on: macos-15-intel
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Build, check ABI, and install the UDP client
-        run: |
-          sh core/udp/unity/native/build_ios.sh build-ios-client
-          cmake --install build-ios-client --prefix "$PWD/core/dist/ios-arm64"
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v6
-        with:
-          name: zlink-udp-client-ios-arm64
-          path: core/dist/ios-arm64/
-          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
-
-  build-android:
-    name: Build Android ARM64 UDP client
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Build, install, and check the UDP client ABI
-        run: |
-          set -euo pipefail
-          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          sh core/udp/unity/native/build_android.sh build-android-client
-          prefix="$PWD/core/dist/android-arm64"
-          cmake --install build-android-client --prefix "$prefix"
-          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" \
-            -D --defined-only -j "$prefix/lib/libzlink_udp_client.so" \
-            | LC_ALL=C sort > build-android-client/zlink_udp_client.exports
-          diff -u build-android-client/zlink_udp_client.symbols build-android-client/zlink_udp_client.exports
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v6
-        with:
-          name: zlink-udp-client-android-arm64
-          path: core/dist/android-arm64/
-          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
-
   verify:
     name: Verify Build Artifacts
     # Deliberately a different GCC major version than `build-linux` above
@@ -799,8 +744,6 @@ jobs:
       - build-linux-arm64
       - test-macos-x86_64
       - build-macos-arm64
-      - build-ios
-      - build-android
     steps:
       - uses: actions/checkout@v5
         with:
@@ -824,26 +767,12 @@ jobs:
       - name: Verify public headers
         run: |
           for platform in windows-x64 linux-x64 linux-arm64 macos-arm64; do
-            for header in zlink.h zlink_enum.h zlink_errno.h zlink_udp_client.h; do
+            for header in zlink.h zlink_enum.h zlink_errno.h; do
               test -f "artifacts/libzlink-${platform}/include/${header}" || {
                 echo "missing public header: ${platform}/include/${header}" >&2
                 exit 1
               }
             done
-          done
-
-      - name: Verify UDP client libraries
-        run: |
-          set -euo pipefail
-          test -s artifacts/libzlink-windows-x64/bin/zlink_udp_client.dll
-          test -s artifacts/libzlink-windows-x64/lib/zlink_udp_client.lib
-          test -s artifacts/libzlink-linux-x64/lib/libzlink_udp_client.so
-          test -s artifacts/libzlink-linux-arm64/lib/libzlink_udp_client.so
-          test -s artifacts/libzlink-macos-arm64/lib/libzlink_udp_client.dylib
-          test -s artifacts/zlink-udp-client-ios-arm64/lib/libzlink_udp_client.a
-          test -s artifacts/zlink-udp-client-android-arm64/lib/libzlink_udp_client.so
-          for platform in ios-arm64 android-arm64; do
-            test -s "artifacts/zlink-udp-client-${platform}/include/zlink_udp_client.h"
           done
 
       # Every archive must carry a complete `make install` prefix, not just
@@ -959,9 +888,6 @@ jobs:
               echo "- ❌ ${platform}" >> $GITHUB_STEP_SUMMARY
             fi
           done
-          for platform in ios-arm64 android-arm64; do
-            echo "- ✅ ${platform} (UDP client)" >> "$GITHUB_STEP_SUMMARY"
-          done
 
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### Checksums" >> $GITHUB_STEP_SUMMARY
@@ -1010,8 +936,6 @@ jobs:
           tar -czf libzlink-linux-x64.tar.gz libzlink-linux-x64/
           tar -czf libzlink-linux-arm64.tar.gz libzlink-linux-arm64/
           tar -czf libzlink-macos-arm64.tar.gz libzlink-macos-arm64/
-          tar -czf zlink-udp-client-ios-arm64.tar.gz zlink-udp-client-ios-arm64/
-          tar -czf zlink-udp-client-android-arm64.tar.gz zlink-udp-client-android-arm64/
           ls -lh *.zip
 
       - name: Create source tarball
@@ -1116,16 +1040,12 @@ jobs:
           | Linux x64 | `libzlink-linux-x64.zip` |
           | Linux ARM64 | `libzlink-linux-arm64.zip` |
           | macOS ARM64 (Apple Silicon) | `libzlink-macos-arm64.zip` |
-          | iOS ARM64 (UDP client) | `zlink-udp-client-ios-arm64.tar.gz` |
-          | Android ARM64 (UDP client) | `zlink-udp-client-android-arm64.tar.gz` |
 
           ### Package Contents
           Each desktop archive contains:
           - Native library (`.dll`/`.so`/`.dylib`)
-          - Core public headers and the UDP client library and header
+          - Core public headers
           - OpenSSL dependency required for TLS features
-
-          Each mobile archive contains the UDP client library and `include/zlink_udp_client.h`.
 
           ### Verification
           All builds have been tested with:
@@ -1152,8 +1072,6 @@ jobs:
             artifacts/libzlink-linux-x64.tar.gz
             artifacts/libzlink-linux-arm64.tar.gz
             artifacts/libzlink-macos-arm64.tar.gz
-            artifacts/zlink-udp-client-ios-arm64.tar.gz
-            artifacts/zlink-udp-client-android-arm64.tar.gz
             artifacts/checksums/checksums.txt
             zlink-${{ needs.read-versions.outputs.libzlink_version }}-source.tar.gz
             release-provenance.txt

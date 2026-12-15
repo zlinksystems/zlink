@@ -18,7 +18,7 @@ internal sealed class ZLinkUdpConnectTokenRegistry
         ZLinkUdpConnectTokenIssuer.MaximumLifetimeSeconds
     );
 
-    // The issuer and netcode each truncate their own clock to seconds.
+    // The token codec stores whole-second timestamps.
     private static readonly TimeSpan IssuerClockDifference = TimeSpan.FromSeconds(1);
 
     private readonly string _spotAddress;

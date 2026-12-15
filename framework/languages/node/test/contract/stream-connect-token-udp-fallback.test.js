@@ -235,7 +235,7 @@ function createFixture(t) {
       resumeAuthentication: attempt.resumeAuthentication.resolve,
       async authenticate(bytes = token, { hold = false } = {}) {
         attempt.holdAuthentication = hold;
-        // UDP authentication uses channel 0. Channel 1 carries Send only.
+        // Authentication uses the first reliable STREAM request.
         await receive({
           kind: framework.ZLinkStreamMessageKind.Request,
           flags: framework.ZLinkStreamHeaderFlags.HasRequestSeq,

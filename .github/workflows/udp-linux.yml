@@ -9,6 +9,7 @@ on:
       - "core/builds/cmake/msquic.cmake"
       - "core/third_party/msquic/**"
       - "core/quic-client/**"
+      - "core/connect-token/**"
       - "framework/languages/cpp/connector/**"
       - "framework/languages/cpp/cmake/**"
       - "framework/languages/cpp/tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_connector_quic*.cpp"
@@ -50,13 +51,9 @@ env:
 
 jobs:
   udp-ctest:
-    name: Core CTest (QUIC ${{ matrix.quic }})
+    name: Core CTest (QUIC)
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.quic == 'ON' && 60 || 20 }}
-    strategy:
-      fail-fast: false
-      matrix:
-        quic: ["OFF", "ON"]
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - name: Install dependencies
@@ -65,51 +62,37 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libssl-dev ninja-build
       - name: Read pinned OpenSSL inputs
-        if: matrix.quic == 'ON'
         shell: bash
         run: bash core/quic-client/build-openssl-linux.sh --print-inputs >> "${GITHUB_ENV}"
       - name: Resolve the static OpenSSL prefix for msquic
-        if: matrix.quic == 'ON'
         shell: bash
         run: |
           echo "QUIC_OPENSSL_PREFIX=${RUNNER_TOOL_CACHE}/udp-linux-quic-openssl-${QUIC_OPENSSL_VERSION}-${QUIC_OPENSSL_SHA256:0:12}" >> "${GITHUB_ENV}"
       - name: Cache static OpenSSL for msquic
-        if: matrix.quic == 'ON'
         id: quic-openssl
         uses: actions/cache@v5
         with:
           path: ${{ env.QUIC_OPENSSL_PREFIX }}
           key: udp-linux-quic-openssl-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.QUIC_OPENSSL_VERSION }}-${{ env.QUIC_OPENSSL_SHA256 }}
       - name: Build static OpenSSL for msquic
-        if: matrix.quic == 'ON' && steps.quic-openssl.outputs.cache-hit != 'true'
+        if: steps.quic-openssl.outputs.cache-hit != 'true'
         shell: bash
         run: bash core/quic-client/build-openssl-linux.sh
-      - name: Configure and build UDP tests
-        if: matrix.quic == 'OFF'
-        run: |
-          cmake -S core/udp -B build-udp -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-udp --parallel 4
-      - name: Run UDP tests
-        if: matrix.quic == 'OFF'
-        run: ctest --test-dir build-udp --output-on-failure
       - name: Build and test the standalone connect-token issuer
-        if: matrix.quic == 'OFF'
         run: |
           cmake -S core/connect-token -B build-connect-token -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build-connect-token --parallel 4
           ctest --test-dir build-connect-token --no-tests=error --output-on-failure
       - name: Configure and build Core tests with QUIC
-        if: matrix.quic == 'ON'
         shell: bash
         run: |
           set -euo pipefail
           cmake -S core -B build-quic -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DENABLE_LTO=OFF -DZLINK_BUILD_TESTS=ON -DBUILD_TESTS=ON \
-            -DBUILD_BENCHMARKS=OFF -DWITH_DOCS=OFF -DWITH_UDP=OFF \
+            -DBUILD_BENCHMARKS=OFF -DWITH_DOCS=OFF \
             -DZLINK_WITH_QUIC_SERVER=ON -DZLINK_QUIC_OPENSSL_ROOT="${QUIC_OPENSSL_PREFIX}"
           cmake --build build-quic --parallel 4
       - name: Run Core CTest with QUIC
-        if: matrix.quic == 'ON'
         shell: bash
         run: |
           set -euo pipefail
@@ -160,7 +143,7 @@ jobs:
         run: |
           cmake -S core -B build-quic-interop -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DENABLE_LTO=OFF -DZLINK_BUILD_TESTS=ON -DBUILD_TESTS=ON \
-            -DBUILD_BENCHMARKS=OFF -DWITH_DOCS=OFF -DWITH_UDP=OFF \
+            -DBUILD_BENCHMARKS=OFF -DWITH_DOCS=OFF \
             -DZLINK_WITH_QUIC_SERVER=ON -DZLINK_QUIC_OPENSSL_ROOT="${QUIC_OPENSSL_PREFIX}" \
             -DZLINK_QUIC_TEST_CLIENT_LIBRARY="${PWD}/build-quic-client/libzlink_quic_client.so" \
             -DZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY="${PWD}/build-quic-client/libzlink_quic_client_interop_seams.so"
@@ -444,7 +427,7 @@ jobs:
           $prefix = "$env:RUNNER_TEMP/quic-core-prefix"
           cmake -S core -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release `
             -DBUILD_SHARED=ON -DBUILD_STATIC=ON -DENABLE_LTO=OFF -DBUILD_TESTS=ON -DZLINK_BUILD_TESTS=ON `
-            -DWITH_DOCS=OFF -DWITH_UDP=OFF -DZLINK_WITH_QUIC_SERVER=ON `
+            -DWITH_DOCS=OFF -DZLINK_WITH_QUIC_SERVER=ON `
             "-DZLINK_QUIC_OPENSSL_ROOT=$env:QUIC_OPENSSL_PREFIX" `
             "-DOPENSSL_ROOT_DIR=$env:QUIC_OPENSSL_PREFIX" -DOPENSSL_USE_STATIC_LIBS=TRUE
           cmake --build $build --parallel 4 --target libzlink libzlink-static
@@ -586,7 +569,7 @@ jobs:
           $build = "$env:RUNNER_TEMP/quic-bench"
           cmake -S core -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release `
             -DBUILD_SHARED=ON -DBUILD_STATIC=ON -DENABLE_LTO=OFF -DBUILD_TESTS=ON -DZLINK_BUILD_TESTS=ON `
-            -DWITH_DOCS=OFF -DWITH_UDP=OFF -DZLINK_WITH_QUIC_SERVER=ON `
+            -DWITH_DOCS=OFF -DZLINK_WITH_QUIC_SERVER=ON `
             "-DZLINK_QUIC_OPENSSL_ROOT=$env:QUIC_OPENSSL_PREFIX" `
             "-DOPENSSL_ROOT_DIR=$env:QUIC_OPENSSL_PREFIX" -DOPENSSL_USE_STATIC_LIBS=TRUE
           cmake --build $build --parallel 4 --target stream_quic_bench

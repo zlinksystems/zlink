@@ -379,7 +379,6 @@
         <Compile Include="Runtime/StreamSessionForcedCleanupTests.ConnectTokens.cs"/>
         <Compile Include="Runtime/UdpConnectTokenIssuerTests.cs"/>
         <Compile Include="Runtime/NativeIssuerTestLibrary.cs"/>
-        <Compile Include="Runtime/UdpConnectTokenIssuerTests.DirectUdp.cs"/>
         <Compile Include="Runtime/StreamDisconnectProgressTests.cs"/>
         <Compile Include="Runtime/StreamFlowEndToEndTests.cs"/>
         <Compile Include="Runtime/StreamRequestRoundTripLatencyTests.cs"/>
