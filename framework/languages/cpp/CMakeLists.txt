@@ -4052,6 +4052,21 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       TIMEOUT 30
       PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
   endif()
+  if(ZLINK_STREAM_CONNECTOR_WITH_QUIC AND TARGET zlink::udp_issuer)
+    set(stream_quic_test_command test_cpp_framework_stream_connect_tokens quic_shared_record)
+    set(stream_quic_test_options ENVIRONMENT ${zlink_udp_issuer_test_environment})
+  else()
+    set(stream_quic_test_command "${CMAKE_COMMAND}" -E echo
+      "SKIP: requires ZLINK_STREAM_CONNECTOR_WITH_QUIC and the UDP issuer package")
+    set(stream_quic_test_options PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
+  endif()
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_stream_connect_tokens_quic_shared_record
+    COMMAND ${stream_quic_test_command}
+    LABELS "framework-integration;stream;stream-session"
+    TIER contract
+    TIMEOUT 30
+    ${stream_quic_test_options})
   add_zlink_framework_test(
     test_cpp_framework_stream_framework
     tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_framework.cpp

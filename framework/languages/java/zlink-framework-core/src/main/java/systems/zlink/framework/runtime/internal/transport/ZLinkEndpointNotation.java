@@ -103,6 +103,10 @@ public final class ZLinkEndpointNotation {
         return result.toString();
     }
 
+    public static boolean isUdpEndpoint(String endpoint) {
+        return endpoint.regionMatches(true, 0, "udp://", 0, "udp://".length());
+    }
+
     /**
      * Wraps {@code host} in "[...]" when it is an unbracketed IPv6-shaped literal (contains ':'),
      * otherwise returns it unchanged. Zone ids travel inside the brackets untouched. Shared by

@@ -301,9 +301,9 @@ public sealed partial class StreamSessionForcedCleanupTests
     [Theory]
     [InlineData("tls://127.0.0.1:4001")]
     [InlineData("wss://127.0.0.1:4001/game")]
-    public void Udp_configures_existing_token_options_before_bind(string fallback)
+    public void Udp_configures_tls_before_both_binds(string fallback)
     {
-        var registration = UdpRegistration(fallback, out var tokens);
+        var registration = UdpRegistration(fallback, out _);
         ZLinkFrameworkRegistrationValidator.Validate(registration);
         var udp = new FakeUdpStream();
         var socket = new TestStreamSocket { Udp = udp };
@@ -314,9 +314,8 @@ public sealed partial class StreamSessionForcedCleanupTests
             registration.NetworkOptions
         );
 
-        Assert.Same(tokens, udp.Tokens);
         Assert.Equal("udp://127.0.0.1:4000", bound);
-        Assert.Equal(["configure", bound, fallback], udp.BindOperations);
+        Assert.Equal(["tls:certificate.pem:key.pem:True", bound, fallback], udp.BindOperations);
     }
 
     [Theory]
@@ -365,6 +364,70 @@ public sealed partial class StreamSessionForcedCleanupTests
             ZLinkFrameworkRegistrationValidator.Validate(registration)
         );
         Assert.Contains("requires a UDP bind endpoint to configure fallback", failure.Message);
+    }
+
+    [SkippableTheory]
+    [InlineData("tls")]
+    [InlineData("udp")]
+    public async Task Secure_stream_bind_without_tls_settings_uses_the_native_bind_error(
+        string scheme
+    )
+    {
+        Skip.If(
+            scheme == "udp" && Environment.GetEnvironmentVariable("ZLINK_STREAM_QUIC_TEST") != "1",
+            "Set ZLINK_STREAM_QUIC_TEST=1 with the QUIC Core library."
+        );
+
+        var registration = UdpRegistration(scheme == "udp" ? "tls://127.0.0.1:4001" : null, out _);
+        var stream = registration.StreamNodes["udp"];
+        stream.BindEndpoint = $"{scheme}://127.0.0.1:0";
+        stream.TlsServer = null;
+
+        ZLinkFrameworkRegistrationValidator.Validate(registration);
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var socket = new ZLinkBackendStreamSocketWrapper(
+            context.CreateStreamSocket(),
+            null!,
+            new ZLinkMeshCompletionTable(),
+            ownsNode: false
+        );
+        var failure = Assert.Throws<ZlinkBindException>(() =>
+            ZLinkStreamRuntimeManager.BindEndpoints(socket, stream, registration.NetworkOptions)
+        );
+        Assert.Equal(ZlinkBindException.ErrorCode.InvalidArgument, failure.Result);
+        Assert.Equal(22, failure.NativeErrno);
+    }
+
+    [Fact]
+    public async Task Wss_without_tls_settings_reports_the_error_on_accept()
+    {
+        var registration = UdpRegistration(null, out _);
+        var stream = registration.StreamNodes["udp"];
+        stream.BindEndpoint = "wss://127.0.0.1:0/game";
+        stream.TlsServer = null;
+
+        ZLinkFrameworkRegistrationValidator.Validate(registration);
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        var raw = context.CreateStreamSocket();
+        await using var socket = new ZLinkBackendStreamSocketWrapper(
+            raw,
+            null!,
+            new ZLinkMeshCompletionTable(),
+            ownsNode: false
+        );
+        using var monitor = raw.MonitorOpen(SocketEvent.AcceptFailed);
+        using var poller = Systems.Zlink.Zlink.CreatePoller();
+        poller.Add(monitor, PollEventFlags.PollIn, 0);
+        var endpoint = new Uri(
+            ZLinkStreamRuntimeManager.BindEndpoints(socket, stream, registration.NetworkOptions)
+        );
+
+        using var client = new TcpClient();
+        await client.ConnectAsync(endpoint.Host, endpoint.Port);
+        Assert.Equal(1, poller.Wait(new PollEvent[1], TimeSpan.FromSeconds(5)));
+        var failure = Assert.IsType<MonitorEvent>(monitor.Recv(RecvFlags.DontWait));
+        Assert.Equal(MonitorEventType.AcceptFailed, failure.Event);
+        Assert.Equal(22UL, failure.Value);
     }
 
     [Fact]
@@ -869,6 +932,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         var registration = new ZLinkFrameworkRegistration();
         var stream = new ZLinkFrameworkOptionsBuilder(registration).AddStreamNode("udp");
         stream.Bind("udp://127.0.0.1:4000").AddSession<DrainRaceSession>();
+        stream.SetTlsServer("certificate.pem", "key.pem", true);
         if (fallback is not null)
             stream.SetFallbackEndpoint(fallback);
         stream.AuthenticationPacketName = "Login";
@@ -944,7 +1008,6 @@ public sealed partial class StreamSessionForcedCleanupTests
             ushort? Slot
         )> Submissions { get; } = [];
         public List<string> BindOperations { get; } = [];
-        public ZLinkConnectTokenVerificationOptions? Tokens { get; set; }
         public bool Supported { get; init; } = true;
         public ZlinkSubmitException? SubmitFailure { get; init; }
         public int SubmitCount { get; private set; }
@@ -4722,13 +4785,6 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         public void Bind(string endpoint) => Udp?.BindOperations.Add(endpoint);
 
-        public void ConfigureUdp(ZLinkConnectTokenVerificationOptions options)
-        {
-            var udp = Assert.IsType<FakeUdpStream>(Udp);
-            udp.Tokens = options;
-            udp.BindOperations.Add("configure");
-        }
-
         public bool TrySendUnreliable(
             RoutingId routingId,
             byte channel,
@@ -4737,7 +4793,8 @@ public sealed partial class StreamSessionForcedCleanupTests
             ReadOnlySpan<byte> body
         ) => Udp?.TrySubmit(routingId, channel, bindingGeneration, headerLength, body) ?? false;
 
-        public void SetTlsServer(string certPath, string keyPath, bool requireClientCert) { }
+        public void SetTlsServer(string certPath, string keyPath, bool requireClientCert) =>
+            Udp?.BindOperations.Add($"tls:{certPath}:{keyPath}:{requireClientCert}");
 
         internal IZLinkBackendSocketPoller? ReceivePollerOverride { get; init; }
 

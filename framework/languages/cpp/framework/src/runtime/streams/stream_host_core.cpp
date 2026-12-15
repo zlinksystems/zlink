@@ -356,7 +356,8 @@ void stream_host_service_t::listener_t::run_core_stream ()
         _core_socket->options ().max_message_size (
           zlink::byte_size_t::bytes (_stream.max_message_size > 0 ? _stream.max_message_size : -1));
         _core_socket->options ().recv_mode (zlink::stream_recv_mode_t::packet);
-        if (stream_host_detail::stream_uses_tls (_endpoint)) {
+        if (stream_host_detail::stream_uses_tls (_endpoint)
+            || stream_host_detail::stream_uses_udp (_endpoint)) {
             if (_stream.tls_certificate_file.empty () || _stream.tls_private_key_file.empty ())
                 throw framework_exception_t (
                   framework_error_kind_t::protocol_error,
@@ -364,14 +365,6 @@ void stream_host_service_t::listener_t::run_core_stream ()
             _core_socket->set_tls_server (_stream.tls_certificate_file,
                                           _stream.tls_private_key_file,
                                           _stream.tls_require_client_certificate);
-        }
-        if (stream_host_detail::stream_uses_udp (_endpoint)) {
-            const auto &options = _stream.authentication.connect_token_verification;
-            _core_socket->options ().udp_server_settings (
-              std::span<const std::uint8_t, 32> (options.key.data (), options.key.size ()),
-              options.previous_key ? std::span<const std::uint8_t> (*options.previous_key)
-                                   : std::span<const std::uint8_t>{},
-              *options.protocol_id, options.spot_address);
         }
         _core_monitor = std::make_unique<zlink::socket_monitor_t> (_core_socket->monitor_open (
           zlink::monitor_event::disconnected | zlink::monitor_event::connection_ready));

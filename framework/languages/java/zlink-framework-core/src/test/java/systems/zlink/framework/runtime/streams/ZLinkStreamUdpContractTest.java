@@ -49,10 +49,16 @@ class ZLinkStreamUdpContractTest {
     }
 
     @Test
-    void udpFallbackRequiresTlsServerConfiguration() {
+    void onlyUdpRegistrationRequiresTlsServerConfiguration() {
         for (String fallback : new String[] {"tls://host:443", "wss://host:443/game"}) {
             var options = node("udp://127.0.0.1:0", fallback, true, false);
-            assertThrows(ZLinkConfigurationException.class, options::validate);
+            var failure = assertThrows(ZLinkConfigurationException.class, options::validate);
+            assertEquals(
+                    "STREAM TLS endpoint requires certificate and private key",
+                    failure.getMessage());
+        }
+        for (String endpoint : new String[] {"tls://127.0.0.1:0", "wss://127.0.0.1:0/game"}) {
+            assertDoesNotThrow(() -> node(endpoint, null, false, false).validate());
         }
     }
 

@@ -2,11 +2,14 @@ package systems.zlink.framework.runtime.binding;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
@@ -34,11 +37,14 @@ import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 import systems.zlink.runtime.framework.FrameworkStreamOperations;
 
+import java.io.File;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.EnumSet;
@@ -409,7 +415,6 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                     }
                                 });
                 var payload = Message.from("payload")) {
-            stream.configureUdp(new byte[32], null, 1, "127.0.0.1:54321");
             ZLinkJavaStreamSocketUnreliableRouteTest.ready(stream, rid, "udp://127.0.0.1:1");
             var header = streamHeader(ZLinkStreamMessageKind.SEND, "push").withActorSlot(7);
             var reliable = stream.sendAsync(rid, header, List.of(payload));
@@ -495,7 +500,6 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                         }),
                                 new ZLinkStateLane(),
                                 admission)) {
-            stream.configureUdp(new byte[32], null, 1, "127.0.0.1:54321");
             ZLinkJavaStreamSocketUnreliableRouteTest.ready(stream, rid, "udp://127.0.0.1:1");
             for (var input : List.of(header, header.withActorSlot(7))) {
                 try (var frame = Message.from(ZLinkStreamFrameCodec.encode(input, payload))) {
@@ -559,34 +563,105 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
     }
 
     @Test
-    void metadataLookupFailurePropagates() throws Exception {
-        try (var context = Zlink.createContext();
+    void metadataLookupFailurePropagates(@TempDir Path directory) throws Exception {
+        assumeTrue(
+                "Linux".equals(System.getProperty("os.name")),
+                "The native metadata failure shim uses Linux ELF symbol interposition");
+        String searchPath = System.getenv("PATH");
+        assumeTrue(
+                searchPath != null
+                        && Arrays.stream(searchPath.split(File.pathSeparator))
+                                .map(entry -> Path.of(entry, "cc"))
+                                .anyMatch(
+                                        path ->
+                                                Files.isRegularFile(path)
+                                                        && Files.isExecutable(path)),
+                "The native metadata failure shim requires cc on PATH");
+        String libraryPath = System.getenv("ZLINK_LIBRARY_PATH");
+        Path core;
+        if (libraryPath != null && !libraryPath.isBlank()) {
+            core = Path.of(libraryPath).toAbsolutePath();
+            assumeTrue(
+                    Files.isRegularFile(core) && Files.isReadable(core),
+                    () -> "ZLINK_LIBRARY_PATH must name a readable Core library: " + core);
+        } else {
+            String arch =
+                    switch (System.getProperty("os.arch")) {
+                        case "amd64" -> "x86_64";
+                        case "arm64" -> "aarch64";
+                        default -> System.getProperty("os.arch");
+                    };
+            String libraryResource = "/native/linux-" + arch + "/libzlink.so";
+            core = directory.resolve("libzlink.so.0");
+            try (var resource = Zlink.class.getResourceAsStream(libraryResource)) {
+                assumeTrue(
+                        resource != null,
+                        () ->
+                                "Set ZLINK_LIBRARY_PATH or provide the bundled Core "
+                                        + libraryResource);
+                Files.copy(resource, core);
+            }
+        }
+        Path source = directory.resolve("stream_metadata_failure.c");
+        try (var resource = getClass().getResourceAsStream("stream_metadata_failure.c")) {
+            assertNotNull(resource, "Missing stream_metadata_failure.c test fixture");
+            Files.copy(resource, source);
+        }
+        Path shim = directory.resolve("stream_metadata_failure.so");
+        runMetadataProbe(
+                new ProcessBuilder(
+                        "cc",
+                        "-shared",
+                        "-fPIC",
+                        "-I../../../../core/include",
+                        "-o",
+                        shim.toString(),
+                        source.toString(),
+                        "-Wl,--no-as-needed",
+                        core.toString(),
+                        "-Wl,-rpath," + core.getParent(),
+                        "-ldl"),
+                directory.resolve("compile.log"));
+        var probe =
+                new ProcessBuilder(
+                        Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                        "--enable-native-access=ALL-UNNAMED",
+                        "-cp",
+                        System.getProperty("java.class.path"),
+                        MetadataLookupProbe.class.getName());
+        probe.environment().put("ZLINK_LIBRARY_PATH", shim.toString());
+        runMetadataProbe(probe, directory.resolve("probe.log"));
+    }
+
+    private static void runMetadataProbe(ProcessBuilder command, Path output) throws Exception {
+        var process = command.redirectErrorStream(true).redirectOutput(output.toFile()).start();
+        try {
+            assertTrue(process.waitFor(30, TimeUnit.SECONDS), () -> command.command().getFirst());
+            assertEquals(0, process.exitValue(), Files.readString(output));
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+                process.waitFor();
+            }
+        }
+    }
+
+    public static final class MetadataLookupProbe {
+        public static void main(String[] args) throws Exception {
+            try (var context = Zlink.createContext()) {
                 var raw = context.createStreamSocket();
-                var stream =
-                        new ZLinkJavaStreamSocket(
-                                udpSocket(
-                                        raw,
-                                        () -> {
-                                            throw new ZlinkConfigException(
-                                                    ConfigResult.INVALID_ARGUMENT, 22);
-                                        }),
-                                null)) {
-            stream.configureUdp(new byte[32], null, 1, "127.0.0.1:54321");
-            raw.bind("tcp://127.0.0.1:0");
-            var endpoint = java.net.URI.create(raw.options().lastEndpoint());
-            try (var client = new java.net.Socket(endpoint.getHost(), endpoint.getPort());
-                    var poller = Zlink.createPoller()) {
-                poller.add(raw, 0, systems.zlink.contracts.eventing.PollEventFlags.POLLIN);
-                var header = streamHeader(ZLinkStreamMessageKind.SEND, "push");
-                client.getOutputStream()
-                        .write(ZLinkStreamFrameCodec.encode(header, new byte[] {42}));
-                assertTrue(
-                        poller.wait(
-                                        new systems.zlink.contracts.eventing.PollEvents(1),
-                                        Duration.ofSeconds(5))
-                                > 0);
-                var failure = assertThrows(ZlinkConfigException.class, stream::recv);
-                assertEquals(ConfigResult.INVALID_ARGUMENT, failure.getResult());
+                try (var stream = new ZLinkJavaStreamSocket(raw, null)) {
+                    stream.bind("udp://127.0.0.1:0");
+                    var endpoint = URI.create(raw.options().lastEndpoint());
+                    try (var client = new Socket(endpoint.getHost(), endpoint.getPort())) {
+                        var header = streamHeader(ZLinkStreamMessageKind.SEND, "push");
+                        client.getOutputStream()
+                                .write(ZLinkStreamFrameCodec.encode(header, new byte[] {42}));
+                        assertTrue(stream.waitForReadable(Duration.ofSeconds(5)));
+                        var failure = assertThrows(ZlinkConfigException.class, stream::recv);
+                        assertEquals(ConfigResult.INVALID_ARGUMENT, failure.getResult());
+                    }
+                }
             }
         }
     }
@@ -610,8 +685,6 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                         new Class<?>[] {StreamSocket.class},
                         (proxy, method, args) -> {
                             switch (method.getName()) {
-                                case "configureUdp":
-                                    return null;
                                 case "sendUnreliable":
                                     throw new AssertionError("Expected a frame slice");
                                 case "udpMessageInfo":

@@ -224,11 +224,7 @@ public final class StreamNodeRegistration {
     }
 
     boolean bindsUdp() {
-        return bindEndpoints.stream().anyMatch(StreamNodeRegistration::isUdpEndpoint);
-    }
-
-    static boolean isUdpEndpoint(String endpoint) {
-        return endpoint.regionMatches(true, 0, "udp://", 0, "udp://".length());
+        return bindEndpoints.stream().anyMatch(ZLinkEndpointNotation::isUdpEndpoint);
     }
 
     public Class<? extends ZLinkSession> sessionType() {
@@ -358,7 +354,8 @@ public final class StreamNodeRegistration {
             return;
         }
         for (String endpoint : bindEndpoints) {
-            if (isUdpEndpoint(endpoint) && !validEndpoint(endpoint, 0, true)) {
+            if (ZLinkEndpointNotation.isUdpEndpoint(endpoint)
+                    && !validEndpoint(endpoint, 0, true)) {
                 throw new ZLinkConfigurationException(
                         "STREAM UDP bind requires a host and port: " + name);
             }
@@ -375,7 +372,7 @@ public final class StreamNodeRegistration {
         }
         if (tlsServer == null) {
             throw new ZLinkConfigurationException(
-                    "STREAM UDP fallback requires TLS server settings: " + name);
+                    "STREAM TLS endpoint requires certificate and private key");
         }
         if (connectTokenVerification == null || !connectTokenVerification.enabled()) {
             throw new ZLinkConfigurationException(
