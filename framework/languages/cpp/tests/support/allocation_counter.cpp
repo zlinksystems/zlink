@@ -10,11 +10,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <dbghelp.h>
-#if defined(_MSC_VER)
-// Every test target that compiles this file needs the symbol API it calls.
-#pragma comment(lib, "dbghelp.lib")
-#endif
 #elif defined(__linux__) || defined(__APPLE__)
 #include <execinfo.h>
 #endif
@@ -39,27 +34,13 @@ namespace
 {
 std::mutex process_allocation_mutex;
 std::span<std::size_t> process_allocation_sizes;
-std::span<allocation_event_t> process_allocation_events;
-
-void capture_stack (allocation_event_t &event) noexcept
-{
-#if defined(_WIN32)
-    event.stack_depth = CaptureStackBackTrace (0, static_cast<DWORD> (event.stack.size ()),
-                                               event.stack.data (), nullptr);
-#elif defined(__linux__) || defined(__APPLE__)
-    event.stack_depth = static_cast<std::size_t> (
-      backtrace (event.stack.data (), static_cast<int> (event.stack.size ())));
-#endif
-}
 }
 
-process_allocation_scope_t::process_allocation_scope_t (std::span<std::size_t> sizes,
-                                                        std::span<allocation_event_t> events)
+process_allocation_scope_t::process_allocation_scope_t (std::span<std::size_t> sizes)
 {
     const std::lock_guard lock (process_allocation_mutex);
     process_allocation_count.store (0, std::memory_order_relaxed);
     process_allocation_sizes = sizes;
-    process_allocation_events = events;
     tracking_process_allocations.store (true, std::memory_order_relaxed);
 }
 
@@ -68,7 +49,6 @@ process_allocation_scope_t::~process_allocation_scope_t ()
     const std::lock_guard lock (process_allocation_mutex);
     tracking_process_allocations.store (false, std::memory_order_relaxed);
     process_allocation_sizes = {};
-    process_allocation_events = {};
 }
 
 void record_allocation (const void *memory, std::size_t size) noexcept
@@ -79,12 +59,6 @@ void record_allocation (const void *memory, std::size_t size) noexcept
             const auto index = process_allocation_count.fetch_add (1, std::memory_order_relaxed);
             if (index < process_allocation_sizes.size ())
                 process_allocation_sizes[index] = size;
-            if (index < process_allocation_events.size ()) {
-                auto &event = process_allocation_events[index];
-                event.memory = memory;
-                event.size = size;
-                capture_stack (event);
-            }
         }
     }
     if (tracking_allocations && (tracked_allocation_size == 0 || tracked_allocation_size == size)) {
@@ -113,10 +87,6 @@ std::string describe_allocations (const allocation_event_log_t &log)
 {
     std::ostringstream output;
     output << "allocation events=" << log.count << " overflow=" << log.overflow << '\n';
-#if defined(_WIN32)
-    // Function names come from the test's PDB (public symbols for library code).
-    static const bool symbols_ready = SymInitialize (GetCurrentProcess (), nullptr, TRUE) != FALSE;
-#endif
     for (std::size_t index = 0; index != log.count; ++index) {
         const auto &event = log.events[index];
         output << '#' << index << " size=" << event.size << " memory=" << event.memory << '\n';
@@ -139,15 +109,6 @@ std::string describe_allocations (const allocation_event_log_t &log)
                             - reinterpret_cast<std::uintptr_t> (module)
                        << std::dec;
             }
-            alignas (SYMBOL_INFO) char storage[sizeof (SYMBOL_INFO) + 256]{};
-            auto *symbol = reinterpret_cast<SYMBOL_INFO *> (storage);
-            symbol->SizeOfStruct = sizeof (SYMBOL_INFO);
-            symbol->MaxNameLen = 255;
-            DWORD64 displacement = 0;
-            if (symbols_ready
-                && SymFromAddr (GetCurrentProcess (), reinterpret_cast<DWORD64> (address),
-                                &displacement, symbol))
-                output << ' ' << symbol->Name << "+0x" << std::hex << displacement << std::dec;
 #elif defined(__linux__) || defined(__APPLE__)
             if (symbols)
                 output << ' ' << symbols[frame];

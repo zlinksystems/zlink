@@ -21,13 +21,11 @@ struct allocation_event_t
     std::size_t stack_depth = 0;
 };
 
-// Records the first sizes.size() process-wide requests and counts all requests.
-// With events, it also keeps each recorded request's call stack for diagnostics.
+// Records the first sizes.size() process-wide request sizes and counts all requests.
 class process_allocation_scope_t
 {
   public:
-    explicit process_allocation_scope_t (std::span<std::size_t> sizes,
-                                         std::span<allocation_event_t> events = {});
+    explicit process_allocation_scope_t (std::span<std::size_t> sizes);
     ~process_allocation_scope_t ();
     process_allocation_scope_t (const process_allocation_scope_t &) = delete;
     process_allocation_scope_t &operator= (const process_allocation_scope_t &) = delete;

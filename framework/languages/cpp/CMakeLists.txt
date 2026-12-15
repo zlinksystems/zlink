@@ -4449,10 +4449,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_sources(test_cpp_framework_actor_header_allocations PRIVATE
     tests/support/allocation_counter.cpp)
-  # Diagnostic stacks (#55): a PDB with public symbols names library frames on MSVC.
-  if(MSVC)
-    target_link_options(test_cpp_framework_actor_header_allocations PRIVATE /DEBUG)
-  endif()
   add_zlink_framework_test(
     test_cpp_framework_envelope_allocations
     tests/Zlink.Framework.UnitTests/test_cpp_framework_envelope_allocations.cpp
