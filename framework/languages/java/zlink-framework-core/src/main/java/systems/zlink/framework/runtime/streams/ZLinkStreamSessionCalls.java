@@ -79,18 +79,41 @@ final class ZLinkStreamSessionClient implements ZLinkSessionClient {
     }
 }
 
-record ZLinkStreamSessionSendCall(
-        ZLinkStreamSessionContextState context,
-        ZLinkFrameworkMultipartView payload,
-        String packetName,
-        Map<String, String> metadata,
-        boolean compressed,
-        ZLinkStreamCodec codec,
-        ZLinkStreamCompressionCodec compressionCodec,
-        ZLinkMessageFlowTracer flow,
-        int unreliableChannel,
-        AtomicBoolean submitGate)
-        implements ZLinkSessionSendCall {
+final class ZLinkStreamSessionSendCall implements ZLinkSessionSendCall {
+    private final ZLinkStreamSessionContextState context;
+    private final ZLinkFrameworkMultipartView payload;
+    private final String packetName;
+    private Map<String, String> metadata;
+    private boolean compressed;
+    private final ZLinkStreamCodec codec;
+    private final ZLinkStreamCompressionCodec compressionCodec;
+    private final ZLinkMessageFlowTracer flow;
+    private int unreliableChannel;
+    private final AtomicBoolean submitGate;
+
+    ZLinkStreamSessionSendCall(
+            ZLinkStreamSessionContextState context,
+            ZLinkFrameworkMultipartView payload,
+            String packetName,
+            Map<String, String> metadata,
+            boolean compressed,
+            ZLinkStreamCodec codec,
+            ZLinkStreamCompressionCodec compressionCodec,
+            ZLinkMessageFlowTracer flow,
+            int unreliableChannel,
+            AtomicBoolean submitGate) {
+        this.context = context;
+        this.payload = payload;
+        this.packetName = packetName;
+        this.metadata = metadata;
+        this.compressed = compressed;
+        this.codec = codec;
+        this.compressionCodec = compressionCodec;
+        this.flow = flow;
+        this.unreliableChannel = unreliableChannel;
+        this.submitGate = submitGate;
+    }
+
     ZLinkStreamSessionSendCall(
             ZLinkStreamSessionContextState context,
             ZLinkFrameworkMultipartView payload,
@@ -112,80 +135,50 @@ record ZLinkStreamSessionSendCall(
                 new AtomicBoolean());
     }
 
+    ZLinkFrameworkMultipartView payload() {
+        return payload;
+    }
+
+    String packetName() {
+        return packetName;
+    }
+
+    ZLinkStreamCodec codec() {
+        return codec;
+    }
+
     @Override
     public ZLinkSessionSendCall metadata(String key, String value) {
         Map<String, String> next = new HashMap<>(metadata);
         next.put(key, value);
-        return new ZLinkStreamSessionSendCall(
-                context,
-                payload,
-                packetName,
-                Map.copyOf(next),
-                compressed,
-                codec,
-                compressionCodec,
-                flow,
-                unreliableChannel,
-                submitGate);
-    }
-
-    public ZLinkSessionSendCall packetName(String messageName) {
-        if (messageName == null || messageName.isBlank()) {
-            throw new IllegalArgumentException("messageName is required");
-        }
-        return new ZLinkStreamSessionSendCall(
-                context,
-                payload,
-                messageName,
-                metadata,
-                compressed,
-                codec,
-                compressionCodec,
-                flow,
-                unreliableChannel,
-                submitGate);
+        metadata = Map.copyOf(next);
+        return this;
     }
 
     @Override
     public ZLinkSessionSendCall compress() {
-        return new ZLinkStreamSessionSendCall(
-                context,
-                payload,
-                packetName,
-                metadata,
-                true,
-                codec,
-                compressionCodec,
-                flow,
-                unreliableChannel,
-                submitGate);
+        compressed = true;
+        return this;
     }
 
     @Override
     public ZLinkSessionSendCall unreliable(int channel) {
         ZLinkOneWayCalls.validateUnreliableChannel(channel);
-        return new ZLinkStreamSessionSendCall(
-                context,
-                payload,
-                packetName,
-                metadata,
-                compressed,
-                codec,
-                compressionCodec,
-                flow,
-                channel,
-                submitGate);
+        unreliableChannel = channel;
+        return this;
     }
 
     @Override
     public CompletionStage<Void> submit() {
-        if (unreliableChannel >= 0 && compressed) {
-            throw new IllegalArgumentException(
-                    "unreliable stream sends cannot request compression");
-        }
         CompletionStage<Void> duplicate = ZLinkOneWayCalls.beginOneWay(submitGate);
         if (duplicate != null) {
             return duplicate;
+        }
+        int channel = unreliableChannel;
+        if (channel >= 0 && compressed) {
+            payload.close();
+            throw new IllegalArgumentException(
+                    "unreliable stream sends cannot request compression");
         }
         try (var flowScope =
                 ZLinkFlowContext.enterCurrentOrCreate(
@@ -212,7 +205,7 @@ record ZLinkStreamSessionSendCall(
             }
             CompletionStage<Void> result;
             try {
-                result = context.sendAsync(header, parts, unreliableChannel);
+                result = context.sendAsync(header, parts, channel);
                 result.whenComplete(
                         (ignored, failure) ->
                                 ZLinkStreamSessionCallResources.close(parts, payload));
@@ -225,16 +218,35 @@ record ZLinkStreamSessionSendCall(
     }
 }
 
-record ZLinkStreamSessionReplyCall(
-        ZLinkFrameworkMultipartView payload,
-        ZLinkStreamSessionContextState context,
-        String packetName,
-        boolean compressed,
-        ZLinkStreamCodec codec,
-        ZLinkStreamCompressionCodec compressionCodec,
-        ZLinkMessageFlowTracer flow,
-        AtomicBoolean submitGate)
-        implements ZLinkSessionReplyCall {
+final class ZLinkStreamSessionReplyCall implements ZLinkSessionReplyCall {
+    private final ZLinkFrameworkMultipartView payload;
+    private final ZLinkStreamSessionContextState context;
+    private final String packetName;
+    private boolean compressed;
+    private final ZLinkStreamCodec codec;
+    private final ZLinkStreamCompressionCodec compressionCodec;
+    private final ZLinkMessageFlowTracer flow;
+    private final AtomicBoolean submitGate;
+
+    ZLinkStreamSessionReplyCall(
+            ZLinkFrameworkMultipartView payload,
+            ZLinkStreamSessionContextState context,
+            String packetName,
+            boolean compressed,
+            ZLinkStreamCodec codec,
+            ZLinkStreamCompressionCodec compressionCodec,
+            ZLinkMessageFlowTracer flow,
+            AtomicBoolean submitGate) {
+        this.payload = payload;
+        this.context = context;
+        this.packetName = packetName;
+        this.compressed = compressed;
+        this.codec = codec;
+        this.compressionCodec = compressionCodec;
+        this.flow = flow;
+        this.submitGate = submitGate;
+    }
+
     ZLinkStreamSessionReplyCall(
             ZLinkFrameworkMultipartView payload,
             ZLinkStreamSessionContextState context,
@@ -272,28 +284,36 @@ record ZLinkStreamSessionReplyCall(
                 new AtomicBoolean());
     }
 
+    ZLinkFrameworkMultipartView payload() {
+        return payload;
+    }
+
+    String packetName() {
+        return packetName;
+    }
+
+    ZLinkStreamCodec codec() {
+        return codec;
+    }
+
     @Override
     public ZLinkSessionReplyCall compress() {
-        return new ZLinkStreamSessionReplyCall(
-                payload, context, packetName, true, codec, compressionCodec, flow, submitGate);
+        compressed = true;
+        return this;
     }
 
     @Override
     public CompletionStage<Void> submit() {
+        CompletionStage<Void> duplicate = ZLinkOneWayCalls.beginOneWay(submitGate);
+        if (duplicate != null) {
+            return duplicate;
+        }
         Optional<ZLinkStreamHeader> currentHeader = context.currentDispatchHeader();
         if (currentHeader.isEmpty() || currentHeader.get().requestSequence().isEmpty()) {
-            CompletionStage<Void> duplicate = ZLinkOneWayCalls.beginOneWay(submitGate);
-            if (duplicate != null) {
-                return duplicate;
-            }
             payload.close();
             return CompletableFuture.failedFuture(
                     new IllegalStateException(
                             "Reply is only available while handling a request packet."));
-        }
-        CompletionStage<Void> duplicate = ZLinkOneWayCalls.beginOneWay(submitGate);
-        if (duplicate != null) {
-            return duplicate;
         }
         try (var flowScope =
                 ZLinkFlowContext.enterCurrentOrCreate(

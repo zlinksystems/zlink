@@ -7,7 +7,7 @@ internal abstract class ZLinkSessionStreamCallBase<TMessage>(
     TMessage message
 )
 {
-    private ZLinkOneWayCallGate _submission = new("Session operation");
+    private ZLinkCallSubmissionGate _submission = new("Session operation");
 
     private readonly ZLinkStreamSendBuilder<TMessage> _builder = new(
         message,

@@ -101,7 +101,6 @@ internal sealed class ZLinkClientServerRuntimeService(
                 && readyCount > 0,
             readyCount,
             state.Client?.ConnectionIntentCount ?? 0,
-            state.Client?.PendingRequestCount ?? 0,
             sequence,
             DateTimeOffset.UtcNow,
             servers,

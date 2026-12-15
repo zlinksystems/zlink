@@ -38,6 +38,11 @@ public record RoleConfig(
         DiagnosticsConfig diagnostics,
         Map<String, Object> provenance) {
 
+    /** Comparison request slots advance after typed echo validation (§11.4). */
+    public boolean waitForRequestCompletion() {
+        return "stream-clientserver-comparison".equals(scenario) && "request".equals(mode);
+    }
+
     public RoleConfig {
         if (language == null || language.isBlank()) {
             throw new IllegalArgumentException("The runner role config must include language.");

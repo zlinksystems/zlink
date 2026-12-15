@@ -104,16 +104,12 @@ public sealed class ChannelEchoOnlyScenario(
     }
 
     public Task RunAsync() =>
-        ServerDrivenStreams.RunRequestsAsync(
-            measurement,
-            config.workload.logicalStreams!.Value,
-            LoopAsync
-        );
+        ServerDrivenStreams.RunRequestsAsync(measurement, config.workload.logicalStreams!.Value, Issue);
 
-    private async Task LoopAsync(int stream)
+    private (ValueTask Admitted, Task Completed) Issue(int stream)
     {
         if (!measurement.BeginOperation(out var started, config.mode == "send" ? "send" : "request"))
-            return;
+            return (ValueTask.CompletedTask, Task.CompletedTask);
         var request = measurement.Request(
             stream,
             checked((ulong)Interlocked.Increment(ref sequences[stream]))
@@ -124,17 +120,25 @@ public sealed class ChannelEchoOnlyScenario(
         try
         {
             if (config.scenario == "stream-clientserver-comparison" && config.mode == "send")
-                await client.SendToChannel(config.channelName!, request).Async();
-            else
-            {
-                var pending = client
-                    .RequestToChannel(config.channelName!, request)
-                    .Timeout(measurement.CallTimeout())
-                    .Async<PerfEchoReply>();
-                var completion = CompleteRequestAsync(pending, request, started);
-                await ServerDrivenStreams.AwaitAdmissionAsync(pending.Admitted, completion);
-                return;
-            }
+                return (new ValueTask(CompleteSendAsync(request, started)), Task.CompletedTask);
+            var pending = client
+                .RequestToChannel(config.channelName!, request)
+                .Timeout(measurement.CallTimeout())
+                .Async<PerfEchoReply>();
+            return (pending.Admitted, CompleteRequestAsync(pending, request, started));
+        }
+        catch (Exception error)
+        {
+            measurement.CompleteOperation(started, error);
+            return (ValueTask.CompletedTask, Task.CompletedTask);
+        }
+    }
+
+    private async Task CompleteSendAsync(PerfEchoRequest request, long started)
+    {
+        try
+        {
+            await client.SendToChannel(config.channelName!, request).Async();
             measurement.CompleteOperation(started);
         }
         catch (Exception error)

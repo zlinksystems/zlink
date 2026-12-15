@@ -6,9 +6,11 @@
 
 #include <zlink/framework.hpp>
 
+#include <cstdint>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -19,8 +21,13 @@ using namespace zlink::framework;
 
 struct session_info_t
 {
+    static constexpr const char *packet_name = "SessionInfo";
     std::string session_id;
     int revision;
+};
+
+struct unregistered_t
+{
 };
 }
 
@@ -33,6 +40,92 @@ template <> struct zlink::json::dto_traits<session_info_t>
 
 namespace
 {
+
+bool check_stream_send_names (detail::stream_runtime_t &runtime)
+{
+    std::vector<std::vector<std::uint8_t>> frames;
+    auto stream = runtime.open_session ("typed-reply");
+    runtime.attach_transport_writer (
+      stream, [&] (const detail::stream_header_t &header, const zlink::message_t &payload) {
+          auto frame = runtime.encode_frame (header, payload);
+          if (!frame)
+              return task_t<void> (detail::result_access_t::failure<void> (frame.exception ()));
+          frames.push_back (std::move (frame.value ()));
+          return task_t<void> (result_t<void>::success ());
+      });
+
+    const auto missing = stream.write_packet (message_t::from (unregistered_t{}))
+                           .packet_name ("Override")
+                           .async ()
+                           .result ();
+    if (missing || missing.error_kind () != framework_error_kind_t::protocol_error
+        || std::string_view (missing.error ()->what ()).find ("No serializer is registered")
+             == std::string_view::npos
+        || !frames.empty ()) {
+        std::cerr << "Unregistered STREAM payload did not fail serialization\n";
+        return false;
+    }
+
+    const auto empty_override = stream.write_packet (message_t::from (session_info_t{"empty", 0}))
+                                  .packet_name ("")
+                                  .async ()
+                                  .result ();
+    if (empty_override || empty_override.error_kind () != framework_error_kind_t::protocol_error
+        || !frames.empty ()) {
+        std::cerr << "Empty STREAM packet name override was accepted\n";
+        return false;
+    }
+
+    const auto overridden = stream.write_packet (message_t::from (session_info_t{"override", 1}))
+                              .packet_name ("Override")
+                              .async ()
+                              .result ();
+    const auto named =
+      stream.write_packet (message_t::from (session_info_t{"default", 2})).async ().result ();
+    if (!overridden || !named) {
+        std::cerr << "Typed STREAM send failed: "
+                  << (!overridden ? overridden.error ()->what () : named.error ()->what ()) << '\n';
+        return false;
+    }
+    if (frames.size () != 2
+        || runtime.decode_frame (frames[0], false).first.packet_name () != "Override"
+        || runtime.decode_frame (frames[1], false).first.packet_name () != "SessionInfo") {
+        std::cerr << "Typed STREAM send wrote incorrect packet names\n";
+        return false;
+    }
+    return true;
+}
+
+bool check_bound_session_send_name (serializer_registry_t &serializers)
+{
+    std::string packet_name;
+    detail::actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (serializers);
+    const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("bound-owner"),
+                                                         "bound-actor", "bound-id", 1);
+    if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-owner"),
+                                             zlink::routing_id_t::from ("session"), 11, 13, 17, 19))
+        return false;
+    gateway.on_bound_session_send ([&] (const actor_ref_t &,
+                                        const detail::actor_bound_session_route_t &,
+                                        const detail::stream_header_t &header,
+                                        const zlink::message_t &, std::optional<std::uint8_t>) {
+        packet_name = header.packet_name ();
+        return task_t<result_t<void>> (
+          result_t<result_t<void>>::success (result_t<void>::success ()));
+    });
+    const auto submitted = gateway.actor_context (actor)
+                             .bound_session ()
+                             .send (message_t::from (session_info_t{"bound", 3}))
+                             .async ()
+                             .result ();
+    if (!submitted || packet_name != "SessionInfo") {
+        std::cerr << "Bound session STREAM send wrote incorrect packet name: " << packet_name
+                  << '\n';
+        return false;
+    }
+    return true;
+}
 
 template <typename TStream> task_t<void> reply_with_session_info (TStream &stream)
 {
@@ -85,7 +178,7 @@ class encoded_session_t final : public packet_stream_session_t
         const auto reply = co_await _actor.relay_request (payload).async ();
         if (!reply.encoded ())
             throw std::runtime_error ("relay reply must expose an encoded framework message");
-        co_await stream.write_packet (reply).async ();
+        co_await stream.write_packet (reply).packet_name ("EncodedReply").async ();
         co_await stream.reply_packet (reply).async ();
     }
 
@@ -114,6 +207,10 @@ int main ()
     serializer_registry_t serializers;
     detail::bind_stream_serializers (builder, serializers);
     auto runtime = detail::stream_runtime_t::from (builder);
+    if (!check_stream_send_names (runtime))
+        return 7;
+    if (!check_bound_session_send_name (serializers))
+        return 8;
     auto stream = runtime.open_session ("typed-reply");
     session_t session;
     detail::stream_header_t request (detail::stream_message_kind_t::request, stream_codec_t::json,

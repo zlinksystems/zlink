@@ -343,12 +343,8 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
             }
             if (holdOwner || holdPool) blocker.entered.await();
             if (holdOwner) {
-                long queueDrainDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-                while (ZLinkStateLaneTestAccess.queuedTurnCount(lane) > 0
-                        && System.nanoTime() < queueDrainDeadline) {
-                    Thread.onSpinWait();
-                }
-                assertEquals(0, ZLinkStateLaneTestAccess.queuedTurnCount(lane), mode);
+                // A non-deadline turn can arrive while the owner is occupied.
+                assertTrue(lane.tryPost(() -> CompletableFuture.completedFuture(null)));
             }
 
             // Start the real deadline clock only after the request and its blockers are in place.
@@ -360,14 +356,15 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                     TimeUnit.NANOSECONDS.sleep(delay);
                 }
                 long queueObservationDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-                while (ZLinkStateLaneTestAccess.queuedTurnCount(lane) < 1
+                while (!ZLinkServiceOperationRegistryTestAccess.deadlineVisitPosted(registry)
                         && registry.isPending(id)
                         && !pending.isDone()
                         && System.nanoTime() < queueObservationDeadline) {
                     Thread.onSpinWait();
                 }
+                assertTrue(ZLinkServiceOperationRegistryTestAccess.deadlineVisitPosted(registry));
                 assertTrue(
-                        ZLinkStateLaneTestAccess.queuedTurnCount(lane) >= 1,
+                        ZLinkStateLaneTestAccess.queuedTurnCount(lane) >= 2,
                         "deadline visit did not queue behind the occupied owner lane");
                 assertTrue(blockerTurnStartedNanos.get() >= 0, mode);
                 assertEquals(

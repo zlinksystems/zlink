@@ -268,6 +268,37 @@ TEST_P (LocationSpiContract, SnapshotValidity)
         .value ()));
 }
 
+// Location SPI §5. Invalid cursors return Expired.
+TEST_P (LocationSpiContract, MalformedScanCursor)
+{
+    put ("p/a", "a");
+    put ("p/b", "b");
+    put ("p/c", "c");
+    store_scan_request_t request{.prefix = "p/", .limit = 1};
+    const auto first_result = store->scan (request).result ().value ();
+    const auto *first_page = std::get_if<store_scan_page_t> (&first_result);
+    ASSERT_NE (first_page, nullptr);
+    ASSERT_TRUE (first_page->next_cursor);
+    const auto &cursor = first_page->next_cursor->value;
+
+    const auto expect_expired = [&] (std::string malformed, std::string_view mutation) {
+        request.cursor = store_scan_cursor_t{std::move (malformed)};
+        const auto result = store->scan (request).result ().value ();
+        EXPECT_TRUE (std::holds_alternative<store_scan_expired_t> (result)) << mutation;
+    };
+    expect_expired (cursor + 'x', "trailing character");
+    expect_expired (' ' + cursor, "leading space");
+    const auto separator = cursor.find (':');
+    auto signed_cursor = cursor;
+    signed_cursor.insert (separator == std::string::npos ? 0 : separator + 1, 1, '+');
+    expect_expired (std::move (signed_cursor), "plus sign at field start");
+    expect_expired (cursor.substr (0, cursor.rfind (':')) + ':', "empty final field");
+
+    request.cursor = first_page->next_cursor;
+    const auto next_result = store->scan (request).result ().value ();
+    EXPECT_TRUE (std::holds_alternative<store_scan_page_t> (next_result));
+}
+
 // spi.snapshot-clock — Location SPI §5:210-213, §10:422-437.
 TEST_P (LocationSnapshotClockContract, SnapshotClock)
 {

@@ -68,6 +68,7 @@
     X(_part_count) \
     X(_public_owner) \
     X(_publish_writable_locked) \
+    X(_process_completion) \
     X(_published) \
     X(_release_native_wait_locked) \
     X(_release_payload) \
@@ -723,7 +724,8 @@ static int prepare_payload_parts (PyObject *payload, int sequence, Py_ssize_t co
 static int submit_payload_parts (unsigned long long handle, PyObject *target,
                                  PyObject *payload, int sequence, Py_ssize_t count,
                                  PyObject *message_type, PyObject *received_type,
-                                 PyObject *as_view, uint64_t reply_token,
+                                 PyObject *as_view, int flags, uint64_t reply_token,
+                                 void *context, uint64_t *completion_out,
                                  int *rc, int *err)
 {
     zlink_msg_t inline_parts[SUBMIT_INLINE_PARTS];
@@ -744,8 +746,9 @@ static int submit_payload_parts (unsigned long long handle, PyObject *target,
         goto done;
     *rc = submit_native_parts ((void *) (uintptr_t) handle,
                                target == Py_None ? NULL : &rid, parts,
-                               (size_t) count, ZLINK_SEND_FLAGS_NONE, NULL, NULL,
-                               0, 0, reply_token != 0, reply_token, NULL, err);
+                               (size_t) count, flags,
+                               context, completion_out, 0, 0, reply_token != 0,
+                               reply_token, NULL, err);
     /* The Core terminal consumes the entire input array on every result. */
     initialized = 0;
     result = 0;
@@ -769,7 +772,8 @@ static PyObject *py_submit_payload_sync (PyObject *self, PyObject *args)
     Py_ssize_t count = payload_part_count (payload, sequence);
     int rc, err;
     if (count < 0 || submit_payload_parts (handle, target, payload, sequence, count,
-                                            message_type, received_type, as_view, 0, &rc, &err) < 0)
+                                            message_type, received_type, as_view, ZLINK_SEND_FLAGS_NONE,
+                                            0, NULL, NULL, &rc, &err) < 0)
         return NULL;
     return Py_BuildValue ("ii", rc, err);
 }
@@ -890,7 +894,8 @@ static PyObject *managed_send_op_submit_buffers (managed_send_op_t *op,
 
     int rc, err;
     if (submit_payload_parts (handle, op->target, payload, count > 1, count,
-                              NULL, NULL, NULL, 0, &rc, &err) < 0)
+                              NULL, NULL, NULL, ZLINK_SEND_FLAGS_NONE,
+                              0, NULL, NULL, &rc, &err) < 0)
         return NULL;
     if (rc == ZLINK_SUBMIT_OK)
         Py_RETURN_NONE;
@@ -1142,7 +1147,8 @@ static PyObject *managed_reply_op_submit (managed_reply_op_t *op,
 
     int rc, err;
     int failed = submit_payload_parts (handle, rid, payload, count > 1, count,
-                                       NULL, NULL, NULL, token, &rc, &err);
+                                       NULL, NULL, NULL, ZLINK_SEND_FLAGS_NONE,
+                                       token, NULL, NULL, &rc, &err);
     Py_XDECREF (raw);
     if (failed < 0)
         return NULL;
@@ -2832,7 +2838,16 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
             goto done;
         if (entry != Py_None && !(id = PyLong_FromUnsignedLongLong (record.completion_id)))
             goto done;
-        if (entry == Py_None) {
+        if (entry == Py_None && record.kind == ZLINK_COMPLETION_WRITABLE) {
+            if (!completion && !(completion = completion_object_from_record (module, &record)))
+                goto done;
+            live = 0;
+            /* Recheck registration under the lock used by first SEND publication. */
+            PyObject *processed = hot_call (owner, hp__process_completion, "OO", completion, retries);
+            if (!processed)
+                goto done;
+            Py_DECREF (processed);
+        } else if (entry == Py_None) {
             live = 0;
             PyObject *closed = drain_close (direct, close, pointer, &record);
             if (!closed)
@@ -2976,26 +2991,13 @@ static PyObject *owner_attempt_send (PyObject *owner, PyObject *entry)
 {
     PyObject *guard = lock_attribute (owner, hp__lock);
     PyObject *parts = NULL, *submitted = NULL, *outcome = NULL, *result = NULL;
-    PyObject *entries = NULL, *context = NULL, *target = NULL;
-    int initial_attempt = 0, abandoned = 0, resubmit = 0;
+    PyObject *target = NULL;
+    int abandoned = 0, resubmit = 0;
     if (!guard)
         return NULL;
     int stopped = owner_stopped (owner, entry);
     if (stopped == 0) {
-        entries = PyObject_GetAttr (owner, hp__entries);
-        context = PyObject_GetAttr (entry, hp_context);
-        PyObject *found = entries && context ? completion_lookup (entries, context) : NULL;
-        if (!found)
-            goto done;
-        initial_attempt = found != entry;
-        Py_DECREF (found);
-        if (initial_attempt) {
-            /* Register before the Core call: a completion can be drained
-             * before the call returns. The call runs outside the owner lock. */
-            if (PyObject_SetItem (entries, context, entry) < 0)
-                goto done;
-        } else
-            abandoned = entry_truth (entry, hp_abandoned);
+        abandoned = entry_truth (entry, hp_abandoned);
         if (abandoned == 0) {
             parts = PyObject_GetAttr (entry, hp_payload);
             target = parts ? PyObject_GetAttr (entry, hp_target) : NULL;
@@ -3046,8 +3048,7 @@ static PyObject *owner_attempt_send (PyObject *owner, PyObject *entry)
         goto done;
     if (rc != ZLINK_SUBMIT_OK) {
         PyObject *projection = hot_call (owner, hp__finish_rejected_submit_locked,
-                                         "OiiKi", entry, rc, err, completion_id,
-                                         initial_attempt);
+                                         "OiiK", entry, rc, err, completion_id);
         if (projection) {
             PyObject *projected_outcome, *retry;
             if (PyArg_ParseTuple (projection, "OO", &projected_outcome, &retry)) {
@@ -3095,23 +3096,10 @@ static PyObject *owner_attempt_send (PyObject *owner, PyObject *entry)
     if (releasable < 0)
         goto done;
     if (releasable) {
-        if (!completion_id) {
-            /* A send that never took a token only leaves the registry. */
-            if (PyObject_DelItem (entries, context) < 0)
-                PyErr_Clear ();
-        } else {
-            PyObject *found = completion_lookup (entries, context);
-            if (!found)
-                goto done;
-            int registered_here = found == entry;
-            Py_DECREF (found);
-            if (registered_here) {
-                PyObject *unregistered = hot_call (owner, hp__unregister, "(O)", entry);
-                if (!unregistered)
-                    goto done;
-                Py_DECREF (unregistered);
-            }
-        }
+        PyObject *unregistered = PyObject_CallMethodOneArg (owner, hp__unregister, entry);
+        if (!unregistered)
+            goto done;
+        Py_DECREF (unregistered);
     }
     result = outcome;
     outcome = NULL;
@@ -3126,8 +3114,6 @@ static PyObject *owner_attempt_send (PyObject *owner, PyObject *entry)
 done:
     if (guard)
         unlock_entry (guard);
-    Py_XDECREF (entries);
-    Py_XDECREF (context);
     Py_XDECREF (target);
     Py_XDECREF (parts);
     Py_XDECREF (submitted);
@@ -3445,52 +3431,31 @@ static PyObject *call_entry_constructor (PyObject *owner, PyObject *class_name,
     return entry;
 }
 
-static PyObject *py_start_send (PyObject *self, PyObject *const *args, Py_ssize_t nargs)
+static PyObject *py_start_send (PyObject *self, PyObject *args)
 {
     (void) self;
-    if (nargs != 4) {
-        PyErr_SetString (PyExc_TypeError, "start_send requires owner, target, payload, and loop");
+    unsigned long long handle, context;
+    PyObject *target, *payload, *message_type;
+    int flags;
+    if (!PyArg_ParseTuple (args, "KOOiKO", &handle, &target, &payload, &flags,
+                          &context, &message_type))
         return NULL;
-    }
-    PyObject *owner = args[0], *target = args[1], *payload = args[2], *loop = args[3];
-    PyObject *parts = materialize_payload (payload);
-    if (!parts)
+    int sequence = PyList_Check (payload);
+    Py_ssize_t count = payload_part_count (payload, sequence);
+    int rc, err;
+    uint64_t completion_id = 0;
+    if (count < 0 || submit_payload_parts (handle, target, payload, sequence, count,
+                                            message_type, NULL, NULL, flags, 0,
+                                            (void *) (uintptr_t) context, &completion_id,
+                                            &rc, &err) < 0)
         return NULL;
-    PyObject *entry_args[] = {loop, target, parts, NULL};
-    PyObject *entry = call_entry_constructor (owner, hp__SendEntry, entry_args, 3);
-    Py_DECREF (parts);
-    if (!entry)
-        return NULL;
-    PyObject *guard = lock_attribute (owner, hp__lock);
-    if (!guard) {
-        PyObject *released = hot_call (entry, hp__release_payload, NULL);
-        Py_XDECREF (released);
-        Py_DECREF (entry);
-        return NULL;
-    }
-    int shutdown = entry_truth (owner, hp__shutdown);
-    unlock_entry (guard);
-    PyObject *submitted = NULL;
-    if (shutdown > 0) {
-        PyObject *released = hot_call (entry, hp__release_payload, NULL);
-        Py_XDECREF (released);
-#ifdef ESHUTDOWN
-        int err = ESHUTDOWN;
-#else
-        int err = ECANCELED;
-#endif
-        if (!PyErr_Occurred ())
-            raise_submit_error (ZLINK_SUBMIT_INVALID_STATE, err);
-    } else if (shutdown == 0)
-        submitted = PyObject_CallMethodOneArg (owner, hp__attempt_send, entry);
-    if (!submitted) {
-        Py_DECREF (entry);
-        return NULL;
-    }
-    PyObject *result = PyTuple_Pack (2, submitted, entry);
-    Py_DECREF (submitted);
-    Py_DECREF (entry);
-    return result;
+    return Py_BuildValue ("iiK", rc, err, (unsigned long long) completion_id);
+}
+
+static PyObject *py_stage_send_parts (PyObject *self, PyObject *payload)
+{
+    (void) self;
+    return materialize_payload (payload);
 }
 
 static void raise_shutdown_state (void)
@@ -4149,21 +4114,86 @@ static PyObject *py_message_data (PyObject *self, PyObject *message)
     return view;
 }
 
-static PyObject *py_msg_close (PyObject *self, PyObject *storage)
+/* Closes the zlink_msg_t held in a writable buffer of exactly that size. */
+static int close_msg_storage (PyObject *storage, int *rc, int *err)
 {
     Py_buffer native;
-    (void) self;
     if (PyObject_GetBuffer (storage, &native, PyBUF_WRITABLE) < 0)
-        return NULL;
+        return -1;
     if (native.len != sizeof (zlink_msg_t)) {
         PyBuffer_Release (&native);
         PyErr_SetString (PyExc_ValueError, "invalid native message storage");
+        return -1;
+    }
+    *rc = zlink_msg_close ((zlink_msg_t *) native.buf);
+    *err = *rc == 0 ? 0 : zlink_errno ();
+    PyBuffer_Release (&native);
+    return 0;
+}
+
+static PyObject *py_msg_close (PyObject *self, PyObject *storage)
+{
+    int rc, err;
+    (void) self;
+    if (close_msg_storage (storage, &rc, &err) < 0)
+        return NULL;
+    return result_tuple (rc, err);
+}
+
+/* Message.close with the native extension: the same steps as the Python body
+ * in message_materializer.py (which ctypes-only installs keep), without a
+ * Python frame per close. A failed close raises through that module's
+ * _raise_result_error(CloseError, CloseResult, ...) and leaves the message
+ * valid, as the Python body does. */
+static PyObject *message_close (PyObject *message, PyObject *Py_UNUSED (unused))
+{
+    int valid = entry_truth (message, hp__valid);
+    if (valid <= 0)
+        return valid < 0 ? NULL : Py_NewRef (Py_None);
+    PyObject *storage = PyObject_GetAttr (message, hp__msg);
+    if (!storage)
+        return NULL;
+    int rc = 0, err = 0;
+    int failed = close_msg_storage (storage, &rc, &err);
+    Py_DECREF (storage);
+    if (failed < 0)
+        return NULL;
+    if (rc != 0) {
+        PyObject *module = PyImport_ImportModule ("zlink._runtime.messaging.message_materializer");
+        if (!module)
+            return NULL;
+        PyObject *error_type = PyObject_GetAttrString (module, "CloseError");
+        PyObject *result_type = error_type ? PyObject_GetAttrString (module, "CloseResult") : NULL;
+        PyObject *raised = result_type
+          ? PyObject_CallMethod (module, "_raise_result_error", "OOii", error_type, result_type, rc, err)
+          : NULL;
+        Py_XDECREF (raised);
+        Py_XDECREF (result_type);
+        Py_XDECREF (error_type);
+        Py_DECREF (module);
+        if (!PyErr_Occurred ())
+            PyErr_SetString (PyExc_RuntimeError, "native message close failed");
         return NULL;
     }
-    int rc = zlink_msg_close ((zlink_msg_t *) native.buf);
-    int err = rc == 0 ? 0 : zlink_errno ();
-    PyBuffer_Release (&native);
-    return result_tuple (rc, err);
+    if (PyObject_SetAttr (message, hp__valid, Py_False) < 0
+        || PyObject_SetAttr (message, hp__keepalive, Py_None) < 0
+        || PyObject_SetAttr (message, hp__data_view_cache, Py_None) < 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+
+static PyMethodDef message_close_def = {"close", message_close, METH_NOARGS, NULL};
+
+static PyObject *py_install_message_methods (PyObject *self, PyObject *type)
+{
+    (void) self;
+    if (!PyType_Check (type)) {
+        PyErr_SetString (PyExc_TypeError, "message must be a type");
+        return NULL;
+    }
+    if (install_entry_method (type, &message_close_def) < 0)
+        return NULL;
+    Py_RETURN_NONE;
 }
 
 static PyObject *request_failure (PyObject *module, int result, int err)

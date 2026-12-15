@@ -251,14 +251,14 @@ class stream_write_call_state_t
             flags = flags | stream_header_flags_t::payload_compressed;
         }
         const auto packet_name =
-          _packet_name.empty () ? std::string (_header->packet_name ()) : _packet_name;
-        if (!_packet_name.empty ()
-            && _packet_name.starts_with (zlink::detail::stream_wire::reserved_packet_name_prefix))
+          _packet_name ? std::string_view (*_packet_name) : _header->packet_name ();
+        if (_packet_name
+            && _packet_name->starts_with (zlink::detail::stream_wire::reserved_packet_name_prefix))
             throw framework_exception_t (framework_error_kind_t::protocol_error,
                                          "STREAM packet name is reserved");
         auto header =
           stream_header_t (_header->kind (), _header->codec (), flags, _header->request_seq (),
-                           packet_name, stream_metadata_t (std::move (metadata)));
+                           std::string (packet_name), stream_metadata_t (std::move (metadata)));
         if (auto correlation = _header->correlation_id ()) {
             header.with_correlation_id (std::string (*correlation));
         }
@@ -288,7 +288,7 @@ class stream_write_call_state_t
     std::function<task_t<void> (const stream_header_t &, const zlink::message_t &)> _submit;
     std::shared_ptr<const stream_compression_codec_t> _compression_codec;
     std::map<std::string, std::string> _metadata;
-    std::string _packet_name;
+    std::optional<std::string> _packet_name;
     bool _compressed = false;
     submit_once_t _submission;
     std::shared_ptr<stream_reply_submission_t> _reply_submission;
@@ -1023,7 +1023,7 @@ task_t<void> stream_runtime_t::submit_stream_write (
   const stream_header_t &submitted_header,
   const zlink::message_t &submitted_payload,
   const std::shared_ptr<stream_reply_submission_t> &admission_reply,
-  std::optional<message_flow_reason_t> *drop_reason)
+  runtime::stateful::stream_push_diagnostics_t *push_diagnostics)
 {
     const auto &state = stream._state;
     check_stream_shutdown (*state);
@@ -1037,7 +1037,7 @@ task_t<void> stream_runtime_t::submit_stream_write (
     }
     const auto write = [&] (const stream_header_t &header, const zlink::message_t &payload) {
         if (writer && *writer) {
-            auto submitted = (*writer) (header, payload, admission_reply, drop_reason);
+            auto submitted = (*writer) (header, payload, admission_reply, push_diagnostics);
             if (!submitted.await_ready ())
                 detail::observe_task_completion (submitted, [writer] (const result_t<void> &) {});
             return submitted;
@@ -1070,14 +1070,14 @@ stream_runtime_t::stream_submitter (std::shared_ptr<stream_state_t> state,
     };
 }
 
-task_t<void>
-stream_runtime_t::submit_bound_session_push (const stream_t &stream,
-                                             stream_header_t header,
-                                             const zlink::message_t &payload,
-                                             std::optional<message_flow_reason_t> *drop_reason)
+task_t<void> stream_runtime_t::submit_bound_session_push (
+  const stream_t &stream,
+  stream_header_t header,
+  const zlink::message_t &payload,
+  runtime::stateful::stream_push_diagnostics_t *push_diagnostics)
 try {
     propagate_flow (header);
-    return submit_stream_write (stream, header, payload, {}, drop_reason);
+    return submit_stream_write (stream, header, payload, {}, push_diagnostics);
 }
 catch (...) {
     return task_t<void> (current_exception_result<void> ());
@@ -1094,10 +1094,11 @@ stream_send_call_t stream_t::write_packet (const zlink::framework::message_t &pa
               result_t<void>::failure (framework_error_kind_t::protocol_error,
                                        "STREAM write requires a serializer registry"));
         }
-        auto raw_payload = detail::message_to_raw (payload, *_state->serializers);
-        stream_header_t header (stream_message_kind_t::send,
-                                _state->application_codec.load (std::memory_order_acquire),
-                                stream_header_flags_t::none, std::nullopt, "", {});
+        std::string packet_name;
+        auto raw_payload = detail::message_to_raw (payload, *_state->serializers, packet_name);
+        stream_header_t header (
+          stream_message_kind_t::send, _state->application_codec.load (std::memory_order_acquire),
+          stream_header_flags_t::none, std::nullopt, std::move (packet_name), {});
         return stream_send_call_t (std::move (header), std::move (raw_payload),
                                    _state->compression_codec,
                                    detail::stream_runtime_t::stream_submitter (_state));

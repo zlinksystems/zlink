@@ -97,7 +97,7 @@ public sealed partial class EntrySpotActorDispatchTests
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var count = 0;
-        node.ActorRequestSubmissionHandler = (admission, token) =>
+        node.ActorRequestSubmissionHandler = (admission, token, _) =>
         {
             Assert.NotNull(admission);
             if (++count == 1)

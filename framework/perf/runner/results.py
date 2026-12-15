@@ -336,6 +336,9 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
                 metrics["load.inflight.max"] = None
                 reasons["/metrics/load.inflight.max"] = null_reason(
                     "MULTIPLE_OWNERS", "Separate process maxima have no verified simultaneous global observation; see owner originals.")
+                metrics["load.inflight.mean"] = None
+                reasons["/metrics/load.inflight.mean"] = null_reason(
+                    "MULTIPLE_OWNERS", "Separate process means have no verified common measurement window; see owner originals.")
             for name, original in originals.items():
                 if any(original["metrics"][key] for key in ("errors.byKind", "errors.harness", "errors.language")):
                     issues.append({"code": "PublicOrApplicationFailure", "message": "See original error namespaces and firstErrors evidence.", "sourceFile": name})
@@ -378,7 +381,11 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
         "clients": client_files, "servers": server_files,
         "processes": [{"sourceFile": name, "pid": value["provenance"]["pid"], "clock": value["clock"],
                        "resources": {key: value["metrics"][key] for key in value["metrics"] if key.startswith(("process.", "gc."))},
-                       "publicStatusFile": name, **({"fanoutDelivery": delivery[name]} if name in delivery else {})}
+                       "publicStatusFile": name,
+                       **({"provenance": {"gc": value["provenance"]["gc"]}} if "gc" in value["provenance"] else {}),
+                       **({"nodeRuntime": value["provenance"]["nodeRuntime"]}
+                          if "nodeRuntime" in value["provenance"] else {}),
+                       **({"fanoutDelivery": delivery[name]} if name in delivery else {})}
                       for name, value in originals.items()],
     }
     if binding is not None:

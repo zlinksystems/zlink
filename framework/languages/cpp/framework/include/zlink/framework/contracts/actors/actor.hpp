@@ -757,10 +757,12 @@ class actor_context_t
             throw framework_exception_t (framework_error_kind_t::protocol_error,
                                          "actor join spot requires a serializer registry");
         }
+        std::string packet_name;
+        auto raw_request = request.to_raw (*serializers, &packet_name);
         const auto content_type =
-          request._packet_name.empty () ? std::string{} : serializers->content_type (request._type);
-        return join_spot_payload (std::move (spot_id), request.to_raw (*serializers),
-                                  request._packet_name, content_type);
+          request.typed () ? serializers->content_type (request._type) : std::string{};
+        return join_spot_payload (std::move (spot_id), std::move (raw_request),
+                                  std::move (packet_name), content_type);
     }
 
     template <typename TRequest>

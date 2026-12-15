@@ -41,9 +41,10 @@ role_config_t config ()
 
 trigger_request_t trigger (const std::string &phase, const std::string &reset_seq);
 
-void test_request_stream_waits_for_admission_not_reply ()
+void test_request_stream_boundary (bool wait_for_completion)
 {
     auto cfg = config ();
+    cfg.scenario = wait_for_completion ? "stream-clientserver-comparison" : "channel-echo-only";
     cfg.workload.logical_streams = 1;
     cfg.workload.warmup_seconds = 0.4;
     role_t role (cfg, false);
@@ -70,14 +71,19 @@ void test_request_stream_waits_for_admission_not_reply ()
     std::this_thread::sleep_for (std::chrono::milliseconds (30));
     const bool waited_for_admission = issued.load () == 1;
     admission->complete (fw::result_t<void>::success ());
-    while (issued.load () < 2 && std::chrono::steady_clock::now () < deadline)
+    const auto reply_check = wait_for_completion
+      ? std::chrono::steady_clock::now () + std::chrono::milliseconds (80)
+      : deadline;
+    while (issued.load () < 2 && std::chrono::steady_clock::now () < reply_check)
         std::this_thread::sleep_for (std::chrono::milliseconds (1));
-    const bool did_not_wait_for_reply = issued.load () == 2;
+    const int before_reply = issued.load ();
     first_reply->complete (fw::result_t<void>::success ());
     second_reply->complete (fw::result_t<void>::success ());
     loops->wait_idle ();
     require (waited_for_admission, "second request started before admission");
-    require (did_not_wait_for_reply, "second request waited for reply");
+    require (issued.load () == 2, "stream was not reused after the reply");
+    require (before_reply == (wait_for_completion ? 1 : 2),
+             wait_for_completion ? "request in-flight count exceeded one slot" : "second request waited for reply");
 }
 
 trigger_request_t trigger (const std::string &phase, const std::string &reset_seq)
@@ -162,9 +168,11 @@ void test_phase_deadlines ()
     measurement.wait_phase ();
 }
 
-void test_terminal_window_and_inflight_accounting ()
+void test_terminal_window_and_inflight_accounting (const char *scenario)
 {
-    measurement_t measurement (config (), true);
+    auto cfg = config ();
+    cfg.scenario = scenario;
+    measurement_t measurement (cfg, true);
     require (!measured_snapshot (measurement).at ("metrics").contains ("load.inflightPerStream"),
              "the removed load window must not appear in the result schema");
     require (measured_snapshot (measurement).at ("metrics").at ("messages.inflightAtEnd") == "0",
@@ -191,6 +199,8 @@ void test_terminal_window_and_inflight_accounting ()
 
     const auto snapshot = measured_snapshot (measurement);
     const auto &metrics = snapshot.at ("metrics");
+    const auto mean = metrics.at ("load.inflight.mean").get<double> ();
+    require (mean > 0 && mean <= 1, "mean in-flight count must include the occupied part of the window");
     require (metrics.at ("messages.sent") == "2", "both started operations must be sent");
     require (metrics.at ("messages.completed") == "1",
              "only terminalTicks < endTicks may complete");
@@ -555,8 +565,10 @@ int main ()
 {
     zlink::framework::completion_owner_t completion_owner;
     try {
-        test_terminal_window_and_inflight_accounting ();
-        test_request_stream_waits_for_admission_not_reply ();
+        test_terminal_window_and_inflight_accounting ("stream-clientserver-comparison");
+        test_terminal_window_and_inflight_accounting ("channel-echo-only");
+        test_request_stream_boundary (false);
+        test_request_stream_boundary (true);
         test_warmup_waits_for_operations_and_handlers ();
         test_phase_deadlines ();
         test_driver_latency_uses_result_window ();

@@ -4,7 +4,9 @@ import static systems.zlink.framework.errors.ZLinkFrameworkErrorKind.*;
 
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.sockets.RequestResult;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 
@@ -191,6 +193,10 @@ public final class ZLinkRequestFailureMapping {
     /** Preserves typed execution failures; unexpected provider errors are internal failures. */
     public static int[] outgoing(Throwable failure) {
         failure = unwrap(failure);
+        if (failure instanceof ZlinkSubmitException submit
+                && submit.getResult() == SubmitResult.TERMINATED) {
+            return outgoing(SHUTTING_DOWN);
+        }
         return failure instanceof ZLinkFrameworkException framework
                 ? outgoing(framework.kind(), causeCode(framework))
                 : outgoing(

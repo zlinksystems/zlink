@@ -64,9 +64,13 @@ typedef struct {
     size_t size;
 } go_bytes_part_t;
 
+// first and second are byte pointers, not void pointers: cgo checks an
+// unsafe.Pointer argument by looking up its heap object on every call, while a
+// pointer to pointer-free bytes needs no check.
 static inline zlink_config_result_t go_send_bytes(
     void *socket, const zlink_routing_id_t *target,
-    const void *first, size_t first_size, const void *second, size_t second_size,
+    const unsigned char *first, size_t first_size,
+    const unsigned char *second, size_t second_size,
     const go_bytes_part_t *parts, size_t count, uintptr_t key,
     zlink_completion_id_t *id, zlink_submit_result_t *result,
     uint32_t request_timeout, int is_request) {
@@ -427,8 +431,8 @@ func attemptInitialRecord(
 			}
 		}
 		rc, cerr = C.go_send_bytes(core.raw(), rid,
-			unsafe.Pointer(unsafe.SliceData(first)), C.size_t(len(first)),
-			unsafe.Pointer(unsafe.SliceData(second)), C.size_t(len(second)),
+			(*C.uchar)(unsafe.Pointer(unsafe.SliceData(first))), C.size_t(len(first)),
+			(*C.uchar)(unsafe.Pointer(unsafe.SliceData(second))), C.size_t(len(second)),
 			unsafe.SliceData(vector), C.size_t(len(parts)), C.uintptr_t(key),
 			&completionID, &result, C.uint32_t(timeout), request)
 	} else {
