@@ -79,9 +79,10 @@ make_session_owner_sink (std::weak_ptr<actor_gateway_state_t> weak_state,
     const auto actor_id = std::string (staged_actor.actor_id ().value ());
     return std::make_shared<bound_session_sink_t> (
       [weak_state = std::move (weak_state), staged_actor = std::move (staged_actor),
-       staged_route = std::move (staged_route), actor_id] (
-        std::string packet_name, stream_codec_t codec, const zlink::message_t &payload,
-        std::optional<std::uint8_t> channel, std::optional<message_flow_reason_t> *) mutable {
+       staged_route = std::move (staged_route),
+       actor_id] (std::string packet_name, stream_codec_t codec, const zlink::message_t &payload,
+                  std::optional<std::uint8_t> channel,
+                  runtime::stateful::stream_push_diagnostics_t *) mutable {
           const auto state = weak_state.lock ();
           if (!state) {
               return task_t<void> (result_t<void>::failure (
@@ -660,7 +661,7 @@ actor_session_binding_snapshot_t actor_gateway_runtime_t::bind_session_stream_ow
       [stream = std::move (stream),
        actor_slot] (std::string packet_name, stream_codec_t payload_codec,
                     const zlink::message_t &payload, std::optional<std::uint8_t> channel,
-                    std::optional<message_flow_reason_t> *drop_reason) mutable {
+                    runtime::stateful::stream_push_diagnostics_t *push_diagnostics) mutable {
           stream_header_t header (stream_message_kind_t::send, payload_codec,
                                   stream_header_flags_t::none, std::nullopt,
                                   std::move (packet_name));
@@ -673,7 +674,7 @@ actor_session_binding_snapshot_t actor_gateway_runtime_t::bind_session_stream_ow
               header.unreliable = stream_unreliable_t{*channel, actor_binding_generation};
           }
           return stream_runtime_t::submit_bound_session_push (stream, std::move (header), payload,
-                                                              drop_reason);
+                                                              push_diagnostics);
       });
 
     if (previous.record && previous.record->bound
@@ -1403,7 +1404,7 @@ task_t<void> actor_gateway_runtime_t::submit_session_owner_push (
   stream_codec_t codec,
   const zlink::message_t &payload,
   std::optional<std::uint8_t> channel,
-  std::optional<message_flow_reason_t> *drop_reason) const
+  runtime::stateful::stream_push_diagnostics_t *push_diagnostics) const
 {
     // Binding publication installs this projection with the registry's binding
     // generation as its token. Hold the registry turn through submission, but
@@ -1420,7 +1421,7 @@ task_t<void> actor_gateway_runtime_t::submit_session_owner_push (
     if (!sink)
         return task_t<void> (detail::boundary_failure<void> (detail::boundary_error_t::disconnected,
                                                              "actor session stream is not bound"));
-    return (*sink) (std::move (packet_name), codec, payload, channel, drop_reason);
+    return (*sink) (std::move (packet_name), codec, payload, channel, push_diagnostics);
 }
 
 std::shared_ptr<bound_session_replacement_handler_t>
@@ -1571,6 +1572,14 @@ void actor_gateway_runtime_t::on_membership (actor_gateway_state_t::membership_q
 {
     _state->sync ([this, query = std::move (query)] () mutable {
         _state->membership_query = std::move (query);
+    });
+}
+
+void actor_gateway_runtime_t::bind_bound_session_cleanup_query (
+  actor_gateway_state_t::bound_session_cleanup_query_t query)
+{
+    _state->sync ([this, query = std::move (query)] () mutable {
+        _state->bound_session_cleanup_query = std::move (query);
     });
 }
 

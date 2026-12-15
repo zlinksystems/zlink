@@ -12,20 +12,26 @@ import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SendFlags;
+import systems.zlink.contracts.sockets.StreamSocket;
 import systems.zlink.framework.actors.ActorRef;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.messaging.ZLinkStringMessageSerializer;
 import systems.zlink.framework.runtime.streams.ZLinkStreamActorControl;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
+import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.streams.ZLinkSessionActor;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.testsupport.ZLinkStreamTestFrames.Frame;
+import systems.zlink.runtime.framework.FrameworkStreamOperations;
 import systems.zlink.stream.connector.*;
 
 import java.io.ByteArrayOutputStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -33,15 +39,14 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.Executor;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Supplier;
 
 final class ZLinkSessionActorRebindStreamOrderTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
@@ -52,20 +57,35 @@ final class ZLinkSessionActorRebindStreamOrderTest {
 
     @RepeatedTest(40)
     void sendsUnboundBeforeReplacementBoundAndPush(RepetitionInfo repetition) throws Exception {
-        var ready = new CompletableFuture<RoutingId>();
-        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            verifyRebind(new EgressGate(executor), ready, repetition);
-        }
+        var ready = new LinkedBlockingQueue<RoutingId>();
+        verifyRebind(new CompletableFuture<>(), ready, repetition);
     }
 
     private static void verifyRebind(
-            EgressGate gate, CompletableFuture<RoutingId> ready, RepetitionInfo repetition)
+            CompletableFuture<Void> releaseOldSlot,
+            LinkedBlockingQueue<RoutingId> ready,
+            RepetitionInfo repetition)
             throws Exception {
+        var socketOwner = new ZLinkStateLane(Runnable::run);
+        var replacementRegistered = new CompletableFuture<Void>();
+        var replacementBeforeGate = new CompletableFuture<Void>();
         try (var context = Zlink.createContext();
                 var node = new ZLinkJavaRawMeshNode(context, MESH);
                 var stream =
                         new ZLinkJavaStreamSocket(
-                                context.createStreamSocket(), node, new ZLinkStateLane(gate));
+                                context.createStreamSocket(),
+                                node,
+                                null,
+                                null,
+                                socketOwner,
+                                (socket, rid, frames, timeout) ->
+                                        holdOldPushTerminal(
+                                                socket,
+                                                rid,
+                                                frames,
+                                                timeout,
+                                                releaseOldSlot,
+                                                replacementBeforeGate));
                 var relay = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
                 var create = Message.from("create")) {
             node.setRoutingId(RoutingId.from("rebind-order"));
@@ -77,7 +97,7 @@ final class ZLinkSessionActorRebindStreamOrderTest {
             stream.startSessionService();
             stream.onTransportError(
                     (rid, event, code, message) -> {
-                        if (event == MonitorEventType.CONNECTION_READY) ready.complete(rid);
+                        if (event == MonitorEventType.CONNECTION_READY) ready.add(rid);
                     });
             stream.bind("tcp://127.0.0.1:0");
 
@@ -99,11 +119,12 @@ final class ZLinkSessionActorRebindStreamOrderTest {
                 relay.setSoTimeout((int) TIMEOUT.toMillis());
                 await(connector.connect().submit());
                 try (var downstream = relay.accept()) {
-                    var rid = await(ready);
+                    var rid = ready.poll(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+                    assertNotNull(rid);
                     var session =
                             new ZLinkSessionActorsRuntime(
                                     spots,
-                                    stream,
+                                    observeReplacementRegistration(stream, replacementRegistered),
                                     rid,
                                     null,
                                     new ZLinkStringMessageSerializer(),
@@ -142,44 +163,53 @@ final class ZLinkSessionActorRebindStreamOrderTest {
                     ZLinkSessionActor replacement;
                     boolean bindWaitedForOldSlot;
                     try (var unslotted = Message.from(UNSLOTTED_PROBE)) {
-                        var releaseOldSlot = gate.hold(() -> sendPush(spots, old, OLD_SLOT_PROBE));
-                        try {
-                            var probeHeader =
-                                    new ZLinkStreamHeader("lane-probe", Map.of(), Optional.empty());
-                            assertTrue(
-                                    stream.send(
-                                            rid,
-                                            probeHeader,
-                                            List.of(unslotted),
-                                            SendFlags.DONT_WAIT));
-                            assertEquals(
-                                    "lane-probe",
-                                    readSkippingHeartbeatPings(upstream).header().name());
+                        var probeHeader =
+                                new ZLinkStreamHeader("lane-probe", Map.of(), Optional.empty());
+                        assertTrue(
+                                stream.send(
+                                        rid, probeHeader, List.of(unslotted), SendFlags.DONT_WAIT));
+                        assertEquals(
+                                "lane-probe", readSkippingHeartbeatPings(upstream).header().name());
 
-                            // Hold the slotless egress too. An unbound sent there cannot race
-                            // ahead of the new bound and hide the regression.
-                            var releaseUnslotted =
-                                    gate.hold(
-                                            () ->
-                                                    stream.sendAsync(
-                                                            rid,
-                                                            new ZLinkStreamHeader(
-                                                                    UNSLOTTED_PROBE,
-                                                                    Map.of(),
-                                                                    Optional.empty()),
-                                                            List.of(unslotted)));
-                            try {
-                                await(spots.destroyActor(old, TIMEOUT));
-                                next = spots.createActor(ACTOR, 2, create);
-                                var pending = session.bind(ref(next));
-                                bindWaitedForOldSlot = !pending.toCompletableFuture().isDone();
-                                releaseOldSlot.run();
-                                replacement = await(pending);
-                            } finally {
-                                releaseUnslotted.run();
+                        var oldPush = sendPush(spots, old, OLD_SLOT_PROBE);
+                        try {
+                            assertFalse(oldPush.toCompletableFuture().isDone());
+                            try (var other = new Socket(endpoint.getHost(), endpoint.getPort())) {
+                                other.setSoTimeout((int) TIMEOUT.toMillis());
+                                var otherRid =
+                                        ready.poll(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+                                assertNotNull(otherRid);
+                                assertTrue(
+                                        stream.send(
+                                                otherRid,
+                                                probeHeader,
+                                                List.of(unslotted),
+                                                SendFlags.DONT_WAIT));
+                                assertEquals(
+                                        "lane-probe",
+                                        readSkippingHeartbeatPings(other).header().name());
                             }
+                            var unslottedPush =
+                                    stream.sendAsync(
+                                            rid,
+                                            new ZLinkStreamHeader(
+                                                    UNSLOTTED_PROBE, Map.of(), Optional.empty()),
+                                            List.of(unslotted));
+                            assertFalse(unslottedPush.toCompletableFuture().isDone());
+                            await(spots.destroyActor(old, TIMEOUT));
+                            next = spots.createActor(ACTOR, 2, create);
+                            var pending = session.bind(ref(next));
+                            await(replacementRegistered);
+                            bindWaitedForOldSlot = !pending.toCompletableFuture().isDone();
+                            assertFalse(
+                                    replacementBeforeGate.isDone(),
+                                    "replacement BOUND reached Core while the old slot was held");
+                            releaseOldSlot.complete(null);
+                            replacement = await(pending);
+                            await(oldPush);
+                            await(unslottedPush);
                         } finally {
-                            releaseOldSlot.run();
+                            releaseOldSlot.complete(null);
                         }
                     }
                     assertNotSame(original, replacement);
@@ -277,36 +307,48 @@ final class ZLinkSessionActorRebindStreamOrderTest {
                 ZLinkStreamFrameCodec.encode(header, name.getBytes(StandardCharsets.UTF_8)));
     }
 
-    private static final class EgressGate implements Executor {
-        private final Executor executor;
-        private final Thread caller = Thread.currentThread();
-        private CompletableFuture<Runnable> held;
-
-        EgressGate(Executor executor) {
-            this.executor = executor;
+    private static CompletionStage<Void> holdOldPushTerminal(
+            StreamSocket socket,
+            RoutingId rid,
+            List<Message> frames,
+            Duration timeout,
+            CompletableFuture<Void> release,
+            CompletableFuture<Void> replacementBeforeGate) {
+        var frame = ZLinkStreamFrameCodec.tryDecode(frames.getFirst().toByteArray()).orElseThrow();
+        var header = ZLinkStreamHeaderCodec.decodeOrPlain(frame.header());
+        if (ZLinkStreamActorControl.BOUND.equals(header.name())
+                && Arrays.equals(frame.body(), ZLinkStreamActorControl.bound(2, ACTOR))
+                && !release.isDone()) {
+            replacementBeforeGate.complete(null);
         }
+        var admission = FrameworkStreamOperations.send(socket, rid, frames, timeout);
+        return OLD_SLOT_PROBE.equals(header.name())
+                ? admission.thenCompose(ignored -> release)
+                : admission;
+    }
 
-        @Override
-        public void execute(Runnable task) {
-            if (Thread.currentThread() == caller && held != null && held.complete(task)) {
-                return;
-            }
-            executor.execute(task);
-        }
-
-        Runnable hold(Supplier<CompletionStage<Void>> send) throws Exception {
-            var scheduled = new CompletableFuture<Runnable>();
-            held = scheduled;
-            try {
-                assertFalse(send.get().toCompletableFuture().isDone());
-                var task = await(scheduled);
-                var release = new CompletableFuture<Void>();
-                release.thenRun(() -> executor.execute(task));
-                return () -> release.complete(null);
-            } finally {
-                held = null;
-            }
-        }
+    private static ZLinkBackendStreamSocket observeReplacementRegistration(
+            ZLinkJavaStreamSocket stream, CompletableFuture<Void> registered) {
+        return (ZLinkBackendStreamSocket)
+                Proxy.newProxyInstance(
+                        ZLinkBackendStreamSocket.class.getClassLoader(),
+                        new Class<?>[] {ZLinkBackendStreamSocket.class},
+                        (proxy, method, arguments) -> {
+                            Object result;
+                            try {
+                                result = method.invoke(stream, arguments);
+                            } catch (InvocationTargetException failure) {
+                                throw failure.getCause();
+                            }
+                            if (method.getName().equals("admitActorBound")
+                                    && Arrays.equals(
+                                            ((Message) arguments[2]).toByteArray(),
+                                            ZLinkStreamActorControl.bound(2, ACTOR))) {
+                                // The BOUND call returns after registering both RID items.
+                                registered.complete(null);
+                            }
+                            return result;
+                        });
     }
 
     private static void assertControl(Frame frame, String name, byte[] body) {

@@ -145,11 +145,11 @@ async function responseProxy(t, endpoint, responseMarker) {
   };
 }
 
-function locationContract(name, fixture, { excludedIds = new Set(), supportsResponseLoss = true } = {}) {
+function locationContract(name, fixture, { supportsResponseLoss = true } = {}) {
   const registered = [];
   function check(id, body) {
     if (id.startsWith('spi.')) registered.push(id);
-    test(`${name} ${id}`, { skip: excludedIds.has(id) }, async (t) => {
+    test(`${name} ${id}`, async (t) => {
       const f = await fixture(t);
       if (f) await body(f, t);
     });
@@ -175,6 +175,18 @@ function locationContract(name, fixture, { excludedIds = new Set(), supportsResp
     assert.ok(found.value.storeNow >= applied.storeNow);
     await write(location, [put('durable')]);
     assert.equal((await read(location, 'durable')).value.expiresAt, undefined);
+  });
+
+  check('spi.sub-millisecond-retention-rounds-up', async ({ location, atStoreTime }) => {
+    const verify = async (store) => {
+      const applied = await write(store, [put('sub-ms', 'value', 0.5)]);
+      assert.equal(applied.kind, 'applied');
+      const found = await read(store, 'sub-ms');
+      assert.equal(found.kind, 'found');
+      assert.equal(found.value.expiresAt.getTime(), applied.storeNow.getTime() + 1);
+    };
+    if (atStoreTime) await atStoreTime(1_700_000_000_000, ({ location: store }) => verify(store));
+    else await verify(location);
   });
 
   check('spi.expired-and-durable', async ({ location, advanceClockTo }) => {
@@ -279,8 +291,7 @@ function locationContract(name, fixture, { excludedIds = new Set(), supportsResp
       items.map(({ key, value }) => [key.value, Buffer.from(value.bytes)])
     );
     const expected = batch.map(({ key, bytes }) => [key.value, bytes]);
-    const byKey = ([left], [right]) => left.localeCompare(right);
-    assert.deepEqual(scanned.sort(byKey), expected.sort(byKey));
+    assert.deepEqual(scanned, expected);
   });
 
   // Location SPI §5:206–218 and conformance cases spi.snapshot-validity through spi.cursor-page-bounds.
@@ -298,6 +309,14 @@ function locationContract(name, fixture, { excludedIds = new Set(), supportsResp
       original.map(({ key, bytes }) => [key.value, bytes])
     );
     assert.equal((await scan(location, 1, key('invalid cursor'), prefix)).kind, 'expired');
+  });
+
+  check('store.scan-key-byte-order', async ({ location }) => {
+    const prefix = 'order/';
+    const keys = ['order/B', 'order/a', 'order/é', 'order/\uE000', 'order/\u{10000}'];
+    const applied = await write(location, [...keys].reverse().map((name) => put(name)));
+    assert.equal(applied.kind, 'applied');
+    assert.deepEqual(scanKeys(await scanToEnd(location, 2, prefix)), keys);
   });
 
   check('spi.snapshot-clock', async ({ location, advanceClockTo }, t) => {
@@ -342,10 +361,7 @@ function locationContract(name, fixture, { excludedIds = new Set(), supportsResp
     );
     const first = await scan(location, 1, undefined, longestSharedPrefix);
     assert.ok(first.value.nextCursor);
-    assert.deepEqual(
-      new Set(scanKeys(await scanToEnd(location, 1, longestSharedPrefix, first))),
-      new Set(longestKeys)
-    );
+    assert.deepEqual(scanKeys(await scanToEnd(location, 1, longestSharedPrefix, first)), longestKeys);
     assert.deepEqual(scanKeys(await scanToEnd(location, 1, longestKeys[0])), [longestKeys[0]]);
     await assert.rejects(scan(location, 1, undefined, longestKeys[0] + 'x'), RangeError);
 
@@ -355,7 +371,7 @@ function locationContract(name, fixture, { excludedIds = new Set(), supportsResp
     await write(location, many);
     const countPages = await scanToEnd(location, pageLimit, 'count/');
     for (const page of countPages) assert.ok(page.items.length <= pageLimit);
-    assert.deepEqual(new Set(scanKeys(countPages)), new Set(many.map(({ key }) => key.value)));
+    assert.deepEqual(scanKeys(countPages), many.map(({ key }) => key.value));
 
     // Keep the expected calculation independent of the provider's implementation.
     const itemSize = (item) =>
@@ -381,7 +397,7 @@ function locationContract(name, fixture, { excludedIds = new Set(), supportsResp
       }, 0);
       assert.ok(size <= pageBytes, `Encoded page size ${size} exceeds ${pageBytes}`);
     }
-    assert.deepEqual(new Set(scanKeys(pages)), new Set(expected.keys()));
+    assert.deepEqual(scanKeys(pages), [...expected.keys()]);
   });
 
   // Location SPI §10:422–437 and conformance case spi.unknown-commit-reconstruction.
@@ -460,6 +476,22 @@ function relocationContract(name, fixture) {
       (await relocation.put(reference, Buffer.from('different'), liveRetentionMs)).kind,
       'conflict'
     );
+  });
+
+  check('sub-millisecond-retention-rounds-up', async ({ relocation, atStoreTime }) => {
+    const verify = async (store) => {
+      const stored = await store.put(reference, payload, 0.5);
+      assert.equal(stored.kind, 'stored');
+      assert.equal(stored.expiresAt.getTime(), stored.storeNow.getTime() + 1);
+      const renewalReference = key('sub-ms-renew');
+      assert.equal((await store.put(renewalReference, payload, liveRetentionMs)).kind, 'stored');
+      const renewed = await store.renew(renewalReference, 0.5);
+      assert.equal(renewed.kind, 'renewed');
+      assert.equal(renewed.expiresAt.getTime(), renewed.storeNow.getTime() + 1);
+    };
+    if (atStoreTime)
+      await atStoreTime(1_700_000_000_000, ({ relocation: store }) => verify(store));
+    else await verify(relocation);
   });
 
   // Direct connections at host load ≤16: 64 MiB put/read took at most 556 ms

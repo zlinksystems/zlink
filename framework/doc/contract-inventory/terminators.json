@@ -154,6 +154,7 @@
         "zlink-framework-json-internal",
         "zlink-framework-kotlin",
         "zlink-framework-locations-etcd",
+        "zlink-framework-locations-postgresql",
         "zlink-framework-locations-redis",
         "zlink-framework-provider-abstractions",
         "zlink-framework-spring-boot-starter",
@@ -1160,14 +1161,14 @@
           "callTypeFilter": {
             "namePrefix": "ZLink",
             "nameSuffix": "Call",
-            "outputs": ["zlink-framework-codec-msgpack", "zlink-framework-codec-protobuf", "zlink-framework-locations-etcd", "zlink-framework-locations-redis", "zlink-framework-spring-boot-starter"]
+            "outputs": ["zlink-framework-codec-msgpack", "zlink-framework-codec-protobuf", "zlink-framework-locations-etcd", "zlink-framework-locations-postgresql", "zlink-framework-locations-redis", "zlink-framework-spring-boot-starter"]
           },
           "callTypes": []
         },
         "C++": {
           "callTypeFilter": {
-            "includeRoots": ["extensions/framework-codec-messagepack/include", "extensions/framework-codec-protobuf/include", "extensions/framework-locations-etcd/include", "extensions/framework-locations-redis/include"],
-            "namespacePrefixes": ["zlink::framework::etcd", "zlink::framework::redis", "zlink::framework_codecs", "zlink::stream_connector::codecs"],
+            "includeRoots": ["extensions/framework-codec-messagepack/include", "extensions/framework-codec-protobuf/include", "extensions/framework-locations-etcd/include", "extensions/framework-locations-postgresql/include", "extensions/framework-locations-redis/include"],
+            "namespacePrefixes": ["zlink::framework::etcd", "zlink::framework::postgresql", "zlink::framework::redis", "zlink::framework_codecs", "zlink::stream_connector::codecs"],
             "nameSuffix": "_call_t",
             "excludedNamespaceSegments": ["detail"]
           },

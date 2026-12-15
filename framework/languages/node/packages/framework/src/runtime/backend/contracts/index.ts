@@ -747,7 +747,7 @@ export interface ZLinkBackendStreamSocket extends ZLinkBackendSocket {
   /** Framework stream ingress uses this bound for packet payload validation. */
   maxMessageSize: number;
   setTlsServer(cert: string, key: string, requireClientCert?: boolean): void;
-  /** False when Core reports the connection has no unreliable queue (INPROC): a failure, not a fallback. */
+  /** False when Core reports the connection has no unreliable queue: a failure, not a fallback. */
   sendUnreliable(
     rid: RoutingId,
     channel: number,

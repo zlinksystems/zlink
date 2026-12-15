@@ -565,6 +565,11 @@ class Message:
         self.close()
 
 
+if _native_extension is not None:
+    # The Python close above stays for ctypes-only installs.
+    _native_extension.install_message_methods(Message)
+
+
 for _public_type in (
     ReceivedMessage,
     ReceivedMultipart,

@@ -147,27 +147,23 @@ def test_admitted_send_leaves_no_completion_registration_or_private_condition():
                 with zlink.create_received() as received:
                     assert sender.recv_into(received)
                 owner = sender._completion_owner
-                attempt = owner._submit_parts
+                attempt = owner._submit_initial_send
                 observed = []
 
                 def submit(*args, **kwargs):
-                    entry = args[3]
-                    # The entry is registered before the Core call so a
-                    # completion drained during the call finds it.
-                    assert owner._entries == {entry.context: entry}
-                    assert entry.condition is owner._lock
+                    assert not owner._entries
+                    assert not owner._entries_by_id
                     result = attempt(*args, **kwargs)
-                    observed.append((entry, result))
+                    observed.append(result)
                     return result
 
-                with patch.object(owner, "_submit_parts", side_effect=submit):
+                with patch.object(owner, "_submit_initial_send", side_effect=submit):
                     submission = sender.send().message(b"payload").submit()
                     await submission.admitted
                 assert len(observed) == 1
-                entry, result = observed[0]
+                result, = observed
                 assert result == (int(zlink.SubmitResult.OK), 0, 0)
-                assert entry.future is entry.admitted
-                assert entry.admitted.done()
+                assert submission.admitted.done()
                 assert not owner._entries
                 assert not owner._entries_by_id
                 assert owner._public_owner is None
@@ -213,7 +209,7 @@ def test_writable_received_during_submit_is_not_lost_before_registration():
                 completion = ctypes.cast(output, ctypes.POINTER(ZlinkCompletion)).contents
                 completion.kind = ZLINK_COMPLETION_WRITABLE
                 completion.completion_id = 7
-                completion.user_context = submissions[0].context
+                completion.user_context = submissions[0]
                 completion.send_result = ZLINK_SEND_ADMITTED
                 received.set()
                 return int(zlink.RecvResult.OK)
@@ -222,19 +218,25 @@ def test_writable_received_during_submit_is_not_lost_before_registration():
                 closed.append(1)
                 return 0
 
+        def submit_initial(_target, _parts, _flags, context):
+            submissions.append(context)
+            admitted.set()
+            assert received.wait(3)
+            return int(zlink.SubmitResult.BACKPRESSURED), errno.EAGAIN, 7
+
         def submit(target, parts, flags, entry=None, timeout_ms=None):
             owner._close_unsubmitted(parts)
-            submissions.append(entry)
-            if len(submissions) == 1:
-                admitted.set()
-                assert received.wait(3)
-                return int(zlink.SubmitResult.BACKPRESSURED), errno.EAGAIN, 7
+            submissions.append(entry.context)
             return int(zlink.SubmitResult.OK), 0, 0
 
         def drain():
             drained.append(owner.drain(public_owner).total_count)
 
-        with patch("zlink._runtime.messaging.routed_async.lib", return_value=CompletionNative()), patch.object(owner, "_submit_parts", side_effect=submit):
+        with (
+            patch("zlink._runtime.messaging.routed_async.lib", return_value=CompletionNative()),
+            patch.object(owner, "_submit_initial_send", side_effect=submit_initial),
+            patch.object(owner, "_submit_parts", side_effect=submit),
+        ):
             thread = threading.Thread(target=drain)
             thread.start()
             assert receiving.wait(3)
@@ -247,7 +249,7 @@ def test_writable_received_during_submit_is_not_lost_before_registration():
                 assert drained == [1]
                 assert closed == [1]
                 assert len(submissions) == 2
-                assert submissions[0] is submissions[1]
+                assert submissions[0] == submissions[1]
                 assert not owner._entries
                 assert not owner._entries_by_id
             finally:

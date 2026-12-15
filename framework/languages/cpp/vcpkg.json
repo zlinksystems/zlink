@@ -3,6 +3,7 @@
   "version-string": "0.36.0",
   "builtin-baseline": "98d7375b79be7551ac3db6fbe668a08da9b1cac5",
   "vcpkg-configuration": {
+    "overlay-ports": ["../../../vcpkg/ports"],
     "registries": [
       {
         "kind": "git",
@@ -38,6 +39,10 @@
         "grpc"
       ]
     },
+    "postgresql": {
+      "description": "libpq for the PostgreSQL location and relocation store extension",
+      "dependencies": ["libpq"]
+    },
     "bench": {
       "description": "gRPC for the with-grpc bench (framework/bench/grpc/cpp)",
       "dependencies": [
@@ -46,6 +51,10 @@
     }
   },
   "overrides": [
+    {
+      "name": "libpq",
+      "version": "17.11"
+    },
     {
       "name": "abseil",
       "version": "20260107.1",

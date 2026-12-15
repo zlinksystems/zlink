@@ -1446,7 +1446,8 @@ void zlink::pipe_t::wake_peer_reader ()
     //  The peer does not exist anymore at this point.
     if (_state == term_ack_sent)
         return;
-    // The outbox can park independently of the reliable pipe.
+    // The outbox can park independently of the reliable pipe, so this wake
+    // reaches the reader even when its reliable pipe is still active.
     pipe_t *const peer = get_peer ();
     if (peer)
         send_activate_read (peer, true);

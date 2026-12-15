@@ -7,7 +7,13 @@ import type {
   ZLinkSendHandler
 } from '@zlink-systems/framework';
 import { PerfClock } from '../shared/clock';
-import { DecimalText, PerfEchoReply, PerfEchoRequest, RoleConfig } from '../shared/contracts';
+import {
+  DecimalText,
+  PerfEchoReply,
+  PerfEchoRequest,
+  RoleConfig,
+  waitForRequestCompletion
+} from '../shared/contracts';
 import { Measurement } from '../shared/measurement';
 import { PayloadPattern } from '../shared/payload';
 import { ObjectsReadiness } from '../server-support/server-application';
@@ -100,38 +106,41 @@ export class ChannelEchoOnlyScenario {
       this.config.workload.logicalStreams as number,
       () => this.measurement.canIssue,
       (stream) => this.loop(stream),
-      (error) => this.measurement.recordDiagnostic(error)
+      (error) => this.measurement.recordDiagnostic(error),
+      waitForRequestCompletion(this.config)
     );
 
-  private async loop(stream: number): Promise<void> {
+  private loop(stream: number) {
     const { config, measurement } = this;
-    if (!measurement.canIssue) return;
-    let request = measurement.request(stream, ++this.sequences[stream]);
+    const request = measurement.request(stream, ++this.sequences[stream]);
     const started = measurement.beginOperation(config.mode === 'send' ? 'send' : 'request');
-    if (started === undefined) return;
-    request = request.with({ sentTicks: DecimalText.of(started) });
-    if (config.mode === 'send') {
-      try {
-        await this.client.sendToChannel(config.channelName!, request).submit();
-        measurement.completeOperation(started);
-      } catch (error) {
-        measurement.completeOperation(started, error);
-      }
-      return;
-    }
+    if (started === undefined) return Promise.resolve();
+    request.sentTicks = DecimalText.of(started);
+    if (config.mode === 'send') return this.send(request, started);
     const pending = this.client
       .requestToChannel(config.channelName!, request)
       .timeout(measurement.callTimeout())
       .submit<PerfEchoReply>();
-    const completion = pending
+    const completed = pending
       .then((reply) => {
         PayloadPattern.validateIdentity(request, reply);
         measurement.pattern.validate(reply.payload);
         measurement.completeOperation(started);
       })
-      .catch((error: unknown) => measurement.completeOperation(started, error));
+      .catch((error: unknown) => {
+        measurement.completeOperation(started, error);
+      });
     // Admission failure shares the reply failure, whose outcome is recorded once.
-    await pending.admitted.catch(() => completion);
+    return { admitted: pending.admitted.catch(() => completed), completed };
+  }
+
+  private async send(request: PerfEchoRequest, started: bigint): Promise<void> {
+    try {
+      await this.client.sendToChannel(this.config.channelName!, request).submit();
+      this.measurement.completeOperation(started);
+    } catch (error) {
+      this.measurement.completeOperation(started, error);
+    }
   }
 }
 

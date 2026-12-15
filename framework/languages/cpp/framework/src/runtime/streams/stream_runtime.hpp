@@ -41,6 +41,7 @@ class session_serial_executor_t;
 namespace stateful
 {
 class stream_session_registry_t;
+struct stream_push_diagnostics_t;
 }
 }
 
@@ -68,6 +69,7 @@ class stream_builder_state_t
 
 class connect_token_verification_t;
 class session_connect_tokens_t;
+enum class bound_session_stop_reason_t;
 
 class stream_state_t
 {
@@ -76,13 +78,15 @@ class stream_state_t
       std::function<task_t<void> (const stream_header_t &,
                                   const zlink::message_t &,
                                   const std::shared_ptr<stream_reply_submission_t> &,
-                                  std::optional<message_flow_reason_t> *)>;
+                                  runtime::stateful::stream_push_diagnostics_t *)>;
 
     std::string session_id;
     std::optional<zlink::routing_id_t> routing_id;
     std::optional<std::string> local_address;
     std::optional<std::string> remote_address;
     std::stop_source closed;
+    std::atomic<boundary_error_t> close_reason{boundary_error_t::none};
+    void request_close (boundary_error_t reason = boundary_error_t::disconnected) noexcept;
     std::shared_ptr<session_connect_tokens_t> connect_tokens;
     bool udp = false;
     std::function<void ()> count_stale_unreliable;
@@ -187,13 +191,13 @@ class stream_runtime_t
                          const stream_header_t &header,
                          const zlink::message_t &payload,
                          const std::shared_ptr<stream_reply_submission_t> &admission_reply,
-                         std::optional<message_flow_reason_t> *drop_reason);
+                         runtime::stateful::stream_push_diagnostics_t *push_diagnostics);
     // The awaiting caller owns the optional outcome until the writer settles.
     static task_t<void>
     submit_bound_session_push (const stream_t &stream,
                                stream_header_t header,
                                const zlink::message_t &payload,
-                               std::optional<message_flow_reason_t> *drop_reason);
+                               runtime::stateful::stream_push_diagnostics_t *push_diagnostics);
     static stream_header_t make_terminal_header (stream_message_kind_t kind,
                                                  const stream_header_t &request_header,
                                                  stream_metadata_t admission_metadata = {});
@@ -239,6 +243,7 @@ class stream_runtime_t
                                     const zlink::message_t &payload) const;
     result_t<void> dispatch_disconnected (packet_stream_session_t &session, stream_t &stream) const;
     void mark_disconnected (stream_t &stream) const;
+    void mark_disconnected (stream_t &stream, bound_session_stop_reason_t reason) const;
     result_t<void> dispatch_error (packet_stream_session_t &session,
                                    stream_t &stream,
                                    const stream_error_t &error) const;

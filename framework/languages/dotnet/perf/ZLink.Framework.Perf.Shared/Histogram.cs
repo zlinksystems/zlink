@@ -26,6 +26,19 @@ public sealed class Histogram
         sum += elapsedNs;
         max = Math.Max(max, (ulong)elapsedNs);
     }
+    internal void Merge(Histogram other)
+    {
+        checked
+        {
+            count += other.count;
+            overflow += other.overflow;
+            for (var i = 0; i < counts.Length; i++)
+                counts[i] += other.counts[i];
+        }
+        sum += other.sum;
+        max = Math.Max(max, other.max);
+    }
+
     public HistogramSnapshot Snapshot() => new("ms", "ns", Bounds.ToArray(), counts.Select(DecimalText.Of).ToArray(),
         DecimalText.Of(overflow), DecimalText.Of(count), sum.ToString(CultureInfo.InvariantCulture),
         count == 0 ? null : DecimalText.Of(max), "nearest-rank-bucket-upper-bound-capped-by-max");

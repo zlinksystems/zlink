@@ -743,15 +743,16 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                     ZLinkFrameworkErrorKind.TypeMismatch,
                     $"Actor '{actorId}' does not use type '{actorType}'."
                 );
-            if (createOnly)
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.AlreadyExists,
-                    $"Actor '{actorId}' already exists."
-                );
             if (
                 current.Allocation.State == ZLinkPlacementAllocationState.Active
                 && authority.State == ZLinkActorAuthorityState.Ready
             )
+            {
+                if (createOnly)
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.AlreadyExists,
+                        $"Actor '{actorId}' already exists."
+                    );
                 return new ZLinkActorCreateResult.Existing(
                     new ActorRef(
                         actorId,
@@ -760,6 +761,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                         authority.NodeRid
                     )
                 );
+            }
             if (
                 authority.State
                 is not (ZLinkActorAuthorityState.Creating or ZLinkActorAuthorityState.Closing)
@@ -927,7 +929,7 @@ internal abstract class ZLinkActorCreateCallBase
     private ZLinkMessage _request = ZLinkMessage.Empty;
     private TimeSpan? _timeout;
     private bool _requestSet;
-    private int _submitted;
+    private ZLinkCallSubmissionGate _submission = new("The Actor create call");
 
     protected ZLinkActorCreateCallBase(
         TimeSpan defaultTimeout,
@@ -991,11 +993,7 @@ internal abstract class ZLinkActorCreateCallBase
 
     private ValueTask<ZLinkActorCreateResult> SubmitAsync(CancellationToken cancellationToken)
     {
-        if (Interlocked.Exchange(ref _submitted, 1) != 0)
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.InvalidOperation,
-                "The Actor create call was already submitted."
-            );
+        _submission.Claim();
         return _submit(_meshName, _request, _timeout ?? _defaultTimeout, cancellationToken);
     }
 

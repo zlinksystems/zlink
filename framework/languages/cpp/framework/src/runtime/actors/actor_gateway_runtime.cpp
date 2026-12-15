@@ -829,8 +829,9 @@ bound_session_send_call_t bound_session_t::send (const message_t &payload)
     try {
         const auto codec = detail::stream_codec_from_content_type (
           _state->serializers->content_type (payload._type));
-        return send_erased ("actor.push", codec,
-                            detail::message_to_raw (payload, *_state->serializers));
+        std::string packet_name = "actor.push";
+        auto raw_payload = detail::message_to_raw (payload, *_state->serializers, packet_name);
+        return send_erased (std::move (packet_name), codec, raw_payload);
     }
     catch (const framework_exception_t &error) {
         return bound_session_send_call_t (
@@ -882,6 +883,22 @@ bound_session_send_call_t bound_session_t::send_typed (std::string packet_name,
     }
 }
 
+namespace
+{
+result_t<void>
+missing_bound_session (const detail::actor_gateway_state_t::bound_session_cleanup_query_t &query,
+                       const actor_ref_t &actor)
+{
+    // The Spot lane owns cleanup state. Read it after leaving the gateway lane.
+    if (query) {
+        if (auto failure = query (actor))
+            return std::move (*failure);
+    }
+    return result_t<void>::failure (framework_error_kind_t::invalid_operation,
+                                    "Actor has no current session binding");
+}
+} // namespace
+
 task_t<void> bound_session_t::disconnect ()
 {
     if (!_state || !_actor_ref) {
@@ -890,12 +907,14 @@ task_t<void> bound_session_t::disconnect ()
     }
     std::optional<detail::actor_bound_session_route_t> route;
     detail::actor_gateway_state_t::bound_session_closer_t close;
+    detail::actor_gateway_state_t::bound_session_cleanup_query_t cleanup_query;
     detail::actor_gateway_state_t::bound_session_send_queue_key_t queue_key;
     _state->sync ([&] {
         const auto found =
           _state->actors_by_id.find (std::string (_actor_ref->actor_id ().value ()));
-        if (found != _state->actors_by_id.end () && found->second.bound
-            && found->second.ref.object_generation () == _actor_ref->object_generation ()) {
+        if (found == _state->actors_by_id.end () || !found->second.bound) {
+            cleanup_query = _state->bound_session_cleanup_query;
+        } else if (found->second.ref.object_generation () == _actor_ref->object_generation ()) {
             route = found->second.bound_session_route;
             queue_key = bound_session_send_queue_key (
               std::string (_actor_ref->actor_id ().value ()), found->second);
@@ -903,8 +922,7 @@ task_t<void> bound_session_t::disconnect ()
         close = _state->bound_session_closer;
     });
     if (!route || !route->session_rid)
-        return task_t<void> (result_t<void>::failure (framework_error_kind_t::invalid_operation,
-                                                      "Actor has no current session binding"));
+        return task_t<void> (missing_bound_session (cleanup_query, *_actor_ref));
     if (!close)
         return task_t<void> (result_t<void>::failure (framework_error_kind_t::unavailable,
                                                       "Session close transport is unavailable"));
@@ -1020,6 +1038,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
     stream_header_t header;
     auto actor_id = std::string (_actor_ref->actor_id ().value ());
     detail::actor_gateway_state_t::bound_session_send_queue_key_t queue_key;
+    std::optional<detail::actor_gateway_state_t::bound_session_cleanup_query_t> cleanup_query;
     const auto admission = _state->sync ([&] () -> std::optional<result_t<void>> {
         const auto found = _state->actors_by_id.find (actor_id);
         if (const auto fence = _state->join_completion_delivery_fences.find (
@@ -1031,8 +1050,8 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
         // The gateway lane removes the current binding when it marks the Actor
         // disconnected. The retained disconnect terminal is for callbacks (§12).
         if (found == _state->actors_by_id.end () || !found->second.bound) {
-            return result_t<void>::failure (framework_error_kind_t::invalid_operation,
-                                            "actor has no bound session");
+            cleanup_query = _state->bound_session_cleanup_query;
+            return std::nullopt;
         } else if (!actor_types_compatible (found->second.ref, *_actor_ref)) {
             return result_t<void>::failure (framework_error_kind_t::type_mismatch,
                                             "actor id is already bound to another type");
@@ -1069,6 +1088,9 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
         }
         return std::nullopt;
     });
+    if (cleanup_query)
+        return bound_session_send_call_t (
+          send_call_t (missing_bound_session (*cleanup_query, *_actor_ref)));
     if (admission)
         return bound_session_send_call_t (send_call_t (std::move (*admission)));
     if (queue_key.actor_id.empty ()) {
@@ -1085,7 +1107,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
         const std::string &name, const send_call_t::metadata_map_t &,
         std::optional<std::uint8_t> channel) mutable -> task_t<void> {
           if ((!sink && !remote_sender) || (channel && !supports_unreliable)) {
-              // 02-session-actor-binding.ko.md:276: no unreliable route at submit.
+              // Session–Actor binding §5 refuses a missing unreliable route at submit.
               return task_t<void> (result_t<void>::failure (
                 channel ? framework_error_kind_t::invalid_operation
                         : framework_error_kind_t::not_configured,
@@ -1144,17 +1166,14 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                   }
               };
           }
-          std::optional<task_t<void>> unreliable_completion;
-          if (channel) {
-              auto completion = std::make_shared<task_completion_source_t<void>> ();
-              unreliable_completion.emplace (completion->task ());
-              complete = [completion = std::move (completion),
-                          after = std::move (complete)] (result_t<void> terminal) {
-                  completion->complete (terminal);
-                  if (after)
-                      after (std::move (terminal));
-              };
-          }
+          auto completion = std::make_shared<task_completion_source_t<void>> ();
+          auto admitted = completion->task ();
+          complete = [completion = std::move (completion),
+                      after = std::move (complete)] (result_t<void> terminal) {
+              completion->complete (terminal);
+              if (after)
+                  after (std::move (terminal));
+          };
           const auto legacy_sink = native_session ? nullptr : sink;
           const auto submitted = enqueue_bound_session_send (
             state, queue_key, queue_key.actor_id,
@@ -1177,7 +1196,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                                  .submit_session_owner_push (binding, std::move (name), codec,
                                                              payload, channel, reason);
                            },
-                           !channel);
+                           {}, !channel);
                      }
                      if (sink) {
                          co_await (*sink) (name, codec, payload, channel, nullptr);
@@ -1203,9 +1222,9 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                 state, queue_key.actor_id, "fifo_accepted", [] { return "accepted"; }, nullptr,
                 queue_key.session_rid ? &*queue_key.session_rid : nullptr);
           }
-          if (unreliable_completion)
-              return std::move (*unreliable_completion);
-          return task_t<void> (submitted);
+          if (!submitted)
+              return task_t<void> (submitted);
+          return admitted;
       }));
 }
 
