@@ -114,17 +114,25 @@ final class ZLinkRedisProviderLocationRepositoryLiveTest {
                     ZLinkOwnerLeaseReleaseResult.STALE,
                     store.releaseOwnerLease(token).toCompletableFuture().get());
 
+            var shortLeaseDuration = Duration.ofMillis(300);
             var shortLived =
                     assertInstanceOf(
                             ZLinkOwnerLeaseClaimed.class,
-                            store.claimOwnerLease("owner-live-a", Duration.ofMillis(300))
+                            store.claimOwnerLease("owner-live-a", shortLeaseDuration)
                                     .toCompletableFuture()
                                     .get());
+            // Expiry follows the provider wall clock (Redis TIME), so a host clock that steps
+            // back delays expiry by that much: an operating limit under the spec
+            // (01-location-runtime.ko.md:621, exact read compares StoreNow). The test checks
+            // the recorded duration and then waits on Store time, never on JVM time.
+            assertEquals(
+                    shortLived.storeNow().plus(shortLeaseDuration), shortLived.leaseExpiresAt());
             assertEquals(
                     token.leaseGeneration() + 1,
                     shortLived.token().leaseGeneration(),
                     "generation must remain monotonic across release+reclaim");
-            Thread.sleep(1500);
+            RedisProviderContractBackend.awaitStoreTime(
+                    ZLinkTestRedis.endpoint(), shortLived.leaseExpiresAt());
             assertInstanceOf(
                     ZLinkOwnerLeaseMissing.class,
                     store.readOwnerLease("owner-live-a").toCompletableFuture().get());

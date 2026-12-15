@@ -23,6 +23,8 @@ import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.testsupport.ChildJvm;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.lang.management.ManagementFactory;
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
@@ -284,6 +286,7 @@ public final class ZLinkSendAdmissionAllocationTest {
         final ZLinkChannelCallRuntime runtime;
         CompletionStage<Void> submission = ZLinkOneWayCalls.immediateAdmission();
         List<Message> parts = List.of();
+        MetadataFrame wireMetadata = MetadataFrame.getDefaultInstance();
         Message payload;
         CompletionStage<Integer> localSubmission =
                 CompletableFuture.completedFuture(ZLinkOneWayCalls.SUBMITTED);
@@ -320,6 +323,12 @@ public final class ZLinkSendAdmissionAllocationTest {
                                     case "send", "sendToChannel", "sendToNode" -> {
                                         @SuppressWarnings("unchecked")
                                         List<Message> sent = (List<Message>) args[args.length - 1];
+                                        // A remote node send carries metadata in the service
+                                        // record.
+                                        if (args.length > 1
+                                                && args[1] instanceof MetadataFrame frame) {
+                                            wireMetadata = frame;
+                                        }
                                         parts = sent;
                                         payload = sent.getLast();
                                         yield submission;

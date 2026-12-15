@@ -247,6 +247,13 @@ async function run(
         file.endsWith("/zlink.node"),
       ),
       loadedCoreFile: loadedCoreFile(),
+      nodeRuntime: {
+        nodeVersion: process.version,
+        v8Version: process.versions.v8,
+        execArgv: process.execArgv,
+        nodeOptions: process.env.NODE_OPTIONS ?? null,
+        uvThreadpoolSize: process.env.UV_THREADPOOL_SIZE ?? null,
+      },
     };
   } catch (error) {
     runFailure = error;

@@ -12,6 +12,7 @@ import systems.zlink.framework.channels.ZLinkSendCall;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 
 import java.util.concurrent.CompletableFuture;
@@ -22,29 +23,59 @@ final class ZLinkSendPacketNameTest {
     private static final RoutingId TARGET = RoutingId.from("send-allocation-target");
 
     @Test
-    void constructorNameReachesTheEnvelopeAndMetadataClonesShareTheSubmissionGate() {
+    void constructorNameAndMetadataReachTheEnvelopeAndTheCallIsSingleUse() {
         for (var kind : ZLinkSendAdmissionAllocationTest.Kind.values()) {
             try (var fixture = new ZLinkSendAdmissionAllocationTest.Fixture(kind)) {
                 Message payload = Message.from("payload");
                 var original = call(fixture, payload, "Selected");
-                var clone = original.metadata("key", "value");
+                boolean supportsMetadata = kind != ZLinkSendAdmissionAllocationTest.Kind.ROUTER;
+                if (supportsMetadata) {
+                    assertSame(original, original.metadata("key", "value"));
+                }
                 assertTrue(payload.refCount() > 0);
                 var admission = new CompletableFuture<Void>();
                 fixture.submission = admission;
                 var submitted = original.submit();
                 assertFalse(submitted.toCompletableFuture().isDone());
-                assertEquals(
-                        "Selected",
-                        ZLinkChannelEnvelope.decodeHeader(fixture.parts.getFirst(), false)
-                                .messageName());
                 assertSame(payload, fixture.payload);
                 assertDuplicate(original);
-                assertDuplicate(clone);
-                assertDuplicate(original.metadata("after", "submit"));
+                assertSame(original, original.metadata("after", "submit"));
+                assertDuplicate(original);
+
+                var header = ZLinkChannelEnvelope.decodeHeader(fixture.parts.getFirst(), false);
+                assertEquals("Selected", header.messageName());
+                // A remote route send carries metadata in the service record, not the envelope.
+                var sentMetadata =
+                        kind == ZLinkSendAdmissionAllocationTest.Kind.MESH_NODE
+                                ? ZLinkApplicationMetadata.values(fixture.wireMetadata)
+                                : header.metadata();
+                if (supportsMetadata) {
+                    assertEquals("value", sentMetadata.get("key"));
+                }
+                assertFalse(sentMetadata.containsKey("after"));
                 admission.complete(null);
                 submitted.toCompletableFuture().join();
                 assertConsumed(payload);
             }
+        }
+    }
+
+    @Test
+    void routerRejectsMetadataEvenWhenTheModifierReturnValueIsDiscarded() {
+        try (var fixture =
+                new ZLinkSendAdmissionAllocationTest.Fixture(
+                        ZLinkSendAdmissionAllocationTest.Kind.ROUTER)) {
+            Message payload = Message.from("payload");
+            var original = call(fixture, payload, "Selected");
+            original.metadata("key", "value");
+
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () -> original.submit().toCompletableFuture().join());
+            assertInstanceOf(UnsupportedOperationException.class, failure.getCause());
+            assertTrue(fixture.parts.isEmpty());
+            assertConsumed(payload);
         }
     }
 

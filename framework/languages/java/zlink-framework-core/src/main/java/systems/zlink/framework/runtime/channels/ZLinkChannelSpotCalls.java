@@ -1,9 +1,7 @@
 package systems.zlink.framework.runtime.channels;
 
 import systems.zlink.contracts.messaging.Message;
-import systems.zlink.framework.channels.ZLinkRequestCall;
 import systems.zlink.framework.channels.ZLinkRequestStage;
-import systems.zlink.framework.channels.ZLinkSendCall;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.backend.*;
@@ -44,10 +42,10 @@ final class RouteSpotSendCall implements ZLinkSpotSendCall, Runnable {
     final ZLinkFrameworkMultipartView payload;
     private final Optional<String> packetName;
     private final String contentType;
-    private final boolean instanceIntent;
-    private final String stableType;
-    private final String selectedMesh;
-    private final ZLinkApplicationMetadata metadata;
+    private boolean instanceIntent;
+    private String stableType;
+    private String selectedMesh;
+    private ZLinkApplicationMetadata metadata;
 
     RouteSpotSendCall(
             ZLinkChannelCallRuntime runtime,
@@ -133,24 +131,6 @@ final class RouteSpotSendCall implements ZLinkSpotSendCall, Runnable {
         this.metadata = metadata;
     }
 
-    public ZLinkSendCall packetName(String packetName) {
-        return new RouteSpotSendCall(
-                runtime,
-                channelName,
-                resolver,
-                instanceSpots,
-                target,
-                payload,
-                Optional.of(packetName),
-                contentType,
-                instanceIntent,
-                stableType,
-                selectedMesh,
-                metadata,
-                submitGate,
-                host);
-    }
-
     RouteSpotSendCall(
             java.util.function.Supplier<ZLinkChannelRuntime> host,
             String channelName,
@@ -202,79 +182,28 @@ final class RouteSpotSendCall implements ZLinkSpotSendCall, Runnable {
 
     private RouteSpotSendCall withInstanceType(String value) {
         if (instanceIntent) throw new IllegalStateException("instanceSpot was already set");
-        return new RouteSpotSendCall(
-                runtime,
-                channelName,
-                resolver,
-                instanceSpots,
-                target,
-                payload,
-                packetName,
-                contentType,
-                true,
-                value,
-                selectedMesh,
-                metadata,
-                submitGate,
-                host);
+        instanceIntent = true;
+        stableType = value;
+        return this;
     }
 
     @Override
     public ZLinkSpotSendCall inMesh(String value) {
         if (selectedMesh != null) throw new IllegalStateException("inMesh was already set");
-        return new RouteSpotSendCall(
-                runtime,
-                channelName,
-                resolver,
-                instanceSpots,
-                target,
-                payload,
-                packetName,
-                contentType,
-                instanceIntent,
-                stableType,
-                SpotCallAddresses.requireText(value),
-                metadata,
-                submitGate,
-                host);
+        selectedMesh = SpotCallAddresses.requireText(value);
+        return this;
     }
 
     @Override
     public ZLinkSpotSendCall metadata(String key, String value) {
-        return new RouteSpotSendCall(
-                runtime,
-                channelName,
-                resolver,
-                instanceSpots,
-                target,
-                payload,
-                packetName,
-                contentType,
-                instanceIntent,
-                stableType,
-                selectedMesh,
-                metadata.with(key, value),
-                submitGate,
-                host);
+        metadata = metadata.with(key, value);
+        return this;
     }
 
     @Override
     public ZLinkSpotSendCall metadata(Map<String, String> values) {
-        return new RouteSpotSendCall(
-                runtime,
-                channelName,
-                resolver,
-                instanceSpots,
-                target,
-                payload,
-                packetName,
-                contentType,
-                instanceIntent,
-                stableType,
-                selectedMesh,
-                metadata.withAll(values),
-                submitGate,
-                host);
+        metadata = metadata.withAll(values);
+        return this;
     }
 
     @Override
@@ -283,6 +212,10 @@ final class RouteSpotSendCall implements ZLinkSpotSendCall, Runnable {
         if (duplicate != null) {
             return duplicate;
         }
+        boolean instanceIntent = this.instanceIntent;
+        String stableType = this.stableType;
+        String selectedMesh = this.selectedMesh;
+        ZLinkApplicationMetadata metadata = this.metadata;
         try (var flowScope = runtime.enterApplicationFlow()) {
             var operationFlow =
                     systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext.current();
@@ -329,7 +262,8 @@ final class RouteSpotSendCall implements ZLinkSpotSendCall, Runnable {
                                                                                                 .values(),
                                                                                         activationDeadline,
                                                                                         address)
-                                                                        : submitExisting(address);
+                                                                        : submitExisting(
+                                                                                address, metadata);
                                                         return resolver != null
                                                                 ? resolver.observeTerminal(
                                                                         target, submitted)
@@ -340,7 +274,8 @@ final class RouteSpotSendCall implements ZLinkSpotSendCall, Runnable {
         }
     }
 
-    private CompletionStage<Void> submitExisting(SpotTransportAddress address) {
+    private CompletionStage<Void> submitExisting(
+            SpotTransportAddress address, ZLinkApplicationMetadata metadata) {
         List<Message> sendParts =
                 ZLinkChannelCallRuntime.envelopeParts(
                         systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.KIND_COMMAND,
@@ -381,15 +316,15 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
     private final String target;
     final ZLinkFrameworkMultipartView payload;
     private final Optional<String> packetName;
-    private final Duration timeout;
+    private Duration timeout;
     private final Duration defaultTimeout;
     private final String contentType;
     private final ZLinkChannelEnvelope.PreparedNames channelNames;
     private final ZLinkChannelEnvelope.PreparedNames names;
-    private final boolean instanceIntent;
-    private final String stableType;
-    private final String selectedMesh;
-    private final ZLinkApplicationMetadata metadata;
+    private boolean instanceIntent;
+    private String stableType;
+    private String selectedMesh;
+    private ZLinkApplicationMetadata metadata;
 
     RouteSpotRequestCall(
             ZLinkChannelCallRuntime runtime,
@@ -472,29 +407,6 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
         this.metadata = metadata;
     }
 
-    public ZLinkRequestCall packetName(String packetName) {
-        return new RouteSpotRequestCall(
-                runtime,
-                channelName,
-                callerMeshName,
-                resolver,
-                instanceSpots,
-                target,
-                payload,
-                Optional.of(packetName),
-                timeout,
-                defaultTimeout,
-                contentType,
-                channelNames,
-                names,
-                instanceIntent,
-                stableType,
-                selectedMesh,
-                metadata,
-                submitGate,
-                host);
-    }
-
     RouteSpotRequestCall(
             java.util.function.Supplier<ZLinkChannelRuntime> host,
             String channelName,
@@ -557,123 +469,34 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
 
     private RouteSpotRequestCall withInstanceType(String value) {
         if (instanceIntent) throw new IllegalStateException("instanceSpot was already set");
-        return new RouteSpotRequestCall(
-                runtime,
-                channelName,
-                callerMeshName,
-                resolver,
-                instanceSpots,
-                target,
-                payload,
-                packetName,
-                timeout,
-                defaultTimeout,
-                contentType,
-                channelNames,
-                names,
-                true,
-                value,
-                selectedMesh,
-                metadata,
-                submitGate,
-                host);
+        instanceIntent = true;
+        stableType = value;
+        return this;
     }
 
     @Override
     public ZLinkSpotRequestCall inMesh(String value) {
         if (selectedMesh != null) throw new IllegalStateException("inMesh was already set");
-        return new RouteSpotRequestCall(
-                runtime,
-                channelName,
-                callerMeshName,
-                resolver,
-                instanceSpots,
-                target,
-                payload,
-                packetName,
-                timeout,
-                defaultTimeout,
-                contentType,
-                channelNames,
-                names,
-                instanceIntent,
-                stableType,
-                SpotCallAddresses.requireText(value),
-                metadata,
-                submitGate,
-                host);
+        selectedMesh = SpotCallAddresses.requireText(value);
+        return this;
     }
 
     @Override
     public ZLinkSpotRequestCall metadata(String key, String value) {
-        return new RouteSpotRequestCall(
-                runtime,
-                channelName,
-                callerMeshName,
-                resolver,
-                instanceSpots,
-                target,
-                payload,
-                packetName,
-                timeout,
-                defaultTimeout,
-                contentType,
-                channelNames,
-                names,
-                instanceIntent,
-                stableType,
-                selectedMesh,
-                metadata.with(key, value),
-                submitGate,
-                host);
+        metadata = metadata.with(key, value);
+        return this;
     }
 
     @Override
     public ZLinkSpotRequestCall metadata(Map<String, String> values) {
-        return new RouteSpotRequestCall(
-                runtime,
-                channelName,
-                callerMeshName,
-                resolver,
-                instanceSpots,
-                target,
-                payload,
-                packetName,
-                timeout,
-                defaultTimeout,
-                contentType,
-                channelNames,
-                names,
-                instanceIntent,
-                stableType,
-                selectedMesh,
-                metadata.withAll(values),
-                submitGate,
-                host);
+        metadata = metadata.withAll(values);
+        return this;
     }
 
     @Override
     public ZLinkSpotRequestCall timeout(Duration timeout) {
-        return new RouteSpotRequestCall(
-                runtime,
-                channelName,
-                callerMeshName,
-                resolver,
-                instanceSpots,
-                target,
-                payload,
-                packetName,
-                timeout,
-                defaultTimeout,
-                contentType,
-                channelNames,
-                names,
-                instanceIntent,
-                stableType,
-                selectedMesh,
-                metadata,
-                submitGate,
-                host);
+        this.timeout = timeout;
+        return this;
     }
 
     @Override
@@ -692,6 +515,10 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
     }
 
     private <TReply> CompletionStage<TReply> submitReply(Class<TReply> replyType) {
+        boolean instanceIntent = this.instanceIntent;
+        String stableType = this.stableType;
+        String selectedMesh = this.selectedMesh;
+        ZLinkApplicationMetadata metadata = this.metadata;
         long started =
                 ZLinkRequestMetrics.durationEnabled()
                         ? runtime.nanoTime()
@@ -750,10 +577,17 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
                                                 new ZLinkConfigurationException(
                                                         "Instance Spot runtime is not configured"))
                                         : activateRequest(
-                                                activation, replyType, address, operation);
+                                                activation,
+                                                replyType,
+                                                address,
+                                                operation,
+                                                stableType,
+                                                selectedMesh,
+                                                metadata);
                             }
                             return resolver.observeTerminal(
-                                    target, submitExisting(address, replyType, operation));
+                                    target,
+                                    submitExisting(address, replyType, operation, metadata));
                         },
                         ignored -> {});
             } catch (RuntimeException | Error failure) {
@@ -779,7 +613,10 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
             ZLinkInstanceSpotCallRuntime activation,
             Class<TReply> replyType,
             SpotTransportAddress readyRoute,
-            ZLinkServiceOperationRegistry.Operation<TReply> operation) {
+            ZLinkServiceOperationRegistry.Operation<TReply> operation,
+            String stableType,
+            String selectedMesh,
+            ZLinkApplicationMetadata metadata) {
         return activation.request(
                 target,
                 stableType,
@@ -805,7 +642,8 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
     private <TReply> CompletionStage<TReply> submitExisting(
             SpotTransportAddress address,
             Class<TReply> replyType,
-            ZLinkServiceOperationRegistry.Operation<?> operation) {
+            ZLinkServiceOperationRegistry.Operation<?> operation,
+            ZLinkApplicationMetadata metadata) {
         UUID operationId = operation.id();
         List<Message> requestParts =
                 runtime.registeredEnvelopeParts(

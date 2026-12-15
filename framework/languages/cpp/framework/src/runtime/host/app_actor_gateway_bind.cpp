@@ -91,7 +91,7 @@ apply_bound_session_bind_async (
                  staged_route = incoming_route] (
                   std::string packet_name, stream_codec_t codec, const zlink::message_t &payload,
                   std::optional<std::uint8_t> channel,
-                  std::optional<message_flow_reason_t> *) mutable -> task_t<void> {
+                  runtime::stateful::stream_push_diagnostics_t *) mutable -> task_t<void> {
         const auto owner = native_owner ();
         actor_gateway_runtime_t actor_gateway_runtime (
           lock_runtime_owner (weak_actor_gateway_runtime));

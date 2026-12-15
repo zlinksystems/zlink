@@ -36,30 +36,34 @@ def _drive_completion(poller, futures):
 
 
 def _observe_owner(owner):
+    native_initial = owner._submit_initial_send
     native_submit = owner._submit_parts
     native_capture = owner._capture_writable
     submissions = []
     writables = []
 
-    def observe_submit(target, native_parts, flags, entry=None, timeout_ms=None):
-        result = native_submit(
-            target,
-            native_parts,
-            flags,
-            entry,
-            timeout_ms,
-        )
+    def record_submission(target, context, timeout_ms, result):
         submissions.append(
             {
                 "result": result[0],
                 "errno": result[1],
                 "completion_id": result[2],
-                "context": 0 if entry is None else entry.context,
+                "context": context,
                 "target": None if target is None else bytes(target),
                 "timeout_ms": timeout_ms,
             }
         )
         return result
+
+    def observe_initial(target, parts, flags, context):
+        result = native_initial(target, parts, flags, context)
+        return record_submission(target, context, None, result)
+
+    def observe_submit(target, native_parts, flags, entry=None, timeout_ms=None):
+        result = native_submit(target, native_parts, flags, entry, timeout_ms)
+        return record_submission(
+            target, 0 if entry is None else entry.context, timeout_ms, result
+        )
 
     def observe_writable(entry, completion):
         size = int(completion.peer_rid.size)
@@ -78,7 +82,7 @@ def _observe_owner(owner):
         )
         return native_capture(entry, completion)
 
-    return submissions, writables, observe_submit, observe_writable
+    return submissions, writables, observe_submit, observe_writable, observe_initial
 
 
 def _configure(dealer, router):
@@ -117,7 +121,7 @@ def test_request_hwm_waits_for_its_writable_then_retries_and_receives_reply(
             completion_poller.add_socket(
                 dealer, zlink.PollEventFlag.POLLCOMPLETION, 2
             )
-            submissions, writables, observe_submit, observe_writable = (
+            submissions, writables, observe_submit, observe_writable, _ = (
                 _observe_owner(owner)
             )
             sources = []
@@ -211,7 +215,7 @@ def test_connect_before_bind_request_resumes_from_writable(round_index):
             completion_poller.add_socket(
                 dealer, zlink.PollEventFlag.POLLCOMPLETION, 2
             )
-            submissions, writables, observe_submit, observe_writable = (
+            submissions, writables, observe_submit, observe_writable, _ = (
                 _observe_owner(owner)
             )
             source = bytearray(b"prebind-request")
@@ -279,7 +283,7 @@ def test_close_clears_request_wait_token_with_typed_failure(round_index):
             completion_poller.add_socket(
                 dealer, zlink.PollEventFlag.POLLCOMPLETION, 2
             )
-            submissions, _, observe_submit, _ = _observe_owner(owner)
+            submissions, _, observe_submit, _, _ = _observe_owner(owner)
             with patch.object(
                 owner, "_submit_parts", side_effect=observe_submit
             ):
@@ -333,10 +337,11 @@ def test_send_and_request_wait_tokens_share_completion_owner(round_index):
             completion_poller.add_socket(
                 dealer, zlink.PollEventFlag.POLLCOMPLETION, 2
             )
-            submissions, writables, observe_submit, observe_writable = (
+            submissions, writables, observe_submit, observe_writable, observe_initial = (
                 _observe_owner(owner)
             )
             with (
+                patch.object(owner, "_submit_initial_send", side_effect=observe_initial),
                 patch.object(owner, "_submit_parts", side_effect=observe_submit),
                 patch.object(
                     owner,

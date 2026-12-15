@@ -19,6 +19,7 @@ set(unittests
     unittest_zmp_engine_controls
     unittest_pubsub_raw_hwm
     unittest_ws_transport_config
+    unittest_ws_read_completion
     unittest_poller_progress_under_ready_input
     unittest_single_lane_accounting
     unittest_submit_errors
@@ -198,6 +199,9 @@ foreach(test ${unittests})
   endif()
 
   target_link_libraries(${test} testutil-common test-core)
+  if(test STREQUAL "unittest_ws_read_completion" AND ZLINK_HAVE_ASIO_WSS)
+    target_link_libraries(${test} OpenSSL::SSL OpenSSL::Crypto)
+  endif()
   if(test STREQUAL "unittest_connect_io_thread_placement")
     foreach(symbol
         _ZN5zlink14session_base_t6createEPNS_11io_thread_tEbPNS_13socket_base_tERKNS_9options_tEPNS_9address_tE
