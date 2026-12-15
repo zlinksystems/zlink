@@ -5,6 +5,8 @@
 /* Attribute identifiers are immutable module-lifetime constants. They avoid
  * allocating and hashing the same attribute names on every native entry. */
 #define HOTPATH_NAMES(X) \
+    X(__new__) \
+    X(_completion_contexts) \
     X(_data_view_cache) \
     X(_captured_context) \
     X(_captured_completion_id) \
@@ -1516,13 +1518,9 @@ static PyObject *materialize_request_payload (PyObject *payload)
 }
 
 
-static PyObject *request_entry_init (PyObject *entry, PyObject *args, PyObject *kwargs)
+static PyObject *request_entry_init_impl (PyObject *entry, PyObject *loop, PyObject *timeout_ms,
+                                          PyObject *target, PyObject *payload, PyObject *condition)
 {
-    static char *keywords[] = {"loop", "timeout_ms", "target", "payload", "condition", NULL};
-    PyObject *loop, *timeout_ms, *target = Py_None, *payload = Py_None, *condition = Py_None;
-    if (!PyArg_ParseTupleAndKeywords (args, kwargs, "OO|OO$O", keywords,
-                                     &loop, &timeout_ms, &target, &payload, &condition))
-        return NULL;
     PyObject *result = entry_init_impl (entry, ZLINK_COMPLETION_REQUEST, loop, condition);
     if (!result)
         return NULL;
@@ -1549,6 +1547,16 @@ static PyObject *request_entry_init (PyObject *entry, PyObject *args, PyObject *
     if (rc < 0)
         return NULL;
     Py_RETURN_NONE;
+}
+
+static PyObject *request_entry_init (PyObject *entry, PyObject *args, PyObject *kwargs)
+{
+    static char *keywords[] = {"loop", "timeout_ms", "target", "payload", "condition", NULL};
+    PyObject *loop, *timeout_ms, *target = Py_None, *payload = Py_None, *condition = Py_None;
+    if (!PyArg_ParseTupleAndKeywords (args, kwargs, "OO|OO$O", keywords,
+                                     &loop, &timeout_ms, &target, &payload, &condition))
+        return NULL;
+    return request_entry_init_impl (entry, loop, timeout_ms, target, payload, condition);
 }
 
 static PyMethodDef request_init_def = {"__init__", (PyCFunction) request_entry_init, METH_VARARGS | METH_KEYWORDS, NULL};
@@ -1891,6 +1899,12 @@ static int install_entry_method (PyObject *type, PyMethodDef *method)
     return rc;
 }
 
+/* The request class these methods were installed on and its __new__. The
+ * native constructor builds that exact class without a Python frame; any
+ * replacement class or __new__ takes the generic call (call_entry_constructor). */
+static PyObject *installed_request_type;
+static PyObject *installed_request_new;
+
 static PyObject *py_install_entry_methods (PyObject *self, PyObject *args)
 {
     PyObject *base, *send, *request;
@@ -1898,6 +1912,11 @@ static PyObject *py_install_entry_methods (PyObject *self, PyObject *args)
     if (!PyArg_ParseTuple (args, "O!O!O!", &PyType_Type, &base,
                           &PyType_Type, &send, &PyType_Type, &request))
         return NULL;
+    PyObject *request_new = PyObject_GetAttr (request, hp___new__);
+    if (!request_new)
+        return NULL;
+    Py_XSETREF (installed_request_new, request_new);
+    Py_XSETREF (installed_request_type, Py_NewRef (request));
     if (install_entry_method (base, &entry_init_def) < 0
         || install_entry_method (base, &entry_publish_def) < 0
         || install_entry_method (base, &entry_publish_request_def) < 0
@@ -3404,6 +3423,47 @@ done:
 
 /* The entry class owns initialization and can still be replaced in the
  * runtime module. Its positional arguments differ between SEND and REQUEST. */
+/* _RequestEntry(loop, timeout_ms, target, payload, condition=...) without the
+ * Python __new__ frame and keyword call: the same allocation, the same next
+ * context from the module's counter, then the same native __init__. Returns
+ * Py_None (new reference) when the class's __new__ was replaced, so the caller
+ * keeps the generic call. */
+static PyObject *new_request_entry (PyObject *module, PyObject *type, PyObject **args,
+                                    PyObject *condition)
+{
+    PyObject *current_new = PyObject_GetAttr (type, hp___new__);
+    if (!current_new)
+        return NULL;
+    int original = current_new == installed_request_new;
+    Py_DECREF (current_new);
+    if (!original)
+        return Py_NewRef (Py_None);
+    PyObject *counter = PyObject_GetAttr (module, hp__completion_contexts);
+    PyObject *context = counter ? PyIter_Next (counter) : NULL;
+    Py_XDECREF (counter);
+    if (!context) {
+        if (!PyErr_Occurred ())
+            PyErr_SetString (PyExc_RuntimeError, "completion context counter is exhausted");
+        return NULL;
+    }
+    PyTypeObject *entry_type = (PyTypeObject *) type;
+    PyObject *entry = entry_type->tp_alloc (entry_type, 0);
+    if (!entry || PyObject_SetAttr (entry, hp_context, context) < 0) {
+        Py_DECREF (context);
+        Py_XDECREF (entry);
+        return NULL;
+    }
+    Py_DECREF (context);
+    PyObject *initialized = request_entry_init_impl (entry, args[0], args[1], args[2], args[3],
+                                                     condition);
+    if (!initialized) {
+        Py_DECREF (entry);
+        return NULL;
+    }
+    Py_DECREF (initialized);
+    return entry;
+}
+
 static PyObject *call_entry_constructor (PyObject *owner, PyObject *class_name,
                                          PyObject **args, size_t nargs)
 {
@@ -3416,10 +3476,22 @@ static PyObject *call_entry_constructor (PyObject *owner, PyObject *class_name,
     if (!module)
         return NULL;
     PyObject *type = PyObject_GetAttr (module, class_name);
-    Py_DECREF (module);
-    if (!type)
+    if (!type) {
+        Py_DECREF (module);
         return NULL;
+    }
     PyObject *condition = PyObject_GetAttr (owner, hp__lock);
+    if (condition && class_name == hp__RequestEntry && nargs == 4 && type == installed_request_type) {
+        PyObject *entry = new_request_entry (module, type, args, condition);
+        if (entry != Py_None) {
+            Py_DECREF (condition);
+            Py_DECREF (module);
+            Py_DECREF (type);
+            return entry;
+        }
+        Py_DECREF (entry);
+    }
+    Py_DECREF (module);
     static PyObject *entry_keywords;
     if (condition && !entry_keywords)
         entry_keywords = PyTuple_Pack (1, hp_condition);

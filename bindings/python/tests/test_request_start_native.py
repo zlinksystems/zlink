@@ -29,12 +29,14 @@ def test_request_submit_runs_few_python_frames_in_the_owner():
             dealer.options.linger_ms = router.options.linger_ms = 0
             router.bind("inproc://request-start-native")
             dealer.connect("inproc://request-start-native")
-            counts = []
+            counts, names, contexts = [], set(), []
+            owner = dealer._completion_owner
             poller = zlink.create_poller()
             poller.add_socket(dealer, zlink.PollEventFlag.POLLCOMPLETION, 1)
             for _ in range(3):
                 operation = dealer.request().message(b"x").timeout(2)
                 calls = []
+                before = set(owner._entries)
 
                 def profile(frame, event, arg):
                     if event == "call" and os.path.basename(
@@ -48,13 +50,24 @@ def test_request_submit_runs_few_python_frames_in_the_owner():
                 finally:
                     sys.setprofile(None)
                 counts.append(len(calls))
+                names.update(calls)
+                (added,) = set(owner._entries) - before
+                entry = owner._entries[added]
+                assert type(entry) is routed_async._RequestEntry
+                assert entry.context == added
+                contexts.append(added)
+                del entry
                 submission.reply.cancel()
             poller.close()
-            return counts
+            return counts, names, contexts
 
-    counts = asyncio.run(exercise())
+    counts, names, contexts = asyncio.run(exercise())
     # One Python frame per request is the entry-side publish; before start_request it was 21.
     assert counts[-1] <= 6, counts
+    # The native start builds the _RequestEntry itself, with the next context
+    # from the same counter, without the Python __new__ frame (#25).
+    assert "__new__" not in names, names
+    assert contexts == sorted(contexts) and len(set(contexts)) == 3, contexts
 
 
 def _request_error(prepare):
