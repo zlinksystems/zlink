@@ -624,12 +624,6 @@ class actor_gateway_runtime_t
                                  stream_codec_t codec,
                                  const zlink::message_t &payload,
                                  std::optional<std::uint8_t> channel = std::nullopt) const;
-    using admitted_bound_session_delivery_t =
-      std::function<task_t<void> (std::string, stream_codec_t, const zlink::message_t &)>;
-    std::optional<admitted_bound_session_delivery_t>
-    admit_bound_session_delivery (const actor_ref_t &actor_ref,
-                                  std::uint64_t binding_generation,
-                                  std::optional<std::uint8_t> channel = std::nullopt) const;
     task_t<void> submit_session_owner_push (
       const runtime::stateful::stream_binding_t &binding,
       std::string packet_name,
