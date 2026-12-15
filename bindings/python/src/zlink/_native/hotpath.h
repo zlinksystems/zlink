@@ -4114,21 +4114,86 @@ static PyObject *py_message_data (PyObject *self, PyObject *message)
     return view;
 }
 
-static PyObject *py_msg_close (PyObject *self, PyObject *storage)
+/* Closes the zlink_msg_t held in a writable buffer of exactly that size. */
+static int close_msg_storage (PyObject *storage, int *rc, int *err)
 {
     Py_buffer native;
-    (void) self;
     if (PyObject_GetBuffer (storage, &native, PyBUF_WRITABLE) < 0)
-        return NULL;
+        return -1;
     if (native.len != sizeof (zlink_msg_t)) {
         PyBuffer_Release (&native);
         PyErr_SetString (PyExc_ValueError, "invalid native message storage");
+        return -1;
+    }
+    *rc = zlink_msg_close ((zlink_msg_t *) native.buf);
+    *err = *rc == 0 ? 0 : zlink_errno ();
+    PyBuffer_Release (&native);
+    return 0;
+}
+
+static PyObject *py_msg_close (PyObject *self, PyObject *storage)
+{
+    int rc, err;
+    (void) self;
+    if (close_msg_storage (storage, &rc, &err) < 0)
+        return NULL;
+    return result_tuple (rc, err);
+}
+
+/* Message.close with the native extension: the same steps as the Python body
+ * in message_materializer.py (which ctypes-only installs keep), without a
+ * Python frame per close. A failed close raises through that module's
+ * _raise_result_error(CloseError, CloseResult, ...) and leaves the message
+ * valid, as the Python body does. */
+static PyObject *message_close (PyObject *message, PyObject *Py_UNUSED (unused))
+{
+    int valid = entry_truth (message, hp__valid);
+    if (valid <= 0)
+        return valid < 0 ? NULL : Py_NewRef (Py_None);
+    PyObject *storage = PyObject_GetAttr (message, hp__msg);
+    if (!storage)
+        return NULL;
+    int rc = 0, err = 0;
+    int failed = close_msg_storage (storage, &rc, &err);
+    Py_DECREF (storage);
+    if (failed < 0)
+        return NULL;
+    if (rc != 0) {
+        PyObject *module = PyImport_ImportModule ("zlink._runtime.messaging.message_materializer");
+        if (!module)
+            return NULL;
+        PyObject *error_type = PyObject_GetAttrString (module, "CloseError");
+        PyObject *result_type = error_type ? PyObject_GetAttrString (module, "CloseResult") : NULL;
+        PyObject *raised = result_type
+          ? PyObject_CallMethod (module, "_raise_result_error", "OOii", error_type, result_type, rc, err)
+          : NULL;
+        Py_XDECREF (raised);
+        Py_XDECREF (result_type);
+        Py_XDECREF (error_type);
+        Py_DECREF (module);
+        if (!PyErr_Occurred ())
+            PyErr_SetString (PyExc_RuntimeError, "native message close failed");
         return NULL;
     }
-    int rc = zlink_msg_close ((zlink_msg_t *) native.buf);
-    int err = rc == 0 ? 0 : zlink_errno ();
-    PyBuffer_Release (&native);
-    return result_tuple (rc, err);
+    if (PyObject_SetAttr (message, hp__valid, Py_False) < 0
+        || PyObject_SetAttr (message, hp__keepalive, Py_None) < 0
+        || PyObject_SetAttr (message, hp__data_view_cache, Py_None) < 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+
+static PyMethodDef message_close_def = {"close", message_close, METH_NOARGS, NULL};
+
+static PyObject *py_install_message_methods (PyObject *self, PyObject *type)
+{
+    (void) self;
+    if (!PyType_Check (type)) {
+        PyErr_SetString (PyExc_TypeError, "message must be a type");
+        return NULL;
+    }
+    if (install_entry_method (type, &message_close_def) < 0)
+        return NULL;
+    Py_RETURN_NONE;
 }
 
 static PyObject *request_failure (PyObject *module, int result, int err)
