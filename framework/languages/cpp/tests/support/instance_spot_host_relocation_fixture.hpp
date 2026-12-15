@@ -302,9 +302,14 @@ class InstanceSpotHostRelocation : public ::testing::Test
     {
         configure (target, target_rid);
         ASSERT_TRUE (target.start ());
-        auto services = source.app.advanced ().services ().build_provider ();
-        auto &routes = services.get_required<fw::route_mesh_runtime_t> ();
-        ASSERT_TRUE (observe ([&] { return routes.snapshot (mesh_name)->ready_peer_count == 1; }));
+        // Each host marks its peer ready on its own handshake, and a send without a ready route
+        // ends Unavailable at once (submit-and-completion section 5). Tests send from either host.
+        for (auto *host : {&source, &target}) {
+            auto services = host->app.advanced ().services ().build_provider ();
+            auto &routes = services.get_required<fw::route_mesh_runtime_t> ();
+            ASSERT_TRUE (
+              observe ([&] { return routes.snapshot (mesh_name)->ready_peer_count == 1; }));
+        }
     }
 
     fw::authority_read_result_t read_authority ()
