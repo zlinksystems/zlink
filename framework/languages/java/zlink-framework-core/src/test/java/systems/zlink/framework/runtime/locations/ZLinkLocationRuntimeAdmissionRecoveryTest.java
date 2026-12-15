@@ -98,9 +98,12 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                     ZLinkFrameworkErrorKind.DATA_LOST,
                     assertInstanceOf(ZLinkFrameworkException.class, rejected.getCause()).kind());
 
+            var leaseBeforeDiscard = runtime.ownerLeaseRenewedAt();
             var renewal = runtime.renewOwnerLeaseOnce().toCompletableFuture();
             started.get(3, TimeUnit.SECONDS);
-            assertFalse(renewal.isDone());
+            // A pending handler cannot prove disposal within this renewal (§3.5, step 3).
+            assertFalse(renewal.get(3, TimeUnit.SECONDS));
+            assertEquals(leaseBeforeDiscard, runtime.ownerLeaseRenewedAt());
             assertTrue(
                     assertInstanceOf(
                                     ZLinkStoreScanPageResult.class,
@@ -111,7 +114,8 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
             other.check(true);
             assertThrows(ZLinkFrameworkException.class, () -> old.check(true));
             stopped.complete(null);
-            assertTrue(renewal.get(3, TimeUnit.SECONDS));
+            assertTrue(
+                    runtime.renewOwnerLeaseOnce().toCompletableFuture().get(3, TimeUnit.SECONDS));
             assertEquals(
                     1,
                     assertInstanceOf(
@@ -122,8 +126,10 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                             .size());
             assertThrows(ZLinkFrameworkException.class, () -> old.check(true));
             other.check(true);
+            runtime.isolationCleanupCompletion().toCompletableFuture().get(3, TimeUnit.SECONDS);
             clock.now = clock.now.plusSeconds(20);
             assertTrue(runtime.renewOwnerLeaseOnce().toCompletableFuture().join());
+            runtime.isolationCleanupCompletion().toCompletableFuture().get(3, TimeUnit.SECONDS);
             assertInstanceOf(
                     systems.zlink.framework.locationprovider.ZLinkStoreReadFound.class,
                     store.read(ZLinkAuthorityKeyCodec.storeKey(key), () -> false)
@@ -131,6 +137,7 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                             .join());
             clock.now = clock.now.plusSeconds(15);
             assertTrue(runtime.renewOwnerLeaseOnce().toCompletableFuture().join());
+            runtime.isolationCleanupCompletion().toCompletableFuture().get(3, TimeUnit.SECONDS);
             assertInstanceOf(
                     systems.zlink.framework.locationprovider.ZLinkStoreReadMissing.class,
                     store.read(ZLinkAuthorityKeyCodec.storeKey(key), () -> false)
