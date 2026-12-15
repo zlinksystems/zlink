@@ -7,6 +7,7 @@ test -n "${core_version}" || { echo "::error::Core version is missing" >&2; exit
 core_prefix=$(bash scripts/local-package/core/fetch-release.sh \
   --version "${core_version}" \
   --platform linux-x64 \
+  --client-runtime \
   --cache-dir "${ZLINK_CORE_CACHE_DIR:-.artifacts/core-release}")
 package_root="${RUNNER_TEMP}/zlink-dotnet-binding"
 mkdir -p "${package_root}"

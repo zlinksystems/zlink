@@ -2,7 +2,8 @@ param(
   [string]$Version = "",
   [string]$Platform = "windows-x64",
   [string]$CacheDir = "",
-  [switch]$Force
+  [switch]$Force,
+  [switch]$ClientRuntime
 )
 
 $ErrorActionPreference = "Stop"
@@ -41,6 +42,7 @@ if (-not [IO.Path]::IsPathRooted($CacheDir)) {
 }
 $cacheRoot = [IO.Path]::GetFullPath($CacheDir)
 $prefix = Join-Path (Join-Path $cacheRoot $Version) $Platform
+if ($ClientRuntime) { $prefix += '-client' }
 $manifestPath = Join-Path $prefix "share\zlink\core-package-provenance.json"
 $releaseChecksumsName = "release-checksums.txt"
 $releaseChecksumsPath = Join-Path (Join-Path $prefix "share\zlink") $releaseChecksumsName
@@ -130,6 +132,8 @@ try {
 
   $checksumPattern = "^([0-9a-fA-F]{64})\s+\./" + [regex]::Escape($binaryName) + "/(.+)$"
   $verifiedFiles = 0
+  $clientRelativePath = 'share/zlink/client/zlink.dll'
+  $clientVerified = $false
   foreach ($line in Get-Content -LiteralPath $checksums) {
     if ($line -match $checksumPattern) {
       $expectedHash = $Matches[1].ToLowerInvariant()
@@ -141,6 +145,7 @@ try {
       if ((Get-Sha256 $filePath) -ne $expectedHash) {
         throw "Release asset checksum mismatch: $relativePath"
       }
+      if ($Matches[2] -ceq $clientRelativePath) { $clientVerified = $true }
       $verifiedFiles++
     }
   }
@@ -180,8 +185,26 @@ try {
   $stageLib = Join-Path $stage "lib"
   New-Item -ItemType Directory -Path $stageBin -Force | Out-Null
   New-Item -ItemType Directory -Path $stageLib -Force | Out-Null
-  Copy-Item -Path (Join-Path (Join-Path $binaryPrefix "bin") "*") -Destination $stageBin -Recurse -Force
-  Copy-Item -Path (Join-Path (Join-Path $binaryPrefix "lib") "*") -Destination $stageLib -Recurse -Force
+  $binaryBin = Join-Path $binaryPrefix 'bin'
+  if ($ClientRuntime) {
+    $client = Join-Path $binaryPrefix $clientRelativePath
+    if (Test-Path -LiteralPath $client -PathType Leaf) {
+      if (!$clientVerified) { throw "Missing release checksum for $client" }
+    } else {
+      $client = Join-Path $binaryBin 'zlink.dll'
+    }
+    $imports = & dumpbin /dependents $client
+    if ($LASTEXITCODE -ne 0 -or $imports -match '(?i)^\s*(zlinkquic|msquic)\.dll\s*$') {
+      throw "Client Core must exclude the QUIC server: $client"
+    }
+    Copy-Item -LiteralPath $client -Destination $stageBin
+    Get-ChildItem -LiteralPath $binaryBin -File -Filter '*.dll' |
+      Where-Object { $_.Name -notin @('zlink.dll', 'zlinkquic.dll', 'msquic.dll') } |
+      Copy-Item -Destination $stageBin
+  } else {
+    Copy-Item -Path (Join-Path $binaryBin '*') -Destination $stageBin -Recurse -Force
+    Copy-Item -Path (Join-Path (Join-Path $binaryPrefix 'lib') '*') -Destination $stageLib -Recurse -Force
+  }
 
   $runtimePath = "bin/zlink.dll"
   $runtimeFile = Join-Path $stage ($runtimePath.Replace("/", "\"))

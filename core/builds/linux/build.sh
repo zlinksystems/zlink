@@ -45,6 +45,8 @@ if [ "$ARCH" != "x64" ] && [ "$ARCH" != "arm64" ]; then
 fi
 
 OUTPUT_DIR="core/dist/linux-${ARCH}"
+QUIC_OPENSSL_PREFIX="$(cd "${QUIC_OPENSSL_PREFIX:?Set QUIC_OPENSSL_PREFIX to the pinned static OpenSSL prefix}" && pwd)"
+BUILD_JOBS="${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}"
 
 echo ""
 echo "==================================="
@@ -107,6 +109,13 @@ cmake "$LIBZLINK_SRC_ABS" \
     -DBUILD_STATIC="$BUILD_STATIC_FLAG" \
     -DBUILD_TESTS="$BUILD_TESTS_FLAG" \
     -DBUILD_BENCHMARKS=OFF \
+    -DZLINK_WITH_QUIC_SERVER=ON \
+    -DZLINK_QUIC_OPENSSL_ROOT="$QUIC_OPENSSL_PREFIX" \
+    -DOPENSSL_ROOT_DIR="$QUIC_OPENSSL_PREFIX" \
+    -DOPENSSL_INCLUDE_DIR="$QUIC_OPENSSL_PREFIX/include" \
+    -DOPENSSL_SSL_LIBRARY="$QUIC_OPENSSL_PREFIX/lib/libssl.a" \
+    -DOPENSSL_CRYPTO_LIBRARY="$QUIC_OPENSSL_PREFIX/lib/libcrypto.a" \
+    -DOPENSSL_USE_STATIC_LIBS=TRUE \
     -DZLINK_CXX_STANDARD=17 \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DCMAKE_INSTALL_PREFIX="$(pwd)/install"
@@ -119,13 +128,13 @@ fi
 # Step 3: Build libzlink
 echo ""
 echo "Step 3: Building libzlink for ${ARCH}..."
-bash "$NORMALIZE_TIMESTAMPS_SH" "$BUILD_DIR"
-make -j$(nproc)
+bash "$NORMALIZE_TIMESTAMPS_SH" "$PWD"
+cmake --build . --parallel "$BUILD_JOBS"
 
 # Step 4: Install
 echo ""
 echo "Step 4: Installing to output directory..."
-make install
+cmake --install .
 
 # Merge the full `make install` prefix (lib/cmake/zlink/*.cmake, libzlink.a,
 # lib/pkgconfig/libzlink.pc, the complete include/ tree) into the output
@@ -167,6 +176,19 @@ echo "Copied public headers -> $INCLUDE_DIR/"
 
 cd "$REPO_ROOT"
 
+# The .NET binding consumes a shared Linux x64 runtime with QUIC server disabled.
+if [ "$ARCH" = "x64" ]; then
+    CLIENT_BUILD_DIR="$BUILD_DIR-client"
+    cmake -S "$LIBZLINK_SRC_ABS" -B "$CLIENT_BUILD_DIR" \
+        -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DCMAKE_MAKE_PROGRAM="$MAKE_BIN" \
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DZLINK_CXX_STANDARD=17 \
+        -DBUILD_SHARED=ON -DBUILD_STATIC=OFF -DBUILD_TESTS=OFF -DBUILD_BENCHMARKS=OFF \
+        -DZLINK_WITH_QUIC_SERVER=OFF
+    cmake --build "$CLIENT_BUILD_DIR" --parallel "$BUILD_JOBS" --target libzlink
+    install -D -m 0755 "$CLIENT_BUILD_DIR/lib/libzlink.so.$LIBZLINK_VERSION" \
+        "$OUTPUT_DIR/share/zlink/client/libzlink.so"
+fi
+
 # Step 5: Run tests (if enabled)
 if [ "$RUN_TESTS" = "ON" ]; then
     echo ""
@@ -183,6 +205,7 @@ echo "Step 6: Verifying build for ${ARCH}..."
 FINAL_SO="$OUTPUT_DIR/libzlink.so"
 
 if [ -f "$FINAL_SO" ]; then
+    bash "$SCRIPT_DIR/../common/verify-linux-quic.sh" "$OUTPUT_DIR"
     echo "File size: $(stat -c%s "$FINAL_SO") bytes"
 
     # Verify architecture using readelf (if available)

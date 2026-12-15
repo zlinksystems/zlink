@@ -278,10 +278,17 @@ else()
 endif()
 
 # TLS support using OpenSSL (enabled by default)
+set(ZLINK_EMBED_CORE_OPENSSL OFF)
 if(WITH_TLS)
   find_package(OpenSSL REQUIRED)
   if(OpenSSL_FOUND)
     message(STATUS "OpenSSL found: ${OPENSSL_VERSION}")
+    if(ZLINK_WITH_QUIC_SERVER AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND OPENSSL_USE_STATIC_LIBS)
+      if(NOT OPENSSL_SSL_LIBRARY MATCHES "[.]a$" OR NOT OPENSSL_CRYPTO_LIBRARY MATCHES "[.]a$")
+        message(FATAL_ERROR "Linux QUIC release requires static OpenSSL libraries for Core TLS")
+      endif()
+      set(ZLINK_EMBED_CORE_OPENSSL ON)
+    endif()
     # The generated platform header still consumes the historical ASIO SSL flag.
     set(ZLINK_HAVE_ASIO_SSL 1)
   else()
@@ -1121,6 +1128,15 @@ set(libdir ${prefix}/${CMAKE_INSTALL_LIBDIR})
 
 set(includedir ${prefix}/${CMAKE_INSTALL_INCLUDEDIR})
 set(VERSION ${ZLINK_VERSION_MAJOR}.${ZLINK_VERSION_MINOR}.${ZLINK_VERSION_PATCH})
+if(ZLINK_EMBED_CORE_OPENSSL)
+  foreach(platform_library IN LISTS ZLINK_MSQUIC_PLATFORM_LIBRARIES)
+    if(platform_library MATCHES "^-l")
+      string(APPEND pkg_config_libs_private " ${platform_library}")
+    else()
+      string(APPEND pkg_config_libs_private " -l${platform_library}")
+    endif()
+  endforeach()
+endif()
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/src/libzlink.pc.in ${CMAKE_CURRENT_BINARY_DIR}/libzlink.pc @ONLY)
 set(zlink-pkgconfig ${CMAKE_CURRENT_BINARY_DIR}/libzlink.pc)
 
@@ -1468,6 +1484,11 @@ if(BUILD_STATIC
           "(issue #418), so this is not something to ship without.")
     endif()
   endforeach()
+  set(zlink_static_tls_archives "")
+  if(ZLINK_EMBED_CORE_OPENSSL)
+    set(zlink_static_tls_archives "${OPENSSL_SSL_LIBRARY}" "${OPENSSL_CRYPTO_LIBRARY}")
+    set_property(TARGET libzlink-static APPEND PROPERTY LINK_DEPENDS ${zlink_static_tls_archives})
+  endif()
   add_custom_command(
     TARGET libzlink-static
     POST_BUILD
@@ -1478,6 +1499,7 @@ if(BUILD_STATIC
       "${CMAKE_CURRENT_SOURCE_DIR}/tools/hide_static_archive_internals.sh"
       "$<TARGET_FILE:libzlink-static>"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/libzlink.vers"
+      ${zlink_static_tls_archives}
     COMMENT "Restricting libzlink.a to the public zlink_* C ABI"
     VERBATIM)
 endif()
@@ -1555,7 +1577,11 @@ if(BUILD_SHARED)
   endif()
 
   if(ZLINK_HAVE_ASIO_SSL)
-    target_link_libraries(libzlink OpenSSL::SSL OpenSSL::Crypto)
+    if(ZLINK_EMBED_CORE_OPENSSL)
+      target_link_libraries(libzlink $<BUILD_INTERFACE:OpenSSL::SSL> $<BUILD_INTERFACE:OpenSSL::Crypto>)
+    else()
+      target_link_libraries(libzlink OpenSSL::SSL OpenSSL::Crypto)
+    endif()
     if(WIN32)
       target_link_libraries(libzlink crypt32)
     endif()
@@ -1587,7 +1613,13 @@ endif()
 if(BUILD_STATIC)
   target_link_libraries(libzlink-static ${CMAKE_THREAD_LIBS_INIT})
   if(ZLINK_HAVE_ASIO_SSL)
-    target_link_libraries(libzlink-static OpenSSL::SSL OpenSSL::Crypto)
+    if(ZLINK_EMBED_CORE_OPENSSL)
+      # The post-build relocatable link resolves and localizes these TLS symbols.
+      target_include_directories(libzlink-static PRIVATE "${OPENSSL_INCLUDE_DIR}")
+      target_link_libraries(libzlink-static ${CMAKE_DL_LIBS})
+    else()
+      target_link_libraries(libzlink-static OpenSSL::SSL OpenSSL::Crypto)
+    endif()
 
     if(WIN32)
       target_link_libraries(libzlink-static crypt32)
@@ -1744,6 +1776,9 @@ if(ZLINK_BUILD_TESTS)
   # objects. Sanitizer/compiler settings remain inherited from this directory.
   target_link_libraries(test-core PUBLIC
     $<TARGET_PROPERTY:libzlink-static,INTERFACE_LINK_LIBRARIES>)
+  if(ZLINK_EMBED_CORE_OPENSSL)
+    target_link_libraries(test-core PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+  endif()
   enable_testing() # Enable testing only works in root scope
   if(ZLINK_WITH_QUIC_SERVER AND ZLINK_MSQUIC_OBJECT)
     add_dependencies(test-core zlink-msquic-embedded)

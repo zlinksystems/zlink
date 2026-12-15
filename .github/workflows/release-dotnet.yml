@@ -90,12 +90,17 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Fetch the verified Windows x64 Core release
+      - uses: ./.github/actions/msvc-env
+        with:
+          arch: x64
+
+      - name: Fetch verified Windows x64 client Core runtime
         shell: pwsh
         run: |
           $corePrefix = (& .\scripts\local-package\core\fetch-release.ps1 `
             -Version "${{ needs.resolve-dotnet-binding.outputs.core_version }}" `
             -Platform windows-x64 `
+            -ClientRuntime `
             -CacheDir (Join-Path $env:RUNNER_TEMP "zlink-core") |
               Select-Object -Last 1).Trim()
           if (-not (Test-Path -LiteralPath $corePrefix -PathType Container)) {
@@ -219,7 +224,7 @@ jobs:
         with:
           node-version: 20
 
-      - name: Prepare verified Linux x64 Core release
+      - name: Prepare verified Linux x64 client Core runtime
         id: dotnet-core
         shell: bash
         env:
@@ -230,6 +235,7 @@ jobs:
           core_prefix=$(bash scripts/local-package/core/fetch-release.sh \
             --version "${ZLINK_CORE_RELEASE_VERSION}" \
             --platform linux-x64 \
+            --client-runtime \
             --cache-dir "${ZLINK_CORE_CACHE_DIR}")
           echo "prefix=${core_prefix}" >> "${GITHUB_OUTPUT}"
 

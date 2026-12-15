@@ -129,58 +129,27 @@ jobs:
             --output-on-failure `
             -R '^(test_zmp_metadata|test_asio_ws)$'
 
-      - name: Build libzlink
-        shell: pwsh
+      - name: Read pinned OpenSSL inputs
+        shell: bash
+        run: bash core/quic-client/build-openssl-linux.sh --print-inputs >> "${GITHUB_ENV}"
+      - name: Resolve Windows OpenSSL cache inputs
+        id: openssl-inputs
         run: |
-          $buildDir = "build-win-x64"
-          $distDir = "core\dist\windows-x64"
-          New-Item -ItemType Directory -Force -Path $buildDir
-          cd $buildDir
-          # core/CMakeLists.txt defaults WIN32 to installing the CMake
-          # package under <prefix>/CMake (no lib/cmake/zlink). Override it
-          # so every platform's archive has the same lib/cmake/zlink/*.cmake
-          # layout, matching vcpkg/ports/zlink/portfile.cmake:38 — the
-          # archive's own layout must not depend on which platform built it.
-          cmake ..\core `
-            -G "Visual Studio 17 2022" `
-            -A x64 `
-            -DCMAKE_BUILD_TYPE=Release `
-            -DBUILD_SHARED=ON `
-            -DBUILD_STATIC=ON `
-            -DBUILD_TESTS=OFF `
-            -DZLINK_CXX_STANDARD=17 `
-            -DOPENSSL_ROOT_DIR="$env:OPENSSL_ROOT_DIR" `
-            -DZLINK_CMAKECONFIG_INSTALL_DIR=lib/cmake/zlink
-          cmake --build . --config Release --parallel
+          "QUIC_OPENSSL_PREFIX=$env:RUNNER_TOOL_CACHE/quic-v2-openssl-$env:QUIC_OPENSSL_VERSION" >> $env:GITHUB_ENV
+          "image=$env:ImageOS-$env:ImageVersion" >> $env:GITHUB_OUTPUT
+      - name: Cache Windows static OpenSSL
+        id: quic-openssl
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.QUIC_OPENSSL_PREFIX }}
+          key: quic-client-windows-${{ runner.arch }}-${{ steps.openssl-inputs.outputs.image }}-${{ env.QUIC_OPENSSL_VERSION }}-${{ env.QUIC_OPENSSL_SHA256 }}-${{ env.QUIC_OPENSSL_WINDOWS_FLAGS }}
+      - name: Build Windows static OpenSSL
+        if: steps.quic-openssl.outputs.cache-hit != 'true'
+        run: ./core/quic-client/run-v2-windows.ps1 -Step OpenSSL
 
-          New-Item -ItemType Directory -Force -Path "..\$distDir\bin", "..\$distDir\lib", "..\$distDir\include", "..\$distDir\lib\pkgconfig" | Out-Null
-          Copy-Item ".\bin\Release\zlink.dll" "..\$distDir\bin\zlink.dll" -Force
-          Copy-Item ".\lib\Release\zlink.lib" "..\$distDir\lib\zlink.lib" -Force
-          if (Test-Path ".\bin\Release\zlink.pdb") {
-            Copy-Item ".\bin\Release\zlink.pdb" "..\$distDir\bin\zlink.pdb" -Force
-          }
-          if (Test-Path ".\libzlink.pc") {
-            Copy-Item ".\libzlink.pc" "..\$distDir\lib\pkgconfig\libzlink.pc" -Force
-          }
-          Copy-Item "..\core\include\*.h" "..\$distDir\include\" -Force
-
-          # Merge the full `cmake --install` prefix (lib\cmake\zlink\*.cmake,
-          # the static archive, the complete include\ tree) into the
-          # archive. This is additive: robocopy merges directory contents
-          # without nesting, so it sits alongside the flat bin\zlink.dll /
-          # lib\zlink.lib / include\*.h files copied above, which existing
-          # consumers (fetch-release.sh, fetch-release.ps1, node/java
-          # prebuild downloads, framework CI) still read from those paths.
-          cmake --install . --config Release --prefix "$PWD\install"
-          robocopy ".\install" "..\$distDir" /E /NFL /NDL /NJH /NJS
-          if ($LASTEXITCODE -ge 8) {
-            throw "robocopy failed merging the install prefix into $distDir (exit $LASTEXITCODE)"
-          }
-          # robocopy returns 1 ("files copied") on ordinary success, not 0.
-          # GitHub Actions appends `exit $LASTEXITCODE` to every pwsh step,
-          # so left alone this fails the step even though nothing is wrong.
-          # Reset it now that the guard above has judged the real outcome.
-          $global:LASTEXITCODE = 0
+      - name: Build Core release
+        shell: pwsh
+        run: ./core/builds/windows/build-release.ps1
 
       # libzlink-static compiles its own sources directly on MSVC (see
       # core/CMakeLists.txt's MSVC branch), not through the shared OBJECT
@@ -257,23 +226,9 @@ jobs:
             Write-Host "Copied ucrtbase.dll to $distDir"
           }
 
-          $opensslBin = Join-Path $env:OPENSSL_ROOT_DIR "bin"
-          foreach ($dllPattern in @("libssl-*.dll", "libcrypto-*.dll")) {
-            Get-ChildItem $opensslBin -Filter $dllPattern -ErrorAction SilentlyContinue | ForEach-Object {
-              Copy-Item $_.FullName "$distDir\bin\" -Force
-              Write-Host "Copied $($_.Name) to $distDir\bin"
-            }
-          }
-
-      - name: Check DLL dependencies
-        shell: cmd
-        run: |
-          echo === zlink.dll dependencies ===
-          dumpbin /DEPENDENTS core\dist\windows-x64\bin\zlink.dll
-          echo.
-          echo === Files in dist ===
-          dir /s core\dist\windows-x64\
-        continue-on-error: true
+      - name: Verify Windows QUIC artifacts
+        shell: pwsh
+        run: ./core/builds/windows/verify-release-quic.ps1 core/dist/windows-x64
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v6
@@ -311,10 +266,11 @@ jobs:
             pkg-config \
             libssl-dev
 
-      - name: Build libzlink and the UDP client, then test libzlink
-        run: |
-          chmod +x ./core/builds/linux/build.sh
-          ./core/builds/linux/build.sh x64 "ON"
+      - name: Prepare pinned static OpenSSL
+        uses: ./.github/actions/quic-openssl-linux
+
+      - name: Build and test Core release
+        run: bash core/builds/linux/build.sh x64 ON
 
       # Functional smoke of the multi-socket C perf runners under the 0.16.0
       # pull-completion contract (8 clients, 2 s, tcp, 4 KiB and 64 KiB). It
@@ -366,9 +322,6 @@ jobs:
             -DWITH_TLS=OFF
           cmake --build build-linux-x64-static-only-no-tls --parallel 2 \
             --target libzlink-static
-
-      - name: Verify build output
-        run: test -f core/dist/linux-x64/libzlink.so
 
       # `nm`/`file`/`ar t` all read a GCC LTO object as an ordinary one --
       # it keeps a real ELF symbol table for archiver bookkeeping
@@ -490,13 +443,11 @@ jobs:
             pkg-config \
             libssl-dev
 
-      - name: Build libzlink and the UDP client, then test libzlink
-        run: |
-          chmod +x ./core/builds/linux/build.sh
-          ./core/builds/linux/build.sh arm64 "ON"
+      - name: Prepare pinned static OpenSSL
+        uses: ./.github/actions/quic-openssl-linux
 
-      - name: Verify build output
-        run: test -f core/dist/linux-arm64/libzlink.so
+      - name: Build and test Core release
+        run: bash core/builds/linux/build.sh arm64 ON
 
       # Same check as build-linux, same reason: this job's own CI run
       # (34962128541) is what first exposed the "check for absence"
@@ -747,7 +698,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          sparse-checkout: scripts/ci
+          sparse-checkout: |
+            scripts/ci
+            core/builds/common
       - name: Download all artifacts
         uses: actions/download-artifact@v7
         with:
@@ -757,6 +710,12 @@ jobs:
         run: |
           echo "=== Artifact Structure ==="
           find artifacts -type f -ls
+
+      - name: Verify Linux QUIC artifacts
+        run: |
+          for arch in x64 arm64; do
+            bash core/builds/common/verify-linux-quic.sh "artifacts/libzlink-${arch}"
+          done
 
       - name: Generate SHA256 checksums
         run: |
@@ -790,7 +749,13 @@ jobs:
                 exit 1
               }
             done
+            if [ "$platform" = "linux-x64" ]; then
+              test -s "${root}/share/zlink/client/libzlink.so"
+            fi
             if [ "$platform" = "windows-x64" ]; then
+              test -s "${root}/bin/zlinkquic.dll"
+              test -s "${root}/lib/zlinkquic.lib"
+              test -s "${root}/share/zlink/client/zlink.dll"
               # The shared import library (lib/zlink.lib) is not the static
               # archive: the static target keeps the "lib" OUTPUT_NAME
               # prefix plus an MSVC toolset/runtime postfix, e.g.
@@ -807,14 +772,11 @@ jobs:
             fi
           done
 
-      # zlinkConfig.cmake calls find_dependency(OpenSSL) when the archive was
-      # built WITH_TLS (the default); the runner needs the dev headers to
-      # satisfy that, same as the build-linux job.
       - name: Install verification dependencies
         run: |
           bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake libssl-dev
+          sudo apt-get install -y build-essential cmake
 
       # The other three platforms only prove the files exist above; this
       # proves the linux-x64 archive is *usable* as a find_package(CONFIG)
@@ -863,8 +825,16 @@ jobs:
           }
           EOF
 
-          cmake -S "$project" -B "$project/build" -DCMAKE_PREFIX_PATH="$prefix"
+          cmake -S "$project" -B "$project/build" -DCMAKE_PREFIX_PATH="$prefix" \
+            -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON
           cmake --build "$project/build" --target consumer_shared consumer_static
+          for consumer in consumer_shared consumer_static; do
+            dependencies=$(readelf -d "$project/build/$consumer")
+            if grep -Eq 'NEEDED.*\[lib(ssl|crypto|msquic|zlinkquic)\.so([.]|\])' <<< "$dependencies"; then
+              echo "Unexpected QUIC or OpenSSL dependency: $consumer" >&2
+              exit 1
+            fi
+          done
           LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$project/build/consumer_shared"
           "$project/build/consumer_static"
           echo "find_package(zlink CONFIG) smoke passed: shared + static both link and run"

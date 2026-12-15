@@ -17,7 +17,7 @@
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
-if(@WITH_TLS@)
+if(@WITH_TLS@ AND NOT @ZLINK_EMBED_CORE_OPENSSL@)
   find_dependency(OpenSSL)
 endif()
 
