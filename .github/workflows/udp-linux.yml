@@ -233,7 +233,7 @@ jobs:
             echo "QUIC_CLIENT_LIBRARY=${client_library}"
             echo "QUIC_FRAMEWORK_CPP_BUILD=${RUNNER_TEMP}/framework-quic-cpp"
           } >> "${GITHUB_ENV}"
-      - name: Run Framework C++ QUIC shared-record test
+      - name: Run Framework C++ QUIC connect-token contracts
         if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
         shell: bash
         run: |
@@ -251,9 +251,9 @@ jobs:
             -DZLINK_STREAM_CONNECTOR_QUIC_LIBRARY="${QUIC_CLIENT_LIBRARY}"
           cmake --build "${QUIC_FRAMEWORK_CPP_BUILD}" --parallel 5 --target test_cpp_framework_stream_connect_tokens
           ctest --test-dir "${QUIC_FRAMEWORK_CPP_BUILD}" --no-tests=error --output-on-failure \
-            -R '^test_cpp_framework_stream_connect_tokens_quic_shared_record$' | tee "${RUNNER_TEMP}/framework-quic-cpp.log"
-          grep -Eq 'test_cpp_framework_stream_connect_tokens_quic_shared_record +\.+ +Passed' \
-            "${RUNNER_TEMP}/framework-quic-cpp.log"
+            -R '^test_cpp_framework_stream_connect_tokens_quic_' | tee "${RUNNER_TEMP}/framework-quic-cpp.log"
+          passed="$(grep -Ec '^.*test_cpp_framework_stream_connect_tokens_quic_[a-z0-9_]+ +[.]+ +Passed' "${RUNNER_TEMP}/framework-quic-cpp.log")"
+          test "${passed}" -eq 12
           echo "ZLINK_STREAM_QUIC_TEST_CLIENT=${QUIC_FRAMEWORK_CPP_BUILD}/test_cpp_framework_stream_connect_tokens" >> "${GITHUB_ENV}"
         env:
           CMAKE_PREFIX_PATH: ${{ env.VCPKG_INSTALLED_DIR }}/${{ env.ZLINK_VCPKG_TRIPLET }}
