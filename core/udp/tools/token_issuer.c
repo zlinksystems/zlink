@@ -1,5 +1,5 @@
 #include "zlink_udp_issuer.h"
-#include "../issuer/secure_zero.h"
+#include "secure_zero.h"
 
 #include <errno.h>
 #include <stdio.h>

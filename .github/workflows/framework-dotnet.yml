@@ -227,14 +227,16 @@ jobs:
         env:
           ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
         run: |
-          cmake -S core/udp -B "$ZLINK_UDP_NATIVE_DIR/build" \
+          cmake -S core/connect-token -B "$ZLINK_UDP_NATIVE_DIR/issuer" \
             -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-            -DCMAKE_C_FLAGS_DEBUG='-O0 -g0' -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g0' \
-            -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe
-          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe zlink_udp_test_reader
-          cp "$ZLINK_UDP_NATIVE_DIR/build/"{libzlink_udp_issuer.so,zlink_udp_server,udp_auth_probe,libzlink_udp_test_reader.so} "$ZLINK_UDP_NATIVE_DIR/"
+            -DCMAKE_C_FLAGS_DEBUG='-O0 -g0'
+          cmake --build "$ZLINK_UDP_NATIVE_DIR/issuer" --parallel 2 --target zlink_udp_issuer zlink_udp_test_reader
+          cmake -S core/udp -B "$ZLINK_UDP_NATIVE_DIR/build" \
+            -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS_DEBUG='-O0 -g0' -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g0' \
+            -DZLINK_UDP_CRYPTO=openssl
+          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_server udp_auth_probe
+          cp "$ZLINK_UDP_NATIVE_DIR/issuer/"{libzlink_udp_issuer.so,libzlink_udp_test_reader.so} "$ZLINK_UDP_NATIVE_DIR/"
+          cp "$ZLINK_UDP_NATIVE_DIR/build/"{zlink_udp_server,udp_auth_probe} "$ZLINK_UDP_NATIVE_DIR/"
 
       - name: Install OpenSSL for the native UDP issuer (macOS)
         if: ${{ matrix.target.name == 'osx-arm64' }}
@@ -255,18 +257,16 @@ jobs:
           build_dir="$ZLINK_UDP_NATIVE_DIR"
           if [[ "$RUNNER_OS" == "macOS" ]]; then
             OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
-            cmake -S core/udp -B "$build_dir" \
+            cmake -S core/connect-token -B "$build_dir" \
               -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" \
               -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
+              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF
           else
-            cmake -S core/udp -B "$build_dir" \
+            cmake -S core/connect-token -B "$build_dir" \
               -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
               -DVCPKG_TARGET_TRIPLET=x64-windows \
               -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
+              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF
             echo "$VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin" >> "$GITHUB_PATH"
           fi
           cmake --build "$build_dir" --config Debug --parallel 2 --target zlink_udp_issuer zlink_udp_test_reader

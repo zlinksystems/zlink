@@ -4,15 +4,11 @@
  * enter this translation unit. */
 #define netcode_connect_token_t zlink_copy_connect_token_t
 #define netcode_connect_token_private_t zlink_copy_connect_token_private_t
-#define netcode_read_connect_token zlink_copy_read_connect_token
-#define netcode_decrypt_connect_token_private zlink_copy_decrypt_connect_token_private
-#define netcode_read_connect_token_private zlink_copy_read_connect_token_private
+#define netcode_address_t zlink_copy_address_t
 #include "netcode_token.h"
+#undef netcode_address_t
 #undef netcode_connect_token_t
 #undef netcode_connect_token_private_t
-#undef netcode_read_connect_token
-#undef netcode_decrypt_connect_token_private
-#undef netcode_read_connect_token_private
 
 /* Keep both definitions in one translation unit so these checks compare the
  * issuer copy directly with the bundled netcode source. */

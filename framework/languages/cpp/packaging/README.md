@@ -29,8 +29,7 @@ combinations requires separate validation.
 Verification needs the shared `zlink_udp_issuer` library (`libzlink_udp_issuer.so` on
 Linux, `zlink_udp_issuer.dll` on Windows). Core's packages do not carry it, so the
 `linux-x64` and `windows-x64` Framework archives do: `scripts/package-prebuilt.sh` takes
-an install of `core/udp` (`-DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl`; Windows uses
-static OpenSSL) from `ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX`, installs the one library into
+an install of `core/connect-token` (`-DBUILD_SHARED_LIBS=ON`; Windows uses static OpenSSL) from `ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX`, installs the one library into
 `lib/` (Linux) or `bin/` (Windows), and fails when the archive does not hold exactly one.
 A source build finds it as `zlink::udp_issuer` through `find_package(zlink_udp_issuer
 CONFIG)` in `CMAKE_PREFIX_PATH` or `ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX`; without it,

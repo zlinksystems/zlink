@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /* "issue" prints a connect token as hex; "open <hex>" prints the opened claims.
- * run_cross.py issues with one crypto backend and opens with both. */
+ * The CTest round trip exercises the production issuer target. */
 #include "zlink_udp_issuer.h"
 #include <stdio.h>
 #include <string.h>

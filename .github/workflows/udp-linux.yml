@@ -92,6 +92,12 @@ jobs:
       - name: Run UDP tests
         if: matrix.quic == 'OFF'
         run: ctest --test-dir build-udp --output-on-failure
+      - name: Build and test the standalone connect-token issuer
+        if: matrix.quic == 'OFF'
+        run: |
+          cmake -S core/connect-token -B build-connect-token -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-connect-token --parallel 4
+          ctest --test-dir build-connect-token --no-tests=error --output-on-failure
       - name: Configure and build Core tests with QUIC
         if: matrix.quic == 'ON'
         shell: bash
