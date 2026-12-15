@@ -93,12 +93,28 @@ class authority_mutation_spy_t final : public location_store_t
 
     task_t<store_write_result_t> write (store_write_request_t request) override
     {
-        writes += 1;
+        auto &keys = writes.emplace_back ();
+        for (const auto &mutation : request.mutations) {
+            const auto *put = std::get_if<store_put_t> (&mutation);
+            keys.push_back (put ? put->key.value : "unexpected non-put mutation");
+        }
         return inner.write (std::move (request));
     }
 
+    void expect_only_isolation (std::initializer_list<store_key_t> damaged) const
+    {
+        std::vector<std::vector<std::string>> expected;
+        for (const auto &key : damaged) {
+            const auto marker =
+              "authority-isolation" + key.value.substr (std::string_view ("authority").size ());
+            expected.push_back ({marker, "authority-isolation-revision"});
+            expected.push_back ({marker});
+        }
+        EXPECT_EQ (writes, expected);
+    }
+
     in_memory_location_store_t inner;
-    unsigned writes = 0;
+    std::vector<std::vector<std::string>> writes;
 };
 
 TEST (ProviderLocationRepositoryTest, ActorCreateReservationLookupReportsClosedAdmission)
@@ -172,7 +188,7 @@ TEST (ProviderLocationRepositoryTest, CorruptActiveActorFailsLookupAndIsIsolated
     const auto mismatched =
       std::get<store_found_t> (store.read (mismatched_key).result ().value ()).value;
     const auto original = std::get<store_found_t> (store.read (bad_key).result ().value ()).value;
-    const auto original_writes = store.writes;
+    store.writes.clear ();
 
     const auto failed = repository.read_authority (actor_authority_key ("actor-a")).result ();
     EXPECT_FALSE (failed);
@@ -193,7 +209,7 @@ TEST (ProviderLocationRepositoryTest, CorruptActiveActorFailsLookupAndIsIsolated
     });
     ASSERT_NE (good, page->items.end ());
     EXPECT_EQ (good->snapshot.payload, intact);
-    EXPECT_EQ (store.writes, original_writes);
+    store.expect_only_isolation ({bad_key, mismatched_key});
     const auto after = std::get<store_found_t> (store.read (bad_key).result ().value ()).value;
     EXPECT_EQ (after.version.value, original.version.value);
     EXPECT_EQ (after.bytes, original.bytes);
@@ -205,12 +221,6 @@ TEST (ProviderLocationRepositoryTest, CorruptActiveActorFailsLookupAndIsIsolated
 
 TEST (ProviderLocationRepositoryTest, SpotAuthorityCrcFailurePreventsMutations)
 {
-    authority_mutation_spy_t store;
-    provider_location_repository_t repository (store);
-    const auto claimed = repository.claim_owner_lease ("owner", 30s).result ().value ();
-    const auto owner = std::get<owner_lease_claimed_t> (claimed).token;
-    const auto node = node_rid_t::from_string ("node");
-    const object_creation_target_t target{"mesh", node, 3, owner};
     const auto expect_data_lost = [] (const auto &result) {
         ASSERT_FALSE (result);
         EXPECT_EQ (result.error_kind (), framework_error_kind_t::data_lost);
@@ -227,6 +237,12 @@ TEST (ProviderLocationRepositoryTest, SpotAuthorityCrcFailurePreventsMutations)
                        instance_spot_authority_state_t::ready},
           spot_state_t{placement_object_kind_t::instance_spot,
                        instance_spot_authority_state_t::closing}}) {
+        authority_mutation_spy_t store;
+        provider_location_repository_t repository (store);
+        const auto claimed = repository.claim_owner_lease ("owner", 30s).result ().value ();
+        const auto owner = std::get<owner_lease_claimed_t> (claimed).token;
+        const auto node = node_rid_t::from_string ("node");
+        const object_creation_target_t target{"mesh", node, 3, owner};
         const bool instance = kind == placement_object_kind_t::instance_spot;
         const auto *kind_name = instance ? "instanceSpot" : "userSpot";
         SCOPED_TRACE (std::string (kind_name)
@@ -265,7 +281,7 @@ TEST (ProviderLocationRepositoryTest, SpotAuthorityCrcFailurePreventsMutations)
             .value ()));
         const auto before =
           std::get<store_found_t> (store.read (physical).result ().value ()).value;
-        const auto original_writes = store.writes;
+        store.writes.clear ();
         object_reserve_request_t reserve;
         reserve.key = {kind, "spot"};
         reserve.intent.stable_type = "room";
@@ -285,7 +301,7 @@ TEST (ProviderLocationRepositoryTest, SpotAuthorityCrcFailurePreventsMutations)
                                                          authority_retarget_t{ready, target})
                             .result ());
 
-        EXPECT_EQ (store.writes, original_writes);
+        store.expect_only_isolation ({physical});
         const auto after = std::get<store_found_t> (store.read (physical).result ().value ()).value;
         EXPECT_EQ (after.version.value, before.version.value);
         EXPECT_EQ (after.bytes, before.bytes);

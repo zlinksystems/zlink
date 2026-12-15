@@ -126,7 +126,8 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
           std::shared_ptr<std::vector<discarded_spot_t>> spots,
           std::vector<std::pair<actor_ref_t, runtime::serial_execution_queue_t::execution_status_t>>
             actors,
-          runtime::serial_execution_queue_t::execution_admission_t retained_fence)
+          runtime::serial_execution_queue_t::execution_admission_t retained_fence,
+          isolated_authorities_t isolated)
         {
             // Preserve authority fences before local Close removes their objects.
             co_await *prepared;
@@ -164,7 +165,9 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                                                   "location_discard_failed", failure);
                 }
             }
-            if (failure)
+            // Ordinary cleanup waits for terminal drain, including failed Close callbacks.
+            // A marker ACK additionally certifies successful disposal of every selected object.
+            if (isolated && failure)
                 std::rethrow_exception (failure);
         }
     };
@@ -250,9 +253,10 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                   // Existing Close uses its infrastructure executor outside the owner turn.
                   const auto submitted = state->worker_executor->try_submit_internal (
                     [state, prepared, spots = std::move (spots), actors = std::move (actors),
-                     allowed = std::move (allowed), settled] () mutable {
-                        auto cleanup = cleanup_t::run (state, prepared, std::move (spots),
-                                                       std::move (actors), std::move (allowed));
+                     allowed = std::move (allowed), settled, isolated] () mutable {
+                        auto cleanup =
+                          cleanup_t::run (state, prepared, std::move (spots), std::move (actors),
+                                          std::move (allowed), isolated);
                         detail::observe_task_terminal (
                           cleanup, [state, settled] (const result_t<void> &result) {
                               settled->complete (result);

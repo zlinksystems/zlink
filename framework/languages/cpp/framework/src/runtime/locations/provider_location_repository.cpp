@@ -2286,6 +2286,14 @@ task_t<store_write_result_t> provider_location_repository_t::write_async (
         request.mutations.push_back (
           store_put_t{terminal_key, terminal->terminal_envelope, terminal_retention});
     }
+    if (!(co_await guard_authority_mutations (request)))
+        co_return store_write_conflict_t{};
+    co_return co_await apply_write_async (request, operation, deadline, cancellation);
+}
+
+task_t<bool>
+provider_location_repository_t::guard_authority_mutations (store_write_request_t &request)
+{
     const store_key_t *single = nullptr;
     for (const auto &mutation : request.mutations) {
         const auto &key =
@@ -2294,18 +2302,17 @@ task_t<store_write_result_t> provider_location_repository_t::write_async (
             continue;
         if (single) {
             if (!(co_await guard_authorities (request)))
-                co_return store_write_conflict_t{};
+                co_return false;
             if (!batch_fits (request))
                 throw framework_exception_t (framework_error_kind_t::unavailable,
                                              "Authority release exceeds one Location Store batch");
-            single = nullptr;
-            break;
+            co_return true;
         }
         single = &key;
     }
     if (single)
         request.conditions.push_back (missing_condition (isolation_key (*single)));
-    co_return co_await apply_write_async (request, operation, deadline, cancellation);
+    co_return true;
 }
 
 task_t<store_write_result_t>
@@ -2645,8 +2652,11 @@ provider_location_repository_t::release_isolated_authority (const store_scan_ite
        version_condition (item.key, item.value.version),
        version_condition (authority, raw->value.version)},
       {store_delete_t{authority}, store_delete_t{item.key}, next_isolation_revision (revision)}};
-    if (!(co_await confirm_isolation_holders (marker, batch))
-        || !(co_await prepare_isolated_release (authority, *raw, batch)) || !batch_fits (batch))
+    if (!(co_await confirm_isolation_holders (marker, batch)))
+        co_return false;
+    if (!(co_await prepare_isolated_release (authority, *raw, batch)))
+        co_return false;
+    if (!batch_fits (batch))
         co_return false;
     // Only this transaction consumes the matching marker instead of requiring its absence.
     const auto result = co_await apply_write_async (
@@ -4170,15 +4180,17 @@ provider_location_repository_t::publish_retarget (const authority_key_t &authori
         // A terminal reservation keeps its inventory until cleanup removes it, so
         // the inventory is written only while the reservation row is still missing.
         const std::vector<store_condition_t> authority_guard{
-          version_condition (authority_key, authority_version)};
+          version_condition (authority_key, authority_version),
+          missing_condition (isolation_key (authority_key))};
         if (!co_await write_inventory (fence, reservation.participants, inventory, authority_guard))
             co_return co_await authority_conflict (authority_key,
                                                    co_await _store.read (authority_key));
-        store_write_request_t reserve{
-          {missing_condition (row_key), version_condition (authority_key, authority_version),
-           version_condition (descriptor.key, descriptor.provider_version),
-           owner_condition (placement.owner)},
-          {store_put_t{row_key, prepared_bytes, std::nullopt}}};
+        store_write_request_t reserve{authority_guard,
+                                      {store_put_t{row_key, prepared_bytes, std::nullopt}}};
+        reserve.conditions.push_back (missing_condition (row_key));
+        reserve.conditions.push_back (
+          version_condition (descriptor.key, descriptor.provider_version));
+        reserve.conditions.push_back (owner_condition (placement.owner));
         capacity_changes_t capacity;
         if (!capacity.reserve (placement, source.capacity_bundle, descriptor.descriptor))
             co_return co_await authority_conflict (authority_key,
@@ -4214,6 +4226,11 @@ provider_location_repository_t::publish_retarget (const authority_key_t &authori
     capacity.change (source.target, source.capacity_bundle, 0, -1);
     capacity.change (placement, source.capacity_bundle, -1, 1);
     capacity.append_to (commit);
+    // The size check and conflict readback must cover the same keys as the submitted CAS.
+    if (!(co_await guard_authority_mutations (commit))) {
+        (void) co_await abort_aggregate (fence);
+        co_return co_await authority_conflict (authority_key, co_await _store.read (authority_key));
+    }
     for (;;) {
         const auto qualified = co_await read_target_descriptor_async (placement, false);
         if (!qualified || cancellation.stop_requested ()) {
@@ -4228,8 +4245,8 @@ provider_location_repository_t::publish_retarget (const authority_key_t &authori
             (void) co_await abort_aggregate (fence);
             co_return relocation_reply_batch_rejected_t{};
         }
-        const auto written = co_await await_result (
-          write_async (std::move (attempt), nullptr, {}, "compare_exchange", deadline));
+        const auto written =
+          co_await await_result (apply_write_async (attempt, "compare_exchange", deadline, {}));
         if (const auto *applied =
               written ? std::get_if<store_write_applied_t> (&written.value ()) : nullptr) {
             target.store_now = applied->store_now;

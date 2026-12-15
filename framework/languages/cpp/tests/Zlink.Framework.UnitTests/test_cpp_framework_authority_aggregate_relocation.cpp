@@ -226,8 +226,8 @@ TEST (AuthorityAggregateRelocation, AuthorityReadCasesUseCommittedAggregateAutho
 
     for (const auto &item : cases) {
         SCOPED_TRACE (item.at ("name").get<std::string> ());
-        in_memory_location_store_t provider;
-        provider_location_repository_t repository (provider);
+        in_memory_location_store_t damaged;
+        provider_location_repository_t isolated (damaged);
 
         const authority_key_t authority_key{item.at ("authorityKey").get<std::string> ()};
         const auto &participant_row = item.at ("participantRow");
@@ -244,11 +244,11 @@ TEST (AuthorityAggregateRelocation, AuthorityReadCasesUseCommittedAggregateAutho
                       zlink::framework::tests::from_hex (
                         item.at ("participantPayloadRow").at ("hex").get<std::string> ()),
                       {}}};
-        ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
-          provider.write (std::move (seed)).result ().value ()))
+        ASSERT_TRUE (
+          std::holds_alternative<store_write_applied_t> (damaged.write (seed).result ().value ()))
           << "could not seed the authority read case";
 
-        const auto unreadable = repository.read_authority (authority_key).result ();
+        const auto unreadable = isolated.read_authority (authority_key).result ();
         ASSERT_FALSE (unreadable);
         EXPECT_EQ (unreadable.error_kind (), framework_error_kind_t::data_lost);
 
@@ -260,10 +260,19 @@ TEST (AuthorityAggregateRelocation, AuthorityReadCasesUseCommittedAggregateAutho
         auto source_record = participant_row.at ("record");
         source_record["payload"] = base64_encode (source_payload);
         ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
-          provider.write ({{}, {store_put_t{{original_key}, bytes (source_record.dump ()), {}}}})
+          damaged.write ({{}, {store_put_t{{original_key}, bytes (source_record.dump ()), {}}}})
             .result ()
             .value ()));
+        // Replacing raw bytes cannot end isolation. Project the healthy vector independently.
+        const auto replaced = isolated.read_authority (authority_key).result ();
+        ASSERT_FALSE (replaced);
+        EXPECT_EQ (replaced.error_kind (), framework_error_kind_t::data_lost);
 
+        in_memory_location_store_t provider;
+        provider_location_repository_t repository (provider);
+        std::get<store_put_t> (seed.mutations.front ()).bytes = bytes (source_record.dump ());
+        ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+          provider.write (std::move (seed)).result ().value ()));
         const auto read = repository.read_authority (authority_key).result ().value ();
         const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
         ASSERT_NE (snapshot, nullptr) << "authority read returned a missing row";

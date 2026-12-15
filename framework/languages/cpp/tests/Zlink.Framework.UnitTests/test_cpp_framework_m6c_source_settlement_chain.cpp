@@ -115,7 +115,9 @@ class settlement_deadline_provider_t final : public fw::location_store_t
         const bool inventory = key.value.starts_with ("zlink:v11:aggregate:");
         const bool lease =
           key.value.starts_with (std::string_view{"owner-lease\0", sizeof ("owner-lease")});
-        record (inventory ? "inventory-read" : lease ? "lease" : "read");
+        const bool isolation = key.value.starts_with (
+          std::string_view{"authority-isolation\0", sizeof ("authority-isolation")});
+        record (inventory ? "inventory-read" : lease ? "lease" : isolation ? "isolation" : "read");
         auto result = co_await store.read (std::move (key));
         if (observing && inventory && held_read) {
             auto pending = held_read->completion.task ();
@@ -426,7 +428,9 @@ void test_source_settlement_stop_deadline (test_context_t &test)
         delays.stop_and_join ();
     };
 
-    const calls_t preserve{"read", "lease", "read", "lease", "write"};
+    // Both the projection and the CAS read must establish visibility (§3.5).
+    // Stop applies between the raw read and its marker read as well.
+    const calls_t preserve{"read", "isolation", "lease", "read", "isolation", "lease", "write"};
     for (std::size_t allowed = 0; allowed <= preserve.size (); ++allowed)
         run ({.expire_after = allowed,
               .expected = {preserve.begin (), preserve.begin () + allowed},
@@ -440,7 +444,8 @@ void test_source_settlement_stop_deadline (test_context_t &test)
           .expected_outcome = relocation_authority_t::unsettled});
 
     auto retry = preserve;
-    retry.insert (retry.end (), {"read", "lease", "read", "lease", "write"});
+    // Conflict qualification reads the raw version and lease. The next CAS projects anew.
+    retry.insert (retry.end (), {"read", "lease", "read", "isolation", "lease", "write"});
     for (std::size_t allowed = preserve.size (); allowed <= preserve.size () + 2; ++allowed)
         run ({.expire_after = allowed,
               .expected = {retry.begin (), retry.begin () + allowed},

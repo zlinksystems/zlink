@@ -675,6 +675,7 @@ class provider_location_repository_t final : public location_repository_t
                                            store_write_request_t &batch);
     task_t<isolation_scan_t> acknowledge_isolation (const location_owner_token_t &token,
                                                     store_write_request_t &batch);
+    task_t<bool> guard_authority_mutations (store_write_request_t &request);
     task_t<bool> guard_authorities (store_write_request_t &batch,
                                     std::span<const aggregate_participant_t> participants = {},
                                     const json_t *aborting = nullptr);
