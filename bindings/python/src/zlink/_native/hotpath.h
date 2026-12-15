@@ -5,6 +5,11 @@
 /* Attribute identifiers are immutable module-lifetime constants. They avoid
  * allocating and hashing the same attribute names on every native entry. */
 #define HOTPATH_NAMES(X) \
+    X(_receive_lock) \
+    X(header) \
+    X(body) \
+    X(INVALID_STATE) \
+    X(RecvResult) \
     X(_data_view_cache) \
     X(_captured_context) \
     X(_captured_completion_id) \
@@ -4183,6 +4188,192 @@ static PyObject *message_close (PyObject *message, PyObject *Py_UNUSED (unused))
 }
 
 static PyMethodDef message_close_def = {"close", message_close, METH_NOARGS, NULL};
+
+/* StreamPacket's private receive lifecycle (contracts/messaging/stream_packet.py),
+ * installed by the runtime when the extension is present. Each function performs
+ * the same steps, in the same order, with the same exceptions as the Python body
+ * it replaces; ctypes-only installs keep those bodies. The receive lock is the
+ * packet's own threading.Lock, used through its acquire/release methods exactly
+ * as the Python bodies use it. */
+
+/* Release the lock after a failed step. The step's exception is raised again
+ * unless the release itself fails; then the release error is raised with the
+ * step's exception as its __context__, as a failing release inside the Python
+ * except block or with statement does. */
+static void packet_release_after_failure (PyObject *lock)
+{
+    PyObject *type, *value, *tb;
+    PyErr_Fetch (&type, &value, &tb);
+    PyErr_NormalizeException (&type, &value, &tb);
+    if (tb && value)
+        PyException_SetTraceback (value, tb);
+    PyObject *released = PyObject_CallMethodNoArgs (lock, hp_release);
+    if (released) {
+        Py_DECREF (released);
+        PyErr_Restore (type, value, tb);
+        return;
+    }
+    PyObject *release_type, *release_value, *release_tb;
+    PyErr_Fetch (&release_type, &release_value, &release_tb);
+    PyErr_NormalizeException (&release_type, &release_value, &release_tb);
+    if (release_value && value)
+        PyException_SetContext (release_value, Py_NewRef (value));
+    PyErr_Restore (release_type, release_value, release_tb);
+    Py_XDECREF (type);
+    Py_XDECREF (value);
+    Py_XDECREF (tb);
+}
+
+/* _reset_unlocked: header = self.header; body = self.body; clear routing_id,
+ * header and body; then header.close() and body.close() for present parts. */
+static int packet_reset_unlocked (PyObject *packet)
+{
+    PyObject *header = PyObject_GetAttr (packet, hp_header);
+    if (!header)
+        return -1;
+    PyObject *body = PyObject_GetAttr (packet, hp_body);
+    if (!body) {
+        Py_DECREF (header);
+        return -1;
+    }
+    int rc = -1;
+    if (PyObject_SetAttr (packet, hp_routing_id, Py_None) < 0
+        || PyObject_SetAttr (packet, hp_header, Py_None) < 0
+        || PyObject_SetAttr (packet, hp_body, Py_None) < 0)
+        goto done;
+    PyObject *parts[] = {header, body};
+    for (int i = 0; i < 2; ++i) {
+        if (parts[i] == Py_None)
+            continue;
+        PyObject *closed = PyObject_CallMethodNoArgs (parts[i], hp_close);
+        if (!closed)
+            goto done;
+        Py_DECREF (closed);
+    }
+    rc = 0;
+done:
+    Py_DECREF (header);
+    Py_DECREF (body);
+    return rc;
+}
+
+static PyObject *packet_reset_method (PyObject *packet, PyObject *Py_UNUSED (unused))
+{
+    if (packet_reset_unlocked (packet) < 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+
+/* raise RecvError(RecvResult.INVALID_STATE, errno.EBUSY), with the names the
+ * Python body resolves in its own module. */
+static void packet_raise_busy (void)
+{
+    PyObject *module = PyImport_ImportModule ("zlink.contracts.messaging.stream_packet");
+    PyObject *error_type = module ? PyObject_GetAttr (module, hp_RecvError) : NULL;
+    PyObject *results = module ? PyObject_GetAttr (module, hp_RecvResult) : NULL;
+    PyObject *invalid = results ? PyObject_GetAttr (results, hp_INVALID_STATE) : NULL;
+    PyObject *error = invalid && error_type
+      ? PyObject_CallFunction (error_type, "Oi", invalid, EBUSY) : NULL;
+    if (error)
+        PyErr_SetObject ((PyObject *) Py_TYPE (error), error);
+    Py_XDECREF (error);
+    Py_XDECREF (invalid);
+    Py_XDECREF (results);
+    Py_XDECREF (error_type);
+    Py_XDECREF (module);
+}
+
+/* _begin_receive: take the lock without blocking or raise busy; then reset,
+ * releasing the lock if the reset fails. */
+static PyObject *packet_begin_receive (PyObject *packet, PyObject *Py_UNUSED (unused))
+{
+    PyObject *lock = PyObject_GetAttr (packet, hp__receive_lock);
+    if (!lock)
+        return NULL;
+    PyObject *acquired = PyObject_CallMethodOneArg (lock, hp_acquire, Py_False);
+    int got = acquired ? PyObject_IsTrue (acquired) : -1;
+    Py_XDECREF (acquired);
+    if (got <= 0) {
+        if (got == 0)
+            packet_raise_busy ();
+        Py_DECREF (lock);
+        return NULL;
+    }
+    if (packet_reset_unlocked (packet) < 0) {
+        packet_release_after_failure (lock);
+        Py_DECREF (lock);
+        return NULL;
+    }
+    Py_DECREF (lock);
+    Py_RETURN_NONE;
+}
+
+/* _finish_receive(routing_id=None, header=None, body=None): store, then release. */
+static PyObject *packet_finish_receive (PyObject *packet, PyObject *args, PyObject *kwargs)
+{
+    static char *keywords[] = {"routing_id", "header", "body", NULL};
+    PyObject *routing_id = Py_None, *header = Py_None, *body = Py_None;
+    if (!PyArg_ParseTupleAndKeywords (args, kwargs, "|OOO", keywords,
+                                     &routing_id, &header, &body))
+        return NULL;
+    if (PyObject_SetAttr (packet, hp_routing_id, routing_id) < 0
+        || PyObject_SetAttr (packet, hp_header, header) < 0
+        || PyObject_SetAttr (packet, hp_body, body) < 0)
+        return NULL;
+    PyObject *lock = PyObject_GetAttr (packet, hp__receive_lock);
+    PyObject *released = lock ? PyObject_CallMethodNoArgs (lock, hp_release) : NULL;
+    Py_XDECREF (lock);
+    if (!released)
+        return NULL;
+    Py_DECREF (released);
+    Py_RETURN_NONE;
+}
+
+/* close: with self._receive_lock: self._reset_unlocked() */
+static PyObject *packet_close (PyObject *packet, PyObject *Py_UNUSED (unused))
+{
+    PyObject *lock = PyObject_GetAttr (packet, hp__receive_lock);
+    if (!lock)
+        return NULL;
+    PyObject *acquired = PyObject_CallMethodNoArgs (lock, hp_acquire);
+    if (!acquired) {
+        Py_DECREF (lock);
+        return NULL;
+    }
+    Py_DECREF (acquired);
+    if (packet_reset_unlocked (packet) < 0) {
+        packet_release_after_failure (lock);
+        Py_DECREF (lock);
+        return NULL;
+    }
+    PyObject *released = PyObject_CallMethodNoArgs (lock, hp_release);
+    Py_DECREF (lock);
+    if (!released)
+        return NULL;
+    Py_DECREF (released);
+    Py_RETURN_NONE;
+}
+
+static PyMethodDef packet_reset_def = {"_reset_unlocked", packet_reset_method, METH_NOARGS, NULL};
+static PyMethodDef packet_begin_def = {"_begin_receive", packet_begin_receive, METH_NOARGS, NULL};
+static PyMethodDef packet_finish_def = {"_finish_receive", (PyCFunction) packet_finish_receive,
+                                        METH_VARARGS | METH_KEYWORDS, NULL};
+static PyMethodDef packet_close_def = {"close", packet_close, METH_NOARGS, NULL};
+
+static PyObject *py_install_stream_packet_methods (PyObject *self, PyObject *type)
+{
+    (void) self;
+    if (!PyType_Check (type)) {
+        PyErr_SetString (PyExc_TypeError, "stream packet must be a type");
+        return NULL;
+    }
+    if (install_entry_method (type, &packet_reset_def) < 0
+        || install_entry_method (type, &packet_begin_def) < 0
+        || install_entry_method (type, &packet_finish_def) < 0
+        || install_entry_method (type, &packet_close_def) < 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
 
 static PyObject *py_install_message_methods (PyObject *self, PyObject *type)
 {

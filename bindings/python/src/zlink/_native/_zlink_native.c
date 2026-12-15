@@ -1609,6 +1609,7 @@ static PyMethodDef zlink_native_methods[] = {
   {"msg_size", py_msg_size, METH_O, "Read the size of one native message."},
   {"msg_close", py_msg_close, METH_O, "Close one native message."},
   {"install_message_methods", py_install_message_methods, METH_O, "Install the native Message.close."},
+  {"install_stream_packet_methods", py_install_stream_packet_methods, METH_O, "Install the native StreamPacket receive lifecycle."},
   {"stream_recv_packet", py_stream_recv_packet, METH_VARARGS, "Receive one STREAM packet."},
   {"start_send", py_start_send, METH_VARARGS, "Make the first Core SEND submission."},
   {"stage_send_parts", py_stage_send_parts, METH_O, "Retain native parts for a backpressured SEND."},
