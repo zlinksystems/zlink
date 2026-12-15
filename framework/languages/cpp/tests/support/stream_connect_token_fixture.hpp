@@ -145,7 +145,7 @@ void wire (bool tls);
 void shared_record ();
 void shared_record_committed (bool quic = false);
 #ifdef ZLINK_FRAMEWORK_STREAM_QUIC_TESTS
-void reliable_replay (std::string_view scheme);
+void reliable_replay (std::string_view scheme, bool quic_wins);
 void after_close (std::string_view scheme, bool quic_wins);
 void tls_contract ();
 void token_size ();

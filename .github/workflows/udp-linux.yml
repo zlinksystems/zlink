@@ -12,7 +12,9 @@ on:
       - "core/connect-token/**"
       - "framework/languages/cpp/connector/**"
       - "framework/languages/cpp/cmake/**"
-      - "framework/languages/cpp/tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_connector_quic*.cpp"
+      - "framework/languages/cpp/tests/**"
+      - "framework/languages/cpp/CMakeLists.txt"
+      - "framework/languages/cpp/framework/src/runtime/streams/**"
       - "core/tests/integration/stream_quic_listener_fixture.hpp"
       - "core/tests/certs/gen/**"
       - ".github/actions/msvc-env/**"
@@ -88,7 +90,9 @@ jobs:
   quic-client:
     name: Standalone QUIC client
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.framework_quic && 120 || 30 }}
+    timeout-minutes: ${{ (github.event_name != 'workflow_dispatch' || inputs.framework_quic) && 120 || 30 }}
+    env:
+      RUN_FRAMEWORK_CPP_QUIC: ${{ (github.event_name != 'workflow_dispatch' || inputs.framework_quic) }}
     steps:
       - uses: actions/checkout@v5
       - name: Install dependencies
@@ -156,11 +160,11 @@ jobs:
           distribution: temurin
           java-version: '25'
       - name: Resolve C++ Framework dependencies
-        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        if: env.RUN_FRAMEWORK_CPP_QUIC == 'true'
         id: framework-vcpkg
         run: bash scripts/ci/framework-cpp-vcpkg.sh resolve
       - name: Cache C++ Framework dependencies
-        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        if: env.RUN_FRAMEWORK_CPP_QUIC == 'true'
         id: framework-vcpkg-cache
         uses: actions/cache@v5
         with:
@@ -170,10 +174,10 @@ jobs:
           key: ${{ steps.framework-vcpkg.outputs.cache-key }}
           restore-keys: ${{ steps.framework-vcpkg.outputs.restore-key }}
       - name: Install C++ Framework dependencies
-        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic && steps.framework-vcpkg-cache.outputs.cache-hit != 'true'
+        if: env.RUN_FRAMEWORK_CPP_QUIC == 'true' && steps.framework-vcpkg-cache.outputs.cache-hit != 'true'
         run: bash scripts/ci/framework-cpp-vcpkg.sh install
       - name: Prepare native libraries for Framework QUIC tests
-        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        if: env.RUN_FRAMEWORK_CPP_QUIC == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -183,9 +187,12 @@ jobs:
           native_dir="${RUNNER_TEMP}/framework-quic-native"
           cmake --build "${QUIC_INTEROP_BUILD:-build-quic-interop}" --parallel 5 --target libzlink-static
           cmake --install "${QUIC_INTEROP_BUILD:-build-quic-interop}" --prefix "${core_prefix}"
-          bash scripts/ci/framework-node-udp-native.sh "${issuer_build}" "${native_dir}"
-          cmake --build "${issuer_build}/udp-issuer" --parallel 5 --target zlink_udp_test_reader
-          cp "${issuer_build}/udp-issuer/libzlink_udp_test_reader.so" "${native_dir}/"
+          mkdir -p "${native_dir}"
+          cmake -S core/connect-token -B "${issuer_build}/udp-issuer" -G Ninja \
+            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build "${issuer_build}/udp-issuer" --parallel 5 --target zlink_udp_issuer zlink_udp_test_reader
+          cp "${issuer_build}/udp-issuer/libzlink_udp_issuer.so" \
+            "${issuer_build}/udp-issuer/libzlink_udp_test_reader.so" "${native_dir}/"
           cmake --install "${issuer_build}/udp-issuer" --prefix "${issuer_build}/install"
           client_library="$(realpath "${QUIC_CLIENT_BUILD:-build-quic-client}/libzlink_quic_client.so")"
           {
@@ -202,7 +209,7 @@ jobs:
             echo "QUIC_FRAMEWORK_CPP_BUILD=${RUNNER_TEMP}/framework-quic-cpp"
           } >> "${GITHUB_ENV}"
       - name: Run Framework C++ QUIC connect-token contracts
-        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        if: env.RUN_FRAMEWORK_CPP_QUIC == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -221,7 +228,7 @@ jobs:
           ctest --test-dir "${QUIC_FRAMEWORK_CPP_BUILD}" --no-tests=error --output-on-failure \
             -R '^test_cpp_framework_stream_connect_tokens_quic_' | tee "${RUNNER_TEMP}/framework-quic-cpp.log"
           passed="$(grep -Ec '^.*test_cpp_framework_stream_connect_tokens_quic_[a-z0-9_]+ +[.]+ +Passed' "${RUNNER_TEMP}/framework-quic-cpp.log")"
-          test "${passed}" -eq 12
+          test "${passed}" -eq 13
           echo "ZLINK_STREAM_QUIC_TEST_CLIENT=${QUIC_FRAMEWORK_CPP_BUILD}/test_cpp_framework_stream_connect_tokens" >> "${GITHUB_ENV}"
         env:
           CMAKE_PREFIX_PATH: ${{ env.VCPKG_INSTALLED_DIR }}/${{ env.ZLINK_VCPKG_TRIPLET }}
@@ -281,6 +288,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          bash scripts/ci/framework-node-udp-native.sh "${RUNNER_TEMP}/framework-quic-issuer" "${ZLINK_UDP_NATIVE_DIR}"
           mkdir -p .artifacts/wsl/npm
           (
             cd bindings/node
@@ -351,7 +359,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ env.QUIC_OPENSSL_PREFIX }}
-          key: quic-client-windows-${{ runner.arch }}-${{ steps.openssl-inputs.outputs.image }}-${{ env.QUIC_OPENSSL_VERSION }}-${{ env.QUIC_OPENSSL_SHA256 }}-${{ env.QUIC_OPENSSL_WINDOWS_FLAGS }}
+          key: quic-client-windows-${{ runner.arch }}-${{ steps.openssl-inputs.outputs.image }}-${{ env.QUIC_OPENSSL_VERSION }}-${{ env.QUIC_OPENSSL_SHA256 }}-${{ env.QUIC_OPENSSL_WINDOWS_FLAGS }}-${{ env.QUIC_OPENSSL_WINDOWS_DIR }}
       - name: Record Windows OpenSSL cache restore time
         run: |
           $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()

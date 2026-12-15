@@ -4048,6 +4048,13 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
           TIMEOUT 30)
       endforeach()
     endforeach()
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_stream_connect_tokens_quic_primary_replay_wss
+      COMMAND test_cpp_framework_stream_connect_tokens primary_replay wss
+      ENVIRONMENT ${zlink_udp_issuer_test_environment}
+      LABELS "framework-integration;stream;stream-session"
+      TIER contract
+      TIMEOUT 30)
     foreach(scenario IN ITEMS tls_contract token_size kind6_reliable kind6_datagram datagram_contract)
       zlink_framework_cpp_add_test(
         NAME test_cpp_framework_stream_connect_tokens_quic_${scenario}

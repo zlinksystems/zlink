@@ -5,10 +5,14 @@ set -euo pipefail
 QUIC_OPENSSL_VERSION=${QUIC_OPENSSL_VERSION:-3.5.10}
 QUIC_OPENSSL_SHA256=${QUIC_OPENSSL_SHA256:-809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03}
 QUIC_OPENSSL_WINDOWS_FLAGS="VC-WIN64A no-shared no-tests no-asm -MD --libdir=lib"
+QUIC_OPENSSL_LINUX_DIR=/etc/ssl
+QUIC_OPENSSL_WINDOWS_DIR="C:/Program Files/Common Files/SSL"
 QUIC_OPENSSL_URL=${QUIC_OPENSSL_URL:-https://github.com/openssl/openssl/releases/download/}
 if [[ $# == 1 && $1 == --print-inputs ]]; then
   printf 'QUIC_OPENSSL_VERSION=%s\nQUIC_OPENSSL_SHA256=%s\nQUIC_OPENSSL_URL=%s\nQUIC_OPENSSL_WINDOWS_FLAGS=%s\n' \
     "$QUIC_OPENSSL_VERSION" "$QUIC_OPENSSL_SHA256" "$QUIC_OPENSSL_URL" "$QUIC_OPENSSL_WINDOWS_FLAGS"
+  printf 'QUIC_OPENSSL_LINUX_DIR=%s\nQUIC_OPENSSL_WINDOWS_DIR=%s\n' \
+    "$QUIC_OPENSSL_LINUX_DIR" "$QUIC_OPENSSL_WINDOWS_DIR"
   exit
 fi
 
@@ -44,6 +48,7 @@ download_openssl "$archive"
 cd "$source_dir"
 tar -xzf "$archive" --strip-components=1
 target=()
+openssldir=$QUIC_OPENSSL_LINUX_DIR
 if [[ $# -ne 0 ]]; then
   if [[ $# -ne 2 || ! $1 =~ ^android-(arm64|x86_64)$ || ! $2 =~ ^[0-9]+$ ]]; then
     echo "usage: $0 [--print-inputs | --download <archive> | <android-arm64|android-x86_64> <api>]" >&2
@@ -51,7 +56,9 @@ if [[ $# -ne 0 ]]; then
   fi
   export PATH="${ANDROID_NDK_ROOT:?}/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
   target=("$1" "-D__ANDROID_API__=$2")
+  openssldir="$QUIC_OPENSSL_PREFIX/ssl"
 fi
-./Configure "${target[@]}" no-shared no-tests -fPIC --prefix="$QUIC_OPENSSL_PREFIX" --libdir=lib
+./Configure "${target[@]}" no-shared no-tests -fPIC --prefix="$QUIC_OPENSSL_PREFIX" \
+  --openssldir="$openssldir" --libdir=lib
 make -j4
 make install_sw

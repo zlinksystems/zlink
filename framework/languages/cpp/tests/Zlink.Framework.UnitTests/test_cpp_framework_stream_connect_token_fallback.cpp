@@ -161,7 +161,7 @@ class tls_wire_peer_t
 
 } // namespace
 
-void reliable_replay (std::string_view scheme)
+void reliable_replay (std::string_view scheme, bool quic_wins)
 {
     dispatch_executor_t executor;
     metric_test::provider_t metrics;
@@ -172,15 +172,17 @@ void reliable_replay (std::string_view scheme)
     fixture.start ();
 
     auto quic = connect_quic (fixture);
-    auto winner = connect_with_fallback (secure_endpoint (fixture, scheme), scheme);
+    auto reliable = connect_with_fallback (secure_endpoint (fixture, scheme), scheme);
+    auto &winner = quic_wins ? quic : reliable;
+    auto &loser = quic_wins ? reliable : quic;
     const auto token = issue ();
     require_reply (authenticate (winner, auth_packet, token),
-                   "fallback authenticated and bound the Actor");
-    barrier (winner, "fallback authentication completed before replay");
+                   "winner authenticated and bound the Actor");
+    barrier (winner, "winner authentication completed before replay");
 
-    const auto replay = authenticate (quic, auth_packet, token);
+    const auto replay = authenticate (loser, auth_packet, token);
     require_authentication_error (replay,
-                                  "QUIC rejected the token committed on the fallback listener");
+                                  "other listener rejected the token committed by the winner");
     require_validation_counts (
       metrics, {{"accepted", 1}, {"spent", 1}},
       "server recorded one acceptance and one spent token across the two listeners");
@@ -215,11 +217,13 @@ void token_size ()
 void after_close (std::string_view scheme, bool quic_wins)
 {
     dispatch_executor_t executor;
+    metric_test::provider_t metrics;
     std::promise<void> disconnected;
     auto closed = disconnected.get_future ();
     std::once_flag first_disconnect;
     host_fixture_t fixture (options (), true, true, "udp://127.0.0.1:0",
                             std::string (scheme) + "://127.0.0.1:0");
+    fixture.host.bind_monitoring (runtime_failure_monitoring ());
     fixture.session.handle = handle;
     fixture.session.disconnected = [&] {
         std::call_once (first_disconnect, [&] { disconnected.set_value (); });
@@ -230,13 +234,19 @@ void after_close (std::string_view scheme, bool quic_wins)
     auto reliable = connect (secure_endpoint (fixture, scheme), true);
     auto &winner = quic_wins ? quic : reliable;
     auto &loser = quic_wins ? reliable : quic;
-    require_reply (authenticate (winner, auth_packet, issue ()),
+    const auto token = issue ();
+    require_reply (authenticate (winner, auth_packet, token),
                    "winner authenticated with both paths open");
-    barrier (winner, "winner authentication completed before closing the loser");
-    require (static_cast<bool> (loser.close ()), "closed the unused transport");
+    barrier (winner, "winner authentication completed before the loser attempted replay");
+    require_authentication_error (authenticate (loser, auth_packet, token),
+                                  "loser rejected the token committed by the winner");
+    require (static_cast<bool> (loser.close ()), "closed the rejected transport");
     require (closed.wait_for (3s) == std::future_status::ready,
-             "server observed the unused transport close");
+             "server observed the rejected transport close");
     barrier (winner, "winner retained its authenticated Actor after the loser closed");
+    require_validation_counts (
+      metrics, {{"accepted", 1}, {"spent", 1}},
+      "closing the rejected transport preserved one acceptance and one spent token");
 }
 
 void tls_contract ()
@@ -246,7 +256,6 @@ void tls_contract ()
     fixture.session.handle = handle;
     fixture.start ();
 
-    auto quic = connect_quic (fixture);
     tls_wire_peer_t tls (secure_endpoint (fixture, "tls"));
     tls.send (fixture.runtime, auth_packet, 1, issue ());
     for (;;) {

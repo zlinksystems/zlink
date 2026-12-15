@@ -175,6 +175,7 @@ try {
     switch ($Step) {
         OpenSSL {
             $flags = $env:QUIC_OPENSSL_WINDOWS_FLAGS -split ' '
+            if (!$env:QUIC_OPENSSL_WINDOWS_DIR) { throw 'Set OpenSSL inputs using --print-inputs' }
             $strawberry = Join-Path $env:SystemDrive 'Strawberry/perl/bin'
             if (Test-Path "$strawberry/perl.exe") { $env:Path = "$strawberry;$env:Path" }
             if ((& perl -e 'print $^O') -ne 'MSWin32') { throw 'OpenSSL needs native Windows Perl' }
@@ -187,7 +188,7 @@ try {
                 & $bash $builder --download $archive
                 tar.exe -xzf $archive --strip-components=1
                 $prefix = $WindowsOpenSSL.Replace('\', '/')
-                perl Configure @flags "--prefix=$prefix" "--openssldir=$prefix/ssl"
+                perl Configure @flags "--prefix=$prefix" "--openssldir=$env:QUIC_OPENSSL_WINDOWS_DIR"
                 nmake.exe /nologo
                 nmake.exe /nologo install_sw
             } finally {

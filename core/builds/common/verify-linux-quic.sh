@@ -4,10 +4,23 @@ set -euo pipefail
 
 shared_library=${1:?Supply libzlink.so}
 dependencies=$(LC_ALL=C readelf -d "$shared_library")
-if grep -Eq 'NEEDED.*\[lib(ssl|crypto|msquic|zlinkquic)\.so([.]|\])' <<< "$dependencies"; then
-    echo "Unexpected dynamic QUIC or OpenSSL dependency in $shared_library" >&2
+while IFS= read -r dependency; do
+    case "$dependency" in
+        libc.so.6|libm.so.6|libpthread.so.0|libdl.so.2|ld-linux-x86-64.so.2|ld-linux-aarch64.so.1|\
+        libstdc++.so.6|libgcc_s.so.1|libatomic.so.1) ;;
+        *)
+            echo "Unexpected ELF dependency $dependency in $shared_library" >&2
+            exit 1
+            ;;
+    esac
+done < <(sed -n 's/.*(NEEDED).*\[\([^]]*\)\].*/\1/p' <<< "$dependencies")
+
+openssl_dir=$(LC_ALL=C strings "$shared_library" | sed -n '/^OPENSSLDIR: /p' | sort -u)
+if [[ "$openssl_dir" != 'OPENSSLDIR: "/etc/ssl"' ]]; then
+    printf 'Unexpected OpenSSL configuration directory in %s: %s\n' "$shared_library" "$openssl_dir" >&2
     exit 1
 fi
+echo "$openssl_dir"
 
 for library in "$@"; do
     symbols=$(LC_ALL=C nm --defined-only "$library")

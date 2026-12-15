@@ -221,7 +221,9 @@ int main (int argc, char **argv)
             shared_record_committed (true);
 #ifdef ZLINK_FRAMEWORK_STREAM_QUIC_TESTS
         else if (argc == 3 && std::strcmp (argv[1], "reliable_replay") == 0)
-            reliable_replay (argv[2]);
+            reliable_replay (argv[2], false);
+        else if (argc == 3 && std::strcmp (argv[1], "primary_replay") == 0)
+            reliable_replay (argv[2], true);
         else if (argc == 3 && std::strcmp (argv[1], "reliable_after_close") == 0)
             after_close (argv[2], false);
         else if (argc == 3 && std::strcmp (argv[1], "primary_after_close") == 0)
