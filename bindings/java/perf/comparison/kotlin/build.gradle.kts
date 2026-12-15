@@ -16,6 +16,8 @@ dependencies {
     implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.17.2")
 }
 
+sourceSets.named("main") { java.srcDir("../shared/src/main/java") }
+
 application {
     applicationName = "zlink-binding-comparison-kotlin"
     mainClass.set("systems.zlink.perf.comparison.KotlinComparisonKt")

@@ -158,6 +158,50 @@ public sealed class HarnessContractTests
     }
 
     [Fact]
+    public async Task RequestSlotWaitsForValidatedEcho()
+    {
+        using var measurement = new Measurement(
+            Config(.5) with { scenario = "stream-clientserver-comparison" }, true);
+        var firstIssued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondIssued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var outstanding = 0;
+        var peak = 0;
+        var issued = 0;
+
+        (ValueTask, Task) Issue(int stream)
+        {
+            if (!measurement.BeginOperation(out var started))
+                return (ValueTask.CompletedTask, Task.CompletedTask);
+            peak = Math.Max(peak, Interlocked.Increment(ref outstanding));
+            var count = ++issued;
+            if (count == 1)
+                firstIssued.SetResult();
+            else if (count == 2)
+                secondIssued.SetResult();
+            return (ValueTask.CompletedTask, Complete());
+
+            async Task Complete()
+            {
+                await release.Task;
+                Interlocked.Decrement(ref outstanding);
+                measurement.CompleteOperation(started);
+            }
+        }
+
+        Assert.True(
+            measurement.Start(Trigger(measurement, "warmup", "0"),
+                () => ServerDrivenStreams.RunRequestsAsync(measurement, 1, Issue)).accepted
+        );
+        await firstIssued.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await Task.WhenAny(secondIssued.Task, Task.Delay(80));
+        release.SetResult();
+        await secondIssued.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await measurement.PhaseTask.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(1, peak);
+    }
+
+    [Fact]
     public async Task CallDeadlineUsesSetupTimeoutThenPhaseEndPlusDrain()
     {
         var config = Config(.01) with
@@ -405,6 +449,15 @@ public sealed class HarnessContractTests
         Assert.Equal(DecimalText.Of((ulong)count), snapshot.metrics["messages.completed"]);
         Assert.Equal("1", snapshot.metrics["messages.timeout"]);
         Assert.Equal("0", snapshot.metrics["messages.failed"]);
+        Assert.Equal(DecimalText.Of((ulong)started.Length), snapshot.metrics["load.inflight.max"]);
+        var end = measurement.EndTicks;
+        var area = 2L + (end - started[^1]);
+        for (var i = 0; i < racers; i++)
+            area += accepted[i] == 0 ? end - started[i + 2] : accepted[i];
+        Assert.Equal(
+            (double)area / (end - measurement.StartTicks),
+            Assert.IsType<double>(snapshot.metrics["load.inflight.mean"])
+        );
         Assert.Equal(DecimalText.Of((ulong)(started.Length - count - 1)),
             snapshot.metrics["messages.inflightAtEnd"]);
         Assert.Single(measurement.ErrorEvidence);

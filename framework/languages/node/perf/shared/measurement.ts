@@ -28,7 +28,7 @@ export type MeasurementConfig = Pick<
   | 'roleInstance'
   | 'workload'
   | 'provenance'
->;
+> & Partial<Pick<RoleConfig, 'scenario'>>;
 
 export interface PerfMetricsSnapshot {
   schemaVersion: number;
@@ -79,6 +79,7 @@ export class Measurement {
   private directional = new Map<string, number>();
   private inflight = 0;
   private maxInflight = 0;
+  private inflightArea = 0n;
   private activeHandlers = 0;
   private drainWaiter: (() => void) | undefined;
   private start = 0n;
@@ -371,6 +372,7 @@ export class Measurement {
     this.publicStateSamples.length = 0;
     this.latency = new Histogram();
     this.maxInflight = 0;
+    this.inflightArea = 0n;
     this.start = this.end = 0n;
     this.startUnix = this.endUnix = null;
     this.sealedResults = false;
@@ -406,6 +408,8 @@ export class Measurement {
     this.increment(this.counts, 'sent');
     this.inflight++;
     this.maxInflight = Math.max(this.maxInflight, this.inflight);
+    // Each depth change contributes over the remaining part of the phase window.
+    this.inflightArea += this.end - started;
     this.increment(this.directional, direction);
     return started;
   }
@@ -417,6 +421,7 @@ export class Measurement {
     this.inflight--;
     if (this.drainWaiter !== undefined) this.notifyDrained();
     if (completed >= this.end) return false;
+    this.inflightArea -= this.end - completed;
     if (error !== undefined && error !== null) {
       this.recordError(error, true);
       return false;
@@ -578,7 +583,21 @@ export class Measurement {
       metrics[`applicationMessages.${direction}`] = String(count);
       metrics[`applicationPayloadBytes.${direction}`] = String(count * workload.payloadSize);
     }
-    const seconds = this.start === 0n ? null : Number(this.end - this.start) / 1e9;
+    const windowTicks = Number(this.end - this.start);
+    if (this.primary && windowTicks > 0 && PerfClock.now() >= this.end)
+      metrics['load.inflight.mean'] = Number(this.inflightArea) / windowTicks;
+    else
+      MetricCatalog.setNull(
+        metrics,
+        reasons,
+        'metrics',
+        'load.inflight.mean',
+        this.primary ? 'PHASE_NOT_STARTED' : 'NOT_APPLICABLE',
+        this.primary
+          ? 'No completed measurement window is available.'
+          : 'This process has no applicable source load observation.'
+      );
+    const seconds = this.start === 0n ? null : windowTicks / 1e9;
     const applicationCount = [...this.directional.values()].reduce((a, b) => a + b, 0);
     metrics['throughput.kops'] =
       this.primary && seconds !== null && seconds > 0

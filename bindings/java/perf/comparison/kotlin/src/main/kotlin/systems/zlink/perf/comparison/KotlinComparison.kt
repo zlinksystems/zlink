@@ -209,6 +209,7 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                     val sendHwmBytes = socket.options().sendHwm()
                     var measureStart = 0L
                     var measureEnd = 0L
+                    lateinit var inflight: InflightWindow
                     var drainDeadline = 0L
                     val pending = mutableMapOf<String, CompletableDeferred<EchoReply>>()
                     var completed = 0L
@@ -287,6 +288,7 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                                                 val bytes = mapper.writeValueAsBytes(req)
                                                 progressCount++
                                                 submitted++
+                                                inflight.change(1, System.nanoTime())
                                                 socket
                                                     .send(route)
                                                     .message(frame(bytes))
@@ -298,6 +300,7 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                                                 if (reply != null)
                                                     verify(req, reply.await(), jsonPayload)
                                                 val finished = System.nanoTime()
+                                                inflight.change(-1, finished)
                                                 if (
                                                     started >= measureStart && finished < measureEnd
                                                 )
@@ -311,6 +314,7 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                                 measureStart =
                                     System.nanoTime() + cell.warmupSeconds * NANOS_PER_SECOND
                                 measureEnd = measureStart + cell.durationSeconds * NANOS_PER_SECOND
+                                inflight = InflightWindow(measureStart, measureEnd)
                                 drainDeadline = measureEnd + TimeUnit.MILLISECONDS.toNanos(drainMs)
                                 val remainingMs =
                                     ((drainDeadline - System.nanoTime()) / 1_000_000).coerceAtLeast(
@@ -330,6 +334,7 @@ private suspend fun run(cell: Cell): Map<String, Any> {
                         "payloadSize" to cell.payloadSize,
                         "concurrency" to cell.concurrency,
                         "peakInFlight" to startedStreams,
+                        "metrics" to inflight.metrics(),
                         "sendHwmBytes" to sendHwmBytes,
                         "warmupSeconds" to cell.warmupSeconds,
                         "durationSeconds" to cell.durationSeconds,

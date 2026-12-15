@@ -78,6 +78,18 @@ long submitted = 0;
 long warmupCompleted = 0;
 int inFlight = 0;
 int peakInFlight = 0;
+int measuredPeak = 0;
+double measuredArea = 0;
+
+void ChangeInFlight(int delta, long now)
+{
+    if (now >= measuredStart && now < measuredEnd)
+        measuredPeak = Math.Max(measuredPeak, Math.Max(inFlight, inFlight + delta));
+    if (now >= measuredEnd)
+        measuredPeak = Math.Max(measuredPeak, inFlight);
+    measuredArea += delta * (double)(measuredEnd - Math.Clamp(now, measuredStart, measuredEnd));
+    inFlight += delta;
+}
 
 void Submit(int slot)
 {
@@ -107,11 +119,12 @@ void Submit(int slot)
     using var frame = PerfStreamFraming.BuildPacket(ReadOnlySpan<byte>.Empty, body);
     if (mode == "request")
         outstanding.Add(correlation, (slot, sequence, phase));
+    long submittedAt = Stopwatch.GetTimestamp();
     Task admitted = socket.Send(route).Message(frame).Async(sendCancellation.Token).Admitted;
     submitted++;
     latestAdmissions[slot] = admitted;
     admissionPhases[slot] = phase;
-    inFlight++;
+    ChangeInFlight(1, submittedAt);
     peakInFlight = Math.Max(peakInFlight, inFlight);
 }
 
@@ -140,7 +153,7 @@ try
             now = Stopwatch.GetTimestamp();
             if (mode == "send")
             {
-                inFlight--;
+                ChangeInFlight(-1, now);
                 if (
                     admissionPhases[slot] == "measured"
                     && now >= measuredStart
@@ -207,7 +220,7 @@ try
                             "reply identity or canonical payload mismatch"
                         );
                     now = Stopwatch.GetTimestamp();
-                    inFlight--;
+                    ChangeInFlight(-1, now);
                     if (sent.phase == "measured" && now >= measuredStart && now < measuredEnd)
                         completed++;
                     else if (sent.phase == "warmup" && now < measuredStart)
@@ -265,6 +278,11 @@ Console.WriteLine(
             payloadSize = size,
             concurrency,
             peakInFlight,
+            metrics = new Dictionary<string, object>
+            {
+                ["load.inflight.max"] = measuredPeak.ToString(CultureInfo.InvariantCulture),
+                ["load.inflight.mean"] = measuredArea / (measuredEnd - measuredStart),
+            },
             sendHwmBytes,
             warmupSeconds = warmup,
             durationSeconds = duration,
