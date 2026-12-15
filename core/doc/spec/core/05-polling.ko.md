@@ -95,6 +95,15 @@ target의 credit 회복이나 pipe attach가 동시에 일어났다면, 구현�
 상태를 다시 확인해(register → recheck) 그 edge에 대한 WRITABLE record를 게시한다. 따라서 거절
 이후에 생긴 credit·attach edge로 WRITABLE record가 유실되지 않는다.
 
+**한 target에 대기 token이 여럿일 때 깨우는 수.** Credit이 생긴 target에서 Core는 그 target이 지금
+받을 수 있는 메시지 수(메시지 HWM − 상대가 아직 읽지 않은 메시지 수)에서 이미 깨웠지만 caller가 아직
+꺼내지 않은 WRITABLE record 수를 뺀 만큼만, 등록 순서(FIFO) 앞에서부터 WRITABLE record를 낸다. 나머지
+token은 순서를 지킨 채 남아 이어서 깨어난다. 바이트 상한이 먼저 차서 깨어난 재제출이 다시 막히면 그
+재제출은 새 wait token으로 목록 끝에 선다. Caller가 깨운 token의 WRITABLE record를 꺼낼 때(그 뒤 다시
+제출하는지와 무관하게)와 그 target으로 submit이 admission될 때 Core는 그 target을 다시 확인해 같은
+규칙으로 더 깨운다 — 대기를 그만둔 caller가 record를 꺼내기만 하고 다시 내지 않아도 뒤의 token이 멈추지
+않게 하기 위해서다. 따라서 자리가 남아 있는 동안 대기 token이 계속 잠들어 있지 않는다(2026-12-15 사용자 결정, #56 — 대기자 전부를 깨워 대부분이 다시 막히던 동작을 대체).
+
 ## 4. Completion polling
 
 `ZLINK_POLLCOMPLETION`은 PAIR·DEALER·ROUTER·STREAM의 socket-local completion queue에
