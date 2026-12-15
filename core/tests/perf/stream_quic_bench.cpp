@@ -64,6 +64,8 @@ constexpr int phase_timeout_base_ms = 120000;
 constexpr int phase_timeout_ms_per_connection = 15;
 // The control timeout must also allow the other role's fill deadline.
 constexpr auto fill_timeout = 90s;
+constexpr auto drain_stall_window = 5s;
+constexpr size_t drain_route_samples = 5;
 // Allow over 2 KiB of charge per event for 3 events on 10,000 routes.
 constexpr uint64_t monitor_hwm_bytes = 64 * 1024 * 1024;
 // Core does not expose its listener's MsQuic configuration handle.
@@ -226,18 +228,30 @@ struct control
     explicit control (bench_socket_t fd_) : fd (fd_) {}
     ~control () { close (fd); }
 
+    void write_bytes (const char *data, int size) const
+    {
+        while (size > 0) {
+            const auto n = send (fd, data, size, control_send_flags);
+            check (n > 0, "write control");
+            data += n;
+            size -= static_cast<int> (n);
+        }
+    }
+
+    void read_bytes (char *data, int size) const
+    {
+        while (size > 0) {
+            const auto n = recv (fd, data, size, 0);
+            check (n > 0, "read control");
+            data += n;
+            size -= static_cast<int> (n);
+        }
+    }
+
     void write (const std::string &line) const
     {
         const std::string buffer = line + "\n";
-        size_t offset = 0;
-        while (offset < buffer.size ()) {
-            // Fixed control tokens and settings with seven int fields fit in
-            // the 512-byte control line limit, so the remaining length fits in int.
-            const auto n = send (fd, buffer.data () + offset,
-                                 static_cast<int> (buffer.size () - offset), control_send_flags);
-            check (n > 0, "write control");
-            offset += static_cast<size_t> (n);
-        }
+        write_bytes (buffer.data (), static_cast<int> (buffer.size ()));
     }
 
     std::string read () const
@@ -303,6 +317,7 @@ struct route
     zlink_routing_id_t rid = {};
     bool live = true;
     zlink_completion_id_t waiting = 0;
+    uint64_t sent = 0;
 };
 
 std::string key_for (const zlink_routing_id_t &rid)
@@ -426,7 +441,7 @@ struct core_socket
                      ull (unmatched));
     }
 
-    void drain (bool opening = false)
+    void drain (bool opening = false, std::vector<uint64_t> *received_by_index = nullptr)
     {
         // Bound one pass so a busy receiver cannot starve completions.
         for (size_t i = 0; i < 4096; ++i) {
@@ -450,6 +465,10 @@ struct core_socket
                 std::memcpy (&index, zlink_msg_data (&body), sizeof index);
                 check (bootstrap.emplace (key_for (*rid), ntohl (index)).second,
                        "duplicate bootstrap packet");
+            } else if (received_by_index) {
+                const auto it = bootstrap.find (key_for (*rid));
+                if (it != bootstrap.end ())
+                    (*received_by_index)[it->second] += bytes;
             }
             zlink_msg_close (&header);
             zlink_msg_close (&body);
@@ -491,6 +510,7 @@ struct core_socket
         zlink_msg_close (&msg);
         if (rc == ZLINK_SUBMIT_OK) {
             stats.sent += frame.size ();
+            r.sent += frame.size ();
         } else if (rc == ZLINK_SUBMIT_BACKPRESSURED && err == EAGAIN) {
             check (r.waiting != 0, "missing WRITABLE token");
             ++stats.eagain;
@@ -526,6 +546,7 @@ struct quic_peer
     std::atomic<QUIC_STATUS> stream_status{QUIC_STATUS_PENDING};
     std::atomic<unsigned> outstanding{0};
     std::atomic<uint64_t> received{0}, canceled{0};
+    uint64_t sent = 0;
     bool blocked = false;
     uint64_t flow_blocked_us = 0;
 
@@ -661,6 +682,7 @@ struct quic_client
         const auto rc = api->StreamSend (p.stream, &buffer, 1, QUIC_SEND_FLAG_NONE, nullptr);
         if (QUIC_SUCCEEDED (rc)) {
             stats.sent += buffer.Length;
+            p.sent += buffer.Length;
         } else {
             --p.outstanding;
             if (rc != QUIC_STATUS_INVALID_STATE && rc != QUIC_STATUS_ABORTED)
@@ -703,29 +725,34 @@ struct sampler
     const clock_type::time_point start = clock_type::now ();
     clock_type::time_point next = start;
 
-    void sample (const char *phase, int cycle, size_t in_use)
+    void sample (const char *phase,
+                 int cycle,
+                 size_t in_use,
+                 uint64_t rx_bytes = 0,
+                 uint64_t fill_tx_bytes_per_s = 0)
     {
         const auto c = quic_counters (api);
         const uint64_t proposed = uint64_t (o.connections) * (65536 + 65536 + 21 * 1024);
         const uint64_t configured = uint64_t (o.connections)
           * (server_receive_window_copy + server_retired_receive_chunk_bytes
              + o.rcvhwm + o.sndhwm + quic_fixed_bytes);
-        std::printf ("sample,%d,%s,%llu,%zu,%zu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
-                     cycle, phase, ull (elapsed_ms (start)), in_use, test_process_handle_count (),
-                     ull (test_process_resident_kib ()),
-                     ull (test_process_peak_resident_kib ()),
-                     ull (c[QUIC_PERF_COUNTER_CONN_ACTIVE]), ull (c[QUIC_PERF_COUNTER_CONN_CONNECTED]),
-                     ull (c[QUIC_PERF_COUNTER_STRM_ACTIVE]), ull (c[QUIC_PERF_COUNTER_CONN_APP_REJECT]),
-                     ull (c[QUIC_PERF_COUNTER_CONN_HANDSHAKE_FAIL]),
-                     ull (o.pressure () && !o.tls ? proposed : 0),
-                     ull (o.server && o.pressure () && !o.tls ? configured : 0));
+        std::printf (
+          "sample,%d,%s,%llu,%zu,%zu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
+          cycle, phase, ull (elapsed_ms (start)), in_use, test_process_handle_count (),
+          ull (test_process_resident_kib ()), ull (test_process_peak_resident_kib ()),
+          ull (c[QUIC_PERF_COUNTER_CONN_ACTIVE]), ull (c[QUIC_PERF_COUNTER_CONN_CONNECTED]),
+          ull (c[QUIC_PERF_COUNTER_STRM_ACTIVE]), ull (c[QUIC_PERF_COUNTER_CONN_APP_REJECT]),
+          ull (c[QUIC_PERF_COUNTER_CONN_HANDSHAKE_FAIL]),
+          ull (o.pressure () && !o.tls ? proposed : 0),
+          ull (o.server && o.pressure () && !o.tls ? configured : 0), ull (rx_bytes),
+          ull (fill_tx_bytes_per_s));
         next = clock_type::now () + 1s;
     }
 
-    void tick (const char *phase, int cycle, size_t in_use)
+    void tick (const char *phase, int cycle, size_t in_use, uint64_t rx_bytes = 0)
     {
         if (clock_type::now () >= next)
-            sample (phase, cycle, in_use);
+            sample (phase, cycle, in_use, rx_bytes);
     }
 
 };
@@ -755,28 +782,110 @@ size_t shared_closes (size_t count)
     return std::max (size_t (1), count / 10);
 }
 
-template <typename Fill, typename BeforeResume, typename Drain, typename InUse>
-void phase_fill (const options &o, const control &ctl, const char *role, int cycle, sampler &samples,
-                 totals &t, bool sends, const Fill &fill, const BeforeResume &before_resume,
-                 const Drain &drain, const InUse &in_use)
+std::string routing_id_hex (const zlink_routing_id_t &rid)
 {
-    samples.sample ("fill_start", cycle, in_use ());
+    constexpr char digits[] = "0123456789abcdef";
+    std::string hex;
+    for (size_t i = 0; i < rid.size; ++i) {
+        hex += digits[rid.data[i] >> 4];
+        hex += digits[rid.data[i] & 0xf];
+    }
+    return hex;
+}
+
+struct drain_route
+{
+    uint64_t expected = 0, received = 0;
+    clock_type::time_point last_progress;
+};
+
+template <typename Sent>
+std::vector<drain_route>
+exchange_route_bytes (const options &o, const control &ctl, const Sent &sent)
+{
+    // Exchange two network-order words per bootstrap index. The client writes
+    // first so neither peer relies on the size of the TCP send buffer.
+    std::vector<uint32_t> outbound (2 * o.connections), inbound (outbound.size ());
+    for (int i = 0; i < o.connections; ++i) {
+        const uint64_t bytes = sent (i);
+        outbound[2 * i] = htonl (static_cast<uint32_t> (bytes >> 32));
+        outbound[2 * i + 1] = htonl (static_cast<uint32_t> (bytes));
+    }
+    const int size = static_cast<int> (outbound.size () * sizeof (uint32_t));
+    if (!o.server)
+        ctl.write_bytes (reinterpret_cast<const char *> (outbound.data ()), size);
+    ctl.read_bytes (reinterpret_cast<char *> (inbound.data ()), size);
+    if (o.server)
+        ctl.write_bytes (reinterpret_cast<const char *> (outbound.data ()), size);
+
+    std::vector<drain_route> routes (o.connections);
+    for (size_t i = 0; i < routes.size (); ++i)
+        routes[i].expected = (uint64_t (ntohl (inbound[2 * i])) << 32) | ntohl (inbound[2 * i + 1]);
+    return routes;
+}
+
+void print_fill_unblocked (int cycle, const char *role, const char *reason, size_t routes)
+{
+    std::printf ("fill_unblocked,%d,%s,%s,%zu\n", cycle, role, reason, routes);
+}
+
+template <typename Fill,
+          typename FillFailure,
+          typename BeforeResume,
+          typename Drain,
+          typename InUse,
+          typename Sent,
+          typename Received,
+          typename RoutingId>
+void phase_fill (const options &o,
+                 const control &ctl,
+                 const char *role,
+                 int cycle,
+                 sampler &samples,
+                 totals &t,
+                 bool sends,
+                 const Fill &fill,
+                 const FillFailure &fill_failure,
+                 const BeforeResume &before_resume,
+                 const Drain &drain,
+                 const InUse &in_use,
+                 const Sent &sent,
+                 const Received &received,
+                 const RoutingId &routing_id)
+{
+    samples.sample ("fill_start", cycle, in_use (), t.received);
+    auto last_sample = clock_type::now ();
+    auto last_sent = t.sent;
+    const auto deadline = last_sample + fill_timeout;
+    const auto fill_rate = [&] (clock_type::time_point now) {
+        const auto interval = std::chrono::duration<double> (now - last_sample).count ();
+        return interval > 0 ? static_cast<uint64_t> ((t.sent - last_sent) / interval) : 0;
+    };
+    uint64_t final_rate = 0;
     const size_t expected = sends ? o.connections : 0;
-    const auto deadline = clock_type::now () + fill_timeout;
     for (;;) {
         fill ();
-        samples.tick ("fill", cycle, in_use ());
-        if (t.blocked_routes == expected || clock_type::now () >= deadline)
+        const auto now = clock_type::now ();
+        if (t.blocked_routes == expected || now >= deadline) {
+            final_rate = fill_rate (now);
             break;
+        }
+        if (now >= samples.next) {
+            samples.sample ("fill", cycle, in_use (), t.received, fill_rate (now));
+            last_sample = now;
+            last_sent = t.sent;
+        }
         std::this_thread::sleep_for (1ms);
     }
     const bool complete = t.blocked_routes == expected;
     std::printf ("fill,%d,%s,%llu,%zu,%s\n", cycle, role, ull (t.blocked_routes),
                  expected, complete ? "complete" : "timeout");
+    if (!complete)
+        fill_failure ();
     ctl.write (complete ? "fill-complete" : "fill-timeout");
     const auto peer = ctl.read ();
     before_resume ();
-    samples.sample ("fill_end", cycle, in_use ());
+    samples.sample ("fill_end", cycle, in_use (), t.received, final_rate);
     // Keep both peers connected and paused until both fill_end observations finish.
     const auto wanted = ctl.exchange_bytes (t.sent);
     if (!complete || peer != "fill-complete") {
@@ -784,14 +893,55 @@ void phase_fill (const options &o, const control &ctl, const char *role, int cyc
         std::fputs ("V9 fill did not block every sending route\n", stderr);
         std::exit (1);
     }
+    auto routes = exchange_route_bytes (o, ctl, sent);
+    const size_t sample_count = std::min (drain_route_samples, routes.size ());
+    std::vector<std::string> route_ids (sample_count);
+    for (size_t i = 0; i < sample_count; ++i) {
+        if (o.server) {
+            route_ids[i] = routing_id (i);
+            ctl.write (route_ids[i]);
+        } else {
+            route_ids[i] = ctl.read ();
+        }
+    }
     const auto before = t.received;
-    until (o, "V9 drain did not match admitted bytes", [&] {
+    const auto drain_start = clock_type::now ();
+    for (size_t i = 0; i < routes.size (); ++i) {
+        routes[i].received = received (i);
+        routes[i].last_progress = drain_start;
+    }
+    const bool drained = wait_until (o, [&] {
         drain ();
         check (t.received <= wanted, "received more bytes than admitted");
-        samples.tick ("drain", cycle, in_use ());
+        const auto now = clock_type::now ();
+        for (size_t i = 0; i < routes.size (); ++i) {
+            auto &route = routes[i];
+            const uint64_t bytes = received (i);
+            if (bytes != route.received) {
+                route.received = bytes;
+                route.last_progress = now;
+            }
+        }
+        samples.tick ("drain", cycle, in_use (), t.received);
         return t.received == wanted;
     });
     print_totals (cycle, role, t, t.received - before);
+    if (!drained) {
+        const auto now = clock_type::now ();
+        const auto window = std::min (
+          now - drain_start, std::chrono::duration_cast<clock_type::duration> (drain_stall_window));
+        const auto stalled =
+          std::count_if (routes.begin (), routes.end (), [&] (const drain_route &r) {
+              return r.received < r.expected && r.last_progress <= now - window;
+          });
+        std::printf ("drain_timeout,%d,%s,%llu,%llu,%zu,%llu\n", cycle, role, ull (t.received),
+                     ull (wanted), static_cast<size_t> (stalled),
+                     ull (std::chrono::duration_cast<std::chrono::milliseconds> (window).count ()));
+        for (size_t i = 0; i < sample_count; ++i)
+            std::printf ("drain_route,%d,%s,%s,%llu,%llu\n", cycle, role, route_ids[i].c_str (),
+                         ull (routes[i].received), ull (routes[i].expected));
+    }
+    check (drained, "V9 drain did not match admitted bytes");
     check (t.send_errors == 0, "V9 send errors");
 }
 
@@ -946,6 +1096,10 @@ void run_server (const options &o, const control &ctl, sampler &samples)
                     }
                 }
             };
+            const auto fill_failure = [&] {
+                print_fill_unblocked (cycle, "server", "no_pending_writable",
+                                      count - server.stats.blocked_routes);
+            };
             const auto observe_receive_queue = [&] {
                 if (o.scenario != "pause-client") {
                     zlink_monitor_status_t status = {};
@@ -958,15 +1112,20 @@ void run_server (const options &o, const control &ctl, sampler &samples)
                 if (o.tls)
                     print_server_tls_buffers (o);
             };
+            std::vector<uint64_t> received_by_index (count);
             const auto drain = [&] {
                 server.events ();
-                server.drain ();
+                server.drain (false, &received_by_index);
                 server.completions ();
             };
             ctl.expect ("fill-ready");
             ctl.write ("fill");
-            phase_fill (o, ctl, "server", cycle, samples, server.stats, sends, fill, observe_receive_queue, drain,
-                        [&] { return server.by_rid.size (); });
+            phase_fill (
+              o, ctl, "server", cycle, samples, server.stats, sends, fill, fill_failure,
+              observe_receive_queue, drain, [&] { return server.by_rid.size (); },
+              [&] (size_t i) { return server.routes[by_index[i]].sent; },
+              [&] (size_t i) { return received_by_index[i]; },
+              [&] (size_t i) { return routing_id_hex (server.routes[by_index[i]].rid); });
             // In the outbound-only case the byte drain is empty. Wait for
             // the paused peer to receive its admitted bytes before closing.
             ctl.expect ("drained");
@@ -1202,24 +1361,40 @@ void run_quic_client (const options &o, const control &ctl)
             if (paused)
                 for (size_t i = 0; i < count; ++i)
                     quic_check (client.api->StreamReceiveSetEnabled (peers[i].stream, FALSE), "pause QUIC receive");
+            std::vector<uint64_t> received_by_index (count);
             const auto read_bytes = [&] {
                 stats.received = 0;
-                for (size_t i = 0; i < count; ++i)
-                    stats.received += peers[i].received.load ();
+                for (size_t i = 0; i < count; ++i) {
+                    received_by_index[i] = peers[i].received.load ();
+                    stats.received += received_by_index[i];
+                }
             };
+            size_t no_outstanding = 0, flow_time_unchanged = 0;
+            for (size_t i = 0; i < count; ++i)
+                peers[i].sent = 0; // Exclude bootstrap sends.
             const auto fill = [&] {
                 if (sends) {
                     stats.blocked_us = stats.blocked_routes = 0;
+                    no_outstanding = flow_time_unchanged = 0;
                     for (size_t i = 0; i < count; ++i) {
                         auto &peer = peers[i];
                         client.send_frame (peer, buffer, depth, stats);
                         const auto blocked = client.blocked_us (peer);
-                        stats.blocked_routes += blocked > peer.flow_blocked_us && peer.outstanding > 0;
+                        const bool outstanding = peer.outstanding.load () > 0;
+                        const bool flow_time_increased = blocked > peer.flow_blocked_us;
+                        no_outstanding += !outstanding;
+                        flow_time_unchanged += !flow_time_increased;
+                        stats.blocked_routes += flow_time_increased && outstanding;
                         stats.blocked_us += blocked;
                         peer.flow_blocked_us = blocked;
                     }
                 }
                 read_bytes ();
+            };
+            const auto fill_failure = [&] {
+                print_fill_unblocked (cycle, "client", "no_outstanding_send", no_outstanding);
+                print_fill_unblocked (cycle, "client", "flow_time_not_increased",
+                                      flow_time_unchanged);
             };
             bool resumed = false;
             const auto drain = [&] {
@@ -1232,8 +1407,11 @@ void run_quic_client (const options &o, const control &ctl)
             };
             ctl.write ("fill-ready");
             ctl.expect ("fill");
-            phase_fill (o, ctl, "client", cycle, samples, stats, sends, fill, [] {}, drain,
-                        [&] { return count; });
+            phase_fill (
+              o, ctl, "client", cycle, samples, stats, sends, fill, fill_failure, [] {}, drain,
+              [&] { return count; }, [&] (size_t i) { return peers[i].sent; },
+              [&] (size_t i) { return received_by_index[i]; },
+              [] (size_t) { return std::string (); });
             ctl.write ("drained");
             ctl.expect ("close");
         }
@@ -1320,6 +1498,7 @@ struct tls_peer
     SSL *ssl = nullptr;
     bool connected = false;
     bool bootstrap_sent = false;
+    uint64_t sent_bytes = 0, received_bytes = 0;
     bool blocked = false;
     short write_interest = POLLOUT;
 
@@ -1395,6 +1574,7 @@ struct tls_peer
         if (rc == 1) {
             check (sent == frame.size (), "partial SSL_write_ex");
             stats.sent += sent;
+            sent_bytes += sent;
             return true;
         }
         write_interest = wait_error (rc, "SSL_write_ex") == SSL_ERROR_WANT_WRITE ? POLLOUT : POLLIN;
@@ -1415,6 +1595,7 @@ struct tls_peer
                 return;
             }
             stats.received += received;
+            received_bytes += received;
         }
     }
 };
@@ -1456,6 +1637,8 @@ void run_tls_client (const options &o, const control &ctl)
     const bool paused = o.scenario != "pause-server";
     const auto frame = packet (o.frame);
     stats = {};
+    for (size_t i = 0; i < count; ++i)
+        peers[i].sent_bytes = 0; // Exclude bootstrap sends.
     const auto drain = [&] {
         for (size_t i = 0; i < count; ++i)
             peers[i].drain (stats);
@@ -1477,7 +1660,13 @@ void run_tls_client (const options &o, const control &ctl)
         for (size_t i = 0; i < count; ++i)
             print_tls_buffers ("client", i, peers[i].fd);
     };
-    phase_fill (o, ctl, "client", 1, samples, stats, sends, fill, buffers, drain, [&] { return count; });
+    const auto fill_failure = [&] {
+        print_fill_unblocked (1, "client", "not_write_blocked", count - stats.blocked_routes);
+    };
+    phase_fill (
+      o, ctl, "client", 1, samples, stats, sends, fill, fill_failure, buffers, drain,
+      [&] { return count; }, [&] (size_t i) { return peers[i].sent_bytes; },
+      [&] (size_t i) { return peers[i].received_bytes; }, [] (size_t) { return std::string (); });
     ctl.write ("drained");
     ctl.expect ("close");
     for (size_t i = 0; i < count; ++i)
@@ -1547,18 +1736,24 @@ int main (int argc, char **argv)
       + std::to_string (o.connections) + "," + std::to_string (o.cycles) + ","
       + std::to_string (o.sndhwm) + "," + std::to_string (o.rcvhwm) + ","
       + std::to_string (o.frame) + "," + std::to_string (o.tls_socket_buffer) + "," + std::to_string (o.seed);
-    ctl.write (settings);
-    check (ctl.read () == settings, "server and client options differ");
+    const auto wire_settings = settings + (o.pressure () ? ",route-bytes-v1" : "");
+    ctl.write (wire_settings);
+    check (ctl.read () == wire_settings, "server and client options differ");
     std::printf ("config,%s,%s,%d,%d\n", o.server ? "server" : "client", settings.c_str (),
                  o.batch, o.io_threads);
     if (o.server && o.pressure () && !o.tls)
         std::printf ("quic_receive_window,%llu,constant_copy,core/src/runtime/transports/udp/quic_listener.cpp:28\n",
                      ull (server_receive_window_copy));
     std::puts ("fill,cycle,role,blocked_routes,expected_blocked_routes,result");
+    std::puts ("fill_unblocked,cycle,role,reason,routes");
+    std::puts ("drain_timeout,cycle,role,received_bytes,expected_bytes,stalled_routes,window_ms");
+    std::puts ("drain_route,cycle,role,routing_id_hex,received_bytes,expected_bytes");
     std::puts ("server_receive_queue,cycle,aggregate_pending_bytes,applied_rcvhwm,route_observation");
     std::puts ("tls_buffers,role,socket_index,kernel_sndbuf_bytes,kernel_rcvbuf_bytes");
     std::puts ("monitor_counts,cycle,hwm_bytes,expected_accepted_ready,expected_disconnected,accepted,ready,disconnected,mismatches");
-    std::printf ("sample,cycle,phase,elapsed_ms,ready_routes,%s,%s,%s,quic_conn_active,quic_conn_connected,quic_stream_active,quic_app_reject,quic_handshake_fail,proposed_budget_bytes,configured_budget_bytes\n",
+    std::printf ("sample,cycle,phase,elapsed_ms,ready_routes,%s,%s,%s,quic_conn_active,quic_conn_"
+                 "connected,quic_stream_active,quic_app_reject,quic_handshake_fail,proposed_budget_"
+                 "bytes,configured_budget_bytes,received_bytes,fill_tx_bytes_per_s\n",
                  test_process_handle_metric (), test_process_resident_metric (),
                  test_process_peak_resident_metric ());
     std::puts ("traffic,cycle,sender,accepted_tx_bytes,rx_before_resume,rx_after_resume,eagain,writable,client_cap_stalls,flow_blocked_us,blocked_routes,send_errors,canceled_sends");
