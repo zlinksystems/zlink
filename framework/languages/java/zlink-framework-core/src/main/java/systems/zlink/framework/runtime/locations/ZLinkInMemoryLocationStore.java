@@ -58,6 +58,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewRe
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewStale;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewed;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseWaitTracker;
+import systems.zlink.framework.runtime.internal.locations.ZLinkReleaseWaitPendingException;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 
@@ -328,9 +329,7 @@ public final class ZLinkInMemoryLocationStore
                     boolean newClaim = intent.isNewClaim();
                     if (current == null) {
                         if (fixedRidClaim && ownerLeaseWait.shouldWait(waitKey, owner, true)) {
-                            throw new ZLinkFrameworkException(
-                                    ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                    "MeshNode fixed RID claim is within its release wait");
+                            throw new ZLinkReleaseWaitPendingException();
                         }
                         if (!fixedRidClaim) ownerLeaseWait.clearIfUnchanged(waitKey, observedWait);
                     }
