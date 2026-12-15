@@ -47,6 +47,12 @@ struct reservation_t
     bool writable_wait_linked;
     bool heap_owned;
     request_writable_wait_t request_wait;
+    // Accounted bytes of the refused record behind a WRITABLE wait token. It
+    // sizes the token's share of the target's credit; the payload stays with
+    // the caller.
+    uint64_t writable_bytes;
+    // The route whose correlation room this woken token took; a key only.
+    const pipe_t *correlation_claim_pipe;
 };
 
 struct queue_state_t
@@ -70,9 +76,41 @@ struct queue_state_t
     std::atomic<bool> ready_available;
     std::atomic<size_t> ready_writable_count;
     std::atomic<size_t> writable_waiting_count;
+
+    // Credit wake budget per target (05-polling §3): bytes of ADMITTED
+    // WRITABLE records published but not yet received, and whether the caller
+    // received one since its last NO_DATA. Entries exist only while either is
+    // nonzero, so the vector stays as small as the targets being woken.
+    struct writable_claim_t
+    {
+        zlink_routing_id_t target;
+        uint64_t unreceived_bytes;
+        bool recheck_at_no_data;
+    };
+    std::vector<writable_claim_t> writable_claims;
+    // The same budget for correlation room, per refusing route (key only):
+    // woken-but-unreceived count and work, and the NO_DATA recheck mark.
+    struct correlation_claim_t
+    {
+        const pipe_t *pipe;
+        uint64_t unreceived_count;
+        uint64_t unreceived_work;
+        bool recheck_at_no_data;
+    };
+    std::vector<correlation_claim_t> correlation_claims;
+    std::atomic<bool> writable_recheck_pending;
 };
 
 void release_payload (zlink_completion_t *completion_);
+
+// Bytes a refused record will need again: the sum of its part sizes.
+inline uint64_t record_bytes (const zlink_msg_t *parts_, size_t part_count_)
+{
+    uint64_t bytes = 0;
+    for (size_t i = 0; i != part_count_; ++i)
+        bytes += zlink_msg_size (&parts_[i]);
+    return bytes;
+}
 
 int reserve (queue_state_t *state_,
              zlink_completion_kind_t kind_,
@@ -88,7 +126,8 @@ int reserve_writable_wait (queue_state_t *state_,
                            reservation_t **reservation_out_,
                            zlink_completion_id_t *completion_id_out_,
                            request_writable_wait_t *request_wait_ = NULL,
-                           bool *published_out_ = NULL);
+                           bool *published_out_ = NULL,
+                           uint64_t record_bytes_ = 0);
 void release (queue_state_t *state_, reservation_t *reservation_);
 // Physical credit and terminal publication match the target (NULL means the
 // size-zero PAIR/DEALER group). Correlation publication instead checks each
@@ -97,7 +136,22 @@ int publish_writable_waiters (queue_state_t *state_,
                               const zlink_routing_id_t *target_rid_or_null_,
                               zlink_send_complete_result_t result_,
                               int terminal_errno_,
-                              bool correlation_released_ = false);
+                              bool correlation_released_ = false,
+                              uint64_t room_bytes_ = UINT64_MAX,
+                              const pipe_t *correlation_pipe_ = NULL);
+// With correlation_pipe_, a correlation publication wakes the released
+// tokens that refer to that route only while its free correlation count and
+// work, minus what woken-but-unreceived tokens took, still admit them.
+// A credit publication with room_bytes_ below UINT64_MAX wakes the target's
+// FIFO head only while the woken tokens' bytes stay below room_bytes_ minus the
+// bytes already woken but not yet received.
+
+// After a NO_DATA receive: the targets whose woken records the caller received
+// since its previous NO_DATA. The socket rechecks their credit, so a caller
+// that stops waiting without resubmitting never leaves later tokens asleep.
+size_t take_writable_recheck_targets (
+  queue_state_t *state_, std::vector<zlink_routing_id_t> *targets_out_,
+  std::vector<const pipe_t *> *correlation_pipes_out_);
 int publish_request (queue_state_t *state_,
                      reservation_t *reservation_,
                      zlink_request_result_t result_,

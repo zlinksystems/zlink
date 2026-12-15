@@ -86,7 +86,7 @@ class stream_t ZLINK_FINAL : public routing_socket_base_t
   private:
     bool xreports_pipe_ready () const ZLINK_OVERRIDE;
 
-    bool xsend_writable_target_ready (
+    uint64_t xsend_writable_target_room (
       const zlink_routing_id_t *target_rid_or_null_) ZLINK_OVERRIDE;
     bool xsend_writable_target_known (
       const zlink_routing_id_t *target_rid_or_null_) ZLINK_OVERRIDE;

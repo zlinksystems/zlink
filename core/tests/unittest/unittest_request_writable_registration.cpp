@@ -222,25 +222,40 @@ void test_public_request_registration_observes_only_the_new_waiter ()
     TEST_ASSERT_GREATER_THAN_UINT64 (0, reads);
     TEST_ASSERT_LESS_OR_EQUAL_UINT64 (2 * registration_count, reads);
     reply (router, &source, reply_token);
-    std::vector<bool> seen (ids.size (), false);
-    for (size_t i = 0; i != ids.size (); ++i) {
-        zlink_completion_t completion = {};
-        completion.struct_size = sizeof (completion);
-        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK,
-                               zlink_completion_recv (dealer, &completion, ZLINK_RECV_FLAGS_NONE));
-        const std::vector<zlink_completion_id_t>::const_iterator found =
-          std::find (ids.begin (), ids.end (), completion.completion_id);
-        TEST_ASSERT_TRUE (found != ids.end ());
-        const size_t index = found - ids.begin ();
-        TEST_ASSERT_FALSE (seen[index]);
-        seen[index] = true;
-        TEST_ASSERT_EQUAL_INT (index == 0 ? ZLINK_COMPLETION_REQUEST : ZLINK_COMPLETION_WRITABLE,
-                               completion.kind);
-        if (index == 0)
-            TEST_ASSERT_EQUAL_INT (ZLINK_REQUEST_OK, completion.request_result);
-        else
-            TEST_ASSERT_EQUAL_INT (ZLINK_SEND_ADMITTED, completion.send_result);
-        zlink_completion_close (&completion);
+    // Each token needs more correlation work than the budget, so only the
+    // empty-route exception admits one at a time: a release wakes the FIFO
+    // head only. A caller that drains without resubmitting reaches NO_DATA,
+    // which rechecks the route and wakes the next token in order.
+    size_t next_writable = 1;
+    bool request_seen = false;
+    while (next_writable != ids.size () || !request_seen) {
+        size_t writable_this_drain = 0;
+        zlink_recv_flags_t flags = ZLINK_RECV_FLAGS_NONE;
+        for (;;) {
+            zlink_completion_t completion = {};
+            completion.struct_size = sizeof (completion);
+            const zlink_recv_result_t rc =
+              zlink_completion_recv (dealer, &completion, flags);
+            if (rc == ZLINK_RECV_NO_DATA)
+                break;
+            TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, rc);
+            flags = ZLINK_RECV_FLAGS_DONTWAIT;
+            if (completion.kind == ZLINK_COMPLETION_REQUEST) {
+                TEST_ASSERT_FALSE (request_seen);
+                TEST_ASSERT_EQUAL_UINT64 (ids[0], completion.completion_id);
+                TEST_ASSERT_EQUAL_INT (ZLINK_REQUEST_OK, completion.request_result);
+                request_seen = true;
+            } else {
+                TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, completion.kind);
+                TEST_ASSERT_EQUAL_INT (ZLINK_SEND_ADMITTED, completion.send_result);
+                TEST_ASSERT_LESS_THAN_UINT64 (ids.size (), next_writable);
+                TEST_ASSERT_EQUAL_UINT64 (ids[next_writable], completion.completion_id);
+                ++next_writable;
+                ++writable_this_drain;
+            }
+            zlink_completion_close (&completion);
+        }
+        TEST_ASSERT_LESS_OR_EQUAL_UINT64 (1, writable_this_drain);
     }
     zlink_completion_t empty = {};
     empty.struct_size = sizeof (empty);

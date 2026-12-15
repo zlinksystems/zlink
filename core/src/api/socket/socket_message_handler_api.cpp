@@ -163,8 +163,13 @@ zlink_recv_result_t zlink_completion_recv (
 
     if (zlink::socket_completion::recv (
           &handle.socket->completion_runtime (), completion_out_, queue_flags,
-          queue_timeout_ms) != 0)
+          queue_timeout_ms) != 0) {
+        // A caller drains to NO_DATA before it resubmits woken tokens. Credit
+        // left by woken tokens it did not resubmit wakes the next ones here.
+        if (errno == EAGAIN)
+            handle.socket->recheck_send_writable_after_no_data ();
         return zlink::recv_result_internal::from_errno (errno);
+    }
 
     // A direct pull can consume the command associated with the queue's first
     // ready record without passing through a poller's notification

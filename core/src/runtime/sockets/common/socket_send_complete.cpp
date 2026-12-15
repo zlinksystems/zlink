@@ -99,12 +99,12 @@ bool zlink::socket_base_t::has_send_writable_wait () const
       const_cast<socket_completion::queue_state_t *> (&completion_runtime ()));
 }
 
-bool zlink::socket_base_t::xsend_writable_target_ready (
+uint64_t zlink::socket_base_t::xsend_writable_target_room (
   const zlink_routing_id_t *target_rid_or_null_)
 {
     if (target_rid_or_null_)
-        return false;
-    return xhas_out ();
+        return 0;
+    return xhas_out () ? UINT64_MAX : 0;
 }
 
 bool zlink::socket_base_t::xsend_writable_target_known (
@@ -132,22 +132,78 @@ void zlink::socket_base_t::notify_send_writable_completion ()
 }
 
 void zlink::socket_base_t::publish_send_writable_target (
-  const zlink_routing_id_t *target_rid_or_null_, bool correlation_released_)
+  const zlink_routing_id_t *target_rid_or_null_, bool correlation_released_,
+  uint64_t room_bytes_)
 {
     const int saved_errno = errno;
     const int published = socket_completion::publish_writable_waiters (
       &completion_runtime (), target_rid_or_null_, ZLINK_SEND_ADMITTED, 0,
-      correlation_released_);
+      correlation_released_, room_bytes_);
     if (published > 0)
         notify_send_writable_completion ();
     errno = saved_errno;
 }
 
+void zlink::socket_base_t::wake_send_writable_by_room (
+  const zlink_routing_id_t *target_rid_or_null_)
+{
+    // Route/pipe locks are acquired and released inside the room query before
+    // the completion mutex is taken by publish_send_writable_target().
+    const uint64_t room = xsend_writable_target_room (target_rid_or_null_);
+    if (room != 0)
+        publish_send_writable_target (target_rid_or_null_, false, room);
+}
+
+void zlink::socket_base_t::recheck_send_writable_after_no_data ()
+{
+    std::vector<zlink_routing_id_t> targets;
+    std::vector<const pipe_t *> routes;
+    if (socket_completion::take_writable_recheck_targets (
+          &completion_runtime (), &targets, &routes)
+          == 0
+        || !has_send_writable_wait ())
+        return;
+    const int saved_errno = errno;
+    socket_public_send_scope_t scope (lifecycle_coordinator (), true);
+    if (scope.acquired ()) {
+        for (size_t i = 0; i != targets.size (); ++i)
+            wake_send_writable_by_room (targets[i].size != 0 ? &targets[i]
+                                                             : NULL);
+        // Route keys are only compared with live tokens' retained pipes.
+        for (size_t i = 0; i != routes.size (); ++i)
+            publish_send_writable_correlation (routes[i]);
+    }
+    errno = saved_errno;
+}
+
+void zlink::socket_base_t::recheck_send_writable_after_admission (
+  const zlink_routing_id_t *target_rid_or_null_)
+{
+    if (!has_send_writable_wait ())
+        return;
+    const int saved_errno = errno;
+    socket_public_send_scope_t scope (lifecycle_coordinator (), true);
+    if (scope.acquired ())
+        wake_send_writable_by_room (target_rid_or_null_);
+    errno = saved_errno;
+}
+
 void zlink::socket_base_t::request_correlation_released (pipe_t *pipe_)
 {
-    LIBZLINK_UNUSED (pipe_);
     if (has_send_writable_wait ())
-        publish_send_writable_target (NULL, true);
+        publish_send_writable_correlation (pipe_);
+}
+
+void zlink::socket_base_t::publish_send_writable_correlation (
+  const pipe_t *pipe_)
+{
+    const int saved_errno = errno;
+    const int published = socket_completion::publish_writable_waiters (
+      &completion_runtime (), NULL, ZLINK_SEND_ADMITTED, 0, true, UINT64_MAX,
+      pipe_);
+    if (published > 0)
+        notify_send_writable_completion ();
+    errno = saved_errno;
 }
 
 void zlink::socket_base_t::notify_send_writable (pipe_t *pipe_)
@@ -160,10 +216,11 @@ void zlink::socket_base_t::notify_send_writable (pipe_t *pipe_)
         // PAIR activation commands intentionally avoid the socket-wide send
         // lock. The callback owns a lifetime reference to this exact pipe, so
         // inspect it directly instead of racing pair_t::_pipe through xhas_out().
-        if (pipe_ && pipe_->is_lifecycle_active ()
-            && pipe_->check_write_admission ()
-                 == pipe_message_admission_ready)
-            publish_send_writable_target (NULL);
+        const uint64_t room =
+          pipe_ && pipe_->is_lifecycle_active () ? pipe_->check_write_room ()
+                                                 : 0;
+        if (room != 0)
+            publish_send_writable_target (NULL, false, room);
         return;
     }
 
@@ -177,16 +234,14 @@ void zlink::socket_base_t::notify_send_writable (pipe_t *pipe_)
         target = &target_rid;
     }
 
-    // Route/pipe locks are acquired and released inside this predicate before
-    // the completion mutex is taken by publish_send_writable_target().
-    if (xsend_writable_target_ready (target))
-        publish_send_writable_target (target);
+    wake_send_writable_by_room (target);
 }
 
 int zlink::socket_base_t::register_send_writable_wait_after_failure (
   int failure_errno_, const zlink_routing_id_t *target_rid_or_null_,
   void *user_context_, zlink_completion_id_t *completion_id_out_,
-  socket_completion::request_writable_wait_t *request_wait_)
+  socket_completion::request_writable_wait_t *request_wait_,
+  uint64_t record_bytes_)
 {
     if (completion_id_out_)
         *completion_id_out_ = 0;
@@ -231,7 +286,7 @@ int zlink::socket_base_t::register_send_writable_wait_after_failure (
     bool published = false;
     if (socket_completion::reserve_writable_wait (&completion_runtime (), user_context_,
                                                   target_rid_or_null_, &reservation, &completion_id,
-                                                  request_wait_, &published)
+                                                  request_wait_, &published, record_bytes_)
         != 0)
         return -1;
     zlink_assert (reservation);
@@ -244,10 +299,8 @@ int zlink::socket_base_t::register_send_writable_wait_after_failure (
     // credit recovery across many sockets into a serialized submit-side loop.
     if (published)
         notify_send_writable_completion ();
-    if (!correlation_wait) {
-        if (xsend_writable_target_ready (routed ? target_rid_or_null_ : NULL))
-            publish_send_writable_target (routed ? target_rid_or_null_ : NULL);
-    }
+    if (!correlation_wait)
+        wake_send_writable_by_room (routed ? target_rid_or_null_ : NULL);
 
     if (completion_id_out_)
         *completion_id_out_ = completion_id;

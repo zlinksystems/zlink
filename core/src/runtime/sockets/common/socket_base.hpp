@@ -573,8 +573,16 @@ class socket_base_t : public own_t,
       const zlink_routing_id_t *target_rid_or_null_,
       void *user_context_,
       zlink_completion_id_t *completion_id_out_,
-      socket_completion::request_writable_wait_t *request_wait_ = NULL);
+      socket_completion::request_writable_wait_t *request_wait_ = NULL,
+      uint64_t record_bytes_ = 0);
     bool has_send_writable_wait () const;
+    // The two recheck points of the WRITABLE wake budget (05-polling §3):
+    // a completion receive that returned NO_DATA after the caller received
+    // woken records, and an admitted submit to a target that still has
+    // waiters. Each takes its own socket turn.
+    void recheck_send_writable_after_no_data ();
+    void recheck_send_writable_after_admission (
+      const zlink_routing_id_t *target_rid_or_null_);
     // Both request submits start under the caller's complete-send scope.
     // Admission releases it before consuming caller parts; a failed attempt
     // leaves it held for the caller's cleanup, and a blocking request
@@ -899,10 +907,11 @@ class socket_base_t : public own_t,
 
     //  The default implementation assumes that send is not supported.
     virtual bool xhas_out ();
-    // Exact readiness of one logical target, used by the DONTWAIT SEND fallback
-    // and by backpressure recovery of a raw reply. Unrouted sockets pass NULL;
+    // Accounted bytes one logical target can admit now (0 = not writable,
+    // UINT64_MAX = no byte limit). It sizes the WRITABLE wake budget and gates
+    // backpressure recovery of a raw reply. Unrouted sockets pass NULL;
     // ROUTER and STREAM override this for one logical RID.
-    virtual bool xsend_writable_target_ready (
+    virtual uint64_t xsend_writable_target_room (
       const zlink_routing_id_t *target_rid_or_null_);
     // Whether the logical target can ever become writable. A ROUTER/STREAM
     // RID without a route fails immediately instead of holding a token.
@@ -1134,7 +1143,13 @@ class socket_base_t : public own_t,
     void notify_send_writable_completion ();
     void publish_send_writable_target (
       const zlink_routing_id_t *target_rid_or_null_,
-      bool correlation_released_ = false);
+      bool correlation_released_ = false,
+      uint64_t room_bytes_ = UINT64_MAX);
+    // Wake the released tokens of one route that fit its correlation room.
+    void publish_send_writable_correlation (const pipe_t *pipe_);
+    // Under the socket turn: wake the target's FIFO head that fits its room.
+    void wake_send_writable_by_room (
+      const zlink_routing_id_t *target_rid_or_null_);
     void publish_send_writable_terminal (
       const zlink_routing_id_t *target_rid_or_null_,
       zlink_send_complete_result_t result_);
