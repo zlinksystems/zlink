@@ -132,13 +132,12 @@ void zlink::socket_base_t::notify_send_writable_completion ()
 }
 
 void zlink::socket_base_t::publish_send_writable_target (
-  const zlink_routing_id_t *target_rid_or_null_, bool correlation_released_,
-  uint64_t room_bytes_)
+  const zlink_routing_id_t *target_rid_or_null_, uint64_t room_bytes_)
 {
     const int saved_errno = errno;
     const int published = socket_completion::publish_writable_waiters (
       &completion_runtime (), target_rid_or_null_, ZLINK_SEND_ADMITTED, 0,
-      correlation_released_, room_bytes_);
+      false, room_bytes_);
     if (published > 0)
         notify_send_writable_completion ();
     errno = saved_errno;
@@ -151,10 +150,10 @@ void zlink::socket_base_t::wake_send_writable_by_room (
     // the completion mutex is taken by publish_send_writable_target().
     const uint64_t room = xsend_writable_target_room (target_rid_or_null_);
     if (room != 0)
-        publish_send_writable_target (target_rid_or_null_, false, room);
+        publish_send_writable_target (target_rid_or_null_, room);
 }
 
-void zlink::socket_base_t::recheck_send_writable_after_no_data ()
+void zlink::socket_base_t::recheck_send_writable_after_receive ()
 {
     std::vector<zlink_routing_id_t> targets;
     std::vector<const pipe_t *> routes;
@@ -169,9 +168,15 @@ void zlink::socket_base_t::recheck_send_writable_after_no_data ()
         for (size_t i = 0; i != targets.size (); ++i)
             wake_send_writable_by_room (targets[i].size != 0 ? &targets[i]
                                                              : NULL);
-        // Route keys are only compared with live tokens' retained pipes.
-        for (size_t i = 0; i != routes.size (); ++i)
-            publish_send_writable_correlation (routes[i]);
+        // A route key may outlive its pipe; read it through a waiting token's
+        // retained reference, and skip it when no token waits on it.
+        for (size_t i = 0; i != routes.size (); ++i) {
+            const std::shared_ptr<pipe_t> route =
+              socket_completion::retain_correlation_route (
+                &completion_runtime (), routes[i]);
+            if (route)
+                publish_send_writable_correlation (route.get ());
+        }
     }
     errno = saved_errno;
 }
@@ -194,13 +199,16 @@ void zlink::socket_base_t::request_correlation_released (pipe_t *pipe_)
         publish_send_writable_correlation (pipe_);
 }
 
-void zlink::socket_base_t::publish_send_writable_correlation (
-  const pipe_t *pipe_)
+void zlink::socket_base_t::publish_send_writable_correlation (pipe_t *pipe_)
 {
     const int saved_errno = errno;
-    const int published = socket_completion::publish_writable_waiters (
-      &completion_runtime (), NULL, ZLINK_SEND_ADMITTED, 0, true, UINT64_MAX,
-      pipe_);
+    // Read the room before the completion mutex (lock order: pipe, then queue).
+    socket_completion::correlation_room_t room;
+    room.route = pipe_;
+    pipe_->take_request_correlation_room (&room.count, &room.work,
+                                          &room.empty);
+    const int published = socket_completion::publish_correlation_waiters (
+      &completion_runtime (), room);
     if (published > 0)
         notify_send_writable_completion ();
     errno = saved_errno;
@@ -220,7 +228,7 @@ void zlink::socket_base_t::notify_send_writable (pipe_t *pipe_)
           pipe_ && pipe_->is_lifecycle_active () ? pipe_->check_write_room ()
                                                  : 0;
         if (room != 0)
-            publish_send_writable_target (NULL, false, room);
+            publish_send_writable_target (NULL, room);
         return;
     }
 

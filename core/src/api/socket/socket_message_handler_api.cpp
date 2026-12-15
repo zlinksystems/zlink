@@ -147,6 +147,14 @@ zlink_recv_result_t zlink_completion_recv (
 
     const int receive_timeout_ms = flags_ == ZLINK_RECV_FLAGS_DONTWAIT
                                      ? 0 : handle.socket->receive_timeout_ms ();
+    // A blocking receive that finds the queue empty is the same point as
+    // NO_DATA: recheck before it waits, so a caller that took woken records,
+    // did not resubmit and now blocks without a deadline is not left waiting
+    // while room remains.
+    if (flags_ != ZLINK_RECV_FLAGS_DONTWAIT && receive_timeout_ms != 0
+        && !zlink::socket_completion::has_ready (
+          &handle.socket->completion_runtime ()))
+        handle.socket->recheck_send_writable_after_receive ();
     int progress_rc = 0;
     if (flags_ != ZLINK_RECV_FLAGS_DONTWAIT && receive_timeout_ms != 0) {
         progress_rc = handle.socket->prepare_completion_pull (
@@ -164,10 +172,11 @@ zlink_recv_result_t zlink_completion_recv (
     if (zlink::socket_completion::recv (
           &handle.socket->completion_runtime (), completion_out_, queue_flags,
           queue_timeout_ms) != 0) {
-        // A caller drains to NO_DATA before it resubmits woken tokens. Credit
-        // left by woken tokens it did not resubmit wakes the next ones here.
+        // The caller emptied the queue (NO_DATA): recheck the targets of the
+        // woken records it took. Callers resubmit only after NO_DATA, so an
+        // earlier recheck would wake the rest of the list within one drain.
         if (errno == EAGAIN)
-            handle.socket->recheck_send_writable_after_no_data ();
+            handle.socket->recheck_send_writable_after_receive ();
         return zlink::recv_result_internal::from_errno (errno);
     }
 

@@ -5,14 +5,19 @@
 #include "testutil.hpp"
 #include "testutil_unity.hpp"
 
+#include <chrono>
+#include <stdio.h>
 #include <vector>
 
-void setUp () { setup_test_context (); }
+void setUp ();
 void tearDown () { teardown_test_context (); }
+
 
 namespace
 {
-const size_t payload_size = 1024;
+// Per-test record size; the wake budget counts accounted bytes, so small
+// records must not over-wake.
+size_t payload_size = 1024;
 const uint64_t hwm_bytes = 16 * 1024;
 const int receive_timeout_ms = 3000;
 
@@ -22,7 +27,8 @@ zlink_submit_result_t send_payload (void *dealer_, void *context_,
     zlink_msg_t part;
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
                            zlink_msg_init_size (&part, payload_size));
-    memset (zlink_msg_data (&part), 0x5a, payload_size);
+    if (payload_size != 0)
+        memset (zlink_msg_data (&part), 0x5a, payload_size);
     const zlink_submit_result_t rc = zlink_send (
       dealer_, &part, 1, ZLINK_SEND_FLAGS_DONTWAIT, context_, id_);
     zlink_msg_close (&part);
@@ -43,17 +49,21 @@ void receive_payload (void *router_)
     zlink_msg_close (&part);
 }
 
+void receive_on_dealer (void *dealer_);
+
 struct pair_t
 {
     void *router;
     void *dealer;
 };
 
-pair_t connect_pair (const char *endpoint_)
+pair_t connect_pair (const char *endpoint_,
+                     zlink_socket_type_t sender_type_ = ZLINK_SOCKET_DEALER,
+                     zlink_socket_type_t peer_type_ = ZLINK_SOCKET_ROUTER)
 {
     pair_t pair;
-    pair.router = test_context_socket (ZLINK_SOCKET_ROUTER);
-    pair.dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    pair.router = test_context_socket (peer_type_);
+    pair.dealer = test_context_socket (sender_type_);
     TEST_ASSERT_EQUAL_INT (
       ZLINK_CONFIG_OK, zlink_set_option (pair.dealer, ZLINK_OPT_SNDHWM,
                                          &hwm_bytes, sizeof (hwm_bytes)));
@@ -120,6 +130,12 @@ std::vector<void *> drain_writable (void *dealer_)
         flags = ZLINK_RECV_FLAGS_DONTWAIT;
     }
 }
+}
+
+void setUp ()
+{
+    payload_size = 1024;
+    setup_test_context ();
 }
 
 // One credit edge wakes the FIFO head that fits the room, not every waiter.
@@ -213,7 +229,8 @@ zlink_submit_result_t send_to (void *router_, const zlink_routing_id_t *rid_,
     zlink_msg_t part;
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
                            zlink_msg_init_size (&part, payload_size));
-    memset (zlink_msg_data (&part), 0x5a, payload_size);
+    if (payload_size != 0)
+        memset (zlink_msg_data (&part), 0x5a, payload_size);
     zlink_completion_id_t id = 0;
     const zlink_submit_result_t rc = zlink_send_rid (
       router_, rid_, &part, 1, ZLINK_SEND_FLAGS_DONTWAIT, context_,
@@ -305,6 +322,226 @@ void test_router_budget_is_per_rid ()
         TEST_ASSERT_EQUAL_PTR (&contexts[i * 2], woken[i]);
 }
 
+
+// Records of 0 and 16 bytes: the token takes its accounted size (payload plus
+// frame metadata), so small records wake no more than the room holds.
+void test_small_records_wake_only_room ()
+{
+    const size_t sizes[2] = {0, 16};
+    for (int i = 0; i != 2; ++i) {
+        payload_size = sizes[i];
+        char endpoint[64];
+        snprintf (endpoint, sizeof (endpoint), "inproc://writable-wake-small-%d", i);
+        pair_t pair = connect_pair (endpoint);
+        const int filled = fill (pair.dealer);
+        std::vector<int> contexts (static_cast<size_t> (filled) * 2);
+        register_waiters (pair.dealer, &contexts);
+        for (int r = 0; r != filled; ++r)
+            receive_payload (pair.router);
+        const std::vector<void *> woken = drain_writable (pair.dealer);
+        TEST_ASSERT_GREATER_THAN_UINT64 (0, woken.size ());
+        TEST_ASSERT_LESS_OR_EQUAL_UINT64 (static_cast<size_t> (filled) + 1,
+                                          woken.size ());
+        test_context_socket_close_zero_linger (pair.dealer);
+        test_context_socket_close_zero_linger (pair.router);
+    }
+    payload_size = 1024;
+}
+
+// A caller that takes woken records with a blocking receive and never
+// resubmits: the receive that finds the queue empty rechecks before it waits,
+// so every later token wakes promptly instead of after RCVTIMEO.
+void test_blocking_receive_abandon_wakes_next_tokens ()
+{
+    pair_t pair = connect_pair ("inproc://writable-wake-blocking");
+    const int long_timeout_ms = 10000;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (pair.dealer, ZLINK_OPT_RCVTIMEO, &long_timeout_ms,
+                        sizeof (long_timeout_ms)));
+    const int filled = fill (pair.dealer);
+    std::vector<int> contexts (static_cast<size_t> (filled) * 4);
+    register_waiters (pair.dealer, &contexts);
+    for (int i = 0; i != filled; ++i)
+        receive_payload (pair.router);
+    for (size_t i = 0; i != contexts.size (); ++i) {
+        zlink_completion_t completion;
+        memset (&completion, 0, sizeof (completion));
+        completion.struct_size = sizeof (completion);
+        const std::chrono::steady_clock::time_point start =
+          std::chrono::steady_clock::now ();
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_completion_recv (pair.dealer, &completion, ZLINK_RECV_FLAGS_NONE));
+        const long long waited_ms =
+          std::chrono::duration_cast<std::chrono::milliseconds> (
+            std::chrono::steady_clock::now () - start)
+            .count ();
+        TEST_ASSERT_LESS_THAN_INT64 (2000, waited_ms);
+        TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, completion.kind);
+        TEST_ASSERT_EQUAL_PTR (&contexts[i], completion.user_context);
+        zlink_completion_close (&completion);
+    }
+}
+
+// PAIR uses its one pipe's room like DEALER.
+void test_pair_wakes_only_room ()
+{
+    pair_t pair = connect_pair ("inproc://writable-wake-pair", ZLINK_SOCKET_PAIR,
+                                ZLINK_SOCKET_PAIR);
+    const int filled = fill (pair.dealer);
+    std::vector<int> contexts (static_cast<size_t> (filled) * 4);
+    register_waiters (pair.dealer, &contexts);
+    for (int i = 0; i != filled; ++i)
+        receive_on_dealer (pair.router);
+    const std::vector<void *> woken = drain_writable (pair.dealer);
+    TEST_ASSERT_GREATER_THAN_UINT64 (0, woken.size ());
+    TEST_ASSERT_LESS_OR_EQUAL_UINT64 (static_cast<size_t> (filled) + 1,
+                                      woken.size ());
+    for (size_t i = 0; i != woken.size (); ++i)
+        TEST_ASSERT_EQUAL_PTR (&contexts[i], woken[i]);
+}
+
+// DEALER with two peers: the room is the sum of its writable pipes.
+void test_dealer_room_spans_pipes ()
+{
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_SNDHWM, &hwm_bytes, sizeof (hwm_bytes)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_RCVTIMEO, &receive_timeout_ms,
+                        sizeof (receive_timeout_ms)));
+    void *routers[2];
+    for (int i = 0; i != 2; ++i) {
+        char endpoint[64];
+        snprintf (endpoint, sizeof (endpoint), "inproc://writable-wake-lb-%d", i);
+        routers[i] = test_context_socket (ZLINK_SOCKET_ROUTER);
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONFIG_OK, zlink_set_option (routers[i], ZLINK_OPT_RCVHWM,
+                                             &hwm_bytes, sizeof (hwm_bytes)));
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONFIG_OK,
+          zlink_set_option (routers[i], ZLINK_OPT_RCVTIMEO, &receive_timeout_ms,
+                            sizeof (receive_timeout_ms)));
+        TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (routers[i], endpoint));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, endpoint));
+    }
+    // Let both pipes attach before filling.
+    msleep (SETTLE_TIME);
+    const int filled = fill (dealer);
+    std::vector<int> contexts (static_cast<size_t> (filled) * 4);
+    register_waiters (dealer, &contexts);
+    int received = 0;
+    for (int i = 0; i != 2; ++i) {
+        zlink_msg_t part;
+        const zlink_routing_id_t *rid = NULL;
+        zlink_reply_token_t token = 0;
+        size_t count = 0;
+        while (zlink_router_recv (routers[i], &rid, &token, &part, 1, &count,
+                                  ZLINK_RECV_FLAGS_DONTWAIT)
+               == ZLINK_RECV_OK) {
+            zlink_msg_close (&part);
+            ++received;
+        }
+    }
+    TEST_ASSERT_EQUAL_INT (filled, received);
+    const std::vector<void *> woken = drain_writable (dealer);
+    TEST_ASSERT_GREATER_THAN_UINT64 (0, woken.size ());
+    TEST_ASSERT_LESS_OR_EQUAL_UINT64 (static_cast<size_t> (filled) + 2,
+                                      woken.size ());
+    for (size_t i = 0; i != woken.size (); ++i)
+        TEST_ASSERT_EQUAL_PTR (&contexts[i], woken[i]);
+}
+
+// A target removed (disconnect_rid) after its head was woken: the woken
+// records stay deliverable once and the rest of its tokens end with a
+// terminal result.
+void test_removed_target_after_wake ()
+{
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (router, ZLINK_OPT_SNDHWM, &hwm_bytes, sizeof (hwm_bytes)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (router, ZLINK_OPT_RCVTIMEO, &receive_timeout_ms,
+                        sizeof (receive_timeout_ms)));
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK,
+                           zlink_bind (router, "inproc://writable-wake-removed"));
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_RCVHWM, &hwm_bytes, sizeof (hwm_bytes)));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_set_routing_id (dealer, "GONE", 4));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                           zlink_connect (dealer, "inproc://writable-wake-removed"));
+    zlink_completion_id_t hello = 0;
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, send_payload (dealer, NULL, &hello));
+    receive_payload (router);
+    zlink_routing_id_t rid;
+    memset (&rid, 0, sizeof (rid));
+    rid.size = 4;
+    memcpy (rid.data, "GONE", 4);
+
+    int filled = 0;
+    while (send_to (router, &rid, NULL) == ZLINK_SUBMIT_OK)
+        TEST_ASSERT_LESS_THAN_INT (100000, ++filled);
+    std::vector<int> contexts (static_cast<size_t> (filled) * 4);
+    for (size_t i = 0; i != contexts.size (); ++i)
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED,
+                               send_to (router, &rid, &contexts[i]));
+    for (int i = 0; i != filled; ++i)
+        receive_on_dealer (dealer);
+    // Credit woke the head; remove the target before the records are taken.
+    msleep (SETTLE_TIME);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_disconnect_rid (router, &rid));
+
+    size_t admitted = 0;
+    size_t terminal = 0;
+    std::vector<bool> seen (contexts.size (), false);
+    while (admitted + terminal != contexts.size ()) {
+        zlink_completion_t completion;
+        memset (&completion, 0, sizeof (completion));
+        completion.struct_size = sizeof (completion);
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_completion_recv (router, &completion, ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, completion.kind);
+        const size_t index =
+          static_cast<int *> (completion.user_context) - &contexts[0];
+        TEST_ASSERT_LESS_THAN_UINT64 (contexts.size (), index);
+        TEST_ASSERT_FALSE (seen[index]);
+        seen[index] = true;
+        if (completion.send_result == ZLINK_SEND_ADMITTED)
+            ++admitted;
+        else
+            ++terminal;
+        zlink_completion_close (&completion);
+    }
+    TEST_ASSERT_GREATER_THAN_UINT64 (0, admitted);
+    TEST_ASSERT_LESS_OR_EQUAL_UINT64 (static_cast<size_t> (filled) + 1, admitted);
+    TEST_ASSERT_GREATER_THAN_UINT64 (0, terminal);
+    test_context_socket_close_zero_linger (dealer);
+}
+
+// Closing a socket that still holds woken, unreceived records and waiting
+// tokens releases them without a leak or an assertion.
+void test_close_with_woken_unreceived_records ()
+{
+    pair_t pair = connect_pair ("inproc://writable-wake-close");
+    const int filled = fill (pair.dealer);
+    std::vector<int> contexts (static_cast<size_t> (filled) * 4);
+    register_waiters (pair.dealer, &contexts);
+    for (int i = 0; i != filled; ++i)
+        receive_payload (pair.router);
+    msleep (SETTLE_TIME);
+    test_context_socket_close_zero_linger (pair.dealer);
+    test_context_socket_close_zero_linger (pair.router);
+}
+
 int main ()
 {
     setup_test_environment ();
@@ -313,5 +550,11 @@ int main ()
     RUN_TEST (test_abandoned_wake_does_not_stall_later_tokens);
     RUN_TEST (test_resubmit_cycle_delivers_every_message);
     RUN_TEST (test_router_budget_is_per_rid);
+    RUN_TEST (test_small_records_wake_only_room);
+    RUN_TEST (test_blocking_receive_abandon_wakes_next_tokens);
+    RUN_TEST (test_pair_wakes_only_room);
+    RUN_TEST (test_dealer_room_spans_pipes);
+    RUN_TEST (test_removed_target_after_wake);
+    RUN_TEST (test_close_with_woken_unreceived_records);
     return UNITY_END ();
 }

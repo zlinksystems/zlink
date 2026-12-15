@@ -576,11 +576,12 @@ class socket_base_t : public own_t,
       socket_completion::request_writable_wait_t *request_wait_ = NULL,
       uint64_t record_bytes_ = 0);
     bool has_send_writable_wait () const;
-    // The two recheck points of the WRITABLE wake budget (05-polling §3):
-    // a completion receive that returned NO_DATA after the caller received
-    // woken records, and an admitted submit to a target that still has
-    // waiters. Each takes its own socket turn.
-    void recheck_send_writable_after_no_data ();
+    // The recheck points of the WRITABLE wake budget (05-polling §3): once the
+    // caller that took woken records finds the completion queue empty (a
+    // NO_DATA receive, a blocking receive or a poller about to wait), and an
+    // admitted submit to a target that still has waiters. Each takes its own
+    // socket turn.
+    void recheck_send_writable_after_receive ();
     void recheck_send_writable_after_admission (
       const zlink_routing_id_t *target_rid_or_null_);
     // Both request submits start under the caller's complete-send scope.
@@ -1142,11 +1143,9 @@ class socket_base_t : public own_t,
                                bool primary_poller_drain_);
     void notify_send_writable_completion ();
     void publish_send_writable_target (
-      const zlink_routing_id_t *target_rid_or_null_,
-      bool correlation_released_ = false,
-      uint64_t room_bytes_ = UINT64_MAX);
+      const zlink_routing_id_t *target_rid_or_null_, uint64_t room_bytes_);
     // Wake the released tokens of one route that fit its correlation room.
-    void publish_send_writable_correlation (const pipe_t *pipe_);
+    void publish_send_writable_correlation (pipe_t *pipe_);
     // Under the socket turn: wake the target's FIFO head that fits its room.
     void wake_send_writable_by_room (
       const zlink_routing_id_t *target_rid_or_null_);

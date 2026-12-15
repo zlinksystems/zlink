@@ -103,14 +103,9 @@ struct queue_state_t
 
 void release_payload (zlink_completion_t *completion_);
 
-// Bytes a refused record will need again: the sum of its part sizes.
-inline uint64_t record_bytes (const zlink_msg_t *parts_, size_t part_count_)
-{
-    uint64_t bytes = 0;
-    for (size_t i = 0; i != part_count_; ++i)
-        bytes += zlink_msg_size (&parts_[i]);
-    return bytes;
-}
+// Room a refused record needs again, in the accounted bytes of pipe
+// admission (payload plus frame metadata per frame).
+uint64_t record_bytes (const zlink_msg_t *parts_, size_t part_count_);
 
 int reserve (queue_state_t *state_,
              zlink_completion_kind_t kind_,
@@ -137,11 +132,25 @@ int publish_writable_waiters (queue_state_t *state_,
                               zlink_send_complete_result_t result_,
                               int terminal_errno_,
                               bool correlation_released_ = false,
-                              uint64_t room_bytes_ = UINT64_MAX,
-                              const pipe_t *correlation_pipe_ = NULL);
-// With correlation_pipe_, a correlation publication wakes the released
-// tokens that refer to that route only while its free correlation count and
-// work, minus what woken-but-unreceived tokens took, still admit them.
+                              uint64_t room_bytes_ = UINT64_MAX);
+// Free correlation room of one route, read by the caller outside the queue
+// mutex (the queue mutex is never held while a pipe lock is taken).
+struct correlation_room_t
+{
+    const pipe_t *route;
+    uint64_t count;
+    uint64_t work;
+    bool empty;
+};
+// Wakes the released tokens that refer to room_.route, in FIFO order, while
+// room_ minus what woken-but-unreceived tokens of that route took still
+// admits them.
+int publish_correlation_waiters (queue_state_t *state_,
+                                 const correlation_room_t &room_);
+// A live reference to route_ held by one of its waiting tokens, so a caller
+// can read the route's room without the queue mutex; empty if none waits.
+std::shared_ptr<pipe_t> retain_correlation_route (queue_state_t *state_,
+                                                  const pipe_t *route_);
 // A credit publication with room_bytes_ below UINT64_MAX wakes the target's
 // FIFO head only while the woken tokens' bytes stay below room_bytes_ minus the
 // bytes already woken but not yet received.

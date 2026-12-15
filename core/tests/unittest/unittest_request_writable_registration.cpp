@@ -230,6 +230,7 @@ void test_public_request_registration_observes_only_the_new_waiter ()
     bool request_seen = false;
     while (next_writable != ids.size () || !request_seen) {
         size_t writable_this_drain = 0;
+        size_t taken_this_drain = 0;
         zlink_recv_flags_t flags = ZLINK_RECV_FLAGS_NONE;
         for (;;) {
             zlink_completion_t completion = {};
@@ -240,6 +241,7 @@ void test_public_request_registration_observes_only_the_new_waiter ()
                 break;
             TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, rc);
             flags = ZLINK_RECV_FLAGS_DONTWAIT;
+            ++taken_this_drain;
             if (completion.kind == ZLINK_COMPLETION_REQUEST) {
                 TEST_ASSERT_FALSE (request_seen);
                 TEST_ASSERT_EQUAL_UINT64 (ids[0], completion.completion_id);
@@ -255,7 +257,10 @@ void test_public_request_registration_observes_only_the_new_waiter ()
             }
             zlink_completion_close (&completion);
         }
+        // One token per drain, and every drain makes progress (a stall fails
+        // here instead of looping).
         TEST_ASSERT_LESS_OR_EQUAL_UINT64 (1, writable_this_drain);
+        TEST_ASSERT_TRUE (writable_this_drain == 1 || taken_this_drain != 0);
     }
     zlink_completion_t empty = {};
     empty.struct_size = sizeof (empty);
