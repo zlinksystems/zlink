@@ -57,6 +57,26 @@ final class CompletionLoopTest {
     }
 
     @Test
+    void comparisonSlotsSubmitOutsideTheCommonPool() throws Exception {
+        // A Framework submit may block on its state lane; blocked common-pool workers starve the
+        // reply path (ws1 z56m: the Java source stopped answering with 10,000 slots).
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        AtomicInteger issued = new AtomicInteger();
+        AtomicBoolean onCommonPool = new AtomicBoolean();
+        CompletionLoop.runRequests(done, 3, stream -> {
+            if (Thread.currentThread() instanceof java.util.concurrent.ForkJoinWorkerThread) {
+                onCommonPool.set(true);
+            }
+            if (issued.incrementAndGet() > 6) return Optional.empty();
+            return Optional.of(new CompletionLoop.Iteration<>(
+                    CompletableFuture.completedFuture(null), (ignored, error) -> {}));
+        }, true);
+        done.get(5, TimeUnit.SECONDS);
+        assertTrue(issued.get() > 6);
+        assertEquals(false, onCommonPool.get(), "comparison slot submitted on the common pool");
+    }
+
+    @Test
     void immediatelyCompletedStagesContinueWithoutGrowingTheStack() {
         CompletableFuture<Void> done = new CompletableFuture<>();
         AtomicInteger issued = new AtomicInteger();

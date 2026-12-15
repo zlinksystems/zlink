@@ -2,6 +2,7 @@ package systems.zlink.framework.perf;
 
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
@@ -63,19 +64,7 @@ public final class CompletionLoop {
                     "A request loop must have at least one logical stream.");
         }
         if (waitForCompletion) {
-            var executor = ForkJoinPool.commonPool();
-            var slots = new CompletableFuture<?>[streams];
-            for (int stream = 0; stream < streams; stream++) {
-                int slot = stream;
-                var finished = new CompletableFuture<Void>();
-                slots[slot] = finished;
-                executor.execute(() -> advance(finished, executor, () -> next.apply(slot)));
-            }
-            CompletableFuture.allOf(slots)
-                    .whenComplete((ignored, error) -> {
-                        if (error == null) done.complete(null);
-                        else done.completeExceptionally(error);
-                    });
+            runSlots(done, streams, next);
             return;
         }
         AtomicLong outstanding = new AtomicLong(1);
@@ -127,6 +116,65 @@ public final class CompletionLoop {
         } catch (Throwable failure) {
             done.completeExceptionally(failure);
         }
+    }
+
+    /**
+     * One issuing thread submits each free slot and waits for its admission, like the binding
+     * runner; a slot becomes free again only after its typed echo completes (§11.4). Submissions
+     * may block on the Framework state lane, so they never run on the common pool that the reply
+     * path needs (10,000 blocked slots exhausted it on ws1, z56java).
+     */
+    private static <T> void runSlots(
+            CompletableFuture<Void> done, int streams, IntFunction<Optional<Iteration<T>>> next) {
+        var free = new ArrayBlockingQueue<Integer>(streams);
+        for (int stream = 0; stream < streams; stream++) {
+            free.add(stream);
+        }
+        AtomicLong outstanding = new AtomicLong(1);
+        Runnable settle =
+                () -> {
+                    if (outstanding.decrementAndGet() == 0) {
+                        done.complete(null);
+                    }
+                };
+        Thread issuer =
+                new Thread(
+                        () -> {
+                            try {
+                                while (!done.isDone()) {
+                                    int slot = free.take();
+                                    Optional<Iteration<T>> iteration = next.apply(slot);
+                                    if (iteration.isEmpty()) {
+                                        break;
+                                    }
+                                    Iteration<T> current = iteration.get();
+                                    outstanding.incrementAndGet();
+                                    current.stage()
+                                            .whenComplete(
+                                                    (value, error) -> {
+                                                        try {
+                                                            current.completed().accept(value, error);
+                                                        } catch (Throwable failure) {
+                                                            done.completeExceptionally(failure);
+                                                        } finally {
+                                                            free.add(slot);
+                                                            settle.run();
+                                                        }
+                                                    });
+                                    current.admitted()
+                                            .handle((ignored, error) -> null)
+                                            .toCompletableFuture()
+                                            .join();
+                                }
+                            } catch (Throwable failure) {
+                                done.completeExceptionally(failure);
+                            } finally {
+                                settle.run();
+                            }
+                        },
+                        "perf-request-slots");
+        issuer.setDaemon(true);
+        issuer.start();
     }
 
     private static <T> void advance(
