@@ -230,7 +230,6 @@ final class ZLinkStreamRuntimeIngressTest {
                                 actor,
                                 PEER_A,
                                 1));
-        var codec = new ZLinkServiceM6BWireCodec();
         try {
             var duplicateFailure =
                     assertThrows(
@@ -238,7 +237,7 @@ final class ZLinkStreamRuntimeIngressTest {
                             () ->
                                     runtime.handleSessionRelocationRoute(
                                                     route.coordinator().nodeRid(),
-                                                    codec.encodeSessionRelocationRoute(route))
+                                                    route)
                                             .toCompletableFuture()
                                             .join());
             assertEquals(
@@ -253,7 +252,7 @@ final class ZLinkStreamRuntimeIngressTest {
                             () ->
                                     runtime.handleSessionRelocationRoute(
                                                     route.coordinator().nodeRid(),
-                                                    codec.encodeSessionRelocationRoute(route))
+                                                    route)
                                             .toCompletableFuture()
                                             .join());
             assertEquals(

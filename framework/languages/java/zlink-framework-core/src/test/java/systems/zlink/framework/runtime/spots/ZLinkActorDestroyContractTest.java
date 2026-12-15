@@ -149,9 +149,7 @@ final class ZLinkActorDestroyContractTest {
                         assertInstanceOf(
                                 ZLinkAuthoritySnapshot.class,
                                 await(repository.read(key, () -> false)));
-                assertTrue(
-                        ZLinkAuthoritySnapshot.actorClosing(
-                                closing.payload(), closing.allocation()));
+                assertTrue(closing.actorClosing());
                 var next = manager.create(ACTOR_ID, ACTOR_TYPE).submit().toCompletableFuture();
                 await(CompletableFuture.anyOf(reread, next));
                 assertFalse(next.isDone());
