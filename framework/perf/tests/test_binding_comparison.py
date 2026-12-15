@@ -108,6 +108,10 @@ class BindingComparisonTests(unittest.TestCase):
                         "sendHwmBytes": 65536,
                         **self.PEER_METRICS,
                     }
+                    if language == "dotnet":
+                        observation["gc"] = {
+                            "server": True, "concurrent": True, "latencyMode": "Interactive",
+                        }
                     artifact.write_text(json.dumps(observation))
                     verified = driver.read_build_provenance(args)
                     result = driver.result_from_artifact(
@@ -116,6 +120,10 @@ class BindingComparisonTests(unittest.TestCase):
                     read_binding_result(args.output, language, mode, {
                         "payloadSize": 1024, "logicalStreams": 2,
                         "warmupSeconds": 2, "durationSeconds": 5})
+                    if language == "dotnet":
+                        self.assertEqual(result["provenance"]["gc"], observation["gc"])
+                    else:
+                        self.assertNotIn("gc", result["provenance"])
                     wrong = dict(result)
                     wrong["completionBoundary"] = "typed-echo" if mode == "send" else "send-admission"
                     args.output.write_text(json.dumps(wrong))

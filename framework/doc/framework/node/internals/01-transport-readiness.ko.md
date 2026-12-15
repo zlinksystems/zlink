@@ -85,9 +85,8 @@ provider가 lease expiry 뒤 다시 current peer로 선택되는 것을 방지�
 Location Store read 또는 owner lease renewal이 일시적으로 실패해도 이미
 semantic route로 선택된 transport를 즉시 끊지 않는다. `StoreFailureGrace` 동안
 Node Framework는 마지막으로 완전히 읽은 descriptor 집합을 기준으로 기존
-connection의 liveness를 계속 관찰한다. Store 장애를 감지했다는 이유만으로
-`fenceLocationAutoConnect()`를 호출하면 이 순서를 건너뛰므로 기존 request가
-실패할 수 있다.
+connection의 liveness를 계속 관찰한다. Store 장애만으로 auto-connect를 끊지 않는다.
+끊으면 이 순서를 건너뛰어 기존 request가 실패할 수 있다.
 
 Store 장애 중에는 Store에서 확인하지 않은 새 provider를 semantic route에
 추가하지 않는다. Store가 복구된 뒤 전체 descriptor를 다시 읽고, 그 결과에

@@ -739,7 +739,9 @@ application 작업을 받지 않도록 바꾸는 동작을 [admission seal](../0
    같은 seal을 mesh node도 따른다: 새 peer admission을 시작하지도 수락하지도 않는다(Hello를
    보내지 않고, inbound Hello에 Admit을 보내지 않는다). 이미 admit된 peer에는 `Draining` Update만
    보낸다. Peer의 transport 단절·liveness 만료·전송 실패가 seal 뒤의
-   node 상태를 `Draining` 이전으로 되돌리지 않는다.
+   node 상태를 `Draining` 이전으로 되돌리지 않는다. 새 peer를 찾는 automatic discovery
+   polling도 seal과 함께 멈춘다: seal 뒤에는 새 discovery 조회를 시작하지 않고, 진행 중인
+   조회는 Shutdown deadline에 취소된다.
 2. `Draining` descriptor를 게시해 새 selection과 placement에서 제외한다. 게시의 terminal
    (성공 또는 실패)만 기다리며, 게시 뒤 전파를 위한 시간 대기는 두지 않는다.
 3. 이미 수락한 handler, request completion, relocation unit과 session barrier를 deadline까지

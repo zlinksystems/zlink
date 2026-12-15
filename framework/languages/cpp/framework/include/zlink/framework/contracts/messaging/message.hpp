@@ -45,6 +45,10 @@ class spot_node_runtime_t;
 class stream_runtime_t;
 zlink::message_t message_to_raw (const message_t &message,
                                  const serializer_registry_t &serializers);
+// Encoding a typed value updates packet_name. Already encoded or empty messages keep it.
+zlink::message_t message_to_raw (const message_t &message,
+                                 const serializer_registry_t &serializers,
+                                 std::string &packet_name);
 } // namespace detail
 
 class message_t
@@ -59,11 +63,16 @@ class message_t
         using value_type = std::remove_cvref_t<TValue>;
         message_t wrapped;
         wrapped._type = std::type_index (typeid (value_type));
-        wrapped._packet_name = detail::message_name<value_type> ();
         wrapped._value = std::make_shared<value_type> (std::move (value));
         auto typed_value = std::static_pointer_cast<const value_type> (wrapped._value);
-        wrapped._encoder = [typed_value] (const serializer_registry_t &serializers) {
-            return serializers.template get<value_type> ().serialize (*typed_value);
+        wrapped._encoder = [typed_value] (const serializer_registry_t &serializers,
+                                          std::string *packet_name) {
+            const auto serializer = serializers.template get<value_type> ();
+            auto encoded = serializer.serialize (*typed_value);
+            if (packet_name)
+                *packet_name =
+                  detail::serializer_registry_access_t::request_plan (serializer)->message_name;
+            return encoded;
         };
         wrapped._decode = std::make_shared<decode_state_t> ();
         return wrapped;
@@ -108,6 +117,9 @@ class message_t
     friend class app_t;
     friend zlink::message_t detail::message_to_raw (const message_t &message,
                                                     const serializer_registry_t &serializers);
+    friend zlink::message_t detail::message_to_raw (const message_t &message,
+                                                    const serializer_registry_t &serializers,
+                                                    std::string &packet_name);
     friend class actor_context_t;
     friend class bound_session_t;
     friend class session_actor_t;
@@ -192,7 +204,9 @@ class message_t
     }
 
     template <typename TVisitor>
-    auto with_encoded_payload (const serializer_registry_t &serializers, TVisitor &&visitor) const
+    auto with_encoded_payload (const serializer_registry_t &serializers,
+                               TVisitor &&visitor,
+                               std::string *packet_name = nullptr) const
       -> std::invoke_result_t<TVisitor, const encoded_payload_t &>
     {
         using result_type = std::invoke_result_t<TVisitor, const encoded_payload_t &>;
@@ -206,7 +220,7 @@ class message_t
             return std::forward<TVisitor> (visitor) (encoded);
         }
         if (_encoder) {
-            encoded = _encoder (serializers);
+            encoded = _encoder (serializers, packet_name);
         } else {
             encoded = serializers.serialize (_type, _value.get ());
         }
@@ -221,20 +235,25 @@ class message_t
         });
     }
 
-    zlink::message_t to_raw (const serializer_registry_t &serializers) const
+    zlink::message_t to_raw (const serializer_registry_t &serializers,
+                             std::string *packet_name = nullptr) const
     {
-        return with_encoded_payload (serializers, [] (const encoded_payload_t &payload) {
-            return detail::encoded_payload_to_raw (payload);
-        });
+        return with_encoded_payload (
+          serializers,
+          [] (const encoded_payload_t &payload) {
+              return detail::encoded_payload_to_raw (payload);
+          },
+          packet_name);
     }
 
     std::shared_ptr<raw_payload_state_t> _raw_payload;
     std::shared_ptr<decode_state_t> _decode;
     std::shared_ptr<const void> _value;
     std::type_index _type = std::type_index (typeid (void));
-    std::string _packet_name;
-    std::function<encoded_payload_t (const serializer_registry_t &)> _encoder;
+    std::function<encoded_payload_t (const serializer_registry_t &, std::string *)> _encoder;
     const serializer_registry_t *_serializers = nullptr;
+
+    bool typed () const noexcept { return static_cast<bool> (_encoder); }
 
     const serializer_registry_t &require_serializers () const
     {
@@ -252,6 +271,13 @@ inline zlink::message_t message_to_raw (const message_t &message,
                                         const serializer_registry_t &serializers)
 {
     return message.to_raw (serializers);
+}
+
+inline zlink::message_t message_to_raw (const message_t &message,
+                                        const serializer_registry_t &serializers,
+                                        std::string &packet_name)
+{
+    return message.to_raw (serializers, &packet_name);
 }
 } // namespace detail
 

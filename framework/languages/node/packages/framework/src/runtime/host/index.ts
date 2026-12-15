@@ -1277,8 +1277,9 @@ export class ZLinkFrameworkRuntimeHost
           let drain: Awaited<ReturnType<ZLinkRouteMeshRuntimeCoordinator['shutdownHost']>> = {
             kind: 'drained'
           };
+          this.admission.close();
+          const pollingQuiesced = this.spotNodeRuntime?.quiesceLocationAutoConnect();
           try {
-            this.admission.close();
             if (this.runtimeState === ZLinkFrameworkRuntimeState.Preparing) {
               this.executionState?.abortController.abort();
             }
@@ -1310,6 +1311,7 @@ export class ZLinkFrameworkRuntimeHost
             }
           } finally {
             this.setRuntimeState(ZLinkFrameworkRuntimeState.Draining);
+            await pollingQuiesced;
             await step('host.teardown', () =>
               (teardown ?? this.teardownRuntime()).catch(async (error: unknown) => {
                 // A failed cleanup gets one more attempt before the result is final.
@@ -1654,6 +1656,7 @@ export class ZLinkFrameworkRuntimeHost
       channelRuntime.prepareMeshDispatch(this.executionState.taskRunner);
       spotNodeRuntime = new ZLinkSpotNodeRuntimeManager({
         diagnosticLease: this.telemetryLease,
+        shutdownSignal: () => this.shutdownDeadline?.signal,
         requests: this.requests,
         ...this.createSpotNodeRuntimeOptions(context, dispatchErrors),
         listenerRecords
@@ -2368,6 +2371,7 @@ export class ZLinkFrameworkRuntimeHost
   }
 
   private async cleanupOwnerForDrain(signal: AbortSignal): Promise<void> {
+    await this.spotNodeRuntime?.quiesceLocationAutoConnect();
     this.serviceRelocation.discardUnclaimedTargetAdmissions();
     const runtime = this.locationOwner.currentRuntime;
     if (runtime === undefined) return;

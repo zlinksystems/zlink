@@ -275,6 +275,12 @@ Console.WriteLine(
             errors = 0,
             completionBoundary = mode == "send" ? "send-admission" : "typed-echo",
             loadedCoreFile,
+            gc = new
+            {
+                server = System.Runtime.GCSettings.IsServerGC,
+                concurrent = GC.GetConfigurationVariables().GetValueOrDefault("ConcurrentGC"),
+                latencyMode = System.Runtime.GCSettings.LatencyMode.ToString(),
+            },
         }
     )
 );
