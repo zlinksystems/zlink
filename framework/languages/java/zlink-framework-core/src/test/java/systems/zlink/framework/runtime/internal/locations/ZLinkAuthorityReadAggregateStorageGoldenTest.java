@@ -49,57 +49,35 @@ final class ZLinkAuthorityReadAggregateStorageGoldenTest {
                             Arrays.copyOfRange(originalKeySegments, 1, originalKeySegments.length));
             JsonNode aggregateRow = vector.path("aggregateRow");
             JsonNode payloadRow = vector.path("participantPayloadRow");
-            var provider = new ZLinkInMemoryProviderLocationStore();
-            assertInstanceOf(
-                    ZLinkStoreWriteApplied.class,
-                    provider.write(
-                                    new ZLinkStoreWriteRequest(
-                                            List.of(),
-                                            List.of(
-                                                    new ZLinkStorePut(
-                                                            participantKey,
-                                                            participantRow
-                                                                    .path("record")
-                                                                    .toString()
-                                                                    .getBytes(
-                                                                            StandardCharsets.UTF_8),
-                                                            null),
-                                                    new ZLinkStorePut(
-                                                            ZLinkLocationGolden.providerKey(
-                                                                    aggregateRow
-                                                                            .path("key")
-                                                                            .asText()),
-                                                            HEX.parseHex(
-                                                                    aggregateRow
-                                                                            .path("jcsHex")
-                                                                            .asText()),
-                                                            null),
-                                                    new ZLinkStorePut(
-                                                            ZLinkLocationGolden.providerKey(
-                                                                    payloadRow
-                                                                            .path("key")
-                                                                            .asText()),
-                                                            HEX.parseHex(
-                                                                    payloadRow
-                                                                            .path("hex")
-                                                                            .asText()),
-                                                            null))),
-                                    () -> false)
-                            .toCompletableFuture()
-                            .join());
-            var repository = new ZLinkProviderLocationRepository(provider);
+            var aggregate =
+                    new ZLinkStorePut(
+                            ZLinkLocationGolden.providerKey(aggregateRow.path("key").asText()),
+                            HEX.parseHex(aggregateRow.path("jcsHex").asText()),
+                            null);
+            var payload =
+                    new ZLinkStorePut(
+                            ZLinkLocationGolden.providerKey(payloadRow.path("key").asText()),
+                            HEX.parseHex(payloadRow.path("hex").asText()),
+                            null);
+            var isolated = new ZLinkInMemoryProviderLocationStore();
+            seed(
+                    isolated,
+                    new ZLinkStorePut(
+                            participantKey,
+                            participantRow
+                                    .path("record")
+                                    .toString()
+                                    .getBytes(StandardCharsets.UTF_8),
+                            null),
+                    aggregate,
+                    payload);
+            var isolatedRepository = new ZLinkProviderLocationRepository(isolated);
             String authorityKey = vector.path("authorityKey").asText();
-            var unreadable =
-                    assertThrows(
-                            CompletionException.class,
-                            () ->
-                                    repository
-                                            .read(authorityKey, () -> false)
-                                            .toCompletableFuture()
-                                            .join());
-            assertEquals(
-                    ZLinkFrameworkErrorKind.DATA_LOST,
-                    assertInstanceOf(ZLinkFrameworkException.class, unreadable.getCause()).kind());
+            assertUnreadable(isolatedRepository, authorityKey);
+            var marker =
+                    ZLinkOpaqueRecordKey.of(
+                            "authority-isolation", originalKeySegments[1], originalKeySegments[2]);
+            var isolationVersion = version(isolated, marker);
 
             // The legacy storage vector uses a placeholder source payload. Use a readable source
             // while keeping the aggregate, target payload, and all expected projection values.
@@ -121,31 +99,21 @@ final class ZLinkAuthorityReadAggregateStorageGoldenTest {
                                     RoutingId.fromHex(descriptor.required("routingIdHex").asText()),
                                     allocation.required("descriptorLifecycleGeneration").asLong());
             source.put("payload", Base64.getEncoder().encodeToString(sourcePayload));
-            assertInstanceOf(
-                    ZLinkStoreWriteApplied.class,
-                    provider.write(
-                                    new ZLinkStoreWriteRequest(
-                                            List.of(),
-                                            List.of(
-                                                    new ZLinkStorePut(
-                                                            participantKey,
-                                                            source.toString()
-                                                                    .getBytes(
-                                                                            StandardCharsets.UTF_8),
-                                                            null))),
-                                    () -> false)
-                            .toCompletableFuture()
-                            .join());
+            var readable =
+                    new ZLinkStorePut(
+                            participantKey,
+                            source.toString().getBytes(StandardCharsets.UTF_8),
+                            null);
+            // A raw replacement cannot bypass the marker from the unreadable vector.
+            seed(isolated, readable);
+            assertUnreadable(isolatedRepository, authorityKey);
+            assertEquals(isolationVersion, version(isolated, marker));
 
-            String physicalStoreVersion =
-                    assertInstanceOf(
-                                    ZLinkStoreReadFound.class,
-                                    provider.read(participantKey, () -> false)
-                                            .toCompletableFuture()
-                                            .join())
-                            .value()
-                            .version()
-                            .value();
+            // Project the same aggregate independently of that active isolation.
+            var provider = new ZLinkInMemoryProviderLocationStore();
+            seed(provider, readable, aggregate, payload);
+            var repository = new ZLinkProviderLocationRepository(provider);
+            String physicalStoreVersion = version(provider, participantKey);
 
             var result =
                     assertInstanceOf(
@@ -177,5 +145,32 @@ final class ZLinkAuthorityReadAggregateStorageGoldenTest {
             assertArrayEquals(HEX.parseHex(expected.path("payload").asText()), result.payload());
             assertEquals(physicalStoreVersion, result.storeVersion());
         }
+    }
+
+    private static void seed(ZLinkInMemoryProviderLocationStore provider, ZLinkStorePut... rows) {
+        assertInstanceOf(
+                ZLinkStoreWriteApplied.class,
+                provider.write(new ZLinkStoreWriteRequest(List.of(), List.of(rows)), () -> false)
+                        .toCompletableFuture()
+                        .join());
+    }
+
+    private static String version(ZLinkInMemoryProviderLocationStore provider, ZLinkStoreKey key) {
+        return assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        provider.read(key, () -> false).toCompletableFuture().join())
+                .value()
+                .version()
+                .value();
+    }
+
+    private static void assertUnreadable(ZLinkProviderLocationRepository repository, String key) {
+        var unreadable =
+                assertThrows(
+                        CompletionException.class,
+                        () -> repository.read(key, () -> false).toCompletableFuture().join());
+        assertEquals(
+                ZLinkFrameworkErrorKind.DATA_LOST,
+                assertInstanceOf(ZLinkFrameworkException.class, unreadable.getCause()).kind());
     }
 }

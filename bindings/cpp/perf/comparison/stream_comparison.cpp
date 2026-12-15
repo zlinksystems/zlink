@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -102,6 +103,19 @@ struct run_state_t
     uint64_t errors = 0;
     int active = 0;
     int started_streams = 0;
+    int in_flight = 0;
+    int measured_peak = 0;
+    double measured_area = 0;
+
+    void change_in_flight (int delta, int64_t now)
+    {
+        if (now >= measure_start && now < measure_end)
+            measured_peak = std::max ({measured_peak, in_flight, in_flight + delta});
+        if (now >= measure_end && measured_peak < in_flight)
+            measured_peak = in_flight;
+        measured_area += delta * static_cast<double> (measure_end - std::clamp (now, measure_start, measure_end));
+        in_flight += delta;
+    }
     std::string first_error;
 };
 
@@ -140,11 +154,13 @@ perf::detached_async_task_t submit (run_state_t *state, int stream)
         if (state->mode == "request")
             state->outstanding.emplace (request.at ("correlationId").get<std::string> (), request);
         try {
+            state->change_in_flight (1, ticks ());
             auto submission = state->client.send (*state->route).message (frame).async ();
             ++state->submitted;
             co_await std::move (submission.admitted);
             const int64_t completed = ticks ();
             if (state->mode == "send") {
+                state->change_in_flight (-1, completed);
                 if (started >= state->measure_start && completed < state->measure_end)
                     ++state->send_count;
                 else if (started < state->measure_start)
@@ -186,6 +202,7 @@ void receive_reply (run_state_t &state, zlink::stream_packet_t &packet)
         ++state.request_count;
     else if (request.at ("phase") == "warmup")
         ++state.warmup_count;
+    state.change_in_flight (-1, ticks ());
     state.outstanding.erase (pending);
     if (ticks () < state.measure_end)
         submit (&state, stream);
@@ -309,6 +326,8 @@ int run (const std::string &mode,
                      {"firstError", state.first_error},
                      {"sendHwmBytes", send_hwm_bytes},
                      {"completionBoundary", mode == "send" ? "send-admission" : "typed-echo"}};
+    artifact["metrics"] = {{"load.inflight.max", std::to_string (state.measured_peak)},
+                           {"load.inflight.mean", state.measured_area / (state.measure_end - state.measure_start)}};
     artifact["loadedCoreFile"] = loaded_core_file ();
     std::cout << artifact.dump (2) << std::endl;
     return state.errors || !count ? 1 : 0;

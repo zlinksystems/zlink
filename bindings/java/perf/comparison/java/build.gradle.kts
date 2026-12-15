@@ -16,6 +16,7 @@ dependencies {
 
 sourceSets.named("main") {
     java.srcDir("../../common/src/main/java")
+    java.srcDir("../shared/src/main/java")
     resources.srcDir("../../multi/Zlink.BindingBench.Multi/src/main/resources")
 }
 

@@ -130,18 +130,14 @@ test('repository preserves caller cancellation', async () => {
 });
 
 test('repository surfaces unreadable authority as DataLost with its decode cause', async () => {
-  const repository = new ZLinkLocationStoreRepository({
-    async read() {
-      return {
-        kind: 'found',
-        value: {
-          bytes: Buffer.from('invalid record'),
-          version: { value: '1' },
-          storeNow: new Date()
-        }
-      };
-    }
+  const provider = new ZLinkInMemoryProviderLocationStore();
+  const key = { value: 'authority\0spot\0spot' };
+  const inserted = await provider.write({
+    conditions: [],
+    mutations: [{ kind: 'put', key, bytes: Buffer.from('invalid record') }]
   });
+  assert.equal(inserted.kind, 'applied');
+  const repository = new ZLinkLocationStoreRepository(provider);
   await assert.rejects(
     repository.readAuthority(encodeAuthorityKey('user_spot', 'spot')),
     (error) => {
@@ -151,4 +147,5 @@ test('repository surfaces unreadable authority as DataLost with its decode cause
       return true;
     }
   );
+  assert.deepEqual((await provider.read(key)).value.version, inserted.putVersions[0].version);
 });

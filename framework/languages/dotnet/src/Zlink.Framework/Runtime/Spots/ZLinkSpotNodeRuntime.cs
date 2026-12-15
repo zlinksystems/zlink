@@ -684,6 +684,9 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
 
     public IReadOnlyCollection<ZLinkSpotActivation> Spots => _spots.Spots;
 
+    internal bool HasPendingIsolatedCreation(IReadOnlySet<ZLinkAuthorityKey> keys) =>
+        _spots.HasPendingIsolatedCreation(keys);
+
     internal int ActiveSpotCount => _spots.ActiveSpotCount;
 
     internal ZLinkEntrySpotActivation? EntrySpotActivation => _entrySpotActivation;

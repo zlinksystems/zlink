@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/discarded_authority_fixture.hpp"
+#include "runtime/execution/task_result.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include <algorithm>
+#include <nlohmann/json.hpp>
 
 namespace
 {
@@ -28,7 +30,7 @@ TEST (DiscardedAuthorityStore, IsolatesTheSameBrokenVersionOnceWithoutChangingTh
         const auto after = std::get<store_found_t> (store.inner.read (raw).result ().value ());
         EXPECT_EQ (after.value.version.value, version.value);
         EXPECT_EQ (after.value.bytes, bytes);
-        ASSERT_EQ (store.writes.size (), 1u);
+        ASSERT_EQ (store.writes.size (), 2u);
     }
 
     const auto &batch = store.writes.front ();
@@ -41,6 +43,17 @@ TEST (DiscardedAuthorityStore, IsolatesTheSameBrokenVersionOnceWithoutChangingTh
     const auto *second = std::get_if<store_put_t> (&batch.mutations.back ());
     ASSERT_NE (first, nullptr);
     ASSERT_NE (second, nullptr);
+    const auto pending = nlohmann::json::parse (first->bytes);
+    EXPECT_TRUE (pending.at ("isolatedAtStoreMs").is_null ());
+    const auto &stamp = store.writes.back ();
+    ASSERT_EQ (stamp.conditions.size (), 1u);
+    EXPECT_EQ (std::get<store_version_condition_t> (stamp.conditions.front ()).key.value,
+               first->key.value);
+    ASSERT_EQ (stamp.mutations.size (), 1u);
+    const auto confirmed =
+      nlohmann::json::parse (std::get<store_put_t> (stamp.mutations.front ()).bytes);
+    EXPECT_TRUE (confirmed.at ("isolatedAtStoreMs").is_number_integer ());
+    EXPECT_EQ (pending.at ("isolationGeneration"), confirmed.at ("isolationGeneration"));
     EXPECT_NE (first->key.value, second->key.value);
     EXPECT_TRUE (std::ranges::any_of (batch.conditions, [&] (const auto &condition) {
         const auto *absent = std::get_if<store_missing_condition_t> (&condition);
@@ -48,6 +61,225 @@ TEST (DiscardedAuthorityStore, IsolatesTheSameBrokenVersionOnceWithoutChangingTh
                && (absent->key.value == first->key.value || absent->key.value == second->key.value);
     }));
 }
+
+TEST (DiscardedAuthorityStore, RevisionRaceRescansBeforeAckAndIncompleteScanCannotRenew)
+{
+    observed_store_t store;
+    provider_location_repository_t repository (store);
+    const auto claim = repository.claim_owner_lease ("host", 1h).result ().value ();
+    const auto token = std::get<owner_lease_claimed_t> (claim).token;
+    auto access = std::make_shared<location_repository_t::access_t> ();
+    std::set<std::string> discarded;
+    access->isolate = [&] (isolated_authorities_t ids) -> task_t<void> {
+        discarded = *ids;
+        co_return;
+    };
+    repository.configure_access (access);
+    const auto break_row = [&] (std::string id) -> task_t<void> {
+        const store_key_t raw{std::string ("authority") + '\0' + "actor" + '\0' + id};
+        store_write_request_t seed;
+        seed.mutations.push_back (store_put_t{raw, {std::byte{'{'}}, std::nullopt});
+        (void) co_await store.inner.write (std::move (seed));
+        const auto failed =
+          co_await await_result (repository.read_authority (actor_authority_key (id)));
+        EXPECT_FALSE (failed);
+        EXPECT_EQ (failed.error_kind (), framework_error_kind_t::data_lost);
+    };
+    store.before_write = [&] { return break_row ("first"); };
+    const auto renewed = repository.renew_owner_lease (token, 1h).result ().value ();
+    ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (renewed));
+    EXPECT_EQ (discarded, std::set<std::string>{actor_authority_key ("first").value});
+    ASSERT_TRUE (break_row ("second").result ());
+    const store_key_t lease{std::string ("owner-lease") + '\0' + "host"};
+    const auto before = std::get<store_found_t> (store.inner.read (lease).result ().value ());
+    store.expire_scan = true;
+    EXPECT_FALSE (repository.renew_owner_lease (token, 1h).result ());
+    const auto after = std::get<store_found_t> (store.inner.read (lease).result ().value ());
+    EXPECT_EQ (after.value.version.value, before.value.version.value);
+    EXPECT_EQ (after.value.expires_at, before.value.expires_at);
+    store.expire_scan = false;
+    ASSERT_TRUE (repository.renew_owner_lease (token, 1h).result ());
+    EXPECT_EQ (discarded.size (), 2u);
+}
+
+TEST (DiscardedAuthorityStore, WaitsForObservedUnacknowledgedLeaseAndRechecksBeforeDelete)
+{
+    observed_store_t store;
+    provider_location_repository_t repository (store);
+    location_reclaim_test_access_t clock;
+    clock.bind (repository);
+    repository.configure_reclaim_margin (10ms);
+    const auto claim = [&] (const std::string &id) {
+        return std::get<owner_lease_claimed_t> (
+                 repository.claim_owner_lease (id, 1h).result ().value ())
+          .token;
+    };
+    const auto local = claim ("local");
+    const auto other = claim ("other");
+    const auto suffix = std::string (1, '\0') + "actor" + '\0' + "stale";
+    const store_key_t authority{"authority" + suffix};
+    const store_key_t marker{"authority-isolation" + suffix};
+    const store_key_t lease{std::string ("owner-lease") + '\0' + "other"};
+    const auto put = [&] (const store_key_t &key, std::string value) {
+        const auto bytes = std::as_bytes (std::span (value));
+        ASSERT_TRUE (
+          store.inner.write ({{}, {store_put_t{key, {bytes.begin (), bytes.end ()}, {}}}})
+            .result ());
+    };
+    const auto read = [&] (const store_key_t &key) {
+        return store.inner.read (key).result ().value ();
+    };
+    put (authority, "{");
+    ASSERT_FALSE (repository.read_authority (actor_authority_key ("stale")).result ());
+    auto record =
+      nlohmann::ordered_json::parse (std::get<store_found_t> (read (marker)).value.bytes);
+    record["isolatedAtStoreMs"] = nullptr;
+    put (marker, record.dump ());
+    const auto renew = [&] {
+        ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
+          repository.renew_owner_lease (local, 1h).result ().value ()));
+    };
+    renew ();
+    const auto recovered = std::get<store_found_t> (read (marker)).value;
+    EXPECT_TRUE (
+      nlohmann::json::parse (recovered.bytes).at ("isolatedAtStoreMs").is_number_integer ());
+    EXPECT_TRUE (std::holds_alternative<store_found_t> (read (authority)));
+    record["isolatedAtStoreMs"] = 0;
+    put (marker, record.dump ());
+    renew ();
+    EXPECT_TRUE (std::holds_alternative<store_found_t> (read (authority)));
+    ASSERT_TRUE (repository.release_owner_lease (other).result ());
+    renew ();
+    clock.advance (29ms);
+    renew ();
+    EXPECT_TRUE (std::holds_alternative<store_found_t> (read (authority)));
+    clock.advance (1ms);
+    renew ();
+    EXPECT_TRUE (std::holds_alternative<store_missing_t> (read (authority)));
+    EXPECT_TRUE (std::holds_alternative<store_missing_t> (read (marker)));
+    const auto &release = store.writes.back ();
+    EXPECT_TRUE (std::ranges::any_of (release.conditions, [&] (const auto &condition) {
+        const auto *missing = std::get_if<store_missing_condition_t> (&condition);
+        return missing && missing->key.value == lease.value;
+    }));
+}
+
+class ProviderIsolation : public DiscardedAuthority
+{
+  protected:
+    const store_key_t raw{std::string ("authority") + '\0' + "actor" + '\0' + "actor"};
+    const store_key_t marker{std::string ("authority-isolation") + '\0' + "actor" + '\0' + "actor"};
+    const authority_key_t key = actor_authority_key ("actor");
+
+    store_value_t value (const store_key_t &id)
+    {
+        return std::get<store_found_t> (opaque.inner.read (id).result ().value ()).value;
+    }
+
+    void put (const store_key_t &id, const nlohmann::ordered_json &record)
+    {
+        const auto text = record.dump ();
+        const auto bytes = std::as_bytes (std::span (text));
+        ASSERT_TRUE (
+          opaque.inner.write ({{}, {store_put_t{id, {bytes.begin (), bytes.end ()}, {}}}})
+            .result ());
+    }
+
+    void expect_isolated ()
+    {
+        const auto result = provider.read_authority (key).result ();
+        ASSERT_FALSE (result);
+        EXPECT_EQ (result.error_kind (), framework_error_kind_t::data_lost);
+    }
+
+    void damage_payload (std::string payload = "WkxBVQ==")
+    {
+        auto damaged = nlohmann::ordered_json::parse (value (raw).bytes);
+        damaged["payload"] = std::move (payload);
+        put (raw, damaged);
+        expect_isolated ();
+        auto record = nlohmann::ordered_json::parse (value (marker).bytes);
+        record["isolatedAtStoreMs"] = 0;
+        put (marker, record);
+    }
+};
+
+TEST_P (ProviderIsolation, ReleasesActiveAllocationAndPreservesIssuedGenerations)
+{
+    const auto before = create ("actor");
+    damage_payload ();
+    ASSERT_TRUE (provider.renew_owner_lease (owner, 1h).result ());
+    ASSERT_TRUE (
+      std::holds_alternative<store_missing_t> (opaque.inner.read (raw).result ().value ()));
+    EXPECT_TRUE (
+      std::holds_alternative<store_missing_t> (opaque.inner.read (marker).result ().value ()));
+    const auto after = create ("actor");
+    EXPECT_EQ (after.object_generation, before.object_generation + 1);
+    EXPECT_EQ (after.authority_owner_generation, before.authority_owner_generation + 1);
+    const auto nodes = provider.list_mesh_nodes_core (descriptor.mesh_name).result ().value ();
+    ASSERT_EQ (nodes.items.size (), 1u);
+    EXPECT_EQ (nodes.items.front ().capacity.actors.active, 1u);
+}
+
+TEST_P (ProviderIsolation, InconsistentAllocationCannotDebitAnotherActor)
+{
+    (void) create ("actor");
+    (void) create ("other");
+    auto damaged = nlohmann::ordered_json::parse (value (raw).bytes);
+    damaged.at ("allocation").at ("capacity").at ("actors") = 2;
+    put (raw, damaged);
+    damage_payload ();
+    const auto version = value (raw).version;
+    ASSERT_TRUE (provider.renew_owner_lease (owner, 1h).result ());
+    EXPECT_EQ (value (raw).version.value, version.value);
+    EXPECT_TRUE (
+      std::holds_alternative<store_found_t> (opaque.inner.read (marker).result ().value ()));
+    const auto nodes = provider.list_mesh_nodes_core (descriptor.mesh_name).result ().value ();
+    ASSERT_EQ (nodes.items.size (), 1u);
+    EXPECT_EQ (nodes.items.front ().capacity.actors.active, 2u);
+}
+
+TEST_P (ProviderIsolation, ChangedRequestCannotBeRemovedWithDamagedReservation)
+{
+    auto reservation = request ("actor");
+    reservation.creation_request = {std::byte{1}};
+    ASSERT_TRUE (std::holds_alternative<object_reserved_t> (
+      provider.reserve (reservation).result ().value ()));
+    const auto pending = nlohmann::json::parse (value (raw).bytes).at ("pendingCreation");
+    const store_key_t index{std::string ("creation-request") + '\0'
+                            + pending.at ("reservationId").get<std::string> ()};
+    damage_payload ("!");
+    put (index, 2);
+    const auto request_version = value (index).version;
+    const auto version = value (raw).version;
+    ASSERT_TRUE (provider.renew_owner_lease (owner, 1h).result ());
+    EXPECT_EQ (value (index).version.value, request_version.value);
+    EXPECT_EQ (value (raw).version.value, version.value);
+    EXPECT_TRUE (
+      std::holds_alternative<store_found_t> (opaque.inner.read (marker).result ().value ()));
+    const auto nodes = provider.list_mesh_nodes_core (descriptor.mesh_name).result ().value ();
+    ASSERT_EQ (nodes.items.size (), 1u);
+    EXPECT_EQ (nodes.items.front ().capacity.actors.reserved, 1u);
+}
+
+TEST_P (ProviderIsolation, ReplacementOrMissingAloneCannotEndIsolation)
+{
+    (void) create ("actor");
+    const auto original = value (raw);
+    damage_payload ();
+    ASSERT_TRUE (opaque.inner.write ({{}, {store_put_t{raw, original.bytes, {}}}}).result ());
+    const auto replacement = value (raw).version;
+    expect_isolated ();
+    ASSERT_TRUE (provider.renew_owner_lease (owner, 1h).result ());
+    EXPECT_EQ (value (raw).version.value, replacement.value);
+    ASSERT_TRUE (opaque.inner.write ({{}, {store_delete_t{raw}}}).result ());
+    expect_isolated ();
+    const auto reserve = provider.reserve (request ("actor")).result ();
+    ASSERT_FALSE (reserve);
+    EXPECT_EQ (reserve.error_kind (), framework_error_kind_t::data_lost);
+}
+
+INSTANTIATE_TEST_SUITE_P (Opaque, ProviderIsolation, ::testing::Values (true));
 
 TEST_P (DiscardedAuthority, PreserveReplacesOnlyLeaseToken)
 {

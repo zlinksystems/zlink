@@ -380,7 +380,8 @@ class stateful_object_runtime_t
                             runtime::serial_execution_queue_t::ready_confirmation_t writer,
                             std::chrono::steady_clock::time_point at);
     task_t<std::vector<std::pair<authority_key_t, authority_snapshot_t>>>
-    discard_location_execution (runtime::serial_execution_queue_t::execution_admission_t lost);
+    discard_location_execution (runtime::serial_execution_queue_t::execution_admission_t lost,
+                                isolated_authorities_t isolated = {});
     static task_t<void> recover_location_execution (
       std::shared_ptr<stateful_object_runtime_t> self,
       std::function<task_t<runtime::serial_execution_queue_t::execution_operation_t> (
@@ -700,6 +701,7 @@ class stateful_object_runtime_t
                                                  bool after_cut,
                                                  bool restored);
     void activate_object_on_lane (object_record_t &object);
+    stateful_error_t abort_create_on_lane (std::uint64_t attempt);
     void finalize_relocation_source_on_lane (relocation_seal_state_t &seal);
     static bool valid_text (const std::string &value);
     static bool same_exact_ref (const object_ref_t &left, const object_ref_t &right);

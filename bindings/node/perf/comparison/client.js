@@ -110,6 +110,21 @@ async function run(
     const started = performance.now();
     const measureStart = started + warmupSeconds * 1000;
     const measureEnd = measureStart + durationSeconds * 1000;
+    let lastDepthChange = measureStart;
+    let measuredPeak = 0;
+    let measuredArea = 0;
+
+    function changeInFlight(delta, now) {
+      const windowNow = Math.min(now, measureEnd);
+      if (windowNow > lastDepthChange) {
+        measuredArea += inFlight * (windowNow - lastDepthChange);
+        measuredPeak = Math.max(measuredPeak, inFlight);
+        lastDepthChange = windowNow;
+      }
+      inFlight += delta;
+      if (now >= measureStart && now < measureEnd)
+        measuredPeak = Math.max(measuredPeak, inFlight);
+    }
 
     function submit(clientId) {
       const now = performance.now();
@@ -128,6 +143,7 @@ async function run(
         returnChannel: null,
         payload,
       };
+      const submittedAt = performance.now();
       const submission = stream
         .send(route)
         .message(
@@ -140,14 +156,14 @@ async function run(
         () => admissions.delete(submission.admitted),
         () => admissions.delete(submission.admitted),
       );
-      inFlight += 1;
+      changeInFlight(1, submittedAt);
       peakInFlight = Math.max(peakInFlight, inFlight);
       if (mode === "request") pending.set(request.correlationId, request);
       submission.admitted.then(
         () => {
           if (mode !== "send") return;
-          inFlight -= 1;
           const finished = performance.now();
+          changeInFlight(-1, finished);
           if (
             request.phase === "measured" &&
             finished >= measureStart &&
@@ -196,8 +212,8 @@ async function run(
             )
               throw new Error("reply payload or timestamp mismatch");
             pending.delete(reply.correlationId);
-            inFlight -= 1;
             const finished = performance.now();
+            changeInFlight(-1, finished);
             if (
               request.phase === "measured" &&
               finished >= measureStart &&
@@ -242,6 +258,10 @@ async function run(
       errors: 0,
       completionBoundary: mode === "send" ? "send-admission" : "typed-echo",
       peakInFlight,
+      metrics: {
+        "load.inflight.max": String(measuredPeak),
+        "load.inflight.mean": measuredArea / (measureEnd - measureStart),
+      },
       sendHwmBytes,
       loadedAddonFile: Object.keys(require.cache).find((file) =>
         file.endsWith("/zlink.node"),

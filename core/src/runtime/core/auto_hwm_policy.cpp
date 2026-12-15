@@ -6,7 +6,6 @@
 #include "zlink.h"
 
 #include <algorithm>
-#include <vector>
 
 namespace
 {
@@ -119,21 +118,6 @@ uint64_t resolved_memory_limit (const zlink::auto_hwm_budget_input_t &input_)
     return input_.detected_physical_memory_bytes;
 }
 
-struct direction_plan_ref_t
-{
-    uint64_t *hwm;
-    uint64_t queue_count;
-    uint64_t maximum;
-};
-
-void append_direction (std::vector<direction_plan_ref_t> *directions_,
-                       uint64_t *hwm_,
-                       uint64_t queue_count_,
-                       uint64_t maximum_)
-{
-    if (directions_ && hwm_ && queue_count_ > 0 && *hwm_ < maximum_)
-        directions_->push_back (direction_plan_ref_t{hwm_, queue_count_, maximum_});
-}
 }
 
 zlink::auto_hwm_budget_input_t::auto_hwm_budget_input_t () :
@@ -160,8 +144,7 @@ zlink::auto_hwm_context_plan_t::auto_hwm_context_plan_t () :
     active_send_queue_count (0),
     active_receive_queue_count (0),
     unlimited_manual_queue_count (0),
-    application_auto_role (auto_hwm_role_none),
-    application_auto_direction_count (0),
+    application_auto_counts (),
     max_planned_queue_id (0),
     budget_insufficient (false),
     aggregate_hwm_valid (true),
@@ -334,6 +317,80 @@ void zlink::auto_hwm_socket_plan_prepare (auto_hwm_role_t role_,
     out_->rcvhwm = rcvhwm_;
 }
 
+zlink::auto_hwm_distribution_t zlink::auto_hwm_distribute (
+  auto_hwm_context_plan_t *context_)
+{
+    auto_hwm_context_plan_t &context = *context_;
+    auto_hwm_distribution_t distribution = {};
+    std::array<uint64_t, auto_hwm_role_count> headroom = {};
+
+    context.effective_core_budget_bytes =
+      context.configured_core_budget_bytes > 0
+        ? context.configured_core_budget_bytes
+        : profile_effective_budget (context.profile, context.resolved_memory_limit_bytes,
+                                    context.active_directional_queue_count);
+
+    context.total_planned_hwm_bytes = context.manual_reserved_hwm_bytes;
+    for (size_t i = 0; i != context.application_auto_counts.size (); ++i) {
+        if (context.application_auto_counts[i] == 0)
+            continue;
+        const auto_hwm_role_t role = static_cast<auto_hwm_role_t> (i);
+        distribution.base_hwm[i] = auto_hwm_profile_minimum_bytes (context.profile, role);
+        distribution.maximum_hwm[i] = auto_hwm_profile_maximum_bytes (context.profile, role);
+        headroom[i] = distribution.maximum_hwm[i] - distribution.base_hwm[i];
+        context.total_planned_hwm_bytes = saturating_add (
+          context.total_planned_hwm_bytes,
+          saturating_multiply (distribution.base_hwm[i], context.application_auto_counts[i],
+                               &context.aggregate_overflow),
+          &context.aggregate_overflow);
+    }
+    context.budget_insufficient =
+      context.aggregate_overflow
+      || context.total_planned_hwm_bytes > context.effective_core_budget_bytes;
+    if (context.budget_insufficient || !context.enabled)
+        return distribution;
+
+    uint64_t remaining = context.effective_core_budget_bytes - context.total_planned_hwm_bytes;
+    uint64_t increase = 0;
+    while (remaining > 0) {
+        uint64_t unsaturated = 0;
+        uint64_t next_boundary = UINT64_MAX;
+        for (size_t i = 0; i != headroom.size (); ++i) {
+            if (headroom[i] > increase) {
+                unsaturated += context.application_auto_counts[i];
+                next_boundary = std::min (next_boundary, headroom[i]);
+            }
+        }
+        if (unsaturated == 0)
+            break;
+
+        //  Each round either reaches a role's cap or exhausts the affordable
+        //  whole-byte increases. The division bounds the multiplication.
+        const uint64_t share = remaining / unsaturated;
+        const uint64_t step = std::min (share, next_boundary - increase);
+        increase += step;
+        remaining -= step * unsaturated;
+        if (increase < next_boundary) {
+            distribution.remainder = remaining;
+            break;
+        }
+    }
+
+    for (size_t i = 0; i != headroom.size (); ++i)
+        distribution.base_hwm[i] += std::min (increase, headroom[i]);
+    context.total_planned_hwm_bytes = context.effective_core_budget_bytes - remaining;
+    return distribution;
+}
+
+void zlink::auto_hwm_take_remainder (uint64_t maximum_, uint64_t count_,
+                                    uint64_t *target_, uint64_t *remaining_)
+{
+    if (count_ == 0 || *target_ >= maximum_ || count_ > *remaining_)
+        return;
+    ++*target_;
+    *remaining_ -= count_;
+}
+
 void zlink::auto_hwm_context_finalize (auto_hwm_context_plan_t *context_,
                                        auto_hwm_socket_plan_t *plans_,
                                        size_t plan_count_)
@@ -348,16 +405,11 @@ void zlink::auto_hwm_context_finalize (auto_hwm_context_plan_t *context_,
     context_->active_send_queue_count = 0;
     context_->active_receive_queue_count = 0;
     context_->unlimited_manual_queue_count = 0;
-    context_->application_auto_role = auto_hwm_role_none;
-    context_->application_auto_direction_count = 0;
+    context_->application_auto_counts.fill (0);
     context_->max_planned_queue_id = 0;
     context_->budget_insufficient = false;
     context_->aggregate_hwm_valid = true;
     context_->aggregate_overflow = false;
-
-    uint64_t auto_minimum_total = 0;
-    std::vector<direction_plan_ref_t> auto_directions;
-    auto_directions.reserve (plan_count_ * 2);
 
     for (size_t i = 0; i != plan_count_; ++i) {
         auto_hwm_socket_plan_t &plan = plans_[i];
@@ -383,13 +435,9 @@ void zlink::auto_hwm_context_finalize (auto_hwm_context_plan_t *context_,
 
         if (!plan.manual_sndhwm) {
             plan.sndhwm = plan.minimum_hwm_bytes;
-            const uint64_t minimum = saturating_multiply (
-              plan.minimum_hwm_bytes, plan.send_queue_count,
-              &context_->aggregate_overflow);
-            auto_minimum_total = saturating_add (
-              auto_minimum_total, minimum, &context_->aggregate_overflow);
-            append_direction (&auto_directions, &plan.sndhwm,
-                              plan.send_queue_count, plan.maximum_hwm_bytes);
+            uint64_t &count = context_->application_auto_counts[plan.role];
+            count = saturating_add (count, plan.send_queue_count,
+                                    &context_->aggregate_overflow);
         } else if (plan.send_queue_count > 0) {
             const uint64_t reservation =
               plan.sndhwm == 0 ? plan.maximum_hwm_bytes : plan.sndhwm;
@@ -408,13 +456,9 @@ void zlink::auto_hwm_context_finalize (auto_hwm_context_plan_t *context_,
 
         if (!plan.manual_rcvhwm) {
             plan.rcvhwm = plan.minimum_hwm_bytes;
-            const uint64_t minimum = saturating_multiply (
-              plan.minimum_hwm_bytes, plan.receive_queue_count,
-              &context_->aggregate_overflow);
-            auto_minimum_total = saturating_add (
-              auto_minimum_total, minimum, &context_->aggregate_overflow);
-            append_direction (&auto_directions, &plan.rcvhwm,
-                              plan.receive_queue_count, plan.maximum_hwm_bytes);
+            uint64_t &count = context_->application_auto_counts[plan.role];
+            count = saturating_add (count, plan.receive_queue_count,
+                                    &context_->aggregate_overflow);
         } else if (plan.receive_queue_count > 0) {
             const uint64_t reservation =
               plan.rcvhwm == 0 ? plan.maximum_hwm_bytes : plan.rcvhwm;
@@ -432,95 +476,38 @@ void zlink::auto_hwm_context_finalize (auto_hwm_context_plan_t *context_,
         }
     }
 
-    //  The queue count is complete only now. Re-resolve the budget with it so
-    //  the effective cap can rise to the floor those queues need. An explicit
-    //  ZLINK_CTX_OPT core budget always wins and is never recomputed.
-    if (context_->configured_core_budget_bytes == 0)
-        context_->effective_core_budget_bytes = profile_effective_budget (
-          context_->profile, context_->resolved_memory_limit_bytes,
-          context_->active_directional_queue_count);
+    const auto_hwm_distribution_t distribution = auto_hwm_distribute (context_);
+    if (!context_->budget_insufficient && context_->enabled) {
+        for (size_t i = 0; i != plan_count_; ++i) {
+            auto_hwm_socket_plan_t &plan = plans_[i];
+            if (!plan.planning_enabled)
+                continue;
+            if (!plan.manual_sndhwm && plan.send_queue_count > 0)
+                plan.sndhwm = distribution.base_hwm[plan.role];
+            if (!plan.manual_rcvhwm && plan.receive_queue_count > 0)
+                plan.rcvhwm = distribution.base_hwm[plan.role];
+        }
 
-    const uint64_t data_budget =
-      context_->manual_reserved_hwm_bytes >= context_->effective_core_budget_bytes
-        ? 0
-        : context_->effective_core_budget_bytes
-            - context_->manual_reserved_hwm_bytes;
-
-    if (context_->manual_reserved_hwm_bytes > context_->effective_core_budget_bytes
-        || auto_minimum_total > data_budget || context_->aggregate_overflow) {
-        context_->budget_insufficient = true;
-    } else if (context_->enabled) {
-        uint64_t remaining = data_budget - auto_minimum_total;
+        //  Full planning accepts weighted entries. Repeat the stable pass if
+        //  a lighter entry can still use bytes skipped by a heavier entry.
+        uint64_t remaining = distribution.remainder;
         while (remaining > 0) {
-            uint64_t unsaturated_count = 0;
-            for (size_t i = 0; i != auto_directions.size (); ++i) {
-                if (*auto_directions[i].hwm < auto_directions[i].maximum) {
-                    unsaturated_count = saturating_add (
-                      unsaturated_count, auto_directions[i].queue_count,
-                      &context_->aggregate_overflow);
-                }
+            const uint64_t before = remaining;
+            for (size_t i = 0; i != plan_count_ && remaining > 0; ++i) {
+                auto_hwm_socket_plan_t &plan = plans_[i];
+                if (!plan.planning_enabled)
+                    continue;
+                if (!plan.manual_sndhwm)
+                    auto_hwm_take_remainder (plan.maximum_hwm_bytes, plan.send_queue_count,
+                                             &plan.sndhwm, &remaining);
+                if (!plan.manual_rcvhwm)
+                    auto_hwm_take_remainder (plan.maximum_hwm_bytes, plan.receive_queue_count,
+                                             &plan.rcvhwm, &remaining);
             }
-            if (unsaturated_count == 0 || context_->aggregate_overflow)
-                break;
-
-            const uint64_t share = remaining / unsaturated_count;
-            bool granted = false;
-            if (share > 0) {
-                for (size_t i = 0; i != auto_directions.size (); ++i) {
-                    direction_plan_ref_t &direction = auto_directions[i];
-                    if (*direction.hwm >= direction.maximum)
-                        continue;
-                    const uint64_t headroom = direction.maximum - *direction.hwm;
-                    const uint64_t grant_per_queue = std::min (
-                      std::min (share, headroom),
-                      remaining / direction.queue_count);
-                    if (grant_per_queue == 0)
-                        continue;
-                    *direction.hwm += grant_per_queue;
-                    remaining -= grant_per_queue * direction.queue_count;
-                    granted = true;
-                }
-            } else {
-                for (size_t i = 0; i != auto_directions.size (); ++i) {
-                    direction_plan_ref_t &direction = auto_directions[i];
-                    if (*direction.hwm >= direction.maximum
-                        || remaining < direction.queue_count) {
-                        continue;
-                    }
-                    ++*direction.hwm;
-                    remaining -= direction.queue_count;
-                    granted = true;
-                }
-            }
-            if (!granted)
+            if (before == remaining)
                 break;
         }
+        context_->total_planned_hwm_bytes += distribution.remainder - remaining;
     }
-
-    uint64_t planned_auto_total = 0;
-    for (size_t i = 0; i != plan_count_; ++i) {
-        const auto_hwm_socket_plan_t &plan = plans_[i];
-        if (!plan.planning_enabled)
-            continue;
-        if (!plan.manual_sndhwm) {
-            planned_auto_total = saturating_add (
-              planned_auto_total,
-              saturating_multiply (plan.sndhwm, plan.send_queue_count,
-                                   &context_->aggregate_overflow),
-              &context_->aggregate_overflow);
-        }
-        if (!plan.manual_rcvhwm) {
-            planned_auto_total = saturating_add (
-              planned_auto_total,
-              saturating_multiply (plan.rcvhwm, plan.receive_queue_count,
-                                   &context_->aggregate_overflow),
-              &context_->aggregate_overflow);
-        }
-    }
-    context_->total_planned_hwm_bytes = saturating_add (
-      planned_auto_total, context_->manual_reserved_hwm_bytes,
-      &context_->aggregate_overflow);
     context_->total_applied_hwm_bytes = context_->total_planned_hwm_bytes;
-    if (context_->aggregate_overflow)
-        context_->budget_insufficient = true;
 }

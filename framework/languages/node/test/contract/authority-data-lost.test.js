@@ -115,12 +115,31 @@ test('a corrupt Spot authority payload surfaces DataLost and leaves the Store ro
     writes.mock.resetCalls();
     await assert.rejects(read(), isDataLost);
     await assertStoreRowPreserved(provider, key, original);
-    assert.equal(writes.mock.callCount(), 1, 'isolation must commit in one batch');
+    assert.equal(
+      writes.mock.callCount(),
+      2,
+      'one atomic isolation and one conditional timestamp write'
+    );
     const {
       arguments: [batch],
       result
     } = writes.mock.calls[0];
-    assert.equal((await result).kind, 'applied');
+    const applied = await result;
+    assert.equal(applied.kind, 'applied');
+    const marker = batch.mutations.find((m) => m.key.value.startsWith('authority-isolation\0'));
+    const markerVersion = applied.putVersions.find((m) => m.key.value === marker.key.value).version;
+    const record = JSON.parse(Buffer.from(marker.bytes));
+    assert.equal(record.isolatedAtStoreMs, null);
+    const stamp = writes.mock.calls[1].arguments[0];
+    assert.deepEqual(stamp.conditions, [
+      { kind: 'version', key: marker.key, expected: markerVersion }
+    ]);
+    assert.equal(stamp.mutations.length, 1);
+    assert.equal(stamp.mutations[0].key.value, marker.key.value);
+    assert.deepEqual(JSON.parse(Buffer.from(stamp.mutations[0].bytes)), {
+      ...record,
+      isolatedAtStoreMs: applied.storeNow.getTime()
+    });
     assert.ok(
       batch.conditions.some(
         (condition) =>

@@ -407,6 +407,10 @@ class provider_location_repository_t final : public location_repository_t
                    std::chrono::steady_clock::time_point::max (),
                  location_store_cancellation_t cancellation = {});
 
+    task_t<store_write_result_t> apply_write_async (const store_write_request_t &request,
+                                                    const char *operation,
+                                                    std::chrono::steady_clock::time_point deadline,
+                                                    location_store_cancellation_t cancellation);
     task_t<std::optional<store_write_applied_t>>
     reconcile_write_async (const store_write_request_t &request,
                            std::chrono::steady_clock::time_point deadline,
@@ -443,6 +447,7 @@ class provider_location_repository_t final : public location_repository_t
     static std::uint64_t read_counter (const std::vector<std::byte> &bytes, bool generation);
 
     task_t<std::uint64_t> generation_floor ();
+    static store_key_t generation_key (const store_key_t &authority, generation_kind_t kind);
 
     task_t<std::optional<std::uint64_t>> issue_generation (const store_key_t &authority,
                                                            generation_kind_t kind,
@@ -639,11 +644,47 @@ class provider_location_repository_t final : public location_repository_t
     friend std::vector<std::byte> encode_authority (const authority_snapshot_t &value,
                                                     std::string_view visible_version);
 
-    static authority_snapshot_t decode_authority (const json_t &value,
-                                                  std::string provider_version,
-                                                  std::chrono::system_clock::time_point store_now);
+    static authority_snapshot_t
+    decode_authority_metadata (const json_t &value,
+                               std::string provider_version,
+                               std::chrono::system_clock::time_point store_now);
 
     framework_exception_t authority_data_loss (const store_key_t &key, const char *reason);
+    // A changed raw version invalidates the failed decode, including a scan snapshot.
+    task_t<std::optional<std::pair<json_t, authority_snapshot_t>>>
+    checked_authority_row (const store_key_t &key,
+                           const store_found_t &row,
+                           std::optional<actor_authority_payload_t> *actor = nullptr,
+                           location_store_cancellation_t cancellation = {});
+    struct isolation_scan_t
+    {
+        store_condition_t revision;
+        std::vector<store_scan_item_t> markers;
+        std::chrono::system_clock::time_point started;
+    };
+    task_t<isolation_scan_t> scan_isolation ();
+    static store_put_t isolation_ack (const json_t &marker, const location_owner_token_t &token);
+    task_t<bool> confirm_isolation_holders (const json_t &marker, store_write_request_t &batch);
+    task_t<void> record_isolation_time (const store_key_t &key, const store_value_t &value);
+    task_t<void> finish_isolations (const isolation_scan_t &scan,
+                                    std::chrono::milliseconds lease_ttl);
+    task_t<bool> release_isolated_authority (const store_scan_item_t &item);
+    task_t<std::vector<store_scan_item_t>> isolation_rows (std::string prefix);
+    task_t<bool> prepare_isolated_release (const store_key_t &authority,
+                                           const store_found_t &raw,
+                                           store_write_request_t &batch);
+    task_t<isolation_scan_t> acknowledge_isolation (const location_owner_token_t &token,
+                                                    store_write_request_t &batch);
+    task_t<bool> guard_authorities (store_write_request_t &batch,
+                                    std::span<const aggregate_participant_t> participants = {},
+                                    const json_t *aborting = nullptr);
+    static store_key_t isolation_key (const store_key_t &authority);
+    task_t<void> require_visible (const store_key_t &key,
+                                  location_store_cancellation_t cancellation);
+    static store_put_t next_isolation_revision (const store_read_result_t &previous);
+    task_t<bool> isolate_authority (const store_key_t &key,
+                                    const store_version_t &version,
+                                    location_store_cancellation_t cancellation);
     std::pair<json_t, authority_snapshot_t>
     decode_authority_row (const store_key_t &key,
                           const store_found_t &row,

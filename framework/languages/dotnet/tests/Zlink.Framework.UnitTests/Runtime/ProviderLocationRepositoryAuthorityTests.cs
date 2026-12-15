@@ -2206,6 +2206,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [InlineData("batchBound", true)]
     [InlineData("batchFits", false)]
     [InlineData("batchFits", true)]
+    [InlineData("batchFitsOneOwner", false)]
+    [InlineData("batchBoundOneOwner", false)]
     [InlineData("memberReclaimed", false)]
     [InlineData("memberCapacityCorrupt", false)]
     public async Task EndedSpotMemberRelease(string scenario, bool inMemory)
@@ -2283,10 +2285,19 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 );
             return reserved.Reservation;
         }
+        var oneOwner = scenario is "batchFitsOneOwner" or "batchBoundOneOwner";
         var memberIds = new List<string>
         {
             (await AddMemberAsync("member-a", spotDescriptor, spotOwner)).Key.Value,
-            (await AddMemberAsync("member-b", memberDescriptor, memberOwner)).Key.Value,
+            (
+                await AddMemberAsync(
+                    "member-b",
+                    oneOwner ? spotDescriptor : memberDescriptor,
+                    oneOwner ? spotOwner : memberOwner
+                )
+            )
+                .Key
+                .Value,
         };
         var liveOwner = await ClaimAsync(repository, "member-live-owner");
         var liveDescriptor = Descriptor("target", liveOwner);
@@ -2362,12 +2373,21 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 break;
             case "batchBound":
             case "batchFits":
+            case "batchBoundOneOwner":
+            case "batchFitsOneOwner":
                 // Both backends count the Spot authority, two owner leases, and two
-                // descriptors. The provider adds four active capacity counters. The
+                // descriptors. The provider adds four active capacity counters
+                // and the domain isolation revision for all participants. The
                 // in-memory repository counts one capacity record per node.
-                var fixedKeys = inMemory ? 7 : 9;
+                // A single owner saves the second lease and Actor capacity counter.
+                var fixedKeys =
+                    inMemory ? 7
+                    : oneOwner ? 8
+                    : 10;
                 var maximumMembers = ZLinkLocationStoreLimits.MaximumUniqueKeys - fixedKeys;
-                var memberCount = scenario == "batchFits" ? maximumMembers : maximumMembers + 1;
+                var memberCount = scenario is "batchFits" or "batchFitsOneOwner"
+                    ? maximumMembers
+                    : maximumMembers + 1;
                 for (var index = 0; memberIds.Count < memberCount; index++)
                     memberIds.Add(
                         (await AddMemberAsync($"member-bulk-{index:D4}", spotDescriptor, spotOwner))
@@ -2506,7 +2526,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             );
             return;
         }
-        if (scenario is "dead" or "batchFits")
+        if (scenario is "dead" or "batchFits" or "batchFitsOneOwner")
         {
             var recreated = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
                 await repository.ReserveAsync(next)
@@ -2549,7 +2569,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             await repository.ReserveAsync(next)
         );
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
-        if (scenario == "batchBound")
+        if (scenario is "batchBound" or "batchBoundOneOwner")
             Assert.Contains(
                 "User Spot member release exceeds one Location Store batch.",
                 error.Message
@@ -3825,12 +3845,21 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 break;
         }
         Assert.Equal(republish ? 2 : 1, writes.Count);
-        Assert.Equal(transition == "Reserve" ? (userSpot ? 8 : 7) : 3, writes[0].Conditions.Count);
+        var isolation = new ZLinkStoreCondition.Missing(
+            new ZLinkStoreKey(
+                $"authority-isolation\0{(userSpot ? "spot" : "actor")}\0creation-actor"
+            )
+        );
         var requestKey = ZLinkProviderLocationRepository.CreationRequestKey(
             reservation.ReservationVersion
         );
         foreach (var write in writes)
         {
+            Assert.Contains(isolation, write.Conditions);
+            Assert.Equal(
+                transition == "Reserve" ? (userSpot ? 8 : 7) : 3,
+                write.Conditions.Count(condition => condition != isolation)
+            );
             if (transition == "Reserve")
             {
                 Assert.Contains(new ZLinkStoreCondition.Missing(requestKey), write.Conditions);
@@ -4494,8 +4523,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
 
     private static ZLinkStoreKey CounterKey(string counter, ZLinkAuthorityKey authority)
     {
-        Assert.True(ZLinkAuthorityKeyCodec.TryDecodeActor(authority, out var actorId));
-        return new($"zlink:v12:{counter}\0actor\0{actorId}");
+        if (ZLinkAuthorityKeyCodec.TryDecodeActor(authority, out var actorId))
+            return new($"zlink:v12:{counter}\0actor\0{actorId}");
+        return new($"zlink:v12:{counter}\0spot\0{ZLinkAuthorityKeyCodec.DecodeSpot(authority)}");
     }
 
     [Fact]

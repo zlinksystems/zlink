@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
-// §4.3: server-driven calls advance after admission without waiting for a request reply.
-// The scenarios own one operation, while this file owns the next-call rule.
+// §4.3 and §11.4: the scenarios own one operation and this file owns the next-call rule.
 
 #include <perf/server/server_application.hpp>
 
@@ -46,11 +45,28 @@ struct request_iteration_t
     fw::task_t<void> completed;
 };
 
-// One producer rotates over logical streams outside the Framework execution context. Each reply is observed
-// separately; the next call starts after the previous call's admission.
+template <typename TOperation>
+fw::task_t<void> request_slot (role_t &role, TOperation operation, int stream)
+{
+    while (role.measurement.can_issue ()) {
+        auto iteration = operation (stream);
+        if (!iteration)
+            break;
+        co_await iteration->completed;
+    }
+}
+
+// §11.4 uses independent slots. Other remote request cells retain §4.3 admission rotation.
 template <typename TOperation>
 void spawn_request_streams (const loops_t &loops, role_t &role, TOperation operation)
 {
+    if (role.config.scenario == "stream-clientserver-comparison" && role.config.mode == "request") {
+        for (int stream = 0; stream < *role.config.workload.logical_streams; ++stream)
+            loops->spawn (request_slot (role, operation, stream), [&role] (std::exception_ptr error) {
+                role.measurement.record_diagnostic (std::move (error));
+            });
+        return;
+    }
     loops->enter ();
     try {
         std::thread ([loops, &role, operation = std::move (operation)] () mutable {

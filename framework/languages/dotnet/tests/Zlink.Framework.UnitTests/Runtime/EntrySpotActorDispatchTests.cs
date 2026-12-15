@@ -16902,6 +16902,7 @@ public sealed partial class EntrySpotActorDispatchTests
         public Func<
             ZLinkRequestAdmission?,
             CancellationToken,
+            IReadOnlyList<Message>,
             ValueTask<IReadOnlyList<Message>>
         >? ActorRequestSubmissionHandler { get; set; }
 
@@ -17776,7 +17777,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 else if (ActorRequestSubmissionHandler is not null)
                     reply = await ActorRequestSubmissionHandler(
                         requestAdmission,
-                        cancellationToken
+                        cancellationToken,
+                        parts
                     );
                 else
                 {

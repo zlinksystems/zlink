@@ -163,6 +163,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         if (_locationRuntime is not null)
         {
             _locationRuntime.CaptureExecutions = SnapshotLocationExecutions;
+            _locationRuntime.HasPendingIsolatedCreation = keys =>
+                _state?.SpotNodes.Values.Any(node => node.HasPendingIsolatedCreation(keys)) == true;
             _locationRuntime.ExecutionsDiscarded += DiscardLocationExecutions;
             _locationRuntime.DiscardExecutionsAsync = DiscardLocationExecutionsAsync;
             _locationRuntime.DiscardExecutionFailed = error =>
@@ -1399,6 +1401,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     internal CancellationToken ShutdownToken =>
         _state?.StopTokenSource.Token ?? new CancellationToken(canceled: true);
+
+    internal void RequireStartedForCall() => _ = GetOrStartState();
 
     internal CancellationToken GetSendCancellationToken()
     {

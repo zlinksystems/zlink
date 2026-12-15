@@ -4,6 +4,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const test = require('node:test');
 const inventory = require('../../../../../runtime/conformance/location-store-provider-v1.json');
 const {
+  ZLinkLocationStoreRepository,
   ZLINK_PROVIDER_MAX_ENCODED_PAGE_BYTES,
   ZLINK_PROVIDER_MAX_KEY_BYTES,
   ZLINK_PROVIDER_MAX_PAGE_SIZE,
@@ -17,6 +18,11 @@ const {
 const {
   isIndeterminateLocationStoreFailure: isStoreFailure
 } = require('../../../packages/framework/dist/runtime/locations/location-store-failure');
+
+const { ZLinkFrameworkErrorKind } = require('../../../packages/framework/dist');
+const {
+  encodeAuthorityKey
+} = require('../../../packages/framework/dist/runtime/locations/authority-key-codec');
 
 const key = (value) => ({ value });
 const put = (name, bytes = 'value', retentionMs) => ({
@@ -154,6 +160,75 @@ function locationContract(name, fixture, { supportsResponseLoss = true } = {}) {
       if (f) await body(f, t);
     });
   }
+
+  check(
+    'authority isolation keeps the provider raw version through acknowledgment and deletion',
+    async ({ location, atStoreTime }) => {
+      const repository = new ZLinkLocationStoreRepository(location);
+      const authority = 'authority\0actor\0damaged';
+      const isolated = 'authority-isolation\0actor\0damaged';
+      const id = encodeAuthorityKey('actor', 'damaged');
+      const original = await write(location, [put(authority, '{')]);
+      assert.equal(original.kind, 'applied');
+      const readDamaged = () =>
+        assert.rejects(repository.readAuthority(id), {
+          kind: ZLinkFrameworkErrorKind.DataLost
+        });
+      await readDamaged();
+      const observation = await read(location, isolated);
+      assert.equal(observation.kind, 'found');
+      const marker = JSON.parse(Buffer.from(observation.value.bytes));
+      assert.equal(marker.brokenRawVersion, original.putVersions[0].version.value);
+      await readDamaged();
+      assert.deepEqual((await read(location, isolated)).value.version, observation.value.version);
+      let closed;
+      const host = {
+        releaseAfterMs: liveRetentionMs + expiryRetentionMs,
+        async close(keys) {
+          closed = [...keys];
+        }
+      };
+      const owner = await repository.claimOwnerLease('new', liveRetentionMs, undefined, host);
+      assert.equal(owner.kind, 'claimed');
+      assert.deepEqual(closed, [id.value]);
+      const ackKey = [
+        'authority-isolation-ack',
+        'actor',
+        'damaged',
+        marker.isolationGeneration,
+        owner.token.ownerId,
+        owner.token.leaseGeneration
+      ].join('\0');
+      const ack = await read(location, ackKey);
+      assert.equal(ack.kind, 'found');
+      assert.equal(
+        JSON.parse(Buffer.from(ack.value.bytes)).brokenRawVersion,
+        marker.brokenRawVersion
+      );
+      assert.deepEqual(
+        (await read(location, authority)).value.version,
+        original.putVersions[0].version
+      );
+      assert.ok(Number.isSafeInteger(marker.isolatedAtStoreMs));
+      for (const elapsed of [liveRetentionMs / 2, host.releaseAfterMs]) {
+        await atStoreTime(marker.isolatedAtStoreMs + elapsed, async ({ location: store }) => {
+          const current = new ZLinkLocationStoreRepository(store);
+          const renewed = await current.renewOwnerLease(
+            owner.token,
+            liveRetentionMs,
+            undefined,
+            host
+          );
+          assert.equal(renewed.kind, 'renewed');
+          const released = elapsed === host.releaseAfterMs;
+          assert.deepEqual(closed, released ? [] : [id.value]);
+          for (const key of [authority, isolated, ackKey]) {
+            assert.equal((await read(store, key)).kind, released ? 'missing' : 'found');
+          }
+        });
+      }
+    }
+  );
 
   // Location SPI §3 and conformance cases spi.exact-read-observation through spi.expired-and-durable.
   check('spi.exact-read-observation', async ({ location }) => {

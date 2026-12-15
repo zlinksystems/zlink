@@ -137,7 +137,17 @@ final class ZLinkProviderAuthorityRepositoryTest {
         var before = storedValue(provider, key);
         provider.writes.clear();
         assertUnreadable(id, repository.read(authorityKey, () -> false));
-        assertEquals(1, provider.writes.size(), "isolate the unreadable version in one batch");
+        assertEquals(2, provider.writes.size(), "isolate once, then record the commit time");
+        var stamp = provider.writes.getLast();
+        assertEquals(1, stamp.conditions().size());
+        assertEquals(1, stamp.mutations().size());
+        var marker = ZLinkOpaqueRecordKey.of("authority-isolation", "actor", id);
+        assertEquals(
+                marker,
+                assertInstanceOf(ZLinkStoreVersionCondition.class, stamp.conditions().getFirst())
+                        .key());
+        assertEquals(
+                marker, assertInstanceOf(ZLinkStorePut.class, stamp.mutations().getFirst()).key());
         var batch = provider.writes.getFirst();
         var expected = new ZLinkStoreVersionCondition(key, before.version());
         assertTrue(batch.conditions().contains(expected));

@@ -6,10 +6,12 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Function;
 
 /** Framework-private repository for decoded location and relocation state. */
 public interface ZLinkLocationRepository {
@@ -64,6 +66,19 @@ public interface ZLinkLocationRepository {
 
     CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease(String ownerId, Duration leaseTtl);
 
+    /** A host acknowledges isolated IDs only after its local executions have stopped. */
+    default CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease(
+            String ownerId,
+            Duration leaseTtl,
+            Function<Set<String>, CompletionStage<Void>> discard) {
+        return claimOwnerLease(ownerId, leaseTtl);
+    }
+
+    default CompletionStage<ZLinkOwnerLeaseReadResult> confirmOwnerLease(
+            String ownerId, Function<Set<String>, CompletionStage<Void>> discard) {
+        return readOwnerLease(ownerId);
+    }
+
     CompletionStage<ZLinkOwnerLeaseReadResult> readOwnerLease(String ownerId);
 
     default CompletionStage<ZLinkOwnerLeaseReadResult> readOwnerLease(
@@ -76,6 +91,19 @@ public interface ZLinkLocationRepository {
 
     CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
             ZLinkLocationOwnerToken token, Duration leaseTtl);
+
+    /** A host acknowledges isolated IDs only after its local executions have stopped. */
+    default CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
+            ZLinkLocationOwnerToken token,
+            Duration leaseTtl,
+            Function<Set<String>, CompletionStage<Void>> discard) {
+        return renewOwnerLease(token, leaseTtl);
+    }
+
+    default CompletionStage<Boolean> cleanupIsolation(
+            String key, Duration minimumAge, ZLinkStoreCancellation cancellation) {
+        return java.util.concurrent.CompletableFuture.completedFuture(false);
+    }
 
     CompletionStage<ZLinkOwnerLeaseReleaseResult> releaseOwnerLease(ZLinkLocationOwnerToken token);
 

@@ -1,3 +1,4 @@
+import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { currentZLinkActorExecution } from '../actors/actor-execution-context';
 import { inspectRuntime } from '../internal-observation';
@@ -507,25 +508,30 @@ export class DefaultZLinkSpotManager {
             return actorId === undefined ? activation.spot : actorOwner(actorId);
           }
         );
-        lifecycle?.bindSpotExecution(activation.meshName, activation.spotId, activation.spot);
         const steadyReady = () =>
           !activation.executionBarrier.isSealed && !activation.serialExecutor.isPreparing;
-        lifecycle?.trackExecution(activation.spot, steadyReady, (error) => {
-          if (!steadyReady()) return;
-          activation.executionBarrier.discard();
-          activation.serialExecutor.discardPendingApplication(error);
-          activation.discardLocalMembers((actor) => lifecycle.discardSteadyExecution(actor));
-          this.activations.finishClose(activation.meshName, activation.spotId);
-          activation.serial.closeAdmission();
-          const disposal = activation.serial.whenIdle().then(async () => {
-            // An already submitted Join can commit while the discard closes admission.
+        lifecycle?.trackExecution(
+          activation.spot,
+          steadyReady,
+          (error) => {
+            if (!steadyReady()) return;
+            activation.executionBarrier.discard();
+            activation.serialExecutor.discardPendingApplication(error);
             activation.discardLocalMembers((actor) => lifecycle.discardSteadyExecution(actor));
-            await this.activationLifecycle.discard(activation);
-          });
-          this.trackDiscardDisposal(activation.meshName, disposal);
-          this.options.detachedTaskRunner.runDetached('Discard Spot execution', () => disposal);
-          return disposal;
-        });
+            this.activations.finishClose(activation.meshName, activation.spotId);
+            activation.serial.closeAdmission();
+            const disposal = activation.serial.whenIdle().then(async () => {
+              // An already submitted Join can commit while the discard closes admission.
+              activation.discardLocalMembers((actor) => lifecycle.discardSteadyExecution(actor));
+              await this.activationLifecycle.discard(activation);
+            });
+            this.trackDiscardDisposal(activation.meshName, disposal);
+            this.options.detachedTaskRunner.runDetached('Discard Spot execution', () => disposal);
+            return disposal;
+          },
+          encodeAuthorityKey('user_spot', String(activation.spotId))
+        );
+        lifecycle?.bindSpotExecution(activation.meshName, activation.spotId, activation.spot);
         const published = this.activations.register(activation);
         this.scheduleIdleSweep();
         if (published?.domain.kind === 'user') await published.serialExecutor.finishPreparation();

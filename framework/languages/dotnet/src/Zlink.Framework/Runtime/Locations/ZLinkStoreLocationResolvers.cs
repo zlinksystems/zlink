@@ -265,6 +265,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         Func<ZLinkSpotLocationKey, TState, ValueTask<TResult>> onCacheMiss
     )
     {
+        _runtime?.EnsureAuthorityAvailable(ZLinkAuthorityKeyKind.Spot, key.SpotId);
         var cached = await TryGetCachedAsync(_spotRoutes, key).ConfigureAwait(false);
         if (cached.Row is not { } row)
             return await onCacheMiss(key, state).ConfigureAwait(false);
@@ -400,6 +401,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         ZLinkLocationResolutionKind Kind
     )> ResolveActorRowCoreAsync(ZLinkActorLocationKey key, CancellationToken cancellationToken)
     {
+        _runtime?.EnsureAuthorityAvailable(ZLinkAuthorityKeyKind.Actor, key.ActorId);
         var cached = await TryGetCachedAsync(_actorRoutes, key).ConfigureAwait(false);
         if (cached.Found)
             return (cached.Row, true, ZLinkLocationResolutionKind.Ready);
@@ -543,6 +545,8 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
 
     internal ValueTask ObserveAuthorityAsync(ZLinkAuthorityKey key, string? storeVersion = null)
     {
+        if (storeVersion is null && ZLinkAuthorityKeyCodec.TryDecodeActor(key, out var actorId))
+            return InvalidateActorRouteAsync(new(actorId));
         if (!ZLinkAuthorityKeyCodec.TryDecodeSpot(key, out var spotId))
             return ValueTask.CompletedTask;
         var spotKey = new ZLinkSpotLocationKey(spotId);

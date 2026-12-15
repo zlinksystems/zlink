@@ -952,9 +952,9 @@ TEST_P (EndedSpotMemberReleaseTest, ReleasesOnlyEndedOwnerMembers)
       scenario == "memberOnlyAggregatePrepared" || scenario == "memberOnlyAggregateReplaced";
     const bool aggregate_race = scenario == "memberAggregatePrepared" || member_only_race;
     const bool separate_aggregate_spot = scenario == "aggregate" || member_only_race;
-    // The provider batch shares four authority, owner and descriptor keys and
-    // three active counters. Each member adds its authority key.
-    const auto shared_keys = use_provider ? 7u : 5u;
+    // Four authority, owner and descriptor keys, three active counters and
+    // one isolation revision. Each additional member contributes one authority.
+    const auto shared_keys = use_provider ? 8u : 5u;
     const auto fitting_members = location_store_limits::write_keys - shared_keys;
     const std::size_t members_wanted = scenario == "batchFits"    ? fitting_members
                                        : scenario == "batchBound" ? fitting_members + 1u

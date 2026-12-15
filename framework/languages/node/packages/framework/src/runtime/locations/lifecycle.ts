@@ -90,10 +90,15 @@ export class ZLinkLocationLifecycle {
   trackExecution(
     owner: object,
     steadyReady: () => boolean,
-    discard: (error: unknown) => void | Promise<void>
+    discard: (error: unknown) => void | Promise<void>,
+    key?: ZLinkAuthorityKey
   ): void {
-    this.runtime.trackExecution?.(owner, steadyReady, discard, (reference) =>
-      this.captureRecovery(reference)
+    this.runtime.trackExecution?.(
+      owner,
+      steadyReady,
+      discard,
+      (reference) => this.captureRecovery(reference),
+      key
     );
   }
 

@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.locations;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -11,18 +12,26 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.locationprovider.ZLinkStorePut;
+import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
+import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewed;
+import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -31,6 +40,117 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 final class ZLinkLocationRuntimeAdmissionRecoveryTest {
+    @Test
+    void renewalAcknowledgesOnlyAfterIsolatedExecutionCleanup() throws Exception {
+        var clock = new ZLinkOwnerLeaseOutageRecoveryTest.MutableClock();
+        var store = new ZLinkInMemoryProviderLocationStore(clock);
+        var repository = new ZLinkProviderLocationRepository(store);
+        var started = new CompletableFuture<Void>();
+        var stopped = new CompletableFuture<Void>();
+        var key = ZLinkAuthorityKeyCodec.actor("isolated");
+        var ack = new ZLinkStoreScanRequest("authority-isolation-ack\0actor\0isolated\0", null, 2);
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(repository),
+                        "isolation-host",
+                        Duration.ofSeconds(30),
+                        Duration.ofSeconds(5),
+                        Duration.ofSeconds(3),
+                        Duration.ofSeconds(5),
+                        System::nanoTime,
+                        new ZLinkLocationFirstHeartbeatTest.RecordingScheduler())) {
+            runtime.start(RoutingId.from("node")).toCompletableFuture().join();
+            var old =
+                    runtime.executionAsync(
+                            () -> key,
+                            () -> true,
+                            ignored -> CompletableFuture.completedFuture(null),
+                            () -> null,
+                            () -> {
+                                started.complete(null);
+                                return stopped;
+                            });
+            old.ready().toCompletableFuture().join();
+            var other =
+                    runtime.execution(
+                            ZLinkAuthorityKeyCodec.actor("healthy"),
+                            () -> true,
+                            ignored -> CompletableFuture.completedFuture(null),
+                            () -> null,
+                            () -> {});
+            other.ready().toCompletableFuture().join();
+            store.write(
+                            new ZLinkStoreWriteRequest(
+                                    List.of(),
+                                    List.of(
+                                            new ZLinkStorePut(
+                                                    ZLinkAuthorityKeyCodec.storeKey(key),
+                                                    new byte[] {'{'},
+                                                    null))),
+                            () -> false)
+                    .toCompletableFuture()
+                    .join();
+            var rejected =
+                    assertThrows(
+                            java.util.concurrent.CompletionException.class,
+                            () -> repository.read(key, () -> false).toCompletableFuture().join());
+            assertEquals(
+                    ZLinkFrameworkErrorKind.DATA_LOST,
+                    assertInstanceOf(ZLinkFrameworkException.class, rejected.getCause()).kind());
+
+            var renewal = runtime.renewOwnerLeaseOnce().toCompletableFuture();
+            started.get(3, TimeUnit.SECONDS);
+            assertFalse(renewal.isDone());
+            assertTrue(
+                    assertInstanceOf(
+                                    ZLinkStoreScanPageResult.class,
+                                    store.scan(ack, () -> false).toCompletableFuture().join())
+                            .value()
+                            .items()
+                            .isEmpty());
+            other.check(true);
+            assertThrows(ZLinkFrameworkException.class, () -> old.check(true));
+            stopped.complete(null);
+            assertTrue(renewal.get(3, TimeUnit.SECONDS));
+            assertEquals(
+                    1,
+                    assertInstanceOf(
+                                    ZLinkStoreScanPageResult.class,
+                                    store.scan(ack, () -> false).toCompletableFuture().join())
+                            .value()
+                            .items()
+                            .size());
+            assertThrows(ZLinkFrameworkException.class, () -> old.check(true));
+            other.check(true);
+            clock.now = clock.now.plusSeconds(20);
+            assertTrue(runtime.renewOwnerLeaseOnce().toCompletableFuture().join());
+            assertInstanceOf(
+                    systems.zlink.framework.locationprovider.ZLinkStoreReadFound.class,
+                    store.read(ZLinkAuthorityKeyCodec.storeKey(key), () -> false)
+                            .toCompletableFuture()
+                            .join());
+            clock.now = clock.now.plusSeconds(15);
+            assertTrue(runtime.renewOwnerLeaseOnce().toCompletableFuture().join());
+            assertInstanceOf(
+                    systems.zlink.framework.locationprovider.ZLinkStoreReadMissing.class,
+                    store.read(ZLinkAuthorityKeyCodec.storeKey(key), () -> false)
+                            .toCompletableFuture()
+                            .join());
+            assertThrows(ZLinkFrameworkException.class, () -> old.check(true));
+            var next =
+                    runtime.execution(
+                            key,
+                            () -> true,
+                            ignored -> CompletableFuture.completedFuture(null),
+                            () -> null,
+                            () -> {});
+            next.ready().toCompletableFuture().join();
+            next.check(true);
+        } finally {
+            stopped.complete(null);
+        }
+    }
+
     @Test
     void stopCancelsRecoveryPublicationAndLateStoreCompletionDoesNotContinue() throws Exception {
         var store = new ZLinkInMemoryLocationStore(Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));

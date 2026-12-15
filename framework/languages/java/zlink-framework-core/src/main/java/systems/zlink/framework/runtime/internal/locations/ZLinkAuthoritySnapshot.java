@@ -99,22 +99,27 @@ public record ZLinkAuthoritySnapshot(
             ZLinkServiceAuthorityPayloadCodec.SpotAuthority spot) {
         public static DecodedAuthority read(
                 byte[] payload, ZLinkPlacementObjectKind kind, String key) {
+            var decoded = decode(payload, kind);
+            if (decoded == null) throw unreadable(key, null);
+            return decoded;
+        }
+
+        static DecodedAuthority decode(byte[] payload, ZLinkPlacementObjectKind kind) {
             if (kind == ZLinkPlacementObjectKind.ACTOR) {
-                var actor =
-                        new ZLinkActorAuthorityPayloadCodec()
-                                .decode(payload)
-                                .orElseThrow(() -> unreadable(key, null));
-                return new DecodedAuthority(actor, null);
+                var actor = new ZLinkActorAuthorityPayloadCodec().decode(payload).orElse(null);
+                return actor == null ? null : new DecodedAuthority(actor, null);
             }
-            var spot =
-                    new ZLinkServiceAuthorityPayloadCodec()
-                            .decode(payload)
-                            .orElseThrow(() -> unreadable(key, null));
-            return new DecodedAuthority(null, spot);
+            var spot = new ZLinkServiceAuthorityPayloadCodec().decode(payload).orElse(null);
+            return spot == null ? null : new DecodedAuthority(null, spot);
         }
     }
 
     static ZLinkFrameworkException unreadable(String authorityKey, Throwable cause) {
+        return new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DATA_LOST, reportUnreadable(authorityKey, cause), cause);
+    }
+
+    static String reportUnreadable(String authorityKey, Throwable cause) {
         var identity = ZLinkAuthorityKeyCodec.decode(authorityKey);
         ZLinkStoreKey storeKey = ZLinkAuthorityKeyCodec.storeKey(authorityKey);
         String message =
@@ -130,7 +135,7 @@ public record ZLinkAuthoritySnapshot(
                 Level.SEVERE,
                 () -> message,
                 cause);
-        return new ZLinkFrameworkException(ZLinkFrameworkErrorKind.DATA_LOST, message, cause);
+        return message;
     }
 
     @Override

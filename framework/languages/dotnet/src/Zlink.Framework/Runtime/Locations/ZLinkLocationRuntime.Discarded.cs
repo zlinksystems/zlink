@@ -17,6 +17,69 @@ internal sealed partial class ZLinkLocationRuntime
     internal Action<Exception>? DiscardExecutionFailed { get; set; }
 
     private readonly Dictionary<object, DiscardedExecution> _discardedExecutions = [];
+    private volatile ZLinkProviderLocationRepository.IsolationScan? _isolatedAuthorities;
+    internal Func<IReadOnlySet<ZLinkAuthorityKey>, bool>? HasPendingIsolatedCreation { get; set; }
+
+    internal void EnsureAuthorityAvailable(ZLinkAuthorityKeyKind kind, string id)
+    {
+        if (_isolatedAuthorities is not { } isolated)
+            return;
+        var key =
+            kind == ZLinkAuthorityKeyKind.Actor
+                ? ZLinkAuthorityKeyCodec.EncodeActor(id)
+                : ZLinkAuthorityKeyCodec.EncodeSpot(id);
+        if (isolated.Keys.Contains(key))
+            throw ZLinkLocationStoreFailure.IsolatedAuthority(key);
+    }
+
+    private static ZLinkAuthorityKey? ExecutionAuthority(object execution) =>
+        execution switch
+        {
+            ZLinkActorRuntimeState actor => ZLinkActorAuthorityPayloadCodec.AuthorityKey(
+                actor.ActorId
+            ),
+            ZLinkSpotActivation spot when spot.SpotKind != ZLinkSpotKind.Entry =>
+                ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spot.SpotId),
+            _ => null,
+        };
+
+    private bool IsIsolated(object execution) =>
+        _isolatedAuthorities is { } isolated
+        && ExecutionAuthority(execution) is { } key
+        && isolated.Keys.Contains(key);
+
+    // Publish the admission decision on the state lane, then await local disposal outside it.
+    // An earlier heartbeat may already have fenced an execution whose disposal is still running.
+    private async ValueTask CloseIsolatedExecutionsAsync(
+        ZLinkProviderLocationRepository.IsolationScan scan,
+        CancellationToken cancellationToken
+    )
+    {
+        var keys = scan.Keys;
+        if (keys.Count == 0 && _isolatedAuthorities is null)
+            return;
+        var completions = await _lane
+            .RunAsync(() =>
+            {
+                _isolatedAuthorities = keys.Count == 0 ? null : scan;
+                if (keys.Count != 0 && CaptureExecutions is { } capture)
+                    DiscardExecutionsOnLane(capture().Where(IsIsolated).ToHashSet());
+                return _discardedExecutions
+                    .Values.Where(item => item.Key is { } key && keys.Contains(key))
+                    .Select(item => item.LocalCompletion)
+                    .ToArray();
+            })
+            .ConfigureAwait(false);
+        await Task.WhenAll(completions).WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (_store.AuthorityObservedAsync is { } observe)
+            foreach (var key in keys)
+                await observe(key, null).ConfigureAwait(false);
+        if (keys.Count != 0 && HasPendingIsolatedCreation?.Invoke(keys) == true)
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                "An isolated Spot still has a creation or relocation in progress."
+            );
+    }
 
     private sealed record DiscardedExecution(
         ZLinkAuthorityKey? Key,
@@ -49,15 +112,7 @@ internal sealed partial class ZLinkLocationRuntime
         (
             execution,
             (execution as ZLinkActorRuntimeState)?.Activation,
-            execution switch
-            {
-                ZLinkActorRuntimeState actor => ZLinkActorAuthorityPayloadCodec.AuthorityKey(
-                    actor.ActorId
-                ),
-                ZLinkSpotActivation spot when spot.SpotKind != ZLinkSpotKind.Entry =>
-                    ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spot.SpotId),
-                _ => (ZLinkAuthorityKey?)null,
-            },
+            ExecutionAuthority(execution),
             ReadPreservedAuthorityAsync?.Invoke(execution).AsTask()
                 ?? Task.FromResult<ZLinkAuthoritySnapshot?>(null)
         );
@@ -182,7 +237,8 @@ internal sealed partial class ZLinkLocationRuntime
             try
             {
                 if (
-                    snapshot is not null
+                    !IsIsolated(execution)
+                    && snapshot is not null
                     && discarded.Key is { } key
                     && !await _store
                         .CleanupDiscardedAuthorityAsync(

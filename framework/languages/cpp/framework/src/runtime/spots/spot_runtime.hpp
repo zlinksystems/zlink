@@ -1416,7 +1416,8 @@ class spot_node_runtime_t
     void bind_location_lifecycle (runtime::location_lifecycle_t &lifecycle);
     void resume_location_execution ();
     task_t<void> request_location_execution_discard (
-      runtime::serial_execution_queue_t::execution_admission_t allowed);
+      runtime::serial_execution_queue_t::execution_admission_t allowed,
+      isolated_authorities_t isolated = {});
     void observe_location_authority (authority_key_t key,
                                      authority_snapshot_t snapshot,
                                      std::string expected_owner);

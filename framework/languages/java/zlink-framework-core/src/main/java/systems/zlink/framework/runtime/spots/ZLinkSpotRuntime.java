@@ -5907,9 +5907,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Execution execution(
             DefaultInstanceSpotContext context) {
         if (userSpotLocationRuntime == null) return null;
-        return userSpotLocationRuntime.execution(
-                systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(
-                        context.spotId()),
+        return userSpotLocationRuntime.executionAsync(
+                () ->
+                        systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(
+                                context.spotId()),
                 context.ownerQueue()::steady,
                 snapshot ->
                         context.ownerQueue()
@@ -5920,12 +5921,17 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         }),
                 () -> null,
                 () -> {
-                    context.ownerQueue().discardApplications();
-                    ZLinkInstanceSpotActivation activation =
-                            instanceSpotActivations.get(context.spotId());
-                    if (activation != null && activation.context == context)
-                        discardInstanceSpotActivation(activation);
-                    else context.closeResourcesAsync();
+                    context.sealTimerAdmission();
+                    return context.ownerQueue()
+                            .discardApplications()
+                            .thenCompose(
+                                    ignored -> {
+                                        ZLinkInstanceSpotActivation activation =
+                                                instanceSpotActivations.get(context.spotId());
+                                        if (activation != null && activation.context == context)
+                                            return discardInstanceSpotActivation(activation);
+                                        return context.closeResourcesAsync();
+                                    });
                 });
     }
 

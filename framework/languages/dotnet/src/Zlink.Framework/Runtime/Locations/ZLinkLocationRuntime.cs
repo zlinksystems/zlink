@@ -150,6 +150,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         _store = store;
         _time = timeProvider ?? TimeProvider.System;
         _metricScopes = metricScopes ?? [];
+        if (store is ZLinkProviderLocationRepository provider)
+            provider.CloseIsolatedExecutionsAsync = CloseIsolatedExecutionsAsync;
     }
 
     /// <summary>Stable owner id for the current runtime generation. Each
@@ -251,6 +253,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
 
     internal ZLinkObjectExecutionStatus GetExecutionStatus(object? execution)
     {
+        if (execution is not null && IsIsolated(execution))
+            return ZLinkObjectExecutionStatus.OwnershipLost;
         if (execution is ZLinkEntrySpotActivation)
         {
             var remaining = OwnerAdmissionRemaining();
@@ -1178,6 +1182,17 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         );
 
         await CleanupDiscardedExecutionsAsync(cancellationToken).ConfigureAwait(false);
+        if (
+            _isolatedAuthorities is { } isolated
+            && _store is ZLinkProviderLocationRepository provider
+        )
+            await provider
+                .ReleaseIsolatedAuthoritiesAsync(
+                    isolated,
+                    _options.OwnerLeaseRenewInterval + _options.OwnerLeaseTtl,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
         OwnerLeaseRenewed?.Invoke(
             new ZLinkOwnerLeaseRenewal(result.LeaseExpiresAt, result.StoreNow)
         );
@@ -1301,7 +1316,15 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             .AsTask()
             .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
-        if (owner is ZLinkOwnerLeaseReadResult.Found found)
+        if (
+            owner is ZLinkOwnerLeaseReadResult.Found found
+            && (
+                _store is not ZLinkProviderLocationRepository provider
+                || await provider
+                    .ConfirmIsolationAsync(found.Token, cancellationToken)
+                    .ConfigureAwait(false)
+            )
+        )
             return await InstallConfirmedClaimAsync(
                     found.Token,
                     found.LeaseExpiresAt,

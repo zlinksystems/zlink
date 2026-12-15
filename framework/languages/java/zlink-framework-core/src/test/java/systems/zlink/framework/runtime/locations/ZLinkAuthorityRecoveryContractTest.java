@@ -497,7 +497,12 @@ final class ZLinkAuthorityRecoveryContractTest {
         if (provider) {
             assertEquals(1, f.probe.writes.size());
             var batch = f.probe.writes.getFirst();
-            assertEquals(3, batch.conditions().size());
+            assertTrue(
+                    batch.conditions()
+                            .contains(
+                                    new ZLinkStoreMissingCondition(
+                                            new ZLinkStoreKey("authority-isolation\0actor\0a"))));
+            assertEquals(4, batch.conditions().size());
             var authorityKey = ZLinkProviderAuthorityRepositoryTestAccess.authorityKey(key);
             var capacityKey =
                     new ZLinkStoreKey(

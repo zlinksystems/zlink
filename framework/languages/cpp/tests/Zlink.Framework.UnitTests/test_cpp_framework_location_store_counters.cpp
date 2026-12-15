@@ -14,6 +14,9 @@
 #if defined(ZLINK_TEST_LOCATION_COUNTERS_ETCD)
 #include <zlink/locations/etcd.hpp>
 #endif
+#if defined(ZLINK_TEST_LOCATION_COUNTERS_POSTGRESQL)
+#include "../../extensions/framework-locations-postgresql/tests/postgresql_test_database.hpp"
+#endif
 
 #include <array>
 #include <barrier>
@@ -24,6 +27,8 @@
 #include <thread>
 #include <variant>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 namespace
 {
@@ -36,6 +41,7 @@ enum class provider_t
 {
     memory,
     redis,
+    postgresql,
     etcd
 };
 
@@ -62,6 +68,16 @@ class LocationStoreCounters : public testing::TestWithParam<provider_t>
                 }
 #endif
                 GTEST_SKIP () << "Set ZLINK_REDIS_TEST_ENDPOINT with Redis support enabled";
+            case provider_t::postgresql:
+#if defined(ZLINK_TEST_LOCATION_COUNTERS_POSTGRESQL)
+                if (const auto *connection = test::postgresql_test::test_connection_string ()) {
+                    database = std::make_unique<test::postgresql_test::database_t> (connection);
+                    store =
+                      std::make_unique<postgresql::postgresql_location_store_t> (database->options);
+                    return;
+                }
+#endif
+                GTEST_SKIP () << "Set ZLINK_POSTGRESQL_CONNECTION_STRING";
             case provider_t::etcd:
 #if defined(ZLINK_TEST_LOCATION_COUNTERS_ETCD)
                 if (const auto *endpoint = std::getenv ("ZLINK_ETCD_ENDPOINTS");
@@ -101,11 +117,55 @@ class LocationStoreCounters : public testing::TestWithParam<provider_t>
           write ({{}, {store_put_t{key, bytes (value), std::nullopt}}})));
     }
 
+#if defined(ZLINK_TEST_LOCATION_COUNTERS_POSTGRESQL)
+    std::unique_ptr<test::postgresql_test::database_t> database;
+#endif
     std::unique_ptr<location_store_t> store;
     const std::string prefix =
       "cpp-counters/"
       + std::to_string (std::chrono::steady_clock::now ().time_since_epoch ().count ()) + "/";
 };
+
+TEST_P (LocationStoreCounters, AuthorityIsolationPreservesRawVersionAndFencesRenewal)
+{
+    fwruntime::provider_location_repository_t repository (*store);
+    const auto id = prefix + "broken";
+    const auto authority = fwruntime::actor_authority_key (id);
+    const auto suffix = std::string (1, '\0') + "actor" + '\0' + id;
+    const store_key_t raw{"authority" + suffix};
+    const store_key_t marker{"authority-isolation" + suffix};
+    const auto claimed = repository.claim_owner_lease (id, 30s).result ().value ();
+    const auto token = std::get<owner_lease_claimed_t> (claimed).token;
+    put (raw, "{");
+    const auto version = std::get<store_found_t> (read (raw)).value.version;
+    const auto failed = repository.read_authority (authority).result ();
+    ASSERT_FALSE (failed);
+    EXPECT_EQ (failed.error_kind (), framework_error_kind_t::data_lost);
+    const auto isolated = std::get<store_found_t> (read (marker)).value;
+    EXPECT_EQ (std::get<store_found_t> (read (raw)).value.version.value, version.value);
+    ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
+      repository.renew_owner_lease (token, 30s).result ().value ()));
+    const auto acks =
+      store->scan ({"authority-isolation-ack" + suffix + '\0', {}, 10}).result ().value ();
+    ASSERT_EQ (std::get<store_scan_page_t> (acks).items.size (), 1u);
+    const auto &ack = std::get<store_scan_page_t> (acks).items.front ();
+    EXPECT_EQ (std::get<store_found_t> (read (marker)).value.version.value, isolated.version.value);
+    EXPECT_EQ (std::get<store_found_t> (read (raw)).value.bytes, bytes ("{"));
+    EXPECT_TRUE (std::holds_alternative<store_write_conflict_t> (
+      write ({{store_missing_condition_t{marker}, store_version_condition_t{raw, version}},
+              {store_delete_t{raw}}})));
+    // Age only the fixture's isolation time. The actual heartbeat must close the marker.
+    auto record = nlohmann::ordered_json::parse (isolated.bytes);
+    ASSERT_TRUE (record.at ("isolatedAtStoreMs").is_number_integer ());
+    record["isolatedAtStoreMs"] = 0;
+    put (marker, record.dump ());
+    ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
+      repository.renew_owner_lease (token, 30s).result ().value ()));
+    EXPECT_TRUE (std::holds_alternative<store_missing_t> (read (raw)));
+    EXPECT_TRUE (std::holds_alternative<store_missing_t> (read (marker)));
+    EXPECT_TRUE (std::holds_alternative<store_missing_t> (read (ack.key)));
+    ASSERT_TRUE (repository.release_owner_lease (token).result ());
+}
 
 TEST_P (LocationStoreCounters, SumAtMostIncludesMissingKeysAndUsesExactArithmetic)
 {
@@ -331,6 +391,11 @@ TEST_P (LocationStoreCounters, ReserveStoresOneMiBCreationRequestRecord)
 }
 
 INSTANTIATE_TEST_SUITE_P (InMemory, LocationStoreCounters, testing::Values (provider_t::memory));
+#if defined(ZLINK_TEST_LOCATION_COUNTERS_POSTGRESQL)
+INSTANTIATE_TEST_SUITE_P (PostgreSQL,
+                          LocationStoreCounters,
+                          testing::Values (provider_t::postgresql));
+#endif
 #if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
 INSTANTIATE_TEST_SUITE_P (Redis, LocationStoreCounters, testing::Values (provider_t::redis));
 #endif

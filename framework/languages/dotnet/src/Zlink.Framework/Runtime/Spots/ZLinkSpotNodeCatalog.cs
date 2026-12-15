@@ -85,6 +85,18 @@ internal sealed class ZLinkSpotNodeCatalog(
     public IReadOnlyCollection<ZLinkSpotActivation> Spots =>
         AwaitStateLane(SnapshotActivationsAsync());
 
+    internal bool HasPendingIsolatedCreation(IReadOnlySet<ZLinkAuthorityKey> keys) =>
+        AwaitStateLane(
+            _lane.RunAsync(() =>
+                _pending
+                    .Keys.Concat(_preparedSpotTypes.Keys)
+                    .Any(id => keys.Contains(ZLinkAuthorityKeyCodec.EncodeSpot(id.Value)))
+                || _closes.Keys.Any(pair =>
+                    keys.Contains(ZLinkAuthorityKeyCodec.EncodeSpot(pair.SpotId))
+                )
+            )
+        );
+
     /// <summary>Spots activated on this MeshNode, counted without copying the catalog.</summary>
     internal int ActiveSpotCount => AwaitStateLane(_lane.RunAsync(() => _spots.Count));
 
@@ -812,6 +824,7 @@ internal sealed class ZLinkSpotNodeCatalog(
             {
                 EnsureSpotTypeRegisteredLocked(spotType);
                 EnsureCreationAdmissionOpenLocked();
+                lifecycle?.EnsureSpotAvailable(requestedSpotId);
                 ThrowIfClosingLocked(requestedSpotId);
 
                 if (_spots.TryGetValue(requestedSpotId, out var existing))
@@ -1000,6 +1013,7 @@ internal sealed class ZLinkSpotNodeCatalog(
             {
                 EnsureSpotTypeRegisteredLocked(spotType);
                 EnsureCreationAdmissionOpenLocked();
+                lifecycle?.EnsureSpotAvailable(requestedSpotId);
                 if (_spots.TryGetValue(requestedSpotId, out var existing))
                 {
                     ThrowIfClosingLocked(requestedSpotId);
@@ -1123,6 +1137,7 @@ internal sealed class ZLinkSpotNodeCatalog(
             .RunAsync(() =>
             {
                 EnsureCreationAdmissionOpenLocked();
+                lifecycle?.EnsureSpotAvailable(requestedSpotId);
                 ThrowIfClosingLocked(requestedSpotId);
                 if (_spots.TryGetValue(requestedSpotId, out var existing))
                 {
@@ -1825,6 +1840,7 @@ internal sealed class ZLinkSpotNodeCatalog(
     private void PublishActivationLocked(ZLinkSpotActivation activation)
     {
         lifecycle?.EnsureOwnerAdmissionOpen();
+        lifecycle?.EnsureSpotAvailable(activation.SpotId);
         // Ready includes the Location Store commit. Until publication the existing
         // Spot ingress queue owns multicast payloads without running handlers.
         activation.AttachNativeDispatch();
@@ -2138,7 +2154,10 @@ internal sealed class ZLinkSpotNodeCatalog(
                             _lane.RunAsync(async () =>
                             {
                                 if (outcome.Successor is { } successor)
+                                {
+                                    lifecycle?.EnsureSpotAvailable(successor.SpotId);
                                     _spots[activation.RuntimeSpotId] = successor;
+                                }
                                 await ZLinkRuntimeTaskRunner
                                     .WithoutExecutionContextFlow(completeSuccessor)
                                     .ConfigureAwait(false);

@@ -439,11 +439,23 @@ test('an obsolete .NET authority marker reports DataLost and retains the row', a
     aggregateParticipantIndex: 0
   }]]);
   const before = await snapshot(store);
+  const original = await store.read({ value: authority });
   await assert.rejects(repository.readAuthority(encodeAuthorityKey('actor', 'dotnet')), {
     kind: framework.ZLinkFrameworkErrorKind.DataLost,
     message: /dotnet.*unreadable/
   });
-  assert.deepEqual(await snapshot(store), before);
+  const {
+    ['authority-isolation\0actor\0dotnet']: isolation,
+    ['authority-isolation-revision']: revision,
+    ...preserved
+  } = await snapshot(store);
+  assert.deepEqual(preserved, before);
+  assert.deepEqual((await store.read({ value: authority })).value.version, original.value.version);
+  const marker = JSON.parse(isolation);
+  assert.equal(marker.brokenRawVersion, original.value.version.value);
+  assert.equal(marker.kind, 'actor');
+  assert.equal(marker.id, 'dotnet');
+  assert.deepEqual(JSON.parse(revision), { recordVersion: 1, revision: '1' });
 });
 
 test('startup settles other participants and preserves a corrupt committed participant', async (t) => {

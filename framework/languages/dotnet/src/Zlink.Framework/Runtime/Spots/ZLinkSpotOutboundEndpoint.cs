@@ -43,6 +43,9 @@ internal sealed class ZLinkSpotOutboundEndpoint(
     internal bool IsClientServerClientChannel(string channelName) =>
         runtime.IsClientServerClientChannel(channelName);
 
+    internal void ClaimRequestSubmission(ref ZLinkCallSubmissionGate submission) =>
+        submission.ClaimRequest(runtime);
+
     public async ValueTask<ZLinkBackendRouteReceived> RequestToChannelAsync(
         string channelName,
         IReadOnlyList<Message> parts,

@@ -39,4 +39,10 @@ public final class ZLinkServiceOperationRegistryTestAccess {
     public static boolean maintenanceStarted(ZLinkServiceOperationRegistry registry) {
         return registry.maintenance != null;
     }
+
+    public static boolean deadlineVisitPosted(ZLinkServiceOperationRegistry registry) {
+        // With an entry pending, the worker parks indefinitely only after posting its visit.
+        return registry.maintenanceTickForTest() < 0
+                && registry.maintenance.getState() == Thread.State.WAITING;
+    }
 }

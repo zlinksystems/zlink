@@ -579,7 +579,6 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
   private trackExecution(state: ZLinkActorRuntimeState): void {
     const actor = state.actor;
     if (actor === undefined) return;
-    this.options.locationLifecycle?.bindActorExecution(state.actorId, actor);
     this.options.locationLifecycle?.trackExecution(
       actor,
       () => state.isSteadyReady && !this.relocationStaged.has(state.actorId),
@@ -618,8 +617,10 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         })();
         this.detachedTaskRunner.runDetached('Discard Actor execution', () => disposal);
         return disposal;
-      }
+      },
+      encodeAuthorityKey('actor', state.actorId)
     );
+    this.options.locationLifecycle?.bindActorExecution(state.actorId, actor);
   }
 
   private async disposeActorHandlers(state: ZLinkActorRuntimeState): Promise<void> {
