@@ -400,7 +400,7 @@ void zlink::socket_base_t::arm_send_recovery_after_backpressure (
     // after publishing pending so that state becomes a level-ready poll edge
     // instead of waiting for a second pipe transition that may never come.
     const bool credit_ready = route_rid_or_null_
-                                ? xsend_writable_target_ready (route_rid_or_null_)
+                                ? xsend_writable_target_room (route_rid_or_null_) != 0
                                 : transport_has_out ();
     if (credit_ready)
         dispatch_runtime ().mark_send_recovery_ready ();

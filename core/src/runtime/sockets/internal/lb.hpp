@@ -74,6 +74,8 @@ class lb_t
     void rollback ();
 
     bool has_out ();
+    // Accounted bytes the active pipes can still admit (0 = has_out() false).
+    uint64_t out_room ();
 
   private:
     //  List of outbound pipes.

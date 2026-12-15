@@ -1120,25 +1120,24 @@ bool zlink::stream_t::xhas_out ()
     return true;
 }
 
-bool zlink::stream_t::xsend_writable_target_ready (
+uint64_t zlink::stream_t::xsend_writable_target_room (
   const zlink_routing_id_t *target_rid_or_null_)
 {
     uint32_t routing_id = 0;
     if (!target_rid_or_null_ || target_rid_or_null_->size != 4)
-        return false;
+        return 0;
     routing_id = get_uint32 (target_rid_or_null_->data);
 
     route_shard_t &shard = route_shard_for (routing_id);
     pipe_t *const route_pipe = find_route (shard, routing_id);
     if (!route_pipe || !route_pipe->is_lifecycle_active ())
-        return false;
+        return 0;
     uint64_t pair_id = 0;
     uint64_t pair_generation = 0;
     if (!stream_exact_target_identity (route_pipe, &pair_id,
                                        &pair_generation))
-        return false;
-    return route_pipe->check_write_admission ()
-           == pipe_message_admission_ready;
+        return 0;
+    return route_pipe->check_write_room ();
 }
 
 bool zlink::stream_t::xsend_writable_target_known (
