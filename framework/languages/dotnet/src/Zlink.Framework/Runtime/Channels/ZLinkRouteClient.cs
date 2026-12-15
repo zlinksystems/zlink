@@ -126,7 +126,7 @@ internal sealed class ZLinkChannelSendCall<TMessage>(
 ) : IZLinkSendCall
 {
     private ZLinkCallMetadata? _metadata;
-    private ZLinkOneWayCallGate _submission = new("Channel send");
+    private ZLinkCallSubmissionGate _submission = new("Channel send");
 
     public IZLinkSendCall Metadata(string key, string value)
     {
@@ -184,6 +184,7 @@ internal sealed class ZLinkChannelRequestCall<TRequest>(
     private ZLinkCallMetadata? _metadata;
     private readonly ZLinkSerialTurn? _turn = ZLinkSerialTurn.Current;
     private TimeSpan? _timeout;
+    private ZLinkCallSubmissionGate _submission = new("Channel request");
 
     public IZLinkRequestCall Timeout(TimeSpan timeout)
     {
@@ -214,6 +215,7 @@ internal sealed class ZLinkChannelRequestCall<TRequest>(
 
     public ValueTask<TReply> Yield<TReply>(CancellationToken cancellationToken = default)
     {
+        _submission.ThrowIfSubmitted();
         return ZLinkApplicationExecutionContext
             .RequireYieldTurn(_turn, "Channel request")
             .YieldFrameworkCallAsync(token => ExecuteAsync<TReply>(token), cancellationToken);
@@ -224,6 +226,7 @@ internal sealed class ZLinkChannelRequestCall<TRequest>(
         ZLinkRequestAdmission? requestAdmission = null
     )
     {
+        _submission.ClaimRequest(runtime);
         var packetName = ZLinkMessageNameResolver.ResolveFromMessage(request);
         var timeout = _timeout ?? runtime.Registration.ResolveChannelRequestTimeout(channelName);
         var terminal = runtime.Flow.CaptureEnabled
@@ -300,7 +303,7 @@ internal sealed class ZLinkRouteSendCall<TMessage>(
 {
     private ZLinkCallMetadata? _metadata;
     private readonly string _messageName = ZLinkMessageNameResolver.ResolveFromMessage(message);
-    private ZLinkOneWayCallGate _submission = new("MeshNode send");
+    private ZLinkCallSubmissionGate _submission = new("MeshNode send");
 
     public IZLinkSendCall Metadata(string key, string value)
     {
@@ -387,6 +390,7 @@ internal sealed class ZLinkRouteRequestCall<TRequest>(
     private ZLinkCallMetadata? _metadata;
     private readonly ZLinkSerialTurn? _turn = ZLinkSerialTurn.Current;
     private TimeSpan? _timeout;
+    private ZLinkCallSubmissionGate _submission = new("MeshNode request");
 
     public IZLinkRequestCall Timeout(TimeSpan timeout)
     {
@@ -428,6 +432,7 @@ internal sealed class ZLinkRouteRequestCall<TRequest>(
         ZLinkRequestAdmission? requestAdmission = null
     )
     {
+        _submission.ClaimRequest(runtime);
         var nodeRuntime = runtime.GetMeshNodeRuntime(meshName);
         var timeout =
             _timeout
@@ -532,7 +537,7 @@ internal sealed class ZLinkRouteSpotSendCall<TMessage>(
 ) : IZLinkSendCall
 {
     private ZLinkCallMetadata? _metadata;
-    private ZLinkOneWayCallGate _submission = new("Spot send");
+    private ZLinkCallSubmissionGate _submission = new("Spot send");
 
     public IZLinkSendCall Metadata(string key, string value)
     {
@@ -619,6 +624,7 @@ internal sealed class ZLinkRouteSpotRequestCall<TRequest>(
         ZLinkApplicationExecutionContext.Current;
     private readonly ZLinkSerialTurn? _turn = ZLinkSerialTurn.Current;
     private TimeSpan? _timeout;
+    private ZLinkCallSubmissionGate _submission = new("Spot request");
 
     public IZLinkRequestCall Timeout(TimeSpan timeout)
     {
@@ -644,24 +650,20 @@ internal sealed class ZLinkRouteSpotRequestCall<TRequest>(
         return ZLinkRequestAdmission.Run(
             (Call: this, Token: cancellationToken),
             static (state, admission) =>
-                state.Call.ExecuteAfterTerminatorAsync<TReply>(
-                    ZLinkNestedRequestTerminator.Async,
-                    state.Token,
-                    admission
-                )
+            {
+                state.Call.ValidateTerminator(ZLinkNestedRequestTerminator.Async);
+                return state.Call.SubmitAsync<TReply>(state.Token, admission);
+            }
         );
     }
 
     public ValueTask<TReply> Yield<TReply>(CancellationToken cancellationToken = default)
     {
-        ZLinkApplicationExecutionContext.ValidateSpotRequest(
-            target.Snapshot.SpotId,
-            ZLinkNestedRequestTerminator.Yield,
-            _executionScope
-        );
+        _submission.ThrowIfSubmitted();
+        ValidateTerminator(ZLinkNestedRequestTerminator.Yield);
         return ZLinkApplicationExecutionContext
             .RequireYieldTurn(_turn, "Spot request")
-            .YieldFrameworkCallAsync(token => ExecuteAsync<TReply>(token), cancellationToken);
+            .YieldFrameworkCallAsync(token => SubmitAsync<TReply>(token), cancellationToken);
     }
 
     internal ValueTask<TReply> ExecuteAfterTerminatorAsync<TReply>(
@@ -670,12 +672,24 @@ internal sealed class ZLinkRouteSpotRequestCall<TRequest>(
         ZLinkRequestAdmission? requestAdmission = null
     )
     {
+        ValidateTerminator(terminator);
+        return ExecuteAsync<TReply>(cancellationToken, requestAdmission);
+    }
+
+    private void ValidateTerminator(ZLinkNestedRequestTerminator terminator) =>
         ZLinkApplicationExecutionContext.ValidateSpotRequest(
             target.Snapshot.SpotId,
             terminator,
             _executionScope
         );
-        return ExecuteAsync<TReply>(cancellationToken, requestAdmission: requestAdmission);
+
+    private ValueTask<TReply> SubmitAsync<TReply>(
+        CancellationToken cancellationToken,
+        ZLinkRequestAdmission? requestAdmission = null
+    )
+    {
+        _submission.ClaimRequest(runtime);
+        return ExecuteAsync<TReply>(cancellationToken, requestAdmission);
     }
 
     private ValueTask<TReply> ExecuteAsync<TReply>(

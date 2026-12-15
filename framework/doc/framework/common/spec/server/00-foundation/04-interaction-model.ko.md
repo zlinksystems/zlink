@@ -120,7 +120,7 @@ public interface IZLinkSessionClient
 }
 ```
 
-**Call 객체의 option 메서드는 그 call 객체 자체를 바꾸고 같은 객체를 돌려준다.** `Unreliable(channel)`·`Compress()`처럼 `Async()` 전에 부르는 메서드가 대상이며, 반환값을 쓰지 않아도 바뀐 option으로 제출된다. 네 언어가 같은 동작을 가져 한 언어에서 반환값을 버린 호출이 조용히 다른 전송(신뢰 송신 등)으로 나가지 않게 하기 위해서다(2026-12-15 사용자 결정, #29). Call 객체는 제출 한 번에 쓰는 값이며, 하나를 여러 제출의 틀로 다시 쓰지 않는다.
+**Call 객체의 option 메서드는 그 call 객체 자체를 바꾸고 같은 객체를 돌려준다.** `Unreliable(channel)`·`Compress()`처럼 `Async()` 전에 부르는 메서드가 대상이며, 반환값을 쓰지 않아도 바뀐 option으로 제출된다. 네 언어가 같은 동작을 가져 한 언어에서 반환값을 버린 호출이 조용히 다른 전송(신뢰 송신 등)으로 나가지 않게 하기 위해서다(2026-12-15 사용자 결정, #29). Call 객체는 제출 한 번에 쓰는 값이며, 하나를 여러 제출의 틀로 다시 쓰지 않는다. 이미 제출한 call 객체를 다시 제출하면 그 제출은 아무것도 보내지 않고 실패한다(client connector는 `ValidationFailed`, server는 언어별 잘못된 사용 오류). 첫 제출의 결과와 그 메시지 소유권은 바뀌지 않는다(2026-12-15 사용자 결정, #29).
 
 `Send...` call은 `Async()`를 사용하며 one-way 완료 경계는 [Submit과 완료 §4](../01-execution/01-submit-and-completion.ko.md#4-one-way-submit--admission-경계)가 정의한다.
 `Request...` call은 `Async<TReply>()`로 reply를 기다린다. `Yield<TReply>()`가 선언된 언어에서도
