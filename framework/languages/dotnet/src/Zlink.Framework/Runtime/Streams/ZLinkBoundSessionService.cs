@@ -239,7 +239,7 @@ internal sealed class ZLinkBoundSessionSendCall<TMessage>(
 ) : IZLinkBoundSessionSendCall
 {
     private readonly Dictionary<string, string> _metadata = new(StringComparer.Ordinal);
-    private ZLinkOneWayCallGate _submission = new("Bound session send");
+    private ZLinkCallSubmissionGate _submission = new("Bound session send");
     private byte? _unreliableChannel;
 
     public IZLinkBoundSessionSendCall Unreliable(byte channel)

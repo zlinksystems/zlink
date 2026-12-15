@@ -18,13 +18,13 @@ public sealed class MeshOutboundPayloadOwnershipTests
     {
         for (var index = 0; index < 32; index++)
         {
-            var warm = new ZLinkOneWayCallGate("MeshNode send");
+            var warm = new ZLinkCallSubmissionGate("MeshNode send");
             warm.Claim();
         }
         var allocated = PerCallAllocation.MinWindow(
             () =>
             {
-                var gate = new ZLinkOneWayCallGate("MeshNode send");
+                var gate = new ZLinkCallSubmissionGate("MeshNode send");
                 gate.Claim();
             },
             1024

@@ -929,7 +929,7 @@ internal abstract class ZLinkActorCreateCallBase
     private ZLinkMessage _request = ZLinkMessage.Empty;
     private TimeSpan? _timeout;
     private bool _requestSet;
-    private int _submitted;
+    private ZLinkCallSubmissionGate _submission = new("The Actor create call");
 
     protected ZLinkActorCreateCallBase(
         TimeSpan defaultTimeout,
@@ -993,11 +993,7 @@ internal abstract class ZLinkActorCreateCallBase
 
     private ValueTask<ZLinkActorCreateResult> SubmitAsync(CancellationToken cancellationToken)
     {
-        if (Interlocked.Exchange(ref _submitted, 1) != 0)
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.InvalidOperation,
-                "The Actor create call was already submitted."
-            );
+        _submission.Claim();
         return _submit(_meshName, _request, _timeout ?? _defaultTimeout, cancellationToken);
     }
 
