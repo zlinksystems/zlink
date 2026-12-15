@@ -140,6 +140,27 @@ internal sealed partial class SocketKernel
                 return true;
             }
 
+            if (nativeCount == 2)
+            {
+                // Two-part records (payload + delimiter-sized tail) keep their
+                // parts in the collection's fields instead of a pooled array.
+                var first = Message.AdoptNativeFromPool(ref nativeParts[0]);
+                adoptedCount = 1;
+                Message second;
+                try
+                {
+                    second = Message.AdoptNativeFromPool(ref nativeParts[1]);
+                }
+                catch
+                {
+                    first.DisposeNativeOwned();
+                    throw;
+                }
+                adoptedCount = 2;
+                parts = MultipartMessageCollection.FromPair(first, second);
+                return true;
+            }
+
             receivedParts = ArrayPool<Message>.Shared.Rent(nativeCount);
             for (; adoptedCount < nativeCount; adoptedCount++)
                 receivedParts[adoptedCount] = Message.AdoptNativeFromPool(
