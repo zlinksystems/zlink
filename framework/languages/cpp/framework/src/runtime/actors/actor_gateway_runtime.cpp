@@ -829,8 +829,9 @@ bound_session_send_call_t bound_session_t::send (const message_t &payload)
     try {
         const auto codec = detail::stream_codec_from_content_type (
           _state->serializers->content_type (payload._type));
-        return send_erased ("actor.push", codec,
-                            detail::message_to_raw (payload, *_state->serializers));
+        std::string packet_name = "actor.push";
+        auto raw_payload = detail::message_to_raw (payload, *_state->serializers, packet_name);
+        return send_erased (std::move (packet_name), codec, raw_payload);
     }
     catch (const framework_exception_t &error) {
         return bound_session_send_call_t (
@@ -1106,7 +1107,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
         const std::string &name, const send_call_t::metadata_map_t &,
         std::optional<std::uint8_t> channel) mutable -> task_t<void> {
           if ((!sink && !remote_sender) || (channel && !supports_unreliable)) {
-              // 02-session-actor-binding.ko.md:276: no unreliable route at submit.
+              // Session–Actor binding §5 refuses a missing unreliable route at submit.
               return task_t<void> (result_t<void>::failure (
                 channel ? framework_error_kind_t::invalid_operation
                         : framework_error_kind_t::not_configured,
@@ -1195,7 +1196,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                                  .submit_session_owner_push (binding, std::move (name), codec,
                                                              payload, channel, reason);
                            },
-                           !channel);
+                           {}, !channel);
                      }
                      if (sink) {
                          co_await (*sink) (name, codec, payload, channel, nullptr);

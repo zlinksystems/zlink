@@ -6,10 +6,12 @@ import java.util.Map;
 import java.util.concurrent.CompletionStage;
 
 public interface ZLinkSendCall {
+    /** Adds or replaces a metadata entry on this call and returns the same call. */
     default ZLinkSendCall metadata(String key, String value) {
         throw new UnsupportedOperationException("send metadata is not available");
     }
 
+    /** Merges metadata into this call and returns the same call. */
     default ZLinkSendCall metadata(Map<String, String> metadata) {
         throw new UnsupportedOperationException("send metadata is not available");
     }

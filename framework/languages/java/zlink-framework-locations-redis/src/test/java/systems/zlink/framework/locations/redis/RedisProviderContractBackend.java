@@ -58,6 +58,10 @@ final class RedisProviderContractBackend implements AutoCloseable {
     }
 
     void advanceTo(Instant time) throws InterruptedException {
+        awaitStoreTime(endpoint, time);
+    }
+
+    static void awaitStoreTime(String endpoint, Instant time) throws InterruptedException {
         try (var client = RedisClient.create(endpoint);
                 var connection = client.connect()) {
             connection.setTimeout(COMMAND_TIMEOUT);

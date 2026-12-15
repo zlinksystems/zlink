@@ -374,7 +374,8 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
       this.shutdownOperation = operation;
       for (const state of this.states.values()) state.operation ??= operation;
     }
-    return waitForOperation(this.shutdownOperation, signal);
+    // The deadline goes to the shutdown work. The host must observe its terminal before teardown.
+    return this.shutdownOperation;
   }
 
   async prepareHostRetire(

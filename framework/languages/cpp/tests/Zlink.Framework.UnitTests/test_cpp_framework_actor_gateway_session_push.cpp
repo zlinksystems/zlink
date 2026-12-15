@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <exception>
 #include <future>
+#include <iostream>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -447,9 +448,9 @@ int bound_session_push_keeps_original_native_writer (bool reliable)
                       : !*terminal))
             return 5;
         const auto expected_id = current.to_hex ();
-        const bool report_drop = reliable && fails;
+        const bool expect_owner_drop = reliable && fails;
         const auto completion = [&] (const auto &event) {
-            if (report_drop)
+            if (expect_owner_drop)
                 return event.detail_stage == "session_owner_push"
                        && event.outcome == message_flow_outcome_t::dropped
                        && event.reason == message_flow_reason_t::target_closed
@@ -463,12 +464,15 @@ int bound_session_push_keeps_original_native_writer (bool reliable)
             if (!observations->changed.wait_for (lock, std::chrono::seconds (2), [&] {
                     return std::any_of (observations->events.begin (), observations->events.end (),
                                         completion);
-                }))
+                })) {
+                std::cerr << "bound Session push trace incomplete: reliable=" << reliable
+                          << ", failed=" << fails << ", session=" << expected_id << '\n';
                 return 6;
+            }
             const auto drops = std::count_if (
               observations->events.begin (), observations->events.end (),
               [] (const auto &event) { return event.outcome == message_flow_outcome_t::dropped; });
-            if (drops != (report_drop ? 1 : 0))
+            if (drops != (expect_owner_drop ? 1 : 0))
                 return 7;
             observations->events.clear ();
         }

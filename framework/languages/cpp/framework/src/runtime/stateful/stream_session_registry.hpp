@@ -18,11 +18,19 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
 namespace zlink::framework::runtime::stateful
 {
+
+// Borrowed by the writer until the Session owner awaits its terminal.
+struct stream_push_diagnostics_t
+{
+    std::span<const std::uint8_t> source_node_rid;
+    std::optional<message_flow_reason_t> drop_reason;
+};
 
 struct stream_connection_t
 {
@@ -162,21 +170,23 @@ class stream_session_registry_t
     bool close_remote_route_seal (const stream_barrier_t &barrier);
     bool remote_route_sealed (const std::string &actor_id) const;
     /* Session-Actor binding §5/§8.1: validate and start submission against the
-     * current Session-owned binding together. Await transport completion outside the lane. */
+     * current Session-owned binding together. Await transport completion outside the lane.
+     * report_transport_drop applies after the binding check accepts the push. */
     template <typename Submit>
     task_t<result_t<void>> submit_outbound (const std::string &actor_id,
                                             std::uint64_t object_generation,
                                             std::uint64_t binding_generation,
                                             const dispatch_options_t &dispatch,
                                             const Submit &submit,
-                                            bool report_drop = true)
+                                            std::span<const std::uint8_t> source_node_rid = {},
+                                            bool report_transport_drop = true)
     {
         return submit_outbound (
           actor_id, object_generation, binding_generation, dispatch, &submit,
-          [] (const void *context, const stream_binding_t &binding, auto *reason) {
-              return (*static_cast<const Submit *> (context)) (binding, reason);
+          [] (const void *context, const stream_binding_t &binding, auto *diagnostics) {
+              return (*static_cast<const Submit *> (context)) (binding, diagnostics);
           },
-          report_drop);
+          {source_node_rid, std::nullopt}, report_transport_drop);
     }
     void drop_held_relays (message_flow_reason_t reason);
     /* Internal projection hook. commit_remote_route runs it after the
@@ -207,14 +217,15 @@ class stream_session_registry_t
   private:
     using outbound_submit_t = task_t<void> (*) (const void *,
                                                 const stream_binding_t &,
-                                                std::optional<message_flow_reason_t> *);
+                                                stream_push_diagnostics_t *);
     task_t<result_t<void>> submit_outbound (const std::string &actor_id,
                                             std::uint64_t object_generation,
                                             std::uint64_t binding_generation,
                                             const dispatch_options_t &dispatch,
                                             const void *context,
                                             outbound_submit_t submit,
-                                            bool report_drop);
+                                            stream_push_diagnostics_t push_diagnostics,
+                                            bool report_transport_drop);
     struct session_binding_aggregate_t
     {
         stream_binding_t binding;

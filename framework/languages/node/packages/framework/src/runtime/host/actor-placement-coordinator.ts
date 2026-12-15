@@ -185,14 +185,19 @@ export class ZLinkActorPlacementCoordinator {
           if (
             identity?.actor.actorId === actorId &&
             current.allocation.stableType === stableType &&
-            (identity.state === 'closing' || (!createOnly && identity.state === 'ready')) &&
+            (identity.state === 'closing' || identity.state === 'ready') &&
             (await this.options.leaseTracker.isOwnerTokenLive(
               { ownerId: current.ownerId, leaseGeneration: current.ownerLeaseGeneration },
               deadline.signal
             ))
           ) {
-            requireGetOrCreate(actorId, createOnly);
             if (identity.state === 'ready') {
+              if (createOnly) {
+                throw createInternalFrameworkException(
+                  ZLinkFrameworkInternalErrorKind.ActorAlreadyExists,
+                  `Actor '${actorId}' already exists.`
+                );
+              }
               return {
                 status: 'existing',
                 actor: withActorAuthorityFence(identity.actor, current)
@@ -242,7 +247,6 @@ export class ZLinkActorPlacementCoordinator {
           deadline.signal,
           BigInt(deadlineUnixMs)
         );
-        if (reserved.kind === 'alreadyExists') requireGetOrCreate(actorId, createOnly);
         if (reserved.kind === 'typeMismatch') {
           throw createInternalFrameworkException(
             ZLinkFrameworkInternalErrorKind.ActorTypeMismatch,
@@ -583,15 +587,6 @@ function creationTarget(snapshot: ZLinkAuthoritySnapshot) {
       leaseGeneration: snapshot.ownerLeaseGeneration
     }
   };
-}
-
-function requireGetOrCreate(actorId: string, createOnly: boolean): void {
-  if (createOnly) {
-    throw createInternalFrameworkException(
-      ZLinkFrameworkInternalErrorKind.ActorAlreadyExists,
-      `Actor '${actorId}' already exists.`
-    );
-  }
 }
 
 function withActorAuthorityFence(actor: ActorRef, authority: ZLinkAuthoritySnapshot): ActorRef {
