@@ -173,7 +173,11 @@ def run_matrix(args):
     else:
         if args.seconds <= 0 or args.rounds <= 0:
             raise ValueError("seconds and rounds must be positive")
-        rounds = [("v3", n, 60, p) for n in range(1, args.rounds + 1) for p in profiles]
+        if args.matrix == "v4":
+            # V4 varies one input at a time: send rate only, base profile.
+            rounds = [("v4", n, hz, "base") for n in range(1, args.rounds + 1) for hz in (20, 60)]
+        else:
+            rounds = [("v3", n, 60, p) for n in range(1, args.rounds + 1) for p in profiles]
         seconds = args.seconds
 
     script = Path(__file__).resolve()
@@ -222,7 +226,7 @@ def main():
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="action", required=True)
     matrix = subparsers.add_parser("matrix")
-    matrix.add_argument("--matrix", choices=("pilot", "v3"), required=True)
+    matrix.add_argument("--matrix", choices=("pilot", "v3", "v4"), required=True)
     matrix.add_argument("--image", default="q85v3h-runner")
     matrix.add_argument("--seconds", type=int, default=60)
     matrix.add_argument("--rounds", type=int, default=10)
