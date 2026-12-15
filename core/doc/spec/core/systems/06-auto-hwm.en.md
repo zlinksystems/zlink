@@ -113,7 +113,7 @@ The judgment uses the set of the two endpoint values, regardless of which endpoi
 
 **Connection admission.** A new pipe pair reserves successfully only when the recorded minimum reservation total plus this pair's per-direction minimums does not exceed the resolved memory limit. The check uses the memory inputs the setters currently store, not the budget. The planner determines budget insufficiency under the manual-reservation and automatic-minimum rule below. What this check limits is the minimum reservation total at the time a new pair is reserved. Changing the memory limit or profile at runtime can leave the minimum total of existing queues above the resolved memory limit; existing queues follow the recalculation and HWM-change contracts below.
 
-If the budget remaining after subtracting manual reservations is less than the sum of the minimums for all automatic directions, Core does not reduce the minimums and sets the insufficient-budget flag. When the budget is sufficient, Core divides the remainder by the number of unique physical queues that have not reached their maximum and repeatedly increases each queue up to its maximum. It assigns division remainders one byte at a time in stable queue ID order. The same registry snapshot and inputs therefore always produce the same result.
+If the budget remaining after subtracting manual reservations is less than the sum of the minimums for all automatic directions, Core does not reduce the minimums and sets the insufficient-budget flag. When the budget is sufficient, each automatic direction starts at the minimum of its role. Within the remaining budget, Core picks the largest whole-byte increase it can give equally to every direction that has not reached its maximum, and adds that increase to each direction only up to its own maximum. Directions of different roles receive the same increase even when their minimums differ, so they rise together above their own minimums. Core then assigns the bytes left over one byte at a time to the directions still below their maximum, in ascending stable queue ID order; when every direction is at its maximum, the remaining budget stays unused. The same registry snapshot and inputs therefore always produce the same result.
 
 When a new input cannot secure the required reservation, Core handles each situation as follows.
 
@@ -402,8 +402,13 @@ path holds the recalculation lock and proceeds in this order.
    copy the applied plan.
 2. Under the option lock, read the current inputs and check they match the inputs of the copied
    plan.
-3. Under the registry lock, add only the two attaching directions to the plan and update the
-   targets and aggregates.
+3. Under the registry lock, add the attaching directions to the plan's per-role direction counts
+   and recompute the targets and the planned aggregate with the §2 distribution rule. The planned
+   aggregate includes every leftover byte to be assigned. An attaching direction has a new queue
+   ID, so in the leftover-byte order it follows every existing direction below its maximum, and
+   attaching directions follow each other in queue ID order. This step sets only the attaching
+   directions' targets; target changes of directions already attached are recorded by the debounced
+   recalculation.
 4. Release the registry lock and apply that pipe's HWM under the attaching pipe's endpoint lock.
 5. Record the plan and the direction counts under the socket's Auto-HWM lock.
 6. Record the plan and the budget generation under the state lock.
@@ -413,12 +418,14 @@ that observes the new generation only ever sees a plan that is already applied.
 
 **Fallback conditions.** The incremental extension is abandoned for a full replan when any of the
 following holds: zero or more than two directions; a disabled plan; a pending generation that
-differs from the last applied one; copied plan inputs that differ from the current inputs; mixed
-roles among the automatic directions, or none; a manual direction or an unlimited manual HWM
+differs from the last applied one; copied plan inputs that differ from the current inputs; a
+recorded plan with no automatic direction, or an attaching direction whose role cannot be resolved;
+a manual direction or an unlimited manual HWM
 taking part; a new queue id inside the already planned id range; a queue that is not registered or
 has no endpoint reference; overflow or shortfall in the direction count, the manual reservation,
 the minimum total, the data budget or the planned aggregate; a terminating context; or a failed
-allocation.
+allocation. Mixed roles among the automatic directions are not a fallback condition: the §2
+distribution is recomputed exactly from the per-role direction counts.
 
 **Convergence.** A successful incremental extension arms the debounce deadline on the spot. Only
 the first caller that finds no deadline arms one and wakes the timer; later attaches in the same

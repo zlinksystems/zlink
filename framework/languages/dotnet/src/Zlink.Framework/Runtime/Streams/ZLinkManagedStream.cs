@@ -183,7 +183,6 @@ internal enum ZLinkStreamRoute
 
     /// <summary>
     ///     TCP, TLS, WS, WSS, IPC or INPROC: an <c>Unreliable</c> (kind 6) header in Core's queue.
-    ///     An inproc peer has no Core unreliable queue, so Core answers its sends with NotSupported.
     /// </summary>
     ByteStream = 2,
 }

@@ -677,6 +677,148 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Fact]
+    public async Task RequestWithoutTopologyChangeDoesNotSignalStateChanged()
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        var time = new ReadinessTimeProvider();
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            null!,
+            null!,
+            null!,
+            CancellationToken.None,
+            errors,
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None),
+            timeProvider: time
+        );
+        var changes = 0;
+        client.StateChanged += () => Interlocked.Increment(ref changes);
+
+        using var cancellation = new CancellationTokenSource();
+        var request = client.RequestAsync([], TimeSpan.FromSeconds(1), cancellation.Token).AsTask();
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
+
+        Assert.Equal(0, Volatile.Read(ref changes));
+    }
+
+    [Fact]
+    public async Task ProducerWaitingOnItsOwnCompletionDoesNotReclaimTheReply()
+    {
+        await using var lane = new ZLinkStateLane();
+        await using var index = new ZLinkRequestDeadlineIndex(lane);
+        var entered = new TaskCompletionSource<ZLinkRequestDeadlineIndex.Entry>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var part = Message.From("source");
+        using var reply = Message.From("reply");
+        var pending = index.RunAsync(
+            TimeSpan.FromSeconds(5),
+            CancellationToken.None,
+            (entry, completion) =>
+            {
+                entered.SetResult(entry);
+                return completion;
+            },
+            sourceParts: [part]
+        );
+
+        var entry = await entered.Task;
+        entry.Complete([reply]);
+        Assert.Same(reply, Assert.Single(await pending));
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => MessageTestAssertions.IsDisposed(part),
+                TimeSpan.FromSeconds(5)
+            )
+        );
+        Assert.False(MessageTestAssertions.IsDisposed(reply));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReplyAndDeadlinePreserveTheFirstTerminalResult(bool replyWins)
+    {
+        var time = new ReadinessTimeProvider();
+        await using var lane = new ZLinkStateLane();
+        await using var index = new ZLinkRequestDeadlineIndex(lane, time);
+        var request = await index.RegisterAsync(TimeSpan.FromMilliseconds(10));
+        using var reply = Message.From("reply");
+
+        if (replyWins)
+            request.Entry.Complete([reply]);
+        time.AdvanceMonotonic(TimeSpan.FromMilliseconds(10));
+        await lane.RunAsync(static () => { });
+        if (replyWins)
+        {
+            Assert.Same(reply, Assert.Single(await request.Completion));
+            Assert.False(MessageTestAssertions.IsDisposed(reply));
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<ZlinkRequestException>(() => request.Completion);
+            Assert.Equal(ZlinkRequestException.ErrorCode.TimedOut, error.Result);
+            request.Entry.Complete([reply]);
+            Assert.True(MessageTestAssertions.IsDisposed(reply));
+            Assert.Same(
+                error,
+                await Assert.ThrowsAsync<ZlinkRequestException>(() => request.Completion)
+            );
+        }
+
+        Assert.Equal(0, index.PendingCount);
+        Assert.Equal(1, time.Visits);
+    }
+
+    [Fact]
+    public async Task ConcurrentReplyAndDeadlineKeepExactlyOneTerminalResult()
+    {
+        var time = new ReadinessTimeProvider();
+        await using var lane = new ZLinkStateLane();
+        await using var index = new ZLinkRequestDeadlineIndex(lane, time);
+        var timeout = TimeSpan.FromMilliseconds(10);
+
+        for (var iteration = 0; iteration < 128; iteration++)
+        {
+            var request = await index.RegisterAsync(timeout);
+            using var reply = Message.From("reply");
+            var start = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var finishReply = Task.Run(async () =>
+            {
+                await start.Task;
+                request.Entry.Complete([reply]);
+            });
+            var expire = Task.Run(async () =>
+            {
+                await start.Task;
+                time.AdvanceMonotonic(timeout);
+                await lane.RunAsync(static () => { });
+            });
+            start.SetResult();
+            await Task.WhenAll(finishReply, expire);
+
+            await Task.WhenAny(request.Completion).WaitAsync(TimeSpan.FromSeconds(5));
+            if (request.Completion.IsFaulted)
+            {
+                var error = await Assert.ThrowsAsync<ZlinkRequestException>(() =>
+                    request.Completion
+                );
+                Assert.Equal(ZlinkRequestException.ErrorCode.TimedOut, error.Result);
+                Assert.True(MessageTestAssertions.IsDisposed(reply));
+            }
+            else
+            {
+                Assert.Same(reply, Assert.Single(await request.Completion));
+                Assert.False(MessageTestAssertions.IsDisposed(reply));
+            }
+            Assert.Equal(0, index.PendingCount);
+        }
+    }
+
+    [Fact]
     public async Task ThousandReadinessRequestsUseOneOwnerTimerAndDeadline()
     {
         var time = new ReadinessTimeProvider();
@@ -696,7 +838,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 client.RequestAsync([], TimeSpan.FromSeconds(1), CancellationToken.None).AsTask()
             )
             .ToArray();
-        Assert.Equal(1000, client.PendingRequestCount);
+        Assert.Equal(1000, client._requestDeadlines.PendingCount);
         Assert.Equal(1, time.TimerCreations);
         time.AdvanceMonotonic(TimeSpan.FromSeconds(1));
         foreach (var call in calls)
@@ -706,7 +848,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             );
             Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, error.Kind);
         }
-        Assert.Equal(0, client.PendingRequestCount);
+        Assert.Equal(0, client._requestDeadlines.PendingCount);
         Assert.Equal(1, time.TimerCreations);
     }
 
@@ -793,21 +935,26 @@ public sealed partial class ClientServerChannelRuntimeTests(
             new ZLinkRuntimeTaskRunner(errors, CancellationToken.None)
         );
         using var cancellation = new CancellationTokenSource();
-        if (cancelDuringCall)
-            client.StateChanged += () => cancellation.Cancel();
-        else
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ownerTurn = client._lane.RunAsync(async () => await release.Task);
+        if (!cancelDuringCall)
             cancellation.Cancel();
         var part = Message.From("canceled-production");
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            client.RequestAsync([part], TimeSpan.FromSeconds(1), cancellation.Token).AsTask()
-        );
+        var request = client
+            .RequestAsync([part], TimeSpan.FromSeconds(1), cancellation.Token)
+            .AsTask();
+        if (cancelDuringCall)
+            cancellation.Cancel();
+        release.SetResult();
+        await ownerTurn;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
         Assert.True(
             SpinWait.SpinUntil(
                 () => MessageTestAssertions.IsDisposed(part),
                 TimeSpan.FromSeconds(5)
             )
         );
-        Assert.Equal(0, client.PendingRequestCount);
+        Assert.Equal(0, client._requestDeadlines.PendingCount);
     }
 
     [Theory]

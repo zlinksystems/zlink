@@ -14,6 +14,7 @@ export interface ZLinkAutoConnectLoopOptions {
   readonly options?: ZLinkLocationOptionOverrides;
   readonly changeStampStore?: Pick<ZLinkLocationStore, 'getMeshNodeChangeStamp'>;
   readonly leaseTracker?: ZLinkOwnerLeaseTracker;
+  readonly shutdownSignal?: () => AbortSignal | undefined;
   readonly setTimer?: (callback: () => void, delayMs: number) => unknown;
   readonly clearTimer?: (handle: unknown) => void;
 }
@@ -24,6 +25,7 @@ export class ZLinkAutoConnectLoop {
   private readonly meshName: string;
   private readonly changeStampStore?: Pick<ZLinkLocationStore, 'getMeshNodeChangeStamp'>;
   private readonly leaseTracker?: ZLinkOwnerLeaseTracker;
+  private readonly shutdownSignal?: () => AbortSignal | undefined;
   private readonly setTimer: (callback: () => void, delayMs: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
   private controller?: AbortController;
@@ -40,6 +42,7 @@ export class ZLinkAutoConnectLoop {
     this.meshName = options.local.meshName;
     this.changeStampStore = options.changeStampStore;
     this.leaseTracker = options.leaseTracker;
+    this.shutdownSignal = options.shutdownSignal;
     if (options.setTimer === undefined && options.clearTimer === undefined) {
       this.setTimer = scheduleDeadline;
       this.clearTimer = (handle) => (handle as ReturnType<typeof scheduleDeadline>).cancel();
@@ -59,6 +62,7 @@ export class ZLinkAutoConnectLoop {
     } catch (error) {
       if (this.controller === controller) {
         await this.prepareTransportShutdown();
+        this.disconnectPeers();
       }
       throw error;
     }
@@ -70,26 +74,42 @@ export class ZLinkAutoConnectLoop {
     if (meshName !== this.meshName || controller === undefined) return;
     // A fresh descriptor scan uses the same RID ordering and connection owner as a periodic tick.
     await this.enqueueTick(async () => {
-      if (!controller.signal.aborted) await this.runReconcile(controller.signal);
+      const signal = this.withShutdownSignal(controller.signal);
+      if (this.controller === controller && signal?.aborted !== true)
+        await this.runReconcile(signal);
     });
   }
 
   async stop(signal?: AbortSignal): Promise<void> {
     await this.prepareTransportShutdown();
+    this.disconnectPeers();
     await this.finishTransportShutdown(signal);
   }
 
-  async prepareTransportShutdown(): Promise<void> {
+  async prepareTransportShutdown(shutdownSignal?: AbortSignal): Promise<void> {
     const controller = this.controller;
     this.controller = undefined;
-    if (controller !== undefined) {
-      controller.abort();
-    }
     if (this.timer !== undefined) {
       this.clearTimer(this.timer);
       this.timer = undefined;
     }
-    await this.inFlightTick;
+    if (controller === undefined) return await this.inFlightTick;
+    if (shutdownSignal === undefined) {
+      controller.abort();
+      return await this.inFlightTick;
+    }
+    // A tick admitted before seal could not capture the Shutdown signal.
+    const abort = () => controller.abort(shutdownSignal.reason);
+    if (shutdownSignal.aborted) abort();
+    else shutdownSignal.addEventListener('abort', abort, { once: true });
+    try {
+      await this.inFlightTick;
+    } finally {
+      shutdownSignal.removeEventListener('abort', abort);
+    }
+  }
+
+  disconnectPeers(): void {
     this.reconciler.disconnectPeers();
   }
 
@@ -99,15 +119,23 @@ export class ZLinkAutoConnectLoop {
 
   async tick(signal?: AbortSignal): Promise<void> {
     const controller = this.controller;
-    const tickSignal =
+    const tickSignal = this.withShutdownSignal(
       controller === undefined
         ? signal
         : signal === undefined
           ? controller.signal
-          : AbortSignal.any([signal, controller.signal]);
+          : AbortSignal.any([signal, controller.signal])
+    );
     await this.enqueueTick(async () => {
-      if (tickSignal?.aborted !== true) await this.tickCore(tickSignal);
+      if (this.controller === controller && tickSignal?.aborted !== true)
+        await this.tickCore(tickSignal);
     });
+  }
+
+  private withShutdownSignal(signal?: AbortSignal): AbortSignal | undefined {
+    const shutdown = this.shutdownSignal?.();
+    if (shutdown === undefined) return signal;
+    return signal === undefined ? shutdown : AbortSignal.any([signal, shutdown]);
   }
 
   private enqueueTick(operation: () => Promise<void>): Promise<void> {
@@ -164,7 +192,7 @@ export class ZLinkAutoConnectLoop {
     }
     this.timer = this.setTimer(() => {
       this.timer = undefined;
-      void this.tick(controller.signal)
+      void this.tick()
         .catch(() => undefined)
         .finally(() => this.scheduleNext(controller));
     }, this.options.pollingIntervalMs);

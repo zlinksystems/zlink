@@ -292,10 +292,9 @@ void zlink::ctx_inproc_registry_t::connect_inproc_sockets (
     pending_connection_.bind_pipe->set_peer_routing_id (
       pending_connection_.endpoint.options.routing_id,
       pending_connection_.endpoint.options.routing_id_size);
-    pending_connection_.connect_pipe->set_peer_socket_type (
+    pending_connection_.bind_pipe->set_inproc_socket_types (
+      pending_connection_.connect_pipe, pending_connection_.endpoint.options.type,
       bind_options_.type);
-    pending_connection_.bind_pipe->set_peer_socket_type (
-      pending_connection_.endpoint.options.type);
 
     if (paired) {
         const uintptr_t bind_instance =

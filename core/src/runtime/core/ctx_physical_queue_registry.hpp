@@ -141,15 +141,8 @@ class ctx_physical_queue_registry_t
     //  exactly one attaching pipe in O(log n) instead of replanning every
     //  direction in the context. The whole extension is derived from that
     //  plan record; the registry keeps no second copy of it.
-    //  Succeeds while every automatic direction of the plan shares one role.
-    //  Water-filling then resolves them from one division: each gets `level`,
-    //  and the stable-ID prefix that takes the division remainder gets
-    //  `level + 1`. A direction above every planned ID is outside that prefix,
-    //  so an attaching direction always gets exactly `level` — a closed form
-    //  of the new direction count. The directions already in the plan keep
-    //  the target they were given; the caller arms the debounce
-    //  (ctx_t::schedule_auto_hwm_convergence) and that replan lowers them
-    //  (06-auto-hwm.ko.md §2, connection-growth row).
+    //  Uses the full planner's budget and role boundaries. Existing directions
+    //  keep their targets until the debounced full pass.
     //  Returns false when the plan cannot be extended; the caller then runs
     //  the full recalculation.
     bool extend_application_plan (auto_hwm_context_plan_t *context_,

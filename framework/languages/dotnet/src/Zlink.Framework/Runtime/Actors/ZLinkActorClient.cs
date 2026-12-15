@@ -105,6 +105,9 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
         }
     }
 
+    private void ClaimRequestSubmission(ref ZLinkCallSubmissionGate submission) =>
+        submission.ClaimRequest(runtime);
+
     private async ValueTask<TReply> RequestAsync<TRequest, TReply>(
         string actorId,
         string packetName,
@@ -605,7 +608,7 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
     ) : IZLinkActorSendCall, IZLinkAdmittedCallClaim
     {
         private ZLinkCallMetadata? _metadata;
-        private ZLinkOneWayCallGate _submission = new("Actor send");
+        private ZLinkCallSubmissionGate _submission = new("Actor send");
 
         public IZLinkActorSendCall Metadata(string key, string value)
         {
@@ -645,6 +648,7 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
             ZLinkApplicationExecutionContext.Current;
         private readonly ZLinkSerialTurn? _turn = ZLinkSerialTurn.Current;
         private TimeSpan? _timeout;
+        private ZLinkCallSubmissionGate _submission = new("Actor request");
 
         public IZLinkActorRequestCall Timeout(TimeSpan timeout)
         {
@@ -680,6 +684,7 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
 
         public ValueTask<TReply> Yield<TReply>(CancellationToken cancellationToken = default)
         {
+            _submission.ThrowIfSubmitted();
             ZLinkApplicationExecutionContext.ValidateActorRequest(
                 actorId,
                 ZLinkNestedRequestTerminator.Yield,
@@ -695,6 +700,7 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
             ZLinkRequestAdmission? requestAdmission = null
         )
         {
+            client.ClaimRequestSubmission(ref _submission);
             return client.RequestAsync<TRequest, TReply>(
                 actorId,
                 ZLinkMessageNameResolver.ResolveFromMessage(request),

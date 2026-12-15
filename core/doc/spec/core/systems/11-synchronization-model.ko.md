@@ -197,6 +197,11 @@ notification descriptor를 누가 소비하는지는 [Polling](../05-polling.ko.
 그 connection의 I/O thread가 적용한다([I/O thread](03-io-thread.ko.md)). 각 mailbox의 command는
 목적지 상태의 소유자에서 적용한다.
 
+**진행.** I/O thread에서 transport 완료가 쉬지 않고 계속 준비돼 있어도, 만료된 Core poller timer와
+그 thread가 처리할 mailbox command는 각각 유한한 수의 transport 완료 처리 뒤에 실행을 시작한다. 이 보장은
+완료 처리 경계를 소유하는 I/O thread의 poller가 지킨다. 횟수 상한 상수나 이를 위한 별도 timer는 두지 않으며,
+transport 쪽 양보(예: 같은 reader의 연속 처리 제한)로 대신하지 않는다. (#29)
+
 내부 확인 조건: 대기 등록과 알림 발행 사이에서 깨어남을 잃지 않는다 — 등록 뒤 잠들기 전에
 queue를 재확인하고, 알림은 등록을 본 뒤 발행한다.
 

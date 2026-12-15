@@ -222,6 +222,12 @@ changes a connection's engine state is applied by that connection's I/O thread
 ([I/O thread](03-io-thread.en.md)). Each mailbox's commands are applied by the owner of the
 destination state.
 
+**Progress.** Even while transport completions stay ready without pause on an I/O thread, an expired Core
+poller timer and a mailbox command that thread processes each start after a finite number of transport
+completions. The poller of the I/O thread, which owns the completion-processing boundary, keeps this
+guarantee. There is no count-limit constant or separate timer for it, and transport-side yielding (such as
+limiting consecutive work on one reader) does not replace it. (#29)
+
 Internal check condition: no wake-up is lost between waiter registration and notification — the
 queue is re-checked after registering and before sleeping, and the notification is issued after
 the registration has been seen.

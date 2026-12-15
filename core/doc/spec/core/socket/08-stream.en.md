@@ -180,8 +180,9 @@ ZLINK_EXPORT zlink_submit_result_t zlink_stream_send_unreliable (
 `body_` is the `header | payload` of a PACKET frame, split at `header_length_`. On success the call copies it.
 On a `udp://` connection one QUIC DATAGRAM carries one message as big-endian `version:u8=1 | channel:u8 | seq:u32 | binding_generation:u16 | header_len:u16 | header | payload`
 (never split). Each connection keeps only the latest unsent message per `channel_`; a new call replaces the older one.
-On a `tcp`, `tls`, `ws`, `wss` or `ipc` connection the message goes into the same per-connection queue but without the unreliable prefix;
-`body_` is written as an ordinary length-prefixed message (no core wire change). The Framework header (`Unreliable` kind) carries the channel
+On a `tcp`, `tls`, `ws`, `wss`, `ipc` or `inproc` connection the message goes into the same per-connection queue but without the unreliable prefix;
+`body_` is written as an ordinary length-prefixed message (no core wire change). An `inproc` connection has no engine but keeps the same
+queue, the same alternating take and the empty-queue start in that connection's send order. The Framework header (`Unreliable` kind) carries the channel
 and binding generation, so core doesn't use `binding_generation_` there. Right before a write, the engine takes one message at a time
 alternately from the reliable and unreliable queues. The unreliable queue doesn't count toward SNDHWM or writability, and a new connection
 starts with an empty queue (what was left on a dropped connection isn't resent).

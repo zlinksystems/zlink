@@ -39,7 +39,7 @@ struct attached_pipes_t : zlink::socket_base_t
         zlink::socket_public_api_lock_scope_t lock ((handle.socket->*coordinator) ());
         std::vector<zlink::pipe_t *> pipes;
         (handle.socket->*snapshot) (&pipes);
-        return pipes.size () == 1 ? pipes.front ()->unreliable_outbox : nullptr;
+        return pipes.size () == 1 ? pipes.front ()->engine_unreliable_outbox : nullptr;
     }
 };
 

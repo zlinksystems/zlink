@@ -13,6 +13,7 @@
 #include "core/flow_state_frame.hpp"
 #include "protocol/zmp_protocol.hpp"
 #include "protocol/zmp_peer_weight.hpp"
+#include "sockets/stream/stream_unreliable_outbox.hpp"
 #include "utils/err.hpp"
 #include "utils/debug_log.hpp"
 #include "utils/heap_owner.hpp"
@@ -120,6 +121,14 @@ void probe_normalized_head (const zlink::msg_t &msg_, void *userdata_)
 
 bool zlink::pipe_t::check_read ()
 {
+    if (check_reliable_read ())
+        return true;
+    stream_unreliable_outbox_t *const outbox = inproc_inbound_stream_outbox ();
+    return outbox && outbox->has_pending_or_park ();
+}
+
+bool zlink::pipe_t::check_reliable_read ()
+{
     // Hot path: PAIR/DEALER steady-state recv reaches this path for every
     // message. Any extra locking or bookkeeping here shows up directly in
     // small-message throughput.
@@ -176,6 +185,10 @@ zlink::pipe_t::probe_normalized_head_kind ()
 
 bool zlink::pipe_t::read (msg_t *msg_)
 {
+    if (stream_unreliable_outbox_t *outbox = inproc_inbound_stream_outbox ())
+        return outbox->pull (msg_, [this, msg_] {
+            return read_internal<false> (msg_, NULL, NULL, NULL, NULL);
+        });
     return read_internal<false> (msg_, NULL, NULL, NULL, NULL);
 }
 

@@ -12,6 +12,7 @@ public sealed partial class ActorManagerProductionTests
 {
     [Theory]
     [InlineData("get-or-create")]
+    [InlineData("exclusive-create")]
     [InlineData("find")]
     [InlineData("join")]
     [InlineData("join-after-delete")]
@@ -151,6 +152,14 @@ public sealed partial class ActorManagerProductionTests
                 return;
             }
 
+            if (scenario == "find")
+            {
+                var duplicate = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    actors.Create(actorId, "player").Async(ct).AsTask()
+                );
+                Assert.Equal(ZLinkFrameworkErrorKind.AlreadyExists, duplicate.Kind);
+            }
+
             var destroy = actors.DestroyAsync(old, ct).AsTask();
             await store.DeleteStarted.Task.WaitAsync(ct);
             switch (scenario)
@@ -165,12 +174,22 @@ public sealed partial class ActorManagerProductionTests
                     );
                     Assert.True(created.Actor.ObjectGeneration > old.ObjectGeneration);
                     break;
+                case "exclusive-create":
+                    var exclusive = actors.Create(actorId, "player").Async(ct).AsTask();
+                    var reread = store.AuthorityReread.Task;
+                    if (await Task.WhenAny(reread, exclusive).WaitAsync(ct) == exclusive)
+                        Assert.Fail($"Exclusive Create completed while Closing: {await exclusive}");
+                    Assert.False(exclusive.IsCompleted);
+                    store.ReleaseDelete.SetResult();
+                    Assert.True(await destroy.WaitAsync(ct));
+                    var replacementActor = Assert
+                        .IsType<ZLinkActorCreateResult.Created>(await exclusive.WaitAsync(ct))
+                        .Actor;
+                    Assert.True(replacementActor.ObjectGeneration > old.ObjectGeneration);
+                    Assert.Equal(replacementActor, await actors.FindAsync(actorId, ct));
+                    break;
                 case "find":
                     Assert.Null(await actors.FindAsync(actorId, ct));
-                    var duplicate = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
-                        actors.Create(actorId, "player").Async(ct).AsTask()
-                    );
-                    Assert.Equal(ZLinkFrameworkErrorKind.AlreadyExists, duplicate.Kind);
                     store.ReleaseDelete.SetResult();
                     Assert.True(await destroy.WaitAsync(ct));
                     break;
@@ -234,6 +253,8 @@ public sealed partial class ActorManagerProductionTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource AuthorityRead { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource AuthorityReread { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseAuthorityRead { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int DeleteCalls => Volatile.Read(ref _deleteCalls);
@@ -245,13 +266,11 @@ public sealed partial class ActorManagerProductionTests
         )
         {
             var result = await _inner.ReadAsync(key, cancellationToken);
-            if (
-                key == _authorityKey
-                && DeleteStarted.Task.IsCompleted
-                && AuthorityRead.TrySetResult()
-            )
+            if (key == _authorityKey && DeleteStarted.Task.IsCompleted)
             {
-                if (holdAuthorityRead)
+                if (!AuthorityRead.TrySetResult())
+                    AuthorityReread.TrySetResult();
+                else if (holdAuthorityRead)
                     await ReleaseAuthorityRead.Task.WaitAsync(cancellationToken);
             }
             return result;

@@ -24,7 +24,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     private readonly List<(Task Task, Connection? Connection)> _retired = [];
     private ZLinkWeightedSelectionPlan<ReadyTarget, string>? _readySelectionPlan;
     private long _readySelectionPlanBuildCount;
-    private int _pendingRequests;
     private bool IsDisposing => Volatile.Read(ref _disposeTask) is not null;
     private IDisposable? _manualConnectionAttachment;
     private Task? _disposeTask;
@@ -244,8 +243,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         ZLinkRequestAdmission? requestAdmission = null
     )
     {
-        Interlocked.Increment(ref _pendingRequests);
-        SignalStateChanged();
         try
         {
             return await _requestDeadlines
@@ -272,11 +269,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 $"ClientServer channel '{_channelName}' request timed out.",
                 innerException: error
             );
-        }
-        finally
-        {
-            Interlocked.Decrement(ref _pendingRequests);
-            SignalStateChanged();
         }
     }
 
@@ -366,8 +358,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             );
         }
     }
-
-    internal int PendingRequestCount => Volatile.Read(ref _pendingRequests);
 
     internal long ReadySelectionPlanBuildCount => RunState(() => _readySelectionPlanBuildCount);
 

@@ -13850,7 +13850,8 @@ public sealed partial class EntrySpotActorDispatchTests
         bool objectClient = false,
         Action<ZLinkSpotNodeRegistration>? configureNode = null,
         EntryTimerSerialProbe? entryTimerProbe = null,
-        bool actorRelocationEnabled = false
+        bool actorRelocationEnabled = false,
+        Action<IZLinkActorContext>? onActorFactory = null
     )
     {
         const string locationOwnerId = "entry-spot-dispatch-owner";
@@ -13927,6 +13928,8 @@ public sealed partial class EntrySpotActorDispatchTests
             .AddTransient<ProbeActorThrowingRequestHandler>()
             .AddTransient<MeshChannelRequestHandler>()
             .AddTransient<MeshRouteRequestHandler>();
+        if (onActorFactory is not null)
+            serviceCollection.AddSingleton(onActorFactory);
         if (acceptedSendProbe is not null)
             serviceCollection.AddSingleton(acceptedSendProbe);
         if (entryTimerProbe is not null)
@@ -14664,7 +14667,8 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
-    private sealed class ProbeActorFactory : IZLinkActorFactory<ProbeActor>
+    private sealed class ProbeActorFactory(Action<IZLinkActorContext>? onCreate = null)
+        : IZLinkActorFactory<ProbeActor>
     {
         public ValueTask<ProbeActor> CreateAsync(
             IZLinkActorContext context,
@@ -14672,6 +14676,7 @@ public sealed partial class EntrySpotActorDispatchTests
         )
         {
             cancellationToken.ThrowIfCancellationRequested();
+            onCreate?.Invoke(context);
             return ValueTask.FromResult(new ProbeActor(context.ActorId, context));
         }
     }
@@ -16862,6 +16867,7 @@ public sealed partial class EntrySpotActorDispatchTests
         public Func<
             ZLinkRequestAdmission?,
             CancellationToken,
+            IReadOnlyList<Message>,
             ValueTask<IReadOnlyList<Message>>
         >? ActorRequestSubmissionHandler { get; set; }
 
@@ -17651,7 +17657,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 else if (ActorRequestSubmissionHandler is not null)
                     reply = await ActorRequestSubmissionHandler(
                         requestAdmission,
-                        cancellationToken
+                        cancellationToken,
+                        parts
                     );
                 else
                 {

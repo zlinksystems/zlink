@@ -77,6 +77,7 @@ val prepareEtcdProto by tasks.registering {
 }
 
 sourceSets.main { proto.srcDir(prepareEtcdProto) }
+sourceSets.test { java.srcDir(rootProject.file("zlink-framework-provider-abstractions/src/providerContractTest")) }
 protobuf {
     protoc { artifact = "com.google.protobuf:protoc:4.30.2" }
     plugins { create("grpc") { artifact = "io.grpc:protoc-gen-grpc-java:1.70.0" } }

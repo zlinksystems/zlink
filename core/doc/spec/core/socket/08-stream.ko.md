@@ -171,8 +171,8 @@ ZLINK_EXPORT zlink_submit_result_t zlink_stream_send_unreliable (
 `body_`는 PACKET frame의 `header | payload`이고 `header_length_`가 그 경계이다. 성공하면 호출 안에서 사본을 만든다.
 `udp://` 연결에서는 QUIC DATAGRAM 하나에 big-endian `version:u8=1 | channel:u8 | seq:u32 | binding_generation:u16 | header_len:u16 | header | payload` 한 건을 싣는다
 (나누지 않는다). 연결마다 `channel_`별로 보내지 않은 최신 1건만 남기고, 새 호출이 옛 것을 바꾼다.
-`tcp`·`tls`·`ws`·`wss`·`ipc` 연결에서는 같은 연결별 큐에 넣되 비신뢰 prefix를 붙이지 않고 `body_`를 그대로 일반 길이 prefix 메시지로
-쓴다(core wire 변경 없음). 채널과 binding 세대는 Framework header(`Unreliable` kind)가 나르므로 core는 `binding_generation_`을 쓰지 않는다.
+`tcp`·`tls`·`ws`·`wss`·`ipc`·`inproc` 연결에서는 같은 연결별 큐에 넣되 비신뢰 prefix를 붙이지 않고 `body_`를 그대로 일반 길이 prefix 메시지로
+쓴다(core wire 변경 없음). `inproc`은 엔진이 없어도 같은 큐·같은 번갈아 꺼내기·빈 큐로 시작 규칙을 그 연결의 송신 순서에서 지킨다. 채널과 binding 세대는 Framework header(`Unreliable` kind)가 나르므로 core는 `binding_generation_`을 쓰지 않는다.
 엔진은 쓰기 직전에 신뢰 큐와 비신뢰 큐에서 1건씩 번갈아 꺼낸다. 비신뢰 큐는 SNDHWM·쓰기 가능 판정에 들어가지 않고, 새 연결은 빈
 큐로 시작한다(끊긴 연결의 남은 것은 다시 보내지 않는다).
 `udp://` 연결에서 꺼낸 1건은 QUIC 송신에 넘기고, 혼잡 제어·pacing 때문에 바로 보낼 수 없으면 QUIC 계층이 그 건을 버린다(늦게 보내지 않는다, 다시 시도하지 않는다).

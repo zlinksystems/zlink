@@ -435,8 +435,8 @@ int zlink::socket_base_t::connect_internal (const char *endpoint_uri_,
                                                    peer.options.routing_id_size);
                 new_pipes[1]->set_peer_routing_id (options.routing_id,
                                                    options.routing_id_size);
-                new_pipes[0]->set_peer_socket_type (peer.options.type);
-                new_pipes[1]->set_peer_socket_type (options.type);
+                new_pipes[1]->set_inproc_socket_types (
+                  new_pipes[0], options.type, peer.options.type);
                 if (paired_transport) {
                     const uintptr_t peer_instance =
                       reinterpret_cast<uintptr_t> (peer.socket);
