@@ -136,6 +136,32 @@ void test_disabled_udp_send ()
     test_context_socket_close_zero_linger (stream);
 }
 
+//  #85 S6: the 0.36.0 UDP options were removed from the public enum. Their
+//  former numbers are unknown STREAM options in every build: set and get fail
+//  with INVALID_ARGUMENT even when errno was 0 before the call.
+void test_removed_udp_options ()
+{
+    void *stream = test_context_socket (ZLINK_SOCKET_STREAM);
+    const int removed[] = {0x3503, 0x3504, 0x3505, 0x3507};
+    for (const int option : removed) {
+        uint8_t value[32] = {};
+        size_t size = sizeof value;
+        errno = 0;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONFIG_INVALID_ARGUMENT,
+          zlink_set_stream_option (stream, static_cast<zlink_stream_option_t> (option),
+                                   value, sizeof value));
+        TEST_ASSERT_EQUAL_INT (EINVAL, zlink_errno ());
+        errno = 0;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONFIG_INVALID_ARGUMENT,
+          zlink_get_stream_option (stream, static_cast<zlink_stream_option_t> (option),
+                                   value, &size));
+        TEST_ASSERT_EQUAL_INT (EINVAL, zlink_errno ());
+    }
+    test_context_socket_close_zero_linger (stream);
+}
+
 #ifdef ZLINK_WITH_QUIC_SERVER
 //  08-stream.ko.md:182: a QUIC server build reports the public maximum, 890.
 void test_quic_max_unreliable_body ()
@@ -164,6 +190,7 @@ int main ()
     RUN_TEST (test_disabled_udp_bind);
 #endif
     RUN_TEST (test_disabled_udp_send);
+    RUN_TEST (test_removed_udp_options);
 #ifdef ZLINK_WITH_QUIC_SERVER
     RUN_TEST (test_quic_max_unreliable_body);
 #endif
