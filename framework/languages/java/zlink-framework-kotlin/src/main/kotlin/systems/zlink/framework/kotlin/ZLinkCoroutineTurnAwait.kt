@@ -6,7 +6,6 @@ import java.util.concurrent.ExecutionException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
-import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls
 
 public suspend fun <T> CompletionStage<T>.await(): T = awaitFrameworkStage(this)
 
@@ -28,15 +27,6 @@ internal suspend fun <T> awaitFrameworkStage(
         }
     }
 }
-
-/**
- * Suspends on an operation submitted by [submit]. A suspending terminal never parks its carrier
- * thread for an owner lane turn: that thread serves every coroutine of its dispatcher.
- */
-internal suspend fun <T> awaitFrameworkSubmission(
-    cancelOperation: Boolean = true,
-    submit: () -> CompletionStage<T>,
-): T = awaitFrameworkStage(ZLinkBlockingCalls.submitSuspending { submit() }, cancelOperation)
 
 private fun unwrapCompletionError(error: Throwable): Throwable =
     when (error) {
