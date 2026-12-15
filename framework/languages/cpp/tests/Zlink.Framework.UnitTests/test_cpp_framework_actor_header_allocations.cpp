@@ -784,7 +784,8 @@ TEST (ActorHeaderAllocations, StreamEncodedForwardingDoesNotExceedRawMain)
                   done.set_value ();
               });
             if (!submitted)
-                throw fw::framework_exception_t (submitted.error_kind (), submitted.error ()->what ());
+                throw fw::framework_exception_t (submitted.error_kind (),
+                                                 submitted.error ()->what ());
             ready.get ();
         }
         sample.count = fw::tests::process_allocation_count.load ();
@@ -811,8 +812,8 @@ TEST (ActorHeaderAllocations, StreamEncodedForwardingDoesNotExceedRawMain)
     EXPECT_EQ (fw::tests::process_allocation_count.load (), 0u);
     const auto print_sizes = [] (const char *path, const char *variant, sample_t &sample) {
         const auto recorded = std::min (sample.count, sample.sizes.size ());
-        std::fprintf (stderr, "STREAM allocations %s %s: %zu of %zu requests recorded\n",
-                      path, variant, recorded, sample.count);
+        std::fprintf (stderr, "STREAM allocations %s %s: %zu of %zu requests recorded\n", path,
+                      variant, recorded, sample.count);
         const auto end = sample.sizes.begin () + recorded;
         std::sort (sample.sizes.begin (), end);
         for (auto first = sample.sizes.begin (); first != end;) {
