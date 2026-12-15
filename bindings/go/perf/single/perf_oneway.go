@@ -56,10 +56,11 @@ func runOneWay(
 }
 
 type batchWindow struct {
-	start   int64
-	end     int64
-	msgSize int
-	stats   *perfcommon.SingleStats
+	start     int64
+	end       int64
+	msgSize   int
+	stats     *perfcommon.SingleStats
+	cgoPhases *cgoPhases
 }
 
 // A receive started in warmup or active may wait indefinitely. After
@@ -86,6 +87,11 @@ func (w batchWindow) receiveBatch(
 ) {
 	now := perfcommon.MonotonicNowNs()
 	for i := range count {
+		var counts *cgoPhaseCounts
+		if w.cgoPhases != nil {
+			w.cgoPhases.enterDrain(now, w.end)
+			counts = &w.cgoPhases.counts[w.cgoPhases.phase]
+		}
 		wait := w.receiveWait(now, timeout)
 		var received bool
 		if i > 0 || wait >= 0 {
@@ -93,6 +99,9 @@ func (w batchWindow) receiveBatch(
 			perfcommon.Must(err)
 			received = ok
 			if !received {
+				if counts != nil {
+					counts.misses++
+				}
 				// Refresh the budget after the nonblocking attempt.
 				wait = w.receiveWait(perfcommon.MonotonicNowNs(), timeout)
 			}
@@ -102,9 +111,15 @@ func (w batchWindow) receiveBatch(
 				perfcommon.Must(fmt.Errorf("single batch receive timed out"))
 			}
 			if wait > 0 {
+				if counts != nil {
+					counts.timeoutSets++
+				}
 				perfcommon.Must(options.SetReceiveTimeout(wait))
 			}
 			requireReceived(receive(zlink.RecvFlagsNone))
+		}
+		if counts != nil {
+			counts.received++
 		}
 		now = perfcommon.MonotonicNowNs()
 		if parts != nil && w.stats != nil && now < w.end {
@@ -137,18 +152,32 @@ func runBatches(cfg benchmarkConfig, send func([]byte), receive func(batchWindow
 	var seq uint64
 	run := func(duration time.Duration, phase uint8, stats *perfcommon.SingleStats) {
 		start := perfcommon.MonotonicNowNs()
-		window := batchWindow{start: start, end: start + duration.Nanoseconds(), msgSize: cfg.MsgSize, stats: stats}
+		window := batchWindow{start: start, end: start + duration.Nanoseconds(), msgSize: cfg.MsgSize, stats: stats, cgoPhases: cfg.cgoPhases}
 		for perfcommon.MonotonicNowNs() < window.end {
 			for range cfg.batch {
 				seq++
-				perfcommon.StampPayloadPhaseAtSequence(payload, phase, perfcommon.MonotonicNowNs(), seq)
+				now := perfcommon.MonotonicNowNs()
+				if cfg.cgoPhases != nil {
+					cfg.cgoPhases.enterDrain(now, window.end)
+					cfg.cgoPhases.counts[cfg.cgoPhases.phase].sent++
+				}
+				perfcommon.StampPayloadPhaseAtSequence(payload, phase, now, seq)
 				send(payload)
 			}
 			receive(window)
 		}
 	}
 	stats := perfcommon.NewSingleStats()
+	if cfg.cgoPhases != nil {
+		cfg.cgoPhases.enter(cgoWarmup)
+	}
 	run(singleWarmupMS*time.Millisecond, perfcommon.PhaseWarmup, nil)
+	if cfg.cgoPhases != nil {
+		cfg.cgoPhases.enter(cgoActive)
+	}
 	run(cfg.Duration, perfcommon.PhaseActive, stats)
+	if cfg.cgoPhases != nil {
+		cfg.cgoPhases.enter(cgoTeardown)
+	}
 	return stats.Snapshot(cfg.Duration, cfg.MsgSize)
 }

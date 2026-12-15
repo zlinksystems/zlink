@@ -83,11 +83,8 @@ import {
   projectCapacity as projectCapacityCounters,
   readCapacity
 } from './capacity-counters';
-import {
-  readStoreCounter,
-  StoreBatchBoundError,
-  validateStoreWriteRequest
-} from './provider-write-request';
+import { StoreBatchBoundError, validateStoreWriteRequest } from './provider-store-input';
+import { readStoreCounter } from './provider-write-request';
 import {
   encodeAggregateStorageJson,
   ZLinkAggregateInventoryConflictError,

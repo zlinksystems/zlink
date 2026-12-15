@@ -19,6 +19,7 @@ set(unittests
     unittest_zmp_engine_controls
     unittest_pubsub_raw_hwm
     unittest_ws_transport_config
+    unittest_poller_progress_under_ready_input
     unittest_single_lane_accounting
     unittest_submit_errors
     unittest_submit_retry
@@ -62,6 +63,7 @@ set(unittests
     unittest_raw_decoder
     unittest_msg_auxiliary
     unittest_msg_view
+    unittest_msg_relocation
     unittest_ctx_runtime
     unittest_connect_io_thread_choice
     unittest_socket_runtime

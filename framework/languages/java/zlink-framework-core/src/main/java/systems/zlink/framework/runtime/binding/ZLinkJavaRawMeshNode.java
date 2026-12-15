@@ -99,6 +99,7 @@ import systems.zlink.framework.runtime.mesh.MeshNodeRegistration.RouterSocketCon
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.spots.ZLinkActorJoinAdvertisedChunkLimit;
 import systems.zlink.framework.runtime.spots.ZLinkSpotFlowFrame;
+import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 
 import zlink.framework.service.v1.ServiceWireV1;
@@ -5537,7 +5538,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                             sessionOwnerGeneration,
                             ZLinkRouteMeshApplicationWire.boundSession(
                                     command.getBoundSessionSend()),
-                            ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts))
+                            ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts),
+                            false)
                     .thenAccept(
                             accepted -> {
                                 if (!accepted) {
@@ -6196,7 +6198,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     }
 
     /** A claimed inbound and its application reservation belong to the same rotation slot. */
-    private static final class ClaimedRecord {
+    static final class ClaimedRecord {
         final ZLinkJavaRawServicePort.Inbound inbound;
         final ZLinkServiceTopologyRegistry.Peer currentSource;
         final long applicationSourceLifecycle;
@@ -6238,7 +6240,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         return inbound == null ? null : claimRecord(inbound, handler);
     }
 
-    private ClaimedRecord claimRecord(ZLinkJavaRawServicePort.Inbound inbound) {
+    ClaimedRecord claimRecord(ZLinkJavaRawServicePort.Inbound inbound) {
         var handler = canonicalRelocationControlHandler;
         return handler == null
                 ? claimRecord(inbound, null)
@@ -6850,7 +6852,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             ServiceWireV1.ServiceRecord record) {
         if (record == null) {
             observeProtocolError(inbound);
-            messageMetrics.dropped(surface, "decode_error");
+            messageMetrics.dropped(
+                    surface, ZLinkDispatchErrorReason.PAYLOAD_DECODE_FAILED.traceName());
             return;
         }
         long correlation =
@@ -6901,7 +6904,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         } else if (inbound.requestSequence() != null
                 || correlation != 0
                 || ingressTransfer(record) != CommandTransfer.REQUEST) {
-            messageMetrics.dropped(surface, "decode_error");
+            messageMetrics.dropped(
+                    surface, ZLinkDispatchErrorReason.PAYLOAD_DECODE_FAILED.traceName());
         }
     }
 
@@ -6919,6 +6923,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     BOUND_SESSION_CLOSE ->
                     "actor";
             case INSTANCE_SPOT, INSTANCE_SPOT_FOLLOW -> "instance_spot";
+            case BOUND_SESSION_SEND -> ZLinkDispatchErrorSurface.STREAM_SESSION.traceName();
             default -> "node";
         };
     }
@@ -8869,28 +8874,46 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             ZLinkJavaRawServicePort.Inbound inbound,
             ServiceWireV1.BoundSessionSend body,
             long sourceLifecycle) {
-        CompletionStage<Boolean> settled;
-        try {
-            var send = ZLinkRouteMeshApplicationWire.boundSession(body);
-            var payload =
-                    ZLinkRouteMeshApplicationWire.application(
-                            body.getPayloadDescriptor(), inbound.payloadBuffer());
-            var handler = boundSessionSendHandler;
-            if (handler == null) {
-                return false;
+        var send = ZLinkRouteMeshApplicationWire.boundSession(body);
+        var payload =
+                ZLinkRouteMeshApplicationWire.application(
+                        body.getPayloadDescriptor(), inbound.payloadBuffer());
+        try (var parts = ZLinkServiceM6AWireCodec.viewFrameworkMultipart(payload)) {
+            if (parts.size() != 1) {
+                throw new IllegalArgumentException("bound Session push requires one STREAM frame");
             }
-            settled =
-                    Objects.requireNonNull(
-                            handler.handle(inbound.source(), sourceLifecycle, send, payload),
-                            "bound Session send handler result");
-        } catch (RuntimeException invalid) {
-            // A malformed or stale one-way record has no terminal route.
+            var frame = ZLinkFrameworkMultipartView.buffer(parts, 0);
+            if (send.channel() < 0) {
+                ZLinkStreamFrameCodec.requireHeaderLength(frame);
+            } else if (ZLinkStreamFrameCodec.payloadCompressed(frame)) {
+                throw new IllegalArgumentException(
+                        "unreliable bound Session push requires an uncompressed STREAM frame");
+            }
+        } catch (IllegalArgumentException invalid) {
+            observeProtocolError(inbound);
+            messageMetrics.dropped(
+                    ZLinkDispatchErrorSurface.STREAM_SESSION.traceName(),
+                    ZLinkDispatchErrorReason.PAYLOAD_DECODE_FAILED.traceName());
             return false;
         }
+        var handler = boundSessionSendHandler;
+        if (handler == null) return false;
+        var settled = handler.handle(inbound.source(), sourceLifecycle, send, payload, true);
         // The STREAM lane may read the borrowed view after this callback returns, so the frame
         // is closed when the handler stage settles instead of when the receive turn ends
         // (Payload ownership §4); this avoids copying every push.
-        settled.whenComplete((ignored, failure) -> inbound.close());
+        settled.whenComplete(
+                (ignored, failure) -> {
+                    inbound.close();
+                    if (failure != null) {
+                        ZLinkTelemetryOwner.logParameters(
+                                telemetryHost,
+                                LOGGER,
+                                Level.WARNING,
+                                "Bound Session push submission failed: {0}",
+                                failure);
+                    }
+                });
         return true;
     }
 

@@ -35,10 +35,12 @@ PACKAGE_FILTERS = {
             "extensions/framework-codec-messagepack/include",
             "extensions/framework-codec-protobuf/include",
             "extensions/framework-locations-etcd/include",
+            "extensions/framework-locations-postgresql/include",
             "extensions/framework-locations-redis/include",
         ],
         "namespacePrefixes": [
-            "zlink::framework::etcd", "zlink::framework::redis",
+            "zlink::framework::etcd", "zlink::framework::postgresql",
+            "zlink::framework::redis",
             "zlink::framework_codecs", "zlink::stream_connector::codecs",
         ],
         "nameSuffix": "_call_t",

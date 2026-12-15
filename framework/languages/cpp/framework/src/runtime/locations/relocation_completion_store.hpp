@@ -52,6 +52,8 @@ struct row_t
 };
 
 inline constexpr std::string_view key_prefix = "$zlink/relocation-reply/";
+inline constexpr auto active_retention = std::chrono::hours{24};
+inline constexpr auto active_renew_threshold = active_retention / 2;
 
 std::string prefix (std::string_view relocation_id);
 std::string_view state_name (delivery_t state) noexcept;
@@ -71,6 +73,7 @@ class repository_t final
     record_result (row_t identity, std::vector<std::byte> reply, std::vector<std::byte> failure);
     task_t<bool> confirm (row_t identity, delivery_t state);
     task_t<bool> source_lease_live (const source_t &source);
+    task_t<std::chrono::system_clock::time_point> renew_active (location_owner_token_t writer);
 
   private:
     task_t<std::optional<row_t>> update (row_t identity,

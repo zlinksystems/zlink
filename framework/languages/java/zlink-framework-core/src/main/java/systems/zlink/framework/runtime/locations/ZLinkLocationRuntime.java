@@ -113,7 +113,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private volatile ZLinkLocationOwnerToken recoveryPreviousOwnerToken;
     private long ownerLeaseOperationStartedNanos;
     private Function<Boolean, CompletionStage<Void>> ownerLeaseRecoveryListener;
-    private RecoveryPublication ownerLeaseRecoveryOperation;
+    RecoveryPublication ownerLeaseRecoveryOperation;
 
     private <T> T inStateLane(Supplier<T> work) {
         return stateLane.awaitResult(work);
@@ -2730,7 +2730,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             CompletableFuture<Void> completion,
             RecoveryPublication recovery) {}
 
-    private record RecoveryPublication(
+    record RecoveryPublication(
             CompletableFuture<Void> completion, CompletableFuture<Void> drained) {}
 
     private record StartupLifecycle(

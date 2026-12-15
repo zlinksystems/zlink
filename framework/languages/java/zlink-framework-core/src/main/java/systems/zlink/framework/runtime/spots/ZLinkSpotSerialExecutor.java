@@ -9,6 +9,7 @@ import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget;
 import systems.zlink.framework.runtime.actors.ZLinkActorSerialExecutor;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit;
@@ -302,8 +303,8 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     }
 
     @Override
-    public CompletionStage<Optional<ZLinkSerialExecutionQueue.RelocationSeal>>
-            trySealActorRelocation(String actorId) {
+    public CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealActorRelocation(
+            String actorId) {
         return stateLane
                 .runNowOrQueue(() -> actorQueueOnLane(actorId))
                 .thenCompose(ZLinkActorSerialExecutor::trySealRelocation);
@@ -311,13 +312,13 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
 
     @Override
     public CompletionStage<Boolean> abortActorRelocation(
-            String actorId, ZLinkSerialExecutionQueue.RelocationSeal seal) {
+            String actorId, ZLinkQueuedWireRecord.Seal seal) {
         return abortActorRelocationAsync(actorId, seal);
     }
 
     @Override
     public CompletionStage<Boolean> abortActorRelocationAsync(
-            String actorId, ZLinkSerialExecutionQueue.RelocationSeal seal) {
+            String actorId, ZLinkQueuedWireRecord.Seal seal) {
         Objects.requireNonNull(actorId, "actorId");
         return stateLane
                 .runNowOrQueue(
@@ -329,8 +330,8 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     }
 
     @Override
-    public CompletionStage<Optional<List<ZLinkSerialExecutionQueue.QueuedRecord>>>
-            commitActorRelocation(String actorId, ZLinkSerialExecutionQueue.RelocationSeal seal) {
+    public CompletionStage<Optional<List<ZLinkQueuedWireRecord>>> commitActorRelocation(
+            String actorId, ZLinkQueuedWireRecord.Seal seal) {
         return stateLane
                 .runNowOrQueue(() -> Optional.ofNullable(actorQueues.get(actorId)))
                 .thenCompose(
@@ -344,15 +345,13 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
 
     @Override
     public CompletionStage<Optional<ZLinkRetainedSerialQueueCommit.Commit>>
-            retainActorRelocationCommit(
-                    String actorId, ZLinkSerialExecutionQueue.RelocationSeal seal) {
+            retainActorRelocationCommit(String actorId, ZLinkQueuedWireRecord.Seal seal) {
         return retainActorRelocationCommitAsync(actorId, seal);
     }
 
     @Override
     public CompletionStage<Optional<ZLinkRetainedSerialQueueCommit.Commit>>
-            retainActorRelocationCommitAsync(
-                    String actorId, ZLinkSerialExecutionQueue.RelocationSeal seal) {
+            retainActorRelocationCommitAsync(String actorId, ZLinkQueuedWireRecord.Seal seal) {
         Objects.requireNonNull(actorId, "actorId");
         return stateLane
                 .runNowOrQueue(
@@ -367,9 +366,8 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     }
 
     @Override
-    public CompletionStage<Optional<List<ZLinkSerialExecutionQueue.QueuedRecord>>>
-            freezeActorRelocationIngress(
-                    String actorId, ZLinkSerialExecutionQueue.RelocationSeal seal) {
+    public CompletionStage<Optional<List<ZLinkQueuedWireRecord>>> freezeActorRelocationIngress(
+            String actorId, ZLinkQueuedWireRecord.Seal seal) {
         return stateLane
                 .runNowOrQueue(() -> Optional.ofNullable(actorQueues.get(actorId)))
                 .thenCompose(
@@ -468,7 +466,8 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
             ZLinkSerialExecutionQueue queue, Supplier<CompletionStage<T>> operation) {
         return queue.prepareActivation(
                 () ->
-                        queue.trySealRelocation(queue.captureActiveTurnSealHandle().orElseThrow())
+                        ZLinkSpotCloseCallAccess.trySealActiveRelocation(
+                                        queue, queue.captureActiveTurnSealHandle().orElseThrow())
                                 .thenCompose(
                                         seal -> {
                                             if (seal.isEmpty())
@@ -483,9 +482,8 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         return spotQueue.continueActivationPreparation(operation);
     }
 
-    CompletionStage<ZLinkSerialExecutionQueue.RelocationSeal> relocationPreparationSeal() {
-        return spotQueue
-                .relocationPreparationSeal()
+    CompletionStage<ZLinkQueuedWireRecord.Seal> relocationPreparationSeal() {
+        return ZLinkSpotCloseCallAccess.relocationPreparationSeal(spotQueue)
                 .thenApply(
                         seal ->
                                 seal.orElseThrow(
@@ -495,8 +493,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     }
 
     CompletionStage<Void> releaseRelocationPreparation() {
-        return spotQueue
-                .relocationPreparationSeal()
+        return ZLinkSpotCloseCallAccess.relocationPreparationSeal(spotQueue)
                 .thenCompose(
                         seal ->
                                 seal.isEmpty()
@@ -570,7 +567,8 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
             WireRecord acceptedJournalRecord,
             Function<Boolean, CompletionStage<Void>> operation,
             Runnable relocationRelease) {
-        return spotQueue.enqueueRelocatable(
+        return ZLinkSpotCloseCallAccess.enqueueRelocatable(
+                spotQueue,
                 acceptedJournalRecord,
                 () -> operation.apply(sharedSpotGate),
                 relocationRelease,
@@ -583,7 +581,8 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
             CompletableFuture<Void> admission) {
-        return spotQueue.enqueueRelocatableLazyRecord(
+        return ZLinkSpotCloseCallAccess.enqueueRelocatableLazyRecord(
+                spotQueue,
                 acceptedJournalRecord,
                 acceptedJournalRecordSizeHint,
                 operation,
@@ -641,8 +640,8 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         return spotQueue.commitLifecycleTransition();
     }
 
-    CompletionStage<Optional<ZLinkSerialExecutionQueue.RelocationSeal>> trySealRelocation() {
-        return spotQueue.trySealRelocation();
+    CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealRelocation() {
+        return ZLinkSpotCloseCallAccess.trySealRelocation(spotQueue, null);
     }
 
     void sealClosingAdmission() {
@@ -657,15 +656,14 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         return spotQueue.tryEnqueue(operation, release);
     }
 
-    CompletionStage<Boolean> abortRelocation(ZLinkSerialExecutionQueue.RelocationSeal seal) {
-        return spotQueue
-                .abortRelocation(seal)
+    CompletionStage<Boolean> abortRelocation(ZLinkQueuedWireRecord.Seal seal) {
+        return ZLinkSpotCloseCallAccess.abortRelocation(spotQueue, seal)
                 .thenCompose(restored -> resumeTimerQueues().thenApply(ignored -> restored));
     }
 
-    CompletionStage<Optional<List<ZLinkSerialExecutionQueue.QueuedRecord>>> commitRelocation(
-            ZLinkSerialExecutionQueue.RelocationSeal seal) {
-        return spotQueue.commitRelocation(seal);
+    CompletionStage<Optional<List<ZLinkQueuedWireRecord>>> commitRelocation(
+            ZLinkQueuedWireRecord.Seal seal) {
+        return ZLinkSpotCloseCallAccess.commitRelocation(spotQueue, seal);
     }
 
     CompletionStage<Void> awaitAllLanes(ZLinkSerialExecutionQueue.Quiescence spotScope) {

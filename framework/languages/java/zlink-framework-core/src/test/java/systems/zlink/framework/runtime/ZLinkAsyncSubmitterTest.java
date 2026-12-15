@@ -16,15 +16,13 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.channels.ZLinkChannelRuntimeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
 import systems.zlink.framework.runtime.internal.service.ZLinkClassicFanoutLiveness;
 import systems.zlink.framework.runtime.messaging.OneWayTestStatus;
 
-import java.io.ByteArrayOutputStream;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -437,68 +435,14 @@ final class ZLinkChannelSubmissionContractTest {
     }
 
     private static boolean isClientServerHello(List<Message> parts) {
-        if (parts.size() != 1) {
-            return false;
-        }
-        byte[] value = parts.get(0).toByteArray();
-        return value.length >= 5
-                && value[0] == 0x5a
-                && value[1] == 0x4d
-                && value[2] == 1
-                && value[3] == 1;
+        return parts.size() == 1
+                && ZLinkChannelRuntimeTestAccess.isClientServerHello(
+                        parts.getFirst().toByteArray());
     }
 
     private static byte[] clientServerAdmit() {
-        ByteArrayOutputStream body = new ByteArrayOutputStream();
-        text8(body, "profile");
-        body.write(1);
-        bytes8(body, RoutingId.from("fake-server").toBytes());
-        body.writeBytes(ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putLong(1).array());
-        body.writeBytes(ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putLong(1).array());
-        body.writeBytes(ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(100).array());
-        body.write(1);
-        text8(body, "default");
-        body.writeBytes(
-                ByteBuffer.allocate(4)
-                        .order(ByteOrder.BIG_ENDIAN)
-                        .putInt(Integer.MAX_VALUE)
-                        .array());
-        byte[] endpoint = "inproc://profile".getBytes(StandardCharsets.UTF_8);
-        body.writeBytes(
-                ByteBuffer.allocate(2)
-                        .order(ByteOrder.BIG_ENDIAN)
-                        .putShort((short) endpoint.length)
-                        .array());
-        body.writeBytes(endpoint);
-
-        ByteArrayOutputStream admission = new ByteArrayOutputStream();
-        admission.write(2);
-        admission.writeBytes(
-                ByteBuffer.allocate(2)
-                        .order(ByteOrder.BIG_ENDIAN)
-                        .putShort((short) body.size())
-                        .array());
-        admission.writeBytes(body.toByteArray());
-
-        ByteArrayOutputStream result = new ByteArrayOutputStream();
-        result.writeBytes(new byte[] {0x5a, 0x4d, 1, 2, 0});
-        result.write(2);
-        result.writeBytes(
-                ByteBuffer.allocate(4)
-                        .order(ByteOrder.BIG_ENDIAN)
-                        .putInt(admission.size())
-                        .array());
-        result.writeBytes(admission.toByteArray());
-        return result.toByteArray();
-    }
-
-    private static void text8(ByteArrayOutputStream output, String value) {
-        bytes8(output, value.getBytes(StandardCharsets.UTF_8));
-    }
-
-    private static void bytes8(ByteArrayOutputStream output, byte[] value) {
-        output.write(value.length);
-        output.writeBytes(value);
+        return ZLinkChannelRuntimeTestAccess.encodeClientServerAdmit(
+                "profile", "default", Integer.MAX_VALUE);
     }
 
     private static final class CloseFailureDealer extends NoReplyDealer {

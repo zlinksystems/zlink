@@ -44,7 +44,11 @@ jobs:
   changes:
     name: Select checks
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
+      base: ${{ steps.base.outputs.base }}
       core: ${{ steps.select.outputs.core }}
       framework_java: ${{ steps.select.outputs.framework_java }}
       windows_x64_contract: ${{ steps.select.outputs.windows_x64_contract }}
@@ -54,10 +58,29 @@ jobs:
         with:
           fetch-depth: 0
 
+      # The PR base is the comparison base for every check. A dispatch on a PR head branch
+      # uses that PR's base; a dispatch before any PR exists compares against main.
+      - name: Resolve the base branch
+        id: base
+        env:
+          BASE: ${{ github.base_ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BASE}" ]; then
+            bases="$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "${GITHUB_REF_NAME}" --state open --json baseRefName --jq '.[].baseRefName')"
+            case "$(printf '%s' "${bases}" | grep -c . || true)" in
+              0) BASE=main ;;
+              1) BASE="${bases}" ;;
+              *) echo "Several open PRs use ${GITHUB_REF_NAME} as head: ${bases}" >&2; exit 1 ;;
+            esac
+          fi
+          echo "base=${BASE}" >> "${GITHUB_OUTPUT}"
+
       - name: Compare against the base branch
         id: select
         env:
-          BASE: ${{ github.base_ref || 'main' }}
+          BASE: ${{ steps.base.outputs.base }}
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
@@ -200,7 +223,7 @@ jobs:
 
       - name: Whitespace check
         env:
-          BASE: ${{ github.base_ref || 'main' }}
+          BASE: ${{ needs.changes.outputs.base }}
         run: |
           git fetch --no-tags --depth=200 origin "${BASE}"
           git diff --check "$(git merge-base HEAD "origin/${BASE}")"

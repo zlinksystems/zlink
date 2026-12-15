@@ -11,6 +11,7 @@ import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.runtime.internal.dispatch.QueuedOwnershipProbe;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 
 import java.util.ArrayDeque;
@@ -169,16 +170,14 @@ final class ZLinkSharedPendingOwnershipTest {
                                                     ZLinkSpotCloseCallAccess.admitDurablePrefix(
                                                                     actor,
                                                                     List.of(
-                                                                            new ZLinkSerialExecutionQueue
-                                                                                    .QueuedRecord(
+                                                                            new ZLinkQueuedWireRecord(
                                                                                     1,
                                                                                     fixtureRecord(
                                                                                             new byte
                                                                                                     [] {
                                                                                                 1
                                                                                             })),
-                                                                            new ZLinkSerialExecutionQueue
-                                                                                    .QueuedRecord(
+                                                                            new ZLinkQueuedWireRecord(
                                                                                     2,
                                                                                     fixtureRecord(
                                                                                             new byte
@@ -212,7 +211,8 @@ final class ZLinkSharedPendingOwnershipTest {
                                                         "surviving predecessor not durable");
                                             try (var scope =
                                                     ZLinkApplicationJobContext.enter(held)) {
-                                                actor.enqueueRelocatable(
+                                                ZLinkSpotCloseCallAccess.enqueueRelocatable(
+                                                        actor,
                                                         fixtureRecord(new byte[] {3}),
                                                         () ->
                                                                 CompletableFuture.completedFuture(
@@ -311,7 +311,8 @@ final class ZLinkSharedPendingOwnershipTest {
                                     change != TailChange.IMPORT,
                                     actor.applicationPendingSnapshot().isEmpty());
                             try (var scope = ZLinkApplicationJobContext.enter(held)) {
-                                actor.enqueueRelocatable(
+                                ZLinkSpotCloseCallAccess.enqueueRelocatable(
+                                        actor,
                                         fixtureRecord(new byte[] {2}),
                                         () -> CompletableFuture.completedFuture(null),
                                         () -> {},
@@ -343,8 +344,7 @@ final class ZLinkSharedPendingOwnershipTest {
                                                 ZLinkSpotCloseCallAccess.admitDurablePrefix(
                                                                 actor,
                                                                 List.of(
-                                                                        new ZLinkSerialExecutionQueue
-                                                                                .QueuedRecord(
+                                                                        new ZLinkQueuedWireRecord(
                                                                                 1,
                                                                                 fixtureRecord(
                                                                                         new byte[] {

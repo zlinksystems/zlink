@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.*;
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locationprovider.ZLinkRelocationStore;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
@@ -18,6 +17,8 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.*;
@@ -166,11 +167,11 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                     () -> {});
             AtomicInteger sourceExecutions = new AtomicInteger();
             var sourceOperation =
-                    runtime.actorSessions()
-                            .actorRelocationLaneAsync("actor-a")
-                            .toCompletableFuture()
-                            .join()
-                            .enqueueRelocatable(
+                    ZLinkSpotCloseCallAccess.enqueueRelocatable(
+                                    runtime.actorSessions()
+                                            .actorRelocationLaneAsync("actor-a")
+                                            .toCompletableFuture()
+                                            .join(),
                                     acceptedRecord,
                                     () -> {
                                         sourceExecutions.incrementAndGet();
@@ -493,11 +494,11 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                                 Map.of(),
                                 new byte[] {(byte) index});
                 accepted.add(
-                        runtime.actorSessions()
-                                .actorRelocationLaneAsync("actor-b")
-                                .toCompletableFuture()
-                                .join()
-                                .enqueueRelocatable(
+                        ZLinkSpotCloseCallAccess.enqueueRelocatable(
+                                        runtime.actorSessions()
+                                                .actorRelocationLaneAsync("actor-b")
+                                                .toCompletableFuture()
+                                                .join(),
                                         suffixRecord,
                                         () -> fail("source must not execute transferred ingress"),
                                         released::incrementAndGet,
@@ -509,11 +510,11 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             "actor-b", 0, "post-freeze-late", Map.of(), new byte[] {10});
             AtomicBoolean lateReleased = new AtomicBoolean();
             CompletableFuture<Void> lateAccepted =
-                    runtime.actorSessions()
-                            .actorRelocationLaneAsync("actor-b")
-                            .toCompletableFuture()
-                            .join()
-                            .enqueueRelocatable(
+                    ZLinkSpotCloseCallAccess.enqueueRelocatable(
+                                    runtime.actorSessions()
+                                            .actorRelocationLaneAsync("actor-b")
+                                            .toCompletableFuture()
+                                            .join(),
                                     lateRecord,
                                     () -> fail("late source ingress must remain held"),
                                     () -> lateReleased.set(true),
@@ -891,9 +892,9 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
         public CompletionStage<List<CompletableFuture<Void>>> admitBacklogPrefix(
                 Object actor,
                 ZLinkStandaloneActorRelocationStagingOwner.Request request,
-                List<ZLinkSerialExecutionQueue.QueuedRecord> records,
+                List<ZLinkQueuedWireRecord> records,
                 java.util.function.BiFunction<
-                                ZLinkSerialExecutionQueue.QueuedRecord,
+                                ZLinkQueuedWireRecord,
                                 CompletableFuture<Void>,
                                 java.util.function.Supplier<CompletionStage<Void>>>
                         replay) {

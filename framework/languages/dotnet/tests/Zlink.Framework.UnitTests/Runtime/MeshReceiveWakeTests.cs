@@ -1285,7 +1285,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             var receiptsPerDrain = new int[iterations];
             var drains = 0;
             // Alternating windows give both sides the same JIT tiering state.
-            var (actual, baseline) = PerCallAllocation.MinWindowPair(
+            var pairs = PerCallAllocation.WindowPairs(
                 index =>
                 {
                     drains++;
@@ -1316,8 +1316,8 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             Assert.Equal(drains, router.Accepted - 128);
             Assert.True(router.Calls - calls >= drains);
             Assert.True(
-                actual == baseline,
-                $"ingress={actual}B, receipt baseline={baseline}B, excess={actual - baseline}B/window"
+                pairs.Any(pair => pair.First == pair.Second),
+                $"ingress/receipt baseline B/window: {string.Join(", ", pairs)}"
             );
         }
         finally

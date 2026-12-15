@@ -1,9 +1,12 @@
+using System.Collections.Concurrent;
 using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Systems.Zlink;
 using Systems.Zlink.Stream.Connector.Contracts;
+using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
@@ -11,6 +14,7 @@ using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -886,6 +890,242 @@ public sealed partial class EntrySpotActorDispatchTests
                 await state.InvalidateRuntimeGenerationAfterDispatchesAsync();
             }
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetiredSource_ConcurrentCreatesAreDecidedByStoreReservation(bool getOrCreate)
+    {
+        const string actorId = "actor-a";
+        const string actorType = "probe";
+        var authorityKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
+        var storeKey = ZLinkProviderLocationRepository.AuthorityMetaKey(authorityKey);
+        var reservations = Channel.CreateUnbounded<ReservationWrite>();
+        var contenderRechecked = new TaskCompletionSource<ZLinkStoreVersion>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var factoryGenerations = new ConcurrentQueue<ulong>();
+        var retirementEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseRetirement = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = timeout.Token;
+        var time = new ManualTimeProvider();
+        var target = new ZLinkBackendActorRef(RoutingId.From("first-target"), actorId, 1);
+        var node = new CapturingSpotNode { ActorLookupResult = target };
+        var (runtime, _) = await CreateStartedRuntimeAsync(
+            node,
+            entrySpotType: typeof(AcceptingProbeEntrySpot),
+            preseedActorOwnership: false,
+            locationTimeProvider: time,
+            joinTimeProvider: time,
+            configureNode: registration => registration.ActorLimit = 4,
+            defaultRequestTimeout: TimeSpan.FromSeconds(10),
+            locationStoreWrapper: inner => new CompetingReservationStore(
+                inner,
+                storeKey,
+                reservations.Writer,
+                contenderRechecked
+            ),
+            onActorFactory: context => factoryGenerations.Enqueue(context.ObjectGeneration)
+        );
+        node.ActorLookupResult = null;
+        var source = target with { NodeRid = node.RoutingId };
+
+        async Task<ReservationWrite> ObserveReservationAsync(
+            Task<ZLinkActorCreateResult> submission
+        )
+        {
+            var observation = reservations.Reader.ReadAsync(token).AsTask();
+            if (await Task.WhenAny(observation, submission) == submission)
+                Assert.Fail(
+                    $"Create completed before requesting a reservation: {await submission}"
+                );
+            return await observation;
+        }
+
+        Task<ZLinkActorCreateResult>? winner = null;
+        Task<ZLinkActorCreateResult>? contender = null;
+        try
+        {
+            var state = runtime.GetOrCreateActorState(actorId);
+            state.BindNativeActorRef(source);
+            state.Handoff.BeginCapture();
+            _ = state.Handoff.CutoverCaptureToMessageFollow(
+                0,
+                source,
+                target,
+                "entry",
+                1,
+                1,
+                1,
+                2,
+                1,
+                2,
+                TimeSpan.FromSeconds(1)
+            );
+            state.RetireMigratedActorInstance(source);
+            Assert.Equal(source, state.RetiredLocalActorRef);
+
+            // The migrated incarnation's authority has since been removed.
+            var store = RequireLocationStore(runtime);
+            var previous = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+                await store.ReadAuthorityAsync(authorityKey, token)
+            );
+            Assert.IsType<ZLinkAuthorityCompareExchangeResult.Deleted>(
+                await store.CompareExchangeAuthorityAsync(
+                    authorityKey,
+                    previous.Snapshot.StoreVersion,
+                    new ZLinkAuthorityMutation.Delete(),
+                    token
+                )
+            );
+            node.DestroyHandler = async (actor, cancellationToken) =>
+            {
+                Assert.Equal(source, actor);
+                retirementEntered.SetResult();
+                await releaseRetirement.Task.WaitAsync(cancellationToken);
+            };
+
+            var manager = new ZLinkActorManagerService(runtime);
+            winner = manager.Create(actorId, actorType).InMesh("entry").Async(token).AsTask();
+            var firstWrite = await ObserveReservationAsync(winner);
+            contender = getOrCreate
+                ? manager.GetOrCreate(actorId, actorType).InMesh("entry").Async(token).AsTask()
+                : manager.Create(actorId, actorType).InMesh("entry").Async(token).AsTask();
+            var secondWrite = await ObserveReservationAsync(contender);
+
+            firstWrite.Release.SetResult();
+            var applied = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+                await firstWrite.Result.Task.WaitAsync(token)
+            );
+            await retirementEntered.Task.WaitAsync(token);
+            Assert.Equal(source, state.RetiredLocalActorRef);
+            Assert.Null(state.NativeActorRef);
+            Assert.Empty(factoryGenerations);
+
+            secondWrite.Release.SetResult();
+            Assert.IsType<ZLinkStoreWriteResult.Conflict>(
+                await secondWrite.Result.Task.WaitAsync(token)
+            );
+            _output.WriteLine(
+                "Store reservation CAS: Applied, Conflict while retired source preparation was blocked"
+            );
+            var waiting =
+                await Task.WhenAny(contenderRechecked.Task, contender).WaitAsync(token)
+                == contenderRechecked.Task;
+            if (waiting)
+                Assert.Equal(applied.PutVersions[storeKey], await contenderRechecked.Task);
+            Assert.False(winner.IsCompleted);
+            Assert.Empty(factoryGenerations);
+            releaseRetirement.SetResult();
+
+            var created = Assert.IsType<ZLinkActorCreateResult.Created>(await winner);
+            string outcome;
+            if (getOrCreate)
+            {
+                var existing = Assert.IsType<ZLinkActorCreateResult.Existing>(await contender);
+                Assert.Equal(created.Actor, existing.Actor);
+                outcome = "Existing";
+            }
+            else
+            {
+                var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => contender);
+                Assert.Equal(ZLinkFrameworkErrorKind.AlreadyExists, failure.Kind);
+                outcome = failure.Kind.ToString();
+            }
+
+            Assert.Single(node.DestroyedActors, actor => actor == source);
+            Assert.Null(state.RetiredLocalActorRef);
+            Assert.True(created.Actor.ObjectGeneration > previous.Snapshot.ObjectGeneration);
+            Assert.Equal(created.Actor.ObjectGeneration, Assert.Single(factoryGenerations));
+            var native = Assert.Single(node.CreatedActors);
+            Assert.Equal(created.Actor.ObjectGeneration, native.Generation);
+            Assert.Equal(native, state.NativeActorRef);
+            Assert.Equal(created.Actor, await manager.FindAsync(actorId, token));
+            Assert.False(reservations.Reader.TryRead(out _));
+            _output.WriteLine(
+                $"Winner Created, contender {outcome}, factory calls 1, generation {native.Generation}, waited for Ready: {waiting}"
+            );
+            Assert.True(
+                waiting,
+                $"The contender completed with {outcome} while authority was Creating."
+            );
+        }
+        finally
+        {
+            releaseRetirement.TrySetResult();
+            timeout.Cancel();
+            if (winner is not null)
+                _ = await Record.ExceptionAsync(() => winner);
+            if (contender is not null)
+                _ = await Record.ExceptionAsync(() => contender);
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private sealed class ReservationWrite
+    {
+        public TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<ZLinkStoreWriteResult> Result { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed class CompetingReservationStore(
+        IZLinkLocationStore inner,
+        ZLinkStoreKey authorityKey,
+        ChannelWriter<ReservationWrite> reservations,
+        TaskCompletionSource<ZLinkStoreVersion> contenderRechecked
+    ) : IZLinkLocationStore
+    {
+        private int _conflictReads;
+        private CancellationToken? _conflictToken;
+
+        public async ValueTask<ZLinkStoreReadResult> ReadAsync(
+            ZLinkStoreKey key,
+            CancellationToken cancellationToken = default
+        )
+        {
+            var result = await inner.ReadAsync(key, cancellationToken).ConfigureAwait(false);
+            // After the conflict, Reserve checks the failed condition and rereads the
+            // winner's row. The next read is the manager observing Creating again.
+            if (
+                key == authorityKey
+                && cancellationToken == _conflictToken
+                && result is ZLinkStoreReadResult.Found found
+                && ++_conflictReads == 3
+            )
+                contenderRechecked.TrySetResult(found.Value.Version);
+            return result;
+        }
+
+        public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
+            ZLinkStoreWriteRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (!request.Conditions.Contains(new ZLinkStoreCondition.Missing(authorityKey)))
+                return await inner.WriteAsync(request, cancellationToken).ConfigureAwait(false);
+
+            var write = new ReservationWrite();
+            await reservations.WriteAsync(write, cancellationToken).ConfigureAwait(false);
+            await write.Release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            var result = await inner.WriteAsync(request, cancellationToken).ConfigureAwait(false);
+            if (result is ZLinkStoreWriteResult.Conflict)
+                _conflictToken = cancellationToken;
+            write.Result.SetResult(result);
+            return result;
+        }
+
+        public ValueTask<ZLinkStoreScanResult> ScanAsync(
+            ZLinkStoreScanRequest request,
+            CancellationToken cancellationToken = default
+        ) => inner.ScanAsync(request, cancellationToken);
     }
 
     [Fact]

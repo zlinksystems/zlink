@@ -23,11 +23,8 @@ import {
   spotTypeDimension
 } from './capacity-counters';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
-import {
-  deleteVersionedStoreItems,
-  readStoreCounter,
-  validateStoreWriteRequest
-} from './provider-write-request';
+import { validateStoreWriteRequest } from './provider-store-input';
+import { deleteVersionedStoreItems, readStoreCounter } from './provider-write-request';
 import {
   AGGREGATE_PREFIX,
   decodeLegacyAggregate,

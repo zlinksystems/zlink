@@ -20,7 +20,6 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
-import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow;
@@ -28,6 +27,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -36,7 +36,6 @@ import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -83,9 +82,9 @@ final class ZLinkRelocationReplyRowRenewalTest {
 
             assertTrue(location.isOwnerAdmissionOpen());
             var leaseRenewed = location.renewOwnerLeaseOnce().toCompletableFuture().get();
+            assertTrue(leaseRenewed, "owner lease renewal failed");
             firstAttempt.get(5, TimeUnit.SECONDS);
             assertTrue(location.isOwnerAdmissionOpen(), "reply row failure closed owner admission");
-            assertTrue(leaseRenewed);
             assertEquals(1, attempts.get());
 
             assertTrue(location.renewOwnerLeaseOnce().toCompletableFuture().get());
@@ -220,16 +219,11 @@ final class ZLinkRelocationReplyRowRenewalTest {
                             ZLinkSpotRetireControl.client(peer),
                             repository,
                             null);
-            var send =
-                    ZLinkUserSpotRetireTargetEndpoint.class.getDeclaredMethod(
-                            "sendStored", ZLinkRelocationReplyRow.class);
-            send.setAccessible(true);
             var failure =
-                    assertThrows(
-                            InvocationTargetException.class, () -> send.invoke(endpoint, pending));
+                    assertThrows(ZLinkFrameworkException.class, () -> endpoint.sendStored(pending));
             assertEquals(
                     ZLinkFrameworkErrorKind.DATA_LOST,
-                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+                    assertInstanceOf(ZLinkFrameworkException.class, failure).kind());
             assertEquals(0, relays.get());
             var retained =
                     assertInstanceOf(
@@ -245,28 +239,8 @@ final class ZLinkRelocationReplyRowRenewalTest {
             throws Exception {
         // The host can signal Serving before the Location runtime settles its startup publication.
         // Wait outside the state lane so the tested renewal owns a fresh publication.
-        var stateLane = ZLinkLocationRuntime.class.getDeclaredField("stateLane");
-        stateLane.setAccessible(true);
-        var recovery = ZLinkLocationRuntime.class.getDeclaredField("ownerLeaseRecoveryOperation");
-        recovery.setAccessible(true);
         var publication =
-                ((ZLinkStateLane) stateLane.get(runtime))
-                        .runAsync(
-                                () -> {
-                                    try {
-                                        var operation = recovery.get(runtime);
-                                        if (operation == null)
-                                            return CompletableFuture.completedFuture(null);
-                                        var completion =
-                                                operation
-                                                        .getClass()
-                                                        .getDeclaredMethod("completion");
-                                        completion.setAccessible(true);
-                                        return (CompletionStage<?>) completion.invoke(operation);
-                                    } catch (ReflectiveOperationException failure) {
-                                        throw new AssertionError(failure);
-                                    }
-                                })
+                ZLinkLocationRuntimeTestAccess.ownerLeaseRecoveryCompletion(runtime)
                         .toCompletableFuture()
                         .get(5, TimeUnit.SECONDS);
         publication.toCompletableFuture().get(5, TimeUnit.SECONDS);

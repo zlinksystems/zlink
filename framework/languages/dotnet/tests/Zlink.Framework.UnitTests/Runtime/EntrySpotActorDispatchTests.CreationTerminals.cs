@@ -1,5 +1,6 @@
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.Runtime;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
@@ -374,8 +375,15 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData("late-accept")]
     [InlineData("entry-unaccepted")]
     [InlineData("callback-exception")]
+    [InlineData("reject-send")]
+    [InlineData("reject-unreliable")]
+    [InlineData("reject-disconnect")]
     public async Task ActorCreationUsesFencedTerminalOrAbort(string exit)
     {
+        const string actorId = "creation-terminal-actor";
+        var rejects = exit.StartsWith("reject-", StringComparison.Ordinal);
+        ZLinkFrameworkRuntime runtime = null!;
+        IZLinkBoundSession? retainedBoundSession = null;
         var node = new CapturingSpotNode();
         IZLinkLocationRepository store = null!;
         var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -386,6 +394,14 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             Create = async token =>
             {
+                if (rejects)
+                {
+                    Assert.True(runtime.TryGetActorState(actorId, out var staged));
+                    retainedBoundSession = Assert
+                        .IsAssignableFrom<IZLinkActor>(staged.Actor)
+                        .Context.BoundSession;
+                    return ZLinkSpotCreateResponse.Reject("denied");
+                }
                 if (exit == "callback-exception")
                     throw new ZLinkFrameworkException(
                         ZLinkFrameworkErrorKind.Unavailable,
@@ -401,7 +417,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 return ZLinkSpotCreateResponse.Accept();
             },
         };
-        var (runtime, _) = await CreateStartedRuntimeAsync(
+        (runtime, _) = await CreateStartedRuntimeAsync(
             node,
             entrySpotType: exit == "entry-unaccepted"
                 ? typeof(ProbeEntrySpot)
@@ -415,7 +431,6 @@ public sealed partial class EntrySpotActorDispatchTests
                 (await store.ListMeshNodesAsync("entry", default)).Items
             );
             var owner = new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration);
-            const string actorId = "creation-terminal-actor";
             const string stableType = "probe";
             var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
             var request = new ZLinkObjectReservationRequest(
@@ -529,6 +544,15 @@ public sealed partial class EntrySpotActorDispatchTests
                     );
                     Assert.False(probe.Started.Task.IsCompleted);
                     break;
+                case "reject-send":
+                case "reject-unreliable":
+                case "reject-disconnect":
+                    var rejected = await target.CreateAsync(operation, cancellation.Token);
+                    Assert.Equal(
+                        ActorCreateResult.Rejected,
+                        Assert.IsType<ActorCreateCompletion>(rejected.Completion).Result
+                    );
+                    break;
                 case "callback-exception":
                     var failed = await target.CreateAsync(operation, cancellation.Token);
                     Assert.Equal(Pb.FrameworkErrorCode.ActorCreateFailed, failed.FailureCode);
@@ -536,12 +560,18 @@ public sealed partial class EntrySpotActorDispatchTests
             }
 
             var retained = await store.ReadCreationTerminalAsync(operationId);
-            if (exit == "callback-exception")
+            if (rejects || exit == "callback-exception")
                 Assert.IsType<ZLinkCreationTerminalReadResult.Found>(retained);
             else
                 Assert.IsType<ZLinkCreationTerminalReadResult.Missing>(retained);
             Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(key));
             Assert.Null(await store.ReadCreationRequestAsync(reservation.ReservationVersion));
+            if (rejects)
+                await AssertBoundPushKindAsync(
+                    Assert.IsAssignableFrom<IZLinkBoundSession>(retainedBoundSession),
+                    exit["reject-".Length..],
+                    ZLinkFrameworkErrorKind.NotFound
+                );
         }
         finally
         {
@@ -607,8 +637,8 @@ public sealed partial class EntrySpotActorDispatchTests
         )
         {
             probe.Started.TrySetResult();
-            await probe.Create!(cancellationToken);
-            return ZLinkActorCreateResponse.Accept();
+            var response = await probe.Create!(cancellationToken);
+            return new ZLinkActorCreateResponse(response.Accepted, response.Reply);
         }
 
         public ValueTask OnJoinedActorAsync(

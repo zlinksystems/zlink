@@ -4296,61 +4296,11 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
     }
 
-    internal async ValueTask AdmitBoundSessionSendAsync(
+    internal ValueTask AdmitBoundSessionSendAsync(
         RoutingId sourceNodeRid,
         Pb.BoundSessionSend record,
         byte[] frame
-    )
-    {
-        var admission = await _actorBoundSessionCoordinator
-            .AdmitBoundSessionSendAsync(record, frame)
-            .ConfigureAwait(false);
-        var actorId = record.Actor.ActorId;
-        if (admission.Failure is { } failure)
-            TraceDroppedSessionPush(
-                actorId,
-                sourceNodeRid,
-                admission.SessionRid,
-                ZLinkDispatchErrorReporter.ReasonFrom(failure),
-                failure
-            );
-        else if (admission.Kind != ZLinkSessionOutboundAdmissionKind.Immediate)
-            TraceDroppedSessionPush(
-                actorId,
-                sourceNodeRid,
-                null,
-                ZLinkDispatchErrorReason.StaleTarget,
-                null
-            );
-        ZLinkFrameworkDebugLog.SpotDiscovery(
-            $"session_push_admission actor={actorId} result={admission.Kind} source_node={sourceNodeRid}"
-        );
-    }
-
-    private void TraceDroppedSessionPush(
-        string actorId,
-        RoutingId sourceNodeRid,
-        RoutingId? sessionRid,
-        ZLinkDispatchErrorReason reason,
-        Exception? failure
-    )
-    {
-        if (!Flow.DispatchErrorsEnabled)
-            return;
-        Flow.TraceDispatchError(
-            new ZLinkDispatchFailure(
-                ZLinkDispatchErrorSurface.StreamSession,
-                ZLinkDispatchMessageKind.Send,
-                reason,
-                ZLinkDispatchErrorAction.Drop,
-                null,
-                ActorId: actorId,
-                SourceRid: sourceNodeRid.ToHex(),
-                Exception: failure,
-                StreamSessionId: sessionRid?.ToHex()
-            )
-        );
-    }
+    ) => _actorBoundSessionCoordinator.AdmitBoundSessionSendAsync(sourceNodeRid, record, frame);
 
     /// <summary>Actor-node submission of a push whose bound session lives on
     /// another node: one boundSessionSend(36) to the Session owner, with the
@@ -4995,10 +4945,11 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     internal ValueTask CloseActorBoundSessionAsync(
         string actorId,
+        ZLinkActorBoundSession session,
         CancellationToken cancellationToken
     )
     {
-        return _actorBoundSessionCoordinator.CloseAsync(actorId, cancellationToken);
+        return _actorBoundSessionCoordinator.CloseAsync(actorId, session, cancellationToken);
     }
 }
 

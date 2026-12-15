@@ -88,5 +88,9 @@ fn a_blocked_reply_holds_only_its_own_route() {
         poller.wait(&mut events, 10).unwrap();
         replies.advance();
     }
+    // Core does not order pending sends to one peer: the completion order is not submit or
+    // per-target wire order (core/doc/spec/core/socket/README.ko.md:1339-1340). Both replies
+    // must arrive exactly once, in either order.
+    received.sort();
     assert_eq!(received, [b"slow-first".to_vec(), b"slow-second".to_vec()]);
 }

@@ -2575,21 +2575,20 @@ class RawStreamSessionService implements StreamSessionService {
     payload: ServiceApplicationPayload
   ): Promise<boolean> {
     const target = this.sessionTargets.get(sessionRid);
-    if (target === undefined) return false;
-    const operation = this.stream.send(target as unknown as BindingRoutingId);
+    const actorSlot =
+      target === undefined
+        ? undefined
+        : await serviceSessionBindingIngressPortIfRegistered(this)?.actorSlot(actorId, target);
+    if (this.closed) throw new ZLinkBackendResultError('submit', SubmitResult.Terminated);
+    if (target === undefined || actorSlot === undefined) return false;
     const parts = decodeMultipartParts(payload.payload, borrowMultipartPart);
     if (parts.length === 0) return false;
-    const actorSlot = await serviceSessionBindingIngressPortIfRegistered(this)?.actorSlot(
-      actorId,
-      target
-    );
-    if (actorSlot === undefined) return false;
     parts[0] = streamFrameWithActorSlot(parts[0]!, actorSlot);
-    let submit = operation.message(parts[0]!);
-    for (let index = 1; index < parts.length; index++) {
-      submit = submit.message(parts[index]!);
-    }
     try {
+      let submit = this.stream.send(target as unknown as BindingRoutingId).message(parts[0]!);
+      for (let index = 1; index < parts.length; index++) {
+        submit = submit.message(parts[index]!);
+      }
       await submit.submit().admitted;
       return true;
     } catch (error) {
@@ -2597,13 +2596,18 @@ class RawStreamSessionService implements StreamSessionService {
       switch (error.result) {
         case SubmitResult.NotConnected:
         case SubmitResult.NotFound:
-        case SubmitResult.Terminated:
           // Let the socket monitor drive the existing STREAM close/unbind
           // lifecycle instead of maintaining a second session-close state.
           disconnectSocketPeer(this.stream, toNativeRoutingId(target));
-          throw new ZLinkBackendResultError('submit', error.result, error.nativeErrno, {
-            cause: error
-          });
+          throw new ZLinkBackendResultError(
+            'submit',
+            SubmitResult.NotConnected,
+            error.nativeErrno,
+            {
+              cause: error
+            }
+          );
+        case SubmitResult.Terminated:
         case SubmitResult.Backpressured:
         case SubmitResult.NotAdmitted:
           throw new ZLinkBackendResultError('submit', error.result, error.nativeErrno, {

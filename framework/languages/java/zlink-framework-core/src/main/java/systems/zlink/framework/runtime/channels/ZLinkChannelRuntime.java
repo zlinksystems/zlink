@@ -46,6 +46,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
 import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkClassicFanoutLiveness;
+import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
@@ -1391,6 +1392,7 @@ public final class ZLinkChannelRuntime
         return ZLinkSerialExecutionQueue.manageCurrent(result);
     }
 
+    /** Borrows the parts for callers that retain them through transport admission. */
     public CompletionStage<Void> sendToSpotViaRouterChannel(
             String routerChannelId,
             RoutingId targetNodeRid,
@@ -1409,6 +1411,26 @@ public final class ZLinkChannelRuntime
                 spotParts);
     }
 
+    /** Takes ownership of the parts until routed transport admission settles. */
+    public CompletionStage<Void> sendOwnedPartsToSpotViaRouterChannel(
+            String routerChannelId,
+            RoutingId targetNodeRid,
+            String targetSpotId,
+            long targetSpotGeneration,
+            long targetNodeGeneration,
+            List<Message> spotParts) {
+        return sendToSpotViaRouterChannel(
+                routerChannelId,
+                targetNodeRid,
+                targetSpotId,
+                targetSpotGeneration,
+                targetNodeGeneration,
+                0L,
+                0L,
+                spotParts,
+                () -> ZLinkFrameworkMultipartView.closeAll(spotParts));
+    }
+
     private CompletionStage<Void> sendToSpotViaRouterChannel(
             String routerChannelId,
             RoutingId targetNodeRid,
@@ -1418,6 +1440,28 @@ public final class ZLinkChannelRuntime
             long authorityOwnerGeneration,
             long ownerLeaseGeneration,
             List<Message> spotParts) {
+        return sendToSpotViaRouterChannel(
+                routerChannelId,
+                targetNodeRid,
+                targetSpotId,
+                targetSpotGeneration,
+                targetNodeGeneration,
+                authorityOwnerGeneration,
+                ownerLeaseGeneration,
+                spotParts,
+                () -> {});
+    }
+
+    private CompletionStage<Void> sendToSpotViaRouterChannel(
+            String routerChannelId,
+            RoutingId targetNodeRid,
+            String targetSpotId,
+            long targetSpotGeneration,
+            long targetNodeGeneration,
+            long authorityOwnerGeneration,
+            long ownerLeaseGeneration,
+            List<Message> spotParts,
+            Runnable release) {
         return callRuntime.submitSend(
                 () ->
                         sockets.submitToSpot(
@@ -1445,7 +1489,8 @@ public final class ZLinkChannelRuntime
                                                 targetNodeGeneration,
                                                 authorityOwnerGeneration,
                                                 ownerLeaseGeneration,
-                                                spotParts)));
+                                                spotParts)),
+                release);
     }
 
     public CompletionStage<List<Message>> requestToSpotViaRouterChannel(

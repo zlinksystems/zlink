@@ -23,6 +23,26 @@ final class ZLinkActorContextState {
     private final String actorId;
     private final String meshName;
     private volatile ZLinkBackendActorRef actorRef;
+    private volatile AuthorityEnd authorityEnd;
+
+    enum AuthorityEnd {
+        ABSENT(ZLinkFrameworkErrorKind.NOT_FOUND, "Actor authority is absent"),
+        MOVED(ZLinkFrameworkErrorKind.UNAVAILABLE, "Actor authority is no longer local"),
+        SHUTDOWN(ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Actor owner is shutting down");
+
+        private final ZLinkFrameworkErrorKind kind;
+        private final String message;
+
+        AuthorityEnd(ZLinkFrameworkErrorKind kind, String message) {
+            this.kind = kind;
+            this.message = message;
+        }
+
+        private ZLinkFrameworkException failure(String actorId) {
+            return new ZLinkFrameworkException(kind, message + ": " + actorId);
+        }
+    }
+
     private ZLinkBoundSession boundSession;
     // The local token identifies this context attachment for cleanup. The SpotNode record
     // owns the Session-issued binding fence, including across relocation.
@@ -33,7 +53,7 @@ final class ZLinkActorContextState {
     private String spotId;
     private ZLinkSpot<?> spot;
     private boolean joined;
-    private volatile boolean destroying;
+    private volatile boolean destroyAdmissionClosed;
     private volatile boolean moving;
     private final AtomicReference<Object> deferredJoinClaim = new AtomicReference<>();
     private CompletableFuture<Void> moveCompletion = CompletableFuture.completedFuture(null);
@@ -120,7 +140,7 @@ final class ZLinkActorContextState {
     }
 
     boolean active() {
-        return actorRef != null && !destroying;
+        return actorRef != null && !destroyAdmissionClosed;
     }
 
     boolean moving() {
@@ -188,25 +208,35 @@ final class ZLinkActorContextState {
 
     ZLinkBoundSession requireBoundSession() {
         if (boundSession == null) {
-            //  Spec 32-framework-error-model:41 — an operation that requires a
-            //  bound session in a state that has none is InvalidOperation.
-            throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.INVALID_OPERATION,
-                    "actor has no bound session: " + actorId);
+            throw sessionNotBound(actorId);
         }
         return boundSession;
     }
 
-    /**
-     * The session the Actor context hands to application code.
-     *
-     * <p>Spec 04-actor-model §8.1 puts a bound-session failure at the call's terminal, like every
-     * other call failure, rather than in the accessor that creates the call. With no binding this
-     * returns a session whose send and disconnect complete with {@code InvalidOperation}, so the
-     * caller observes it through the completion stage instead of a throw at the accessor.
-     */
+    static ZLinkFrameworkException sessionNotBound(String actorId) {
+        return systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin.framework(
+                ZLinkFrameworkErrorKind.INVALID_OPERATION,
+                "actor has no bound session: " + actorId,
+                zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode
+                        .FRAMEWORK_ERROR_CODE_ACTOR_SESSION_NOT_BOUND_VALUE);
+    }
+
+    void endAuthority(AuthorityEnd end) {
+        authorityEnd = end;
+    }
+
+    ZLinkFrameworkException boundSessionAuthorityFailure() {
+        var end = authorityEnd;
+        return end == null ? null : end.failure(actorId);
+    }
+
+    static ZLinkFrameworkException missingAuthority(String actorId) {
+        return AuthorityEnd.ABSENT.failure(actorId);
+    }
+
+    /** The unbound facade reports failures at submission, including after Actor destroy. */
     ZLinkBoundSession boundSessionOrUnbound() {
-        return boundSession == null ? new ZLinkUnboundSession(actorId) : boundSession;
+        return boundSession == null ? new ZLinkUnboundSession(this) : boundSession;
     }
 
     ZLinkSpot<?> requireSpot() {
@@ -222,7 +252,7 @@ final class ZLinkActorContextState {
 
     void markJoined(ZLinkBackendActorRef actorRef, String spotId, ZLinkSpot<?> spot) {
         this.actorRef = actorRef;
-        updateNativeBoundSessionActorRef(actorRef);
+        notifyBoundSessionRebound(actorRef);
         this.spotId = spotId;
         this.spot = spot;
         this.joined = true;
@@ -231,7 +261,7 @@ final class ZLinkActorContextState {
     void markMovedToEntrySpot(
             ZLinkBackendActorRef actorRef, RoutingId entrySpotNodeRid, String entrySpotId) {
         this.actorRef = actorRef;
-        updateNativeBoundSessionActorRef(actorRef);
+        notifyBoundSessionRebound(actorRef);
         this.entrySpotNodeRid = entrySpotNodeRid;
         this.entrySpotId = entrySpotId;
         this.spotId = entrySpotId;
@@ -281,16 +311,12 @@ final class ZLinkActorContextState {
         if (boundSession instanceof ZLinkBoundSessionRuntime runtime) {
             return runtime.rebindNativeActor(targetActor, timeout);
         }
-        updateNativeBoundSessionActorRef(targetActor);
         return CompletableFuture.completedFuture(null);
     }
 
-    void updateNativeBoundSessionActorRef(ZLinkBackendActorRef targetActor) {
+    private void notifyBoundSessionRebound(ZLinkBackendActorRef targetActor) {
         if (boundSession instanceof ZLinkBoundSessionRuntime runtime) {
             runtime.markNativeRebound(targetActor);
-        }
-        if (boundSession instanceof ZLinkNativeBoundSessionRuntime runtime) {
-            runtime.updateActorRef(targetActor);
         }
     }
 
@@ -312,9 +338,8 @@ final class ZLinkActorContextState {
         return CompletableFuture.completedFuture(null);
     }
 
-    void clearAfterDestroy() {
+    void clearRetiredState() {
         actor = null;
-        actorRef = null;
         boundSession = null;
         entrySpotNodeRid = null;
         entrySpotId = null;
@@ -323,14 +348,14 @@ final class ZLinkActorContextState {
         spotId = null;
         spot = null;
         joined = false;
-        destroying = false;
         moving = false;
+        actorRef = null;
         moveCompletion.completeExceptionally(
-                new ZLinkConfigurationException("actor was destroyed while moving: " + actorId));
+                new ZLinkConfigurationException("Actor context retired while moving: " + actorId));
     }
 
     void reopenDestroyAdmission() {
-        destroying = false;
+        destroyAdmissionClosed = false;
     }
 
     void closeDestroyAdmission(RoutingId entryNodeRid, String actorId, BooleanSupplier seal) {
@@ -353,6 +378,6 @@ final class ZLinkActorContextState {
                     ZLinkFrameworkErrorKind.UNAVAILABLE,
                     "Actor is sealed for relocation: " + actorId);
         }
-        destroying = true;
+        destroyAdmissionClosed = true;
     }
 }

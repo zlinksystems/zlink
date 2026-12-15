@@ -5,6 +5,7 @@ import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext.ApplicationTurn;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit;
@@ -13,15 +14,19 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecord
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 
+import zlink.framework.service.v1.ServiceWireV1;
+
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.time.Duration;
+import java.util.AbstractList;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.RandomAccess;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentLinkedDeque;
@@ -46,6 +51,97 @@ public final class ZLinkSerialExecutionQueue {
     static {
         ZLinkSpotCloseCallAccess.registerAccess(
                 new ZLinkSpotCloseCallAccess.SpotCloseCallAccess() {
+                    public CompletionStage<Void> enqueueMessage(
+                            ZLinkSerialExecutionQueue queue,
+                            Object message,
+                            Predicate<Object> retains,
+                            Supplier<WireRecord> acceptedRecord,
+                            Supplier<CompletionStage<Void>> operation,
+                            Runnable release,
+                            CompletableFuture<Void> admission) {
+                        return queue.enqueueMessageWire(
+                                message, retains, acceptedRecord, operation, release, admission);
+                    }
+
+                    public CompletionStage<Void> enqueueRelocatable(
+                            ZLinkSerialExecutionQueue queue,
+                            WireRecord record,
+                            Supplier<CompletionStage<Void>> operation,
+                            Runnable relocationRelease,
+                            CompletableFuture<Void> admission) {
+                        return queue.enqueueRelocatableWire(
+                                record, operation, relocationRelease, admission);
+                    }
+
+                    public CompletionStage<Void> enqueueRelocatableLazyRecord(
+                            ZLinkSerialExecutionQueue queue,
+                            Supplier<WireRecord> record,
+                            long recordSizeHint,
+                            Supplier<CompletionStage<Void>> operation,
+                            Runnable relocationRelease,
+                            CompletableFuture<Void> admission) {
+                        return queue.enqueueRelocatableLazyRecordWire(
+                                record, recordSizeHint, operation, relocationRelease, admission);
+                    }
+
+                    public CompletionStage<Void> enqueueActorRelocatableLazyRecord(
+                            ZLinkSerialExecutionQueue queue,
+                            Supplier<WireRecord> record,
+                            long recordSizeHint,
+                            Supplier<CompletionStage<Void>> operation,
+                            Runnable relocationRelease,
+                            CompletableFuture<Void> admission) {
+                        return queue.enqueueActorRelocatableLazyRecordWire(
+                                record, recordSizeHint, operation, relocationRelease, admission);
+                    }
+
+                    public boolean tryEnqueueRelocatable(
+                            ZLinkSerialExecutionQueue queue,
+                            WireRecord record,
+                            Supplier<CompletionStage<Void>> operation) {
+                        return queue.tryEnqueueRelocatableWire(record, operation);
+                    }
+
+                    public CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealRelocation(
+                            ZLinkSerialExecutionQueue queue,
+                            ZLinkSerialExecutionQueue.RelocationBoundary boundary) {
+                        return queue.trySealRelocationWire(boundary);
+                    }
+
+                    public CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>>
+                            trySealActiveRelocation(
+                                    ZLinkSerialExecutionQueue queue,
+                                    ZLinkSerialExecutionQueue.ActiveTurnSealHandle handle) {
+                        return queue.trySealActiveRelocationWire(handle);
+                    }
+
+                    public CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>>
+                            relocationPreparationSeal(ZLinkSerialExecutionQueue queue) {
+                        return queue.relocationPreparationSealWire();
+                    }
+
+                    public CompletionStage<Boolean> abortRelocation(
+                            ZLinkSerialExecutionQueue queue, ZLinkQueuedWireRecord.Seal seal) {
+                        return queue.abortRelocationWire(seal);
+                    }
+
+                    public CompletionStage<Optional<List<ZLinkQueuedWireRecord>>>
+                            freezeRelocationIngress(
+                                    ZLinkSerialExecutionQueue queue,
+                                    ZLinkQueuedWireRecord.Seal seal) {
+                        return queue.freezeRelocationIngressWire(seal);
+                    }
+
+                    public CompletionStage<Optional<List<ZLinkQueuedWireRecord>>> commitRelocation(
+                            ZLinkSerialExecutionQueue queue, ZLinkQueuedWireRecord.Seal seal) {
+                        return queue.commitRelocationWire(seal);
+                    }
+
+                    public Optional<List<ZLinkQueuedWireRecord>> commitRelocationOnGate(
+                            ZLinkSerialExecutionQueue queue, ZLinkQueuedWireRecord.Seal seal) {
+                        return queue.commitRelocationOnGateWire(seal);
+                    }
+
                     public void ensureAllowed(ZLinkSerialExecutionQueue queue) {
                         queue.ensureSpotCloseCallAllowed();
                     }
@@ -93,9 +189,9 @@ public final class ZLinkSerialExecutionQueue {
 
                     public CompletionStage<List<CompletableFuture<Void>>> admitDurablePrefix(
                             ZLinkSerialExecutionQueue queue,
-                            List<QueuedRecord> records,
+                            List<ZLinkQueuedWireRecord> records,
                             java.util.function.BiFunction<
-                                            QueuedRecord,
+                                            ZLinkQueuedWireRecord,
                                             CompletableFuture<Void>,
                                             Supplier<CompletionStage<Void>>>
                                     replay,
@@ -695,14 +791,24 @@ public final class ZLinkSerialExecutionQueue {
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission) {
-        return enqueueMessage(message, retains, null, operation, release, admission);
+        return enqueueMessageWire(message, retains, null, operation, release, admission);
     }
 
     /**
-     * Framework internal; not part of the public contract. Enqueues a message whose accepted frozen
-     * record is built only if relocation captures it.
+     * Enqueues a message whose accepted record bytes are supplied only if relocation captures it.
      */
     public CompletionStage<Void> enqueueMessage(
+            Object message,
+            Predicate<Object> retains,
+            Supplier<byte[]> acceptedRecord,
+            Supplier<CompletionStage<Void>> operation,
+            Runnable release,
+            CompletableFuture<Void> admission) {
+        return enqueueMessageWire(
+                message, retains, adaptPublicRecord(acceptedRecord), operation, release, admission);
+    }
+
+    private CompletionStage<Void> enqueueMessageWire(
             Object message,
             Predicate<Object> retains,
             Supplier<WireRecord> acceptedRecord,
@@ -984,6 +1090,11 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     public CompletionStage<Optional<RelocationSeal>> relocationPreparationSeal() {
+        return relocationPreparationSealWire()
+                .thenApply(result -> result.map(ZLinkSerialExecutionQueue::publicSeal));
+    }
+
+    private CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> relocationPreparationSealWire() {
         return underSharedSpotGateAsync(
                 () -> {
                     synchronized (this) {
@@ -1575,9 +1686,11 @@ public final class ZLinkSerialExecutionQueue {
 
     /** Atomically transfers a non-executing relocation prefix into its existing owner FIFO. */
     CompletionStage<java.util.List<CompletableFuture<Void>>> admitDurablePrefix(
-            List<QueuedRecord> records,
+            List<ZLinkQueuedWireRecord> records,
             java.util.function.BiFunction<
-                            QueuedRecord, CompletableFuture<Void>, Supplier<CompletionStage<Void>>>
+                            ZLinkQueuedWireRecord,
+                            CompletableFuture<Void>,
+                            Supplier<CompletionStage<Void>>>
                     replay,
             systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue jobs) {
         return underSharedSpotGateAsync(
@@ -1635,6 +1748,15 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     public CompletionStage<Void> enqueueRelocatable(
+            byte[] record,
+            Supplier<CompletionStage<Void>> operation,
+            Runnable relocationRelease,
+            CompletableFuture<Void> admission) {
+        return enqueueRelocatableWire(
+                copyPublicRecord(record), operation, relocationRelease, admission);
+    }
+
+    private CompletionStage<Void> enqueueRelocatableWire(
             WireRecord record,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
@@ -1665,6 +1787,16 @@ public final class ZLinkSerialExecutionQueue {
      * seal captures the turn.
      */
     public CompletionStage<Void> enqueueRelocatableLazyRecord(
+            Supplier<byte[]> record,
+            long recordSizeHint,
+            Supplier<CompletionStage<Void>> operation,
+            Runnable relocationRelease,
+            CompletableFuture<Void> admission) {
+        return enqueueRelocatableLazyRecordWire(
+                adaptPublicRecord(record), recordSizeHint, operation, relocationRelease, admission);
+    }
+
+    private CompletionStage<Void> enqueueRelocatableLazyRecordWire(
             Supplier<WireRecord> record,
             long recordSizeHint,
             Supplier<CompletionStage<Void>> operation,
@@ -1678,6 +1810,16 @@ public final class ZLinkSerialExecutionQueue {
 
     /** Returns an Actor candidate rejection without completing the public admission. */
     public CompletionStage<Void> enqueueActorRelocatableLazyRecord(
+            Supplier<byte[]> record,
+            long recordSizeHint,
+            Supplier<CompletionStage<Void>> operation,
+            Runnable relocationRelease,
+            CompletableFuture<Void> admission) {
+        return enqueueActorRelocatableLazyRecordWire(
+                adaptPublicRecord(record), recordSizeHint, operation, relocationRelease, admission);
+    }
+
+    private CompletionStage<Void> enqueueActorRelocatableLazyRecordWire(
             Supplier<WireRecord> record,
             long recordSizeHint,
             Supplier<CompletionStage<Void>> operation,
@@ -1759,7 +1901,11 @@ public final class ZLinkSerialExecutionQueue {
         return true;
     }
 
-    public boolean tryEnqueueRelocatable(
+    public boolean tryEnqueueRelocatable(byte[] record, Supplier<CompletionStage<Void>> operation) {
+        return tryEnqueueRelocatableWire(copyPublicRecord(record), operation);
+    }
+
+    private boolean tryEnqueueRelocatableWire(
             WireRecord record, Supplier<CompletionStage<Void>> operation) {
         EnqueueResult result;
         synchronized (this) {
@@ -1771,6 +1917,22 @@ public final class ZLinkSerialExecutionQueue {
         }
         scheduleDrainIfNeeded(result);
         return true;
+    }
+
+    // Public queue records carry opaque bytes. Framework records already have a wire header.
+    private static WireRecord copyPublicRecord(byte[] bytes) {
+        return new WireRecord(
+                ServiceWireV1.FrozenRecord.getDefaultInstance(),
+                Objects.requireNonNull(bytes, "record").clone());
+    }
+
+    private static Supplier<WireRecord> adaptPublicRecord(Supplier<byte[]> record) {
+        return record == null
+                ? null
+                : () -> {
+                    byte[] bytes = record.get();
+                    return bytes == null ? null : copyPublicRecord(bytes);
+                };
     }
 
     private EnqueueResult enqueueAccepted(
@@ -2462,10 +2624,16 @@ public final class ZLinkSerialExecutionQueue {
      */
     public CompletionStage<Optional<RelocationSeal>> trySealRelocation(
             RelocationBoundary boundary) {
+        return trySealRelocationWire(boundary)
+                .thenApply(result -> result.map(ZLinkSerialExecutionQueue::publicSeal));
+    }
+
+    private CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealRelocationWire(
+            RelocationBoundary boundary) {
         return underSharedSpotGateAsync(() -> settleSeal(trySealRelocationDirect(boundary)));
     }
 
-    private synchronized Optional<RelocationSeal> trySealRelocationDirect(
+    private synchronized Optional<ZLinkQueuedWireRecord.Seal> trySealRelocationDirect(
             RelocationBoundary boundary) {
         if (relocated || relocation != null) {
             return Optional.empty();
@@ -2519,10 +2687,16 @@ public final class ZLinkSerialExecutionQueue {
     /** Seals this queue while the captured logical turn still owns its lifecycle operation. */
     public CompletionStage<Optional<RelocationSeal>> trySealRelocation(
             ActiveTurnSealHandle handle) {
+        return trySealActiveRelocationWire(handle)
+                .thenApply(result -> result.map(ZLinkSerialExecutionQueue::publicSeal));
+    }
+
+    private CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealActiveRelocationWire(
+            ActiveTurnSealHandle handle) {
         return underSharedSpotGateAsync(() -> settleSeal(trySealRelocationDirect(handle)));
     }
 
-    private synchronized Optional<RelocationSeal> trySealRelocationDirect(
+    private synchronized Optional<ZLinkQueuedWireRecord.Seal> trySealRelocationDirect(
             ActiveTurnSealHandle handle) {
         if (relocated || relocation != null) {
             return Optional.empty();
@@ -2547,7 +2721,8 @@ public final class ZLinkSerialExecutionQueue {
         }
     }
 
-    private Optional<RelocationSeal> settleSeal(Optional<RelocationSeal> seal) {
+    private Optional<ZLinkQueuedWireRecord.Seal> settleSeal(
+            Optional<ZLinkQueuedWireRecord.Seal> seal) {
         List<Entry> captured;
         synchronized (this) {
             captured =
@@ -2560,7 +2735,7 @@ public final class ZLinkSerialExecutionQueue {
         return seal;
     }
 
-    private Optional<RelocationSeal> sealNowLocked(Entry owner) {
+    private Optional<ZLinkQueuedWireRecord.Seal> sealNowLocked(Entry owner) {
         // Admission and the publication tail are cut by this producer boundary.
         // The shared gate owns the detached prefix and its capture.
         if (closingAdmissionSeal != null) {
@@ -2582,8 +2757,9 @@ public final class ZLinkSerialExecutionQueue {
         applicationPending.clear();
         updatePendingApplicationTailDurable();
         long serial = nextRelocationSerial++;
-        RelocationSeal seal =
-                new RelocationSeal(serial, captured.stream().map(Entry::queuedRecord).toList());
+        ZLinkQueuedWireRecord.Seal seal =
+                new ZLinkQueuedWireRecord.Seal(
+                        serial, captured.stream().map(Entry::queuedRecord).toList());
         relocation = new RelocationState(serial, seal, captured);
         captured.forEach(
                 entry -> {
@@ -2595,10 +2771,14 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     public CompletionStage<Boolean> abortRelocation(RelocationSeal seal) {
+        return abortRelocationWire(wireSeal(seal));
+    }
+
+    private CompletionStage<Boolean> abortRelocationWire(ZLinkQueuedWireRecord.Seal seal) {
         return underSharedSpotGateAsync(() -> abortRelocationDirect(seal));
     }
 
-    private boolean abortRelocationDirect(RelocationSeal seal) {
+    private boolean abortRelocationDirect(ZLinkQueuedWireRecord.Seal seal) {
         boolean scheduleDrain;
         synchronized (this) {
             if (!matches(seal) || relocation.retained != null) {
@@ -2628,11 +2808,17 @@ public final class ZLinkSerialExecutionQueue {
     /** Captures the current ingress high-water before authority prepare. */
     public CompletionStage<Optional<List<QueuedRecord>>> freezeRelocationIngress(
             RelocationSeal seal) {
+        return freezeRelocationIngressWire(wireSeal(seal))
+                .thenApply(result -> result.map(ZLinkSerialExecutionQueue::publicRecords));
+    }
+
+    private CompletionStage<Optional<List<ZLinkQueuedWireRecord>>> freezeRelocationIngressWire(
+            ZLinkQueuedWireRecord.Seal seal) {
         return underSharedSpotGateAsync(() -> freezeRelocationIngressDirect(seal));
     }
 
-    private synchronized Optional<List<QueuedRecord>> freezeRelocationIngressDirect(
-            RelocationSeal seal) {
+    private synchronized Optional<List<ZLinkQueuedWireRecord>> freezeRelocationIngressDirect(
+            ZLinkQueuedWireRecord.Seal seal) {
         if (!matches(seal) || relocation.frozen) {
             return Optional.empty();
         }
@@ -2645,11 +2831,23 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     public CompletionStage<Optional<List<QueuedRecord>>> commitRelocation(RelocationSeal seal) {
-        return underSharedSpotGateAsync(() -> commitRelocationOnGate(seal));
+        return commitRelocationWire(wireSeal(seal))
+                .thenApply(result -> result.map(ZLinkSerialExecutionQueue::publicRecords));
+    }
+
+    private CompletionStage<Optional<List<ZLinkQueuedWireRecord>>> commitRelocationWire(
+            ZLinkQueuedWireRecord.Seal seal) {
+        return underSharedSpotGateAsync(() -> commitRelocationOnGateWire(seal));
     }
 
     /** Internal retained adapter entry, invoked synchronously inside the owning gate turn. */
     public Optional<List<QueuedRecord>> commitRelocationOnGate(RelocationSeal seal) {
+        return commitRelocationOnGateWire(wireSeal(seal))
+                .map(ZLinkSerialExecutionQueue::publicRecords);
+    }
+
+    private Optional<List<ZLinkQueuedWireRecord>> commitRelocationOnGateWire(
+            ZLinkQueuedWireRecord.Seal seal) {
         Optional<RetainedCommit> retained = retainRelocationCommit(seal);
         if (retained.isEmpty()) {
             return Optional.empty();
@@ -2674,11 +2872,12 @@ public final class ZLinkSerialExecutionQueue {
      * Detaches a committed relocation while retaining source resources until the target has durably
      * replayed the returned ingress records.
      */
-    private synchronized Optional<RetainedCommit> retainRelocationCommit(RelocationSeal seal) {
+    private synchronized Optional<RetainedCommit> retainRelocationCommit(
+            ZLinkQueuedWireRecord.Seal seal) {
         if (!matches(seal) || relocation.retained != null) {
             return Optional.empty();
         }
-        List<QueuedRecord> held =
+        List<ZLinkQueuedWireRecord> held =
                 relocation.held.stream()
                         .filter(Entry::canCaptureRelocationRecord)
                         .map(Entry::queuedRecord)
@@ -2723,10 +2922,10 @@ public final class ZLinkSerialExecutionQueue {
         quiescent.forEach(waiter -> waiter.complete(null));
     }
 
-    private boolean matches(RelocationSeal seal) {
+    private boolean matches(ZLinkQueuedWireRecord.Seal seal) {
         return seal != null
                 && relocation != null
-                && relocation.serial == seal.serial
+                && relocation.serial == seal.serial()
                 && relocation.seal == seal;
     }
 
@@ -3296,16 +3495,17 @@ public final class ZLinkSerialExecutionQueue {
 
     private static final class RetainedCommit implements ZLinkRetainedSerialQueueCommit.Owner {
         private final ZLinkSerialExecutionQueue owner;
-        private final List<QueuedRecord> records;
+        private final List<ZLinkQueuedWireRecord> records;
         private List<Entry> entries;
         private final AtomicBoolean completed = new AtomicBoolean();
 
-        private RetainedCommit(ZLinkSerialExecutionQueue owner, List<QueuedRecord> records) {
+        private RetainedCommit(
+                ZLinkSerialExecutionQueue owner, List<ZLinkQueuedWireRecord> records) {
             this.owner = owner;
             this.records = List.copyOf(records);
         }
 
-        private List<QueuedRecord> records() {
+        private List<ZLinkQueuedWireRecord> records() {
             return records;
         }
 
@@ -3326,7 +3526,7 @@ public final class ZLinkSerialExecutionQueue {
                     throw new IllegalStateException(
                             "serial queue retained relocation is not active");
                 }
-                List<QueuedRecord> current =
+                List<ZLinkQueuedWireRecord> current =
                         owner.relocation.held.stream()
                                 .filter(Entry::canCaptureRelocationRecord)
                                 .map(Entry::queuedRecord)
@@ -3433,21 +3633,80 @@ public final class ZLinkSerialExecutionQueue {
         private boolean durableCut;
     }
 
-    public record QueuedRecord(long sequence, WireRecord payload) {
+    public record QueuedRecord(long sequence, byte[] payload) {
         public QueuedRecord {
             if (sequence <= 0) {
                 throw new IllegalArgumentException("queue record sequence must be positive");
             }
-            Objects.requireNonNull(payload, "payload");
+            payload = Objects.requireNonNull(payload, "payload").clone();
+        }
+
+        @Override
+        public byte[] payload() {
+            return payload.clone();
         }
     }
 
     public record RelocationSeal(long serial, List<QueuedRecord> captured) {
-        public RelocationSeal {
+        public RelocationSeal(long serial, List<QueuedRecord> captured) {
             if (serial <= 0) {
                 throw new IllegalArgumentException("relocation seal serial must be positive");
             }
-            captured = List.copyOf(captured);
+            this.serial = serial;
+            this.captured =
+                    captured instanceof PublicCapture view && view.owner == null
+                            ? new PublicCapture(this, view.seal, view.records)
+                            : List.copyOf(captured);
+        }
+    }
+
+    private static RelocationSeal publicSeal(ZLinkQueuedWireRecord.Seal seal) {
+        return new RelocationSeal(
+                seal.serial(), new PublicCapture(null, seal, publicRecords(seal.captured())));
+    }
+
+    private static ZLinkQueuedWireRecord.Seal wireSeal(RelocationSeal seal) {
+        return seal != null
+                        && seal.captured instanceof PublicCapture capture
+                        && capture.owner == seal
+                ? capture.seal
+                : null;
+    }
+
+    private static List<QueuedRecord> publicRecords(List<ZLinkQueuedWireRecord> records) {
+        return records.stream()
+                .map(
+                        record -> {
+                            byte[] bytes = record.payload().payload();
+                            return new QueuedRecord(
+                                    record.sequence(), bytes == null ? new byte[0] : bytes);
+                        })
+                .toList();
+    }
+
+    // Binds a public projection to the exact seal. The public constructor copies a
+    // list taken from an existing seal, so it cannot create another valid token.
+    private static final class PublicCapture extends AbstractList<QueuedRecord>
+            implements RandomAccess {
+        private final RelocationSeal owner;
+        private final ZLinkQueuedWireRecord.Seal seal;
+        private final List<QueuedRecord> records;
+
+        private PublicCapture(
+                RelocationSeal owner, ZLinkQueuedWireRecord.Seal seal, List<QueuedRecord> records) {
+            this.owner = owner;
+            this.seal = seal;
+            this.records = records;
+        }
+
+        @Override
+        public QueuedRecord get(int index) {
+            return records.get(index);
+        }
+
+        @Override
+        public int size() {
+            return records.size();
         }
     }
 
@@ -3643,13 +3902,13 @@ public final class ZLinkSerialExecutionQueue {
             return hasRelocationRecord() && ZLinkConfirmedReplay.capturable(operation);
         }
 
-        private synchronized QueuedRecord queuedRecord() {
+        private synchronized ZLinkQueuedWireRecord queuedRecord() {
             if (record == null) {
                 record =
                         Objects.requireNonNull(
                                 lazyRecord.get(), "relocation record supplier returned null");
             }
-            return new QueuedRecord(sequence, record);
+            return new ZLinkQueuedWireRecord(sequence, record);
         }
     }
 
@@ -3668,14 +3927,15 @@ public final class ZLinkSerialExecutionQueue {
 
     private static final class RelocationState {
         private final long serial;
-        private final RelocationSeal seal;
+        private final ZLinkQueuedWireRecord.Seal seal;
         private final ArrayDeque<Entry> captured;
         private final ArrayDeque<Entry> held = new ArrayDeque<>();
         private boolean frozen;
         private long acceptanceEpoch;
         private RetainedCommit retained;
 
-        private RelocationState(long serial, RelocationSeal seal, ArrayDeque<Entry> captured) {
+        private RelocationState(
+                long serial, ZLinkQueuedWireRecord.Seal seal, ArrayDeque<Entry> captured) {
             this.serial = serial;
             this.seal = seal;
             this.captured = captured;

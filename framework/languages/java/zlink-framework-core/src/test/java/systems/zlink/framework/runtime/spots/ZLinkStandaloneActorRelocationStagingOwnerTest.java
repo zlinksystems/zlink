@@ -19,6 +19,7 @@ import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime.LocalAct
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.drain.AsyncDrainProbe;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
@@ -65,7 +66,7 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                                 11,
                                 true,
                                 new byte[] {4, 5},
-                                List.of(new ZLinkSerialExecutionQueue.QueuedRecord(1, saved))));
+                                List.of(new ZLinkQueuedWireRecord(1, saved))));
         var staged = owner.stage(request(id, true), root).toCompletableFuture().join();
         owner.stageRelayedRecord(
                         staged,
@@ -143,9 +144,7 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                                 true,
                                 new byte[] {4, 5},
                                 origin.equals("saved")
-                                        ? List.of(
-                                                new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                        1, record))
+                                        ? List.of(new ZLinkQueuedWireRecord(1, record))
                                         : List.of()));
         var staged = owner.stage(request(relocationId, true), root).toCompletableFuture().join();
         var failure = new AtomicReference<Throwable>();
@@ -199,9 +198,9 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                     public CompletionStage<List<CompletableFuture<Void>>> admitBacklogPrefix(
                             Object actor,
                             ZLinkStandaloneActorRelocationStagingOwner.Request request,
-                            List<ZLinkSerialExecutionQueue.QueuedRecord> records,
+                            List<ZLinkQueuedWireRecord> records,
                             BiFunction<
-                                            ZLinkSerialExecutionQueue.QueuedRecord,
+                                            ZLinkQueuedWireRecord,
                                             CompletableFuture<Void>,
                                             Supplier<CompletionStage<Void>>>
                                     replay) {
@@ -396,9 +395,9 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                     public CompletionStage<List<CompletableFuture<Void>>> admitBacklogPrefix(
                             Object actor,
                             ZLinkStandaloneActorRelocationStagingOwner.Request request,
-                            List<ZLinkSerialExecutionQueue.QueuedRecord> records,
+                            List<ZLinkQueuedWireRecord> records,
                             BiFunction<
-                                            ZLinkSerialExecutionQueue.QueuedRecord,
+                                            ZLinkQueuedWireRecord,
                                             CompletableFuture<Void>,
                                             Supplier<CompletionStage<Void>>>
                                     replay) {
@@ -438,7 +437,7 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                                 11,
                                 true,
                                 new byte[] {4, 5},
-                                List.of(new ZLinkSerialExecutionQueue.QueuedRecord(1, saved))));
+                                List.of(new ZLinkQueuedWireRecord(1, saved))));
         var staged = owner.stage(request(id, true), root).toCompletableFuture().join();
         owner.stageRelayedRecord(
                         staged,
@@ -795,7 +794,7 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                                 11,
                                 true,
                                 new byte[] {4, 5},
-                                List.of(new ZLinkSerialExecutionQueue.QueuedRecord(5, accepted))));
+                                List.of(new ZLinkQueuedWireRecord(5, accepted))));
         var staged = owner.stage(request(relocationId, true), root).toCompletableFuture().join();
         AtomicReference<ZLinkActorAcceptedJournal.Record> relayed = new AtomicReference<>();
 
@@ -949,7 +948,7 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         var calls = new ArrayList<String>();
         var records =
                 List.of(
-                        new ZLinkSerialExecutionQueue.QueuedRecord(
+                        new ZLinkQueuedWireRecord(
                                 1,
                                 ZLinkCanonicalRelocationProtocolTest.opaqueJournal(
                                         new byte[] {1})));
@@ -998,7 +997,7 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         var failed =
                 helper.admit(
                                 List.of(
-                                        new ZLinkSerialExecutionQueue.QueuedRecord(
+                                        new ZLinkQueuedWireRecord(
                                                 1,
                                                 ZLinkCanonicalRelocationProtocolTest.opaqueJournal(
                                                         new byte[] {1}))),
@@ -1046,7 +1045,7 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                         OptionalLong.of(1),
                         new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null));
         var events = new ArrayList<Integer>();
-        var captured = new AtomicReference<ZLinkSerialExecutionQueue.RelocationSeal>();
+        var captured = new AtomicReference<ZLinkQueuedWireRecord.Seal>();
         var p1Terminal = new CompletableFuture<Optional<LocalActorReply>>();
         var qAdmission = new AtomicReference<CompletableFuture<Void>>();
         var backend =
@@ -1055,9 +1054,9 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                     public CompletionStage<List<CompletableFuture<Void>>> admitBacklogPrefix(
                             Object actor,
                             ZLinkStandaloneActorRelocationStagingOwner.Request request,
-                            List<ZLinkSerialExecutionQueue.QueuedRecord> records,
+                            List<ZLinkQueuedWireRecord> records,
                             BiFunction<
-                                            ZLinkSerialExecutionQueue.QueuedRecord,
+                                            ZLinkQueuedWireRecord,
                                             CompletableFuture<Void>,
                                             Supplier<CompletionStage<Void>>>
                                     replay) {
@@ -1080,8 +1079,9 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                                                                                 ZLinkApplicationJobContext
                                                                                         .enter(
                                                                                                 permit)) {
-                                                                            return serial
+                                                                            return ZLinkSpotCloseCallAccess
                                                                                     .enqueueRelocatable(
+                                                                                            serial,
                                                                                             ZLinkAcceptedJournalTestRecords
                                                                                                     .actor(
                                                                                                             "actor-a",
@@ -1129,7 +1129,8 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                         events.add(id);
                         if (id == 1) {
                             captured.set(
-                                    serial.trySealRelocation(
+                                    ZLinkSpotCloseCallAccess.trySealActiveRelocation(
+                                                    serial,
                                                     serial.captureActiveTurnSealHandle()
                                                             .orElseThrow())
                                             .toCompletableFuture()
@@ -1188,7 +1189,10 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
             p1Terminal.complete(Optional.empty());
             executor.drain();
             if (captured.get() != null)
-                assertTrue(serial.abortRelocation(captured.get()).toCompletableFuture().join());
+                assertTrue(
+                        ZLinkSpotCloseCallAccess.abortRelocation(serial, captured.get())
+                                .toCompletableFuture()
+                                .join());
             executor.drain();
             finished.join();
             if (qAdmission.get() != null) qAdmission.get().join();
@@ -1260,9 +1264,9 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         public CompletionStage<List<CompletableFuture<Void>>> admitBacklogPrefix(
                 Object actor,
                 ZLinkStandaloneActorRelocationStagingOwner.Request request,
-                List<ZLinkSerialExecutionQueue.QueuedRecord> records,
+                List<ZLinkQueuedWireRecord> records,
                 BiFunction<
-                                ZLinkSerialExecutionQueue.QueuedRecord,
+                                ZLinkQueuedWireRecord,
                                 CompletableFuture<Void>,
                                 Supplier<CompletionStage<Void>>>
                         replay) {

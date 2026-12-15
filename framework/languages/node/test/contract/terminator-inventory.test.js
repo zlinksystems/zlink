@@ -36,6 +36,7 @@ const packageFilters = {
       'framework-codec-msgpack',
       'framework-codec-protobuf',
       'framework-locations-etcd',
+      'framework-locations-postgresql',
       'framework-locations-redis',
       'stream-wire'
     ],

@@ -1,8 +1,10 @@
+using Zlink.Framework.Runtime.Actors;
+
 namespace Zlink.Framework.Runtime.Streams;
 
 internal interface IZLinkBoundSessionService
 {
-    IZLinkBoundSession Create(string actorId);
+    IZLinkBoundSession Create(ZLinkActorRuntimeState state);
 
     ValueTask ResetAsync();
 }

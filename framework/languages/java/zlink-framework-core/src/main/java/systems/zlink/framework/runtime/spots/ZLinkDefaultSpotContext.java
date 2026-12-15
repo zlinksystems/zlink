@@ -17,6 +17,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceive
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionAvailability;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
@@ -776,7 +777,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return serials.prepareRelocationTarget(() -> runLifecycleExecution(operation));
     }
 
-    CompletionStage<ZLinkSerialExecutionQueue.RelocationSeal> relocationPreparationSeal() {
+    CompletionStage<ZLinkQueuedWireRecord.Seal> relocationPreparationSeal() {
         return serials.relocationPreparationSeal();
     }
 
@@ -1093,16 +1094,16 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         }
     }
 
-    CompletionStage<Optional<ZLinkSerialExecutionQueue.RelocationSeal>> trySealRelocation() {
+    CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealRelocation() {
         return serials.trySealRelocation();
     }
 
-    CompletionStage<Boolean> abortRelocation(ZLinkSerialExecutionQueue.RelocationSeal seal) {
+    CompletionStage<Boolean> abortRelocation(ZLinkQueuedWireRecord.Seal seal) {
         return serials.abortRelocation(seal);
     }
 
-    CompletionStage<Optional<List<ZLinkSerialExecutionQueue.QueuedRecord>>> commitRelocation(
-            ZLinkSerialExecutionQueue.RelocationSeal seal) {
+    CompletionStage<Optional<List<ZLinkQueuedWireRecord>>> commitRelocation(
+            ZLinkQueuedWireRecord.Seal seal) {
         return serials.commitRelocation(seal);
     }
 

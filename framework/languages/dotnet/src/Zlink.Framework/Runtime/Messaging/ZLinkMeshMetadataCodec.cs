@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Text;
 using Google.Protobuf;
 using Zlink.Framework.Contracts.Streams;
@@ -11,9 +10,6 @@ namespace Zlink.Framework.Runtime.Messaging;
 internal static class ZLinkMeshMetadataCodec
 {
     internal static readonly UTF8Encoding StrictUtf8 = new(false, true);
-    internal static readonly IComparer<string> Utf8ByteComparer = Comparer<string>.Create(
-        CompareUtf8CodePoints
-    );
 
     internal static Pb.MetadataFrame? CreateWireMetadata(ZLinkMessageMetadata metadata) =>
         CreateWireMetadata(metadata.Values);
@@ -25,7 +21,7 @@ internal static class ZLinkMeshMetadataCodec
         var frame = new Pb.MetadataFrame();
         frame.Items.AddRange(
             values
-                .OrderBy(static pair => pair.Key, Utf8ByteComparer)
+                .OrderBy(static pair => pair.Key, ZLinkUtf8ByteComparer.Instance)
                 .Select(static pair => new Pb.MetadataEntry { Key = pair.Key, Value = pair.Value })
         );
         return frame;
@@ -48,29 +44,6 @@ internal static class ZLinkMeshMetadataCodec
             throw new ArgumentException(
                 $"Invalid application metadata at {error.Field} ({error.Rule})."
             );
-    }
-
-    private static int CompareUtf8CodePoints(string left, string right)
-    {
-        var leftSpan = left.AsSpan();
-        var rightSpan = right.AsSpan();
-        while (!leftSpan.IsEmpty && !rightSpan.IsEmpty)
-        {
-            var leftStatus = Rune.DecodeFromUtf16(leftSpan, out var leftRune, out var leftConsumed);
-            var rightStatus = Rune.DecodeFromUtf16(
-                rightSpan,
-                out var rightRune,
-                out var rightConsumed
-            );
-            if (leftStatus != OperationStatus.Done || rightStatus != OperationStatus.Done)
-                throw new EncoderFallbackException("Metadata keys must contain valid Unicode.");
-            var comparison = leftRune.Value.CompareTo(rightRune.Value);
-            if (comparison != 0)
-                return comparison;
-            leftSpan = leftSpan[leftConsumed..];
-            rightSpan = rightSpan[rightConsumed..];
-        }
-        return leftSpan.Length.CompareTo(rightSpan.Length);
     }
 
     internal static bool TryAddChannelHeaderEntry(ref int remaining, int keyBytes, int valueBytes)

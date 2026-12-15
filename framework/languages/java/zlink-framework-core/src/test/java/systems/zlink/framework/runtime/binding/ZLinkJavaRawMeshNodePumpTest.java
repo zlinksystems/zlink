@@ -1269,7 +1269,8 @@ final class ZLinkJavaRawMeshNodePumpTest {
                 Duration.ofSeconds(15));
     }
 
-    private static Object admissionRecord(Runnable publication, List<Received> owned) {
+    private static ZLinkJavaRawMeshNode.ClaimedRecord admissionRecord(
+            Runnable publication, List<Received> owned) {
         var source = RoutingId.from("rotation-source");
         var wire = new ZLinkServiceM6AWireCodec();
         var descriptor = admissionDescriptor(source, 1);
@@ -1283,35 +1284,13 @@ final class ZLinkJavaRawMeshNodePumpTest {
         var inbound = new ZLinkJavaRawServicePort.Inbound(source, null, ownedRecord);
         var record = ZLinkJavaRawMeshNodeTesting.record(head);
         // These pump tests script publication after commit.
-        try {
-            var claimed = Class.forName(ZLinkJavaRawMeshNode.class.getName() + "$ClaimedRecord");
-            var constructor = claimed.getDeclaredConstructors()[0];
-            constructor.setAccessible(true);
-            return constructor.newInstance(
-                    inbound, null, 0L, record.getCommandCase(), record, publication, null);
-        } catch (ReflectiveOperationException failure) {
-            throw new AssertionError(failure);
-        }
+        return new ZLinkJavaRawMeshNode.ClaimedRecord(
+                inbound, null, 0L, record.getCommandCase(), record, publication, null);
     }
 
     private static Object claimInbound(
             ZLinkJavaRawMeshNode node, ZLinkJavaRawServicePort.Inbound inbound) {
-        return node.port.inStateLane(
-                () -> {
-                    try {
-                        var claim =
-                                ZLinkJavaRawMeshNode.class.getDeclaredMethod(
-                                        "claimRecord", ZLinkJavaRawServicePort.Inbound.class);
-                        claim.setAccessible(true);
-                        return claim.invoke(node, inbound);
-                    } catch (java.lang.reflect.InvocationTargetException failure) {
-                        if (failure.getCause() instanceof RuntimeException runtime) throw runtime;
-                        if (failure.getCause() instanceof Error error) throw error;
-                        throw new AssertionError(failure.getCause());
-                    } catch (ReflectiveOperationException failure) {
-                        throw new AssertionError(failure);
-                    }
-                });
+        return node.port.inStateLane(() -> node.claimRecord(inbound));
     }
 
     private static void installClaims(

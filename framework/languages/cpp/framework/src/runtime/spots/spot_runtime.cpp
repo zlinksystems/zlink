@@ -706,7 +706,8 @@ void spot_context_state_t::request_close (runtime::host::spot_close_begin_t begi
               (*report) (std::move (result));
               finished ();
           },
-          std::move (resume), reason, std::move (operation), deadline, cleanup_cancellation);
+          std::move (resume), reason, std::move (operation), deadline, cleanup_cancellation,
+          framework_error_kind_t::not_found);
     };
     const auto queue = serial_queue;
     if (!queue) {
@@ -765,6 +766,12 @@ runtime::host::spot_close_begin_t spot_context_state_t::local_close_step ()
 
 namespace zlink::framework::detail
 {
+
+bool spot_node_builder_state_t::actor_disposed (const std::string &key) const
+{
+    const auto found = actor_cleanups.find (key);
+    return found != actor_cleanups.end () && found->second.disposal.has_value ();
+}
 
 std::optional<framework_error_kind_t>
 spot_node_builder_state_t::actor_destroy_rejection (const std::string &key) const
@@ -1646,7 +1653,7 @@ task_t<void> spot_node_runtime_t::track_reserved_actor (actor_ref_t actor)
         const auto key = actor_key (actor);
         // A failed creation can be discarded before Entry Spot membership is published.
         record_actor_generation_unlocked (*state, key, actor.object_generation ());
-        state->destroyed_actor_keys.erase (key);
+        state->actor_cleanups.erase (key);
         state->core_actor_membership_epochs.try_emplace (std::string (actor.actor_id ().value ()),
                                                          1);
     });
@@ -1661,7 +1668,7 @@ std::shared_ptr<void> spot_node_runtime_t::install_actor_instance (const actor_r
       .run ([&] {
           if (refuse_destroyed) {
               const auto generation = _state->actor_generations.find (key);
-              if (_state->destroyed_actor_keys.contains (key)
+              if (_state->actor_disposed (key)
                   || (generation != _state->actor_generations.end ()
                       && generation->second != actor_ref.object_generation ()))
                   return std::shared_ptr<void>{};

@@ -1,3 +1,5 @@
+import type { ZLinkBoundSessionActorOwner } from '../actors/actor-runtime-contracts';
+import type { ZLinkActorRuntimeState } from '../actors/actor-runtime-state';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException
@@ -75,6 +77,31 @@ export interface ZLinkBoundSessionServiceOptions {
   readonly dispatchErrors?: ZLinkDispatchErrorReporter;
 }
 
+/**
+ * A bound push must name the Actor owner that acquired it. Relocation
+ * detaches that owner from the live Actor registry while Message Follow
+ * retains the inbound relay. The retained relay cannot admit outbound push.
+ */
+export function requireBoundSessionPushOwner(
+  actorId: string,
+  current: ZLinkActorRuntimeState | undefined,
+  expected: ZLinkBoundSessionActorOwner
+): void {
+  if (expected.context.authorityAbsent) {
+    throw createInternalFrameworkException(
+      ZLinkFrameworkInternalErrorKind.RequestTargetNotFound,
+      `Actor '${actorId}' has no authority.`
+    );
+  }
+  if (current !== expected.state || !current.ownsContext(expected.context)) {
+    throw createInternalFrameworkException(
+      ZLinkFrameworkInternalErrorKind.ActorLocationStale,
+      `Actor '${actorId}' no longer owns this bound Session push.`,
+      true
+    );
+  }
+}
+
 export class ZLinkBoundSessionService {
   constructor(
     private readonly routes: ZLinkActorSessionBindingRegistry<
@@ -122,14 +149,15 @@ export class ZLinkBoundSessionService {
       this.actorSlot(route)
     );
     try {
-      const result = await this.requireTransport().send(actorId, frame, {
-        bindingToken: route.bindingToken,
-        packetName,
-        metadata,
-        signal
-      });
-      await this.routes.requireCurrentToken(actorId, route.bindingToken);
-      return result;
+      const result = await this.routes.submitCurrent(actorId, route.bindingToken, (current) =>
+        this.requireTransport().send(actorId, frame, {
+          bindingToken: current.bindingToken,
+          packetName,
+          metadata,
+          signal
+        })
+      );
+      return result ?? { status: ZLinkSubmitStatus.RouteNotConnected };
     } finally {
       frame.close();
     }

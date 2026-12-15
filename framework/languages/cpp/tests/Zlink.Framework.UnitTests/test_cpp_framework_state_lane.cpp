@@ -419,8 +419,22 @@ TEST (ZLinkStateLane, AbortedActorMaterializationCleansStateAfterRecoveryReplace
     using namespace std::chrono_literals;
     auto node = test::runtime_failure_fixture<detail::spot_node_builder_state_t> ("abort-node");
     const std::string key = "member:member";
-    node->actor_types_by_id.emplace ("member", "member");
-    node->destroyed_actor_keys.insert (key);
+    node->snapshot.routing_id = zlink::routing_id_t::from ("abort-node");
+    const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("abort-node"),
+                                                         "member", "member", 1);
+    detail::spot_node_runtime_t spots (node);
+    spots.track_reserved_actor (actor).result ().value ();
+    ASSERT_TRUE (spots
+                   .discard_local_actor_async (
+                     actor, runtime::serial_execution_queue_t::execution_status_t::stopped,
+                     framework_error_kind_t::not_found)
+                   .result ()
+                   .value ()
+                   .value ());
+    node->lane.run_sync ([&] {
+        node->actor_types_by_id.emplace ("member", "member");
+        node->actor_instances.emplace (key, std::make_shared<int> (1));
+    });
     node->actor_join_relocation_recoveries.emplace (
       key, detail::spot_node_builder_state_t::actor_join_relocation_recovery_t{
              .handoff_id = "old-handoff",
@@ -459,7 +473,9 @@ TEST (ZLinkStateLane, AbortedActorMaterializationCleansStateAfterRecoveryReplace
     node->lane.run_sync ([&] {
         EXPECT_EQ ("new-handoff", node->actor_join_relocation_recoveries.at (key).handoff_id);
         EXPECT_FALSE (node->actor_types_by_id.contains ("member"));
-        EXPECT_FALSE (node->destroyed_actor_keys.contains (key));
+        EXPECT_FALSE (node->actor_instances.contains (key));
+        // An aborted materialization never installed authority: ingress stays retryable.
+        EXPECT_FALSE (node->actor_disposed (key));
     });
 }
 

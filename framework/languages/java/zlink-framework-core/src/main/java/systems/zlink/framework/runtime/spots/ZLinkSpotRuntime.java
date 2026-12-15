@@ -54,8 +54,10 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessage
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -112,6 +114,7 @@ import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
+import systems.zlink.framework.spots.ZLinkSpotActorMembershipLifecycle;
 import systems.zlink.framework.spots.ZLinkSpotCloseReason;
 import systems.zlink.framework.spots.ZLinkSpotCreateCall;
 import systems.zlink.framework.spots.ZLinkSpotCreateResult;
@@ -2362,7 +2365,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     CompletionStage<Void> bindRelocationRepliesAsync(
-            Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journal,
+            Map<String, List<ZLinkQueuedWireRecord>> journal,
             RoutingId targetNodeRid,
             long targetNodeGeneration,
             long targetAttemptGeneration) {
@@ -2373,7 +2376,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     CompletionStage<Void> bindRelocationRepliesAsync(
-            Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journal,
+            Map<String, List<ZLinkQueuedWireRecord>> journal,
             ZLinkSpotRelocationReplyRoutes.TargetFence target) {
         return relocationReplyRoutes.bindCommittedAsync(journal, target);
     }
@@ -5068,20 +5071,21 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     @SuppressWarnings({"rawtypes", "unchecked"})
     private CompletionStage<Void> notifySpotActorDisconnected(ZLinkActor actor) {
         Object spotSurface = localActorSpotSurface(actor);
-        if (spotSurface instanceof ZLinkSpot spot) {
-            if (spot.context() instanceof DefaultSpotContext context) {
-                return withCurrentOutbound(
-                        context.dispatchOutbound(),
-                        () ->
-                                ZLinkHandlerStages.fromStageSupplier(
-                                        () -> spot.onDisconnectActor(actor)));
-            }
-            return ZLinkHandlerStages.fromStageSupplier(() -> spot.onDisconnectActor(actor));
+        if (!(spotSurface instanceof ZLinkSpotActorMembershipLifecycle lifecycle)) {
+            return CompletableFuture.completedFuture(null);
         }
-        if (spotSurface instanceof ZLinkEntrySpot entrySpot) {
-            return ZLinkHandlerStages.fromStageSupplier(() -> entrySpot.onDisconnectActor(actor));
+        Supplier<CompletionStage<Void>> callback =
+                () ->
+                        ZLinkHandlerStages.fromStageSupplier(
+                                () -> {
+                                    ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
+                                    return lifecycle.onDisconnectActor(actor);
+                                });
+        if (spotSurface instanceof ZLinkSpot<?> spot
+                && spot.context() instanceof DefaultSpotContext context) {
+            return withCurrentOutbound(context.dispatchOutbound(), callback);
         }
-        return CompletableFuture.completedFuture(null);
+        return callback.get();
     }
 
     CompletionStage<Void> notifySourceActorLeftForRemoteMove(ZLinkActor actor) {
@@ -5678,9 +5682,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             ZLinkActorSessionCoordinator actors,
             ZLinkActorRuntime.PreparedTransferredActor prepared,
             String targetSpotId,
-            List<ZLinkSerialExecutionQueue.QueuedRecord> records,
+            List<ZLinkQueuedWireRecord> records,
             java.util.function.BiFunction<
-                            ZLinkSerialExecutionQueue.QueuedRecord,
+                            ZLinkQueuedWireRecord,
                             CompletableFuture<Void>,
                             java.util.function.Supplier<CompletionStage<Void>>>
                     replay) {
@@ -7549,7 +7553,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                         : ZLinkFlowContext.suppress()) {
                                             reportSpotActorDispatchFailure(
                                                     packetHeader,
-                                                    ZLinkDispatchErrorReason.ACTIVATION_REJECTED,
+                                                    ZLinkDispatchErrorReason.STALE_TARGET,
                                                     dispatchLine.spotId(),
                                                     actorId,
                                                     headerCopy.sourceNodeRid(),

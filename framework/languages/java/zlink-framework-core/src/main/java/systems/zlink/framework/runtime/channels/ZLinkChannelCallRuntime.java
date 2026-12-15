@@ -123,8 +123,8 @@ final class ZLinkChannelCallRuntime {
                 ZLinkFlowOrigin.APPLICATION, flow.captureEnabled());
     }
 
-    CompletionStage<Void> submitSend(Supplier<CompletionStage<Void>> admitted) {
-        return operations.submitSend(admitted);
+    CompletionStage<Void> submitSend(Supplier<CompletionStage<Void>> admitted, Runnable release) {
+        return operations.submitSend(admitted, release);
     }
 
     <T> CompletableFuture<T> submit(

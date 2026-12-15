@@ -71,8 +71,10 @@ so the order never inverts.
    contain `packaging/`, so the recipe commit does not change the archive. `framework-release.yml`
    runs the same command again on the tag and fails before publishing when the recipes change.
 4. Conan and vcpkg (Core and binding C++): **after the release, the `sync-recipes` job updates
-   `conandata.yml` and `portfile.cmake` with `release-check.sh --write` and opens a PR to `main`**
-   (Issue #378). A person checks the values in that PR and merges it. The values are hashes of the
+   `conandata.yml` and `portfile.cmake` with `release-check.sh --write` and pushes the
+   `release-recipes/core-vX` branch**; the release bot opens that branch as a PR to `main`, because
+   repository settings do not let Actions open pull requests (Issue #378, PM decision 2026-12-14).
+   A person checks the values in that PR and merges it. The values are hashes of the
    release assets and can be computed only after the tag exists, so this step comes after step 3.
    The Framework C++ recipes are written before the tag in step 3.
    Opening PRs in the upstream repositories (`microsoft/vcpkg`, `conan-io/conan-center-index`) is

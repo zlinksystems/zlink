@@ -16,6 +16,8 @@ import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactory
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocationPolicy;
 import systems.zlink.framework.runtime.internal.drain.AsyncDrainProbe;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
@@ -321,8 +323,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                             }
                             long sealedNanos = System.nanoTime();
                             metrics.sealed(sealedNanos);
-                            ZLinkSerialExecutionQueue.RelocationSeal seal =
-                                    sealedResult.orElseThrow();
+                            ZLinkQueuedWireRecord.Seal seal = sealedResult.orElseThrow();
                             byte[] timerEnvelope =
                                     relocationReplies.freezeActorTimerRelocationEnvelope(
                                             admission.owned().actorId());
@@ -595,7 +596,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
             Owned owned,
             ZLinkAggregateRelocationCoordinator.ExpectedParticipant primary,
             UUID relocationId,
-            ZLinkSerialExecutionQueue.RelocationSeal seal,
+            ZLinkQueuedWireRecord.Seal seal,
             Optional<SealedSessionRoute> sessionRoute,
             Throwable failure) {
         var source = owned.snapshot();
@@ -630,7 +631,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                 .thenCompose(ignored -> failed(unwrap(failure)));
     }
 
-    private CompletionStage<Optional<ZLinkSerialExecutionQueue.RelocationSeal>> sealAtTurnBoundary(
+    private CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> sealAtTurnBoundary(
             String actorId,
             ZLinkSerialExecutionQueue.ActiveTurnSealHandle activeTurnSeal,
             ZLinkStoreCancellation cancellation) {
@@ -639,11 +640,10 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                         queue -> sealAtTurnBoundaryOnQueue(queue, activeTurnSeal, cancellation));
     }
 
-    private CompletionStage<Optional<ZLinkSerialExecutionQueue.RelocationSeal>>
-            sealAtTurnBoundaryOnQueue(
-                    ZLinkSerialExecutionQueue queue,
-                    ZLinkSerialExecutionQueue.ActiveTurnSealHandle activeTurnSeal,
-                    ZLinkStoreCancellation cancellation) {
+    private CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> sealAtTurnBoundaryOnQueue(
+            ZLinkSerialExecutionQueue queue,
+            ZLinkSerialExecutionQueue.ActiveTurnSealHandle activeTurnSeal,
+            ZLinkStoreCancellation cancellation) {
         if (activeTurnSeal != null) {
             //  A deferred Join holds this queue's active turn (its mailbox
             //  barrier). Reserving a lifecycle boundary here would queue it
@@ -653,7 +653,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
             //  IS that current turn).
             return cancellation.isCancellationRequested()
                     ? CompletableFuture.completedFuture(Optional.empty())
-                    : queue.trySealRelocation(activeTurnSeal);
+                    : ZLinkSpotCloseCallAccess.trySealActiveRelocation(queue, activeTurnSeal);
         }
         Optional<ZLinkSerialExecutionQueue.RelocationBoundary> reserved =
                 queue.reserveRelocationTurnBoundary();
@@ -664,12 +664,11 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
         return boundary.reached()
                 .thenCompose(
                         ignored -> {
-                            CompletionStage<Optional<ZLinkSerialExecutionQueue.RelocationSeal>>
-                                    sealedResult =
-                                            cancellation.isCancellationRequested()
-                                                    ? CompletableFuture.completedFuture(
-                                                            Optional.empty())
-                                                    : queue.trySealRelocation(boundary);
+                            CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> sealedResult =
+                                    cancellation.isCancellationRequested()
+                                            ? CompletableFuture.completedFuture(Optional.empty())
+                                            : ZLinkSpotCloseCallAccess.trySealRelocation(
+                                                    queue, boundary);
                             return sealedResult
                                     .whenComplete((result, failure) -> boundary.release())
                                     .thenCompose(
@@ -1081,8 +1080,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
     }
 
     private Optional<ZLinkSpotRetireControl.SessionRouteFence> capturedSessionRoute(
-            Owned actor, List<ZLinkSerialExecutionQueue.QueuedRecord> captured) {
-        for (ZLinkSerialExecutionQueue.QueuedRecord queued : captured) {
+            Owned actor, List<ZLinkQueuedWireRecord> captured) {
+        for (ZLinkQueuedWireRecord queued : captured) {
             ZLinkActorAcceptedJournal.Record record;
             try {
                 record = ZLinkActorAcceptedJournal.decode(queued.payload());
@@ -1135,7 +1134,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
         private final ZLinkSpotRuntime relocationReplies;
         private final ZLinkSessionRelocationPeerClient sessionSealer;
         private final Optional<SealedSessionRoute> sealedSessionRoute;
-        private final ZLinkSerialExecutionQueue.RelocationSeal seal;
+        private final ZLinkQueuedWireRecord.Seal seal;
         private final Owned owned;
         private final ZLinkMeshNodeDescriptor target;
         private final UUID relocationId;
@@ -1145,7 +1144,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
         private final String targetSpotId;
         private final ZLinkStateLane stateLane = new ZLinkStateLane();
         private AsyncDrainProbe debugProbe;
-        private CompletableFuture<List<ZLinkSerialExecutionQueue.QueuedRecord>> captureCompletion;
+        private CompletableFuture<List<ZLinkQueuedWireRecord>> captureCompletion;
         private CompletionStage<
                         systems.zlink.framework.runtime.internal.relocation
                                 .ZLinkRetainedSerialQueueCommit.Commit>
@@ -1169,7 +1168,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                 ZLinkSpotRuntime relocationReplies,
                 ZLinkSessionRelocationPeerClient sessionSealer,
                 Optional<SealedSessionRoute> sealedSessionRoute,
-                ZLinkSerialExecutionQueue.RelocationSeal seal,
+                ZLinkQueuedWireRecord.Seal seal,
                 Owned owned,
                 ZLinkMeshNodeDescriptor target,
                 UUID relocationId,
@@ -1346,7 +1345,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                     .thenCompose(relayed -> relayJournal(relayed, client, timeout));
         }
 
-        private CompletionStage<List<ZLinkSerialExecutionQueue.QueuedRecord>> finishCapture(
+        private CompletionStage<List<ZLinkQueuedWireRecord>> finishCapture(
                 systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit
                                 .Commit
                         retained) {
@@ -1354,9 +1353,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                     .runNowOrQueue(
                             () -> {
                                 if (captureCompletion != null)
-                                    return (CompletableFuture<
-                                                    List<ZLinkSerialExecutionQueue.QueuedRecord>>)
-                                            null;
+                                    return (CompletableFuture<List<ZLinkQueuedWireRecord>>) null;
                                 captureCompletion = new CompletableFuture<>();
                                 return captureCompletion;
                             })
@@ -1389,11 +1386,11 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
         }
 
         private CompletionStage<Void> relayJournal(
-                List<ZLinkSerialExecutionQueue.QueuedRecord> relayed,
+                List<ZLinkQueuedWireRecord> relayed,
                 ZLinkRelocationTransitionClient client,
                 Duration timeout) {
             CompletionStage<Void> chain = CompletableFuture.completedFuture(null);
-            for (ZLinkSerialExecutionQueue.QueuedRecord record : relayed) {
+            for (ZLinkQueuedWireRecord record : relayed) {
                 CompletableFuture<Void> obligation = null;
                 assert (obligation =
                                 inStateLane(

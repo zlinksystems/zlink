@@ -4,6 +4,7 @@
 #include "service_wire_validator.generated.hpp"
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/locations/location_repository.hpp"
+#include "runtime/locations/location_store_limits.hpp"
 #include "runtime/locations/location_store_write.hpp"
 
 #include <zlink/framework/contracts/locations/stores.hpp>
@@ -122,6 +123,8 @@ class in_memory_location_store_t final : public location_store_t
         validate_prefix (request.prefix);
         if (request.limit == 0 || request.limit > location_page_item_limit)
             throw std::invalid_argument ("location scan limit must be 1..1000");
+        if (request.cursor)
+            location_store_limits::validate_scan_cursor (request.cursor->value);
 
         return _lane.run_task ([this, request = std::move (request)] {
             const auto now = std::chrono::system_clock::now ();

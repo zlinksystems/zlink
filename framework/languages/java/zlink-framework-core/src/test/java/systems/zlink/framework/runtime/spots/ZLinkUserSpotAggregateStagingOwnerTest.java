@@ -11,6 +11,8 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTurn;
 import systems.zlink.framework.runtime.internal.drain.AsyncDrainProbe;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
@@ -644,22 +646,21 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
     }
 
     private static ZLinkUserSpotAggregateStagingOwner.Request request() {
-        LinkedHashMap<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journal =
-                new LinkedHashMap<>();
+        LinkedHashMap<String, List<ZLinkQueuedWireRecord>> journal = new LinkedHashMap<>();
         journal.put(
                 "spot",
                 List.of(
-                        new ZLinkSerialExecutionQueue.QueuedRecord(
+                        new ZLinkQueuedWireRecord(
                                 1,
                                 ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {1})),
-                        new ZLinkSerialExecutionQueue.QueuedRecord(
+                        new ZLinkQueuedWireRecord(
                                 2,
                                 ZLinkCanonicalRelocationProtocolTest.opaqueJournal(
                                         new byte[] {2}))));
         journal.put(
                 "actor:actor-a",
                 List.of(
-                        new ZLinkSerialExecutionQueue.QueuedRecord(
+                        new ZLinkQueuedWireRecord(
                                 3,
                                 ZLinkCanonicalRelocationProtocolTest.opaqueJournal(
                                         new byte[] {3}))));
@@ -747,8 +748,8 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
                                 () -> {},
                                 admission);
             }
-            return fifo.enqueueRelocatableLazyRecord(
-                    record, recordSizeHint, turn, () -> {}, admission);
+            return ZLinkSpotCloseCallAccess.enqueueRelocatableLazyRecord(
+                    fifo, record, recordSizeHint, turn, () -> {}, admission);
         }
 
         @Override

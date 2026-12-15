@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include <zlink/locations/redis.hpp>
+#include "runtime/locations/location_store_limits.hpp"
 #include "runtime/locations/location_store_write.hpp"
 
 #include <array>
@@ -460,6 +461,8 @@ class location_store_backend_t final : public location_store_t
         validate_prefix (request.prefix);
         if (request.limit == 0 || request.limit > 1000)
             throw std::invalid_argument ("location scan limit must be 1..1000");
+        if (request.cursor)
+            runtime::location_store_limits::validate_scan_cursor (request.cursor->value);
 #if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
         return _worker.submit<store_scan_result_t> ([this, request = std::move (request)] {
             const auto steady_now = std::chrono::steady_clock::now ();

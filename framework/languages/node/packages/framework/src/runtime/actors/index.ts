@@ -155,7 +155,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     this.transferredActorRollback = new ZLinkTransferredActorRollbackCoordinator(
       this.states,
       options,
-      (actorId, state) => this.finalizeDestroyedActor(actorId, state)
+      (actorId, state) => this.finalizeRolledBackActor(actorId, state)
     );
   }
 
@@ -493,7 +493,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
       if (nativeRef !== undefined) node.discardRelocatedActor?.(nativeRef);
       this.relocationStaged.delete(actorId);
       const failedState = this.states.get(actorId);
-      await this.finalizeActorState(failedState);
+      await this.finalizeActorState(failedState, true);
       throw error;
     }
   }
@@ -506,14 +506,17 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
   }
 
   async abortRelocationActor(actorId: string): Promise<void> {
-    await this.releaseLocalActor(actorId);
+    await this.releaseLocalActor(this.states.get(actorId), undefined, true);
   }
 
   async completeRelocationSource(
     actorId: string,
     sourceActorRef?: ZLinkBackendActorRef
   ): Promise<void> {
-    await this.releaseLocalActor(actorId, sourceActorRef);
+    const state = this.states.get(actorId);
+    if (state === undefined) return;
+    this.detachActorStateRegistration(state);
+    await this.releaseLocalActor(state, sourceActorRef);
   }
 
   /** Commit removes current ownership; a Join profile may still own its leave callback. */
@@ -527,7 +530,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     const results = await Promise.allSettled(
       [...this.states.values()]
         .filter((state) => state.meshName === meshName && state.spotId === spotId)
-        .map((state) => this.releaseLocalActor(state.actorId))
+        .map((state) => this.releaseLocalActor(state))
     );
     const errors = results
       .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
@@ -537,10 +540,10 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
   }
 
   private async releaseLocalActor(
-    actorId: string,
-    exactNativeActorRef?: ZLinkBackendActorRef
+    state: ZLinkActorRuntimeState | undefined,
+    exactNativeActorRef?: ZLinkBackendActorRef,
+    authorityAbsent = false
   ): Promise<void> {
-    const state = this.states.get(actorId);
     if (state === undefined) return;
     const failures: unknown[] = [];
     try {
@@ -549,7 +552,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
       failures.push(error);
     }
     try {
-      await this.completeCoreRelocationSource(actorId, state);
+      await this.finalizeActorState(state, authorityAbsent);
     } catch (error) {
       failures.push(error);
     }
@@ -626,12 +629,15 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     }
   }
 
-  private async finalizeActorState(state: ZLinkActorRuntimeState | undefined): Promise<void> {
+  private async finalizeActorState(
+    state: ZLinkActorRuntimeState | undefined,
+    authorityAbsent = false
+  ): Promise<void> {
     if (state === undefined) return;
     try {
       await this.disposeActorHandlers(state);
     } finally {
-      state.clearAfterDestroy();
+      state.clearAfterDestroy(authorityAbsent);
       this.detachActorStateRegistration(state);
     }
   }
@@ -644,7 +650,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     return true;
   }
 
-  private async finalizeDestroyedActor(
+  private async finalizeRolledBackActor(
     actorId: string,
     state: ZLinkActorRuntimeState
   ): Promise<void> {
@@ -652,7 +658,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     try {
       await this.options.actorDestroyedCleanup?.(actorId);
     } finally {
-      await this.finalizeActorState(state);
+      await this.finalizeActorState(state, true);
       this.options.metrics?.change(METRIC_NAMES.ActorCount, -1);
     }
   }
@@ -697,7 +703,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
             current
           );
         }
-        state.clearAfterDestroy();
+        state.clearAfterDestroy(true);
         if (this.detachActorStateRegistration(state)) {
           this.options.metrics?.change(METRIC_NAMES.ActorCount, -1);
         }

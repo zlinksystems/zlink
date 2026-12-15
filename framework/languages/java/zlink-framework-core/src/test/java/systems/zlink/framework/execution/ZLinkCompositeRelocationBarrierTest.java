@@ -10,6 +10,7 @@ import static systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAcc
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkCompositeRelocationBarrier;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkCompositeRelocationBarrierTestAccess;
 
@@ -130,7 +131,8 @@ final class ZLinkCompositeRelocationBarrierTest {
         assertEquals(List.of("spot", "actor:a", "timer:t"), seal.laneIds());
 
         CompletableFuture<Void> spotHeld =
-                spot.enqueueRelocatable(
+                ZLinkSpotCloseCallAccess.enqueueRelocatable(
+                                spot,
                                 fixtureRecord(new byte[] {1}),
                                 () ->
                                         CompletableFuture.failedFuture(
@@ -139,7 +141,8 @@ final class ZLinkCompositeRelocationBarrierTest {
                                 null)
                         .toCompletableFuture();
         CompletableFuture<Void> actorHeld =
-                actor.enqueueRelocatable(
+                ZLinkSpotCloseCallAccess.enqueueRelocatable(
+                                actor,
                                 fixtureRecord(new byte[] {2}),
                                 () ->
                                         CompletableFuture.failedFuture(
@@ -148,7 +151,8 @@ final class ZLinkCompositeRelocationBarrierTest {
                                 null)
                         .toCompletableFuture();
         CompletableFuture<Void> timerHeld =
-                timer.enqueueRelocatable(
+                ZLinkSpotCloseCallAccess.enqueueRelocatable(
+                                timer,
                                 fixtureRecord(new byte[] {3}),
                                 () ->
                                         CompletableFuture.failedFuture(
@@ -261,7 +265,8 @@ final class ZLinkCompositeRelocationBarrierTest {
         started.get(3, TimeUnit.SECONDS);
         AtomicBoolean acceptedRan = new AtomicBoolean();
         CompletableFuture<Void> accepted =
-                actor.enqueueRelocatable(
+                ZLinkSpotCloseCallAccess.enqueueRelocatable(
+                                actor,
                                 fixtureRecord(new byte[] {7}),
                                 () -> {
                                     acceptedRan.set(true);
@@ -310,7 +315,8 @@ final class ZLinkCompositeRelocationBarrierTest {
         actor.enqueue(() -> active, null);
         actorExecutor.take().run();
         CompletableFuture<Void> accepted =
-                actor.enqueueRelocatable(
+                ZLinkSpotCloseCallAccess.enqueueRelocatable(
+                                actor,
                                 fixtureRecord(new byte[] {9}),
                                 () -> CompletableFuture.completedFuture(null),
                                 () -> {},

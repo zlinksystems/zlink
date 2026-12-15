@@ -7,6 +7,7 @@ package native
 #include <stdlib.h>
 #include <string.h>
 #include "zlink.h"
+#include "message_bytes.h"
 
 #cgo noescape go_msg_init_bytes
 #cgo nocallback go_msg_init_bytes
@@ -29,13 +30,6 @@ static inline zlink_config_result_t go_msg_init_copy(
     return result;
 }
 
-static inline zlink_config_result_t go_msg_init_bytes(
-    zlink_msg_t *msg, const void *data, size_t size) {
-    zlink_config_result_t result = zlink_msg_init_size(msg, size);
-    if (result == ZLINK_CONFIG_OK && size != 0)
-        memcpy(zlink_msg_data(msg), data, size);
-    return result;
-}
 */
 import "C"
 
@@ -57,7 +51,6 @@ func closeMessageSlice(parts []*Message) {
 }
 
 type multipartSubmitFunc func(*C.zlink_msg_t, C.size_t) error
-type multipartRecvFunc func(*C.zlink_msg_t, C.size_t, C.zlink_recv_flags_t) (C.size_t, C.zlink_recv_result_t, error)
 
 func restoreMultipartPreparation(native []C.zlink_msg_t, prepared []sendBuilderPart, cause error) error {
 	for i, part := range prepared {

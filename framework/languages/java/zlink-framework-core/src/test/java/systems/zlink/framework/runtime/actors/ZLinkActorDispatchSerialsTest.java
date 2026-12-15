@@ -21,6 +21,7 @@ import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor;
 import systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutorTesting;
@@ -181,7 +182,8 @@ final class ZLinkActorDispatchSerialsTest {
         queue.sealClosingAdmission();
         var admission = new CompletableFuture<Void>();
         var terminal =
-                queue.enqueueRelocatableLazyRecord(
+                ZLinkSpotCloseCallAccess.enqueueRelocatableLazyRecord(
+                        queue,
                         () -> fixtureRecord(new byte[] {1}),
                         1,
                         () -> {

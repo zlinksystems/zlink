@@ -88,10 +88,21 @@ namespace detail
 task_t<void> spot_node_runtime_t::request_location_execution_discard (
   runtime::serial_execution_queue_t::execution_admission_t allowed)
 {
-    using discarded_spot_t =
-      std::pair<std::shared_ptr<spot_context_state_t>, std::vector<task_t<void>>>;
+    using status_t = runtime::serial_execution_queue_t::execution_status_t;
+    struct discarded_spot_t
+    {
+        std::shared_ptr<spot_context_state_t> spot;
+        std::vector<task_t<void>> completions;
+        status_t status;
+    };
     struct cleanup_t
     {
+        static framework_error_kind_t disposal (status_t status)
+        {
+            return status == status_t::ownership_lost ? framework_error_kind_t::unavailable
+                                                      : framework_error_kind_t::not_found;
+        }
+
         static task_t<void> prepare (
           std::shared_ptr<runtime::host::mesh_node_t> native,
           runtime::serial_execution_queue_t::execution_admission_t allowed,
@@ -120,17 +131,17 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
             // Keep the discarded episode's fence until the existing cleanup continuation finishes.
             (void) retained_fence;
             for (const auto &[actor, status] : actors) {
-                const auto result =
-                  co_await spot_node_runtime_t (state).discard_local_actor_async (actor, status);
+                const auto result = co_await spot_node_runtime_t (state).discard_local_actor_async (
+                  actor, status, disposal (status));
                 if (!result)
                     report_spot_close_diagnostic (state, {}, "location_actor_discard_failed",
                                                   result.exception ());
             }
-            for (auto &[spot, completions] : *spots) {
+            for (auto &[spot, completions, status] : *spots) {
                 for (auto &completion : completions)
                     co_await completion;
                 const auto closed =
-                  co_await runtime::await_result (runtime::run_blocking_step<bool> ([spot] {
+                  co_await runtime::await_result (runtime::run_blocking_step<bool> ([spot, status] {
                       auto completion = std::make_shared<task_completion_source_t<bool>> ();
                       auto result = completion->task ();
                       spot->close_now (
@@ -138,7 +149,8 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                         [completion] (result_t<bool> closed) {
                             completion->complete (std::move (closed));
                         },
-                        {}, spot_close_reason_t::host_shutdown);
+                        {}, spot_close_reason_t::host_shutdown, {},
+                        std::chrono::system_clock::time_point::max (), {}, disposal (status));
                       return result;
                   }));
                 if (!closed)
@@ -182,7 +194,7 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                               completions.push_back (
                                 timer->serial_queue->cancel_pending_async (status));
                       spot->spot_serial_executor->close (&completions, status);
-                      spots->emplace_back (spot, std::move (completions));
+                      spots->push_back ({spot, std::move (completions), status});
                       continue;
                   }
                   for (const auto &[id, type] : state->actor_types_by_id) {

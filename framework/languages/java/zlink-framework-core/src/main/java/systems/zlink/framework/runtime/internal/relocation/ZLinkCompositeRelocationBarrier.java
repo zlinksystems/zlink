@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.internal.relocation;
 
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 
 import java.util.ArrayList;
@@ -104,26 +106,24 @@ public final class ZLinkCompositeRelocationBarrier {
             Map<String, ZLinkSerialExecutionQueue.RelocationBoundary> boundaries,
             Map<String, ZLinkSerialExecutionQueue.ActiveTurnSealHandle> activeTurns,
             CompletableFuture<Void> pending) {
-        LinkedHashMap<String, ZLinkSerialExecutionQueue.RelocationSeal> seals =
-                new LinkedHashMap<>();
+        LinkedHashMap<String, ZLinkQueuedWireRecord.Seal> seals = new LinkedHashMap<>();
         CompletionStage<Boolean> chain =
                 foldLaneGates(
                         laneSnapshot,
                         true,
                         (accepted, lane) -> {
                             if (!accepted) return CompletableFuture.completedFuture(false);
-                            CompletionStage<Optional<ZLinkSerialExecutionQueue.RelocationSeal>>
-                                    sealed =
-                                            boundaries != null
-                                                    ? lane.getValue()
-                                                            .trySealRelocation(
-                                                                    boundaries.get(lane.getKey()))
-                                                    : activeTurns.containsKey(lane.getKey())
-                                                            ? lane.getValue()
-                                                                    .trySealRelocation(
-                                                                            activeTurns.get(
-                                                                                    lane.getKey()))
-                                                            : lane.getValue().trySealRelocation();
+                            CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> sealed =
+                                    boundaries != null
+                                            ? ZLinkSpotCloseCallAccess.trySealRelocation(
+                                                    lane.getValue(), boundaries.get(lane.getKey()))
+                                            : activeTurns.containsKey(lane.getKey())
+                                                    ? ZLinkSpotCloseCallAccess
+                                                            .trySealActiveRelocation(
+                                                                    lane.getValue(),
+                                                                    activeTurns.get(lane.getKey()))
+                                                    : ZLinkSpotCloseCallAccess.trySealRelocation(
+                                                            lane.getValue(), null);
                             return sealed.thenApply(
                                     value -> {
                                         value.ifPresent(seal -> seals.put(lane.getKey(), seal));
@@ -376,8 +376,9 @@ public final class ZLinkCompositeRelocationBarrier {
                         reverse,
                         true,
                         (previous, lane) ->
-                                lane.getValue()
-                                        .abortRelocation(start.seal().seals.get(lane.getKey()))
+                                ZLinkSpotCloseCallAccess.abortRelocation(
+                                                lane.getValue(),
+                                                start.seal().seals.get(lane.getKey()))
                                         .thenApply(current -> previous & current));
         return restored.thenCompose(
                         success -> {
@@ -404,8 +405,7 @@ public final class ZLinkCompositeRelocationBarrier {
                 .thenCompose(result -> result);
     }
 
-    public CompletionStage<Optional<Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>>>>
-            commit(Seal seal) {
+    public CompletionStage<Optional<Map<String, List<ZLinkQueuedWireRecord>>>> commit(Seal seal) {
         return retainCommit(seal)
                 .thenCompose(
                         retained -> {
@@ -449,8 +449,7 @@ public final class ZLinkCompositeRelocationBarrier {
                     ? CompletableFuture.completedFuture(Optional.empty())
                     : awaitTransition(start.pending()).thenCompose(ignored -> retainCommit(seal));
         }
-        LinkedHashMap<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> held =
-                new LinkedHashMap<>();
+        LinkedHashMap<String, List<ZLinkQueuedWireRecord>> held = new LinkedHashMap<>();
         List<ZLinkRetainedSerialQueueCommit.Commit> retained = new ArrayList<>();
         CompletionStage<Void> chain =
                 foldLaneGates(
@@ -501,8 +500,8 @@ public final class ZLinkCompositeRelocationBarrier {
                 .thenCompose(result -> result);
     }
 
-    public CompletionStage<Optional<Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>>>>
-            freezeIngress(Seal seal) {
+    public CompletionStage<Optional<Map<String, List<ZLinkQueuedWireRecord>>>> freezeIngress(
+            Seal seal) {
         return stateLane
                 .runAsync(
                         () -> {
@@ -521,22 +520,21 @@ public final class ZLinkCompositeRelocationBarrier {
                         ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
-    private CompletionStage<Optional<Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>>>>
+    private CompletionStage<Optional<Map<String, List<ZLinkQueuedWireRecord>>>>
             freezeIngressStarted(Seal seal, FreezeStart start) {
         if (start.seal() == null) {
             return start.pending() == null
                     ? CompletableFuture.completedFuture(Optional.empty())
                     : awaitTransition(start.pending()).thenCompose(ignored -> freezeIngress(seal));
         }
-        LinkedHashMap<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> held =
-                new LinkedHashMap<>();
+        LinkedHashMap<String, List<ZLinkQueuedWireRecord>> held = new LinkedHashMap<>();
         CompletionStage<Void> chain =
                 foldLaneGates(
                         start.seal().lanes,
                         (Void) null,
                         (ignored, lane) ->
-                                lane.getValue()
-                                        .freezeRelocationIngress(
+                                ZLinkSpotCloseCallAccess.freezeRelocationIngress(
+                                                lane.getValue(),
                                                 start.seal().seals.get(lane.getKey()))
                                         .thenAccept(
                                                 value ->
@@ -562,8 +560,7 @@ public final class ZLinkCompositeRelocationBarrier {
                                                                                         Map<
                                                                                                 String,
                                                                                                 List<
-                                                                                                        ZLinkSerialExecutionQueue
-                                                                                                                .QueuedRecord>>>>
+                                                                                                        ZLinkQueuedWireRecord>>>>
                                                                                 failedFuture(
                                                                                         failure)))
                 .thenCompose(result -> result);
@@ -597,8 +594,7 @@ public final class ZLinkCompositeRelocationBarrier {
     }
 
     /** Returns the immutable accepted journal fixed by this active seal. */
-    public CompletionStage<Optional<Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>>>>
-            captured(Seal seal) {
+    public CompletionStage<Optional<Map<String, List<ZLinkQueuedWireRecord>>>> captured(Seal seal) {
         return stateLane
                 .runAsync(
                         () -> {
@@ -622,16 +618,15 @@ public final class ZLinkCompositeRelocationBarrier {
                         ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
-    private CompletionStage<Optional<Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>>>>
-            capturedAfterState(Seal seal, CapturedState state) {
+    private CompletionStage<Optional<Map<String, List<ZLinkQueuedWireRecord>>>> capturedAfterState(
+            Seal seal, CapturedState state) {
         if (state.seals() == null) {
             return state.pending() == null
                     ? CompletableFuture.completedFuture(Optional.empty())
                     : awaitTransition(state.pending()).thenCompose(ignored -> captured(seal));
         }
-        LinkedHashMap<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> captured =
-                new LinkedHashMap<>();
-        for (Map.Entry<String, ZLinkSerialExecutionQueue.RelocationSeal> entry : state.seals()) {
+        LinkedHashMap<String, List<ZLinkQueuedWireRecord>> captured = new LinkedHashMap<>();
+        for (Map.Entry<String, ZLinkQueuedWireRecord.Seal> entry : state.seals()) {
             captured.put(entry.getKey(), entry.getValue().captured());
         }
         return CompletableFuture.completedFuture(
@@ -679,7 +674,7 @@ public final class ZLinkCompositeRelocationBarrier {
 
     private static CompletionStage<Void> rollback(
             Map<String, ZLinkSerialExecutionQueue> lanes,
-            Map<String, ZLinkSerialExecutionQueue.RelocationSeal> seals) {
+            Map<String, ZLinkQueuedWireRecord.Seal> seals) {
         List<String> laneIds = new ArrayList<>(seals.keySet());
         Collections.reverse(laneIds);
         LinkedHashMap<String, ZLinkSerialExecutionQueue> reverse = new LinkedHashMap<>();
@@ -688,8 +683,8 @@ public final class ZLinkCompositeRelocationBarrier {
                 reverse,
                 (Void) null,
                 (ignored, lane) ->
-                        lane.getValue()
-                                .abortRelocation(seals.get(lane.getKey()))
+                        ZLinkSpotCloseCallAccess.abortRelocation(
+                                        lane.getValue(), seals.get(lane.getKey()))
                                 .thenAccept(
                                         restored -> {
                                             if (!restored)
@@ -751,7 +746,7 @@ public final class ZLinkCompositeRelocationBarrier {
             CompletableFuture<Void> pending) {}
 
     private record CapturedState(
-            List<Map.Entry<String, ZLinkSerialExecutionQueue.RelocationSeal>> seals,
+            List<Map.Entry<String, ZLinkQueuedWireRecord.Seal>> seals,
             CompletableFuture<Void> pending) {}
 
     private record CaptureStart(boolean accepted, CompletableFuture<Void> pending) {}
@@ -759,12 +754,12 @@ public final class ZLinkCompositeRelocationBarrier {
     public static final class Seal {
         private final long generation;
         private final Map<String, ZLinkSerialExecutionQueue> lanes;
-        private final Map<String, ZLinkSerialExecutionQueue.RelocationSeal> seals;
+        private final Map<String, ZLinkQueuedWireRecord.Seal> seals;
 
         private Seal(
                 long generation,
                 Map<String, ZLinkSerialExecutionQueue> lanes,
-                Map<String, ZLinkSerialExecutionQueue.RelocationSeal> seals) {
+                Map<String, ZLinkQueuedWireRecord.Seal> seals) {
             this.generation = generation;
             this.lanes = lanes;
             this.seals = seals;
@@ -780,19 +775,19 @@ public final class ZLinkCompositeRelocationBarrier {
     }
 
     public static final class RelocationCommit {
-        private final Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> records;
+        private final Map<String, List<ZLinkQueuedWireRecord>> records;
         private final List<ZLinkRetainedSerialQueueCommit.Commit> lanes;
         private final List<String> laneIds;
 
         private RelocationCommit(
-                Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> records,
+                Map<String, List<ZLinkQueuedWireRecord>> records,
                 List<ZLinkRetainedSerialQueueCommit.Commit> lanes) {
             this.records = Collections.unmodifiableMap(new LinkedHashMap<>(records));
             this.lanes = List.copyOf(lanes);
             this.laneIds = List.copyOf(records.keySet());
         }
 
-        public Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> records() {
+        public Map<String, List<ZLinkQueuedWireRecord>> records() {
             return records;
         }
 
@@ -806,8 +801,7 @@ public final class ZLinkCompositeRelocationBarrier {
         }
 
         private Cut cutFromLanes(List<ZLinkRetainedSerialQueueCommit.Cut> cuts) {
-            LinkedHashMap<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> current =
-                    new LinkedHashMap<>();
+            LinkedHashMap<String, List<ZLinkQueuedWireRecord>> current = new LinkedHashMap<>();
             for (int index = 0; index < cuts.size(); index++)
                 current.put(laneIds.get(index), cuts.get(index).records());
             return new Cut(Collections.unmodifiableMap(current), List.copyOf(cuts));
@@ -838,17 +832,17 @@ public final class ZLinkCompositeRelocationBarrier {
         }
 
         public static final class Cut {
-            private final Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> records;
+            private final Map<String, List<ZLinkQueuedWireRecord>> records;
             private final List<ZLinkRetainedSerialQueueCommit.Cut> lanes;
 
             private Cut(
-                    Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> records,
+                    Map<String, List<ZLinkQueuedWireRecord>> records,
                     List<ZLinkRetainedSerialQueueCommit.Cut> lanes) {
                 this.records = records;
                 this.lanes = lanes;
             }
 
-            public Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> records() {
+            public Map<String, List<ZLinkQueuedWireRecord>> records() {
                 return records;
             }
         }

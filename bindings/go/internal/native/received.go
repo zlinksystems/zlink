@@ -22,7 +22,7 @@ type ReplyToken struct {
 type Received struct {
 	routingID       RoutingID
 	parts           []*Message
-	nativeParts     []C.zlink_msg_t
+	receive         receiveBuffer
 	token           ReplyToken
 	source          *socketCore
 	routeGeneration uint64
@@ -44,20 +44,6 @@ func (r *Received) Parts() []*Message {
 		return nil
 	}
 	return r.parts
-}
-
-func (r *Received) beginReceive() []*Message {
-	if r == nil {
-		return nil
-	}
-	previous := r.parts
-	for _, part := range previous {
-		if part != nil {
-			_ = part.Close()
-		}
-	}
-	r.clearRecord()
-	return previous
 }
 
 func (r *Received) clearRecord() {
@@ -157,7 +143,11 @@ func (r *Received) Send() SendOp {
 		if source == nil || rid.Size() == 0 {
 			return nil, newSubmitError(SubmitInvalidArgument, int(C.EINVAL))
 		}
-		return submitManagedSend(ctx, source, &rid, parts)
+		var submission sendSubmission
+		if err := submitManagedSend(ctx, source, &rid, parts, &submission); err != nil {
+			return nil, err
+		}
+		return &submission, nil
 	})
 }
 

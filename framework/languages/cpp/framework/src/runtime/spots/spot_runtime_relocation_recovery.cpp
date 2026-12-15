@@ -479,7 +479,8 @@ task_t<void> spot_node_runtime_t::retire_relocation_source_in (
                 actor =
                   actor_ref_access_t::make (node_rid_t::from_string (source.node_id), type->second,
                                             source.key, source.object_generation);
-                return self.release_local_actor_on_lane (actor);
+                return self.release_local_actor_on_lane (actor,
+                                                         framework_error_kind_t::unavailable);
             });
             if (!released)
                 throw *released.error ();
@@ -590,7 +591,9 @@ task_t<void> spot_node_runtime_t::abort_relocation_materialization_async (
                       detail::erase_actor_instance_index_unlocked (*self._state, type->second,
                                                                    target.key);
                       self._state->actor_types_by_id.erase (type);
-                      self._state->destroyed_actor_keys.erase (key);
+                      self._state->actor_cleanups.insert_or_assign (
+                        key, spot_node_builder_state_t::actor_cleanup_t{target.object_generation,
+                                                                        std::nullopt});
                   });
                 if (discarded)
                     discarded_backlog.insert (discarded_backlog.end (),

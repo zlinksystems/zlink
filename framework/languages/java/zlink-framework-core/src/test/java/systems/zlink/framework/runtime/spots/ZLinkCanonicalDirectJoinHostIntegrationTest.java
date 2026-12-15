@@ -47,6 +47,8 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLaneTestAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -949,7 +951,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             link.sourceQueue = sourceQueue;
             AtomicInteger released = new AtomicInteger();
             CompletionStage<Void> b1Accepted =
-                    sourceQueue.enqueueRelocatable(
+                    ZLinkSpotCloseCallAccess.enqueueRelocatable(
+                            sourceQueue,
                             actorRecord("B1"),
                             () -> {
                                 if ((scheduler != null
@@ -1117,7 +1120,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             link.readyHook.set(
                     () -> {
                         CompletionStage<Void> b2 =
-                                sourceQueue.enqueueRelocatable(
+                                ZLinkSpotCloseCallAccess.enqueueRelocatable(
+                                        sourceQueue,
                                         actorRecord("B2"),
                                         () ->
                                                 fail(
@@ -1541,7 +1545,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                     true)
                             .journal()
                             .stream()
-                            .map(ZLinkSerialExecutionQueue.QueuedRecord::sequence)
+                            .map(ZLinkQueuedWireRecord::sequence)
                             .toList(),
                     "envelope decode must return the unshifted journal sequence");
             var recovery =
@@ -2774,9 +2778,9 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         public CompletionStage<List<CompletableFuture<Void>>> admitBacklogPrefix(
                 Object actor,
                 ZLinkStandaloneActorRelocationStagingOwner.Request request,
-                List<ZLinkSerialExecutionQueue.QueuedRecord> records,
+                List<ZLinkQueuedWireRecord> records,
                 java.util.function.BiFunction<
-                                ZLinkSerialExecutionQueue.QueuedRecord,
+                                ZLinkQueuedWireRecord,
                                 CompletableFuture<Void>,
                                 java.util.function.Supplier<CompletionStage<Void>>>
                         replay) {

@@ -823,7 +823,7 @@ void stream_host_service_t::listener_t::begin_core_session_close (
             }
         }
         if (dispatch_disconnected)
-            _runtime.mark_disconnected (current->stream);
+            _runtime.mark_disconnected (current->stream, stop_reason);
 
         const auto session_rid = current->stream.routing_id ().value_or (
           zlink::routing_id_t::from (current->stream.session_id ()));
