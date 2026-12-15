@@ -52,11 +52,12 @@ class probe_session_t final : public fw::packet_stream_session_t
         co_return;
     }
     fw::task_t<void> on_packet (fw::stream_t &stream,
-                               const fw::session_message_context_t &,
-                               const fw::message_t &payload) override
+                                const fw::session_message_context_t &,
+                                const fw::message_t &payload) override
     {
         std::call_once (_connected, [&] { _session.set_value (stream); });
-        co_await stream.reply_packet (fw::message_t::from (payload.decode<probe_payload_t> ())).async ();
+        co_await stream.reply_packet (fw::message_t::from (payload.decode<probe_payload_t> ()))
+          .async ();
     }
 
   private:
@@ -102,7 +103,8 @@ int server (char **argv)
                 send.async ().result ().value ();
                 line ("ACCEPT", value);
             }
-        } catch (...) {
+        }
+        catch (...) {
             failure = std::current_exception ();
         }
         app.request_stop ();
@@ -123,9 +125,10 @@ int client (const char *endpoint)
     options.reconnect.enabled = false;
     options.dispatch_mode = sc::dispatch_mode_t::immediate;
     auto connector = sc::connector_factory_t::create (options);
-    auto push = connector.on<probe_payload_t> (probe_payload_t::packet_name, [] (const auto &message) {
-        line ("PUSH", message.payload.value);
-    });
+    auto push =
+      connector.on<probe_payload_t> (probe_payload_t::packet_name, [] (const auto &message) {
+          line ("PUSH", message.payload.value);
+      });
     auto error = connector.on_error ([] (const auto &problem) { line ("ERROR", problem.message); });
     auto close = connector.on_disconnected ([] (const auto &reason) {
         line ("CLOSED", reason == sc::close_reason_t::client_close ? "client_close" : "unexpected");
@@ -140,7 +143,8 @@ int client (const char *endpoint)
         if (command == "CLOSE")
             break;
         auto reply = connector.request (probe_payload_t{value})
-                       .packet_name ("Kind6Control").submit<probe_payload_t> ();
+                       .packet_name ("Kind6Control")
+                       .submit<probe_payload_t> ();
         if (!reply)
             throw std::runtime_error ("STREAM request failed");
         line ("ECHO", reply.value ().value);
@@ -156,7 +160,8 @@ try {
     if (argc != 3)
         throw std::invalid_argument ("expected role and endpoint");
     return std::string_view (argv[1]) == "server" ? server (argv) : client (argv[2]);
-} catch (const std::exception &error) {
+}
+catch (const std::exception &error) {
     std::cerr << error.what () << '\n';
     return 1;
 }

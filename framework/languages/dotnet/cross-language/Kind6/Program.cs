@@ -3,10 +3,10 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Systems.Zlink.Stream.Connector.Contracts;
+using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Streams;
-using Zlink.Framework.AspNetCore;
 
 const string PacketName = "Kind6Probe";
 const string ControlName = "Kind6Control";
@@ -58,22 +58,30 @@ else
 #if XLANG_DOTNET_RECEIVE_LIMIT
             MaxReceivePayloadSize = 32 * 1024 * 1024,
 #endif
-        });
-    using var onPush = connector.On<Kind6Probe>(PacketName, (payload, _) =>
-    {
-        Output.Line("PUSH", payload.Payload.Value);
-        return ValueTask.CompletedTask;
-    });
-    using var onError = connector.OnErrorReceived((error, _) =>
-    {
-        Output.Line("ERROR", error.ToString());
-        return ValueTask.CompletedTask;
-    });
-    using var onDisconnect = connector.OnDisconnected((eventArgs, _) =>
-    {
-        Output.Line("CLOSED", eventArgs.CloseReason.ToString());
-        return ValueTask.CompletedTask;
-    });
+        }
+    );
+    using var onPush = connector.On<Kind6Probe>(
+        PacketName,
+        (payload, _) =>
+        {
+            Output.Line("PUSH", payload.Payload.Value);
+            return ValueTask.CompletedTask;
+        }
+    );
+    using var onError = connector.OnErrorReceived(
+        (error, _) =>
+        {
+            Output.Line("ERROR", error.ToString());
+            return ValueTask.CompletedTask;
+        }
+    );
+    using var onDisconnect = connector.OnDisconnected(
+        (eventArgs, _) =>
+        {
+            Output.Line("CLOSED", eventArgs.CloseReason.ToString());
+            return ValueTask.CompletedTask;
+        }
+    );
     await connector.Connect.Async();
     Output.Line("READY");
     while (Console.ReadLine() is { } line)
@@ -84,7 +92,10 @@ else
             await connector.Close.Async();
             break;
         }
-        var reply = await connector.Request(new Kind6Probe(command[1])).PacketName(ControlName).Async<Kind6Probe>();
+        var reply = await connector
+            .Request(new Kind6Probe(command[1]))
+            .PacketName(ControlName)
+            .Async<Kind6Probe>();
         Output.Line("ECHO", reply.Value);
     }
 }
@@ -99,9 +110,11 @@ internal sealed class Session(Probe probe, IZLinkSessionContext context) : IZLin
 {
     public IZLinkSessionContext Context { get; } = context;
 
-    public ValueTask OnConnectedAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask OnConnectedAsync(CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
 
-    public ValueTask OnDisconnectedAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask OnDisconnectedAsync(CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
 
     public ValueTask OnErrorAsync(ZLinkStreamError error, CancellationToken cancellationToken)
     {
@@ -110,7 +123,10 @@ internal sealed class Session(Probe probe, IZLinkSessionContext context) : IZLin
     }
 
     public async ValueTask OnDispatchAsync(
-        ZLinkSessionDispatchContext dispatch, ZLinkMessage payload, CancellationToken cancellationToken)
+        ZLinkSessionDispatchContext dispatch,
+        ZLinkMessage payload,
+        CancellationToken cancellationToken
+    )
     {
         if (!probe.Context.TrySetResult(Context) && await probe.Context.Task != Context)
             throw new InvalidOperationException("Unexpected second session");
@@ -120,7 +136,8 @@ internal sealed class Session(Probe probe, IZLinkSessionContext context) : IZLin
 
 internal static class Output
 {
-    public static void Line(params string?[] fields) => Console.WriteLine(string.Join('\t', fields));
+    public static void Line(params string?[] fields) =>
+        Console.WriteLine(string.Join('\t', fields));
 }
 
 public sealed record Kind6Probe([property: JsonPropertyName("value")] string Value);
