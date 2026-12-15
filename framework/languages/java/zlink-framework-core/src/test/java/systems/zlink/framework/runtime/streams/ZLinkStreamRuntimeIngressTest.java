@@ -236,8 +236,7 @@ final class ZLinkStreamRuntimeIngressTest {
                             CompletionException.class,
                             () ->
                                     runtime.handleSessionRelocationRoute(
-                                                    route.coordinator().nodeRid(),
-                                                    route)
+                                                    route.coordinator().nodeRid(), route)
                                             .toCompletableFuture()
                                             .join());
             assertEquals(
@@ -251,8 +250,7 @@ final class ZLinkStreamRuntimeIngressTest {
                             CompletionException.class,
                             () ->
                                     runtime.handleSessionRelocationRoute(
-                                                    route.coordinator().nodeRid(),
-                                                    route)
+                                                    route.coordinator().nodeRid(), route)
                                             .toCompletableFuture()
                                             .join());
             assertEquals(
