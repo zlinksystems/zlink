@@ -72,6 +72,9 @@ class LocationStoreCounters : public testing::TestWithParam<provider_t>
 #if defined(ZLINK_TEST_LOCATION_COUNTERS_POSTGRESQL)
                 if (const auto *connection = test::postgresql_test::test_connection_string ()) {
                     database = std::make_unique<test::postgresql_test::database_t> (connection);
+                    // This fixture dates an old marker at the Unix epoch. Start the database
+                    // clock in the same time range as the other stores before claiming a lease.
+                    database->advance (std::chrono::system_clock::now ());
                     store =
                       std::make_unique<postgresql::postgresql_location_store_t> (database->options);
                     return;
