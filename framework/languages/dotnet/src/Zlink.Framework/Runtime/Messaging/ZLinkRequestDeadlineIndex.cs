@@ -1,6 +1,6 @@
-using System.Collections.Concurrent;
 using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Execution;
+using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Messaging;
 
@@ -99,7 +99,6 @@ internal sealed class ZLinkRequestDeadlineIndex : IAsyncDisposable
     private readonly ZLinkStateLane _lane;
     private readonly TimeProvider _time;
     private readonly IZLinkRuntimeFailureReporter _errors;
-    private readonly ConcurrentDictionary<Entry, byte> _pending = new();
     private readonly ZLinkDeadlineIndex<Entry> _index;
     private ITimer? _timer;
     private long _visitStarted;
@@ -123,34 +122,41 @@ internal sealed class ZLinkRequestDeadlineIndex : IAsyncDisposable
     }
 
     internal async ValueTask<(Entry Entry, Task<IReadOnlyList<Message>> Completion)> RegisterAsync(
-        TimeSpan timeout,
-        Entry? entry = null
+        TimeSpan timeout
     )
     {
-        entry ??= new Entry(this, timeout);
+        var entry = new Entry(this, timeout);
         var completion = entry.Source!.Task;
-        await _lane
-            .RunAsync(() =>
-            {
-                ObjectDisposedException.ThrowIf(_timer is null, this);
-                var previous = _index.NextVisit;
-                var now = _time.GetTimestamp();
-                _pending.TryAdd(entry, 0);
-                _index.Register(entry, now);
-                try
-                {
-                    if (_index.NextVisit < previous)
-                        Schedule();
-                }
-                catch
-                {
-                    _pending.TryRemove(entry, out _);
-                    _index.RollbackRegistration(entry, previous);
-                    throw;
-                }
-            })
-            .ConfigureAwait(false);
+        await RegisterAsync(entry).ConfigureAwait(false);
         return (entry, completion);
+    }
+
+    private ValueTask<bool> RegisterAsync(Entry entry) =>
+        _lane.RunAsync(
+            static state => state.Owner.RegisterOnLane(state.Entry),
+            (Owner: this, Entry: entry)
+        );
+
+    private bool RegisterOnLane(Entry entry)
+    {
+        ObjectDisposedException.ThrowIf(_timer is null, this);
+        var previous = _index.NextVisit;
+        var now = _time.GetTimestamp();
+        _index.Register(entry, now);
+        try
+        {
+            if (_index.NextVisit < previous)
+                Schedule();
+        }
+        catch
+        {
+            _index.RollbackRegistration(entry, previous);
+            throw;
+        }
+
+        // A timer callback joins this lane, so it sees authority only after registration commits.
+        entry.PublishTerminalAuthority();
+        return true;
     }
 
     internal Task<IReadOnlyList<Message>> RunAsync(
@@ -172,14 +178,13 @@ internal sealed class ZLinkRequestDeadlineIndex : IAsyncDisposable
             throw;
         }
         var completion = entry.Source!.Task;
-        _ = ProduceAsync(entry, completion, timeout, cancellation, produce, sourceParts);
+        _ = ProduceAsync(entry, completion, cancellation, produce, sourceParts);
         return completion;
     }
 
     private async Task ProduceAsync(
         Entry entry,
         Task<IReadOnlyList<Message>> completion,
-        TimeSpan timeout,
         CancellationToken cancellation,
         Func<Entry, Task<IReadOnlyList<Message>>, Task<IReadOnlyList<Message>>> produce,
         IReadOnlyList<Message>? sourceParts
@@ -187,14 +192,24 @@ internal sealed class ZLinkRequestDeadlineIndex : IAsyncDisposable
     {
         try
         {
-            await RegisterAsync(timeout, entry).ConfigureAwait(false);
+            await RegisterAsync(entry).ConfigureAwait(false);
             try
             {
-                using var registration = cancellation.Register(() =>
-                    entry.Fail(new OperationCanceledException(cancellation))
+                using var registration = cancellation.UnsafeRegister(
+                    static (state, token) =>
+                        ((Entry)state!).Fail(new OperationCanceledException(token)),
+                    entry
                 );
                 if (entry.IsPending)
-                    entry.Complete(await produce(entry, completion).ConfigureAwait(false));
+                {
+                    var reply = produce(entry, completion);
+                    if (ReferenceEquals(reply, completion))
+                        await ((Task)completion).ConfigureAwait(
+                            ConfigureAwaitOptions.SuppressThrowing
+                        );
+                    else
+                        entry.Complete(await reply.ConfigureAwait(false));
+                }
             }
             catch (Exception error)
             {
@@ -215,7 +230,21 @@ internal sealed class ZLinkRequestDeadlineIndex : IAsyncDisposable
         ZLinkCompletionDispatcher.Post(entry);
     }
 
-    internal int PendingCount => _pending.Count;
+    // Read by tests. The request path never maintains a separate pending count.
+    internal int PendingCount =>
+        AwaitStateLane(
+            _lane.RunAsync(
+                static index =>
+                {
+                    var count = 0;
+                    for (var entry = index.Head; entry is not null; entry = entry.DeadlineNext)
+                        if (entry.IsPending)
+                            count++;
+                    return count;
+                },
+                _index
+            )
+        );
 
     private void Schedule()
     {
@@ -296,13 +325,22 @@ internal sealed class ZLinkRequestDeadlineIndex : IAsyncDisposable
                 + (long)Math.Ceiling(timeout.TotalSeconds * owner._time.TimestampFrequency);
         }
 
-        internal bool IsPending => _owner._pending.ContainsKey(this);
+        // C1 terminal authority for this request. C2 intrusive links retain only the visit reference.
+        private int _terminalAuthority;
+
+        internal void PublishTerminalAuthority() => Volatile.Write(ref _terminalAuthority, 1);
+
+        internal bool IsPending => Volatile.Read(ref _terminalAuthority) != 0;
+
+        private bool TakeTerminalAuthority() =>
+            Interlocked.Exchange(ref _terminalAuthority, 0) != 0;
+
         internal TimeSpan Remaining =>
             _owner._time.GetElapsedTime(_owner._time.GetTimestamp(), Deadline);
 
         internal void Complete(IReadOnlyList<Message> parts)
         {
-            if (!_owner._pending.TryRemove(this, out _))
+            if (!TakeTerminalAuthority())
             {
                 ZLinkMessageParts.DisposeAll(parts);
                 return;
@@ -313,7 +351,7 @@ internal sealed class ZLinkRequestDeadlineIndex : IAsyncDisposable
 
         internal void Fail(Exception error)
         {
-            if (!_owner._pending.TryRemove(this, out _))
+            if (!TakeTerminalAuthority())
                 return;
             Error = error;
             ZLinkCompletionDispatcher.Post(this);
