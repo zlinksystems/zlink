@@ -71,6 +71,10 @@ final class ZLinkRelocationReplyRowRenewalTest {
 
         try (var host = ZLinkFrameworkRuntimeTestAccess.start(options)) {
             var location = ZLinkFrameworkRuntimeTestAccess.locationRuntime(host);
+            // start() returns at startupReady, before the startup owner publication finishes.
+            // A renewal that joins it runs no reply-row scan, so wait for it first; a call after
+            // it finished republishes without a scan (admission was not open).
+            location.publishWithStartupOwnerLease().toCompletableFuture().join();
             var retire =
                     (ZLinkUserSpotRetireRuntime) ZLinkFrameworkRuntimeTestAccess.spotRetire(host);
             retire.stateMachines
