@@ -257,7 +257,12 @@ zlink_submit_result_t submit_public_send_record (
         *completion_id_out_ = 0;
 
     int rc = -1;
+    uint64_t record_bytes = 0;
     if (flags_ == ZLINK_SEND_FLAGS_DONTWAIT) {
+        // Admission consumes the parts; their size sizes a refused token's
+        // share of the target's credit.
+        record_bytes = zlink::socket_completion::record_bytes (
+          parts_, part_count_);
         // The successful hot path remains a single allocation-free admission
         // attempt. Only its retryable fallback registers a payload-free wait
         // token for the exact logical target.
@@ -277,9 +282,11 @@ zlink_submit_result_t submit_public_send_record (
     int saved_errno = rc == 0 ? 0 : errno;
     if (rc != 0 && flags_ == ZLINK_SEND_FLAGS_DONTWAIT) {
         (void) handle_.socket->register_send_writable_wait_after_failure (
-          saved_errno, target_rid_, user_context_, completion_id_out_);
+          saved_errno, target_rid_, user_context_, completion_id_out_, NULL,
+          record_bytes);
         saved_errno = errno;
-    }
+    } else if (rc == 0)
+        handle_.socket->recheck_send_writable_after_admission (target_rid_);
     errno = saved_errno;
     return zlink::submit_result_internal::from_rc (rc);
 }

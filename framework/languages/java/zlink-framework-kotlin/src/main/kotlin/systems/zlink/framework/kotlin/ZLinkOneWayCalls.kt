@@ -52,7 +52,7 @@ private class JavaMessageSendCall(
 
     override suspend fun await() {
         terminal.enter()
-        awaitFrameworkStage(call.submit(), cancelOperation = false)
+        awaitFrameworkSubmission(cancelOperation = false) { call.submit() }
     }
 }
 
@@ -67,7 +67,7 @@ private class JavaActorMessageSendCall(
 
     override suspend fun await() {
         terminal.enter()
-        awaitFrameworkStage(call.submit(), cancelOperation = false)
+        awaitFrameworkSubmission(cancelOperation = false) { call.submit() }
     }
 }
 
@@ -82,7 +82,7 @@ private class JavaBoundSessionMessageSendCall(
 
     override suspend fun await() {
         terminal.enter()
-        awaitFrameworkStage(call.submit(), cancelOperation = false)
+        awaitFrameworkSubmission(cancelOperation = false) { call.submit() }
     }
 }
 
@@ -99,7 +99,7 @@ private class JavaSubmissionCall(
 
     override suspend fun await() {
         terminal.enter()
-        awaitFrameworkStage(submit())
+        awaitFrameworkSubmission { submit() }
     }
 }
 
@@ -113,7 +113,7 @@ private class DeferredSubmissionCall(
 
     override suspend fun await() {
         terminal.enter()
-        awaitFrameworkStage(submit(), cancelOperation = false)
+        awaitFrameworkSubmission(cancelOperation = false) { submit() }
     }
 }
 
@@ -146,7 +146,7 @@ private class JavaRequestCall<TReply : Any>(
         return call.submit(replyType)
     }
 
-    override suspend fun await(): TReply = awaitFrameworkStage(submit())
+    override suspend fun await(): TReply = awaitFrameworkSubmission { submit() }
 
     override suspend fun yield(): TReply {
         return awaitFrameworkStage(call.yield(replyType))
@@ -169,7 +169,7 @@ private class JavaActorRequestCall<TReply : Any>(
         return call.submit(replyType)
     }
 
-    override suspend fun await(): TReply = awaitFrameworkStage(submit())
+    override suspend fun await(): TReply = awaitFrameworkSubmission { submit() }
 
     override suspend fun yield(): TReply {
         return awaitFrameworkStage(call.yield(replyType))
@@ -194,7 +194,7 @@ private class JavaSpotSendCall(
 
     override suspend fun await() {
         terminal.enter()
-        awaitFrameworkStage(call.submit(), cancelOperation = false)
+        awaitFrameworkSubmission(cancelOperation = false) { call.submit() }
     }
 }
 
@@ -221,7 +221,7 @@ private class JavaSpotRequestCall<TReply : Any>(
         return call.submit(replyType)
     }
 
-    override suspend fun await(): TReply = awaitFrameworkStage(submit())
+    override suspend fun await(): TReply = awaitFrameworkSubmission { submit() }
 
     override suspend fun yield(): TReply {
         return awaitFrameworkStage(call.yield(replyType))
@@ -350,7 +350,7 @@ private class JavaActorCreateCall(private var call: ZLinkActorCreateCall) :
     }
 
     override suspend fun await(): ZLinkActorCreateResult {
-        return awaitFrameworkStage(call.submit())
+        return awaitFrameworkSubmission { call.submit() }
     }
 
     override suspend fun yield(): ZLinkActorCreateResult {
@@ -375,7 +375,7 @@ private class JavaActorGetOrCreateCall(private var call: ZLinkActorGetOrCreateCa
     }
 
     override suspend fun await(): ZLinkActorCreateResult {
-        return awaitFrameworkStage(call.submit())
+        return awaitFrameworkSubmission { call.submit() }
     }
 
     override suspend fun yield(): ZLinkActorCreateResult {
@@ -416,7 +416,7 @@ private class JavaSpotCreateCall(
 
     override suspend fun await(): ZLinkSpotCreateResult {
         terminal.enter()
-        return awaitFrameworkStage(call.submit())
+        return awaitFrameworkSubmission { call.submit() }
     }
 
     override suspend fun yield(): ZLinkSpotCreateResult {
@@ -447,7 +447,7 @@ private class JavaSpotGetOrCreateCall(
 
     override suspend fun await(): ZLinkSpotCreateResult {
         terminal.enter()
-        return awaitFrameworkStage(call.submit())
+        return awaitFrameworkSubmission { call.submit() }
     }
 
     override suspend fun yield(): ZLinkSpotCreateResult {
@@ -488,7 +488,7 @@ private class JavaSessionSendCall(
 
     override suspend fun await() {
         terminal.enter()
-        awaitFrameworkStage(call.submit(), cancelOperation = false)
+        awaitFrameworkSubmission(cancelOperation = false) { call.submit() }
     }
 }
 
@@ -504,7 +504,7 @@ private class JavaSessionReplyCall(
 
     override suspend fun await() {
         terminal.enter()
-        awaitFrameworkStage(call.submit(), cancelOperation = false)
+        awaitFrameworkSubmission(cancelOperation = false) { call.submit() }
     }
 }
 
@@ -551,7 +551,7 @@ fun <T> ZLinkWorkerCall<T>.kotlin(): ZLinkKotlinWorkerCall<T> =
         override suspend fun await(): T =
             terminal.run {
                 enter()
-                awaitFrameworkStage(this@kotlin.submit())
+                awaitFrameworkSubmission { this@kotlin.submit() }
             }
 
         override suspend fun yield(): T =

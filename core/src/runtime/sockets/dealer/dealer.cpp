@@ -442,6 +442,12 @@ bool zlink::dealer_t::xhas_out ()
     return _lb.has_out ();
 }
 
+uint64_t zlink::dealer_t::xsend_writable_target_room (
+  const zlink_routing_id_t *target_rid_or_null_)
+{
+    return target_rid_or_null_ ? 0 : _lb.out_room ();
+}
+
 int zlink::dealer_t::xrollback ()
 {
     _lb.rollback ();

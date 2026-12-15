@@ -119,6 +119,26 @@ if(UNIX AND NOT APPLE)
       URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
     FetchContent_MakeAvailable(nlohmann_json)
   endif()
+  # The comparison runner encodes and checks its wire JSON with yyjson, the engine the
+  # C++ Framework codec uses, so the binding baseline does not pay a slower JSON library.
+  find_package(yyjson 0.12.0 CONFIG QUIET)
+  if(NOT yyjson_FOUND)
+    include(FetchContent)
+    FetchContent_Declare(yyjson
+      URL https://github.com/ibireme/yyjson/archive/refs/tags/0.12.0.tar.gz
+      URL_HASH SHA256=b16246f617b2a136c78d73e5e2647c6f1de1313e46678062985bdcf1f40bb75d
+      DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    # Compile the pinned source directly, as the C++ Framework does; do not execute
+    # downloaded build scripts.
+    FetchContent_GetProperties(yyjson)
+    if(NOT yyjson_POPULATED)
+      FetchContent_Populate(yyjson)
+    endif()
+    enable_language(C)
+    add_library(yyjson STATIC "${yyjson_SOURCE_DIR}/src/yyjson.c")
+    target_include_directories(yyjson PUBLIC "${yyjson_SOURCE_DIR}/src")
+    add_library(yyjson::yyjson ALIAS yyjson)
+  endif()
   add_executable(cpp_binding_raw_peer
     "${PERF_ROOT_DIR}/comparison/raw_peer.cpp")
   configure_perf_target(cpp_binding_raw_peer "comparison")
@@ -132,7 +152,7 @@ if(UNIX AND NOT APPLE)
   add_executable(cpp_binding_stream_comparison
     "${PERF_ROOT_DIR}/comparison/stream_comparison.cpp")
   configure_perf_target(cpp_binding_stream_comparison "comparison")
-  target_link_libraries(cpp_binding_stream_comparison PRIVATE nlohmann_json::nlohmann_json)
+  target_link_libraries(cpp_binding_stream_comparison PRIVATE nlohmann_json::nlohmann_json yyjson::yyjson)
   set_target_properties(cpp_binding_stream_comparison PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   add_custom_command(TARGET cpp_binding_stream_comparison POST_BUILD

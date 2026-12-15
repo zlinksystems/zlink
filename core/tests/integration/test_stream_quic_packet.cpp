@@ -96,6 +96,24 @@ bytes_t snapshot_incoming ()
     return incoming;
 }
 
+void test_receive_window_before_listener_configuration ()
+{
+    QUIC_SETTINGS settings = {};
+    settings.IsSet.ConnFlowControlWindow = TRUE;
+    settings.ConnFlowControlWindow = 1024 * 1024;
+    TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, api->SetParam (nullptr, QUIC_PARAM_GLOBAL_SETTINGS,
+                                                                sizeof settings, &settings));
+
+    char endpoint[MAX_SOCKET_STRING];
+    test_bind (server, "udp://127.0.0.1:*", endpoint, sizeof endpoint);
+
+    // New server connections copy this window before the listener callback.
+    uint32_t size = sizeof settings;
+    TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS,
+                            api->GetParam (nullptr, QUIC_PARAM_GLOBAL_SETTINGS, &size, &settings));
+    TEST_ASSERT_EQUAL_UINT (128 * 1024, settings.ConnFlowControlWindow);
+}
+
 void test_bidi_packet_echo ()
 {
     // Keep the echo vector within an explicit SNDHWM. The pressure cases
@@ -321,6 +339,7 @@ int main ()
     UNITY_BEGIN ();
     RUN_TEST (test_quic_send_buffer_boundaries);
     RUN_TEST (test_quic_send_submission_stops_after_failure);
+    RUN_TEST (test_receive_window_before_listener_configuration);
     RUN_TEST (test_bidi_packet_echo);
     RUN_TEST (test_receive_pause_and_resume);
     RUN_TEST (test_send_backpressure_and_writable);

@@ -2,11 +2,14 @@
 // separate raw TCP server process. STREAM exposes bind, not connect.
 #include "../multi/common/perf_common.hpp"
 #include "../multi/common/perf_stream_frame.hpp"
+#include "comparison_wire.hpp"
 
 #include <nlohmann/json.hpp>
+#include <yyjson.h>
 
 
 #include <algorithm>
+#include <charconv>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -16,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -51,26 +55,6 @@ int64_t ticks ()
       .count ();
 }
 
-std::string payload_pattern (int size)
-{
-    static constexpr char alphabet[] =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    out.reserve (static_cast<size_t> ((size + 2) / 3 * 4));
-    for (int i = 0; i < size; i += 3) {
-        const auto byte = [] (int n) {
-            return static_cast<unsigned> ((31 * n + 17 * (n / 251) + 29) % 256);
-        };
-        const unsigned value = (byte (i) << 16) | (i + 1 < size ? byte (i + 1) << 8 : 0)
-                               | (i + 2 < size ? byte (i + 2) : 0);
-        out += alphabet[(value >> 18) & 63];
-        out += alphabet[(value >> 12) & 63];
-        out += i + 1 < size ? alphabet[(value >> 6) & 63] : '=';
-        out += i + 2 < size ? alphabet[value & 63] : '=';
-    }
-    return out;
-}
-
 int positive_int (const char *value, bool allow_zero)
 {
     const std::string text (value);
@@ -80,6 +64,69 @@ int positive_int (const char *value, bool allow_zero)
     if (number < (allow_zero ? 0 : 1))
         throw std::runtime_error ("invalid numeric argument");
     return number;
+}
+
+// Identity of one outstanding request. The echo must return exactly these values;
+// the remaining identity fields (runId, cellId, resetSeq) are fixed per run or follow
+// from the phase.
+struct pending_request_t
+{
+    bool warmup = false;
+    int stream = 0;
+    std::string sequence;
+};
+
+constexpr std::string_view run_id = "binding-comparison";
+
+const char *phase_name (bool warmup)
+{
+    return warmup ? "warmup" : "measured";
+}
+
+// Request body on the wire. yyjson is the JSON engine the C++ Framework codec uses,
+// so the binding baseline and the Framework cell pay the same class of JSON cost
+// (nlohmann's char-by-char lexer cost more than the binding send path itself).
+std::string encode_request (const std::string &cell_id,
+                            const std::string &payload,
+                            const pending_request_t &request,
+                            const std::string &correlation,
+                            int64_t sent_ticks)
+{
+    yyjson_mut_doc *doc = yyjson_mut_doc_new (nullptr);
+    if (!doc)
+        throw std::bad_alloc ();
+    yyjson_mut_val *root = yyjson_mut_obj (doc);
+    yyjson_mut_doc_set_root (doc, root);
+    const std::string ticks_text = std::to_string (sent_ticks);
+    yyjson_mut_obj_add_strn (doc, root, "runId", run_id.data (), run_id.size ());
+    yyjson_mut_obj_add_strn (doc, root, "cellId", cell_id.data (), cell_id.size ());
+    yyjson_mut_obj_add_str (doc, root, "resetSeq", request.warmup ? "0" : "1");
+    yyjson_mut_obj_add_str (doc, root, "phase", phase_name (request.warmup));
+    yyjson_mut_obj_add_int (doc, root, "clientId", request.stream);
+    yyjson_mut_obj_add_strn (doc, root, "sequence", request.sequence.data (),
+                             request.sequence.size ());
+    yyjson_mut_obj_add_strn (doc, root, "correlationId", correlation.data (), correlation.size ());
+    yyjson_mut_obj_add_strn (doc, root, "sentTicks", ticks_text.data (), ticks_text.size ());
+    yyjson_mut_obj_add_str (doc, root, "clockDomainId", "binding-cpp-steady");
+    yyjson_mut_obj_add_null (doc, root, "returnSpotId");
+    yyjson_mut_obj_add_null (doc, root, "returnChannel");
+    yyjson_mut_obj_add_strn (doc, root, "payload", payload.data (), payload.size ());
+    size_t length = 0;
+    char *text = yyjson_mut_write (doc, 0, &length);
+    yyjson_mut_doc_free (doc);
+    if (!text)
+        throw std::bad_alloc ();
+    std::string body (text, length);
+    std::free (text);
+    return body;
+}
+
+std::string_view string_field (yyjson_val *object, const char *key)
+{
+    yyjson_val *value = yyjson_obj_get (object, key);
+    if (!yyjson_is_str (value))
+        throw std::runtime_error (std::string ("echo field is not a string: ") + key);
+    return {yyjson_get_str (value), yyjson_get_len (value)};
 }
 
 struct run_state_t
@@ -93,7 +140,7 @@ struct run_state_t
     std::string cell_id;
     std::string payload;
     std::vector<uint64_t> sequences;
-    std::unordered_map<std::string, json> outstanding;
+    std::unordered_map<std::string, pending_request_t> outstanding;
     int64_t measure_start = 0;
     int64_t measure_end = 0;
     uint64_t send_count = 0;
@@ -129,30 +176,21 @@ perf::detached_async_task_t submit (run_state_t *state, int stream)
         const int64_t started = ticks ();
         if (started >= state->measure_end || state->errors)
             break;
-        const std::string seq = std::to_string (++state->sequences[static_cast<size_t> (stream)]);
-        const std::string phase = started >= state->measure_start ? "measured" : "warmup";
-        const std::string &cell_id = state->cell_id;
-        const json request = {
-          {"runId", "binding-comparison"},
-          {"cellId", cell_id},
-          {"resetSeq", phase == "warmup" ? "0" : "1"},
-          {"phase", phase},
-          {"clientId", stream},
-          {"sequence", seq},
-          {"correlationId", cell_id + "/" + phase + "/" + std::to_string (stream) + "/" + seq},
-          {"sentTicks", std::to_string (started)},
-          {"clockDomainId", "binding-cpp-steady"},
-          {"returnSpotId", nullptr},
-          {"returnChannel", nullptr},
-          {"payload", state->payload}};
-        auto frame = perf::multi::stream_frame (request.dump ());
+        pending_request_t request;
+        request.warmup = started < state->measure_start;
+        request.stream = stream;
+        request.sequence = std::to_string (++state->sequences[static_cast<size_t> (stream)]);
+        std::string correlation = state->cell_id + "/" + phase_name (request.warmup) + "/"
+                                  + std::to_string (stream) + "/" + request.sequence;
+        auto frame = perf::multi::stream_frame (
+          encode_request (state->cell_id, state->payload, request, correlation, started));
         if (!frame.valid ()) {
             state->first_error = "frame allocation failed";
             ++state->errors;
             break;
         }
         if (state->mode == "request")
-            state->outstanding.emplace (request.at ("correlationId").get<std::string> (), request);
+            state->outstanding.emplace (std::move (correlation), std::move (request));
         try {
             state->change_in_flight (1, ticks ());
             auto submission = state->client.send (*state->route).message (frame).async ();
@@ -180,27 +218,37 @@ perf::detached_async_task_t submit (run_state_t *state, int stream)
 
 void receive_reply (run_state_t &state, zlink::stream_packet_t &packet)
 {
-    const std::string body (reinterpret_cast<const char *> (packet.body ().data ()),
-                            packet.body ().size ());
-    const json reply = json::parse (body);
-    const std::string correlation = reply.at ("correlationId").get<std::string> ();
-    auto pending = state.outstanding.find (correlation);
+    const auto body = packet.body ();
+    std::unique_ptr<yyjson_doc, decltype (&yyjson_doc_free)> doc (
+      yyjson_read (reinterpret_cast<const char *> (body.data ()), body.size (), 0), &yyjson_doc_free);
+    yyjson_val *reply = doc ? yyjson_doc_get_root (doc.get ()) : nullptr;
+    if (!yyjson_is_obj (reply))
+        throw std::runtime_error ("echo is not a JSON object");
+    const std::string_view correlation = string_field (reply, "correlationId");
+    auto pending = state.outstanding.find (std::string (correlation));
     if (pending == state.outstanding.end ())
         throw std::runtime_error ("unknown echo correlation");
-    const json &request = pending->second;
-    for (const char *key :
-         {"runId", "cellId", "resetSeq", "phase", "clientId", "sequence", "correlationId"}) {
-        if (reply.at (key) != request.at (key))
-            throw std::runtime_error ("echo identity mismatch");
-    }
-    if (reply.at ("payload") != state.payload
-        || reply.at ("clockDomainId").get<std::string> ().empty ())
+    const pending_request_t &request = pending->second;
+    yyjson_val *client_id = yyjson_obj_get (reply, "clientId");
+    if (string_field (reply, "runId") != run_id || string_field (reply, "cellId") != state.cell_id
+        || string_field (reply, "resetSeq") != (request.warmup ? "0" : "1")
+        || string_field (reply, "phase") != phase_name (request.warmup)
+        || !yyjson_is_int (client_id) || yyjson_get_int (client_id) != request.stream
+        || string_field (reply, "sequence") != request.sequence)
+        throw std::runtime_error ("echo identity mismatch");
+    if (string_field (reply, "payload") != state.payload
+        || string_field (reply, "clockDomainId").empty ())
         throw std::runtime_error ("echo payload mismatch");
-    (void) std::stoll (reply.at ("receivedTicks").get<std::string> ());
-    const int stream = request.at ("clientId").get<int> ();
-    if (request.at ("phase") == "measured" && ticks () < state.measure_end)
+    const std::string_view received = string_field (reply, "receivedTicks");
+    long long received_ticks = 0;
+    const auto parsed =
+      std::from_chars (received.data (), received.data () + received.size (), received_ticks);
+    if (parsed.ec != std::errc () || parsed.ptr != received.data () + received.size ())
+        throw std::runtime_error ("echo receivedTicks is not an integer");
+    const int stream = request.stream;
+    if (!request.warmup && ticks () < state.measure_end)
         ++state.request_count;
-    else if (request.at ("phase") == "warmup")
+    else if (request.warmup)
         ++state.warmup_count;
     state.change_in_flight (-1, ticks ());
     state.outstanding.erase (pending);
@@ -258,7 +306,7 @@ int run (const std::string &mode,
         throw std::runtime_error ("STREAM route not ready");
     state.mode = mode;
     state.cell_id = mode + "-" + std::to_string (payload_size);
-    state.payload = payload_pattern (payload_size);
+    state.payload = perf::comparison::payload_pattern (payload_size);
     state.sequences.resize (static_cast<size_t> (concurrency));
     const auto start = ticks ();
     state.measure_start = start + static_cast<int64_t> (warmup) * 1000000000LL;

@@ -72,6 +72,13 @@ _NO_PAYLOAD = object()
 
 _native_publish_payload_sync = getattr(_native_extension, "publish_payload_sync", None)
 
+if _native_extension is not None:
+    # StreamPacket's private receive lifecycle runs natively; the contracts
+    # module keeps its Python bodies for ctypes-only installs.
+    from ...contracts.messaging.stream_packet import StreamPacket as _StreamPacket
+
+    _native_extension.install_stream_packet_methods(_StreamPacket)
+
 
 class _PublishOpBase:
     __slots__ = ("_socket", "_payload", "_parts", "_flags", "_submitted")

@@ -22,6 +22,7 @@ enum release_order_t
     release_after_reserve
 };
 std::atomic<size_t> epoch_reads (0);
+std::atomic<size_t> writable_publications (0);
 std::atomic<uint64_t> simulated_epoch (0);
 std::atomic<bool> recheck_entered (false);
 std::atomic<bool> release_during_recheck (false);
@@ -54,6 +55,29 @@ __wrap__ZNK5zlink6pipe_t33request_correlation_release_epochEv (const zlink::pipe
             std::this_thread::yield ();
     }
     return simulated_epoch.load (std::memory_order_acquire);
+}
+
+// Counts credit and terminal publication walks over the waiting tokens.
+extern "C" int
+__real__ZN5zlink17socket_completion24publish_writable_waitersEPNS0_13queue_state_tEPK18zlink_routing_id_t28zlink_send_complete_result_tibm (
+  zlink::socket_completion::queue_state_t *state_,
+  const zlink_routing_id_t *target_rid_or_null_,
+  zlink_send_complete_result_t result_,
+  int terminal_errno_,
+  bool correlation_released_,
+  uint64_t room_bytes_);
+extern "C" int
+__wrap__ZN5zlink17socket_completion24publish_writable_waitersEPNS0_13queue_state_tEPK18zlink_routing_id_t28zlink_send_complete_result_tibm (
+  zlink::socket_completion::queue_state_t *state_,
+  const zlink_routing_id_t *target_rid_or_null_,
+  zlink_send_complete_result_t result_,
+  int terminal_errno_,
+  bool correlation_released_,
+  uint64_t room_bytes_)
+{
+    writable_publications.fetch_add (1, std::memory_order_relaxed);
+    return __real__ZN5zlink17socket_completion24publish_writable_waitersEPNS0_13queue_state_tEPK18zlink_routing_id_t28zlink_send_complete_result_tibm (
+      state_, target_rid_or_null_, result_, terminal_errno_, correlation_released_, room_bytes_);
 }
 
 void setUp ()
@@ -222,25 +246,45 @@ void test_public_request_registration_observes_only_the_new_waiter ()
     TEST_ASSERT_GREATER_THAN_UINT64 (0, reads);
     TEST_ASSERT_LESS_OR_EQUAL_UINT64 (2 * registration_count, reads);
     reply (router, &source, reply_token);
-    std::vector<bool> seen (ids.size (), false);
-    for (size_t i = 0; i != ids.size (); ++i) {
-        zlink_completion_t completion = {};
-        completion.struct_size = sizeof (completion);
-        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK,
-                               zlink_completion_recv (dealer, &completion, ZLINK_RECV_FLAGS_NONE));
-        const std::vector<zlink_completion_id_t>::const_iterator found =
-          std::find (ids.begin (), ids.end (), completion.completion_id);
-        TEST_ASSERT_TRUE (found != ids.end ());
-        const size_t index = found - ids.begin ();
-        TEST_ASSERT_FALSE (seen[index]);
-        seen[index] = true;
-        TEST_ASSERT_EQUAL_INT (index == 0 ? ZLINK_COMPLETION_REQUEST : ZLINK_COMPLETION_WRITABLE,
-                               completion.kind);
-        if (index == 0)
-            TEST_ASSERT_EQUAL_INT (ZLINK_REQUEST_OK, completion.request_result);
-        else
-            TEST_ASSERT_EQUAL_INT (ZLINK_SEND_ADMITTED, completion.send_result);
-        zlink_completion_close (&completion);
+    // Each token needs more correlation work than the budget, so only the
+    // empty-route exception admits one at a time: a release wakes the FIFO
+    // head only. A caller that drains without resubmitting reaches NO_DATA,
+    // which rechecks the route and wakes the next token in order.
+    size_t next_writable = 1;
+    bool request_seen = false;
+    while (next_writable != ids.size () || !request_seen) {
+        size_t writable_this_drain = 0;
+        size_t taken_this_drain = 0;
+        zlink_recv_flags_t flags = ZLINK_RECV_FLAGS_NONE;
+        for (;;) {
+            zlink_completion_t completion = {};
+            completion.struct_size = sizeof (completion);
+            const zlink_recv_result_t rc =
+              zlink_completion_recv (dealer, &completion, flags);
+            if (rc == ZLINK_RECV_NO_DATA)
+                break;
+            TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, rc);
+            flags = ZLINK_RECV_FLAGS_DONTWAIT;
+            ++taken_this_drain;
+            if (completion.kind == ZLINK_COMPLETION_REQUEST) {
+                TEST_ASSERT_FALSE (request_seen);
+                TEST_ASSERT_EQUAL_UINT64 (ids[0], completion.completion_id);
+                TEST_ASSERT_EQUAL_INT (ZLINK_REQUEST_OK, completion.request_result);
+                request_seen = true;
+            } else {
+                TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, completion.kind);
+                TEST_ASSERT_EQUAL_INT (ZLINK_SEND_ADMITTED, completion.send_result);
+                TEST_ASSERT_LESS_THAN_UINT64 (ids.size (), next_writable);
+                TEST_ASSERT_EQUAL_UINT64 (ids[next_writable], completion.completion_id);
+                ++next_writable;
+                ++writable_this_drain;
+            }
+            zlink_completion_close (&completion);
+        }
+        // One token per drain, and every drain makes progress (a stall fails
+        // here instead of looping).
+        TEST_ASSERT_LESS_OR_EQUAL_UINT64 (1, writable_this_drain);
+        TEST_ASSERT_TRUE (writable_this_drain == 1 || taken_this_drain != 0);
     }
     zlink_completion_t empty = {};
     empty.struct_size = sizeof (empty);
@@ -271,6 +315,63 @@ void test_public_request_control_has_no_waiter_rechecks ()
         zlink_completion_close (&completion);
     }
     TEST_ASSERT_EQUAL_UINT64 (0, epoch_reads.load ());
+    test_context_socket_close_zero_linger (dealer);
+    test_context_socket_close_zero_linger (router);
+}
+
+// An admitted submit frees no correlation room, so while only
+// correlation-refused tokens wait it has no token to wake and must not walk
+// them. A walk per admission made N waiting requests cost N squared (#56).
+void test_admission_with_only_correlation_waiters_walks_no_tokens ()
+{
+    void *dealer = NULL;
+    void *router = NULL;
+    connect_pair (&dealer, &router);
+    zlink_completion_id_t admitted = 0;
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, request (dealer, &admitted));
+    std::vector<zlink_completion_id_t> waiting;
+    for (size_t i = 0; i != registration_count; ++i) {
+        zlink_completion_id_t token = 0;
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, request (dealer, &token));
+        waiting.push_back (token);
+    }
+    writable_publications.store (0, std::memory_order_relaxed);
+    // Each reply releases the route; the woken FIFO head resubmits and is
+    // admitted while the rest of the tokens still wait for correlation room.
+    size_t resubmitted = 0;
+    for (size_t answered = 0; answered != registration_count + 1; ++answered) {
+        zlink_routing_id_t source = {};
+        const zlink_reply_token_t reply_token = receive_request (router, &source);
+        reply (router, &source, reply_token);
+        bool request_seen = false;
+        bool writable_seen = resubmitted == waiting.size ();
+        while (!request_seen || !writable_seen) {
+            zlink_completion_t completion = {};
+            completion.struct_size = sizeof (completion);
+            TEST_ASSERT_EQUAL_INT (
+              ZLINK_RECV_OK, zlink_completion_recv (dealer, &completion, ZLINK_RECV_FLAGS_NONE));
+            if (completion.kind == ZLINK_COMPLETION_REQUEST) {
+                TEST_ASSERT_FALSE (request_seen);
+                TEST_ASSERT_EQUAL_INT (ZLINK_REQUEST_OK, completion.request_result);
+                request_seen = true;
+            } else {
+                TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, completion.kind);
+                TEST_ASSERT_FALSE (writable_seen);
+                TEST_ASSERT_EQUAL_UINT64 (waiting[resubmitted], completion.completion_id);
+                writable_seen = true;
+            }
+            zlink_completion_close (&completion);
+        }
+        if (resubmitted != waiting.size ()) {
+            zlink_completion_id_t id = 0;
+            TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, request (dealer, &id));
+            ++resubmitted;
+        }
+    }
+    const size_t walks = writable_publications.load (std::memory_order_relaxed);
+    printf ("admissions=%zu waiting_tokens=%zu writable_publications=%zu\n", resubmitted,
+            waiting.size (), walks);
+    TEST_ASSERT_EQUAL_UINT64 (0, walks);
     test_context_socket_close_zero_linger (dealer);
     test_context_socket_close_zero_linger (router);
 }
@@ -323,6 +424,7 @@ int main ()
     UNITY_BEGIN ();
     RUN_TEST (test_public_request_registration_observes_only_the_new_waiter);
     RUN_TEST (test_public_request_control_has_no_waiter_rechecks);
+    RUN_TEST (test_admission_with_only_correlation_waiters_walks_no_tokens);
     RUN_TEST (test_release_before_reserve);
     RUN_TEST (test_release_during_reserve);
     RUN_TEST (test_release_after_reserve);
