@@ -433,7 +433,8 @@ internal static class ZLinkFrameworkServiceRegistrar
         {
             services.AddSingleton(_ => new ZLinkLocationStoreInstanceOwner(locations));
             // Host construction resolves its options even if the host never starts.
-            services.AddOptions<HostOptions>()
+            services
+                .AddOptions<HostOptions>()
                 .Configure<ZLinkLocationStoreInstanceOwner>(static (_, _) => { });
             services.AddSingleton<IZLinkLocationStore>(store);
             if (locations.RelocationStoreInstance is { } relocationStore)
@@ -557,7 +558,11 @@ internal static class ZLinkFrameworkServiceRegistrar
                 provider.GetRequiredService<ZLinkLocationOptions>(),
                 provider.GetService<IZLinkLocationWatchStore>(),
                 leaseTracker: provider.GetRequiredService<ZLinkOwnerLeaseTracker>(),
-                store: provider.GetRequiredService<IZLinkLocationRepository>()
+                store: provider.GetRequiredService<IZLinkLocationRepository>(),
+                discoveryAdmission: provider.GetRequiredService<ZLinkDrainAdmissionGate>(),
+                discoveryDeadline: provider
+                    .GetRequiredService<ZLinkFrameworkRegistration>()
+                    .Locations.ShutdownDeadline.Token
             );
             // The store owner enforces this dependency even when host startup
             // fails and the DI container starts disposing services concurrently.

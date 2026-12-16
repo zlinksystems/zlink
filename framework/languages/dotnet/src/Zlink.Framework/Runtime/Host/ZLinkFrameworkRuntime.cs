@@ -1417,16 +1417,11 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     internal CancellationToken ForceStopToken =>
         _state?.ForceStopTokenSource.Token ?? new CancellationToken(canceled: true);
 
-    private CancellationToken _shutdownDeadlineToken;
-
-    internal void BindShutdownDeadline(CancellationToken deadline)
-    {
-        _shutdownDeadlineToken = deadline;
-        _autoConnect?.BindDiscoveryShutdown(() => _drainAdmission.IsSealedForShutdown, deadline);
-    }
-
     internal CancellationTokenSource CreateSourceStopDeadline() =>
-        CancellationTokenSource.CreateLinkedTokenSource(_shutdownDeadlineToken, ForceStopToken);
+        CancellationTokenSource.CreateLinkedTokenSource(
+            Registration.Locations.ShutdownDeadline.Token,
+            ForceStopToken
+        );
 
     internal void RunDetached(string name, Func<CancellationToken, ValueTask> callback)
     {

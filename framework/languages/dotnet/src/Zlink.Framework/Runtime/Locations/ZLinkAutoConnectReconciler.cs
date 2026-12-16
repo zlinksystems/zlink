@@ -1,6 +1,7 @@
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
@@ -311,25 +312,25 @@ internal sealed class ZLinkAutoConnectReconciler
 
     internal ValueTask TickAsync(
         CancellationToken cancellationToken = default,
-        Func<bool>? discoverySealed = null
-    ) => ReconcileAsync(null, cancellationToken, discoverySealed);
+        ZLinkDrainAdmissionGate? discoveryAdmission = null
+    ) => ReconcileAsync(null, cancellationToken, discoveryAdmission);
 
     internal ValueTask ReconcilePeerAsync(
         RoutingId peer,
         CancellationToken cancellationToken,
-        Func<bool>? discoverySealed = null
-    ) => ReconcileAsync(peer, cancellationToken, discoverySealed);
+        ZLinkDrainAdmissionGate? discoveryAdmission = null
+    ) => ReconcileAsync(peer, cancellationToken, discoveryAdmission);
 
     private async ValueTask ReconcileAsync(
         RoutingId? peer,
         CancellationToken cancellationToken,
-        Func<bool>? discoverySealed = null
+        ZLinkDrainAdmissionGate? discoveryAdmission = null
     )
     {
         await _reconcileGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await TickCoreAsync(peer, cancellationToken, discoverySealed).ConfigureAwait(false);
+            await TickCoreAsync(peer, cancellationToken, discoveryAdmission).ConfigureAwait(false);
         }
         finally
         {
@@ -353,10 +354,13 @@ internal sealed class ZLinkAutoConnectReconciler
     private async ValueTask TickCoreAsync(
         RoutingId? peer,
         CancellationToken cancellationToken,
-        Func<bool>? discoverySealed
+        ZLinkDrainAdmissionGate? discoveryAdmission
     )
     {
-        if (discoverySealed?.Invoke() == true || Volatile.Read(ref _ownerCleanupStarted) != 0)
+        if (
+            discoveryAdmission?.IsSealedForShutdown == true
+            || Volatile.Read(ref _ownerCleanupStarted) != 0
+        )
             return;
         // A read that began before a store outage can complete after Redis
         // resumes without ever throwing. The owner heartbeat is the shared
@@ -445,7 +449,10 @@ internal sealed class ZLinkAutoConnectReconciler
                 timeout.Token
             );
             var published = await PublishLocalAsync(deadline.Token).ConfigureAwait(false);
-            if (discoverySealed?.Invoke() == true || Volatile.Read(ref _ownerCleanupStarted) != 0)
+            if (
+                discoveryAdmission?.IsSealedForShutdown == true
+                || Volatile.Read(ref _ownerCleanupStarted) != 0
+            )
                 return;
             if (!published)
             {

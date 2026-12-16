@@ -54,14 +54,8 @@ internal sealed class ZLinkLocationAutoConnectHost
     private DeferredStart? _deferredStart;
     private int _disposed;
     private Task? _disposeTask;
-    private Func<bool>? _discoverySealed;
-    private CancellationToken _discoveryDeadline;
-
-    internal void BindDiscoveryShutdown(Func<bool> sealedForShutdown, CancellationToken deadline)
-    {
-        _discoverySealed = sealedForShutdown;
-        _discoveryDeadline = deadline;
-    }
+    private readonly ZLinkDrainAdmissionGate? _discoveryAdmission;
+    private readonly CancellationToken _discoveryDeadline;
 
     internal void WakeDiscoveryForShutdown()
     {
@@ -76,7 +70,9 @@ internal sealed class ZLinkLocationAutoConnectHost
         IZLinkLocationWatchStore? watchStore = null,
         TimeProvider? timeProvider = null,
         ZLinkOwnerLeaseTracker? leaseTracker = null,
-        IZLinkLocationRepository? store = null
+        IZLinkLocationRepository? store = null,
+        ZLinkDrainAdmissionGate? discoveryAdmission = null,
+        CancellationToken discoveryDeadline = default
     )
     {
         _runtime = runtime;
@@ -86,6 +82,8 @@ internal sealed class ZLinkLocationAutoConnectHost
         _watchStore = watchStore;
         _leaseTracker = leaseTracker;
         _time = timeProvider ?? TimeProvider.System;
+        _discoveryAdmission = discoveryAdmission;
+        _discoveryDeadline = discoveryDeadline;
         _runtime.OwnerLeaseRenewed += OnOwnerLeaseRenewed;
     }
 
@@ -653,7 +651,7 @@ internal sealed class ZLinkLocationAutoConnectHost
             _watchStore,
             _time,
             _leaseTracker,
-            _discoverySealed,
+            _discoveryAdmission,
             _discoveryDeadline
         );
         _loops.Add(loop);
@@ -686,7 +684,7 @@ internal sealed class ZLinkLocationAutoConnectHost
                 _discoveryDeadline
             );
             await reconciler
-                .ReconcilePeerAsync(peer, deadline.Token, _discoverySealed)
+                .ReconcilePeerAsync(peer, deadline.Token, _discoveryAdmission)
                 .ConfigureAwait(false);
         }
     }

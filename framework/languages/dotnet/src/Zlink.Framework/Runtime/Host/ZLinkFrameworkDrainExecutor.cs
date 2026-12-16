@@ -14,7 +14,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
     private readonly ILogger<ZLinkFrameworkDrainExecutor>? _logger;
     private readonly ZLinkTelemetrySubmission _telemetrySubmission;
     private readonly Func<Task> _stopMeshMonitoring;
-    private readonly CancellationTokenSource _shutdownDeadline = new();
+    private readonly CancellationTokenSource _shutdownDeadline;
     private readonly object _shutdownGate = new();
     private DateTimeOffset? _shutdownAt;
 
@@ -33,12 +33,11 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
             logger,
             routeMeshRuntime.StopAsync,
             runtime.TelemetrySubmission,
-            runtime.Registration.TimeProvider
+            runtime.Registration.TimeProvider,
+            runtime.Registration.Locations.ShutdownDeadline
         )
     {
         _storeRegistration = runtime.Registration.Locations;
-        _storeRegistration.BindStoreDeadline(ShutdownCancellationToken);
-        runtime.BindShutdownDeadline(ShutdownCancellationToken);
     }
 
     internal ZLinkFrameworkDrainExecutor(
@@ -48,7 +47,8 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
         ILogger<ZLinkFrameworkDrainExecutor>? logger = null,
         Func<Task>? stopMeshMonitoring = null,
         ZLinkTelemetrySubmission? telemetrySubmission = null,
-        TimeProvider? timeProvider = null
+        TimeProvider? timeProvider = null,
+        CancellationTokenSource? shutdownDeadline = null
     )
     {
         _failureReporter = failureReporter;
@@ -58,6 +58,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
         _logger = logger;
         _telemetrySubmission = telemetrySubmission ?? new ZLinkTelemetrySubmission();
         _stopMeshMonitoring = stopMeshMonitoring ?? Noop;
+        _shutdownDeadline = shutdownDeadline ?? new();
     }
 
     private static Task Noop() => Task.CompletedTask;

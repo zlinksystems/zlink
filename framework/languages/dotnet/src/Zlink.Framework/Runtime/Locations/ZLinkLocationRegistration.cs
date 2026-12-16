@@ -11,17 +11,10 @@ internal sealed class ZLinkLocationRegistration
     private readonly Dictionary<object, ZLinkStoreLifetime> _lifetimes = new(
         ReferenceEqualityComparer.Instance
     );
-    private CancellationToken _shutdownDeadline;
+    internal CancellationTokenSource ShutdownDeadline { get; } = new();
 
     internal bool HandedOffStoreCalls =>
         _lifetimes.Values.Any(static lifetime => lifetime.HandedOff);
-
-    internal void BindStoreDeadline(CancellationToken deadline)
-    {
-        _shutdownDeadline = deadline;
-        foreach (var lifetime in _lifetimes.Values)
-            lifetime.BindDeadline(deadline);
-    }
 
     internal ZLinkLocationRegistration(Func<TimeProvider>? timeProvider = null)
     {
@@ -45,7 +38,7 @@ internal sealed class ZLinkLocationRegistration
         if (_lifetimes.TryGetValue(provider, out var existing))
             return existing;
         var lifetime = new ZLinkStoreLifetime(provider);
-        lifetime.BindDeadline(_shutdownDeadline);
+        lifetime.BindDeadline(ShutdownDeadline.Token);
         _lifetimes.Add(provider, lifetime);
         return lifetime;
     }

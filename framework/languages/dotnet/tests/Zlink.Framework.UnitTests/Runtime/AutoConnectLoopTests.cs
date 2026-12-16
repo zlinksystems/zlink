@@ -1,4 +1,7 @@
+using Microsoft.Extensions.DependencyInjection;
+using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Locations;
+using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
 
@@ -515,20 +518,68 @@ public sealed class AutoConnectLoopTests
     }
 
     [Fact]
+    public async Task Shutdown_deadline_reaches_discovery_started_before_executor_resolution()
+    {
+        var services = new ServiceCollection();
+        services.AddZLinkFramework(options =>
+        {
+            options.UseTestLocationStore();
+            options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
+            options.AddRouteMesh("early-discovery").Listen("tcp://127.0.0.1:0").Objects().Client();
+        });
+        var peers = new OrderedPeerResolver();
+        services.AddSingleton<IZLinkMeshNodeLocationResolver>(peers);
+        await using var provider = services.BuildServiceProvider();
+        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+        var locations = provider.GetRequiredService<ZLinkLocationRuntime>();
+        var autoConnect = provider.GetRequiredService<ZLinkLocationAutoConnectHost>();
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        await locations.StartAsync(runtime.PrepareLocationNodeRoutingId(), watchdog.Token);
+        await runtime.StartAsync(watchdog.Token);
+        await autoConnect.StartAsync(await runtime.EnsureStartedStateAsync(watchdog.Token));
+        var reading = new TaskCompletionSource<CancellationToken>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        peers.Read = async token =>
+        {
+            reading.TrySetResult(token);
+            await release.Task.WaitAsync(token);
+            return [];
+        };
+        try
+        {
+            var token = await reading.Task.WaitAsync(watchdog.Token);
+            var executor = provider.GetRequiredService<IZLinkDrainExecutor>();
+            executor.RequestShutdown(TimeSpan.FromMilliseconds(100));
+            var cancellation = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            using var observed = token.Register(() => cancellation.TrySetResult());
+            await cancellation.Task.WaitAsync(TimeSpan.FromSeconds(1), watchdog.Token);
+            Assert.True(token.IsCancellationRequested);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Fact]
     public async Task Shutdown_seal_skips_discovery_after_pending_initial_publication()
     {
-        var sealedForShutdown = false;
+        var admission = new ZLinkDrainAdmissionGate();
         using var deadline = new CancellationTokenSource();
         await using var fixture = await PublicationFixture.CreateAsync(
             TimeSpan.FromSeconds(2),
-            () => sealedForShutdown,
+            admission,
             deadline.Token
         );
         fixture.Store.HoldWrites = true;
         var starting = fixture.Loop.StartAsync().AsTask();
         var pending = await fixture.Store.NextWriteAsync();
 
-        sealedForShutdown = true;
+        admission.ClaimShutdown();
         fixture.Loop.Wake();
         Assert.False(pending.Token.IsCancellationRequested);
         pending.Complete();
@@ -542,11 +593,11 @@ public sealed class AutoConnectLoopTests
     [Fact]
     public async Task Shutdown_seal_leaves_active_discovery_on_the_host_deadline()
     {
-        var sealedForShutdown = false;
+        var admission = new ZLinkDrainAdmissionGate();
         using var deadline = new CancellationTokenSource();
         await using var fixture = await PublicationFixture.CreateAsync(
             TimeSpan.FromSeconds(2),
-            () => Volatile.Read(ref sealedForShutdown),
+            admission,
             deadline.Token
         );
         await fixture.Loop.StartAsync();
@@ -562,7 +613,7 @@ public sealed class AutoConnectLoopTests
         fixture.Loop.Wake();
         var scanToken = await reading.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
-        Volatile.Write(ref sealedForShutdown, true);
+        admission.ClaimShutdown();
         var stopped = fixture.Loop.StopAsync().AsTask();
         Assert.False(scanToken.IsCancellationRequested);
         Assert.False(stopped.IsCompleted);
@@ -639,7 +690,7 @@ public sealed class AutoConnectLoopTests
 
         private PublicationFixture(
             TimeSpan timeout,
-            Func<bool>? discoverySealed,
+            ZLinkDrainAdmissionGate? discoveryAdmission,
             CancellationToken discoveryDeadline
         )
         {
@@ -673,18 +724,18 @@ public sealed class AutoConnectLoopTests
                 Options,
                 Store,
                 timeProvider: Time,
-                discoverySealed: discoverySealed,
+                discoveryAdmission: discoveryAdmission,
                 discoveryDeadline: discoveryDeadline
             );
         }
 
         internal static async Task<PublicationFixture> CreateAsync(
             TimeSpan timeout,
-            Func<bool>? discoverySealed = null,
+            ZLinkDrainAdmissionGate? discoveryAdmission = null,
             CancellationToken discoveryDeadline = default
         )
         {
-            var fixture = new PublicationFixture(timeout, discoverySealed, discoveryDeadline);
+            var fixture = new PublicationFixture(timeout, discoveryAdmission, discoveryDeadline);
             Assert.True(await fixture.Runtime.RenewOwnerLeaseOnceAsync());
             return fixture;
         }
