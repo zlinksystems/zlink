@@ -59,9 +59,13 @@ func TestPollerCloseDuringWaitReportsBusyAndCanRetry(t *testing.T) {
 	if _, err := poller.Wait(make([]PollEvent, 1), 0); !errors.As(err, &waitErr) || waitErr.Result != ConfigBusy || !errors.Is(err, syscall.EBUSY) {
 		t.Fatalf("overlapping Wait = %v, want Core ConfigBusy/EBUSY", err)
 	}
+	before := completiontest.Destroys()
 	var closeErr *CloseError
 	if err := poller.Close(); !errors.As(err, &closeErr) || closeErr.Result != CloseBusy || !errors.Is(err, syscall.EBUSY) {
 		t.Fatalf("Close during Wait = %v, want CloseBusy/EBUSY", err)
+	}
+	if completiontest.Destroys() != before+1 {
+		t.Fatal("Busy must come from native destroy")
 	}
 	var sizeErr *ConfigError
 	if _, err := poller.Size(); !errors.As(err, &sizeErr) || sizeErr.Result != ConfigBusy {

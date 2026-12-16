@@ -14,6 +14,52 @@ static _Atomic int override_missing_poller_modify;
 static _Atomic int override_poll_failure;
 static _Atomic int override_close_busy;
 static _Atomic int early_send_wait;
+static _Atomic int pause_at, destroys;
+static _Atomic uintptr_t wake_slot;
+void fixture_pause(int at) { atomic_store(&pause_at, at); }
+int fixture_paused(void) { return atomic_load(&pause_at) == -1; }
+void fixture_release(void) { atomic_store(&pause_at, 0); }
+int fixture_destroys(void) { return atomic_load(&destroys); }
+void fixture_wake(uintptr_t slot) { atomic_store(&wake_slot, slot); }
+
+static void pause_once(int point)
+{
+    if (atomic_compare_exchange_strong(&pause_at, &point, -1))
+        while (fixture_paused())
+            sched_yield();
+}
+
+zlink_close_result_t __real_zlink_poller_destroy(void **);
+zlink_close_result_t __wrap_zlink_poller_destroy(void **handle)
+{
+    atomic_fetch_add(&destroys, 1);
+    return __real_zlink_poller_destroy(handle);
+}
+
+int __real_zlink_poller_size(void *, zlink_config_result_t *);
+int __wrap_zlink_poller_size(void *handle, zlink_config_result_t *error)
+{
+    int rc = __real_zlink_poller_size(handle, error);
+    pause_once(7);
+    return rc;
+}
+
+zlink_config_result_t __real_zlink_poller_add(void *, void *, void *, short);
+zlink_config_result_t __wrap_zlink_poller_add(void *p, void *s, void *data, short mask)
+{
+    zlink_config_result_t rc = __real_zlink_poller_add(p, s, data, mask);
+    pause_once(2);
+    return rc;
+}
+
+zlink_config_result_t __real_zlink_poller_remove(void *, void *);
+zlink_config_result_t __wrap_zlink_poller_remove(void *p, void *s)
+{
+    zlink_config_result_t rc = __real_zlink_poller_remove(p, s);
+    pause_once(3);
+    return rc;
+}
+
 static uintptr_t invalid_wait_context;
 enum fixture_backpressure { no_backpressure, tokenless_backpressure, writable_backpressure, invalid_writable_backpressure };
 static _Atomic enum fixture_backpressure submit_backpressure;
@@ -103,6 +149,16 @@ int __real_zlink_poller_wait(void *, zlink_poller_event_t *, int, long, zlink_co
 int __wrap_zlink_poller_wait(void *poller, zlink_poller_event_t *events, int capacity, long timeout,
                              zlink_config_result_t *error_out)
 {
+    pause_once(4);
+    uintptr_t slot = atomic_exchange(&wake_slot, 0);
+    if (slot && capacity > 0) {
+        memset(events, 0, sizeof(*events));
+        events->source_kind = ZLINK_POLLER_SOURCE_SOCKET;
+        events->socket = atomic_load(&fixture_socket);
+        events->user_data = (void *)slot;
+        events->events = ZLINK_POLLCOMPLETION;
+        return 1;
+    }
     if (capacity == 0 && atomic_exchange(&override_empty_poller_wait, 0)) {
         if (error_out != NULL)
             *error_out = ZLINK_CONFIG_BUSY;
@@ -119,7 +175,9 @@ zlink_config_result_t __wrap_zlink_poller_modify(void *poller, void *source, sho
         errno = EBUSY;
         return ZLINK_CONFIG_BUSY;
     }
-    return __real_zlink_poller_modify(poller, source, events);
+    zlink_config_result_t rc = __real_zlink_poller_modify(poller, source, events);
+    pause_once(6);
+    return rc;
 }
 
 int __real_zlink_ctx_shutdown(void *);
@@ -189,6 +247,7 @@ zlink_recv_result_t __wrap_zlink_completion_recv(void *socket, zlink_completion_
         return __real_zlink_completion_recv(socket, out, flags);
     assert(flags == ZLINK_RECV_FLAGS_DONTWAIT);
     if (read_index == write_index) {
+        pause_once(5);
         record_call('N');
         errno = EAGAIN;
         return ZLINK_RECV_NO_DATA;
@@ -250,6 +309,7 @@ static zlink_submit_result_t admit(zlink_msg_t *parts, size_t part_count,
         *id = 900;
         fixture_request(*id, (uintptr_t) context);
     }
+    pause_once(1);
     return ZLINK_SUBMIT_OK;
 }
 
