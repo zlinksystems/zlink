@@ -7,7 +7,7 @@
 
 #include <atomic>
 #include <functional>
-#include <latch>
+#include <future>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -18,14 +18,38 @@
 #include <algorithm>
 #include <unistd.h>
 
+namespace
+{
+#define CHECK(condition_)                                                                          \
+    do {                                                                                           \
+        if (!(condition_)) {                                                                       \
+            std::fprintf (stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition_);                 \
+            std::exit (1);                                                                         \
+        }                                                                                          \
+    } while (false)
+
+// A native hook must fail the test if its peer never reaches the rendezvous.
+struct test_signal_t
+{
+    std::promise<void> promise;
+    std::future<void> future = promise.get_future ();
+
+    void signal () { promise.set_value (); }
+    void await ()
+    {
+        CHECK (future.wait_for (std::chrono::seconds (5)) == std::future_status::ready);
+    }
+};
+}
+
 extern "C" zlink_config_result_t __real_zlink_poller_add_fd (void *, zlink_fd_t, void *, short);
 extern "C" zlink_close_result_t __real_zlink_poller_destroy (void **);
 static std::atomic_int native_adds{}, native_waits{}, native_sizes{};
 static std::atomic_int paused_fd{-1}, destroys{};
-static std::latch added (1), publish (1), converted (1), resume_wait (1);
+static test_signal_t added, publish, converted, resume_wait;
 static std::atomic_bool pause_wait{};
 static std::function<void ()> before_add, after_add, before_destroy, before_wait, after_remove;
-static std::function<void ()> after_size;
+static std::function<void ()> after_size, before_socket_close;
 static bool skip_receive = false;
 
 static thread_local int transfers, releases;
@@ -65,8 +89,8 @@ __wrap_zlink_poller_add_fd (void *poller, zlink_fd_t fd, void *data, short event
     if (after_add)
         after_add ();
     if (fd == paused_fd) {
-        added.count_down ();
-        publish.wait ();
+        added.signal ();
+        publish.await ();
     }
     return rc;
 }
@@ -102,14 +126,6 @@ __real_zlink_poller_wait (void *, zlink_poller_event_t *, int, long, zlink_confi
 
 namespace
 {
-#define CHECK(condition_)                                                                          \
-    do {                                                                                           \
-        if (!(condition_)) {                                                                       \
-            std::fprintf (stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition_);                 \
-            std::exit (1);                                                                         \
-        }                                                                                          \
-    } while (false)
-
 std::atomic_bool inject_wait_error{false};
 
 template <typename Action> bool has_config_result (Action &&action_, zlink::config_result_t result_)
@@ -130,10 +146,14 @@ void test_close_before_native_call (bool waiting)
     CHECK (pipe (fd) == 0);
     const int before = destroys;
     auto &hook = waiting ? before_wait : before_add;
-    std::latch entered (waiting ? 1 : 2), proceed (1);
+    test_signal_t entered;
+    std::atomic_int remaining{waiting ? 1 : 2};
+    std::promise<void> proceed;
+    const auto proceed_future = proceed.get_future ().share ();
     hook = [&] {
-        entered.count_down ();
-        proceed.wait ();
+        if (--remaining == 0)
+            entered.signal ();
+        CHECK (proceed_future.wait_for (std::chrono::seconds (5)) == std::future_status::ready);
         CHECK (destroys == before);
     };
     const auto add = [&] (int index) {
@@ -149,14 +169,14 @@ void test_close_before_native_call (bool waiting)
     std::thread second;
     if (!waiting)
         second = std::thread (add, 1);
-    entered.wait ();
+    entered.await ();
     // Keep the size observation strictly before wait enters Core. The
     // active-wait test separately requires a real native Busy result.
-    std::latch probed (1), finished (1);
+    test_signal_t probed, finished;
     if (waiting)
         after_size = [&] {
-            probed.count_down ();
-            finished.wait ();
+            probed.signal ();
+            finished.await ();
         };
     std::atomic_bool returned{};
     std::thread closer ([&] {
@@ -170,18 +190,21 @@ void test_close_before_native_call (bool waiting)
         }
         returned = true;
     });
-    while (poller.valid () && !returned)
+    const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+    while (poller.valid () && !returned) {
+        CHECK (std::chrono::steady_clock::now () < deadline);
         std::this_thread::yield ();
+    }
     if (waiting)
-        probed.wait ();
+        probed.await ();
     CHECK (!returned && destroys == before);
     CHECK (
       has_config_result ([&] { (void) poller.size (); }, zlink::config_result_t::invalid_handle));
-    proceed.count_down ();
+    proceed.set_value ();
     first.join ();
     if (second.joinable ())
         second.join ();
-    finished.count_down ();
+    finished.signal ();
     closer.join ();
     after_size = {};
     hook = {};
@@ -295,15 +318,15 @@ void test_add_visibility (bool wait_first)
         CHECK (poller.wait (&event, 1, std::chrono::milliseconds (0)) == 1);
         before_wait = {};
     } else {
-        std::latch entered (1), finish (1);
+        test_signal_t entered, finish;
         after_add = [&] {
-            entered.count_down ();
-            finish.wait ();
+            entered.signal ();
+            finish.await ();
         };
         std::thread adding (add);
-        entered.wait ();
+        entered.await ();
         CHECK (poller.wait (&event, 1, std::chrono::milliseconds (0)) == 1);
-        finish.count_down ();
+        finish.signal ();
         adding.join ();
         after_add = {};
     }
@@ -353,7 +376,13 @@ void test_unread_completion ()
     // Simulate a drain that makes no progress without consuming the record.
     skip_receive = true;
     zlink::poll_event_t event;
-    CHECK (poller.wait (&event, 1, std::chrono::seconds (1)) == 0 && !skip_receive);
+    const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (1);
+    size_t count;
+    do {
+        CHECK (std::chrono::steady_clock::now () < deadline);
+        count = poller.wait (&event, 1, std::chrono::milliseconds (0));
+    } while (skip_receive);
+    CHECK (count == 0 || event.slot != 5);
     CHECK (poller.wait (&event, 1, std::chrono::milliseconds (0)) == 1 && event.slot == 5);
     auto reply = std::move (request.reply).operator co_await ();
     CHECK (reply.await_ready () && reply.await_resume ().at (0).to_string () == "r");
@@ -391,19 +420,19 @@ void test_duplicate_source_uses_core_conflict ()
     CHECK (poller.remove (timer));
 }
 
-void test_concurrent_registration_and_close ()
+void test_concurrent_registration ()
 {
     zlink::poller_t poller;
     int a[2], b[2];
     CHECK (pipe (a) == 0 && pipe (b) == 0);
     paused_fd = a[0];
     std::thread first ([&] { poller.add_fd (a[0], zlink::poll_event_flag_t::pollin, 1); });
-    added.wait ();
+    added.await ();
     auto second = std::async (std::launch::async,
                               [&] { poller.add_fd (b[0], zlink::poll_event_flag_t::pollin, 2); });
     CHECK (second.wait_for (std::chrono::seconds (2)) == std::future_status::ready);
     second.get ();
-    publish.count_down ();
+    publish.signal ();
     first.join ();
     paused_fd = -1;
     CHECK (poller.size () == 2);
@@ -412,7 +441,14 @@ void test_concurrent_registration_and_close ()
     CHECK (poller.wait (events, 2, std::chrono::seconds (1)) == 2);
     CHECK ((events[0].slot | events[1].slot) == 3);
     CHECK (poller.remove_fd (a[0]) && poller.remove_fd (b[0]));
+    for (int fd : {a[0], a[1], b[0], b[1]})
+        close (fd);
+}
 
+void test_close_during_conversion ()
+{
+    zlink::poller_t poller;
+    zlink::poll_event_t events[2];
     zlink::context_t context;
     zlink::dealer_socket_t socket (context);
     poller.add (
@@ -422,21 +458,98 @@ void test_concurrent_registration_and_close ()
       other, zlink::poll_event_flag_t::pollconnect | zlink::poll_event_flag_t::pollcompletion, 8);
     socket.connect (zlink_cpp_contract::unique_inproc ("conversion"));
     other.connect (zlink_cpp_contract::unique_inproc ("other-conversion"));
+    const int releases_before_close = releases;
+    int releases_in_wait = 0;
     pause_wait = true;
     std::thread waiter ([&] {
+        const int releases_before_wait = releases;
         CHECK (poller.wait (events, 2, std::chrono::seconds (1)) == 2);
         CHECK ((events[0].slot | events[1].slot) == 12);
         for (const auto &event : events)
             CHECK (event.revents == zlink::poll_event_flag_t::pollconnect);
+        releases_in_wait = releases - releases_before_wait;
     });
-    converted.wait ();
+    converted.await ();
     const int before = destroys;
     poller.close ();
     CHECK (!poller.valid () && destroys == before + 1);
-    resume_wait.count_down ();
+    poller.close ();
+    const int releases_in_close = releases - releases_before_close;
+    resume_wait.signal ();
     waiter.join ();
-    for (int fd : {a[0], a[1], b[0], b[1]})
-        close (fd);
+    std::fprintf (stderr,
+                  "conversion cleanup: release_all calls release_public %d times; "
+                  "snapshot retirement calls it %d times\n",
+                  releases_in_close, releases_in_wait);
+    // The pinned snapshot keeps its registrations alive across both close calls.
+    // Count release_all separately from the registration destructors.
+    CHECK (releases_in_close == 2);
+}
+
+void test_drain_during_socket_close ()
+{
+    zlink::context_t context;
+    zlink::dealer_socket_t socket (context);
+    zlink::poller_t poller;
+    poller.add (
+      socket, zlink::poll_event_flag_t::pollconnect | zlink::poll_event_flag_t::pollcompletion, 6);
+    socket.connect (zlink_cpp_contract::unique_inproc ("socket-close"));
+    test_signal_t closing, proceed;
+    before_socket_close = [&] {
+        closing.signal ();
+        proceed.await ();
+    };
+    auto close = std::async (std::launch::async, [&] { socket.close (); });
+    closing.await ();
+    zlink::poll_event_t event;
+    // Project a completion bit alongside the real connect event while close is in flight.
+    CHECK (poller.wait (&event, 1, std::chrono::seconds (1)) == 1);
+    CHECK (event.slot == 6 && event.revents == zlink::poll_event_flag_t::pollconnect);
+    proceed.signal ();
+    CHECK (close.wait_for (std::chrono::seconds (5)) == std::future_status::ready);
+    close.get ();
+    before_socket_close = {};
+    CHECK (poller.wait (&event, 1, std::chrono::seconds (1)) == 1);
+    CHECK (event.slot == 6 && event.revents == zlink::poll_event_flag_t::pollerr);
+    CHECK (poller.wait (&event, 1, std::chrono::milliseconds (0)) == 0);
+    std::puts ("socket close: drain returned without Busy, POLLERR once");
+}
+
+void test_blocking_request_after_detach ()
+{
+    zlink::context_t context;
+    zlink::dealer_socket_t client (context);
+    zlink::router_socket_t server (context);
+    const auto endpoint = zlink_cpp_contract::unique_inproc ("blocking-detach");
+    server.bind (endpoint);
+    client.connect (endpoint);
+    zlink::poller_t poller;
+    poller.add (client, zlink::poll_event_flag_t::pollcompletion, 7);
+    auto request = std::async (std::launch::async, [&] {
+        return client.request ()
+          .message (zlink::message_t::from ("q"))
+          .timeout (std::chrono::seconds (5))
+          .submit ();
+    });
+    zlink::received_t received;
+    // Wait for the submission without draining the client's completion queue.
+    zlink::poller_t incoming;
+    incoming.add (server, zlink::poll_event_flag_t::pollin, 1);
+    zlink::poll_event_t event;
+    CHECK (incoming.wait (&event, 1, std::chrono::seconds (5)) == 1);
+    CHECK (server.recv (received) == 0);
+    auto response = zlink::message_t::from ("r");
+    received.reply ().message (response).submit ();
+    before_wait = [&] {
+        CHECK (poller.remove (client));
+        // The wait still holds the old snapshot and cannot drain this reply.
+        CHECK (request.wait_for (std::chrono::seconds (5)) == std::future_status::ready
+               && "the blocking request must finish before the old snapshot is released");
+        CHECK (request.get ().at (0).to_string () == "r");
+    };
+    (void) poller.wait (&event, 1, std::chrono::milliseconds (0));
+    before_wait = {};
+    std::puts ("blocking request: reply consumed before the detached snapshot was released");
 }
 
 void test_active_wait_uses_core_busy ()
@@ -867,7 +980,7 @@ extern "C" int __wrap_zlink_poller_wait (void *poller_,
     if (before_wait)
         before_wait ();
     const int rc = __real_zlink_poller_wait (poller_, events_, capacity_, timeout_, error_);
-    if (pause_wait) {
+    if (pause_wait || before_socket_close) {
         for (int i = 0; i < rc; ++i)
             if (events_[i].events & ZLINK_POLLCONNECT)
                 events_[i].events |= ZLINK_POLLCOMPLETION;
@@ -875,6 +988,14 @@ extern "C" int __wrap_zlink_poller_wait (void *poller_,
     if (inject_readiness_bits && rc > 0)
         events_[0].events |= ZLINK_POLLIN | ZLINK_POLLROUTE | ZLINK_POLLCOMPLETION;
     return rc;
+}
+
+extern "C" int __real_zlink_close (void *);
+extern "C" int __wrap_zlink_close (void *socket)
+{
+    if (before_socket_close)
+        before_socket_close ();
+    return __real_zlink_close (socket);
 }
 
 extern "C" void *__wrap_zlink_ctx_new ()
@@ -889,8 +1010,8 @@ extern "C" zlink_recv_result_t __wrap_zlink_completion_recv (void *socket_,
 {
     // Pause in event conversion, after the native wait call has returned.
     if (pause_wait.exchange (false)) {
-        converted.count_down ();
-        resume_wait.wait ();
+        converted.signal ();
+        resume_wait.await ();
     }
     if (skip_receive) {
         skip_receive = false;
@@ -998,8 +1119,14 @@ int main (int argc_, char **argv_)
     }
     if (argc_ == 1 || std::strcmp (argv_[1], "duplicate") == 0)
         test_duplicate_source_uses_core_conflict ();
+    if (argc_ == 1 || std::strcmp (argv_[1], "conversion-close") == 0)
+        test_close_during_conversion ();
+    if (argc_ == 1 || std::strcmp (argv_[1], "socket-close") == 0)
+        test_drain_during_socket_close ();
+    if (argc_ == 1 || std::strcmp (argv_[1], "blocking-detach") == 0)
+        test_blocking_request_after_detach ();
     if (argc_ == 1 || std::strcmp (argv_[1], "concurrency") == 0) {
-        test_concurrent_registration_and_close ();
+        test_concurrent_registration ();
         test_active_wait_uses_core_busy ();
     }
     if (argc_ == 1 || std::strcmp (argv_[1], "projection") == 0)

@@ -1,4 +1,5 @@
 #include <cassert>
+#include <cstdio>
 #include <regex>
 #include <filesystem>
 #include <fstream>
@@ -84,12 +85,43 @@ int main ()
     // may wait for their result. A coroutine promise selects the scheduler.
     collect_files (cpp_root / "include" / "zlink" / "Contracts" / "Messaging", files);
     const std::regex forbidden (
-      R"(mutex|lock_guard|unique_lock|scoped_lock|condition_variable|(future|promise|latch|barrier|semaphore)\b|atomic_wait|atomic\s*<\s*std::shared_ptr|\.wait(_for|_until)?\s*\()");
-    for (auto sample : {"std::mutex", "std::unique_lock", "std::lock_guard", "std::scoped_lock",
-                        "std::condition_variable", "std::future<int>", "std::promise<void>",
-                        "std::latch", "std::barrier", "std::binary_semaphore", "turn.wait (0)",
-                        "std::atomic_wait (&turn, 0)", "std::atomic<std::shared_ptr<int>>"})
+      R"(mutex|lock_guard|unique_lock|scoped_lock|condition_variable|(future|promise|latch|barrier|semaphore)\b|atomic_wait|atomic\s*<\s*std::shared_ptr)"
+      R"(|(\.|->)(wait(_for|_until)?|join|park)\s*\(|this_thread::(sleep|yield)|pthread_(spin|rwlock|cond)|atomic_flag_wait|WaitForSingleObject)"
+      R"(|LockSupport|awaitTurn|AwaitStateLane|GetAwaiter\(\).GetResult\(\)|\.Result\b|WaitOne|ResetEvent|Thread.Sleep|ConcurrentBag|Monitor.Wait|SemaphoreSlim|Task.Wait|Lazy<|(future|result)\w*\.get\s*\()");
+    for (auto sample : {"std::mutex",
+                        "std::unique_lock",
+                        "std::lock_guard",
+                        "std::scoped_lock",
+                        "std::condition_variable",
+                        "std::future<int>",
+                        "std::promise<void>",
+                        "std::latch",
+                        "std::barrier",
+                        "std::binary_semaphore",
+                        "turn.wait (0)",
+                        "turn->wait(0)",
+                        "turn->wait_for (limit)",
+                        "turn->wait_until (deadline)",
+                        "std::atomic_wait (&turn, 0)",
+                        "std::atomic<std::shared_ptr<int>>",
+                        "std::this_thread::yield ()",
+                        "this_thread::sleep_for (delay)",
+                        "worker->join()",
+                        "LockSupport.park",
+                        "future.get ()",
+                        "Task.Wait",
+                        "AwaitStateLane",
+                        "Lazy<",
+                        "Thread.Sleep",
+                        "WaitOne",
+                        "ResetEvent",
+                        "ConcurrentBag"})
         assert (std::regex_search (sample, forbidden));
+
+    const auto poller_file = cpp_root / "src" / "Runtime" / "Eventing" / "poller.cpp";
+    // Permit one yield in poller_t::impl::close, where native calls retire.
+    const std::string close_signature = "    void close ()";
+    const std::string close_yield = "std::this_thread::yield ()";
     for (const auto &file : files) {
         const auto path = file.generic_string ();
         if (path.find ("/Messaging/") == std::string::npos
@@ -98,8 +130,21 @@ int main ()
             && path.find ("/poller") == std::string::npos)
             continue;
         std::istringstream lines (read_file (file));
+        bool in_poller_impl = false;
+        bool in_poller_close = false;
+        bool allowed_close_yield = false;
+        std::size_t line_number = 0;
         std::string line;
         while (std::getline (lines, line)) {
+            ++line_number;
+            if (file == poller_file && line == "struct poller_t::impl")
+                in_poller_impl = true;
+            if (line == "};")
+                in_poller_impl = false;
+            if (in_poller_impl && line == close_signature)
+                in_poller_close = true;
+            if (in_poller_close && line == "    }")
+                in_poller_close = false;
             line = line.substr (0, line.find ("//"));
             const auto allow = [&] (const char *name, const std::string &expression) {
                 const auto pos = line.find (expression);
@@ -110,7 +155,18 @@ int main ()
             allow ("socket_handle.hpp", "_state.wait (state, std::memory_order_acquire)");
             allow ("completion_owner.cpp", "_phase.wait (joining)");
             allow ("completion_owner.cpp", "_result.wait (sleeping)");
-            assert (!std::regex_search (line, forbidden));
+            allow ("completion_owner.cpp", "slot->join ()");
+            allow ("poller.cpp",
+                   "_impl->wait (events_, capacity_, detail::native_poll_timeout_ms (timeout_))");
+            const auto yield = line.find (close_yield);
+            if (in_poller_close && !allowed_close_yield && yield != std::string::npos) {
+                line.erase (yield, close_yield.size ());
+                allowed_close_yield = true;
+            }
+            if (std::regex_search (line, forbidden)) {
+                std::fprintf (stderr, "%s:%zu: %s\n", path.c_str (), line_number, line.c_str ());
+                return 1;
+            }
         }
     }
     std::string all;

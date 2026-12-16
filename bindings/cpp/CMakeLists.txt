@@ -620,6 +620,7 @@ if(ZLINK_CPP_BUILD_TESTS)
       "LINKER:--wrap=zlink_poller_wait"
       "LINKER:--wrap=zlink_socket_connection_attempts_snapshot"
       "LINKER:--wrap=zlink_ctx_new"
+      "LINKER:--wrap=zlink_close"
       "LINKER:--wrap=zlink_completion_recv")
     add_cpp_contract_test(test_cpp_contract_poller_wait_allocations
       "tests/contract/test_cpp_contract_poller_wait_allocations.cpp")

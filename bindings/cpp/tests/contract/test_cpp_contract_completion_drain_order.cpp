@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "completion_native_fixture.hpp"
-#include <latch>
 
 void test_queued_send_and_request ()
 {
@@ -108,16 +107,19 @@ void test_single_consumer_handoff ()
 {
     completion_test::fixture_t fixture;
     completion_test::active = &fixture;
-    std::latch entered (1), release (1);
+    std::promise<void> entered, release;
+    auto entered_future = entered.get_future ();
+    auto release_future = release.get_future ();
     std::atomic_int calls{};
     fixture.after_no_data = [&] {
         if (++calls == 1) {
-            entered.count_down ();
-            release.wait ();
+            entered.set_value ();
+            assert (release_future.wait_for (std::chrono::seconds (5))
+                    == std::future_status::ready);
         }
     };
     std::thread consumer ([&] { assert (fixture.owner->drain () == 0); });
-    entered.wait ();
+    assert (entered_future.wait_for (std::chrono::seconds (5)) == std::future_status::ready);
     auto submit = std::async (std::launch::async, [&] {
         auto send = fixture.socket.send (zlink::routing_id_t::from ("peer"))
                       .message (zlink::message_t::from ("handoff"))
@@ -130,7 +132,7 @@ void test_single_consumer_handoff ()
     auto send = submit.get ();
     // The current consumer has observed NO_DATA but has not yet returned.
     fixture.writable (0, "peer");
-    release.count_down ();
+    release.set_value ();
     consumer.join ();
     assert (fixture.owner->drain () == 1);
     auto wait = std::move (send.admitted).operator co_await ();
@@ -172,19 +174,21 @@ void test_close_before_publication ()
 {
     completion_test::fixture_t fixture;
     completion_test::active = &fixture;
-    std::latch entered (1), release (1);
+    std::promise<void> entered, release;
+    auto entered_future = entered.get_future ();
+    auto release_future = release.get_future ();
     fixture.first_submit = [&] {
-        entered.count_down ();
-        release.wait ();
+        entered.set_value ();
+        assert (release_future.wait_for (std::chrono::seconds (5)) == std::future_status::ready);
     };
     auto request = std::async (std::launch::async, [&] {
         return fixture.socket.request (zlink::routing_id_t::from ("peer"))
           .message (zlink::message_t::from ("closing"))
           .async ();
     });
-    entered.wait ();
+    assert (entered_future.wait_for (std::chrono::seconds (5)) == std::future_status::ready);
     fixture.owner->shutdown ();
-    release.count_down ();
+    release.set_value ();
     auto result = request.get ();
     auto admitted = std::move (result.admitted).operator co_await ();
     auto reply = std::move (result.reply).operator co_await ();
