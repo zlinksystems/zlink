@@ -87,14 +87,13 @@ impl RequestOpStorage {
                 reply: Box::pin(RequestReplyFuture::new(entry, Arc::clone(&owner), context)),
             }),
             Err(failure) => {
-                if failure.live_token {
-                    if entry.detach() {
-                        owner.unregister(context);
-                    }
-                } else {
+                // core/doc/spec/core/socket/README.ko.md:1217-1227
+                // Failed attempts without a token never echo the context.
+                // Detach also covers a malformed success with ID zero.
+                if entry.detach() {
                     owner.unregister(context);
                 }
-                Err(failure.error.into())
+                Err(failure.into())
             }
         }
     }
@@ -115,6 +114,9 @@ impl RequestOpStorage {
             Ok(())
         })();
         if let Err(error) = submission {
+            // NONE failures have no record (core/doc/spec/core/socket/README.ko.md:1223-1227).
+            // Release an early join even if Core returned success without an ID.
+            entry.detach();
             owner.unregister(user_context);
             return Err(error.into());
         }
@@ -159,13 +161,10 @@ impl Future for RequestAdmissionFuture {
             let owner = Arc::clone(&self.owner);
             let context = self.context;
             let entry = Arc::clone(&self.entry);
-            let attempt = owner
-                .ensure_public_owner()
-                .map_err(RequestAttemptError::from)
-                .and_then(|()| {
-                    let operation = self.operation.as_mut().expect("active request");
-                    submit_request_attempt(operation, &entry, context)
-                });
+            let attempt = owner.ensure_public_owner().and_then(|()| {
+                let operation = self.operation.as_mut().expect("active request");
+                submit_request_attempt(operation, &entry, context)
+            });
             match attempt {
                 Ok(RequestAttempt::Admitted) => {
                     self.operation.take();
@@ -175,7 +174,7 @@ impl Future for RequestAdmissionFuture {
                 Ok(RequestAttempt::Waiting) => {
                     self.waiting_for_writable = true;
                 }
-                Err(failure) => return self.finish(Err(failure.error)),
+                Err(failure) => return self.finish(Err(failure)),
             }
         }
     }
@@ -256,26 +255,6 @@ enum RequestAttempt {
     Waiting,
 }
 
-struct RequestAttemptError {
-    error: SubmitError,
-    live_token: bool,
-}
-
-impl RequestAttemptError {
-    fn without_token(error: SubmitError) -> Self {
-        Self {
-            error,
-            live_token: false,
-        }
-    }
-}
-
-impl From<SubmitError> for RequestAttemptError {
-    fn from(error: SubmitError) -> Self {
-        Self::without_token(error)
-    }
-}
-
 fn validate_request(operation: &RequestOpStorage) -> Result<(), SubmitError> {
     if operation.parts.is_empty() {
         Err(SubmitError::new(
@@ -293,20 +272,16 @@ fn submit_request_attempt(
     operation: &mut RequestOpStorage,
     entry: &CompletionEntry,
     user_context: *mut c_void,
-) -> Result<RequestAttempt, RequestAttemptError> {
+) -> Result<RequestAttempt, SubmitError> {
     let target = operation
         .peer_rid
         .as_ref()
         .map_or(std::ptr::null(), |rid| rid.as_raw() as *const _);
-    let timeout_ms =
-        duration_to_timeout_ms(operation.timeout).map_err(RequestAttemptError::without_token)?;
+    let timeout_ms = duration_to_timeout_ms(operation.timeout)?;
     let mut completion_id = 0;
     let handle = operation.routed.handle();
     if handle.is_null() {
-        return Err(RequestAttemptError::without_token(SubmitError::new(
-            SubmitResult::Terminated,
-            libc::ESHUTDOWN,
-        )));
+        return Err(SubmitError::new(SubmitResult::Terminated, libc::ESHUTDOWN));
     }
     let (rc, errno) = submit_shared_message(&mut operation.parts, |parts, count| unsafe {
         ffi::zlink_request(
@@ -319,8 +294,7 @@ fn submit_request_attempt(
             user_context,
             &mut completion_id,
         )
-    })
-    .map_err(RequestAttemptError::without_token)?;
+    })?;
 
     if rc == SubmitResult::Ok as i32 && completion_id != 0 {
         entry.publish_request(completion_id);
@@ -332,20 +306,12 @@ fn submit_request_attempt(
     }
     if completion_id != 0 {
         entry.publish_writable(completion_id);
-        return Err(RequestAttemptError {
-            error: SubmitError::new(SubmitResult::InternalError, libc::EPROTO),
-            live_token: true,
-        });
+        return Err(SubmitError::new(SubmitResult::InternalError, libc::EPROTO));
     }
     if rc == SubmitResult::Ok as i32 {
-        return Err(RequestAttemptError::without_token(SubmitError::new(
-            SubmitResult::InternalError,
-            libc::EPROTO,
-        )));
+        return Err(SubmitError::new(SubmitResult::InternalError, libc::EPROTO));
     }
-    Err(RequestAttemptError::without_token(submit_error_from_rc(
-        rc, errno,
-    )))
+    Err(submit_error_from_rc(rc, errno))
 }
 
 fn submit_request_parts(
