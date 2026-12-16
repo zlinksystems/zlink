@@ -56,7 +56,7 @@ public final class ApiServerApplication {
         };
     }
 
-    @Bean
+    @Bean(destroyMethod = "")
     ZLinkRedisLocationStore locationStore(SampleTopology topology) {
         return SampleLocationStore.create(topology);
     }

@@ -82,12 +82,12 @@ public final class Program {
         return builder.run();
     }
 
-    @Bean
+    @Bean(destroyMethod = "")
     ZLinkRedisLocationStore locationStore(SampleTopology topology) {
         return SampleLocationStore.create(topology);
     }
 
-    @Bean(destroyMethod = "close")
+    @Bean(destroyMethod = "")
     ZLinkRedisRelocationStore relocationStore(SampleTopology topology) {
         return new ZLinkRedisRelocationStore(
                 new ZLinkRedisRelocationOptions()

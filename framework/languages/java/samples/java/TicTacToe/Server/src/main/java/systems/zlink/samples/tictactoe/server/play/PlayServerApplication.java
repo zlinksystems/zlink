@@ -71,7 +71,7 @@ public final class PlayServerApplication {
         return new TicTacToeGameCreatedHandler();
     }
 
-    @Bean(destroyMethod = "close")
+    @Bean(destroyMethod = "")
     ZLinkRedisLocationStore locationStore(PlaySettings settings) {
         return SampleLocationStore.create(settings);
     }

@@ -89,7 +89,7 @@ public final class PlayServerApplication {
         };
     }
 
-    @Bean
+    @Bean(destroyMethod = "")
     ZLinkRedisLocationStore locationStore(SampleTopology topology) {
         return SampleLocationStore.create(topology);
     }

@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import systems.zlink.framework.errors.ZLinkConfigurationException;
@@ -16,7 +17,25 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvi
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.testkit.FakeZLinkBackendAdapterFactory;
 
+import java.lang.reflect.Proxy;
+import java.util.concurrent.atomic.AtomicInteger;
+
 class SpringLocationStoreRegistrationTest {
+    @Test
+    void registeredStoreClosesOnceWhenSpringContextCloses() {
+        AtomicInteger closes;
+        try (var context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(
+                    ZLinkBackendAdapterProvider.class, FakeZLinkBackendAdapterFactory::new);
+            context.register(OwnedStoreConfig.class, ZLinkFrameworkAutoConfiguration.class);
+            context.refresh();
+            closes = context.getBean(AtomicInteger.class);
+            assertNotNull(context.getBean(ZLinkFrameworkRuntime.class).spotHandleResolver());
+            assertEquals(0, closes.get());
+        }
+        assertEquals(1, closes.get());
+    }
+
     @Test
     void locationStoreBeanAloneLeavesRuntimeWithoutAStore() {
         try (var context = context(0)) {
@@ -75,4 +94,36 @@ class SpringLocationStoreRegistrationTest {
     @Configuration
     @EnableZLinkFramework
     static class EnabledConfig {}
+
+    interface CloseableStore extends ZLinkLocationStore, AutoCloseable {}
+
+    @Configuration
+    @EnableZLinkFramework
+    static class OwnedStoreConfig {
+        @Bean
+        AtomicInteger storeCloses() {
+            return new AtomicInteger();
+        }
+
+        @Bean(destroyMethod = "")
+        CloseableStore registeredStore(AtomicInteger closes) {
+            var store = new ZLinkInMemoryLocationStore();
+            return (CloseableStore)
+                    Proxy.newProxyInstance(
+                            CloseableStore.class.getClassLoader(),
+                            new Class<?>[] {CloseableStore.class},
+                            (proxy, method, args) -> {
+                                if (method.getName().equals("close")) {
+                                    closes.incrementAndGet();
+                                    return null;
+                                }
+                                return method.invoke(store, args);
+                            });
+        }
+
+        @Bean
+        ZLinkFrameworkConfigurer storeConfigurer(CloseableStore store) {
+            return options -> options.addLocationStore(store);
+        }
+    }
 }

@@ -56,7 +56,7 @@ public final class CustomerGatewayApplication {
         };
     }
 
-    @Bean(destroyMethod = "close")
+    @Bean(destroyMethod = "")
     ZLinkRedisLocationStore locationStore(SampleTopology topology) {
         return SampleLocationStore.create(topology);
     }

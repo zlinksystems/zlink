@@ -53,7 +53,7 @@ public final class SessionServerApplication {
         };
     }
 
-    @Bean
+    @Bean(destroyMethod = "")
     ZLinkRedisLocationStore locationStore(SampleTopology topology) {
         return SampleLocationStore.create(topology);
     }
