@@ -39,13 +39,12 @@ type multiSendTurnCoordinator struct {
 	next     int
 	burst    int
 	schedule *multiSchedule
-	due      []time.Time
 	accepted uint64
 	stopAt   time.Time
 }
 
 func newMultiSendTurnCoordinator(socketCount int) *multiSendTurnCoordinator {
-	return &multiSendTurnCoordinator{pending: make([]zlink.SendSubmission, socketCount), due: make([]time.Time, socketCount)}
+	return &multiSendTurnCoordinator{pending: make([]zlink.SendSubmission, socketCount)}
 }
 
 func (c *multiSendTurnCoordinator) submitRound(
@@ -78,12 +77,9 @@ func (c *multiSendTurnCoordinator) submitRound(
 		if submission == nil {
 			return submitted, fmt.Errorf("multi send returned no submission")
 		}
-		if c.schedule != nil {
-			c.due[index] = c.schedule.reserve()
-		}
 		switch submission.Result() {
 		case zlink.SubmitOK:
-			c.recordAdmission(index)
+			c.recordAdmission()
 		case zlink.SubmitBackpressured:
 			c.pending[index] = submission
 			c.count++
@@ -94,10 +90,10 @@ func (c *multiSendTurnCoordinator) submitRound(
 	return submitted, nil
 }
 
-func (c *multiSendTurnCoordinator) recordAdmission(index int) {
+func (c *multiSendTurnCoordinator) recordAdmission() {
 	now := time.Now()
 	if c.schedule != nil {
-		c.schedule.admit(c.due[index], now)
+		c.schedule.admit(now)
 	} else if now.Before(c.stopAt) {
 		c.accepted++
 	}
@@ -122,7 +118,7 @@ func (c *multiSendTurnCoordinator) resumeReady() (bool, error) {
 		if err != nil {
 			return progressed, err
 		}
-		c.recordAdmission(index)
+		c.recordAdmission()
 	}
 	return progressed, nil
 }
@@ -177,15 +173,16 @@ func runMultiSendTurns(
 	coordinator := newMultiSendTurnCoordinator(socketCount)
 	coordinator.schedule = schedule
 	submitDue := func() (bool, error) {
-		resumed, err := coordinator.resumeReady()
+		_, err := coordinator.resumeReady()
 		if err != nil {
 			return false, err
 		}
+		blocked := coordinator.count
 		n, err := coordinator.submitRound(window.StopAt, submit)
 		if onSubmitted != nil {
 			onSubmitted(n)
 		}
-		return resumed || n > 0, err
+		return n > coordinator.count-blocked, err
 	}
 	interleave := func() error {
 		_, err := submitDue()
@@ -202,7 +199,11 @@ func runMultiSendTurns(
 			until = schedule.next()
 		}
 		wait := multiWait(now, until)
-		if progressed {
+		if schedule != nil && hasDrainWork == nil {
+			if schedule.due(now) {
+				wait = 0
+			}
+		} else if progressed {
 			wait = 0
 		}
 		if err := progress(wait, interleave); err != nil {

@@ -18,9 +18,9 @@ const (
 )
 
 type multiSchedule struct {
-	epoch                    time.Time
-	rate                     float64
-	reserved, accepted, late uint64
+	epoch          time.Time
+	rate           float64
+	accepted, late uint64
 }
 
 func newMultiSchedule(epoch time.Time, received uint64, active time.Duration) *multiSchedule {
@@ -28,24 +28,18 @@ func newMultiSchedule(epoch time.Time, received uint64, active time.Duration) *m
 }
 
 func (s *multiSchedule) next() time.Time {
-	return s.epoch.Add(time.Duration(float64(s.reserved) * float64(time.Second) / s.rate))
+	return s.epoch.Add(time.Duration(float64(s.accepted) * float64(time.Second) / s.rate))
 }
 
 func (s *multiSchedule) due(now time.Time) bool {
 	return s.rate > 0 && !now.Before(s.next())
 }
 
-func (s *multiSchedule) reserve() time.Time {
-	due := s.next()
-	s.reserved++
-	return due
-}
-
-func (s *multiSchedule) admit(due, now time.Time) {
-	s.accepted++
-	if now.Sub(due) > time.Millisecond {
+func (s *multiSchedule) admit(now time.Time) {
+	if now.Sub(s.next()) > time.Millisecond {
 		s.late++
 	}
+	s.accepted++
 }
 
 func (s *multiSchedule) scheduled(elapsed time.Duration) uint64 {
@@ -133,7 +127,8 @@ func recordMultiReceive(stats *perfcommon.Stats, payload []byte, size int, obser
 		header.MsgSize != uint32(size) || (header.Phase != perfcommon.PhaseWarmup && header.Phase != perfcommon.PhaseLatency) {
 		return false
 	}
-	if header.Phase == perfcommon.PhaseLatency && header.SentTsNs > 0 && observed >= header.SentTsNs {
+	if header.Phase == perfcommon.PhaseLatency && header.SentTsNs > 0 && observed >= header.SentTsNs &&
+		(divisor == 1 || (header.SentTsNs >= window.ActiveAtNs+settle.Nanoseconds() && header.SentTsNs < window.StopAtNs)) {
 		stats.AddLatencyNs(float64(observed-header.SentTsNs) / divisor)
 	}
 	return observed >= window.ActiveAtNs+settle.Nanoseconds() && observed < window.StopAtNs

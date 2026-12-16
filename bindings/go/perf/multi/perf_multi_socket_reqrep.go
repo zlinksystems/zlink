@@ -220,7 +220,6 @@ func runMultiReqRepWindow(cfg multiConfig, clients []multiReqRepClient, payloads
 	type pendingRequest struct {
 		client     int
 		submission zlink.RequestSubmission
-		due        time.Time
 		admitted   bool
 	}
 	pending := make([]pendingRequest, 0, len(clients))
@@ -247,9 +246,9 @@ func runMultiReqRepWindow(cfg multiConfig, clients []multiReqRepClient, payloads
 	}
 
 	var activeSends, pacedReceived uint64
-	observeAdmission := func(due, now time.Time) {
+	observeAdmission := func(now time.Time) {
 		if schedule != nil {
-			schedule.admit(due, now)
+			schedule.admit(now)
 		} else if now.Before(window.StopAt) {
 			activeSends++
 		}
@@ -258,10 +257,8 @@ func runMultiReqRepWindow(cfg multiConfig, clients []multiReqRepClient, payloads
 		countsByClient[index].attempts++
 		payload := payloads[index]
 		phase := perfcommon.PhaseActive
-		due := time.Time{}
 		if schedule != nil {
-			phase = schedule.phase(time.Now())
-			due = schedule.reserve()
+			phase = perfcommon.PhaseLatency
 		}
 		perfcommon.StampPayloadPhase(payload, phase)
 		submit := perfcommon.MeasurementParts(clients[index].request(), payload)
@@ -271,13 +268,13 @@ func runMultiReqRepWindow(cfg multiConfig, clients []multiReqRepClient, payloads
 			perfcommon.Must(err)
 		}
 		totalOutstanding++
-		request := pendingRequest{client: index, submission: submission, due: due}
+		request := pendingRequest{client: index, submission: submission}
 		if submission.Result() == zlink.SubmitBackpressured {
 			available[index] = false
 			pendingAdmissions++
 		} else {
 			request.admitted = true
-			observeAdmission(due, time.Now())
+			observeAdmission(time.Now())
 		}
 		pending = append(pending, request)
 	}
@@ -316,7 +313,7 @@ func runMultiReqRepWindow(cfg multiConfig, clients []multiReqRepClient, payloads
 					pendingAdmissions--
 					request.admitted = true
 					available[request.client] = true
-					observeAdmission(request.due, time.Now())
+					observeAdmission(time.Now())
 					progressed = true
 				} else if !errors.Is(err, context.Canceled) {
 					perfcommon.Must(err)
@@ -366,16 +363,16 @@ func runMultiReqRepWindow(cfg multiConfig, clients []multiReqRepClient, payloads
 			next = (next + 1) % len(clients)
 			if available[index] {
 				submitOne(index)
-				submitted = true
+				submitted = submitted || available[index]
 			}
 		}
-		progressed := drainReady()
+		drainReady()
 		until := window.StopAt
 		now := time.Now()
 		if schedule != nil && !schedule.due(now) && schedule.next().Before(until) {
 			until = schedule.next()
 		}
-		waitForProgress(until, progressed || submitted)
+		waitForProgress(until, submitted)
 	}
 
 	drainTimeout := max(1000*time.Millisecond, timeout*4)

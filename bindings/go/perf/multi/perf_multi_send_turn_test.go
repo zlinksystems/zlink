@@ -106,3 +106,18 @@ func (s immediateTestSendSubmission) Admitted(context.Context) error {
 	*s.admitted = true
 	return nil
 }
+
+func TestBlockedSendDoesNotConsumeSchedule(t *testing.T) {
+	c := newMultiSendTurnCoordinator(2)
+	epoch := time.Now()
+	c.schedule = newMultiSchedule(epoch, 1, time.Second)
+	n, err := c.submitRound(epoch.Add(time.Second), func(index int) (zlink.SendSubmission, error) {
+		if index == 0 {
+			return testSendSubmission{result: zlink.SubmitBackpressured}, nil
+		}
+		return testSendSubmission{result: zlink.SubmitOK}, nil
+	})
+	if err != nil || n != 2 || c.schedule.accepted != 1 || c.count != 1 {
+		t.Fatalf("submitted %d, accepted %d, pending %d, error %v", n, c.schedule.accepted, c.count, err)
+	}
+}

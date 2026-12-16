@@ -106,7 +106,7 @@ func runMultiPubSubServer(cfg multiConfig) {
 				phase = perfcommon.PhaseLatency
 			}
 			if publish(phase) {
-				schedule.admit(schedule.reserve(), time.Now())
+				schedule.admit(time.Now())
 			}
 		} else {
 			until := schedule.next()

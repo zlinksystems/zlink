@@ -35,7 +35,7 @@ func runMultiEcho(cfg multiConfig, sockets []multiEchoSocket, send func(int, []b
 		submit := func(index int) (zlink.SendSubmission, error) {
 			phase := perfcommon.PhaseActive
 			if schedule != nil {
-				phase = schedule.phase(time.Now())
+				phase = perfcommon.PhaseLatency
 			}
 			perfcommon.StampPayloadPhase(payload, phase)
 			return send(index, payload)
