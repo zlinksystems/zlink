@@ -4,6 +4,7 @@ import com.sun.management.ThreadMXBean;
 
 import java.lang.management.ManagementFactory;
 import java.util.Objects;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** Measures a call batch several times and returns the smallest allocation total. */
@@ -53,6 +54,21 @@ public final class PerCallAllocation {
      */
     public static AllocationComparison minAlternatingWindow(
             Supplier<?> action, int callsPerOperation, int warmupCallsPerOperation) {
+        return minAlternatingWindow(
+                measured -> {}, action, result -> {}, callsPerOperation, warmupCallsPerOperation);
+    }
+
+    /**
+     * Compares the allocation of {@code action} with preparation and completion outside its
+     * measurement. Preparation receives {@code false} for the baseline and {@code true} for the
+     * measured operation.
+     */
+    public static <T> AllocationComparison minAlternatingWindow(
+            Consumer<Boolean> prepare,
+            Supplier<T> action,
+            Consumer<T> complete,
+            int callsPerOperation,
+            int warmupCallsPerOperation) {
         Objects.requireNonNull(action, "action");
         if (callsPerOperation <= 0)
             throw new IllegalArgumentException("callsPerOperation must be positive");
@@ -66,7 +82,16 @@ public final class PerCallAllocation {
             allocations.setThreadAllocatedMemoryEnabled(true);
 
         long threadId = Thread.currentThread().threadId();
-        for (int index = 0; index < warmupCallsPerOperation * 2; index++) sink = action.get();
+        for (int index = 0; index < warmupCallsPerOperation; index++) {
+            prepare.accept(false);
+            T baseline = action.get();
+            sink = baseline;
+            complete.accept(baseline);
+            prepare.accept(true);
+            T measured = action.get();
+            sink = measured;
+            complete.accept(measured);
+        }
 
         AllocationComparison minimum = null;
         long minimumDifference = Long.MAX_VALUE;
@@ -74,13 +99,8 @@ public final class PerCallAllocation {
             long baselineBytes = 0;
             long measuredBytes = 0;
             for (int index = 0; index < callsPerOperation; index++) {
-                long before = allocations.getThreadAllocatedBytes(threadId);
-                sink = action.get();
-                baselineBytes += allocations.getThreadAllocatedBytes(threadId) - before;
-
-                before = allocations.getThreadAllocatedBytes(threadId);
-                sink = action.get();
-                measuredBytes += allocations.getThreadAllocatedBytes(threadId) - before;
+                baselineBytes += measure(allocations, threadId, prepare, action, complete, false);
+                measuredBytes += measure(allocations, threadId, prepare, action, complete, true);
             }
 
             long difference = measuredBytes - baselineBytes;
@@ -90,5 +110,21 @@ public final class PerCallAllocation {
             }
         }
         return minimum;
+    }
+
+    private static <T> long measure(
+            ThreadMXBean allocations,
+            long threadId,
+            Consumer<Boolean> prepare,
+            Supplier<T> action,
+            Consumer<T> complete,
+            boolean measured) {
+        prepare.accept(measured);
+        long before = allocations.getThreadAllocatedBytes(threadId);
+        T result = action.get();
+        sink = result;
+        long bytes = allocations.getThreadAllocatedBytes(threadId) - before;
+        complete.accept(result);
+        return bytes;
     }
 }

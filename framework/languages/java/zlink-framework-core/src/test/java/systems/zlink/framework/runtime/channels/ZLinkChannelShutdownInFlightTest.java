@@ -128,8 +128,7 @@ final class ZLinkChannelShutdownInFlightTest {
                                                 assertInstanceOf(
                                                         ZLinkClientServerServiceWire.LivenessProbe
                                                                 .class,
-                                                        ZLinkClientServerServiceWire.decode(
-                                                                parts.getFirst().toByteArray()));
+                                                        ZLinkClientServerServiceWire.decode(parts));
                                                 backend.publisher.publish(
                                                         "liveness", List.of(), SendFlags.DONT_WAIT);
                                                 yield CompletableFuture.completedFuture(null);

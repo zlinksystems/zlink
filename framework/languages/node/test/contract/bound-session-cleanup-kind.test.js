@@ -31,6 +31,13 @@ const {
   resolveLifecycleHandler
 } = require('../../packages/framework/dist/runtime/handlers/handler-instance-scope');
 
+const {
+  RequestResult
+} = require('../../packages/framework/dist/runtime/backend/runtime-values');
+const {
+  ServiceWireFrameworkErrorCode
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+
 const actorId = 'player';
 const actorType = 'Player';
 
@@ -62,7 +69,11 @@ async function fixture({ reject = false, routePresent = false } = {}) {
   const completions = {
     async submit(operation) {
       operation();
-      return { terminalResult: 0, failureErrno: 0, parts: [] };
+      return {
+        terminalResult: RequestResult.Ok,
+        failureCode: ServiceWireFrameworkErrorCode.none,
+        parts: []
+      };
     }
   };
   let manager;

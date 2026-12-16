@@ -3,12 +3,15 @@ package systems.zlink.framework.execution;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import static systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess.fixtureRecord;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.runtime.internal.dispatch.QueuedOwnershipProbe;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 
 import java.util.ArrayDeque;
@@ -167,16 +170,20 @@ final class ZLinkSharedPendingOwnershipTest {
                                                     ZLinkSpotCloseCallAccess.admitDurablePrefix(
                                                                     actor,
                                                                     List.of(
-                                                                            new ZLinkSerialExecutionQueue
-                                                                                    .QueuedRecord(
+                                                                            new ZLinkQueuedWireRecord(
                                                                                     1,
-                                                                                    new byte[] {1}),
-                                                                            new ZLinkSerialExecutionQueue
-                                                                                    .QueuedRecord(
+                                                                                    fixtureRecord(
+                                                                                            new byte
+                                                                                                    [] {
+                                                                                                1
+                                                                                            })),
+                                                                            new ZLinkQueuedWireRecord(
                                                                                     2,
-                                                                                    new byte[] {
-                                                                                        2
-                                                                                    })),
+                                                                                    fixtureRecord(
+                                                                                            new byte
+                                                                                                    [] {
+                                                                                                2
+                                                                                            }))),
                                                                     (record, terminal) ->
                                                                             () ->
                                                                                     CompletableFuture
@@ -204,8 +211,9 @@ final class ZLinkSharedPendingOwnershipTest {
                                                         "surviving predecessor not durable");
                                             try (var scope =
                                                     ZLinkApplicationJobContext.enter(held)) {
-                                                actor.enqueueRelocatable(
-                                                        new byte[] {3},
+                                                ZLinkSpotCloseCallAccess.enqueueRelocatable(
+                                                        actor,
+                                                        fixtureRecord(new byte[] {3}),
                                                         () ->
                                                                 CompletableFuture.completedFuture(
                                                                         null),
@@ -303,8 +311,9 @@ final class ZLinkSharedPendingOwnershipTest {
                                     change != TailChange.IMPORT,
                                     actor.applicationPendingSnapshot().isEmpty());
                             try (var scope = ZLinkApplicationJobContext.enter(held)) {
-                                actor.enqueueRelocatable(
-                                        new byte[] {2},
+                                ZLinkSpotCloseCallAccess.enqueueRelocatable(
+                                        actor,
+                                        fixtureRecord(new byte[] {2}),
                                         () -> CompletableFuture.completedFuture(null),
                                         () -> {},
                                         null);
@@ -335,9 +344,12 @@ final class ZLinkSharedPendingOwnershipTest {
                                                 ZLinkSpotCloseCallAccess.admitDurablePrefix(
                                                                 actor,
                                                                 List.of(
-                                                                        new ZLinkSerialExecutionQueue
-                                                                                .QueuedRecord(
-                                                                                1, new byte[] {1})),
+                                                                        new ZLinkQueuedWireRecord(
+                                                                                1,
+                                                                                fixtureRecord(
+                                                                                        new byte[] {
+                                                                                            1
+                                                                                        }))),
                                                                 (record, terminal) ->
                                                                         () -> {
                                                                             if (change

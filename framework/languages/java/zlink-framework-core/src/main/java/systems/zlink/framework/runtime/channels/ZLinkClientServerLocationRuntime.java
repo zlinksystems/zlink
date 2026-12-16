@@ -642,14 +642,13 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
                             });
             if (expected == null) return;
             if (reply.result()
-                            != systems.zlink.framework.runtime.internal.backend
-                                    .ZLinkBackendRequestResult.OK
-                    || reply.parts().size() != 1) {
+                    != systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult
+                            .OK) {
                 removeConnection(connection.connectionId(), connection);
                 return;
             }
             ZLinkClientServerServiceWire.Control control =
-                    ZLinkClientServerServiceWire.decode(reply.parts().get(0).toByteArray());
+                    ZLinkClientServerServiceWire.decode(reply.parts());
             if (!(control instanceof ZLinkClientServerServiceWire.Admit admit)
                     || !matches(admit.admission(), expected)) {
                 removeConnection(connection.connectionId(), connection);

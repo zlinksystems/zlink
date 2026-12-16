@@ -97,6 +97,7 @@
         <Compile Include="Runtime/SuspendedHandlerWorkerTests.cs"/>
         <Compile Include="Runtime/MeshLivenessPhysicalCloseTests.cs"/>
         <Compile Include="Runtime/MeshLivenessDisconnectContractTests.cs"/>
+        <Compile Include="Runtime/RouteMeshRejectContractTests.cs"/>
         <Compile Include="Runtime/RequestAdmissionStageTests.cs"/>
         <Compile Include="Runtime/RestoreAdmissionTests.cs"/>
         <Compile Include="Runtime/RequestCompletionCancellationTests.cs"/>
@@ -255,6 +256,7 @@
         <Compile Include="Runtime/GeneratedNodeIdentityTests.cs"/>
         <Compile Include="Runtime/GeneratedRelocationCodecConformanceTests.cs"/>
         <Compile Include="Runtime/GeneratedServiceWireCommandCodecConformanceTests.cs"/>
+        <Compile Include="Runtime/ServiceWireV1ProtoTests.cs"/>
         <Compile Include="Runtime/SessionOwnerIdentityContractTests.cs"/>
         <Compile Include="Runtime/GenerationTokenRangeTests.cs"/>
         <Compile Include="Runtime/FrameworkJsonProfileTests.cs"/>
@@ -308,6 +310,7 @@
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AggregateCommitNormalization.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AggregatePrepareReconciliation.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AttemptReplacement.cs"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AuthorityIsolation.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.OneMiBCreationRequest.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.CapacityReservation.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.FormatMigration.cs"/>
@@ -343,6 +346,7 @@
         <Compile Include="Runtime/ServiceWireActorJoinReplyCodecTests.cs"/>
         <Compile Include="Runtime/ServiceWireActorDestroyCodecTests.cs"/>
         <Compile Include="Runtime/ServiceWireInstanceReadyCodecTests.cs"/>
+        <Compile Include="Runtime/ServiceWireIngressTestDecoders.cs"/>
         <Compile Include="Runtime/ServiceWireRelocationCodecTests.cs"/>
         <Compile Include="Runtime/ServiceWireSessionRelocationCodecTests.cs"/>
         <Compile Include="Runtime/StatefulServiceRuntimeTests.cs"/>

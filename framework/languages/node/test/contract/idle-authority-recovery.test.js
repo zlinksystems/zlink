@@ -17,18 +17,28 @@ for (const count of [0, 32, 2048]) {
   test(`idle_authority_reads_do_not_scale_after_startup_recovery/${count}`, async (t) => {
     const clock = fixedRidHostClock(t);
     const inner = new framework.ZLinkInMemoryProviderLocationStore();
-    const calls = { reads: 0, authorityReads: 0, maintenanceReads: 0, scans: 0, rows: 0 };
+    const calls = {
+      reads: 0,
+      authorityReads: 0,
+      markerReads: 0,
+      maintenanceReads: 0,
+      scans: 0,
+      markerScans: 0,
+      rows: 0
+    };
     const provider = {
       read(key, signal) {
         calls.reads++;
-        if (key.value.startsWith('authority')) calls.authorityReads++;
+        if (key.value.startsWith('authority\0')) calls.authorityReads++;
+        if (key.value.startsWith('authority-isolation\0')) calls.markerReads++;
         if (key.value.startsWith('mesh-node') || key.value.startsWith('owner'))
           calls.maintenanceReads++;
         return inner.read(key, signal);
       },
       async scan(request, signal) {
         const result = await inner.scan(request, signal);
-        if (request.prefix.startsWith('authority')) {
+        if (request.prefix.startsWith('authority-isolation\0')) calls.markerScans++;
+        if (request.prefix.startsWith('authority\0')) {
           calls.scans++;
           if (result.kind === 'page') calls.rows += result.value.items.length;
         }
@@ -109,8 +119,9 @@ for (const count of [0, 32, 2048]) {
       const kind = actor ? 'actor' : 'instance_spot';
       const stableType = actor ? 'player' : 'room';
       const key = { kind, globalId: id };
-      const payload = actor
+      const payload = (ready) => actor
         ? encodeActorAuthorityIdentity({
+            state: ready ? 'ready' : 'creating',
             actorType: stableType,
             actor: { actorId: id, nodeRid: 'remote-node', generation: 1n },
             meshName: 'remote',
@@ -121,7 +132,7 @@ for (const count of [0, 32, 2048]) {
             spotKind: framework.ZLinkSpotKind.Entry
           })
         : framework.encodeServiceInstanceAuthorityPayload({
-            state: 'ready',
+            state: ready ? 'ready' : 'coldActivating',
             stableType,
             spotId: id,
             ownerId: lease.token.ownerId,
@@ -143,7 +154,7 @@ for (const count of [0, 32, 2048]) {
             : { requestBytes: Buffer.alloc(1, 1) })
         },
         target,
-        creatingPayload: Buffer.from('creating'),
+        creatingPayload: payload(false),
         capacity: actor
           ? { actors: 1, spots: 0 }
           : {
@@ -158,7 +169,7 @@ for (const count of [0, 32, 2048]) {
         target,
         reservationId: reserved.reservationId,
         expectedStoreVersion: reserved.creating.storeVersion.value,
-        readyPayload: payload
+        readyPayload: payload(true)
       });
       assert.equal(committed.kind, 'committed');
     }
@@ -198,6 +209,8 @@ for (const count of [0, 32, 2048]) {
       assert.equal(delta.scans, 0);
       assert.equal(delta.rows, 0);
       assert.equal(delta.authorityReads, 0);
+      assert.equal(delta.markerReads, 0);
+      assert.equal(delta.markerScans, 0);
       assert.equal(delta.reads, delta.maintenanceReads);
       if (count > 0) {
         const resolver = new ZLinkAuthoritySpotRouteResolver(
@@ -208,11 +221,14 @@ for (const count of [0, 32, 2048]) {
           15000
         );
         const beforeLookup = calls.authorityReads;
+        const beforeMarkerLookup = calls.markerReads;
         const first = await resolver.resolve('idle-1');
         assert.equal(first.targetNodeRid, 'remote-node');
         assert.equal(calls.authorityReads, beforeLookup + 1);
+        assert.equal(calls.markerReads, beforeMarkerLookup + 1);
         const second = await resolver.resolve('idle-1');
         assert.deepEqual(second, first);
+        assert.equal(calls.markerReads, beforeMarkerLookup + 1);
         assert.equal(
           calls.authorityReads,
           beforeLookup + 1,

@@ -1,4 +1,3 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
@@ -11,6 +10,7 @@ using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -107,9 +107,9 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             // The whole ingress path: a real mesh connection delivers the record to a
             // real node whose handler is the one the Spot node runtime registered.
-            var handler = Assert.IsType<
-                Func<RoutingId, ServiceWireCodec.BoundSessionSend36, byte[], ValueTask>
-            >(node.BoundSessionSendHandler);
+            var handler = Assert.IsType<Func<RoutingId, Pb.BoundSessionSend, byte[], ValueTask>>(
+                node.BoundSessionSendHandler
+            );
             var pushFrame = ZLinkStreamFrameCodec.Encode(
                 ZLinkStreamProtocolDefaults.EncodeHeader(CreateHeader("push-terminal")).Span,
                 [1]
@@ -135,6 +135,10 @@ public sealed partial class EntrySpotActorDispatchTests
             sessionOwner.SetBoundSessionSendHandler(handler);
             sessionOwner.Start();
             actorOwner.Start();
+            record.Actor.TargetNodeRid = Google.Protobuf.ByteString.CopyFrom(
+                actorOwner.RoutingId.ToBytes()
+            );
+            record.Actor.TargetNodeGeneration = actorOwner.Status().LifecycleGeneration;
             actorOwner.ConnectPeer(endpoint, sessionOwner.RoutingId);
             await PollAsync(() =>
                 sessionOwner.Status().AdmittedPeerCount == 1
@@ -345,7 +349,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 sessionOwnerId: "session-owner",
                 sessionOwnerLeaseGeneration: 1
             );
-            node.NodeSendResults.Enqueue(SubmitResult.Terminated);
+            node.ActorPacketResults.Enqueue(SubmitResult.Terminated);
             await context.ActorCoordinator.CleanupAsync(context, CancellationToken.None);
             var failure = Assert.Single(
                 flow.Events,
@@ -355,7 +359,7 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.NotNull(failure.ErrorType);
             Assert.NotNull(failure.ErrorMessage);
             Assert.Empty(context.Actors.Bound);
-            Assert.Single(node.NodeSendAttempts);
+            Assert.Single(node.ActorPacketAttempts);
         }
         finally
         {

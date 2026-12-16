@@ -70,9 +70,26 @@ export function reserveRequest(globalId: string, placement: ZLinkObjectCreationT
       requestBytes: Buffer.alloc(10, 1)
     },
     target: placement,
-    creatingPayload: Buffer.from('creating'),
+    creatingPayload: userSpotAuthorityPayload(globalId, placement, 'creating'),
     capacity: userSpotCapacity('room')
   };
+}
+
+export function userSpotAuthorityPayload(
+  globalId: string,
+  placement: ZLinkObjectCreationTarget,
+  state: 'creating' | 'ready'
+) {
+  return encodeServiceUserSpotAuthorityPayload({
+    state,
+    stableType: 'room',
+    spotId: globalId,
+    ownerId: placement.owner.ownerId,
+    ownerLeaseGeneration: placement.owner.leaseGeneration,
+    ownerMeshName: placement.meshName,
+    ownerNodeRid: placement.nodeRid,
+    ownerNodeGeneration: placement.nodeLifecycleGeneration
+  });
 }
 
 export function userSpotCapacity(stableType: string) {
@@ -100,16 +117,7 @@ export async function createActive(
     reservationId: reserved.reservationId,
     expectedStoreVersion: reserved.creating.storeVersion.value,
     target: placement,
-    readyPayload: encodeServiceUserSpotAuthorityPayload({
-      state: 'ready',
-      stableType: 'room',
-      spotId: globalId,
-      ownerId: placement.owner.ownerId,
-      ownerLeaseGeneration: placement.owner.leaseGeneration,
-      ownerMeshName: placement.meshName,
-      ownerNodeRid: String(placement.nodeRid),
-      ownerNodeGeneration: placement.nodeLifecycleGeneration
-    })
+    readyPayload: userSpotAuthorityPayload(globalId, placement, 'ready')
   });
   assert.equal(committed.kind, 'committed');
   if (committed.kind !== 'committed') throw new Error('commit failed');

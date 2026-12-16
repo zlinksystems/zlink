@@ -156,7 +156,14 @@ final class ZLinkCapacityMetricPollingTest {
             assertEquals(
                     ZLinkObjectCommitResult.COMMITTED,
                     fixture.repository
-                            .commit(reservation, new byte[] {1}, null, () -> false)
+                            .commit(
+                                    reservation,
+                                    spotPayload(
+                                            descriptor,
+                                            "remote",
+                                            ZLinkServiceAuthorityPayloadCodec.State.READY),
+                                    null,
+                                    () -> false)
                             .toCompletableFuture()
                             .get(10, TimeUnit.SECONDS));
             assertEquals(beforeCommit, fixture.store.capacityReads.get());
@@ -193,6 +200,22 @@ final class ZLinkCapacityMetricPollingTest {
         assertEquals("read", metrics.only("zlink.location.store.errors").tags().get("operation"));
     }
 
+    private static byte[] spotPayload(
+            ZLinkMeshNodeDescriptor descriptor,
+            String id,
+            ZLinkServiceAuthorityPayloadCodec.State state) {
+        return new ZLinkServiceAuthorityPayloadCodec()
+                .encodeUser(
+                        state,
+                        "room",
+                        id,
+                        descriptor.ownerId(),
+                        descriptor.leaseGeneration(),
+                        descriptor.meshName(),
+                        descriptor.rid(),
+                        descriptor.lifecycleGeneration());
+    }
+
     private static ZLinkObjectReservation reserve(
             ZLinkLocationRepository repository, ZLinkMeshNodeDescriptor descriptor, String name)
             throws Exception {
@@ -211,7 +234,11 @@ final class ZLinkCapacityMetricPollingTest {
                                                 new ZLinkLocationOwnerToken(
                                                         descriptor.ownerId(),
                                                         descriptor.leaseGeneration()),
-                                                new byte[] {1},
+                                                spotPayload(
+                                                        descriptor,
+                                                        name,
+                                                        ZLinkServiceAuthorityPayloadCodec.State
+                                                                .CREATING),
                                                 ZLinkPlacementCapacityBundle.spot(
                                                         ZLinkPlacementObjectKind.USER_SPOT,
                                                         "room",

@@ -16,7 +16,7 @@ const {
 } = require('../../packages/framework/dist/internal');
 const {
   SERVICE_WIRE_REQUIRED_CAPABILITY
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 
 function fixture() {
   const queue = new ApplicationJobQueue(

@@ -384,7 +384,7 @@ internal sealed class ZLinkDeferredActorJoin(
         return ZLinkFrameworkErrorKind.InternalFailure;
     }
 
-    private static ZLinkActorJoinOperationId CreateOperationId()
+    internal static ZLinkActorJoinOperationId CreateOperationId()
     {
         Span<byte> bytes = stackalloc byte[16];
         while (true)

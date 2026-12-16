@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
 #include "runtime/stateful/stateful_object_runtime.hpp"
 #include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/execution/serial_application_record.hpp"
@@ -11,7 +12,6 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdlib>
-#include <service_wire_constants.hpp>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
@@ -135,7 +135,9 @@ void stateful_object_runtime_t::replace_placement_candidates (
 {
     if (std::any_of (candidates.begin (), candidates.end (),
                      [] (const placement_candidate_t &candidate) {
-                         return candidate.weight < 0 || candidate.weight > 10000;
+                         return candidate.weight < 0
+                                || candidate.weight
+                                     > static_cast<int> (protocol::service_wire::BOUNDS.weightMax);
                      }))
         throw std::invalid_argument ("placement weight must be in range 0..10000");
     return _lane.run ([&, this] () -> void { _candidates = std::move (candidates); }).get ();
@@ -150,7 +152,8 @@ task_t<create_result_t> stateful_object_runtime_t::begin_create_async (create_re
 {
     return _lane.run_task ([this, request = std::move (request)] () -> create_result_t {
         if (!valid_text (request.key) || !valid_text (request.stable_type)
-            || request.creation_request.size () > protocol::creationIntentBytes) {
+            || request.creation_request.size ()
+                 > protocol::service_wire::BOUNDS.creationIntentBytes) {
             return {create_status_t::failed, stateful_error_t::invalid, 0, {}, false};
         }
         if (_maintenance_inventory_active) {
@@ -229,7 +232,7 @@ task_t<create_result_t> stateful_object_runtime_t::begin_reserved_object_async (
             || !valid_text (reserved.key) || !valid_text (stable_type)
             || reserved.object_generation == 0 || reserved.authority_owner_generation == 0
             || !valid_text (reserved.mesh_name) || !valid_text (reserved.node_id)
-            || creation_request.size () > protocol::creationIntentBytes) {
+            || creation_request.size () > protocol::service_wire::BOUNDS.creationIntentBytes) {
             return {create_status_t::failed, stateful_error_t::invalid, 0, {}, false};
         }
         if (_maintenance_inventory_active) {
@@ -412,6 +415,8 @@ task_t<void> stateful_object_runtime_t::confirm_location_ready (
         const auto found = _objects.find (key_for (object));
         if (found == _objects.end () || found->second.reference != object)
             return;
+        if (const auto gate = found->second.execution_gate.lock (); gate && gate->closed ())
+            return;
         if (snapshot)
             found->second.location_fence = std::move (*snapshot);
         if (writer)
@@ -426,12 +431,26 @@ task_t<void> stateful_object_runtime_t::confirm_location_ready (
 
 task_t<std::vector<std::pair<authority_key_t, authority_snapshot_t>>>
 stateful_object_runtime_t::discard_location_execution (
-  runtime::serial_execution_queue_t::execution_admission_t lost)
+  runtime::serial_execution_queue_t::execution_admission_t lost, isolated_authorities_t isolated)
 {
-    return _lane.run_task ([this, lost = std::move (lost)] {
+    return _lane.run_task ([this, lost = std::move (lost), isolated = std::move (isolated)] {
         std::vector<std::pair<authority_key_t, authority_snapshot_t>> authorities;
+        std::vector<std::uint64_t> creating;
+        bool unresolved = false;
         for (auto &[_, object] : _objects) {
+            auto key = object.reference.kind == object_kind_t::actor
+                         ? actor_authority_key (object.reference.key)
+                         : spot_authority_key (object.reference.key);
+            if (isolated && !isolated->contains (key.value))
+                continue;
             const auto gate = object.execution_gate.lock ();
+            if (isolated) {
+                const auto state = state_on_lane (object);
+                if (state == object_state_t::creating)
+                    creating.push_back (object.attempt);
+                else if (!gate || state != object_state_t::ready)
+                    unresolved = true;
+            }
             if (!gate
                 || lost (*gate)
                      != runtime::serial_execution_queue_t::execution_status_t::ownership_lost)
@@ -441,13 +460,17 @@ stateful_object_runtime_t::discard_location_execution (
             gate->cancel_pending (
               runtime::serial_execution_queue_t::execution_status_t::ownership_lost);
             if (object.location_fence) {
-                authorities.emplace_back (object.reference.kind == object_kind_t::actor
-                                            ? actor_authority_key (object.reference.key)
-                                            : spot_authority_key (object.reference.key),
-                                          std::move (*object.location_fence));
+                authorities.emplace_back (std::move (key), std::move (*object.location_fence));
                 object.location_fence.reset ();
             }
         }
+        // Revoke each existing creation reservation before a late factory can commit it.
+        for (const auto attempt : creating)
+            if (abort_create_on_lane (attempt) != stateful_error_t::none)
+                unresolved = true;
+        if (unresolved)
+            throw framework_exception_t (framework_error_kind_t::unavailable,
+                                         "Isolated authority still has a local transition");
         return authorities;
     });
 }
@@ -660,8 +683,8 @@ stateful_error_t match_relocation_follow_source (const object_ref_t &source,
 
 task_t<stateful_error_t> stateful_object_runtime_t::forward_committed_instance_spot (
   const protocol::instance_spot_activation_header_t &header,
-  const std::optional<std::vector<std::uint8_t>> &metadata,
-  const zlink::message_t &payload)
+  const std::optional<std::map<std::string, std::string>> &metadata,
+  const protocol::application_payload_t &payload)
 {
     std::function<void (const object_ref_t &, const turn_record_t &)> forward;
     object_ref_t owner;
@@ -691,7 +714,7 @@ task_t<stateful_error_t> stateful_object_runtime_t::forward_committed_instance_s
     if (forward)
         forward (owner, turn_record_t{.instance_follow =
                                         std::make_shared<const ready_instance_spot_send_t> (
-                                          header, metadata, payload.copy ())});
+                                          header, metadata, payload)});
     co_return result;
 }
 
@@ -709,21 +732,24 @@ stateful_object_runtime_t::retained_relocation_source (object_ref_t owner) const
 
 stateful_error_t stateful_object_runtime_t::abort_create (std::uint64_t attempt)
 {
-    return _lane.run_sync ([&, this] () -> stateful_error_t {
-        const auto attempt_entry = _attempts.find (attempt);
-        if (attempt_entry == _attempts.end ()) {
-            return stateful_error_t::conflict;
-        }
-        const auto record = _objects.find (attempt_entry->second);
-        if (record == _objects.end () || record->second.state != object_state_t::creating
-            || record->second.attempt != attempt) {
-            return stateful_error_t::conflict;
-        }
-        release_pending_capacity_locked (record->second);
-        erase_object_on_lane (record);
-        _attempts.erase (attempt_entry);
-        return stateful_error_t::none;
-    });
+    return _lane.run_sync ([this, attempt] { return abort_create_on_lane (attempt); });
+}
+
+stateful_error_t stateful_object_runtime_t::abort_create_on_lane (std::uint64_t attempt)
+{
+    const auto attempt_entry = _attempts.find (attempt);
+    if (attempt_entry == _attempts.end ()) {
+        return stateful_error_t::conflict;
+    }
+    const auto record = _objects.find (attempt_entry->second);
+    if (record == _objects.end () || record->second.state != object_state_t::creating
+        || record->second.attempt != attempt) {
+        return stateful_error_t::conflict;
+    }
+    release_pending_capacity_locked (record->second);
+    erase_object_on_lane (record);
+    _attempts.erase (attempt_entry);
+    return stateful_error_t::none;
 }
 
 create_result_t stateful_object_runtime_t::activate_instance (

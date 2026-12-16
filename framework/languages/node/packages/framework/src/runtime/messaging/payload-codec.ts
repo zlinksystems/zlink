@@ -23,6 +23,7 @@ import {
 } from '../../contracts/Common/ZLinkMessage';
 import { borrowEncodedPayload } from '../../contracts/Common/encoded-payload-storage';
 import { ZLinkConfigurationException } from '../configuration';
+import { JSON_CONTENT_TYPE } from '../foundation/service-wire-constants';
 import { parseFrameworkJsonV1, stringifyFrameworkJsonV1 } from './framework-json-v1';
 import type { ZLinkJsonSchema } from '../../contracts/Handlers/JsonContract';
 import { readZLinkPacketJsonContract } from '../../contracts/Handlers/Attributes';
@@ -58,7 +59,6 @@ interface ZLinkSerializerSelectionPlan {
 }
 
 const noSerializer = Symbol('noSerializer');
-const JSON_CONTENT_TYPE = ZlinkStreamContentType.Json;
 export const CHANNEL_JSON_PARSE_OPTIONS = Object.freeze({
   rejectPropertyName: (key: string) =>
     key === '__proto__' || key === 'constructor' || key === 'prototype'

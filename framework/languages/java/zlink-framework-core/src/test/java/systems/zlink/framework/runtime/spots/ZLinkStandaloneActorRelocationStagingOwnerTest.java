@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture.decode;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -17,7 +19,9 @@ import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime.LocalAct
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.drain.AsyncDrainProbe;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 
@@ -54,14 +58,15 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                 ZLinkAcceptedJournalTestRecords.actor(
                         "actor-a", 1, "probe", Map.of(), new byte[] {1});
         var root =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
-                        id,
-                        "actor-a",
-                        7,
-                        11,
-                        true,
-                        new byte[] {4, 5},
-                        List.of(new ZLinkSerialExecutionQueue.QueuedRecord(1, saved)));
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                id,
+                                "actor-a",
+                                7,
+                                11,
+                                true,
+                                new byte[] {4, 5},
+                                List.of(new ZLinkQueuedWireRecord(1, saved))));
         var staged = owner.stage(request(id, true), root).toCompletableFuture().join();
         owner.stageRelayedRecord(
                         staged,
@@ -126,20 +131,21 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                 };
         var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend);
         var relocationId = UUID.randomUUID();
-        byte[] record =
+        WireRecord record =
                 ZLinkAcceptedJournalTestRecords.actor(
                         "actor-a", 1, "actor.request", Map.of(), new byte[] {1});
-        byte[] root =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
-                        relocationId,
-                        "actor-a",
-                        7,
-                        11,
-                        true,
-                        new byte[] {4, 5},
-                        origin.equals("saved")
-                                ? List.of(new ZLinkSerialExecutionQueue.QueuedRecord(1, record))
-                                : List.of());
+        var root =
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                relocationId,
+                                "actor-a",
+                                7,
+                                11,
+                                true,
+                                new byte[] {4, 5},
+                                origin.equals("saved")
+                                        ? List.of(new ZLinkQueuedWireRecord(1, record))
+                                        : List.of()));
         var staged = owner.stage(request(relocationId, true), root).toCompletableFuture().join();
         var failure = new AtomicReference<Throwable>();
         if (origin.equals("temporary")) owner.acceptIngress(staged, record, null, failure::set);
@@ -192,9 +198,9 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                     public CompletionStage<List<CompletableFuture<Void>>> admitBacklogPrefix(
                             Object actor,
                             ZLinkStandaloneActorRelocationStagingOwner.Request request,
-                            List<ZLinkSerialExecutionQueue.QueuedRecord> records,
+                            List<ZLinkQueuedWireRecord> records,
                             BiFunction<
-                                            ZLinkSerialExecutionQueue.QueuedRecord,
+                                            ZLinkQueuedWireRecord,
                                             CompletableFuture<Void>,
                                             Supplier<CompletionStage<Void>>>
                                     replay) {
@@ -203,9 +209,10 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                 };
         var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend);
         var id = UUID.randomUUID();
-        byte[] root =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
-                        id, "actor-a", 7, 11, true, new byte[] {4, 5}, List.of());
+        var root =
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                id, "actor-a", 7, 11, true, new byte[] {4, 5}, List.of()));
         var staged = owner.stage(request(id, true), root).toCompletableFuture().join();
         var observed = new AtomicReference<Throwable>();
         owner.acceptIngress(
@@ -261,9 +268,16 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         var admission = new ZLinkActivationAdmission(1);
         var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend, admission);
         var relocationId = UUID.randomUUID();
-        byte[] root =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
-                        relocationId, "actor-a", 7, 11, true, new byte[] {4, 5}, List.of());
+        var root =
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                relocationId,
+                                "actor-a",
+                                7,
+                                11,
+                                true,
+                                new byte[] {4, 5},
+                                List.of()));
         var result = owner.stage(request(relocationId, true), root).toCompletableFuture();
         assertEquals(List.of("prepare", "discard"), backend.operations);
         assertFalse(
@@ -280,9 +294,16 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
     void successfulDiscardCompletesHeldIngressObligations() {
         var owner = new ZLinkStandaloneActorRelocationStagingOwner(new FakeBackend());
         UUID relocationId = UUID.randomUUID();
-        byte[] root =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
-                        relocationId, "actor-a", 7, 11, true, new byte[] {4, 5}, List.of());
+        var root =
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                relocationId,
+                                "actor-a",
+                                7,
+                                11,
+                                true,
+                                new byte[] {4, 5},
+                                List.of()));
         var staged = owner.stage(request(relocationId, true), root).toCompletableFuture().join();
         assertTrue(
                 owner.acceptIngress(
@@ -291,7 +312,10 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                                 "actor-a", 1, "actor.request", Map.of(), new byte[] {1}),
                         null,
                         ignored -> {}));
-        owner.stageRelayedRecord(staged, new byte[] {2}).toCompletableFuture().join();
+        owner.stageRelayedRecord(
+                        staged, ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {2}))
+                .toCompletableFuture()
+                .join();
         var pending = staged.pendingDrainWork();
         assertEquals(2, pending.size());
         assertThrows(UnsupportedOperationException.class, pending::clear);
@@ -308,9 +332,16 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         backend.discardResult = CompletableFuture.failedFuture(failure);
         var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend);
         UUID relocationId = UUID.randomUUID();
-        byte[] root =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
-                        relocationId, "actor-a", 7, 11, true, new byte[] {4, 5}, List.of());
+        var root =
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                relocationId,
+                                "actor-a",
+                                7,
+                                11,
+                                true,
+                                new byte[] {4, 5},
+                                List.of()));
         var staged = owner.stage(request(relocationId, true), root).toCompletableFuture().join();
         assertTrue(
                 owner.acceptIngress(
@@ -319,7 +350,10 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                                 "actor-a", 1, "actor.request", Map.of(), new byte[] {1}),
                         null,
                         ignored -> {}));
-        owner.stageRelayedRecord(staged, new byte[] {2}).toCompletableFuture().join();
+        owner.stageRelayedRecord(
+                        staged, ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {2}))
+                .toCompletableFuture()
+                .join();
         assertEquals(
                 List.of(
                         new AsyncDrainProbe.Pending(
@@ -361,9 +395,9 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                     public CompletionStage<List<CompletableFuture<Void>>> admitBacklogPrefix(
                             Object actor,
                             ZLinkStandaloneActorRelocationStagingOwner.Request request,
-                            List<ZLinkSerialExecutionQueue.QueuedRecord> records,
+                            List<ZLinkQueuedWireRecord> records,
                             BiFunction<
-                                            ZLinkSerialExecutionQueue.QueuedRecord,
+                                            ZLinkQueuedWireRecord,
                                             CompletableFuture<Void>,
                                             Supplier<CompletionStage<Void>>>
                                     replay) {
@@ -391,18 +425,19 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                 };
         var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend);
         var id = UUID.randomUUID();
-        byte[] saved =
+        WireRecord saved =
                 ZLinkAcceptedJournalTestRecords.actor(
                         "actor-a", 1, "actor.request", Map.of(), new byte[] {1});
-        byte[] root =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
-                        id,
-                        "actor-a",
-                        7,
-                        11,
-                        true,
-                        new byte[] {4, 5},
-                        List.of(new ZLinkSerialExecutionQueue.QueuedRecord(1, saved)));
+        var root =
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                id,
+                                "actor-a",
+                                7,
+                                11,
+                                true,
+                                new byte[] {4, 5},
+                                List.of(new ZLinkQueuedWireRecord(1, saved))));
         var staged = owner.stage(request(id, true), root).toCompletableFuture().join();
         owner.stageRelayedRecord(
                         staged,
@@ -462,9 +497,16 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         backend.replayFailuresRemaining = 1;
         var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend);
         UUID relocationId = UUID.randomUUID();
-        byte[] root =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
-                        relocationId, "actor-a", 7, 11, true, new byte[] {4, 5}, List.of());
+        var root =
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                relocationId,
+                                "actor-a",
+                                7,
+                                11,
+                                true,
+                                new byte[] {4, 5},
+                                List.of()));
         var staged = owner.stage(request(relocationId, true), root).toCompletableFuture().join();
         AtomicReference<Throwable> firstFailure = new AtomicReference<>();
         assertTrue(
@@ -503,9 +545,16 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         backend.replayFailuresRemaining = 1;
         var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend);
         UUID relocationId = UUID.randomUUID();
-        byte[] root =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
-                        relocationId, "actor-a", 7, 11, true, new byte[] {4, 5}, List.of());
+        var root =
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                relocationId,
+                                "actor-a",
+                                7,
+                                11,
+                                true,
+                                new byte[] {4, 5},
+                                List.of()));
         var staged = owner.stage(request(relocationId, true), root).toCompletableFuture().join();
         AtomicReference<Throwable> firstFailure = new AtomicReference<>();
         assertTrue(
@@ -544,9 +593,16 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         backend.rejectAdmissionsRemaining = 1;
         var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend);
         UUID relocationId = UUID.randomUUID();
-        byte[] root =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
-                        relocationId, "actor-a", 7, 11, true, new byte[] {4, 5}, List.of());
+        var root =
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                relocationId,
+                                "actor-a",
+                                7,
+                                11,
+                                true,
+                                new byte[] {4, 5},
+                                List.of()));
         var staged = owner.stage(request(relocationId, true), root).toCompletableFuture().join();
         AtomicReference<Throwable> rejected = new AtomicReference<>();
         assertTrue(
@@ -584,9 +640,16 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend);
         UUID relocationId = UUID.randomUUID();
         var request = request(relocationId, true);
-        byte[] root =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
-                        relocationId, "actor-a", 7, 11, true, new byte[] {4, 5}, List.of());
+        var root =
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                relocationId,
+                                "actor-a",
+                                7,
+                                11,
+                                true,
+                                new byte[] {4, 5},
+                                List.of()));
 
         var staged = owner.stage(request, root).toCompletableFuture().join();
 
@@ -612,9 +675,16 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         var admission = new ZLinkActivationAdmission(1);
         var owner = new ZLinkStandaloneActorRelocationStagingOwner(new FakeBackend(), admission);
         UUID relocationId = UUID.randomUUID();
-        byte[] root =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
-                        relocationId, "actor-a", 7, 11, true, new byte[] {4, 5}, List.of());
+        var root =
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                relocationId,
+                                "actor-a",
+                                7,
+                                11,
+                                true,
+                                new byte[] {4, 5},
+                                List.of()));
 
         // MeshNode §5.1: the Restore holds one admission from reception to target commit.
         var staged = owner.stage(request(relocationId, true), root).toCompletableFuture().join();
@@ -644,12 +714,18 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         FakeBackend backend = new FakeBackend();
         var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend);
         UUID relocationId = UUID.randomUUID();
-        byte[] root =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
-                        relocationId, "actor-a", 7, 11, false, new byte[0], List.of());
+        var root =
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                relocationId, "actor-a", 7, 11, false, new byte[0], List.of()));
         var staged = owner.stage(request(relocationId, false), root).toCompletableFuture().join();
         AtomicReference<Throwable> stagedFailure = new AtomicReference<>();
-        assertTrue(owner.acceptIngress(staged, new byte[] {1}, null, stagedFailure::set));
+        assertTrue(
+                owner.acceptIngress(
+                        staged,
+                        ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {1}),
+                        null,
+                        stagedFailure::set));
 
         owner.discard(staged).toCompletableFuture().join();
 
@@ -658,7 +734,12 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         assertInstanceOf(IllegalStateException.class, stagedFailure.get());
         assertThrows(
                 IllegalStateException.class,
-                () -> owner.acceptIngress(staged, new byte[] {2}, null, ignored -> {}));
+                () ->
+                        owner.acceptIngress(
+                                staged,
+                                ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {2}),
+                                null,
+                                ignored -> {}));
         assertThrows(
                 IllegalStateException.class,
                 () -> owner.closeDurableBacklog(staged, root, actorReplayer(owner, staged)));
@@ -669,9 +750,16 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         FakeBackend backend = new FakeBackend();
         var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend);
         UUID relocationId = UUID.randomUUID();
-        byte[] root =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
-                        relocationId, "actor-a", 7, 11, true, new byte[] {4, 5}, List.of());
+        var root =
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                relocationId,
+                                "actor-a",
+                                7,
+                                11,
+                                true,
+                                new byte[] {4, 5},
+                                List.of()));
         var staged = owner.stage(request(relocationId, true), root).toCompletableFuture().join();
 
         var backlog = owner.closeDurableBacklog(staged, root, actorReplayer(owner, staged));
@@ -694,18 +782,19 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         backend.replayReply = Optional.of(new byte[] {9, 8});
         var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend);
         UUID relocationId = UUID.randomUUID();
-        byte[] accepted =
+        WireRecord accepted =
                 ZLinkAcceptedJournalTestRecords.actor(
                         "actor-a", 23, "actor.request", Map.of("trace", "a"), new byte[] {1, 2});
-        byte[] root =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
-                        relocationId,
-                        "actor-a",
-                        7,
-                        11,
-                        true,
-                        new byte[] {4, 5},
-                        List.of(new ZLinkSerialExecutionQueue.QueuedRecord(5, accepted)));
+        var root =
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                relocationId,
+                                "actor-a",
+                                7,
+                                11,
+                                true,
+                                new byte[] {4, 5},
+                                List.of(new ZLinkQueuedWireRecord(5, accepted))));
         var staged = owner.stage(request(relocationId, true), root).toCompletableFuture().join();
         AtomicReference<ZLinkActorAcceptedJournal.Record> relayed = new AtomicReference<>();
 
@@ -770,19 +859,21 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         var staged =
                 owner.stage(
                                 request(relocationId, true),
-                                ZLinkCanonicalActorRelocationEnvelope.encode(
-                                        relocationId,
-                                        "actor-a",
-                                        7,
-                                        11,
-                                        true,
-                                        new byte[] {4, 5},
-                                        List.of()))
+                                decode(
+                                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                                relocationId,
+                                                "actor-a",
+                                                7,
+                                                11,
+                                                true,
+                                                new byte[] {4, 5},
+                                                List.of())))
                         .toCompletableFuture()
                         .join();
-        byte[] changed =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
-                        relocationId, "actor-a", 7, 11, true, new byte[] {9}, List.of());
+        var changed =
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                relocationId, "actor-a", 7, 11, true, new byte[] {9}, List.of()));
 
         assertThrows(
                 IllegalArgumentException.class,
@@ -795,9 +886,10 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         FakeBackend backend = new FakeBackend();
         var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend);
         UUID relocationId = UUID.randomUUID();
-        byte[] root =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
-                        relocationId, "actor-a", 8, 11, false, new byte[0], List.of());
+        var root =
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                relocationId, "actor-a", 8, 11, false, new byte[0], List.of()));
 
         assertThrows(
                 IllegalArgumentException.class,
@@ -813,8 +905,9 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend);
         UUID id = UUID.randomUUID();
         var root =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
-                        id, "actor-a", 7, 11, true, new byte[] {4, 5}, List.of());
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                id, "actor-a", 7, 11, true, new byte[] {4, 5}, List.of()));
         var staged = owner.stage(request(id, true), root).toCompletableFuture().join();
         if (nonempty)
             assertTrue(
@@ -853,7 +946,12 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                 backend.prepare(request, new byte[0], () -> false).toCompletableFuture().join();
         assertNotSame(first, second);
         var calls = new ArrayList<String>();
-        var records = List.of(new ZLinkSerialExecutionQueue.QueuedRecord(1, new byte[] {1}));
+        var records =
+                List.of(
+                        new ZLinkQueuedWireRecord(
+                                1,
+                                ZLinkCanonicalRelocationProtocolTest.opaqueJournal(
+                                        new byte[] {1})));
         var firstEntries =
                 backend.admitBacklogPrefix(
                                 first,
@@ -899,8 +997,10 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         var failed =
                 helper.admit(
                                 List.of(
-                                        new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                1, new byte[] {1})),
+                                        new ZLinkQueuedWireRecord(
+                                                1,
+                                                ZLinkCanonicalRelocationProtocolTest.opaqueJournal(
+                                                        new byte[] {1}))),
                                 (record, terminal) -> {
                                     throw original;
                                 })
@@ -945,7 +1045,7 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                         OptionalLong.of(1),
                         new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null));
         var events = new ArrayList<Integer>();
-        var captured = new AtomicReference<ZLinkSerialExecutionQueue.RelocationSeal>();
+        var captured = new AtomicReference<ZLinkQueuedWireRecord.Seal>();
         var p1Terminal = new CompletableFuture<Optional<LocalActorReply>>();
         var qAdmission = new AtomicReference<CompletableFuture<Void>>();
         var backend =
@@ -954,9 +1054,9 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                     public CompletionStage<List<CompletableFuture<Void>>> admitBacklogPrefix(
                             Object actor,
                             ZLinkStandaloneActorRelocationStagingOwner.Request request,
-                            List<ZLinkSerialExecutionQueue.QueuedRecord> records,
+                            List<ZLinkQueuedWireRecord> records,
                             BiFunction<
-                                            ZLinkSerialExecutionQueue.QueuedRecord,
+                                            ZLinkQueuedWireRecord,
                                             CompletableFuture<Void>,
                                             Supplier<CompletionStage<Void>>>
                                     replay) {
@@ -979,8 +1079,9 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                                                                                 ZLinkApplicationJobContext
                                                                                         .enter(
                                                                                                 permit)) {
-                                                                            return serial
+                                                                            return ZLinkSpotCloseCallAccess
                                                                                     .enqueueRelocatable(
+                                                                                            serial,
                                                                                             ZLinkAcceptedJournalTestRecords
                                                                                                     .actor(
                                                                                                             "actor-a",
@@ -1028,7 +1129,8 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                         events.add(id);
                         if (id == 1) {
                             captured.set(
-                                    serial.trySealRelocation(
+                                    ZLinkSpotCloseCallAccess.trySealActiveRelocation(
+                                                    serial,
                                                     serial.captureActiveTurnSealHandle()
                                                             .orElseThrow())
                                             .toCompletableFuture()
@@ -1042,8 +1144,9 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend);
         UUID id = UUID.randomUUID();
         var root =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
-                        id, "actor-a", 7, 11, true, new byte[] {4, 5}, List.of());
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                id, "actor-a", 7, 11, true, new byte[] {4, 5}, List.of()));
         var staged = owner.stage(request(id, true), root).toCompletableFuture().join();
         for (int value : List.of(1, 2)) {
             assertTrue(
@@ -1086,7 +1189,10 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
             p1Terminal.complete(Optional.empty());
             executor.drain();
             if (captured.get() != null)
-                assertTrue(serial.abortRelocation(captured.get()).toCompletableFuture().join());
+                assertTrue(
+                        ZLinkSpotCloseCallAccess.abortRelocation(serial, captured.get())
+                                .toCompletableFuture()
+                                .join());
             executor.drain();
             finished.join();
             if (qAdmission.get() != null) qAdmission.get().join();
@@ -1158,9 +1264,9 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         public CompletionStage<List<CompletableFuture<Void>>> admitBacklogPrefix(
                 Object actor,
                 ZLinkStandaloneActorRelocationStagingOwner.Request request,
-                List<ZLinkSerialExecutionQueue.QueuedRecord> records,
+                List<ZLinkQueuedWireRecord> records,
                 BiFunction<
-                                ZLinkSerialExecutionQueue.QueuedRecord,
+                                ZLinkQueuedWireRecord,
                                 CompletableFuture<Void>,
                                 Supplier<CompletionStage<Void>>>
                         replay) {

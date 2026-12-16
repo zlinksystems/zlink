@@ -1,6 +1,6 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Execution;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Locations;
 
@@ -297,9 +297,9 @@ internal static class ZLinkSpotHandleRequestExecution
 {
     internal static bool IsInstanceAuthorityRefusal(ZLinkFrameworkException error) =>
         error.FrameworkFailureCode
-            is (int)ServiceWireConstants.FrameworkErrorCode.SpotMoving
-                or (int)ServiceWireConstants.FrameworkErrorCode.ActorLocationStale
-                or (int)ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale;
+            is (int)Pb.FrameworkErrorCode.SpotMoving
+                or (int)Pb.FrameworkErrorCode.ActorLocationStale
+                or (int)Pb.FrameworkErrorCode.SpotGenerationStale;
 
     internal static async ValueTask<T> ExecuteAsync<T>(
         ZLinkResolvedSpotHandle handle,
@@ -332,8 +332,7 @@ internal static class ZLinkSpotHandleRequestExecution
     internal static bool IsStaleRoute(ZLinkFrameworkException error) =>
         (
             error.Kind is ZLinkFrameworkErrorKind.NotFound or ZLinkFrameworkErrorKind.Unavailable
-            || error.FrameworkFailureCode
-                == (int)ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale
+            || error.FrameworkFailureCode == (int)Pb.FrameworkErrorCode.SpotGenerationStale
         )
         && error.Origin != ZLinkErrorOrigin.Application;
 }

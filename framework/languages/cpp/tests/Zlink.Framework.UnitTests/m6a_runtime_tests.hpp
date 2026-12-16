@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include <service_wire_constants.hpp>
+#include "runtime/mesh/service_topology_registry.hpp"
 #include <string_view>
 #include <zlink/framework/contracts/dispatch/execution.hpp>
 
@@ -39,7 +39,7 @@ void verify_raw_admission_rejects_lifecycle_mismatch ();
 void verify_object_client_connection_requirement ();
 void verify_manual_object_client_pair_ends_not_required ();
 void verify_signed_weight_contract ();
-void verify_durable_attempt_waits_for_admit (protocol::command kind);
+void verify_durable_attempt_waits_for_admit (protocol::service_command_t kind);
 void verify_topology_ready_is_remote_admit_on_current_route ();
 void verify_application_ingress_after_local_admit ();
 void verify_unadmitted_route (bool repeat_hello);

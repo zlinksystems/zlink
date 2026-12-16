@@ -25,7 +25,7 @@ final class ZLinkBoundSessionPushGolden {
     }
 
     static List<Head> malformed() {
-        return entries("malformed");
+        return entries("reject");
     }
 
     private static List<Head> entries(String category) {
@@ -34,7 +34,11 @@ final class ZLinkBoundSessionPushGolden {
                         entry ->
                                 new Head(
                                         entry.required("name").asText(),
-                                        HexFormat.of().parseHex(entry.required("hex").asText())))
+                                        HexFormat.of()
+                                                .parseHex(
+                                                        entry.required("framesHex")
+                                                                .required(0)
+                                                                .asText())))
                 .toList();
     }
 
@@ -42,7 +46,7 @@ final class ZLinkBoundSessionPushGolden {
         try {
             return new ObjectMapper()
                     .readTree(
-                            Files.readString(ZLinkWireFiles.golden("bound-session-send-v1.json")));
+                            Files.readString(ZLinkWireFiles.golden("bound-session-send-v2.json")));
         } catch (IOException failure) {
             throw new AssertionError(failure);
         }

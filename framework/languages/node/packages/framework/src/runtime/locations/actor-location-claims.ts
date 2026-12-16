@@ -241,7 +241,7 @@ export class ZLinkActorLocationClaims {
     }
     const identity = decodeActorAuthorityIdentity(current.payload, current.objectGeneration);
     if (
-      identity?.state !== 'ready' ||
+      identity.state !== 'ready' ||
       identity.actorType !== actorType ||
       identity.ownerNodeGeneration !== ownerNodeGeneration ||
       identity.owner.ownerId !== owner.ownerId ||
@@ -298,7 +298,7 @@ export class ZLinkActorLocationClaims {
     }
     const identity = decodeActorAuthorityIdentity(current.payload, current.objectGeneration);
     if (
-      identity?.state !== 'ready' ||
+      identity.state !== 'ready' ||
       identity.actor.actorId !== actorRef.actorId ||
       current.relocation !== undefined
     ) {
@@ -379,7 +379,6 @@ export class ZLinkActorLocationClaims {
     if (tracked !== undefined) tracked.authority = authority;
     else {
       const identity = decodeActorAuthorityIdentity(authority.payload, authority.objectGeneration);
-      if (identity === undefined) return;
       this.actors.set(
         ZLinkLocationKeyCodec.encodeActorKey({ meshName: this.entryMeshName, actorId }),
         {

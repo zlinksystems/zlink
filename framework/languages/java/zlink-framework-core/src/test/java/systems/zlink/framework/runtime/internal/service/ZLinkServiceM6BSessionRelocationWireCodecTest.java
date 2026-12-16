@@ -23,8 +23,9 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SessionRelocationRouteAction;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SessionRelocationSeal;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SessionRelocationSealed;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -41,28 +42,38 @@ final class ZLinkServiceM6BSessionRelocationWireCodecTest {
 
     @Test
     void bindingAbsentIsAValidWireAndRuntimeResult() throws Exception {
-        var context = new ServiceWireCodec.DecoderContext(null, null, null, null, null);
         for (String name : List.of("sessionRelocationSealed", "sessionRelocationBindingAbsent")) {
             byte[] input = golden(name);
-            var generated =
-                    (ServiceWireCodec.SessionRelocationSealedCommand)
-                            ServiceWireCodec.decodeCommand(List.of(input), context);
+            var decoded = ZLinkControlWireTestDecoder.decodeSessionRelocationSealed(codec, input);
             assertEquals(
                     name.equals("sessionRelocationSealed")
-                            ? ServiceWireCodec.SessionSealResult.SEALED
-                            : ServiceWireCodec.SessionSealResult.BINDING_ABSENT,
-                    generated.sealResult());
-            assertArrayEquals(input, ServiceWireCodec.encodeCommand(generated, context));
+                            ? ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED
+                            : ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT,
+                    decoded.result());
+            assertArrayEquals(input, codec.encodeSessionRelocationSealed(decoded));
         }
         JsonNode fixture = new ObjectMapper().readTree(Files.readString(sharedFixture()));
-        for (JsonNode entry : fixture.path("malformed")) {
-            byte[] input = HexFormat.of().parseHex(entry.path("hex").asText());
+        for (JsonNode entry : fixture.path("reject")) {
+            byte[] input = HexFormat.of().parseHex(entry.path("framesHex").get(0).asText());
             assertThrows(
-                    Exception.class, () -> ServiceWireCodec.decodeCommand(List.of(input), context));
+                    ZLinkServiceWireException.class,
+                    () -> ZLinkControlWireTestDecoder.decodeSessionRelocationSealed(codec, input));
         }
+        var sealed =
+                zlink.framework.service.v1.ServiceWireV1.ServiceRecord.parseFrom(
+                        golden("sessionRelocationSealed"))
+                        .toBuilder();
+        sealed.getSessionRelocationSealedBuilder().setSealResultValue(0);
+        assertThrows(
+                ZLinkServiceWireException.class,
+                () ->
+                        ZLinkControlWireTestDecoder.decodeSessionRelocationSealed(
+                                codec, sealed.build().toByteArray()));
         byte[] bytes = golden("sessionRelocationBindingAbsent");
-        var absent = codec.decodeSessionRelocationSealed(bytes);
-        assertEquals(ServiceWirePilotCodec.SessionSealResult.BINDING_ABSENT, absent.result());
+        var absent = ZLinkControlWireTestDecoder.decodeSessionRelocationSealed(codec, bytes);
+        assertEquals(
+                ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT,
+                absent.result());
         assertFalse(absent.sealed());
         assertArrayEquals(bytes, codec.encodeSessionRelocationSealed(absent));
     }
@@ -71,7 +82,9 @@ final class ZLinkServiceM6BSessionRelocationWireCodecTest {
     void commands42And43MatchTheExactSharedShape() throws Exception {
         SessionRelocationSeal seal = seal();
         assertEquals(
-                seal, codec.decodeSessionRelocationSeal(codec.encodeSessionRelocationSeal(seal)));
+                seal,
+                ZLinkControlWireTestDecoder.decodeSessionRelocationSeal(
+                        codec, codec.encodeSessionRelocationSeal(seal)));
         assertArrayEquals(golden("sessionRelocationSeal"), codec.encodeSessionRelocationSeal(seal));
 
         SessionRelocationSealed sealed =
@@ -80,10 +93,11 @@ final class ZLinkServiceM6BSessionRelocationWireCodecTest {
                         seal.coordinator(),
                         seal.actor(),
                         seal.session(),
-                        ServiceWirePilotCodec.SessionSealResult.SEALED);
+                        ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED);
         assertEquals(
                 sealed,
-                codec.decodeSessionRelocationSealed(codec.encodeSessionRelocationSealed(sealed)));
+                ZLinkControlWireTestDecoder.decodeSessionRelocationSealed(
+                        codec, codec.encodeSessionRelocationSealed(sealed)));
         assertArrayEquals(
                 golden("sessionRelocationSealed"), codec.encodeSessionRelocationSealed(sealed));
         assertTrue(sealed.echoes(seal));
@@ -93,7 +107,7 @@ final class ZLinkServiceM6BSessionRelocationWireCodecTest {
                                 seal.coordinator(),
                                 seal.actor(),
                                 new SessionOwnerFence(SOURCE, 2, "session-owner", 8, SESSION, 7),
-                                ServiceWirePilotCodec.SessionSealResult.SEALED)
+                                ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED)
                         .echoes(seal));
     }
 
@@ -102,14 +116,16 @@ final class ZLinkServiceM6BSessionRelocationWireCodecTest {
         SessionRelocationRoute commit = commit();
         assertEquals(
                 commit,
-                codec.decodeSessionRelocationRoute(codec.encodeSessionRelocationRoute(commit)));
+                ZLinkControlWireTestDecoder.decodeSessionRelocationRoute(
+                        codec, codec.encodeSessionRelocationRoute(commit)));
         assertArrayEquals(
                 golden("sessionRelocationRouteCommit"), codec.encodeSessionRelocationRoute(commit));
 
         SessionRelocationRoute abort = abort();
         assertEquals(
                 abort,
-                codec.decodeSessionRelocationRoute(codec.encodeSessionRelocationRoute(abort)));
+                ZLinkControlWireTestDecoder.decodeSessionRelocationRoute(
+                        codec, codec.encodeSessionRelocationRoute(abort)));
         assertArrayEquals(
                 golden("sessionRelocationRouteAbort"), codec.encodeSessionRelocationRoute(abort));
     }
@@ -123,18 +139,19 @@ final class ZLinkServiceM6BSessionRelocationWireCodecTest {
                                 coordinator(),
                                 actorRoute(),
                                 session(),
-                                ServiceWirePilotCodec.SessionSealResult.SEALED));
+                                ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED));
         assertThrows(
                 ZLinkServiceWireException.class,
                 () ->
-                        codec.decodeSessionRelocationSealed(
-                                Arrays.copyOf(sealed, sealed.length + Long.BYTES)));
+                        ZLinkControlWireTestDecoder.decodeSessionRelocationSealed(
+                                codec, Arrays.copyOf(sealed, sealed.length + Long.BYTES)));
 
-        byte[] retiredCommand45 = codec.encodeSessionRelocationRoute(commit());
-        retiredCommand45[3] = 45;
+        byte[] retiredCommand45 = {(byte) 0xea, 0x02, 0x00};
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.decodeSessionRelocationRoute(retiredCommand45));
+                () ->
+                        ZLinkControlWireTestDecoder.decodeSessionRelocationRoute(
+                                codec, retiredCommand45));
     }
 
     @Test
@@ -248,13 +265,13 @@ final class ZLinkServiceM6BSessionRelocationWireCodecTest {
         JsonNode fixture = new ObjectMapper().readTree(Files.readString(sharedFixture()));
         for (JsonNode canonical : fixture.path("canonical")) {
             if (name.equals(canonical.path("name").asText())) {
-                return HexFormat.of().parseHex(canonical.path("hex").asText());
+                return HexFormat.of().parseHex(canonical.path("framesHex").get(0).asText());
             }
         }
         throw new AssertionError("missing shared canonical frame: " + name);
     }
 
     private static Path sharedFixture() {
-        return ZLinkWireFiles.golden("session-relocation-barrier-v1.json");
+        return ZLinkWireFiles.golden("session-relocation-barrier-v2.json");
     }
 }

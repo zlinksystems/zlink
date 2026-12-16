@@ -403,7 +403,7 @@ TEST (ServiceTopologyPreparedFacts, PublishesChangesBeforeNotification)
     remote.channels.front ().weight = 50;
     ASSERT_EQ (mesh::peer_admission_result_t::admitted,
                topology.admit (remote, {1}, mesh::service_liveness_registry_t::clock_t::now (),
-                               protocol::command::update));
+                               protocol::service_command_t::kUpdate));
     ASSERT_TRUE (notified_peer);
     EXPECT_EQ (remote, notified_peer->descriptor);
     EXPECT_GT (notified_peer->admission_epoch, retained->admission_epoch);
@@ -463,7 +463,7 @@ TEST (ServiceTopologyPreparedFacts, ConcurrentReadsRetainCompleteDescriptors)
         remote.active_capacity_used = static_cast<std::uint32_t> (remote.descriptor_revision);
         EXPECT_EQ (mesh::peer_admission_result_t::admitted,
                    topology.admit (remote, {1}, mesh::service_liveness_registry_t::clock_t::now (),
-                                   protocol::command::update));
+                                   protocol::service_command_t::kUpdate));
     }
     writer_done.store (true);
     reader.join ();
@@ -795,8 +795,7 @@ TEST_P (ChannelMessageFlow, RouteMeshRequestAndSendRecordAllReceiverStages)
         return static_cast<bool> (claim);
     }));
     auto &received = *claim->records.front ();
-    auto parts = protocol::decode_application_parts (
-      protocol::decode_application_payload (protocol::message_bytes (received.parts ()[1]), true));
+    auto parts = protocol::decode_service_multipart (received.parts ()[1].copy ());
     runtime::messaging::message_parts_t encoded (std::move (parts));
     auto header = runtime::messaging::envelope_codec_t{}.decode_header (encoded, true).value ();
     header.kind = request ? runtime::messaging::message_kind_t::request

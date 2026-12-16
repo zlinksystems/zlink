@@ -446,9 +446,8 @@ void test_application_user_spot_aggregate_remote_production_path (test_context_t
     source_state->spot_state->lane
       .run_checked ([&] {
           const auto key = std::string ("production.aggregate.actor:") + joined_actor.key;
-          detail::record_actor_instance_index_unlocked (
-            *source_state->spot_state, application_actor_ref, application_actor.get ());
-          source_state->spot_state->actor_instances.emplace (key, application_actor);
+          source_state->spot_state->set_actor_instance (key, application_actor_ref,
+                                                        application_actor);
       })
       .get ();
     source_spots.record_actor_spot (application_actor_ref,

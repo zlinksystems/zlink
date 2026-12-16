@@ -6,6 +6,32 @@
 
 namespace zlink::framework::test
 {
+inline std::vector<zlink::message_t>
+stateful_route_frames (const std::variant<runtime::protocol::actor_message_header_t,
+                                          runtime::protocol::spot_message_header_t,
+                                          runtime::protocol::bound_session_send_t> &route,
+                       const runtime::protocol::application_payload_t &application)
+{
+    namespace wire = runtime::protocol;
+    auto body = wire::encode_service_payload_frame (application);
+    auto head = std::visit (
+      [&] (const auto &value) {
+          if constexpr (std::is_same_v<std::decay_t<decltype (value)>,
+                                       wire::actor_message_header_t>)
+              return wire::encode_route_mesh_actor (value, application, body.size ());
+          else if constexpr (std::is_same_v<std::decay_t<decltype (value)>,
+                                            wire::spot_message_header_t>)
+              return wire::encode_route_mesh_spot (value, application, body.size ());
+          else
+              return wire::encode_bound_session_service_send (value, application, body.size ());
+      },
+      route);
+    std::vector<zlink::message_t> frames;
+    frames.push_back (std::move (head));
+    frames.push_back (std::move (body));
+    return frames;
+}
+
 inline std::optional<runtime::stateful::retained_relocation_source_t>
 retained_ingress_snapshot (runtime::stateful::stateful_object_runtime_t &objects,
                            const runtime::stateful::object_ref_t &owner)

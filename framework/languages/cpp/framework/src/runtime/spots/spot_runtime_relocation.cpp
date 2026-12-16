@@ -69,8 +69,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
-
 namespace
 {
 using detail::actor_request_dedup_prefix;
@@ -141,7 +139,7 @@ deactivate_actor_location_async (std::weak_ptr<detail::spot_node_builder_state_t
         co_return;
     }
 
-    std::shared_ptr<service::mesh_node_t> native;
+    std::shared_ptr<runtime::host::mesh_node_t> native;
     std::optional<service_provider_t> services;
     if (!location.actor_ref) {
         co_return;
@@ -175,10 +173,7 @@ deactivate_actor_location_async (std::weak_ptr<detail::spot_node_builder_state_t
         state->actor_cleanups.insert_or_assign (
           key, detail::spot_node_builder_state_t::actor_cleanup_t{
                  actor.object_generation (), framework_error_kind_t::unavailable});
-        state->actor_instances.erase (key);
-        detail::erase_actor_instance_index_unlocked (
-          *state, ::zlink::framework::detail::actor_ref_access_t::actor_type (actor),
-          actor.actor_id ().value ());
+        state->erase_actor_instance (key);
         (void) state->dispatched_request_replies.erase_if ([&] (const auto &request_key) {
             return request_key.starts_with (actor_request_dedup_prefix (key));
         });
@@ -196,8 +191,8 @@ deactivate_actor_location_async (std::weak_ptr<detail::spot_node_builder_state_t
 struct actor_location_plan_t
 {
     runtime::location_lifecycle_t *lifecycle = nullptr;
-    std::shared_ptr<service::mesh_node_t> native_node;
-    std::shared_ptr<service::spot_t> native_spot;
+    std::shared_ptr<runtime::host::mesh_node_t> native_node;
+    std::shared_ptr<runtime::host::spot_t> native_spot;
     std::string mesh_name;
     node_rid_t context_node_rid;
     spot_id_t spot_id;

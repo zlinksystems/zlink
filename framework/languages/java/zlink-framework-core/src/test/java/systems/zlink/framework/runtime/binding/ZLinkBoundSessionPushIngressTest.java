@@ -23,12 +23,11 @@ import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
-import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.streams.ZLinkStreamBoundPushTestFixture;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
@@ -36,6 +35,9 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
+
+import java.nio.ByteBuffer;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -56,11 +58,11 @@ final class ZLinkBoundSessionPushIngressTest {
     @ParameterizedTest
     @ValueSource(ints = {-1, 0, 255})
     void canonicalHeadReachesTheSessionOwnerAndMatchesOutboundBytes(int channel) {
-        var head = goldenHead(channel);
+        var head = ZLinkBoundSessionPushGolden.canonical(goldenName(channel));
         try (var frame = streamFrame(false)) {
             var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(frame));
             var command =
-                    new ZLinkBoundSessionPushCodec.Header(
+                    new ZLinkServiceM6BWireCodec.BoundSessionSend(
                             new ZLinkServiceM6BWireCodec.ActorRouteFence(
                                     new ZLinkBackendActorRef(SOURCE, "actor-a", 1), 2, 3, 4),
                             5,
@@ -75,14 +77,22 @@ final class ZLinkBoundSessionPushIngressTest {
                                     deliveries.incrementAndGet();
                                     return CompletableFuture.completedFuture(true);
                                 });
-                        dispatch(node, head, List.of(frame));
+                        dispatch(node, multipartHead(head), List.of(frame));
                         assertEquals(1, deliveries.get());
                     });
-            var encoded = ZLinkBoundSessionPushCodec.encode(command, payload);
-            assertArrayEquals(head, encoded.getFirst());
-            assertArrayEquals(
-                    ZLinkServiceM6AWireCodec.encodeFrameworkMultipartFrame(List.of(frame)),
-                    encoded.getLast());
+            var record =
+                    ZLinkRouteMeshApplicationWire.boundSession(
+                            command.actor(),
+                            command.expectedBindingGeneration(),
+                            command.channel());
+            var golden = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head));
+            var wireHead = record.toBuilder();
+            wireHead.getBoundSessionSendBuilder()
+                    .setPayloadDescriptor(golden.getBoundSessionSend().getPayloadDescriptor());
+            assertArrayEquals(head, wireHead.build().toByteArray());
+            var encoded = ZLinkRouteMeshApplicationWire.bytes(record, List.of(frame));
+            assertArrayEquals(multipartHead(head), encoded.getFirst());
+            assertArrayEquals(payload.payload(), encoded.getLast());
         }
     }
 
@@ -90,7 +100,7 @@ final class ZLinkBoundSessionPushIngressTest {
     @org.junit.jupiter.params.provider.MethodSource("malformedGoldenHeads")
     void malformedGoldenHeadReportsOneProtocolError(String name, byte[] head) throws Exception {
         try (var frame = streamFrame(false)) {
-            assertOneProtocolError(head, List.of(frame));
+            assertOneProtocolError(asSentHead(head), List.of(frame));
         }
     }
 
@@ -327,13 +337,39 @@ final class ZLinkBoundSessionPushIngressTest {
     }
 
     private static byte[] goldenHead(int channel) {
-        return ZLinkBoundSessionPushGolden.canonical(
-                switch (channel) {
-                    case -1 -> "reliable";
-                    case 0 -> "unreliableChannel0";
-                    case 255 -> "unreliableChannel255";
-                    default -> throw new AssertionError("Unknown golden channel " + channel);
-                });
+        return multipartHead(ZLinkBoundSessionPushGolden.canonical(goldenName(channel)));
+    }
+
+    private static String goldenName(int channel) {
+        return switch (channel) {
+            case -1 -> "reliable";
+            case 0 -> "unreliableChannel0";
+            case 255 -> "unreliableChannel255";
+            default -> throw new AssertionError("Unknown golden channel " + channel);
+        };
+    }
+
+    // A reject head that is itself a canonical record differs from a sent one only by its
+    // golden payload descriptor; give it the multipart descriptor this test's STREAM payload
+    // uses, so the case fails for the field it names. Byte-level rejects (trailing bytes) stay
+    // as they are.
+    private static byte[] asSentHead(byte[] golden) {
+        ServiceRecord parsed;
+        try {
+            parsed = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(golden));
+        } catch (RuntimeException unparsable) {
+            return golden;
+        }
+        return java.util.Arrays.equals(parsed.toByteArray(), golden)
+                ? multipartHead(golden)
+                : golden;
+    }
+
+    private static byte[] multipartHead(byte[] golden) {
+        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(golden)).toBuilder();
+        record.getBoundSessionSendBuilder()
+                .setPayloadDescriptor(ZLinkServiceM6AWireCodec.multipartDescriptor());
+        return record.build().toByteArray();
     }
 
     private static Message streamFrame(boolean compressed) {
@@ -355,7 +391,7 @@ final class ZLinkBoundSessionPushIngressTest {
     private static void withNode(Consumer<ZLinkJavaRawMeshNode> test) {
         var local = descriptor(RoutingId.from("session-owner"));
         var topology = new ZLinkServiceTopologyRegistry(local);
-        topology.admit(descriptor(SOURCE), "0", ServiceWireConstants.COMMAND_HELLO);
+        topology.admit(descriptor(SOURCE), "0", ServiceRecord.HELLO_FIELD_NUMBER);
         try (var context = Zlink.createContext();
                 var port = new ZLinkJavaRawServicePort(context);
                 var node =
@@ -366,14 +402,16 @@ final class ZLinkBoundSessionPushIngressTest {
     }
 
     private static void dispatch(ZLinkJavaRawMeshNode node, byte[] head, List<Message> parts) {
-        try (var inbound =
-                new ZLinkJavaRawServicePort.Inbound(
+        var received =
+                new Received(
                         SOURCE,
-                        null,
-                        List.of(
-                                head,
-                                ZLinkServiceM6AWireCodec.encodeFrameworkMultipartFrame(parts)),
-                        new Received())) {
+                        new Message[] {
+                            Message.from(head),
+                            Message.from(
+                                    ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts)
+                                            .payload())
+                        });
+        try (var inbound = new ZLinkJavaRawServicePort.Inbound(SOURCE, null, received)) {
             node.dispatch(inbound);
         }
     }

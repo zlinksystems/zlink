@@ -1,6 +1,6 @@
 using System.Globalization;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 
 namespace Zlink.Framework.Runtime.Locations;
 
@@ -574,7 +574,7 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
             || descriptor.ActivationConcurrency.Active > descriptor.ActivationConcurrency.Limit
             || descriptor.ObjectCapabilities is null
             || descriptor.ObjectCapabilities.Count
-                > ServiceWireConstants.StatefulCapabilityVectorMaximumItems
+                > ServiceWireValidator.BOUNDS.statefulCapabilityVectorItemsMax
             || descriptor.ObjectRole != ZLinkMeshNodeObjectRole.Server
                 && descriptor.ObjectCapabilities.Count != 0
         )

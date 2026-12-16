@@ -68,7 +68,7 @@ Public exception은 재시도 여부를 제공하지 않는다. Application은 o
 | `ShuttingDown` | Runtime이 신규 admission을 받지 않는 상태다. 다른 serving instance를 사용해야 한다. |
 | `ProtocolError` | peer와 protocol 또는 reply 계약이 일치하는지 확인한다. |
 | `InvalidOperation` | 현재 object·session·runtime 상태에서는 요청한 operation이 허용되지 않는다. |
-| `DataLost` | 공개된 relocation payload를 찾을 수 없거나 검증에 실패했다. 이전 owner로 임의 rollback하지 않는다. |
+| `DataLost` | Framework가 저장한 기록(공개된 relocation payload, Location Store authority record)을 찾을 수 없거나 읽을 수 없거나 검증에 실패했다. 이전 owner로 임의 rollback하지 않는다. |
 | `InternalFailure` | 위 분류로 표현할 수 없는 Framework 실패다. Log와 trace의 correlation 정보로 원인을 확인한다. |
 
 Generation stale, object moving, worker queue 상태와 relocation 처리 단계는 Framework가 내부 처리를

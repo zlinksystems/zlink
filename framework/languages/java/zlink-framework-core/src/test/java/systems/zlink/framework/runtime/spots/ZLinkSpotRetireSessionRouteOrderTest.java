@@ -7,6 +7,7 @@ import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 
 import java.util.List;
@@ -103,7 +104,7 @@ final class ZLinkSpotRetireSessionRouteOrderTest {
                 "room",
                 false,
                 true,
-                new byte[] {1},
+                ZLinkRelocationStreamFixture.placeholder(),
                 List.of(
                         new ZLinkSpotRetireControl.ParticipantFence(
                                 ZLinkAuthorityKeyCodec.actor(FIRST_ACTOR_ID),

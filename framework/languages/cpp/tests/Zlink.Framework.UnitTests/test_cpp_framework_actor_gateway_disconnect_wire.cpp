@@ -57,12 +57,12 @@ int common_session_disconnect_uses_actor_packet_route ()
     factory.configure_instance = [] (void *, const actor_ref_t &, void *) {};
     node->actor_factories.emplace ("player", std::move (factory));
     const auto actor = test_actor_ref ("disconnect-node", "player", "player-one", 1);
-    node->actor_instances.emplace ("player:player-one", std::make_shared<int> (7));
+    node->lane
+      .run (
+        [&] { node->set_actor_instance ("player:player-one", actor, std::make_shared<int> (7)); })
+      .get ();
     node->actor_spot_ids.emplace ("player:player-one", spot->spot_id);
     node->actor_generations.emplace ("player:player-one", 1);
-    node->actor_types_by_id.emplace ("player-one", "player");
-    record_actor_instance_index_unlocked (*node, actor,
-                                          node->actor_instances.at ("player:player-one").get ());
     service_collection_t services;
     services.add_singleton<actor_gateway_runtime_t> ();
     auto provider = services.build_provider ();

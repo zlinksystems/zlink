@@ -5,6 +5,9 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.time.Instant;
 import java.util.List;
@@ -57,22 +60,21 @@ public class ZLinkServiceRequestProgress {
     public ZLinkBackendReceived receiveInstance(
             RoutingId source,
             ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             InstanceReply reply,
             String contentType) {
-        return receiveInstance(
-                source, header, metadata, parts, reply, contentType, () -> new byte[0], 0);
+        return receiveInstance(source, header, metadata, parts, reply, contentType, null, 0);
     }
 
     public ZLinkBackendReceived receiveInstance(
             RoutingId source,
             ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             InstanceReply reply,
             String contentType,
-            Supplier<byte[]> acceptedRecord,
+            Supplier<WireRecord> acceptedRecord,
             int acceptedRecordSize) {
         return ZLinkBackendReceived.lazyJournal(
                 ZLinkBackendRequestResult.OK,
@@ -195,11 +197,11 @@ public class ZLinkServiceRequestProgress {
         public ZLinkBackendReceived receiveInstance(
                 RoutingId source,
                 ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
-                byte[] metadata,
+                MetadataFrame metadata,
                 List<Message> parts,
                 InstanceReply reply,
                 String contentType,
-                Supplier<byte[]> acceptedRecord,
+                Supplier<WireRecord> acceptedRecord,
                 int acceptedRecordSize) {
             return new ObservedInstance(
                     source,
@@ -303,11 +305,11 @@ public class ZLinkServiceRequestProgress {
         private ObservedInstance(
                 RoutingId source,
                 ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
-                byte[] metadata,
+                MetadataFrame metadata,
                 List<Message> parts,
                 InstanceReply reply,
                 String contentType,
-                Supplier<byte[]> acceptedRecord,
+                Supplier<WireRecord> acceptedRecord,
                 int acceptedRecordSize,
                 Recording progress) {
             super(

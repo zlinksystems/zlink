@@ -190,8 +190,8 @@ public sealed partial class EntrySpotActorDispatchTests
 
         var notice = SourceNotice() with
         {
-            ActorRef = new(new(sourceRef.ActorId), new(sourceRef.Generation)),
-            PreviousMembership = new(new(new(activation.SpotId), new(activation.ObjectGeneration))),
+            ActorRef = (sourceRef.ActorId, sourceRef.Generation),
+            PreviousMembership = (activation.SpotId, activation.ObjectGeneration),
             Actor = actor,
             UserSpot = activation,
         };

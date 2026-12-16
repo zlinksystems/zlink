@@ -1,21 +1,24 @@
 using System.Diagnostics.Metrics;
 using System.Text.Json;
+using Google.Protobuf;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests;
 
 /// <summary>
 /// The shared golden vectors for boundSessionSend(36)
-/// (golden/bound-session-send-v1.json) injected into a managed mesh node's
+/// (golden/bound-session-send-v2.json) injected into a managed mesh node's
 /// ingress: a canonical head is application traffic, a malformed head is a
-/// protocol error (06-wire-protocol record 36, flags 0x10 + channel u8).
+/// protocol error (06-wire-protocol record 36 with an optional channel).
 /// </summary>
 public sealed partial class BoundSessionSendIngressTests
 {
     public static TheoryData<string> CanonicalNames() => Names("canonical");
 
-    public static TheoryData<string> MalformedNames() => Names("malformed");
+    public static TheoryData<string> MalformedNames() => Names("reject");
 
     [Theory]
     [MemberData(nameof(CanonicalNames))]
@@ -26,7 +29,7 @@ public sealed partial class BoundSessionSendIngressTests
         await using var fixture = await RawIngressFixture.StartAsync();
         var received = new TaskCompletionSource<(
             RoutingId Source,
-            ServiceWireCodec.BoundSessionSend36 Record,
+            Pb.BoundSessionSend Record,
             byte[] Frame
         )>(TaskCreationOptions.RunContinuationsAsynchronously);
         fixture.OnBoundSessionSend(
@@ -43,31 +46,19 @@ public sealed partial class BoundSessionSendIngressTests
 
         Assert.Equal(fixture.RawRid, source);
         Assert.Equal(SampleStreamFrame, frame);
-        var decoded = GoldenDecoded(name);
+        Assert.Equal("actor-a", record.Actor.ActorId);
+        Assert.Equal(1UL, record.Actor.ActorObjectGeneration);
+        Assert.Equal(5UL, record.ExpectedBindingGeneration);
+        byte? expectedChannel = name switch
+        {
+            "reliable" => (byte?)null,
+            "unreliableChannel0" => 0,
+            "unreliableChannel255" => byte.MaxValue,
+            _ => throw new InvalidOperationException($"Unexpected golden vector '{name}'."),
+        };
         Assert.Equal(
-            decoded.GetProperty("actor").GetProperty("actor").GetProperty("actorId").GetString(),
-            record.Actor.Actor.ActorId.Value
-        );
-        Assert.Equal(
-            ulong.Parse(
-                decoded
-                    .GetProperty("actor")
-                    .GetProperty("actor")
-                    .GetProperty("objectGeneration")
-                    .GetString()!
-            ),
-            record.Actor.Actor.ObjectGeneration.Value
-        );
-        Assert.Equal(
-            ulong.Parse(decoded.GetProperty("expectedBindingGeneration").GetString()!),
-            record.ExpectedBindingGeneration.Value
-        );
-        Assert.Equal(byte.Parse(decoded.GetProperty("flags").GetString()!), record.Flags);
-        Assert.Equal(
-            decoded.TryGetProperty("channel", out var channel)
-                ? byte.Parse(channel.GetString()!)
-                : (byte?)null,
-            record.Channel?.Value
+            expectedChannel,
+            record.HasChannel ? checked((byte)record.Channel) : (byte?)null
         );
         Assert.Equal(before, fixture.ProtocolErrors);
     }
@@ -79,7 +70,7 @@ public sealed partial class BoundSessionSendIngressTests
         await using var fixture = await RawIngressFixture.StartAsync();
         var before = fixture.ProtocolErrors;
 
-        await fixture.SendAsync(GoldenHead("malformed", name));
+        await fixture.SendAsync(GoldenHead("reject", name));
         await fixture.WaitProtocolErrorsAsync(before + 1);
 
         Assert.Equal(before + 1, fixture.ProtocolErrors);
@@ -124,29 +115,25 @@ public sealed partial class BoundSessionSendIngressTests
         Assert.Equal(1L, Volatile.Read(ref drops));
     }
 
-    private static System.Text.Json.JsonElement GoldenDecoded(string name)
+    internal static byte[] GoldenHead(string section, string name, bool frameworkPayload = true)
     {
         using var document = JsonDocument.Parse(
             File.ReadAllText(
-                Common.FrameworkTestEnvironment.GetWirePath("golden/bound-session-send-v1.json")
-            )
-        );
-        foreach (var vector in document.RootElement.GetProperty("canonical").EnumerateArray())
-            if (vector.GetProperty("name").GetString() == name)
-                return vector.GetProperty("decoded").Clone();
-        throw new InvalidOperationException($"Golden vector '{name}' is missing.");
-    }
-
-    internal static byte[] GoldenHead(string section, string name)
-    {
-        using var document = JsonDocument.Parse(
-            File.ReadAllText(
-                Common.FrameworkTestEnvironment.GetWirePath("golden/bound-session-send-v1.json")
+                Common.FrameworkTestEnvironment.GetWirePath("golden/bound-session-send-v2.json")
             )
         );
         foreach (var vector in document.RootElement.GetProperty(section).EnumerateArray())
-            if (vector.GetProperty("name").GetString() == name)
-                return Convert.FromHexString(vector.GetProperty("hex").GetString()!);
+        {
+            if (vector.GetProperty("name").GetString() != name)
+                continue;
+            var head = Convert.FromHexString(vector.GetProperty("framesHex")[0].GetString()!);
+            if (!frameworkPayload || section != "canonical")
+                return head;
+            var record = Pb.ServiceRecord.Parser.ParseFrom(head);
+            record.BoundSessionSend.PayloadDescriptor =
+                ZLinkServiceWireCodec.FrameworkMultipartDescriptor();
+            return record.ToByteArray();
+        }
         throw new InvalidOperationException($"Golden vector '{name}' is missing.");
     }
 
@@ -154,7 +141,7 @@ public sealed partial class BoundSessionSendIngressTests
     {
         using var document = JsonDocument.Parse(
             File.ReadAllText(
-                Common.FrameworkTestEnvironment.GetWirePath("golden/bound-session-send-v1.json")
+                Common.FrameworkTestEnvironment.GetWirePath("golden/bound-session-send-v2.json")
             )
         );
         var names = new TheoryData<string>();
@@ -192,7 +179,7 @@ public sealed partial class BoundSessionSendIngressTests
         internal RoutingId RawRid => _rawRid;
 
         internal void OnBoundSessionSend(
-            Func<RoutingId, ServiceWireCodec.BoundSessionSend36, byte[], ValueTask> handler
+            Func<RoutingId, Pb.BoundSessionSend, byte[], ValueTask> handler
         ) => _node.SetBoundSessionSendHandler(handler);
 
         internal ulong ProtocolErrors => _monitor.Status().ProtocolErrors;
@@ -212,17 +199,17 @@ public sealed partial class BoundSessionSendIngressTests
             var raw = context.CreateDealerSocket();
             var completion = new TestCompletionPollerDriver(raw);
             var id = Guid.NewGuid().ToString("N");
-            var rawRid = RoutingId.From($"bound-send-raw-{id}");
+            var rawRid = RoutingId.From("dst");
             raw.SetRoutingId(rawRid);
             raw.Connect(endpoint);
             var advertised = $"inproc://bound-send-raw-{id}";
             using (
                 var hello = Message.From(
                     ZLinkServiceWireCodec.EncodeRouteAdmission(
-                        ServiceWireConstants.Command.Hello,
+                        WireCommand.Hello,
                         "bound-send",
                         advertised,
-                        lifecycleGeneration: 11,
+                        lifecycleGeneration: 2,
                         descriptorRevision: 1,
                         new Dictionary<string, uint>(StringComparer.Ordinal),
                         objectRole: (byte)ZLinkMeshNodeObjectRole.Server
@@ -234,7 +221,7 @@ public sealed partial class BoundSessionSendIngressTests
                 raw,
                 "bound-send",
                 advertised,
-                lifecycleGeneration: 11
+                lifecycleGeneration: 2
             );
             // The raw side finished its handshake; the node must have admitted it too
             // before the node can send to it.
@@ -248,7 +235,7 @@ public sealed partial class BoundSessionSendIngressTests
         {
             using var wireHead = Message.From(head);
             using var payload = Message.From(
-                ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
+                ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
                     new ReadOnlyMemory<byte>[] { SampleStreamFrame }
                 )
             );

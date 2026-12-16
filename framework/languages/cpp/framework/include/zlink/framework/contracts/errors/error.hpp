@@ -224,6 +224,7 @@ inline framework_exception_t detail_with_failure_origin (framework_exception_t e
 namespace detail
 {
 
+// Uses the service wire failure code. Zero represents an absent code.
 inline framework_exception_t with_failure_code (framework_exception_t error,
                                                 std::uint32_t code) noexcept
 {

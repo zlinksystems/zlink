@@ -1,7 +1,7 @@
 using System.Buffers.Binary;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Actors;
 
@@ -103,7 +103,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                 != Convert.ToHexString(root.InventoryDigest.Span).ToLowerInvariant()
         )
             throw DataLost("Standalone Actor capture changed its sealed inventory digest.");
-        var relocation = record with { Phase = ServiceWireCodec.RelocationPhase.Captured };
+        var relocation = record with { Phase = Pb.RelocationPhase.Captured };
         return await StoreAsync(
                 participant.AuthorityKey,
                 preparing,
@@ -120,7 +120,9 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                     Matches(
                         current,
                         root.AggregateId,
-                        phase: (byte)ServiceWireCodec.RelocationPhase.Captured,
+                        phase: ZLinkServiceWireCodec.ToPersistedRelocationPhase(
+                            Pb.RelocationPhase.Captured
+                        ),
                         preparing,
                         target: null,
                         attempt: 0
@@ -169,11 +171,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
         if (relocation.Target == target)
             return ValueTask.FromResult(source);
 
-        var prepared = relocation with
-        {
-            Phase = ServiceWireCodec.RelocationPhase.Prepared,
-            Target = target,
-        };
+        var prepared = relocation with { Phase = Pb.RelocationPhase.Prepared, Target = target };
         return StoreAsync(
             envelope.Participants.Single().AuthorityKey,
             source,
@@ -266,7 +264,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
             throw DataLost("Target cutover changed its prepared attempt fence.");
         var state = projection.State with
         {
-            Phase = (byte)ZLinkStandaloneActorCanonicalPhase.Committed,
+            Phase = ZLinkServiceWireCodec.ToPersistedRelocationPhase(Pb.RelocationPhase.Committed),
             TargetAttemptGeneration = prepare.TargetAttemptGeneration,
             TargetNodeRid = prepare.Target.NodeRid.ToHex(),
             TargetNodeGeneration = prepare.Target.NodeGeneration,
@@ -432,7 +430,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
         CancellationToken cancellationToken
     )
     {
-        var prepared = captured.Relocation is { Phase: ServiceWireCodec.RelocationPhase.Prepared };
+        var prepared = captured.Relocation is { Phase: Pb.RelocationPhase.Prepared };
         var result = await store
             .CompareExchangeAuthorityAsync(
                 key,
@@ -448,7 +446,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                     Relocation = prepared
                         ? captured.Relocation! with
                         {
-                            Phase = ServiceWireCodec.RelocationPhase.Aborted,
+                            Phase = Pb.RelocationPhase.Aborted,
                         }
                         : null,
                 },
@@ -562,7 +560,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                     out var projection
                 )
                 || !SameRelocation(projection, relocationId)
-                || projection.Phase != (byte)ServiceWireCodec.RelocationPhase.Preparing
+                || projection.RuntimePhase != Pb.RelocationPhase.Preparing
             )
                 return found.Snapshot;
             if (
@@ -648,11 +646,11 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
         ZLinkCanonicalRelocationAuthorityProjection projection
     ) =>
         SameRelocation(projection, relocationId)
-        && projection.Phase
-            is (byte)ServiceWireCodec.RelocationPhase.Preparing
-                or (byte)ServiceWireCodec.RelocationPhase.Captured
-                or (byte)ServiceWireCodec.RelocationPhase.Prepared
-                or (byte)ServiceWireCodec.RelocationPhase.Aborted
+        && projection.RuntimePhase
+            is Pb.RelocationPhase.Preparing
+                or Pb.RelocationPhase.Captured
+                or Pb.RelocationPhase.Prepared
+                or Pb.RelocationPhase.Aborted
         && StringComparer.Ordinal.Equals(snapshot.OwnerId, projection.State.SourceOwnerId)
         && snapshot.OwnerLeaseGeneration > 0
         && (ulong)snapshot.OwnerLeaseGeneration == projection.State.SourceOwnerLeaseGeneration;
@@ -789,8 +787,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                     prepare.Coordinator.ExpectedAuthorityStoreVersion
                 )
                 && (
-                    acceptReplacement
-                    || relocation.Phase == ServiceWireCodec.RelocationPhase.Captured
+                    acceptReplacement || relocation.Phase == Pb.RelocationPhase.Captured
                         ? relocation.AcceptsAttempt(Attempt(prepare))
                         : relocation.Target == Attempt(prepare)
                 );
@@ -806,7 +803,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
         {
             if (
                 !SameRelocation(canonical, root.AggregateId)
-                || canonical.Phase != (byte)ServiceWireCodec.RelocationPhase.Captured
+                || canonical.RuntimePhase != Pb.RelocationPhase.Captured
                 || canonical.State.SourceOwnerId != current.OwnerId
                 || canonical.State.SourceOwnerLeaseGeneration != prepare.Coordinator.LeaseGeneration
                 || canonical.State.SourceNodeRid != prepare.SourceNodeRid.ToHex()
@@ -864,7 +861,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
             prepare.Coordinator.LeaseGeneration,
             prepare.Coordinator.NodeRid.ToHex(),
             prepare.Coordinator.NodeGeneration,
-            (byte)ServiceWireCodec.RelocationPhase.Captured,
+            ZLinkServiceWireCodec.ToPersistedRelocationPhase(Pb.RelocationPhase.Captured),
             checked((long)prepare.ApplicationVersion)
         )
         {
@@ -880,7 +877,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
             0,
             string.Empty,
             0,
-            (byte)ServiceWireCodec.RelocationPhase.Captured,
+            ZLinkServiceWireCodec.ToPersistedRelocationPhase(Pb.RelocationPhase.Captured),
             string.Empty,
             0,
             checked((long)prepare.ApplicationVersion),
@@ -926,7 +923,9 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
             !Matches(
                 current,
                 relocationId,
-                phase: (byte)ZLinkStandaloneActorCanonicalPhase.Committed,
+                phase: ZLinkServiceWireCodec.ToPersistedRelocationPhase(
+                    Pb.RelocationPhase.Committed
+                ),
                 source,
                 targetOwner,
                 prepare.TargetAttemptGeneration

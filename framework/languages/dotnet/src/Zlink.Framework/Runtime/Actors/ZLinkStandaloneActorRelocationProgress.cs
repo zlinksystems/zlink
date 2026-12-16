@@ -1,5 +1,6 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Actors;
 
@@ -10,15 +11,6 @@ internal sealed record ZLinkStandaloneActorRelocationTargetFence(
     ulong NodeGeneration,
     ZLinkLocationOwnerToken Owner
 );
-
-internal enum ZLinkStandaloneActorCanonicalPhase : byte
-{
-    Committed = (byte)ServiceWireCodec.RelocationPhase.Committed,
-    Activating = (byte)ServiceWireCodec.RelocationPhase.Activating,
-    Activated = (byte)ServiceWireCodec.RelocationPhase.Activated,
-    Cleaning = (byte)ServiceWireCodec.RelocationPhase.Cleaning,
-    Completed = (byte)ServiceWireCodec.RelocationPhase.Completed,
-}
 
 internal sealed record ZLinkStandaloneActorRelocationProgress(
     ZLinkAuthoritySnapshot Authority,
@@ -48,16 +40,20 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
 
     internal async ValueTask<ZLinkStandaloneActorRelocationProgress> AdvanceCanonicalPhaseAsync(
         ZLinkRelocationEnvelope identity,
-        ZLinkStandaloneActorCanonicalPhase expected,
-        ZLinkStandaloneActorCanonicalPhase next,
+        Pb.RelocationPhase expected,
+        Pb.RelocationPhase next,
         ZLinkLocationOwnerToken targetOwner,
         CancellationToken cancellationToken
     )
     {
         if (
-            (byte)expected < (byte)ZLinkStandaloneActorCanonicalPhase.Committed
-            || (byte)next > (byte)ZLinkStandaloneActorCanonicalPhase.Activated
-            || (byte)next != (byte)expected + 1
+            (expected, next)
+            is not (
+
+                (Pb.RelocationPhase.Committed, Pb.RelocationPhase.Activating)
+                or
+                (Pb.RelocationPhase.Activating, Pb.RelocationPhase.Activated)
+            )
         )
             throw new ArgumentOutOfRangeException(
                 nameof(next),
@@ -72,11 +68,11 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                 ?? throw new ZLinkRelocationDataLostException(
                     "Standalone Actor canonical phase authority is unavailable."
                 );
-            if (canonical.Phase == (byte)next)
+            if (canonical.RuntimePhase == next)
                 return current;
-            if (canonical.Phase != (byte)expected)
+            if (canonical.RuntimePhase != expected)
                 throw new ZLinkRelocationDataLostException(
-                    $"Canonical standalone Actor relocation phase is '{canonical.Phase}', not '{(byte)expected}'."
+                    $"Canonical standalone Actor relocation phase is '{canonical.RuntimePhase}', expected '{expected}'."
                 );
             var payload = current.Authority.Relocation is not null
                 ? current.Authority.Payload
@@ -84,14 +80,14 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                     current.Authority.Payload.Span,
                     canonical.State with
                     {
-                        Phase = (byte)next,
+                        Phase = ZLinkServiceWireCodec.ToPersistedRelocationPhase(next),
                     },
                     current.Root
                 );
             var relocation = current.Authority.Relocation is { } record
                 ? record with
                 {
-                    Phase = (ServiceWireCodec.RelocationPhase)next,
+                    Phase = next,
                 }
                 : null;
             var exchanged = await authorityStore
@@ -131,9 +127,9 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
             var current = await ReadCurrentAsync(identity, targetOwner, cancellationToken)
                 .ConfigureAwait(false);
             var phaseReady = current.Canonical is { } canonicalPhase
-                ? canonicalPhase.Phase
-                    is >= (byte)ZLinkStandaloneActorCanonicalPhase.Activated
-                        and <= (byte)ZLinkStandaloneActorCanonicalPhase.Completed
+                ? canonicalPhase.RuntimePhase
+                    is >= Pb.RelocationPhase.Activated
+                        and <= Pb.RelocationPhase.Completed
                 : current.Phase.Phase
                     is ZLinkActorRelocationAuthorityPhase.Activated
                         or ZLinkActorRelocationAuthorityPhase.Cleaning
@@ -148,7 +144,7 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
             var key = identity.Participants.Single().AuthorityKey;
             var authority = current.Authority;
             var relocation = authority.Relocation;
-            if (relocation is { Phase: < ServiceWireCodec.RelocationPhase.Completed })
+            if (relocation is { Phase: < Pb.RelocationPhase.Completed })
             {
                 try
                 {
@@ -165,7 +161,7 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                             {
                                 Relocation = relocation with
                                 {
-                                    Phase = ServiceWireCodec.RelocationPhase.Completed,
+                                    Phase = Pb.RelocationPhase.Completed,
                                 },
                             },
                             cancellationToken
@@ -387,7 +383,7 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
             root.AggregateId != identity.AggregateId
             || root.CanonicalRelocationHigh != identity.CanonicalRelocationHigh
             || root.CanonicalRelocationLow != identity.CanonicalRelocationLow
-            || root.CanonicalLogicalStream.IsEmpty
+            || !root.IsCanonicalStream
                 && root.AggregateGeneration != 0
                 && root.AggregateGeneration != publication.AggregateGeneration
         )
@@ -485,23 +481,22 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
             );
         return new ZLinkActorRelocationAuthorityPayload(
             identity.AggregateId,
-            CanonicalActorPhase(canonical.Phase),
+            CanonicalActorPhase(canonical.RuntimePhase),
             default,
             ZLinkActorAuthorityPayloadCodec.Encode(authority)
         );
     }
 
-    private static ZLinkActorRelocationAuthorityPhase CanonicalActorPhase(byte phase) =>
+    private static ZLinkActorRelocationAuthorityPhase CanonicalActorPhase(
+        Pb.RelocationPhase phase
+    ) =>
         phase switch
         {
-            (byte)ServiceWireCodec.RelocationPhase.Committed
-            or (byte)ServiceWireCodec.RelocationPhase.Activating
-            or (byte)ServiceWireCodec.RelocationPhase.Activated =>
-                ZLinkActorRelocationAuthorityPhase.Activated,
-            (byte)ServiceWireCodec.RelocationPhase.Cleaning =>
-                ZLinkActorRelocationAuthorityPhase.Cleaning,
-            (byte)ServiceWireCodec.RelocationPhase.Completed =>
-                ZLinkActorRelocationAuthorityPhase.Completed,
+            Pb.RelocationPhase.Committed
+            or Pb.RelocationPhase.Activating
+            or Pb.RelocationPhase.Activated => ZLinkActorRelocationAuthorityPhase.Activated,
+            Pb.RelocationPhase.Cleaning => ZLinkActorRelocationAuthorityPhase.Cleaning,
+            Pb.RelocationPhase.Completed => ZLinkActorRelocationAuthorityPhase.Completed,
             _ => throw new ZLinkRelocationDataLostException(
                 $"Canonical standalone Actor phase '{phase}' is not target-recoverable."
             ),

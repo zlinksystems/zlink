@@ -10,6 +10,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -27,7 +29,6 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue.RelocationBoundary;
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue.RelocationSeal;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdmissionKey;
@@ -36,10 +37,11 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 
 import java.lang.reflect.Proxy;
@@ -197,7 +199,7 @@ final class ZLinkBoundSessionSendCallContractTest {
                 ZLinkRequestFailureMapping.receivedFailure(
                         ZLinkFrameworkErrorKind.UNAVAILABLE,
                         "session owner rejected close",
-                        (int) ServiceWireConstants.FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED,
+                        FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE,
                         Map.of());
         if (retiresDuringClose) {
             actors.applyRemoteSessionBinding(
@@ -1042,16 +1044,18 @@ final class ZLinkBoundSessionSendCallContractTest {
         }
     }
 
-    private static RelocationSeal sealAtTurnBoundary(
+    private static ZLinkQueuedWireRecord.Seal sealAtTurnBoundary(
             ZLinkSerialExecutionQueue lane, Consumer<RelocationBoundary> onReserved)
             throws Exception {
         var boundary = lane.reserveRelocationTurnBoundary().orElseThrow();
-        Optional<RelocationSeal> sealed;
+        Optional<ZLinkQueuedWireRecord.Seal> sealed;
         try {
             onReserved.accept(boundary);
             boundary.reached().toCompletableFuture().get(5, TimeUnit.SECONDS);
             sealed =
-                    lane.trySealRelocation(boundary).toCompletableFuture().get(5, TimeUnit.SECONDS);
+                    ZLinkSpotCloseCallAccess.trySealRelocation(lane, boundary)
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS);
         } finally {
             boundary.release();
             boundary.finished().toCompletableFuture().get(5, TimeUnit.SECONDS);

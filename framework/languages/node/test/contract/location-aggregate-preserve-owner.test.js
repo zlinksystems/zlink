@@ -74,6 +74,24 @@ async function preparePreservedSpots(store, nodeGenerationOffset) {
   return request.participants;
 }
 
+test('aggregate abort leaves the prepared participants in place during isolation', async () => {
+  const provider = new ZLinkInMemoryProviderLocationStore(now);
+  const store = new ZLinkLocationStoreRepository(provider);
+  const participants = await preparePreservedSpots(store, 0n);
+  const key = { value: 'authority\0spot\0room-b' };
+  const untouched = { value: 'authority\0spot\0room-a' };
+  const before = await provider.read(untouched);
+  await provider.write({
+    conditions: [],
+    mutations: [{ kind: 'put', key, bytes: Buffer.from('{') }]
+  });
+  await assert.rejects(store.readAuthority(participants[1].authorityKey), {
+    kind: ZLinkFrameworkErrorKind.DataLost
+  });
+  assert.equal((await store.abortAggregate(fence)).kind, 'stale');
+  assert.deepEqual((await provider.read(untouched)).value.version, before.value.version);
+});
+
 test('aggregate commit rejects a mismatched preserve owner with DataLost and leaves the Store unchanged', async (t) => {
   const provider = new ZLinkInMemoryProviderLocationStore(now);
   for (const { store, writeTarget } of [

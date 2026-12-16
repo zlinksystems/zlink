@@ -73,7 +73,7 @@ final class ZLinkJavaRawSpotNodeReplyLifetimeTest {
             var route =
                     new ZLinkServiceM6BWireCodec.ActorRouteFence(
                             actor, owner.lifecycleGeneration(), 11, 3);
-            var header = new ZLinkServiceM6BWireCodec.ActorMessage(false, 0, null, null, route);
+            var header = new ZLinkServiceM6BWireCodec.ActorMessage(false, null, null, route);
             var parts = List.of(Message.from("header"), Message.from("payload"));
             var terminal = new CompletableFuture<Throwable>();
             var released = new AtomicInteger();
@@ -82,7 +82,7 @@ final class ZLinkJavaRawSpotNodeReplyLifetimeTest {
                             new ZLinkInternalMeshNode.PeerAuthorityFence(
                                     RoutingId.from("relay-source"), 7, "source", 5),
                             header,
-                            () -> new byte[] {1},
+                            () -> ZLinkJavaRawMeshNodeTesting.journal(new byte[] {1}),
                             parts,
                             null,
                             null,
@@ -221,14 +221,14 @@ final class ZLinkJavaRawSpotNodeReplyLifetimeTest {
             var route =
                     new ZLinkServiceM6BWireCodec.ActorRouteFence(
                             actor, owner.lifecycleGeneration(), 11, 3);
-            var header = new ZLinkServiceM6BWireCodec.ActorMessage(true, 0, 91L, null, route);
+            var header = new ZLinkServiceM6BWireCodec.ActorMessage(true, 91L, null, route);
             var replies = new AtomicInteger();
             var failure = new CompletableFuture<Throwable>();
             assertTrue(
                     spots.enqueueRemoteActor(
                             new ZLinkInternalMeshNode.PeerAuthorityFence(source, 7, "caller", 5),
                             header,
-                            () -> new byte[] {1},
+                            () -> ZLinkJavaRawMeshNodeTesting.journal(new byte[] {1}),
                             List.of(Message.from("header"), Message.from("payload")),
                             null,
                             parts -> {

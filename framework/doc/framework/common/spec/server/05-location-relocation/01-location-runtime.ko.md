@@ -383,6 +383,9 @@ publisher descriptor의 key가 참조하는, message를 보낼 Channel 범위를
 | Authority | `authority\0{actor \| spot}\0{Id}` |
 | Creation terminal | `creation-terminal\0{hex(SourceNodeRid)}\0{SourceHostGeneration}\0{hex(OperationId)}` |
 | Creation request | `creation-request\0{reservationId}` |
+| Authority isolation revision | `authority-isolation-revision` |
+| Authority isolation marker | `authority-isolation\0{actor \| spot}\0{Id}` |
+| Authority isolation acknowledgment | `authority-isolation-ack\0{actor \| spot}\0{Id}\0{hex(IsolationGeneration)}\0{OwnerId}\0{LeaseGeneration}` |
 
 `{hex(RoutingId)}`와 `{hex(SourceNodeRid)}`는 각 식별자의 raw bytes를 소문자 16진수로 표기한
 값이다. `{SourceHostGeneration}`은 부호와 선행 0이 없는 10진수이고, `{hex(OperationId)}`는
@@ -398,7 +401,7 @@ bytes를 그대로 이어 붙이며 길이 접두사를 붙이지 않는다 — 
 이 preimage 구조의 key 파생 벡터를 고정한다.
 
 각 record의 value는 provider가 의미를 해석하지 않고 bytes로만 저장·비교한다. Creation
-terminal의 value는 `creation-operation-terminal-v1` bytes 그대로다(§7). 나머지 record의 value는
+terminal의 value는 `creation-operation-terminal-v2` bytes 그대로다(§7). 나머지 record의 value는
 canonical JSON 값이며 최소한 다음 field를 포함한다.
 
 | Field | 의미 |
@@ -497,7 +500,7 @@ field는 다른 record의 generation field와 마찬가지로 JSON number가 아
 | Field | 의미 |
 |---|---|
 | `recordVersion` | 위와 같다. 현재 값은 `1`이다. |
-| `payload` | Actor·Spot authority 상태를 담은 Framework authority payload bytes다. 형식은 `ZLAU` envelope이고 바이트 배치는 공용 golden(`framework/runtime/wire/golden/aggregate-storage-v1.json`의 `*AuthorityPayloadHex`)과 같다. 안에 든 owner ID·owner lease generation·mesh 이름·node RID·node generation(이하 **owner 위치 값**)은 이 record의 owner와 같은 변경에서 함께 쓴다. Location Store는 이 bytes를 해석하지 않는다. 네 언어 모두 JSON 안에서 base64로 인코딩한다. |
+| `payload` | Actor·Spot authority 상태를 담은 Framework authority payload bytes다. 형식은 `ZLAU` envelope(`authority-payload-v1`, 0.38.0에서도 바뀌지 않음 — [07 §10](../02-channel-transport/07-service-wire-schema.ko.md#10-durable-envelope))이고 바이트 배치는 공용 golden(`framework/runtime/wire/golden/aggregate-storage-v1.json`의 `*AuthorityPayloadHex`)과 같다. 안에 든 owner ID·owner lease generation·mesh 이름·node RID·node generation(이하 **owner 위치 값**)은 이 record의 owner와 같은 변경에서 함께 쓴다. Location Store는 이 bytes를 해석하지 않는다. 네 언어 모두 JSON 안에서 base64로 인코딩한다. |
 | `objectGeneration` | 이 object(§3.2)의 현재 generation이다. 위에서 정한 Store 전역 단조 sequence에서 발급한다. |
 | `authorityOwnerGeneration` | Owner 변경을 구분하는 값이다(§3.2). |
 | `ownerId`, `ownerLeaseGeneration` | 현재 owner의 `(OwnerId, LeaseGeneration)`이다(§3.1). |
@@ -525,6 +528,8 @@ field는 다른 record의 generation field와 마찬가지로 JSON number가 아
 
 `aggregate.relocation`은 이 record의 durable relocation phase와 source·target·coordinator fence를 소유한다. 같은 사실을 `payload`나 `visibleStoreVersion`에 중복 기록하지 않으며, `payload`는 §3.4 authority record `payload`(`ZLAU` envelope)로 유지한다. Aggregate generation은 같은 record의 aggregate marker(`aggregate.aggregateGeneration`)만 소유하고 `aggregate.relocation`에 사본을 두지 않는다. Marker가 아직 없는 Direct Join은 호출자가 가진 이동 요청의 fence로 aggregate generation을 받는다. Source 정리의 진행은 phase `cleaning` 하나로 나타내며 별도 정리 상태 field를 두지 않는다. 이전 언어별 relocation 표현은 호환 reader의 입력으로만 읽고 새 writer는 이 표현 하나만 쓴다. 이 field는 `recordVersion` 1의 선택적 확장이다. Field가 없는 기존 record는 그대로 읽되 그 부재로 relocation이 없다고 추측하지 않는다. 이 field를 쓰는 runtime으로 올리기 전에 진행 중인 relocation을 끝내고, 이 field가 남은 record가 있으면 이전 버전으로 되돌리지 않는다.
 
+**읽을 수 없는 authority record는 `DataLost`로 끝낸다.** Authority record의 canonical JSON이나 `payload`(`ZLAU` envelope)를 decode할 수 없거나, 위 표의 필수 field가 없거나 형식이 다르면 그 ID의 조회·생성·삭제·이동은 `DataLost`로 실패한다. 그 record를 '없음'으로 보지 않고 덮어쓰지 않으며, 아래 §3.5 절차 밖에서 지우지 않는다 — 깨진 record에 남은 owner·relocation 정보를 잃으면 같은 object가 두 node에 만들어질 수 있기 때문이다. Framework는 실패할 때마다 object 종류·ID와 Location Store key를 log에 남긴다. 이 실패를 remote reply로 보낼 때는 [오류 모델 §2.1](../00-foundation/07-framework-error-model.ko.md#21-wire-failure-code와-errorkind)에 따라 `DataLost` 행의 code `relocationDataLost`를 쓰며 새 code를 두지 않는다. Framework는 그 record를 바로 지우지 않고 [§3.5](#35-읽을-수-없는-authority-record의-격리와-자동-제거)에 따라 격리한 뒤, 그 ID를 가질 수 있는 모든 host가 손을 뗀 것을 확인했을 때만 지운다(2026-12-15 사용자 결정, #129 — 2026-12-11 '운영자가 지운다' 규칙을 대체한다).
+
 Relocation Store가 보관하는 payload(cold activation envelope)는 이 opaque
 record를 사용하지 않는다. 별도로 버전을 매긴 key 공간과 raw bytes 저장 형식을
 [Relocation Store의 공식 Redis 구현](03-relocation-store-redis.ko.md#8-공식-redis-provider)이
@@ -532,6 +537,18 @@ record를 사용하지 않는다. 별도로 버전을 매긴 key 공간과 raw b
 
 각 언어 구현은 opaque record의 key 파생과 value byte 표현을 확인하는 공용 golden fixture
 대상 conformance test를 실행해야 한다(§12).
+
+### 3.5 읽을 수 없는 authority record의 격리와 자동 제거
+
+§3.4의 `DataLost` record는 다음 순서로만 지운다. 목적은 두 가지다: 깨진 record 때문에 그 ID를 영원히 쓰지 못하는 일을 없애고, 지우는 동안 옛 owner와 새 owner가 같은 ID를 함께 실행하는 일을 막는다. 운영자 도구·CLI·운영 HTTP는 두지 않는다(2026-12-15 사용자 결정, #129).
+
+1. **격리.** `DataLost`를 확인한 Framework는 provider raw read로 얻은 그 record의 raw version을 조건으로, 그 ID에 격리 marker가 없을 때만 marker를 만든다. 두 조건은 한 batch에서 검사한다. Marker는 `(object 종류, ID, 깨진 raw version)`마다 고유한 격리 세대를 가진다. 같은 raw version을 본 다른 호출자는 새 marker를 만들지 않고 기존 격리 세대를 쓴다. 격리하는 동안 authority bytes는 그대로 둔다. `DataLost`와 격리는 provider의 exact read가 성공해 bytes와 raw version을 돌려준 record에만 적용한다. Provider가 자기 저장 형식 손상이나 전송 실패를 Store failure로 돌려준 경우([etcd §3.2](07-location-store-etcd.ko.md#32-metadata-형식)의 알 수 없는 `formatTag`·한쪽만 있는 key, [PostgreSQL](08-location-store-postgresql.ko.md)의 범위 밖 만료 시각 등)는 `DataLost`가 아니며 격리하지 않고 [§10](#10-store-응답을-받지-못했을-때)으로 처리한다.
+2. **실행권을 닫는다.** 격리된 ID에 대해 각 host는 그 ID의 이전 incarnation과 관련된 local admission을 영구히 닫고, 기존 gate에서 시작 전 queue·timer와 늦게 온 completion을 정리한다. 조회, 생성·복구 확정, token 재결합, relocation 확정·되돌리기 어느 경로도 격리를 우회하지 않는다. 한 번 닫은 incarnation은 다시 열지 않으며, [§5.1](#51-짧은-장애의-보존과-재참여)의 보존 재참여와 새 host의 시작에도 같은 규칙을 적용한다.
+3. **각 host가 손을 뗐음을 기록한다.** 격리 marker 집합을 바꾸는 batch는 domain의 격리 revision을 함께 바꾼다. Owner lease claim·renew는 격리 revision을 **scan 전에** 읽고, 격리 목록을 끝까지 읽어 2를 마친 뒤 `(격리 세대, 깨진 raw version, OwnerId, LeaseGeneration)` 확인을 기록한다. Claim·renew의 조건부 쓰기는 읽은 격리 revision이 그대로인지도 함께 검사한다. 이번 회차의 scan과 확인을 증명하지 못하면 그 renew로 deadline을 늘리지 않는다. 격리 revision 충돌은 소유권 상실이 아니며, 정확한 read로 확인한 뒤 다시 scan한다. 이미 있는 확인은 다시 쓰지 않는다. 새로 쓸 확인과 claim·renew 쓰기를 합쳐 provider batch 한도를 넘으면, 확인을 같은 격리 revision 조건을 단 batch 여러 개로 먼저 쓰고 claim·renew batch는 그 revision 조건으로 commit한다 — 같은 lease generation이 같은 revision에서 남긴 확인이므로 한 batch와 같다. 확인을 다 쓰지 못하면 그 renew로 deadline을 늘리지 않는다.
+4. **지운다.** 격리 marker를 commit한 Store 시각을 `q`라 한다. Marker bytes는 쓰기 전에 정해지므로 격리 batch는 `isolatedAtStoreMs`를 `null`로 쓰고, commit 응답이 돌려준 Store 시각을 marker raw version을 조건으로 다시 써 넣는다. 응답을 잃었으면 그 marker를 처음 exact read한 Store 시각을 `q`로 쓴다(실제 commit보다 늦으므로 보수적이다). `isolatedAtStoreMs`가 `null`인 동안에는 3의 확인은 하되 삭제하지 않는다. 지울 수 있는 가장 이른 시각은 `q + renew interval + owner lease TTL`이다 — 그때까지 `q`에 살아 있던 모든 owner lease generation은 3의 확인을 남기며 renew했거나 만료됐다. `q` 전에 이미 만료된 generation은 §5에 따라 admission이 이미 닫혔으므로 holder에서 뺀다. `q`에 살아 있었지만 첫 scan 전에 만료된 generation도 renew 없이는 `q + owner lease TTL` 전에 §5의 admission 한도(만료보다 margin만큼 앞선다)로 멈추므로, 그 시각 뒤 격리 목록을 끝까지 읽은 완전한 scan에서 살아 있는 모든 lease가 확인을 남겼으면 그 옛 token마다 따로 무효 관측과 `3·margin`을 증명하지 않는다. 따라서 지난 generation 목록(inventory)은 따로 저장하지 않는다. 그 시각 뒤, 그 ID를 가질 수 있는 모든 owner lease가 3의 확인을 남겼거나, 확인을 남기지 못한 token은 [§6.1](#61-read와-cas)과 같이 무효를 처음 관찰한 뒤 `3·margin`을 기다리고 최종 batch에서 무효를 다시 검사한 경우에만 지운다. 최종 batch는 같은 격리 세대·같은 raw version과 인덱스·수용 공간·membership·relocation 정리 조건을 함께 검사하고, authority 삭제와 marker 종료를 같은 batch로 commit한다. 그 뒤에야 그 ID의 생성은 일반 `Missing` 경로를 탄다. 4의 판단과 최종 batch는 claim·renew와 별개 작업이다: claim·renew의 결과는 1~3만으로 정하고, 4의 Store 오류·지연·parse 실패는 claim·renew 실패로 세지 않으며 log에 남기고 다음 heartbeat에 다시 시도한다. 정리 입력(수용 공간 차감량과 대상 node, membership, relocation 상태)은 다음 중 하나로 확정될 때만 쓴다: (가) canonical JSON은 읽히고 손상이 `payload`(`ZLAU` envelope)에만 있으면, 독립적으로 decode·검증되는 JSON field의 값을 쓴다. (나) JSON 자체를 읽을 수 없어도 그 ID의 영구 세대 counter(`ObjectGeneration`·`AuthorityOwnerGeneration` 발급 counter)가 모두 `Missing`이면 할당된 적 없는 ID이므로 차감 없이 지우며, 최종 batch가 두 counter의 `Missing`도 함께 검사한다. 수용 공간은 node별 합계라 그 밖의 경우 차감량을 추측해 빼지 않는다. 이렇게 확정되지 않는 정리 입력이 있거나 결과를 알 수 없으면 격리를 유지하고(Framework는 그 ID·Store key를 log와 monitoring에 계속 드러낸다) [§10](#10-store-응답을-받지-못했을-때)으로 다시 확인한다.
+5. **격리 중에는 바꾸지 않는다.** Authority를 바꾸는 모든 batch는 그 ID가 격리 중이 아님을 같은 요청에서 확인한다. 격리 전에 다른 batch가 먼저 commit해 raw version이 바뀌었으면 격리는 새 record부터 다시 판정한다.
+
+새 durable 상태는 격리 lifecycle 하나다: domain 격리 revision 1개, 격리 ID마다 marker 1개, 격리 ID × 확인한 lease generation마다 확인 1개. Key preimage는 §3.4 표의 세 행이다. Value는 authority와 같은 canonical JSON이며 `recordVersion`은 1이다 — revision은 `{"recordVersion":1,"revision":"<부호 없는 10진수>"}`, marker는 `{"recordVersion":1,"kind":"actor|spot","id":…,"isolationGeneration":"<32자리 소문자 hex, 128-bit 무작위>","brokenRawVersion":"<provider raw version 문자열>","isolatedAtStoreMs":<q>}`, 확인은 `{"recordVersion":1,"isolationGeneration":…,"brokenRawVersion":…,"ownerId":…,"leaseGeneration":"<10진수>"}`. Key의 `{hex(IsolationGeneration)}`는 같은 32자리 hex, `{LeaseGeneration}`은 부호와 선행 0이 없는 10진수다. 같은 key·value 벡터를 zlink-wire Store record golden fixture에 더한다. 새 periodic timer와 object별 lease 갱신은 두지 않고 기존 heartbeat 주기를 쓴다. 동시에 처리할 격리·holder 수가 provider batch 한도를 넘으면 나눠 지우지 않고 격리를 유지한다.
 
 ## 4. 실행 중인 node와 제공 기능을 찾는다
 
@@ -1220,7 +1237,7 @@ RID, source host 실행 세대와 128-bit `OperationId`를 요청 식별자로 �
 
 | 저장한 최종 결과 | 계약 |
 |---|---|
-| 형식 | `creation-operation-terminal-v1`이다. Network correlation과 reply route는 저장하지 않는다. |
+| 형식 | `creation-operation-terminal-v2`(protobuf message, [07 §10](../02-channel-transport/07-service-wire-schema.ko.md#10-durable-envelope))이다. Network correlation과 reply route는 저장하지 않는다. |
 | 저장 위치 | §3.4의 opaque record `creation-terminal` 하나에 둔다. meta·payload를 나눈 보조 key를 두지 않는다. |
 | 크기 | 최대 1,048,576 bytes다. |
 | 보관 기한 | 최초 deadline에서 5분 뒤까지다. Provider가 반환한 Store 시각을 사용한다. |
@@ -1597,8 +1614,8 @@ lowercase canonical UUID(8-4-4-4-12)이고 `aggregateGeneration`과 `index`·`le
 
 **Participant 변경 bytes.** Participant의 새 authority payload record와 membership 변경 record는
 JSON이 아니라 bytes를 그대로 저장한다. 새 authority payload record는 commit 때 그 participant의
-authority `payload`가 될 bytes에서 owner 위치 값(§3.4 authority record `payload`)만 source authority의 값으로 둔 bytes이고, membership 변경 record는 규범 schema의
-`aggregate-participant-mutation-bytes` 본문 bytes다. 이 type의 u32 길이 prefix는 wire에서만 쓰며 record에는
+authority `payload`가 될 bytes에서 owner 위치 값(§3.4 authority record `payload`)만 source authority의 값으로 둔 bytes이고, membership 변경 record는
+`aggregate-participant-mutation-bytes` 본문 bytes다([09. JSON 저장 형식 §3](09-json-storage-formats.ko.md#3-형식을-바꾸지-않은-값)). 길이 prefix는 record에
 저장하지 않는다. 크기 제한과 SHA-256은 본문 bytes에 적용한다. 아래 본문 공통 규칙은 이 두 record에 적용하지 않는다.
 
 **Participant 변경 bytes에는 target에 따라 정해지는 값을 넣지 않는다.** 이 record는 target을 고르기 전 seal 때
@@ -1642,8 +1659,8 @@ record는 손상된 record로 취급한다. 형식 version field는 두지 않�
 | `capacity` | `{actors, spots, spotType}` | 합산 확보 공간이다. 모양은 authority의 `allocation.capacity`와 같다(§3.3). |
 
 **목록 root와 page.** 목록은 participant를 canonical authority key의 UTF-8 bytes 오름차순으로 정렬해
-0부터 번호(`index`)를 붙인 것이다. Saved-work의 participant ID는 `index + 1`이다(규범 schema의
-`saved-work-vector`). Level 0 page(leaf)는 항목을 담고, level 1 이상 page는 바로 아래 level의
+0부터 번호(`index`)를 붙인 것이다. Saved-work의 participant ID는 `index + 1`이다([09. JSON 저장 형식 §3](09-json-storage-formats.ko.md#3-형식을-바꾸지-않은-값)의
+participant ID 규칙). Level 0 page(leaf)는 항목을 담고, level 1 이상 page는 바로 아래 level의
 page reference를 담는다. Page 하나에는 항목이나 reference를 최대 1,024개, encoded 크기 최대 1 MiB까지
 담는다([02 §4](02-location-store-redis.ko.md#4-conditional-atomic-batch)).
 
@@ -1872,6 +1889,9 @@ object owner를 바꿔도 이전 relocation의 row writer는 바뀌지 않는다
 **보관 기한.** Row는 Location Store expiry로 보관한다. `accepted`와 `pending` row는 24시간이며 writer가 만료 전에 같은 값으로
 다시 써서 연장한다. Terminal 상태 row는 그 CAS에서 5분으로 줄인다(creation terminal과 같다). Store가 만료한 row를 지우므로
 별도 삭제 주체를 두지 않는다.
+읽을 수 없는 row(값 해석 실패·key와 다른 field)는 `DataLost`로 관측만 하고 writer가 연장하지 않는다. 상태를 알 수 없어
+연장 기한(24시간·5분)을 고를 수 없기 때문이다. 그 row는 마지막으로 쓴 expiry에 Store가 지운다. Runtime은 그 row를 지우거나
+덮어쓰지 않으며, scan은 그 row만 건너뛰고 나머지 row를 계속 처리한다.
 
 **Relocation 종료와 다음 relocation.** Dispatch가 열리면 relocation publication을 해제하고 `Completed`를 기록한다. `Completed`는
 row 상태를 기다리지 않는다. `pending` row가 남아 있어도 그 object의 다음 `Relocate`를 막지 않는다. 다음 relocation은 진행 중인

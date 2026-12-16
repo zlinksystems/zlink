@@ -14,6 +14,8 @@ using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Streams;
+using LegacyPhase = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RelocationPhase;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -1113,12 +1115,18 @@ public sealed class StandaloneActorRelocationRuntimeTests
             .Concat(new byte[sizeof(uint)])
             .ToArray();
         Assert.Throws<InvalidDataException>(() =>
-            ZLinkRelocationEnvelopeCodec.Decode(obsoleteTerminalVector)
+            ZLinkRelocationEnvelopeCodec.DecodeOwned(
+                obsoleteTerminalVector,
+                expectedStream: (
+                    (ulong)obsoleteTerminalVector.Length,
+                    GeneratedRelocationCodecConformanceTests.ReferenceCrc32C(obsoleteTerminalVector)
+                )
+            )
         );
         Assert.Equal(
             sourceActor,
             ZLinkCanonicalActorAcceptedJournal
-                .Decode(participant.AcceptedJobs[0].Payload.Span, 1)
+                .Decode(participant.AcceptedJobs[0].RequireFrozenRecord(), 1)
                 .TargetActor
         );
     }
@@ -1170,31 +1178,9 @@ public sealed class StandaloneActorRelocationRuntimeTests
     [Fact]
     public void Live_reply_payload_preserves_reply_route()
     {
-        var replyFrame = new byte[] { 3, 5, 8 };
-        var completion = new ZLinkCanonicalTerminalCompletion(
-            1,
-            2,
-            "source-owner",
-            3,
-            RoutingId.From("source").ToHex(),
-            4,
-            1,
-            1,
-            0,
-            0
-        )
-        {
-            Payload = new ZLinkCanonicalApplicationPayload(
-                "reply",
-                "application/x-zlink-actor-relocation-reply-v1",
-                ZLinkFrameworkRuntime.EncodeDurableActorReply(91, replyFrame)
-            ),
-        };
-
-        var decoded = ZLinkFrameworkRuntime.DecodeDurableActorReply(completion);
-
-        Assert.Equal<ulong>(91, decoded.ReplyRouteId);
-        Assert.Equal(replyFrame, decoded.ReplyFrame);
+        // The persisted reply is a big-endian u64 route followed by the raw reply frame.
+        byte[] expected = [0, 0, 0, 0, 0, 0, 0, 91, 3, 5, 8];
+        Assert.Equal(expected, ZLinkFrameworkRuntime.EncodeDurableActorReply(91, [3, 5, 8]));
     }
 
     [Fact]
@@ -1318,15 +1304,12 @@ public sealed class StandaloneActorRelocationRuntimeTests
         );
         var activating = await coordinator.AdvanceCanonicalPhaseAsync(
             identity,
-            ZLinkStandaloneActorCanonicalPhase.Committed,
-            ZLinkStandaloneActorCanonicalPhase.Activating,
+            Pb.RelocationPhase.Committed,
+            Pb.RelocationPhase.Activating,
             owner,
             CancellationToken.None
         );
-        Assert.Equal(
-            (byte)ZLinkStandaloneActorCanonicalPhase.Activating,
-            activating.Canonical!.Phase
-        );
+        Assert.Equal((byte)LegacyPhase.Activating, activating.Canonical!.Phase);
         coordinator = new ZLinkStandaloneActorRelocationProgressCoordinator(
             authorityStore,
             relocationStore,
@@ -1340,15 +1323,12 @@ public sealed class StandaloneActorRelocationRuntimeTests
         );
         var activated = await coordinator.AdvanceCanonicalPhaseAsync(
             identity,
-            ZLinkStandaloneActorCanonicalPhase.Activating,
-            ZLinkStandaloneActorCanonicalPhase.Activated,
+            Pb.RelocationPhase.Activating,
+            Pb.RelocationPhase.Activated,
             owner,
             CancellationToken.None
         );
-        Assert.Equal(
-            (byte)ZLinkStandaloneActorCanonicalPhase.Activated,
-            activated.Canonical!.Phase
-        );
+        Assert.Equal((byte)LegacyPhase.Activated, activated.Canonical!.Phase);
         var activatedAuthority = Assert.IsType<ZLinkAuthorityReadResult.Found>(
             await authorityStore.ReadAuthorityAsync(participant.AuthorityKey)
         );

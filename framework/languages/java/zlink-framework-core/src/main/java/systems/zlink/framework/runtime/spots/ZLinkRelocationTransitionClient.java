@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -34,7 +35,7 @@ interface ZLinkRelocationTransitionClient {
     CompletionStage<Void> relay(
             RoutingId targetNodeRid,
             ZLinkSpotRetireControl.Fence fence,
-            byte[] frozenRecord,
+            WireRecord frozenRecord,
             Duration timeout);
 
     CompletionStage<Void> publish(

@@ -23,6 +23,7 @@ import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle;
@@ -298,7 +299,7 @@ final class ZLinkFrameworkActorSubsystem {
                                                 RoutingId sourceNodeRid,
                                                 long sourceNodeGeneration,
                                                 ZLinkServiceM6BWireCodec.ActorMessage header,
-                                                byte[] acceptedJournalRecord,
+                                                WireRecord acceptedJournalRecord,
                                                 List<Message> parts,
                                                 String contentType,
                                                 Consumer<List<Message>> reply,
@@ -385,7 +386,7 @@ final class ZLinkFrameworkActorSubsystem {
         meshNodes.forEach(
                 (meshName, node) ->
                         node.setCanonicalActorJoinHandler(
-                                (sourceNodeRid, join) -> {
+                                (sourceNodeRid, join, payload) -> {
                                     var claim = meshDrains.tryClaim(meshName);
                                     if (claim == null) {
                                         return CompletableFuture.completedFuture(
@@ -397,7 +398,9 @@ final class ZLinkFrameworkActorSubsystem {
                                                     () ->
                                                             spots
                                                                     .admitCanonicalActorJoinForServiceWire(
-                                                                            join, sourceNodeRid))
+                                                                            join,
+                                                                            sourceNodeRid,
+                                                                            payload))
                                             .whenComplete((ignored, failure) -> claim.close());
                                 }));
         channels.registerRouteInternalRequestHandler(

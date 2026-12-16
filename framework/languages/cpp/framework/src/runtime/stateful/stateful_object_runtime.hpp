@@ -121,8 +121,8 @@ enum class turn_domain_t
 struct ready_instance_spot_send_t
 {
     protocol::instance_spot_activation_header_t header;
-    std::optional<std::vector<std::uint8_t>> metadata;
-    zlink::message_t payload;
+    std::optional<std::map<std::string, std::string>> metadata;
+    protocol::application_payload_t payload;
 };
 
 struct turn_record_t
@@ -141,7 +141,7 @@ struct turn_record_t
     // source queue is live; the former is the durable saved-work fact and
     // keeps source/correlation/reply-route/deadline fields intact on a
     // C++ -> C++ restore.
-    std::optional<protocol::frozen_record_t> frozen_record;
+    std::optional<protocol::stored_frozen_record_t> frozen_record;
     // A Ready one-way uses the committed route directly and has no frozen record.
     std::shared_ptr<const ready_instance_spot_send_t> instance_follow;
 
@@ -380,7 +380,8 @@ class stateful_object_runtime_t
                             runtime::serial_execution_queue_t::ready_confirmation_t writer,
                             std::chrono::steady_clock::time_point at);
     task_t<std::vector<std::pair<authority_key_t, authority_snapshot_t>>>
-    discard_location_execution (runtime::serial_execution_queue_t::execution_admission_t lost);
+    discard_location_execution (runtime::serial_execution_queue_t::execution_admission_t lost,
+                                isolated_authorities_t isolated = {});
     static task_t<void> recover_location_execution (
       std::shared_ptr<stateful_object_runtime_t> self,
       std::function<task_t<runtime::serial_execution_queue_t::execution_operation_t> (
@@ -443,10 +444,10 @@ class stateful_object_runtime_t
     bool finalized_relocation_source (object_kind_t kind,
                                       const std::string &key,
                                       std::uint64_t object_generation) const;
-    task_t<stateful_error_t>
-    forward_committed_instance_spot (const protocol::instance_spot_activation_header_t &header,
-                                     const std::optional<std::vector<std::uint8_t>> &metadata,
-                                     const zlink::message_t &payload);
+    task_t<stateful_error_t> forward_committed_instance_spot (
+      const protocol::instance_spot_activation_header_t &header,
+      const std::optional<std::map<std::string, std::string>> &metadata,
+      const protocol::application_payload_t &payload);
     task_t<std::optional<retained_relocation_source_t>>
     retained_relocation_source (object_ref_t owner) const;
 
@@ -700,6 +701,7 @@ class stateful_object_runtime_t
                                                  bool after_cut,
                                                  bool restored);
     void activate_object_on_lane (object_record_t &object);
+    stateful_error_t abort_create_on_lane (std::uint64_t attempt);
     void finalize_relocation_source_on_lane (relocation_seal_state_t &seal);
     static bool valid_text (const std::string &value);
     static bool same_exact_ref (const object_ref_t &left, const object_ref_t &right);

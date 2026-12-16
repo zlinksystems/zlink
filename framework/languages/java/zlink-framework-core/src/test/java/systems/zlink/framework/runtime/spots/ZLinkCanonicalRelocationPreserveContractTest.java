@@ -18,8 +18,9 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityConflict
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityRelocation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityStored;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.spots.ZLinkRelocationSettlementFixture.Fixture;
+
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
@@ -105,8 +106,7 @@ final class ZLinkCanonicalRelocationPreserveContractTest {
         assertTrue(preserved.relocation().aborted());
         assertNotEquals(source.storeVersion(), preserved.storeVersion());
 
-        fixture.applyToTarget(
-                ServiceWireConstants.COMMAND_RELOCATION_CUTOVER, fixture.cutover.get());
+        fixture.applyToTarget(ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER, fixture.cutover.get());
         fixture.endpoint.abortedEvent.get(3, TimeUnit.SECONDS);
         assertEquals(preserved.storeVersion(), fixture.authority().storeVersion());
         assertEquals(fixture.sourceOwner.ownerId(), fixture.authority().ownerId());

@@ -30,6 +30,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacity
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.testsupport.ZLinkTestRedis;
 
 import java.time.Duration;
@@ -139,6 +140,29 @@ final class ZLinkEntrySpotStoreParityTest {
 
     private static ZLinkObjectReservationRequest reservation(
             ZLinkLocationOwnerToken owner, ZLinkPlacementObjectKind kind) {
+        var codec = new ZLinkServiceAuthorityPayloadCodec();
+        var state = ZLinkServiceAuthorityPayloadCodec.State.CREATING;
+        var rid = RoutingId.from(owner.ownerId());
+        byte[] payload =
+                kind == ZLinkPlacementObjectKind.USER_SPOT
+                        ? codec.encodeUser(
+                                state,
+                                TYPE,
+                                ENTRY_SPOT_ID,
+                                owner.ownerId(),
+                                owner.leaseGeneration(),
+                                MESH,
+                                rid,
+                                1)
+                        : codec.encodeInstance(
+                                state,
+                                TYPE,
+                                ENTRY_SPOT_ID,
+                                owner.ownerId(),
+                                owner.leaseGeneration(),
+                                MESH,
+                                rid,
+                                1);
         return new ZLinkObjectReservationRequest(
                 kind,
                 ZLinkAuthorityKeyCodec.spot(ENTRY_SPOT_ID),
@@ -151,7 +175,7 @@ final class ZLinkEntrySpotStoreParityTest {
                 new ZLinkMeshNodeDescriptorKey(MESH, RoutingId.from(owner.ownerId())),
                 1,
                 owner,
-                new byte[] {1},
+                payload,
                 ZLinkPlacementCapacityBundle.spot(kind, TYPE, 1));
     }
 

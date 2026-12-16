@@ -3,8 +3,8 @@ package systems.zlink.framework.runtime.spots;
 import static systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor.SPOT_LANE;
 import static systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor.TIMER_LANE_PREFIX;
 
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 
 import java.util.List;
 import java.util.Objects;
@@ -34,8 +34,7 @@ final class ZLinkAcceptedJournalReplayer
     }
 
     @Override
-    public CompletionStage<Void> replay(
-            String laneId, ZLinkSerialExecutionQueue.QueuedRecord queued) {
+    public CompletionStage<Void> replay(String laneId, ZLinkQueuedWireRecord queued) {
         Objects.requireNonNull(laneId, "laneId");
         Objects.requireNonNull(queued, "queued");
         if (isSpotLane(laneId)) {
@@ -91,7 +90,7 @@ final class ZLinkAcceptedJournalReplayer
     @Override
     public java.util.function.Supplier<CompletionStage<Void>> prepareReplay(
             String laneId,
-            ZLinkSerialExecutionQueue.QueuedRecord queued,
+            ZLinkQueuedWireRecord queued,
             CompletionStage<Void> terminal,
             java.util.function.Consumer<CompletionStage<Void>> observe) {
         if (isSpotLane(laneId)) {

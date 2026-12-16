@@ -1,7 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
 using Zlink.Framework.Runtime.Identifiers;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Host;
 
@@ -759,10 +760,8 @@ internal sealed class ZLinkActorRemoteJoiner(
             if (hasBoundSession && boundSession.SessionNodeRid is null)
                 boundSession = boundSession with { SessionNodeRid = actorRef.NodeRid };
             //  The relocation coordinator fence (owner/lease/node/store-version)
-            //  is required on every ZLJR request, bound session or not: the
-            //  target's ZLJR decoder rejects an empty/zero fence as malformed
-            //  recovery regardless of whether a session happens to be bound.
-            //  Only session seal/binding stays conditional on hasBoundSession.
+            //  is required on every saved Join. Session sealing and the
+            //  corresponding stream binding depend on hasBoundSession.
             var sessionRelocationContext = ZLinkSessionRelocationContext.Create(
                 Guid.ParseExact(handoffId, "N"),
                 currentAuthority.Snapshot.OwnerId,
@@ -848,13 +847,8 @@ internal sealed class ZLinkActorRemoteJoiner(
             //  obligation counted, or an abort could race the attach.
             var sourceUserSpot = actorState.LiveActivation;
             var leave = new ZLinkActorSessionRegistry.SourceMembershipNotice(
-                new(new(actorRef.ActorId), new(actorRef.Generation)),
-                new(
-                    new(
-                        new(sourceAuthority.CurrentSpotId),
-                        new(sourceAuthority.CurrentSpotGeneration)
-                    )
-                ),
+                (actorRef.ActorId, actorRef.Generation),
+                (sourceAuthority.CurrentSpotId, sourceAuthority.CurrentSpotGeneration),
                 currentAuthority.Snapshot.AuthorityOwnerGeneration,
                 targetNodeRid,
                 targetReservation.TargetNodeGeneration,
@@ -884,7 +878,7 @@ internal sealed class ZLinkActorRemoteJoiner(
             // digest. Recovery persists this exact sentinel; startup verifies the
             // real root against the published authority instead.
             var pendingReference = new ZLinkRelocationManifestReference(
-                "pending",
+                ZLinkStandaloneActorRelocationPrecommitCoordinator.DirectTransferReference,
                 0,
                 relocationId,
                 1,
@@ -916,6 +910,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                 ),
                 targetAttemptGeneration: ZLinkStandaloneActorRelocationRuntime.InitialTargetAttemptGeneration
             );
+            var recoveryOperation = operationId ?? ZLinkDeferredActorJoin.CreateOperationId();
             var recovery = new ZLinkActorRelocationRecoveryRecord(
                 requestTemplate,
                 targetSpotId,
@@ -923,12 +918,13 @@ internal sealed class ZLinkActorRemoteJoiner(
                 targetReservation.TargetNodeGeneration,
                 targetReservation.TargetSpotGeneration,
                 targetReservation.TargetAuthorityOwnerGeneration,
-                operationId?.High ?? 0,
-                operationId?.Low ?? 0,
+                recoveryOperation.High,
+                recoveryOperation.Low,
                 operationId is null
                     ? null
                     : admissionReply.RecoveryReplyContentType ?? admissionReply.ReplyContentType,
-                operationId is null ? [] : admissionReply.Reply
+                operationId is null ? [] : admissionReply.Reply,
+                CompletionRequested: operationId.HasValue
             );
             var targetDescriptor = (
                 await authorityStore
@@ -993,7 +989,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                 hasBoundSession
                     ? ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(requestTemplate)
                     : default,
-                ZLinkActorRemoteJoinRecoveryCodec.Encode(recovery),
+                recovery,
                 relocationState.ContentType
                 == ZLinkRemoteActorJoinPackets.SnapshotRelocationContentType
                     ? ZLinkObjectMaintenancePolicyKind.Snapshot
@@ -1044,10 +1040,10 @@ internal sealed class ZLinkActorRemoteJoiner(
                     "The source MeshNode does not support canonical relocation commands."
                 );
             //  The Coordinator fence (owner/lease/node/StoreVersion) is a single
-            //  pre-precommit value shared by the durable ZLJR recovery record
+            //  pre-precommit value shared by the durable Join recovery record
             //  (sessionRelocationContext above) and this command-40 Prepare —
             //  never the post-BeginPreparing/post-Capture precommitSnapshot,
-            //  whose StoreVersion has already moved past what ZLJR carries. The
+            //  whose StoreVersion has already moved past what saved Join work carries. The
             //  cpp reference source builds exactly one `coordinator` from the
             //  pre-precommit authority snapshot and reuses it for both wire
             //  messages (mesh_node_runtime_relocation.cpp's relocate_application_actor).
@@ -1109,31 +1105,25 @@ internal sealed class ZLinkActorRemoteJoiner(
                     .ToArray();
                 //  Spec 28 §4.4: the pre-boundary relay batch is encoded once so the
                 //  cutover boundary CRC covers exactly the relayed bytes.
-                var boundaryRecords = cutoverRecords
+                var boundaryData = cutoverRecords
                     .Skip(acceptedRecords.Length)
-                    .Select(accepted =>
-                        (ReadOnlyMemory<byte>)
-                            ZLinkCanonicalActorAcceptedJournal.Encode(accepted, actorRef)
-                    )
-                    .ToArray();
-                var boundaryData = boundaryRecords
-                    .Select(encodedRecord => new ZLinkServiceWireCodec.RelocationDataRecord(
+                    .Select(accepted => new ZLinkServiceWireCodec.RelocationDataRecord(
                         prepare.RelocationId,
                         prepare.TargetAttemptGeneration,
                         prepare.Coordinator,
-                        1,
+                        ZLinkRelocationRole.Source,
                         prepare.Object,
-                        new ZLinkServiceWireCodec.FrozenRecord(encodedRecord)
+                        ZLinkCanonicalActorAcceptedJournal.Encode(accepted, actorRef)
                     ))
                     .ToArray();
                 var cutover = new ZLinkServiceWireCodec.RelocationCutoverRecord(
                     prepare.RelocationId,
                     prepare.TargetAttemptGeneration,
                     prepare.Coordinator,
-                    1,
+                    ZLinkRelocationRole.Source,
                     prepare.Object,
-                    checked((ulong)boundaryRecords.Length),
-                    ZLinkRelocationBoundaryBatch.ComputeChecksum(boundaryRecords)
+                    checked((ulong)boundaryData.Length),
+                    ZLinkRelocationBoundaryBatch.EncodeAndComputeChecksum(boundaryData)
                 );
                 var sourceOwner = new ZLinkLocationOwnerToken(
                     sourceAuthoritySnapshot.OwnerId,
@@ -1428,7 +1418,9 @@ internal sealed class ZLinkActorRemoteJoiner(
                 // The ZLJR saved-work row (command 40) fences this as the
                 // fixed outer service-wire profile, not the reply's actual
                 // typed content type — see ZLinkRemoteActorAdmissionReply.
-                RecoveryReplyContentType: ServiceWireConstants.FrameworkMultipartContentType
+                RecoveryReplyContentType: ServiceWireValidator
+                    .CONSTANTS
+                    .frameworkMultipartContentType
             );
             return new CanonicalAdmission(reply, handoffId);
         }
@@ -1689,7 +1681,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                 cancellationToken
             )
             .ConfigureAwait(false);
-        return response.SealResult == ServiceWirePilotCodec.SessionSealResult.Sealed;
+        return response.SealResult == Pb.SessionSealResult.Sealed;
     }
 
     private async ValueTask AbortBoundSessionRouteSealBestEffortAsync(

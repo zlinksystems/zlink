@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
 #include "runtime/mesh/route_mesh_runtime_options_service.hpp"
 
 #include <zlink/framework/contracts/errors/error.hpp>
@@ -32,7 +33,7 @@ class route_mesh_runtime_options_service_t::mesh_options_t final
 
     void placement_weight (int value) override
     {
-        if (value < 0 || value > 10000)
+        if (value < 0 || value > static_cast<int> (protocol::service_wire::BOUNDS.weightMax))
             throw runtime_options_error ("placement weight must be in range 0..10000");
         _node->set_placement_weight (value);
     }
@@ -62,7 +63,7 @@ class route_mesh_runtime_options_service_t::channel_options_t final
 
     void weight (int value) override
     {
-        if (value < 0 || value > 10000)
+        if (value < 0 || value > static_cast<int> (protocol::service_wire::BOUNDS.weightMax))
             throw runtime_options_error ("channel weight must be in range 0..10000");
         _node->set_channel_weight (_channel_name, value);
     }

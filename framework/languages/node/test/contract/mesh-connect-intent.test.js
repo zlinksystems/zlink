@@ -58,7 +58,7 @@ function fixture(objectRole) {
       placementWeight: 0,
       activeCapacityLimit: 1,
       pendingCapacityLimit: 1,
-      objectCapabilities: []
+      statefulCapabilities: [], spotTypes: []
     });
   }
   node.start();

@@ -52,7 +52,10 @@ internal sealed class ZLinkSpotHandlerInvoker(
                         received.ChannelName,
                         header.MessageName,
                         header.ContentType,
-                        received.Metadata,
+                        received.Metadata.Values.Count == 0
+                        && header.Metadata is { Count: > 0 } values
+                            ? new ZLinkMessageMetadata(values)
+                            : received.Metadata,
                         header.CorrelationId,
                         received.ReceivedAt
                     ),
