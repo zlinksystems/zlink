@@ -4,6 +4,7 @@ import type {
   ServiceSessionRelocationRoute
 } from '../foundation/service-stateful-wire-codec';
 import type { ActorRef } from '../../contracts';
+import type { ServiceSessionBindingIngressPort } from '../foundation/service-session-binding-ingress-port';
 import type {
   ZLinkActorSessionAuthorityFence,
   ZLinkActorSessionRelocationSnapshot,
@@ -21,6 +22,7 @@ export interface ZLinkActorSessionBindingRuntimeOwner {
   ): Promise<boolean>;
   clearSessionRelocationResults(): Promise<void>;
   actorSlot(actorId: string, sessionRid: RoutingId): Promise<number | undefined>;
+  submitUnreliable: NonNullable<ServiceSessionBindingIngressPort['submitUnreliable']>;
   relocationSnapshot(
     actorId: string,
     sealId: string

@@ -359,7 +359,11 @@ export interface ServiceSessionDelivery {
    * Delivers the M6A application frame after the binding fence has
    * been validated. The stream adapter owns multipart decoding at that point.
    */
-  readonly deliver: (sessionRid: string, payloadFrame: Uint8Array) => Promise<boolean>;
+  readonly deliver: (
+    sessionRid: string,
+    payloadFrame: Uint8Array,
+    channel?: number
+  ) => Promise<boolean>;
   readonly close?: () => Promise<void>;
   /** Enqueues the replacement lifecycle callback on the owning STREAM session. */
   readonly onBindingReplaced?: (
@@ -4688,7 +4692,8 @@ export class ServiceStatefulRuntime {
         actor.actorId,
         record.expectedBindingGeneration,
         payloadFrame,
-        this.sessionDeliveries.get(actorKey(actor))
+        this.sessionDeliveries.get(actorKey(actor)),
+        record.channel
       );
       return delivered ? 'application' : 'protocolError';
     } catch (error) {
@@ -4714,7 +4719,8 @@ export class ServiceStatefulRuntime {
     actorId: string,
     expectedBindingGeneration: bigint,
     payload: ServiceApplicationPayload | Uint8Array,
-    delivery: ServiceSessionDelivery | undefined
+    delivery: ServiceSessionDelivery | undefined,
+    channel?: number
   ): Promise<boolean> {
     if (
       delivery?.binding.bindingGeneration === expectedBindingGeneration &&
@@ -4723,7 +4729,8 @@ export class ServiceStatefulRuntime {
         () =>
           delivery.deliver(
             delivery.binding.sessionRid,
-            payload instanceof Uint8Array ? payload : encodeApplicationPayload(payload)
+            payload instanceof Uint8Array ? payload : encodeApplicationPayload(payload),
+            channel
           ),
         () => Promise.resolve(false)
       ))

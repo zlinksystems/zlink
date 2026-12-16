@@ -4540,10 +4540,32 @@ test('command 36 decodes the canonical actor route lease emitted by other runtim
   );
 });
 
+test('command 36 accepts and emits the shared reliable and unreliable golden headers', () => {
+  const { wireDirectory } = require('../../scripts/wire-paths');
+  const golden = require(require('node:path').join(wireDirectory, 'golden/bound-session-send-v1.json'));
+  for (const { name, hex, decoded } of golden.canonical) {
+    const header = Buffer.from(hex, 'hex');
+    const record = serviceStatefulWire.decodeStatefulHeader(header);
+    const channel = decoded.channel === undefined ? undefined : Number(decoded.channel);
+    assert.equal(record.kind, 'boundSessionSend', name);
+    assert.equal(record.channel, channel, name);
+    assert.equal(record.expectedBindingGeneration, BigInt(decoded.expectedBindingGeneration), name);
+    assert.deepEqual(
+      serviceStatefulWire.encodeBoundSessionSendHeader(record.actor, record.expectedBindingGeneration, channel),
+      header,
+      name
+    );
+  }
+  for (const { name, hex } of golden.malformed) {
+    assert.throws(() => serviceStatefulWire.decodeStatefulHeader(Buffer.from(hex, 'hex')), ServiceWireProtocolError, name);
+  }
+});
+
 test('production command 36 is sent by binding identity after owner lifecycle fields advance', async () => {
   const actorId = 'actor-command36-sender-lease';
   const wireHeaders = [];
   const ingressResults = [];
+  let reliableParts;
   let serviceIngress;
   const raw = {
     ...sessionBindingControlPorts(),
@@ -4557,6 +4579,7 @@ test('production command 36 is sent by binding identity after owner lifecycle fi
     },
     async sendApplication(targetNodeRid, parts) {
       assert.equal(targetNodeRid, 'session-owner');
+      reliableParts = parts;
       wireHeaders.push(serviceStatefulWire.decodeStatefulHeader(parts[0]));
       const result = await serviceIngress({
         command: serviceStatefulWire.M6bServiceWireCommand.boundSessionSend,
@@ -4602,13 +4625,13 @@ test('production command 36 is sent by binding identity after owner lifecycle fi
     bindingGeneration: 1n,
     acceptedHighWater: 0n
   });
-  let deliveries = 0;
+  const deliveredChannels = [];
   const bindingResult = await serviceRuntime.bindSession(
     'session',
     serviceActor.ref,
     1000,
-    () => {
-      deliveries += 1;
+    (_sessionRid, _payload, channel) => {
+      deliveredChannels.push(channel);
       return true;
     },
     undefined
@@ -4667,7 +4690,7 @@ test('production command 36 is sent by binding identity after owner lifecycle fi
   assert.equal(wireHeaders[0].expectedBindingGeneration, binding.bindingGeneration);
   assert.deepEqual(serviceSubmitResults, [SubmitResult.Ok]);
   assert.deepEqual(ingressResults, ['application']);
-  assert.equal(deliveries, 1);
+  assert.deepEqual(deliveredChannels, [undefined]);
 
   // Session-Actor binding section 3 item 3: the binding survives an owner
   // lifecycle change, so the source keeps sending by SessionRid and binding
@@ -4679,7 +4702,19 @@ test('production command 36 is sent by binding identity after owner lifecycle fi
     .submit();
   assert.deepEqual(serviceSubmitResults, [SubmitResult.Ok, SubmitResult.Ok]);
   assert.deepEqual(ingressResults, ['application', 'application']);
-  assert.equal(deliveries, 2);
+  assert.deepEqual(deliveredChannels, [undefined, undefined]);
+  for (const channel of [0, 255]) {
+    const head = Buffer.concat([reliableParts[0], Buffer.of(channel)]);
+    head[4] = 0x10;
+    assert.equal(await serviceIngress({
+      command: serviceStatefulWire.M6bServiceWireCommand.boundSessionSend,
+      flags: 0x10,
+      sourceRoutingId: 'actor-node',
+      sourceNodeGeneration: 4n,
+      parts: [head, reliableParts[1]]
+    }), 'application');
+  }
+  assert.deepEqual(deliveredChannels, [undefined, undefined, 0, 255]);
   serviceRuntime.close();
 });
 

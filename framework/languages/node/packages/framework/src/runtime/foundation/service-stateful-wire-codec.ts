@@ -1150,6 +1150,7 @@ export type ServiceStatefulWireRecord =
       readonly kind: 'boundSessionSend';
       readonly actor: ServiceActorRouteFence;
       readonly expectedBindingGeneration: bigint;
+      readonly channel?: number;
     }
   | {
       readonly kind: 'boundSessionBind';
@@ -1434,12 +1435,20 @@ export function encodeActorDestroyHeader(
 
 export function encodeBoundSessionSendHeader(
   actor: ServiceActorRouteFence,
-  expectedBindingGeneration: bigint
+  expectedBindingGeneration: bigint,
+  channel?: number
 ): Buffer {
+  if (channel !== undefined && (!Number.isInteger(channel) || channel < 0 || channel > 255)) {
+    throw new RangeError('Unreliable channel must be a u8.');
+  }
   return concat(
-    prefix(M6bServiceWireCommand.boundSessionSend),
+    prefix(
+      M6bServiceWireCommand.boundSessionSend,
+      channel === undefined ? 0 : M6bServiceWireFlag.unreliable
+    ),
     actorFence(actor),
-    u64(expectedBindingGeneration)
+    u64(expectedBindingGeneration),
+    channel === undefined ? Buffer.alloc(0) : Buffer.of(channel)
   );
 }
 
@@ -1853,11 +1862,17 @@ export function decodeStatefulHeader(
       };
     }
     case M6bServiceWireCommand.boundSessionSend: {
-      requireFlags(command.flags, 0);
+      requireFlags(command.flags & ~M6bServiceWireFlag.unreliable, 0);
       const actor = reader.actorFence();
       const expectedBindingGeneration = reader.nonZeroU64('expectedBindingGeneration');
+      const channel = command.flags === 0 ? undefined : reader.u8('channel');
       reader.end();
-      return { kind: 'boundSessionSend', actor, expectedBindingGeneration };
+      return {
+        kind: 'boundSessionSend',
+        actor,
+        expectedBindingGeneration,
+        ...(channel === undefined ? {} : { channel })
+      };
     }
     case M6bServiceWireCommand.boundSessionBind: {
       requireFlags(command.flags, 0);

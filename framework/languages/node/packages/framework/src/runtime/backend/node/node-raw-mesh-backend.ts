@@ -6,6 +6,7 @@ import type { PendingOperation } from '../../foundation/operation-registry';
 import { routingIdsEqual } from '../../routing-id';
 import { requestDurableService } from '../../foundation/durable-service-request';
 import { encodeRoutingIdStorageHex, toBackendRoutingId } from '../../routing-id';
+import { decodeStreamWireFrame, decodeStreamWireHeader } from '@zlink-systems/stream-wire';
 import { streamFrameWithActorSlot } from '../../streams/protocol';
 import {
   RoutingId as BindingRoutingId,
@@ -2536,7 +2537,8 @@ class RawStreamSessionService implements StreamSessionService {
         sessionRid,
         actor,
         timeoutMs,
-        (_targetSessionRid, payloadFrame) => this.deliver(sessionKey, actor.actorId, payloadFrame),
+        (_targetSessionRid, payloadFrame, channel) =>
+          this.deliver(sessionKey, actor.actorId, payloadFrame, channel),
         onBindingReplaced,
         actorAuthority,
         close
@@ -2581,20 +2583,36 @@ class RawStreamSessionService implements StreamSessionService {
   private async deliver(
     sessionRid: string,
     actorId: string,
-    payload: Uint8Array
+    payload: Uint8Array,
+    channel?: number
   ): Promise<boolean> {
     const target = this.sessionTargets.get(sessionRid);
+    const ingress = serviceSessionBindingIngressPortIfRegistered(this);
     const actorSlot =
-      target === undefined
+      target === undefined || channel !== undefined
         ? undefined
-        : await serviceSessionBindingIngressPortIfRegistered(this)?.actorSlot(actorId, target);
+        : await ingress?.actorSlot(actorId, target);
     if (this.closed) throw new ZLinkBackendResultError('submit', SubmitResult.Terminated);
-    if (target === undefined || actorSlot === undefined) return false;
+    if (target === undefined) return false;
     const parts = decodeMultipartParts(
       decodeApplicationPayloadView(payload).payload,
       borrowMultipartPart
     );
     if (parts.length === 0) return false;
+    if (channel !== undefined) {
+      if (parts.length !== 1 || ingress?.submitUnreliable === undefined) return false;
+      const frame = decodeStreamWireFrame(parts[0]!);
+      return await ingress.submitUnreliable(
+        actorId,
+        target,
+        {
+          header: decodeStreamWireHeader(frame.header),
+          payload: frame.payload
+        },
+        channel
+      );
+    }
+    if (actorSlot === undefined) return false;
     parts[0] = streamFrameWithActorSlot(parts[0]!, actorSlot);
     try {
       let submit = this.stream.send(target as unknown as BindingRoutingId).message(parts[0]!);
