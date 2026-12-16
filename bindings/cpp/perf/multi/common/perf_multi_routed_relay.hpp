@@ -6,7 +6,8 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
-#include <deque>
+#include <memory>
+#include <optional>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -39,11 +40,8 @@ inline void debug_relay_error (const char *label, const char *operation, int err
 
 struct routed_reply_state_t
 {
-    // Public POLLCOMPLETION keeps this queue and its sender on the poll thread.
-    std::deque<zlink::received_t> pending;
-    bool sending = false;
-    std::atomic<bool> failed{false};
-    std::atomic<int> error{0};
+    size_t pending = 0;
+    int error = 0;
 };
 
 inline bool is_stale_route (const zlink::submit_error_t &error)
@@ -52,56 +50,52 @@ inline bool is_stale_route (const zlink::submit_error_t &error)
            || error.result () == zlink::submit_result_t::not_found;
 }
 
-inline perf::detached_async_task_t send_routed_replies_async (
-  zlink::router_socket_t &server,
-  routed_reply_state_t &state)
+// The binding owns the wait token and the retry for each admitted operation.
+inline perf::detached_async_task_t await_reply (
+  std::shared_ptr<routed_reply_state_t> state, zlink::send_submission_t submission)
 {
-    state.sending = true;
-    while (!state.pending.empty ()
-           && !state.failed.load (std::memory_order_acquire)) {
-        zlink::received_t &received = state.pending.front ();
-        std::vector<zlink::message_t> &parts = received.parts ();
-        try {
-            if (parts.size () == 2) {
-                zlink::send_submission_t submission =
-                  server.send (*received.routing_id ()).message (parts[0])
-                  .message (parts[1])
-                  .async ();
-                if (submission.result == ZLINK_SUBMIT_BACKPRESSURED)
-                    co_await std::move (submission.admitted);
-                else if (submission.result != ZLINK_SUBMIT_OK)
-                    throw std::logic_error ("unexpected send submit result");
-            } else if (parts.size () == 1) {
-                zlink::send_submission_t submission =
-                  server.send (*received.routing_id ())
-                  .message (parts[0])
-                  .async ();
-                if (submission.result == ZLINK_SUBMIT_BACKPRESSURED)
-                    co_await std::move (submission.admitted);
-                else if (submission.result != ZLINK_SUBMIT_OK)
-                    throw std::logic_error ("unexpected send submit result");
-            } else {
-                state.error.store (EPROTO, std::memory_order_release);
-                state.failed.store (true, std::memory_order_release);
-            }
-        }
-        catch (const zlink::submit_error_t &error) {
-            if (!is_stale_route (error)) {
-                state.error.store (error.internal_errno (), std::memory_order_release);
-                state.failed.store (true, std::memory_order_release);
-            }
-        }
-        catch (const zlink::binding_error_t &error) {
-            state.error.store (error.internal_errno (), std::memory_order_release);
-            state.failed.store (true, std::memory_order_release);
-        }
-        catch (...) {
-            state.error.store (EIO, std::memory_order_release);
-            state.failed.store (true, std::memory_order_release);
-        }
-        state.pending.pop_front ();
+    ++state->pending;
+    try {
+        co_await std::move (submission.admitted);
     }
-    state.sending = false;
+    catch (const zlink::submit_error_t &error) {
+        if (!is_stale_route (error))
+            state->error = error.internal_errno () ? error.internal_errno () : EIO;
+    }
+    catch (const zlink::binding_error_t &error) {
+        state->error = error.internal_errno () ? error.internal_errno () : EIO;
+    }
+    --state->pending;
+}
+
+// A backpressure exception (no admission handle) means no reservation was
+// available. Keep just that record until the poller releases a reservation.
+inline bool submit_reply (zlink::router_socket_t &server,
+                          const std::shared_ptr<routed_reply_state_t> &state,
+                          zlink::received_t &received)
+{
+    auto &parts = received.parts ();
+    try {
+        auto first = parts.front ().copy ();
+        auto tail = parts.size () == 2 ? parts[1].copy () : zlink::message_t ();
+        auto builder = server.send (*received.routing_id ()).message (first);
+        if (parts.size () == 2)
+            std::move (builder).message (tail);
+        auto submission = std::move (builder).async ();
+        if (submission.result == ZLINK_SUBMIT_BACKPRESSURED)
+            await_reply (state, std::move (submission));
+        else if (submission.result != ZLINK_SUBMIT_OK)
+            state->error = EPROTO;
+        return true;
+    }
+    catch (const zlink::submit_error_t &error) {
+        if (error.result () == zlink::submit_result_t::backpressured
+            && (error.internal_errno () == EAGAIN || error.internal_errno () == EWOULDBLOCK))
+            return false;
+        if (!is_stale_route (error))
+            throw;
+        return true;
+    }
 }
 
 } // namespace detail
@@ -111,110 +105,73 @@ inline bool run_routed_echo_relay (zlink::router_socket_t &server,
                                    const char *debug_label,
                                    std::chrono::milliseconds drain_timeout)
 {
-    detail::routed_reply_state_t replies;
+    using flags = zlink::poll_event_flag_t;
+    using clock = std::chrono::steady_clock;
+    auto replies = std::make_shared<detail::routed_reply_state_t> ();
+    std::optional<zlink::received_t> reserved;
     zlink::poller_t poller;
-    poller.add (server,
-                zlink::poll_event_flag_t::pollin
-                  | zlink::poll_event_flag_t::pollcompletion,
-                0);
-    std::vector<zlink::poll_event_t> events (1);
-    bool draining = false;
-    std::chrono::steady_clock::time_point drain_deadline;
-
-    for (;;) {
-        const bool accepting =
-          !stop_requested.load (std::memory_order_acquire)
-          && !replies.failed.load (std::memory_order_acquire);
-        if (!accepting) {
-            if (!draining) {
-                draining = true;
-                drain_deadline = std::chrono::steady_clock::now () + drain_timeout;
-            }
-            if (!replies.sending)
-                break;
-            if (std::chrono::steady_clock::now () >= drain_deadline) {
-                try {
-                    server.close ();
-                }
-                catch (const zlink::binding_error_t &) {
-                }
-                replies.error.store (ETIMEDOUT, std::memory_order_release);
-                replies.failed.store (true, std::memory_order_release);
+    const auto active = flags::pollin | flags::pollcompletion;
+    auto events = active;
+    poller.add (server, events, 0);
+    auto deadline = clock::time_point::max ();
+    while (!replies->error) {
+        const bool stopping = stop_requested.load (std::memory_order_acquire);
+        if (stopping) {
+            if (!replies->pending && !reserved)
+                return true;
+            if (deadline == clock::time_point::max ())
+                deadline = clock::now () + drain_timeout;
+            if (clock::now () >= deadline) {
+                replies->error = ETIMEDOUT;
                 break;
             }
         }
-
-        size_t ready_count = 0;
+        const auto wanted = stopping || reserved ? flags::pollcompletion : active;
+        if (events != wanted) {
+            poller.modify (server, wanted);
+            events = wanted;
+        }
+        zlink::poll_event_t event;
+        const size_t pending = replies->pending;
         try {
-            // The stdin watcher cannot wake this socket poll. Keep the wait
-            // bounded solely so runner STOP/EOF is observed.
-            ready_count = poller.wait (
-              events.data (), events.size (), std::chrono::milliseconds (200));
+            const auto wait = stopping
+              ? std::min (std::chrono::milliseconds (50), remaining_bounded_timeout (deadline))
+              : std::chrono::milliseconds (200);
+            const size_t ready = poller.wait (&event, 1, wait);
+            if (reserved && replies->pending < pending && !replies->error
+                && detail::submit_reply (server, replies, *reserved))
+                reserved.reset ();
+            if (!ready || stopping || reserved || !perf::poll_event_has (event.revents, flags::pollin))
+                continue;
         }
         catch (const zlink::binding_error_t &error) {
-            const int err = error.internal_errno ();
-            if (err == EINTR)
+            if (error.internal_errno () == EINTR)
                 continue;
-            try {
-                server.close ();
-            }
-            catch (const zlink::binding_error_t &) {
-            }
-            replies.error.store (err, std::memory_order_release);
-            replies.failed.store (true, std::memory_order_release);
-            break;
+            throw;
         }
-        if (ready_count == 0)
-            continue;
-
-        // poller.wait() has already drained WRITABLE and resumed any matching
-        // send. During shutdown, keep doing that without accepting new input.
-        if (!accepting)
-            continue;
-
-        const short revents = static_cast<short> (events[0].revents);
-        if ((revents & static_cast<short> (zlink::poll_event_flag_t::pollin)) == 0)
-            continue;
-
-        while (!stop_requested.load (std::memory_order_acquire)
-               && !replies.failed.load (std::memory_order_acquire)) {
+        while (!stop_requested.load (std::memory_order_acquire) && !replies->error) {
             zlink::received_t received;
-            const int recv_rc = server.recv (received, zlink::recv_flags_t::dontwait);
-            if (recv_rc != 0) {
-                const int err = errno;
-                if (recv_rc == static_cast<int> (zlink::recv_result_t::no_data)
-                    || err == EAGAIN || err == EWOULDBLOCK || err == EINTR) {
+            const int rc = server.recv (received, zlink::recv_flags_t::dontwait);
+            if (rc != 0) {
+                if (rc == static_cast<int> (zlink::recv_result_t::no_data)
+                    || errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
                     break;
-                }
-                replies.error.store (err, std::memory_order_release);
-                replies.failed.store (true, std::memory_order_release);
+                return false;
+            }
+            if (!received.routing_id () || received.routing_id ()->size () == 0
+                || received.reply_token () || !measurement_parts_valid (received.parts ())) {
+                replies->error = EPROTO;
                 break;
             }
-            if (!received.routing_id ().has_value ()
-                || received.routing_id ()->size () == 0
-                || received.reply_token ().has_value ()
-                || !measurement_parts_valid (received.parts ())) {
-                replies.error.store (EPROTO, std::memory_order_release);
-                replies.failed.store (true, std::memory_order_release);
+            if (!detail::submit_reply (server, replies, received)) {
+                reserved.emplace (std::move (received));
                 break;
             }
-
-            // Match the C relay FIFO: keep receiving under backpressure, but
-            // await admission before submitting the next reply on this socket.
-            // The binding owns the single suspended send and its WRITABLE retry.
-            replies.pending.emplace_back (std::move (received));
-            if (!replies.sending)
-                detail::send_routed_replies_async (server, replies);
         }
     }
-
-    if (replies.failed.load (std::memory_order_acquire)) {
-        const int err = replies.error.load (std::memory_order_acquire);
-        errno = err != 0 ? err : EIO;
-        detail::debug_relay_error (debug_label, "async send", errno);
-        return false;
-    }
-    return true;
+    errno = replies->error;
+    detail::debug_relay_error (debug_label, "async send", errno);
+    return false;
 }
 
 } // namespace multi
