@@ -905,12 +905,13 @@ internal sealed class ZLinkSpotRetireScheduler(
                     );
                 if (!targetPublished)
                 {
+                    using var sourceStop = runtime.CreateSourceStopDeadline();
                     targetAuthorityOwnerGeneration = await target
                         .PublishAsync(
                             reservation,
                             committedPublication,
                             deadline,
-                            CancellationToken.None
+                            sourceStop.Token
                         )
                         .ConfigureAwait(false);
                     targetPublished = true;
