@@ -174,18 +174,11 @@ class service_registry_t
 
     std::shared_ptr<service_descriptor_t> find (std::type_index type) const
     {
-        // A reader pins the published index, then keeps only the selected descriptor alive.
-        // The lane may reclaim older indexes only after publication and an empty reader count.
-        snapshot_readers.fetch_add (1);
-        const auto *snapshot = published_snapshot.load ();
-        std::shared_ptr<service_descriptor_t> descriptor;
-        if (snapshot) {
-            const auto found = snapshot->find (type);
-            if (found != snapshot->end ())
-                descriptor = found->second.lock ();
-        }
-        snapshot_readers.fetch_sub (1);
-        return descriptor;
+        const auto *snapshot = published_snapshot.load (std::memory_order_acquire);
+        if (!snapshot)
+            return nullptr;
+        const auto found = snapshot->find (type);
+        return found == snapshot->end () ? nullptr : found->second.lock ();
     }
 
     bool contains (std::type_index type) const { return static_cast<bool> (find (type)); }
@@ -243,18 +236,19 @@ class service_registry_t
 
     std::unique_ptr<snapshot_t> snapshot_for_update ()
     {
-        snapshots.reserve (snapshots.size () + 1);
-        const auto *current = published_snapshot.load ();
+        if (snapshots.size () == snapshots.capacity ())
+            snapshots.reserve (snapshots.size () * 2 + 1);
+        const auto *current = published_snapshot.load (std::memory_order_relaxed);
         return current ? std::make_unique<snapshot_t> (*current) : std::make_unique<snapshot_t> ();
     }
 
     void publish_snapshot (std::unique_ptr<const snapshot_t> snapshot)
     {
         const auto *current = snapshot.get ();
+        // Keep published indexes alive for concurrent lookups. Their weak entries
+        // allow released descriptors to be destroyed while the registry is alive.
         snapshots.push_back (std::move (snapshot));
-        published_snapshot.store (current);
-        if (snapshot_readers.load () == 0)
-            snapshots.erase (snapshots.begin (), snapshots.end () - 1);
+        published_snapshot.store (current, std::memory_order_release);
     }
 
     void insert (std::type_index type, const std::shared_ptr<service_descriptor_t> &descriptor)
@@ -295,9 +289,7 @@ class service_registry_t
 
     runtime::state_lane_t registry_lane;
     static_assert (std::atomic<const snapshot_t *>::is_always_lock_free);
-    static_assert (std::atomic<std::size_t>::is_always_lock_free);
     std::atomic<const snapshot_t *> published_snapshot{nullptr};
-    mutable std::atomic<std::size_t> snapshot_readers{0};
     std::vector<std::unique_ptr<const snapshot_t>> snapshots;
     std::unordered_map<std::type_index, std::shared_ptr<service_descriptor_t>> descriptors;
     std::vector<service_descriptor_t *> owned_singletons;
