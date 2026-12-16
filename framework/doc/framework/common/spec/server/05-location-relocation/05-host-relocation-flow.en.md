@@ -838,9 +838,18 @@ completes within a fixed time, in this order.
    teardown.
 
 Store cleanup uses the single absolute Shutdown deadline. No new Store operation starts
-after it expires. The runtime observes cancellation or completion of in-flight Store
-operations and local resource cleanup before returning `ForceStopped` exactly once. No
-runtime callback remains after the return. There is no separate Store cleanup budget.
+after it expires. At expiry the runtime requests cancellation of in-flight Store calls. A
+provider call whose terminal has not been observed by then is handed to that call's
+**lifetime keeper**, which holds only the call input, the provider instance reference, and
+the state needed to receive a late completion, and references no host, execution context, or
+runtime. Before the handoff the framework ends the runtime continuation waiting on the call and
+any follow-up Store submission; after it, a late result never runs runtime code. Whether a late
+write committed is treated as the uncertain result of
+[Location Store §6](02-location-store-redis.en.md#6-cancellation-result-loss-and-errors).
+Local teardown does not wait longer because a provider does not respond. After observing local
+resource cleanup, the runtime returns `ForceStopped/TeardownFailed` exactly once if it handed
+over a call, otherwise `ForceStopped/DeadlineExceeded`. No runtime callback remains after the
+return. There is no separate Store cleanup budget.
 Records whose deletion was not confirmed may remain and follow owner lease expiry and
 the existing conditional release rules in
 [Location runtime §11](01-location-runtime.en.md#11-cleaning-up-store-records-when-a-host-shuts-down).

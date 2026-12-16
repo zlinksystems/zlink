@@ -283,14 +283,20 @@ Input bytes must not change until the async operation finishes. If the
 provider needs to keep them afterward, it copies them. A success result's
 bytes must stay stable while the consumer uses them.
 
+For a call whose result the framework has stopped observing (the handoff of
+[Host Relocation §14](05-host-relocation-flow.en.md#14-the-race-between-shutdown-and-relocate)),
+the provider still keeps the input and call resources until the async operation finishes.
+That completion starts no runtime callback and no follow-up Store call.
+
 ## 7. Registration and Provider Instance Lifetime
 
 The provider instance's registration conditions and the framework root's
 ownership follow
 [Location Runtime §2](01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework).
 In a configuration where the framework owns instance lifetime, it's disposed
-exactly once after every runtime and background operation using the Store
-finishes. Preventing duplicate disposal when several Stores share a physical
+exactly once after every runtime and background operation using the Store, and
+every provider call that Shutdown handed to a lifetime keeper, finishes. If a handed-over
+call remains, the last lifetime keeper takes over that disposal. Preventing duplicate disposal when several Stores share a physical
 connection is the provider implementation's responsibility.
 
 This registration condition is an SPI contract independent of provider kind.

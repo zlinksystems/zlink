@@ -757,9 +757,16 @@ application 작업을 받지 않도록 바꾸는 동작을 [admission seal](../0
    `ForceStopped/DeadlineExceeded` 또는 `ForceStopped/TeardownFailed`로 끝난다.
 
 Store 정리는 Shutdown의 단일 절대 deadline 안에서 수행한다. 만료 뒤에는 새 Store 작업을
-시작하지 않는다. 진행 중인 Store 작업의 취소 또는 완료와 로컬 resource 정리를 관찰한 뒤
-`ForceStopped`를 한 번만 반환한다. 반환 뒤에는 runtime callback이 남지 않는다. 별도 Store
-정리 예산을 만들지 않는다. 삭제를 확인하지 못한 record는 남을 수 있으며, owner lease 만료와
+시작하지 않는다. 만료 때 진행 중인 Store 호출에 취소를 요청한다. 그때까지 terminal을
+관찰하지 못한 provider 호출은 그 호출의 **수명 보관자**에게 인계한다. 수명 보관자는 호출
+입력, provider instance 참조와 늦은 완료를 받는 데 필요한 상태만 가지며 host·실행 문맥·
+runtime을 참조하지 않는다. Framework는 인계 전에 그 호출을 기다리던 runtime continuation과
+후속 Store 제출을 끝내고, 인계 뒤에는 늦은 결과로 runtime 코드를 실행하지 않는다. 늦게 끝난
+쓰기의 commit 여부는 [Location Store §6](02-location-store-redis.ko.md#6-cancellation-결과-유실과-오류)의
+불명확한 결과로 다룬다. Provider가 응답하지 않는다는 이유로 로컬 teardown을 더 기다리지
+않는다. 로컬 resource 정리를 관찰한 뒤, 인계한 호출이 있으면 `ForceStopped/TeardownFailed`,
+없으면 `ForceStopped/DeadlineExceeded`를 한 번만 반환한다. 반환 뒤에는 runtime callback이
+남지 않는다. 별도 Store 정리 예산을 만들지 않는다. 삭제를 확인하지 못한 record는 남을 수 있으며, owner lease 만료와
 [Location runtime §11](01-location-runtime.ko.md#11-host가-종료될-때-store-record를-정리한다)의
 기존 조건부 해제 규칙을 따른다.
 
