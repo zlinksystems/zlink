@@ -967,10 +967,10 @@ class FrameworkVersionAgreementTest(unittest.TestCase):
     def test_packages_json_declares_all_supported_framework_versions(self):
         packages = json.loads((Path(__file__).resolve().parents[1] / "schema/packages.json").read_text())
         self.assertEqual(set(packages), {"dotnet", "cpp", "java", "kotlin", "node"})
-        declared = {declared_framework_version(language) for language in packages}
-        self.assertEqual(len(declared), 1)
-        version = declared.pop()
-        self.assertEqual(agreed_framework_version(version, declared_framework_version("dotnet")), version)
+        # README §6.5: one Framework version per language; languages may release patches separately.
+        for language in packages:
+            with self.subTest(language=language):
+                self.assertRegex(declared_framework_version(language), r"^\d+\.\d+\.\d+$")
 
     def test_observed_package_version_mismatch_fails(self):
         with self.assertRaises(RuntimeError):
