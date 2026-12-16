@@ -14,6 +14,7 @@
 #include "runtime/host/hosted_service_lifecycle.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/route_mesh_connection_policy.hpp"
+#include "runtime/timers/async_delay.hpp"
 #include "runtime/transport/listener_identity.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 
@@ -119,6 +120,11 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
 
     // Teardown completes this with false if initial publication has not finished.
     task_t<bool> descriptors_published () const { return _startup_publication.task (); }
+
+    void bind_shutdown_delays (const detail::delay_owner_t &delays) noexcept
+    {
+        _shutdown_delays = &delays;
+    }
 
     bool participates_in_drain_propagation () const noexcept override { return true; }
 
@@ -549,6 +555,10 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
     task_t<void> run_loop (std::optional<std::chrono::steady_clock::time_point> observed)
     {
         const auto stopped = _stop_requested.get_token ();
+        const auto shutdown_deadline =
+          _shutdown_delays ? _shutdown_delays->relocation_stop_token () : std::stop_token{};
+        std::stop_callback stop_at_deadline (shutdown_deadline,
+                                             [this] { _stop_requested.request_stop (); });
         std::vector<
           std::pair<loop_t *, std::shared_ptr<const live_location_reader_t::mesh_sources_t>>>
           snapshots;
@@ -557,14 +567,15 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             for (auto &loop : _loops) {
                 std::exception_ptr failure;
                 try {
+                    if (_shutdown_delays && _shutdown_delays->stop_deadline ())
+                        co_return;
                     const auto deadline = std::chrono::steady_clock::now ()
                                           + _runtime->options ().owner_lease_renew_timeout;
-                    auto polled = co_await observe_until (
-                      _live_store->poll_mesh_sources (loop.mesh_name, deadline, stopped), deadline,
-                      stopped);
-                    if (stopped.stop_requested ())
+                    auto descriptors =
+                      co_await _live_store->poll_mesh_sources (loop.mesh_name, deadline, stopped);
+                    if (stopped.stop_requested ()
+                        || (_shutdown_delays && _shutdown_delays->stop_deadline ()))
                         co_return;
-                    auto descriptors = std::move (polled.value ());
                     snapshots.emplace_back (&loop, std::move (descriptors));
                     if (loop.local_rid) {
                         const auto refreshed = co_await observe_until (
@@ -578,6 +589,9 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                 catch (...) {
                     failure = std::current_exception ();
                 }
+                if (stopped.stop_requested ()
+                    || (_shutdown_delays && _shutdown_delays->stop_deadline ()))
+                    co_return;
                 if (failure)
                     co_await handle_loop_failure (&loop, failure);
             }
@@ -901,6 +915,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
     location_repository_t *_store = nullptr;
     live_location_reader_t *_live_store = nullptr;
     store_location_resolvers_t *_route_cache = nullptr;
+    const detail::delay_owner_t *_shutdown_delays = nullptr;
     std::stop_source _stop_requested;
     std::shared_ptr<task_completion_source_t<void>> _loop_finished;
     task_completion_source_t<bool> _startup_publication;

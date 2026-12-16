@@ -85,6 +85,51 @@ using zlink::framework::runtime::location_runtime_t;
 using zlink::framework::runtime::store_location_resolvers_t;
 using zlink::framework::runtime::store_location_runtime_query_t;
 
+class discovery_store_t final : public test_location_repository_t
+{
+  public:
+    using page_t = location_page_t<zlink::framework::mesh_node_descriptor_t>;
+    std::atomic_int scans{0};
+    zlink::framework::task_completion_source_t<page_t> first_page;
+
+    zlink::framework::task_t<page_t> list_mesh_nodes_core (std::string,
+                                                           location_page_request_t) override
+    {
+        return ++scans == 1 ? first_page.task ()
+                            : zlink::framework::task_t<page_t> (
+                                zlink::framework::result_t<page_t>::success ({}));
+    }
+};
+
+TEST (ZLinkFrameworkStoreLocationResolvers, ExpiredDiscoveryDoesNotSubmitToStore)
+{
+    namespace fw = zlink::framework;
+    discovery_store_t store;
+    fw::runtime::live_location_reader_t reader (store);
+    auto expired = reader.poll_mesh_sources ("mesh", std::chrono::steady_clock::now ());
+    store.first_page.complete (fw::result_t<discovery_store_t::page_t>::success ({}));
+    EXPECT_FALSE (expired.result ());
+    EXPECT_EQ (store.scans, 0);
+}
+
+TEST (ZLinkFrameworkStoreLocationResolvers, CancelledDiscoveryDoesNotUseItsLatePage)
+{
+    namespace fw = zlink::framework;
+    discovery_store_t store;
+    fw::runtime::live_location_reader_t reader (store);
+    std::stop_source deadline;
+    auto pending = reader.poll_mesh_sources (
+      "mesh", std::chrono::steady_clock::now () + std::chrono::seconds (5), deadline.get_token ());
+    EXPECT_EQ (store.scans, 1);
+    deadline.request_stop ();
+    EXPECT_FALSE (pending.result ());
+    discovery_store_t::page_t page;
+    page.continuation_token = "late-page";
+    store.first_page.complete (fw::result_t<discovery_store_t::page_t>::success (std::move (page)));
+    EXPECT_EQ (store.scans, 1);
+    EXPECT_FALSE (reader.mesh_observation ("mesh"));
+}
+
 /* The descriptor owner order checks above rely on this observation: only the
  * observed flow's reads count, and a wrong order or a read from another flow
  * leaves the check false. */
