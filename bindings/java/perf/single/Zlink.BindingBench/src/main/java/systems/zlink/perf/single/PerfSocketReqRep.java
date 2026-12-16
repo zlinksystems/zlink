@@ -2,7 +2,6 @@
 
 package systems.zlink.perf.single;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.List;
@@ -12,7 +11,6 @@ import java.util.concurrent.Future;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import systems.zlink.contracts.core.Context;
-import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.eventing.PollEventFlags;
@@ -29,13 +27,6 @@ import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.perf.PerfUtil;
 
 final class PerfSocketReqRep {
-    private static final RoutingId SERVER_RID = RoutingId.from(
-        "SERVER".getBytes(StandardCharsets.UTF_8));
-    private static final RoutingId CLIENT_RID = RoutingId.from(
-        "CLIENT".getBytes(StandardCharsets.UTF_8));
-    private static final RoutingId DEALER_RID = RoutingId.from(
-        "DEALER-REQ".getBytes(StandardCharsets.UTF_8));
-
     private PerfSocketReqRep() {
     }
 
@@ -50,16 +41,15 @@ final class PerfSocketReqRep {
             Supplier<RequestOperation> request;
             Consumer<String> connect;
             if (client instanceof RouterSocket router) {
-                server.setRoutingId(SERVER_RID);
-                server.options().mandatory(true);
-                router.setRoutingId(CLIENT_RID);
+                server.setRoutingId(PerfSingleBatch.RECEIVER);
+                router.setRoutingId(PerfSingleBatch.SENDER);
                 router.options().mandatory(true);
-                router.options().setConnectRoutingId(SERVER_RID);
-                request = () -> router.request(SERVER_RID);
+                router.options().setConnectRoutingId(PerfSingleBatch.RECEIVER);
+                request = () -> router.request(PerfSingleBatch.RECEIVER);
                 connect = router::connect;
             } else {
                 DealerSocket dealer = (DealerSocket) client;
-                dealer.setRoutingId(DEALER_RID);
+                dealer.setRoutingId(PerfSingleBatch.SENDER);
                 request = dealer::request;
                 connect = dealer::connect;
             }
@@ -67,7 +57,7 @@ final class PerfSocketReqRep {
             server.options().recvTimeout(PerfSingleBatch.WAIT_FOREVER);
 
             // The requester owns completion progress before the first submit.
-            // poll() settles reply stages inline on this same thread.
+            // The binding delivers public reply stages after the native drain.
             try (var completionPoller = Zlink.createPoller()) {
                 completionPoller.add(client, 0, PollEventFlags.POLLCOMPLETION);
                 var completionEvents = new PollEvents(1);
@@ -81,6 +71,7 @@ final class PerfSocketReqRep {
                         for (int i = 0; i < current.size(); i++) {
                             current.receiveBatchMessage(server, receive, i == 0);
                             try {
+                                PerfSingleBatch.validateSource(received, PerfSingleBatch.SENDER, true);
                                 reply(received);
                             } finally {
                                 received.close();
