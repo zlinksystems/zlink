@@ -10,7 +10,8 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -33,7 +34,7 @@ final class ZLinkM6ARuntimeContractTest {
                         List.of(new ZLinkServiceNodeDescriptor.Channel("orders", 1)),
                         100),
                 "first-route",
-                ServiceWireConstants.COMMAND_ADMIT);
+                ServiceRecord.ADMIT_FIELD_NUMBER);
         int prepared = changes.get();
         for (int request = 0; request < 10; request++) {
             assertEquals(
@@ -54,7 +55,7 @@ final class ZLinkM6ARuntimeContractTest {
                         List.of(new ZLinkServiceNodeDescriptor.Channel("orders", 1)),
                         100),
                 "second-route",
-                ServiceWireConstants.COMMAND_ADMIT);
+                ServiceRecord.ADMIT_FIELD_NUMBER);
         assertEquals(
                 RoutingId.from("second"),
                 topology.selectReadyChannel("orders").orElseThrow().descriptor().nodeRoutingId());
@@ -74,7 +75,7 @@ final class ZLinkM6ARuntimeContractTest {
                         List.of(new ZLinkServiceNodeDescriptor.Channel("orders", 1)),
                         100),
                 "pipe",
-                ServiceWireConstants.COMMAND_HELLO);
+                ServiceRecord.HELLO_FIELD_NUMBER);
         assertTrue(
                 topology.selectChannel(
                                 "orders",
@@ -112,7 +113,7 @@ final class ZLinkM6ARuntimeContractTest {
                         List.of(new ZLinkServiceNodeDescriptor.Channel("orders", 1)),
                         100),
                 "pipe",
-                ServiceWireConstants.COMMAND_HELLO);
+                ServiceRecord.HELLO_FIELD_NUMBER);
         topology.selectChannel(
                 "orders",
                 peer -> {
@@ -125,11 +126,11 @@ final class ZLinkM6ARuntimeContractTest {
     }
 
     @Test
-    void descriptorUsesTheGeneratedV13AdmissionCapability() {
+    void descriptorUsesTheGeneratedV2AdmissionCapability() {
         assertEquals(
-                ServiceWireConstants.REQUIRED_CAPABILITY,
+                ServiceWireValidator.CONSTANTS.requiredCapability,
                 ZLinkServiceNodeDescriptor.REQUIRED_CAPABILITY);
-        assertEquals("framework-service-v14", ZLinkServiceNodeDescriptor.REQUIRED_CAPABILITY);
+        assertEquals("framework-service-v15", ZLinkServiceNodeDescriptor.REQUIRED_CAPABILITY);
     }
 
     @Test
@@ -162,12 +163,12 @@ final class ZLinkM6ARuntimeContractTest {
 
         assertEquals(
                 ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
-                topology.admit(first, "pipe-old", ServiceWireConstants.COMMAND_HELLO));
+                topology.admit(first, "pipe-old", ServiceRecord.HELLO_FIELD_NUMBER));
         assertTrue(topology.selectChannel("orders").isEmpty());
         assertFalse(topology.hasSelectableChannel("orders"));
         assertEquals(
                 ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
-                topology.admit(updated, "pipe-current", ServiceWireConstants.COMMAND_UPDATE));
+                topology.admit(updated, "pipe-current", ServiceRecord.UPDATE_FIELD_NUMBER));
         assertEquals(
                 RoutingId.from("peer-a"),
                 topology.selectChannel("orders").orElseThrow().descriptor().nodeRoutingId());
@@ -220,13 +221,13 @@ final class ZLinkM6ARuntimeContractTest {
                             descriptor("mesh", "local", 1, 1, List.of(), 100));
             assertEquals(
                     ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
-                    topology.admit(peer, "pipe", ServiceWireConstants.COMMAND_HELLO));
+                    topology.admit(peer, "pipe", ServiceRecord.HELLO_FIELD_NUMBER));
             assertEquals(
                     ZLinkServiceTopologyRegistry.AdmissionResult.INVALID_DESCRIPTOR,
                     topology.admit(
                             immutableMutation(peer, field),
                             "pipe",
-                            ServiceWireConstants.COMMAND_UPDATE),
+                            ServiceRecord.UPDATE_FIELD_NUMBER),
                     field);
             assertEquals(
                     peer, topology.peer(RoutingId.from("peer")).orElseThrow().descriptor(), field);
@@ -253,10 +254,10 @@ final class ZLinkM6ARuntimeContractTest {
 
         assertEquals(
                 ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
-                topology.admit(peer, "route-1", ServiceWireConstants.COMMAND_HELLO));
+                topology.admit(peer, "route-1", ServiceRecord.HELLO_FIELD_NUMBER));
         assertEquals(
                 ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
-                topology.admit(peer, "route-2", ServiceWireConstants.COMMAND_HELLO));
+                topology.admit(peer, "route-2", ServiceRecord.HELLO_FIELD_NUMBER));
         assertEquals("route-2", topology.peer(higher).orElseThrow().connectionId());
 
         assertFalse(topology.disconnect(higher, "route-1"));
@@ -286,7 +287,7 @@ final class ZLinkM6ARuntimeContractTest {
                         List.of(new ZLinkServiceNodeDescriptor.Channel("orders", 100)),
                         100),
                 "pipe-a",
-                ServiceWireConstants.COMMAND_HELLO);
+                ServiceRecord.HELLO_FIELD_NUMBER);
         topology.admit(
                 descriptor(
                         "mesh",
@@ -296,7 +297,7 @@ final class ZLinkM6ARuntimeContractTest {
                         List.of(new ZLinkServiceNodeDescriptor.Channel("orders", 300)),
                         300),
                 "pipe-b",
-                ServiceWireConstants.COMMAND_HELLO);
+                ServiceRecord.HELLO_FIELD_NUMBER);
         int selectedA = 0;
         int selectedB = 0;
         for (int index = 0; index < 400; index++) {
@@ -326,7 +327,7 @@ final class ZLinkM6ARuntimeContractTest {
                                 List.of(new ZLinkServiceNodeDescriptor.Channel("orders", 0)),
                                 0),
                         "stale-pipe",
-                        ServiceWireConstants.COMMAND_HELLO));
+                        ServiceRecord.HELLO_FIELD_NUMBER));
         assertEquals(
                 ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
                 topology.admit(
@@ -338,7 +339,7 @@ final class ZLinkM6ARuntimeContractTest {
                                 List.of(new ZLinkServiceNodeDescriptor.Channel("orders", 0)),
                                 0),
                         "current-pipe",
-                        ServiceWireConstants.COMMAND_UPDATE));
+                        ServiceRecord.UPDATE_FIELD_NUMBER));
         for (int index = 0; index < 16; index++) {
             assertEquals(
                     RoutingId.from("peer-a"),
@@ -350,11 +351,11 @@ final class ZLinkM6ARuntimeContractTest {
         capacityTopology.admit(
                 descriptorWithCapacity("full", 10_000, 100, 10, 100, 10),
                 "full-pipe",
-                ServiceWireConstants.COMMAND_HELLO);
+                ServiceRecord.HELLO_FIELD_NUMBER);
         capacityTopology.admit(
                 descriptorWithCapacity("eligible", 1, 100, 0, 100, 0),
                 "eligible-pipe",
-                ServiceWireConstants.COMMAND_HELLO);
+                ServiceRecord.HELLO_FIELD_NUMBER);
         assertEquals(
                 RoutingId.from("eligible"),
                 capacityTopology.selectPlacement().orElseThrow().descriptor().nodeRoutingId());
@@ -538,8 +539,8 @@ final class ZLinkM6ARuntimeContractTest {
                         1,
                         List.of(new ZLinkServiceNodeDescriptor.Channel("orders", 100)),
                         100);
-        topology.admit(peerA, "pipe-a", ServiceWireConstants.COMMAND_HELLO);
-        topology.admit(peerB, "pipe-b", ServiceWireConstants.COMMAND_HELLO);
+        topology.admit(peerA, "pipe-a", ServiceRecord.HELLO_FIELD_NUMBER);
+        topology.admit(peerB, "pipe-b", ServiceRecord.HELLO_FIELD_NUMBER);
 
         assertEquals(
                 RoutingId.from("peer-b"),
@@ -562,7 +563,7 @@ final class ZLinkM6ARuntimeContractTest {
                 new ZLinkServiceTopologyRegistry(
                         descriptor("mesh", "local", 1, 1, List.of(), 100), lane);
         var peer = descriptor("mesh", "peer", 1, 1, List.of(), 100);
-        topology.admit(peer, "route", ServiceWireConstants.COMMAND_ADMIT);
+        topology.admit(peer, "route", ServiceRecord.ADMIT_FIELD_NUMBER);
         assertTrue(
                 lane.awaitTurn(
                         () ->
@@ -590,16 +591,16 @@ final class ZLinkM6ARuntimeContractTest {
                         1,
                         List.of(new ZLinkServiceNodeDescriptor.Channel("orders", 300)),
                         100);
-        topology.admit(peerA, "pipe-a", ServiceWireConstants.COMMAND_HELLO);
-        topology.admit(peerB, "pipe-b", ServiceWireConstants.COMMAND_HELLO);
+        topology.admit(peerA, "pipe-a", ServiceRecord.HELLO_FIELD_NUMBER);
+        topology.admit(peerB, "pipe-b", ServiceRecord.HELLO_FIELD_NUMBER);
 
         assertTrue(topology.selectReadyChannel("orders").isEmpty());
         assertEquals(
                 ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
-                topology.admit(peerA, "pipe-a", ServiceWireConstants.COMMAND_ADMIT));
+                topology.admit(peerA, "pipe-a", ServiceRecord.ADMIT_FIELD_NUMBER));
         assertEquals(
                 ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
-                topology.admit(peerB, "pipe-b", ServiceWireConstants.COMMAND_ADMIT));
+                topology.admit(peerB, "pipe-b", ServiceRecord.ADMIT_FIELD_NUMBER));
         assertEquals(
                 List.of("peer-b", "peer-a", "peer-b", "peer-b"),
                 java.util.stream.IntStream.range(0, 4)
@@ -614,7 +615,7 @@ final class ZLinkM6ARuntimeContractTest {
 
         assertEquals(
                 ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
-                topology.admit(peerB, "pipe-b-replaced", ServiceWireConstants.COMMAND_HELLO));
+                topology.admit(peerB, "pipe-b-replaced", ServiceRecord.HELLO_FIELD_NUMBER));
         for (int index = 0; index < 4; index++) {
             assertEquals(
                     peerA.nodeRoutingId(),
@@ -637,7 +638,7 @@ final class ZLinkM6ARuntimeContractTest {
                         1,
                         List.of(new ZLinkServiceNodeDescriptor.Channel("orders", 100)),
                         100);
-        topology.admit(peer, "pipe-a", ServiceWireConstants.COMMAND_HELLO);
+        topology.admit(peer, "pipe-a", ServiceRecord.HELLO_FIELD_NUMBER);
 
         assertEquals(
                 peer.nodeRoutingId(),

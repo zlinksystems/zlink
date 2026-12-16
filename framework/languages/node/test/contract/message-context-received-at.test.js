@@ -1,4 +1,5 @@
 'use strict';
+const { encodeMultipartPayload: encodeServiceMultipartPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -20,11 +21,11 @@ const {
 const {
   encodeChannelEnvelopeParts
 } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
-const serviceWire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const serviceWire = require('./helpers/route-mesh-wire');
 const {
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
   SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { ReadyDomain } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
 const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const { fixture } = require('./fixtures/raw-mesh-close');
@@ -128,6 +129,8 @@ test('remote channel receipt keeps the injected time while waiting in the dispat
 });
 
 test('mailbox receive time reaches send and request handlers after queued delay', async () => {
+  const { SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME, SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE } =
+    require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
   const f = fixture();
   try {
     for (const kind of ['send', 'request']) {
@@ -143,14 +146,16 @@ test('mailbox receive time reaches send and request handlers after queued delay'
         kind === 'request' ? 'a'.repeat(32) : undefined,
         false
       );
-      const frame = serviceWire.encodeMultipartApplicationPayload(
-        channelParts.map(part => typeof part === 'string' ? Buffer.from(part) : part),
-        SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
-        SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+      const frame = encodeServiceMultipartPayload(
+        channelParts.map(part => typeof part === 'string' ? Buffer.from(part) : part)
       );
       const mailboxRecord = {
         owner: 'channel:orders',
         domain: 'application',
+        payloadDescriptor: {
+          packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+          contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+        },
         parts: [
           kind === 'send'
             ? serviceWire.encodeChannelSendHeader('orders')

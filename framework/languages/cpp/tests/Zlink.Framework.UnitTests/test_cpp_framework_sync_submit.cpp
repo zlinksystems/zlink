@@ -23,6 +23,7 @@
 #include <chrono>
 #include <exception>
 #include <future>
+#include <latch>
 #include <memory>
 #include <optional>
 #include <string>
@@ -631,10 +632,12 @@ TEST (ZLinkFrameworkSyncSubmit, SubmissionFailuresKeepTheirFrameworkErrorKind)
 
 TEST (ZLinkFrameworkSyncSubmit, PublishMatchesAsyncAfterRuntimeRejection)
 {
-    int published = 0;
+    std::atomic<int> published{0};
+    std::latch callbacks (2);
     const auto publish = [&] {
         return publish_call_t{[&] (const auto &) {
             ++published;
+            callbacks.count_down ();
             return result_t<void>::success ();
         }};
     };
@@ -643,10 +646,12 @@ TEST (ZLinkFrameworkSyncSubmit, PublishMatchesAsyncAfterRuntimeRejection)
         runtime::actor_execution_scope_t scope ("actor", "spot");
         expect_invalid_operation ([&] { call.submit (); });
     }
-    EXPECT_EQ (0, published);
-    EXPECT_NO_THROW (call.submit ());
+    ASSERT_EQ (0, published.load ());
+    ASSERT_NO_THROW (call.submit ());
     ASSERT_TRUE (publish ().async ().result ());
-    EXPECT_EQ (2, published);
+    // Logical multicast completes at admission, before the worker invokes the target.
+    callbacks.wait ();
+    EXPECT_EQ (2, published.load ());
 }
 
 TEST (ZLinkFrameworkSyncSubmit, FanoutPublishMatchesAsyncAfterRuntimeRejection)

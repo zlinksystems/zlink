@@ -2,6 +2,9 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -9,7 +12,6 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceRouteFence;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 final class ZLinkInstanceAdmissionFenceTest {
     private static final InstanceRouteFence CURRENT =
@@ -64,7 +66,7 @@ final class ZLinkInstanceAdmissionFenceTest {
                                 CURRENT, route("node", Long.MIN_VALUE, 5, "owner", 8, 2)));
         assertEquals(ZLinkFrameworkErrorKind.INVALID_OPERATION, rejection.kind());
         assertEquals(
-                ServiceWireConstants.FRAMEWORK_ERROR_SPOT_GENERATION_STALE,
+                FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE,
                 ZLinkRequestFailureMapping.causeCode(rejection));
     }
 
@@ -75,7 +77,7 @@ final class ZLinkInstanceAdmissionFenceTest {
                         ZLinkSpotRuntime.instanceApplicationAdmissionFailure(CURRENT, requested));
         assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, rejection.kind());
         assertEquals(
-                ServiceWireConstants.FRAMEWORK_ERROR_SPOT_MOVING,
+                FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
                 ZLinkRequestFailureMapping.causeCode(rejection));
     }
 }

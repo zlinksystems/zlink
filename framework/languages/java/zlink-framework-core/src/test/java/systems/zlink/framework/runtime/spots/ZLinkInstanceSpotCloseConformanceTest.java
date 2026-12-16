@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
+
 import com.fasterxml.jackson.databind.JsonNode;
 
 import org.jspecify.annotations.Nullable;
@@ -755,9 +757,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                         ZLinkFrameworkErrorKind.UNAVAILABLE, failure.kind(), failure.toString());
                 assertEquals("spotMoving", expected.path("messageFailureCode").asText());
                 assertEquals(
-                        (int)
-                                systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                        .FRAMEWORK_ERROR_SPOT_MOVING,
+                        FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
                         systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping
                                 .causeCode(failure));
                 assertEquals(expected.path("messageTerminalCount").asInt(), terminalCount.get());

@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -170,7 +172,7 @@ final class ZLinkRelocationHandOffTest {
                 "player",
                 false,
                 true,
-                new byte[] {1},
+                ZLinkRelocationStreamFixture.placeholder(),
                 List.of(
                         new ZLinkSpotRetireControl.ParticipantFence(
                                 "actor", 1, "actor", "player", true, 1, 1)));
@@ -239,7 +241,7 @@ final class ZLinkRelocationHandOffTest {
             public CompletionStage<Void> relay(
                     RoutingId rid,
                     ZLinkSpotRetireControl.Fence value,
-                    byte[] record,
+                    WireRecord record,
                     Duration timeout) {
                 return CompletableFuture.completedFuture(null);
             }

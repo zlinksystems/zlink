@@ -5,6 +5,7 @@ using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Host;
 
@@ -111,23 +112,23 @@ internal sealed class ZLinkActorBoundSessionCoordinator
     // 04-session/02-session-actor-binding §5 and §8.1: transport already authenticated
     // the peer; the Session owner admits the push by binding identity only, and the
     // same binding lane that serves a local push submits it (kind 6 when the record
-    // carries 0x10 and a channel).
+    // carries a channel).
     internal async ValueTask AdmitBoundSessionSendAsync(
         RoutingId sourceNodeRid,
-        ServiceWireCodec.BoundSessionSend36 record,
+        Pb.BoundSessionSend record,
         byte[] frame
     )
     {
-        var actorId = record.Actor.Actor.ActorId.Value;
+        var actorId = record.Actor.ActorId;
         var admission = await _sessionBindings
             .AdmitBoundSessionPushAsync(
                 new ZLinkSessionPushIdentity(
                     actorId,
-                    record.Actor.Actor.ObjectGeneration.Value,
-                    record.ExpectedBindingGeneration.Value
+                    record.Actor.ActorObjectGeneration,
+                    record.ExpectedBindingGeneration
                 ),
                 frame,
-                record.Channel?.Value
+                record.HasChannel ? checked((byte)record.Channel) : null
             )
             .ConfigureAwait(false);
         TraceRejectedSessionPush(actorId, sourceNodeRid, admission);
@@ -925,7 +926,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                     "A local actor bound-session send requires one encoded stream frame."
                 );
 
-            // A reliable legacy Native send can still use its Core binding when
+            // A reliable native send can still use its Core binding when
             // the Framework binding table has no entry. Core checks its generation.
             if (
                 !selectedLocalBinding
@@ -1350,17 +1351,11 @@ internal sealed class ZLinkActorBoundSessionCoordinator
             ReplyFlags: ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
             ReplyCapability: replyRoute.Capability,
             DeadlineUnixMs: deadline,
-            IsBoundSessionRoute: true
-        );
-        var applicationMetadata = ZLinkActorBoundSessionHandoffMetadata.Encode(
-            new ZLinkActorBoundSessionHandoffFence(
-                actorRef.ActorId,
-                actorRef.Generation,
+            IsBoundSessionRoute: true,
+            BoundSession: ZLinkServiceWireCodec.CreateActorBoundSessionTail(
                 sourceSessionRid,
-                binding.BindingToken,
                 binding.BindingGeneration,
-                //  The fence rejects a zero sequence, and a disconnect carries
-                //  no frame of its own, so it names the last one it accepted.
+                // Disconnect carries the last accepted sequence rather than a new one.
                 binding.AcceptedHighWater == 0
                     ? 1
                     : binding.AcceptedHighWater
@@ -1387,7 +1382,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                 routeContext,
                 localRequestSource.NodeGeneration,
                 localRequestSource,
-                applicationMetadata,
+                default,
                 headerBytes,
                 bodyBytes,
                 cancellationToken
@@ -1416,19 +1411,20 @@ internal sealed class ZLinkActorBoundSessionCoordinator
             );
         var owner = session.SessionNodeRid ?? node.RoutingId;
         return close.CloseBoundSessionAsync(
-            new Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionClose54(
-                0,
-                new(node.AllocateOperationId().Low),
-                new(new(actorId), new(session.ObjectGeneration)),
-                new(
-                    new(owner.ToBytes().ToArray()),
-                    new(session.SessionOwnerNodeGeneration),
-                    new(session.SessionOwnerId),
-                    new(session.SessionOwnerLeaseGeneration),
-                    new(session.SessionRid.ToBytes().ToArray()),
-                    new(session.BindingGeneration)
-                )
-            ),
+            new Pb.BoundSessionClose
+            {
+                Correlation = node.AllocateOperationId().Low,
+                ActorId = actorId,
+                ActorObjectGeneration = session.ObjectGeneration,
+                Session = ZLinkServiceWireCodec.ToWireRetiredSessionFence(
+                    owner,
+                    session.SessionOwnerNodeGeneration,
+                    session.SessionOwnerId,
+                    session.SessionOwnerLeaseGeneration,
+                    session.SessionRid,
+                    session.BindingGeneration
+                ),
+            },
             _registration.DefaultRequestTimeout,
             cancellationToken
         );
@@ -1436,7 +1432,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
 
     internal ValueTask CloseSessionBindingAsync(
         ZLinkServiceWireCodec.RequestSourceFence? sessionOwner,
-        Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionClose54 request,
+        Pb.BoundSessionClose request,
         CancellationToken cancellationToken
     ) => _sessionBindings.CloseCurrentAsync(sessionOwner, request, cancellationToken);
 

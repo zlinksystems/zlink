@@ -463,13 +463,15 @@ internal sealed class ZLinkActorHandoffAdmissions(
 
     public ValueTask<ZLinkRemoteActorJoinReply?> TryGetJoinOutcomeAsync(
         ZLinkRemoteActorJoinRequest request,
-        string targetSpotId
+        string targetSpotId,
+        Func<ZLinkRemoteActorJoinRequest, bool>? matchesRecordedJoin = null
     ) =>
         _lane.RunAsync(() =>
         {
             if (
                 _terminal.TryGetValue(request.HandoffId, out var terminal)
                 && terminal.Matches(request, targetSpotId)
+                && (matchesRecordedJoin is null || matchesRecordedJoin(terminal.Request))
             )
             {
                 return terminal.Reply;
@@ -545,11 +547,12 @@ internal sealed class ZLinkActorHandoffAdmissions(
 
     public ValueTask<bool> TryBeginCompletionAsync(
         ZLinkRemoteActorHandoffCompletionRequest request,
-        string targetSpotId
+        string targetSpotId,
+        Func<ZLinkRemoteActorJoinRequest, bool>? matchesRecordedJoin = null
     ) =>
         _lane.RunAsync(() =>
         {
-            var terminal = ValidateCompletionLocked(request, targetSpotId);
+            var terminal = ValidateCompletionLocked(request, targetSpotId, matchesRecordedJoin);
             switch (terminal.Phase)
             {
                 case ZLinkActorCommitPhase.Prepared:
@@ -680,13 +683,15 @@ internal sealed class ZLinkActorHandoffAdmissions(
 
     private TerminalOutcome ValidateCompletionLocked(
         ZLinkRemoteActorHandoffCompletionRequest request,
-        string targetSpotId
+        string targetSpotId,
+        Func<ZLinkRemoteActorJoinRequest, bool>? matchesRecordedJoin = null
     )
     {
         if (
             !_terminal.TryGetValue(request.HandoffId, out var terminal)
             || !terminal.Reply.Accepted
             || !terminal.Matches(request, targetSpotId, requireRecordedCompletion: false)
+            || (matchesRecordedJoin is not null && !matchesRecordedJoin(terminal.Request))
         )
             // Terminal for the source's completion reconciliation: this
             // target no longer honors the handoff (expired or replaced), so
@@ -1039,10 +1044,18 @@ internal sealed class ZLinkActorHandoffAdmissions(
         TimeSpan? preparedCompletionDeadline
     )
     {
-        public ZLinkRemoteActorJoinRequest Request { get; } = request;
-
-        private ZLinkActorHandoffCommitIdentity CommitIdentity { get; } =
-            ZLinkActorHandoffCommitIdentity.Capture(request);
+        public ZLinkRemoteActorJoinRequest Request { get; } =
+            request with
+            {
+                BoundSessionNodeRid = request.BoundSessionNodeRid?.ToArray(),
+                BoundSessionRid = request.BoundSessionRid?.ToArray(),
+                RelocationInventoryDigest = request.RelocationInventoryDigest.ToArray(),
+                Request = request.Request.ToArray(),
+                HandoffFrames = [],
+                SourceNodeRid = request.SourceNodeRid.ToArray(),
+                TargetNodeRid = request.TargetNodeRid?.ToArray(),
+                RelocationCoordinatorNodeRid = request.RelocationCoordinatorNodeRid?.ToArray(),
+            };
 
         public ZLinkRemoteActorJoinReply Reply { get; set; } = reply;
 
@@ -1061,7 +1074,8 @@ internal sealed class ZLinkActorHandoffAdmissions(
         public void CompleteTerminal() => TerminalCompletionSource.TrySetResult();
 
         public bool Matches(ZLinkRemoteActorJoinRequest candidate, string candidateTargetSpotId) =>
-            targetSpotId == candidateTargetSpotId && CommitIdentity.Matches(candidate);
+            targetSpotId == candidateTargetSpotId
+            && ZLinkActorHandoffRequestIdentity.DurableJoinMatches(Request, candidate);
 
         public bool Matches(
             ZLinkRemoteActorHandoffCompletionRequest candidate,
@@ -1078,136 +1092,24 @@ internal sealed class ZLinkActorHandoffAdmissions(
                 candidateTargetSpotId,
                 StringComparison.Ordinal
             )
-            && BoundSessionRouteMatches(Request, candidate)
             && (
                 !requireRecordedCompletion
                 || Completion is not null
                     && Completion.OperationIdHigh == candidate.OperationIdHigh
                     && Completion.OperationIdLow == candidate.OperationIdLow
+                    && Completion.CompletionRequested == candidate.CompletionRequested
                     && string.Equals(
                         Completion.ReplyContentType,
                         candidate.ReplyContentType,
                         StringComparison.Ordinal
                     )
                     && (Completion.Reply ?? []).AsSpan().SequenceEqual(candidate.Reply ?? [])
-            )
-            && (
-                !requireRecordedCompletion
-                || Completion is not null
-                    && BoundSessionRouteMatches(Completion, candidate)
                     && ZLinkActorHandoffRequestIdentity.FramesEqual(
                         Completion.Frames,
                         candidate.Frames
                     )
             );
-
-        private static bool BoundSessionRouteMatches(
-            ZLinkRemoteActorJoinRequest left,
-            ZLinkRemoteActorHandoffCompletionRequest right
-        )
-        {
-            var leftHasRoute =
-                left.BoundSessionNodeRid is { Length: > 0 }
-                || left.BoundSessionRid is { Length: > 0 }
-                || !string.IsNullOrEmpty(left.BoundSessionBindingToken);
-            var rightHasRoute =
-                right.BoundSessionNodeRid is { Length: > 0 }
-                || right.BoundSessionRid is { Length: > 0 }
-                || !string.IsNullOrEmpty(right.BoundSessionBindingToken);
-            if (!leftHasRoute && !rightHasRoute)
-                return true;
-            if (leftHasRoute != rightHasRoute)
-                return false;
-
-            return (left.BoundSessionNodeRid ?? [])
-                    .AsSpan()
-                    .SequenceEqual(right.BoundSessionNodeRid ?? [])
-                && (left.BoundSessionRid ?? []).AsSpan().SequenceEqual(right.BoundSessionRid ?? [])
-                && string.Equals(
-                    left.BoundSessionBindingToken,
-                    right.BoundSessionBindingToken,
-                    StringComparison.Ordinal
-                )
-                && left.BoundSessionBindingGeneration == right.BoundSessionBindingGeneration
-                && left.BoundSessionObjectGeneration == right.BoundSessionObjectGeneration
-                && left.BoundSessionAuthorityOwnerGeneration
-                    == right.BoundSessionAuthorityOwnerGeneration
-                && string.Equals(
-                    left.BoundSessionMeshName,
-                    right.BoundSessionMeshName,
-                    StringComparison.Ordinal
-                )
-                && left.BoundSessionTargetNodeGeneration == right.BoundSessionTargetNodeGeneration
-                && left.BoundSessionOwnerLeaseGeneration == right.BoundSessionOwnerLeaseGeneration
-                && left.BoundSessionOwnerNodeGeneration == right.BoundSessionOwnerNodeGeneration
-                && left.BoundSessionAcceptedHighWater == right.BoundSessionAcceptedHighWater
-                && string.Equals(
-                    left.BoundSessionSessionOwnerId,
-                    right.BoundSessionSessionOwnerId,
-                    StringComparison.Ordinal
-                )
-                && left.BoundSessionSessionOwnerLeaseGeneration
-                    == right.BoundSessionSessionOwnerLeaseGeneration;
-        }
-
-        private static bool BoundSessionRouteMatches(
-            ZLinkRemoteActorHandoffCompletionRequest left,
-            ZLinkRemoteActorHandoffCompletionRequest right
-        ) =>
-            (left.BoundSessionNodeRid ?? []).AsSpan().SequenceEqual(right.BoundSessionNodeRid ?? [])
-            && (left.BoundSessionRid ?? []).AsSpan().SequenceEqual(right.BoundSessionRid ?? [])
-            && string.Equals(
-                left.BoundSessionBindingToken,
-                right.BoundSessionBindingToken,
-                StringComparison.Ordinal
-            )
-            && left.BoundSessionBindingGeneration == right.BoundSessionBindingGeneration
-            && left.BoundSessionObjectGeneration == right.BoundSessionObjectGeneration
-            && left.BoundSessionAuthorityOwnerGeneration
-                == right.BoundSessionAuthorityOwnerGeneration
-            && string.Equals(
-                left.BoundSessionMeshName,
-                right.BoundSessionMeshName,
-                StringComparison.Ordinal
-            )
-            && left.BoundSessionTargetNodeGeneration == right.BoundSessionTargetNodeGeneration
-            && left.BoundSessionOwnerLeaseGeneration == right.BoundSessionOwnerLeaseGeneration
-            && left.BoundSessionOwnerNodeGeneration == right.BoundSessionOwnerNodeGeneration
-            && left.BoundSessionAcceptedHighWater == right.BoundSessionAcceptedHighWater
-            && string.Equals(
-                left.BoundSessionSessionOwnerId,
-                right.BoundSessionSessionOwnerId,
-                StringComparison.Ordinal
-            )
-            && left.BoundSessionSessionOwnerLeaseGeneration
-                == right.BoundSessionSessionOwnerLeaseGeneration;
     }
-}
-
-internal sealed class ZLinkActorHandoffCommitIdentity
-{
-    private readonly ZLinkRemoteActorJoinRequest _request;
-
-    private ZLinkActorHandoffCommitIdentity(ZLinkRemoteActorJoinRequest request)
-    {
-        _request = request with
-        {
-            BoundSessionNodeRid = request.BoundSessionNodeRid?.ToArray(),
-            BoundSessionRid = request.BoundSessionRid?.ToArray(),
-            RelocationInventoryDigest = request.RelocationInventoryDigest.ToArray(),
-            Request = request.Request.ToArray(),
-            HandoffFrames = [],
-            SourceNodeRid = request.SourceNodeRid.ToArray(),
-            TargetNodeRid = request.TargetNodeRid?.ToArray(),
-            RelocationCoordinatorNodeRid = request.RelocationCoordinatorNodeRid?.ToArray(),
-        };
-    }
-
-    public static ZLinkActorHandoffCommitIdentity Capture(ZLinkRemoteActorJoinRequest request) =>
-        new(request);
-
-    public bool Matches(ZLinkRemoteActorJoinRequest candidate) =>
-        ZLinkActorHandoffRequestIdentity.CommitMatches(_request, candidate);
 }
 
 internal enum ZLinkActorCommitPhase
@@ -1221,97 +1123,62 @@ internal enum ZLinkActorCommitPhase
 
 internal static class ZLinkActorHandoffRequestIdentity
 {
-    public static bool Matches(ZLinkRemoteActorJoinRequest left, ZLinkRemoteActorJoinRequest right)
-    {
-        return CommitMatches(left, right) && FramesEqual(left.HandoffFrames, right.HandoffFrames);
-    }
-
-    public static bool CommitMatches(
+    public static bool Matches(
         ZLinkRemoteActorJoinRequest left,
         ZLinkRemoteActorJoinRequest right
-    )
-    {
-        return string.Equals(left.ActorId, right.ActorId, StringComparison.Ordinal)
-            && string.Equals(left.ActorType, right.ActorType, StringComparison.Ordinal)
-            && string.Equals(left.HandoffId, right.HandoffId, StringComparison.Ordinal)
-            && BytesEqual(left.BoundSessionNodeRid, right.BoundSessionNodeRid)
-            && BytesEqual(left.BoundSessionRid, right.BoundSessionRid)
-            && string.Equals(
-                left.BoundSessionBindingToken,
-                right.BoundSessionBindingToken,
-                StringComparison.Ordinal
-            )
-            && left.BoundSessionBindingGeneration == right.BoundSessionBindingGeneration
-            && left.BoundSessionObjectGeneration == right.BoundSessionObjectGeneration
-            && left.BoundSessionAuthorityOwnerGeneration
-                == right.BoundSessionAuthorityOwnerGeneration
-            && string.Equals(
-                left.BoundSessionMeshName,
-                right.BoundSessionMeshName,
-                StringComparison.Ordinal
-            )
-            && left.BoundSessionTargetNodeGeneration == right.BoundSessionTargetNodeGeneration
-            && left.BoundSessionOwnerLeaseGeneration == right.BoundSessionOwnerLeaseGeneration
-            && left.BoundSessionOwnerNodeGeneration == right.BoundSessionOwnerNodeGeneration
-            && left.BoundSessionAcceptedHighWater == right.BoundSessionAcceptedHighWater
-            && string.Equals(
-                left.BoundSessionSessionOwnerId,
-                right.BoundSessionSessionOwnerId,
-                StringComparison.Ordinal
-            )
-            && left.BoundSessionSessionOwnerLeaseGeneration
-                == right.BoundSessionSessionOwnerLeaseGeneration
-            && string.Equals(
-                left.RelocationContentType,
-                right.RelocationContentType,
-                StringComparison.Ordinal
-            )
-            && string.Equals(
-                left.RelocationReference,
-                right.RelocationReference,
-                StringComparison.Ordinal
-            )
-            && left.RelocationChecksumCrc32c == right.RelocationChecksumCrc32c
-            && left.RelocationAggregateId == right.RelocationAggregateId
-            && left.RelocationAggregateGeneration == right.RelocationAggregateGeneration
-            && left.RelocationInventoryDigest.AsSpan()
-                .SequenceEqual(right.RelocationInventoryDigest)
-            && string.Equals(
-                left.RequestContentType,
-                right.RequestContentType,
-                StringComparison.Ordinal
-            )
-            && left.Request.AsSpan().SequenceEqual(right.Request)
-            && string.Equals(left.SourceSpotId, right.SourceSpotId, StringComparison.Ordinal)
-            && left.SourceNodeRid.AsSpan().SequenceEqual(right.SourceNodeRid)
-            && left.ActorGeneration == right.ActorGeneration
-            && left.ActorAuthorityOwnerGeneration == right.ActorAuthorityOwnerGeneration
-            && string.Equals(
-                left.ReservationToken,
-                right.ReservationToken,
-                StringComparison.Ordinal
-            )
-            && left.ReservedPayloadBytes == right.ReservedPayloadBytes
-            && BytesEqual(left.TargetNodeRid, right.TargetNodeRid)
-            && left.TargetNodeGeneration == right.TargetNodeGeneration
-            && left.TargetSpotGeneration == right.TargetSpotGeneration
-            && left.TargetAuthorityOwnerGeneration == right.TargetAuthorityOwnerGeneration
-            && left.TargetSpotAuthorityOwnerGeneration == right.TargetSpotAuthorityOwnerGeneration
-            && string.Equals(
-                left.RelocationCoordinatorOwnerId,
-                right.RelocationCoordinatorOwnerId,
-                StringComparison.Ordinal
-            )
-            && left.RelocationCoordinatorLeaseGeneration
-                == right.RelocationCoordinatorLeaseGeneration
-            && BytesEqual(left.RelocationCoordinatorNodeRid, right.RelocationCoordinatorNodeRid)
-            && left.RelocationCoordinatorNodeGeneration == right.RelocationCoordinatorNodeGeneration
-            && string.Equals(
-                left.RelocationCoordinatorExpectedAuthorityStoreVersion,
-                right.RelocationCoordinatorExpectedAuthorityStoreVersion,
-                StringComparison.Ordinal
-            );
-    }
+    ) => DurableJoinMatches(left, right) && FramesEqual(left.HandoffFrames, right.HandoffFrames);
+
+    internal static bool DurableJoinMatches(
+        ZLinkRemoteActorJoinRequest left,
+        ZLinkRemoteActorJoinRequest right
+    ) =>
+        string.Equals(left.ActorId, right.ActorId, StringComparison.Ordinal)
+        && string.Equals(left.ActorType, right.ActorType, StringComparison.Ordinal)
+        && string.Equals(left.HandoffId, right.HandoffId, StringComparison.Ordinal)
+        && string.Equals(
+            left.RelocationContentType,
+            right.RelocationContentType,
+            StringComparison.Ordinal
+        )
+        && string.Equals(
+            left.RelocationReference,
+            right.RelocationReference,
+            StringComparison.Ordinal
+        )
+        && left.RelocationChecksumCrc32c == right.RelocationChecksumCrc32c
+        && left.RelocationAggregateId == right.RelocationAggregateId
+        && left.RelocationAggregateGeneration == right.RelocationAggregateGeneration
+        && left.RelocationInventoryDigest.AsSpan().SequenceEqual(right.RelocationInventoryDigest)
+        && string.Equals(
+            left.RequestContentType,
+            right.RequestContentType,
+            StringComparison.Ordinal
+        )
+        && left.Request.AsSpan().SequenceEqual(right.Request)
+        && string.Equals(left.SourceSpotId, right.SourceSpotId, StringComparison.Ordinal)
+        && left.SourceNodeRid.AsSpan().SequenceEqual(right.SourceNodeRid)
+        && left.ActorGeneration == right.ActorGeneration
+        && left.ActorAuthorityOwnerGeneration == right.ActorAuthorityOwnerGeneration
+        && string.Equals(left.ReservationToken, right.ReservationToken, StringComparison.Ordinal)
+        && left.ReservedPayloadBytes == right.ReservedPayloadBytes
+        && BytesEqual(left.TargetNodeRid, right.TargetNodeRid)
+        && left.TargetNodeGeneration == right.TargetNodeGeneration
+        && left.TargetSpotGeneration == right.TargetSpotGeneration
+        && left.TargetAuthorityOwnerGeneration == right.TargetAuthorityOwnerGeneration
+        && left.TargetSpotAuthorityOwnerGeneration == right.TargetSpotAuthorityOwnerGeneration
+        && string.Equals(
+            left.RelocationCoordinatorOwnerId,
+            right.RelocationCoordinatorOwnerId,
+            StringComparison.Ordinal
+        )
+        && left.RelocationCoordinatorLeaseGeneration == right.RelocationCoordinatorLeaseGeneration
+        && BytesEqual(left.RelocationCoordinatorNodeRid, right.RelocationCoordinatorNodeRid)
+        && left.RelocationCoordinatorNodeGeneration == right.RelocationCoordinatorNodeGeneration
+        && string.Equals(
+            left.RelocationCoordinatorExpectedAuthorityStoreVersion,
+            right.RelocationCoordinatorExpectedAuthorityStoreVersion,
+            StringComparison.Ordinal
+        );
 
     public static bool FramesEqual(
         IReadOnlyList<ZLinkActorHandoffFrame> left,

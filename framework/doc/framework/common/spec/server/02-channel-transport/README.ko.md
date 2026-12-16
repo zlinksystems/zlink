@@ -75,7 +75,7 @@ flowchart LR
 | [04. Network listener identity](04-network-listener-identity.ko.md) | bind/advertise 주소, port 확정, listener 종류별 record, transport RID·Spot ID 발급 정책 | 계약 |
 | [05. Transport liveness](05-transport-liveness.ko.md) | probe/ack·beacon 고정 시간, Ready와 장애 판정, connection loss와 reconnect | 계약 + 구현 스펙(단일 기준) |
 | [06. Service wire protocol](06-wire-protocol.ko.md) | node 사이에 실제로 오가는 byte 형식과 command 목록 | 구현 스펙 |
-| [07. Service wire schema dialect](07-schema-dialect.ko.md) | `service-wire-v1.schema.json`을 읽는 법 — 최상위 키, layout kind별 byte 배치, keyword 평가 규칙 | 구현 스펙 |
+| [07. Service wire protobuf schema](07-service-wire-schema.ko.md) | `service-wire-v1.proto`를 쓰는 규칙 — package와 버전, 필드 번호, 정수 타입, presence, validator, durable envelope, relocation stream과 한도 | 구현 스펙 |
 
 ## 5. 질문으로 찾기
 
@@ -93,7 +93,7 @@ flowchart LR
 | 연결이 끊기면 무엇을 다시 하고 무엇을 재사용하지 않는가 | [05. Transport liveness](05-transport-liveness.ko.md#6-connection-loss와-reconnect) |
 | node 사이에 실제로 오가는 byte와 command는 무엇인가 | [06. Service wire protocol](06-wire-protocol.ko.md#2-record-framing과-decode) · [§3](06-wire-protocol.ko.md#3-command-space) |
 | relocation·actor join의 wire 세부는 어디서 보는가 | [06. Service wire protocol §9](06-wire-protocol.ko.md#9-maintenance-capture와-relocation-envelope) |
-| schema 파일의 키·kind·keyword는 어떻게 읽는가 | [07. Service wire schema dialect](07-schema-dialect.ko.md#2-최상위-키) · [§4](07-schema-dialect.ko.md#4-typeskind-열-가지) · [§5](07-schema-dialect.ko.md#5-field-keyword) |
+| `.proto`의 정수 타입과 presence는 어떻게 고르는가 | [07. Service wire protobuf schema](07-service-wire-schema.ko.md#5-정수-타입) · [§6](07-service-wire-schema.ko.md#6-presence와-wrapper) · [§8](07-service-wire-schema.ko.md#8-생성된-validator) |
 
 ## 6. 읽는 순서
 
@@ -112,12 +112,12 @@ flowchart LR
 - [05. Transport liveness](05-transport-liveness.ko.md#2-고정된-시간과-public-api-경계)(고정
   시간), [§8](05-transport-liveness.ko.md#8-liveness-판정은-authority를-바꾸지-않는다)(책임 분리),
   [§10. 검증 요구](05-transport-liveness.ko.md#10-검증-요구)
-- [06. Service wire protocol §1](06-wire-protocol.ko.md#1-schema와-생성-경계)(schema가 유일한
+- [06. Service wire protocol §1](06-wire-protocol.ko.md#1-schema와-생성-경계)(`.proto`가 유일한
   기준), [§2](06-wire-protocol.ko.md#2-record-framing과-decode)(frame·decode),
   [§5](06-wire-protocol.ko.md#5-service-liveness)(probe/ack wire),
   [§12. 검증 요구](06-wire-protocol.ko.md#12-검증-요구)
-- [07. Service wire schema dialect](07-schema-dialect.ko.md) — schema에서 codec을 만들거나 손으로
-  쓸 때 읽는 법 전부. §3(공통 규칙)·§4(kind)·§5(field keyword)는 첫 layout을 구현하기 전에 읽는다
+- [07. Service wire protobuf schema](07-service-wire-schema.ko.md) — `.proto`를 쓰거나 바꿀 때 읽는 규칙
+  전부. §4(번호)·§5(정수 타입)·§8(validator)은 첫 message를 쓰기 전에 읽는다
 
 **application 개발자**
 

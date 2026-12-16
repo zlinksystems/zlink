@@ -124,7 +124,6 @@ internal static class ZLinkFrameworkServiceRegistrar
             );
         });
 
-        services.TryAddScoped<ZLinkRemoteActorFrameRelayHandler>();
         services.TryAddScoped<ZLinkRemoteActorReplyRelayHandler>();
         registration.DispatchOptions.Diagnostics.LiveLevel ??= new ZLinkDiagnosticsLevelCell(
             registration.DispatchOptions.Diagnostics.ConfiguredLevel

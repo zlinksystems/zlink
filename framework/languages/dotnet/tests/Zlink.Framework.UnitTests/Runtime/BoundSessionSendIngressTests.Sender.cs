@@ -1,7 +1,9 @@
 using System.Diagnostics.Metrics;
+using Google.Protobuf;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -22,28 +24,28 @@ public sealed partial class BoundSessionSendIngressTests
         await using var fixture = await RawIngressFixture.StartAsync();
         var frame = new byte[] { 9, 8, 7 };
 
-        await fixture.SendToRawAsync(
-            BoundSessionSendFixture.Record(
-                "actor-a",
-                1,
-                RoutingId.From(Convert.FromHexString("647374")),
-                2,
-                3,
-                4,
-                5,
-                channel
-            ),
-            frame
+        var record = BoundSessionSendFixture.Record(
+            "actor-a",
+            1,
+            RoutingId.From(Convert.FromHexString("647374")),
+            2,
+            3,
+            4,
+            5,
+            channel
         );
+        record.PayloadDescriptor = new Pb.PayloadDescriptor
+        {
+            PacketName = "Ping",
+            ContentType = "application/json",
+        };
+        await fixture.SendToRawAsync(record, frame);
         var received = await fixture.ReceiveFromNodeAsync();
 
         Assert.Equal(2, received.Length);
-        Assert.Equal(GoldenHead("canonical", name), received[0]);
+        Assert.Equal(GoldenHead("canonical", name, frameworkPayload: false), received[0]);
         Assert.True(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(
-                Message.From(received[1]),
-                out var parts
-            )
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipart(received[1], out var parts)
         );
         Assert.Equal(frame, Assert.Single(parts).ToArray());
         ZLinkMessageParts.DisposeAll(parts);
@@ -213,26 +215,32 @@ public sealed partial class BoundSessionSendIngressTests
             await send.WaitAsync(deadline.Token);
             var firstWire = await first;
             Assert.Equal(
-                ServiceWireCodec.EncodeBoundSessionSend36Header(
-                    reliable,
-                    ServiceWireCodec.DecodeContext.Empty
-                ),
+                new Pb.ServiceRecord { BoundSessionSend = reliable }.ToByteArray(),
                 firstWire[0]
             );
             var secondWire = await ReceiveFromNodeAsync();
             Assert.Equal(
-                ServiceWireCodec.EncodeBoundSessionSend36Header(
-                    unreliable,
-                    ServiceWireCodec.DecodeContext.Empty
-                ),
+                new Pb.ServiceRecord { BoundSessionSend = unreliable }.ToByteArray(),
                 secondWire[0]
             );
         }
 
-        internal Task SendToRawAsync(ServiceWireCodec.BoundSessionSend36 record, byte[] frame) =>
+        internal Task SendToRawAsync(Pb.BoundSessionSend record, byte[] frame) =>
             _node
                 .SendBoundSessionDirectAsync(_rawRid, record, frame, CancellationToken.None)
                 .AsTask();
+
+        private static bool IsBoundSessionHead(byte[] frame)
+        {
+            try
+            {
+                return Pb.ServiceRecord.Parser.ParseFrom(frame).BoundSessionSend is not null;
+            }
+            catch (InvalidProtocolBufferException)
+            {
+                return false;
+            }
+        }
 
         internal async Task<byte[][]> ReceiveFromNodeAsync()
         {
@@ -248,23 +256,14 @@ public sealed partial class BoundSessionSendIngressTests
                     for (var index = 0; index < received.Parts.Count; index++)
                     {
                         var frame = received.Parts[index].ToArray();
-                        if (
-                            head < 0
-                            && frame
-                                is [
-                                    0x5A,
-                                    0x4D,
-                                    0x01,
-                                    (byte)ServiceWireConstants.Command.BoundSessionSend,
-                                    ..,
-                                ]
-                        )
+                        if (head < 0 && IsBoundSessionHead(frame))
                             head = frames.Count;
                         frames.Add(frame);
                     }
                 else
                     await Task.Delay(10, deadline.Token);
             }
+            Assert.Equal(head + 2, frames.Count);
             return [frames[head], frames[head + 1]];
         }
     }

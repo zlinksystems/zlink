@@ -6,6 +6,31 @@
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/locations/relocation_completion_store.hpp"
+#include <service_wire_validator.generated.hpp>
+
+namespace zlink::framework::detail
+{
+
+using runtime::protocol::service_wire::CONSTANTS;
+
+std::chrono::milliseconds default_owner_lease_renew_interval () noexcept
+{
+    return std::chrono::milliseconds{CONSTANTS.owner_lease_renew_interval_ms};
+}
+std::chrono::milliseconds default_owner_lease_ttl () noexcept
+{
+    return std::chrono::milliseconds{CONSTANTS.owner_lease_ttl_ms};
+}
+std::chrono::milliseconds default_owner_lease_renew_timeout () noexcept
+{
+    return std::chrono::milliseconds{CONSTANTS.owner_lease_renew_timeout_ms};
+}
+std::chrono::milliseconds default_owner_lease_fencing_margin () noexcept
+{
+    return std::chrono::milliseconds{CONSTANTS.owner_lease_fencing_margin_ms};
+}
+
+} // namespace zlink::framework::detail
 
 namespace zlink::framework::runtime
 {
@@ -1487,6 +1512,14 @@ location_runtime_t::location_runtime_t (
 {
     _store->configure_reclaim_margin (_options.owner_lease_fencing_margin);
     auto access = std::make_shared<location_repository_t::access_t> ();
+    access->renew_interval = _options.owner_lease_renew_interval;
+    access->isolate = [lane = _lane, observers = _execution_discard_requests] (
+                        isolated_authorities_t ids) -> task_t<void> {
+        const auto registered = co_await lane->run_task ([observers] { return *observers; });
+        for (const auto &observer : registered)
+            if (observer.isolate)
+                co_await observer.isolate (ids);
+    };
     access->observe_route = std::move (observe_route);
     access->admit = [lease = _owner_lease, clock = _lease_now] {
         const auto snapshot = std::atomic_load_explicit (lease.get (), std::memory_order_acquire);

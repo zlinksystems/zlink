@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
-using Systems.Zlink.Framework.Runtime.Protocol;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Locations;
 
@@ -51,7 +51,13 @@ internal sealed record ZLinkRelocationManifestReference(
     ReadOnlyMemory<byte> InventoryDigest
 );
 
-internal sealed class ZLinkRelocationDataLostException(string message) : IOException(message);
+internal sealed class ZLinkRelocationDataLostException(
+    string message,
+    Exception? innerException = null
+) : IOException(message, innerException)
+{
+    internal bool IsMissingInventoryRecord { get; init; }
+}
 
 internal sealed class ZLinkRelocationPublicationConflictException(ZLinkAuthorityReadResult current)
     : InvalidOperationException("The relocation authority publication conflicted.")
@@ -138,7 +144,7 @@ internal sealed class ZLinkRelocationPublicationCoordinator(
         var payload = request.ApplicationAuthorityPayload;
         var relocation = new ZLinkAuthorityRelocation(
             request.Envelope.AggregateId,
-            ServiceWireCodec.RelocationPhase.Committed,
+            Pb.RelocationPhase.Committed,
             request.Source.Identity,
             request.Target,
             request.Source,
@@ -373,11 +379,11 @@ internal sealed class ZLinkRelocationPublicationCoordinator(
             throw new ArgumentOutOfRangeException(nameof(request), "The target fence is invalid.");
         if (
             request.ApplicationAuthorityPayload.Length
-            > (int)ServiceWireConstants.AuthorityEnvelopeBytes
+            > ZLinkCanonicalRelocationAuthorityStateCodec.MaximumPayloadBytes
         )
             throw new ArgumentOutOfRangeException(
                 nameof(request),
-                $"The application authority payload cannot exceed {ServiceWireConstants.AuthorityEnvelopeBytes} bytes."
+                $"The application authority payload cannot exceed {ZLinkCanonicalRelocationAuthorityStateCodec.MaximumPayloadBytes} bytes."
             );
     }
 
@@ -475,6 +481,7 @@ internal sealed record ZLinkRelocationAuthorityPayload(
 
 internal static class ZLinkRelocationAuthorityPayloadCodec
 {
+    // The compatibility wrapper uses the authority payload bound for existing Store records.
     private const uint Magic = 0x5a4c4152; // ZLAR
     private const ushort Version = 1;
 
@@ -493,9 +500,9 @@ internal static class ZLinkRelocationAuthorityPayloadCodec
         writer.Write(payload.TargetOwnerLeaseGeneration);
         WriteBytes(writer, payload.ApplicationPayload.Span);
         writer.Flush();
-        if (stream.Length > (int)ServiceWireConstants.AuthorityEnvelopeBytes)
+        if (stream.Length > ZLinkCanonicalRelocationAuthorityStateCodec.MaximumPayloadBytes)
             throw new InvalidOperationException(
-                $"The authority relocation payload cannot exceed {ServiceWireConstants.AuthorityEnvelopeBytes} bytes."
+                $"The authority relocation payload cannot exceed {ZLinkCanonicalRelocationAuthorityStateCodec.MaximumPayloadBytes} bytes."
             );
         return stream.ToArray();
     }
@@ -620,7 +627,7 @@ internal static class ZLinkRelocationAuthorityPayloadCodec
     private static byte[] ReadBytes(BinaryReader reader)
     {
         var size = reader.ReadInt32();
-        if (size < 0 || size > (int)ServiceWireConstants.AuthorityEnvelopeBytes)
+        if (size < 0 || size > ZLinkCanonicalRelocationAuthorityStateCodec.MaximumPayloadBytes)
             throw new InvalidDataException();
         return ReadExact(reader, size);
     }

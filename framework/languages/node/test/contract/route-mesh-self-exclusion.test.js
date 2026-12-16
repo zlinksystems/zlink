@@ -11,7 +11,7 @@ const {
 const {
   SERVICE_WIRE_REQUIRED_CAPABILITY,
   ServiceWireFrameworkErrorCode
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 
 test('RouteMesh with only its own server returns target-not-found without local admission', async () => {
   const queue = new ApplicationJobQueue(

@@ -52,6 +52,31 @@ final class ZLinkRemoteBoundSessionCommandTest {
     }
 
     @Test
+    void command36KeepsTheReceivedPayloadAliveUntilTheHandlerStageSettles() throws Exception {
+        try (var route = new ZLinkNativeSessionRouteFixture()) {
+            var ready = route.routeReady();
+            route.connect();
+            ready.get(5, TimeUnit.SECONDS);
+
+            var settlement = new CompletableFuture<Boolean>();
+            var push = route.deferredPush("deferred-push", settlement);
+            // The receive callback has returned; the consumer still owns its pending stage.
+            Thread.sleep(500);
+            var parts = ZLinkServiceM6AWireCodec.decodeFrameworkMultipart(push.payload());
+            try {
+                assertEquals(1, parts.size());
+                var frame =
+                        ZLinkStreamFrameCodec.tryDecode(parts.getFirst().toByteArray())
+                                .orElseThrow();
+                assertEquals("deferred-push", new String(frame.body(), StandardCharsets.UTF_8));
+            } finally {
+                parts.forEach(Message::close);
+                settlement.complete(true);
+            }
+        }
+    }
+
+    @Test
     void unreliableRelayWithNoReadySessionOwnerRouteIsUnavailableLikeReliable() {
         try (var route = new ZLinkNativeSessionRouteFixture()) {
             var reliable = assertThrows(ExecutionException.class, () -> route.firstPush(-1));

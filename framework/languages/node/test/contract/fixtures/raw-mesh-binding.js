@@ -21,7 +21,7 @@ function rawMeshBinding(overrides = {}) {
 
 
 function serviceNodeDescriptor(nodeRoutingId, overrides = {}) {
-  const { SERVICE_WIRE_REQUIRED_CAPABILITY } = require('../../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+  const { SERVICE_WIRE_REQUIRED_CAPABILITY } = require('../../../packages/framework/dist/runtime/foundation/service-wire-constants');
   return {
     meshName: 'mesh', nodeRoutingId, lifecycleGeneration: 1n, descriptorRevision: 1n,
     advertisedEndpoint: `inproc://${nodeRoutingId}`, channels: [], state: 'serving',
@@ -46,4 +46,16 @@ function rawMeshFixture(options = {}, overrides = {}) {
   return { ...binding, runtime };
 }
 
-module.exports = { rawMeshBinding, rawMeshFixture, serviceNodeDescriptor };
+function admitRawMeshPeer(runtime, descriptor, routeGeneration, nowMs) {
+  const assert = require('node:assert/strict');
+  const { ServiceWireCommand } = require('../../../packages/framework/dist/runtime/foundation/service-wire-constants');
+  assert.equal(runtime.topology.admit(
+    descriptor,
+    routeGeneration,
+    undefined,
+    () => runtime.liveness.admit(descriptor.nodeRoutingId, routeGeneration, nowMs),
+    ServiceWireCommand.admit
+  ), 'admitted');
+}
+
+module.exports = { admitRawMeshPeer, rawMeshBinding, rawMeshFixture, serviceNodeDescriptor };

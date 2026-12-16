@@ -47,7 +47,7 @@ final class ClosedMessageIngressTest {
     void serviceMultipartEncodingKeepsLiveEmptyMessages() {
         try (Message empty = Message.from(new byte[0])) {
             assertEquals(1, empty.refCount());
-            ZLinkServiceM6AWireCodec.encodeFrameworkMultipartFrame(List.of(empty));
+            ZLinkServiceM6AWireCodec.encodeMultipartPayloadBytes(List.of(empty));
         }
     }
 

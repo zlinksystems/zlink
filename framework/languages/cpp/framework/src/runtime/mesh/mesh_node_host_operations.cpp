@@ -68,14 +68,11 @@ mesh_node_host_service_t::create_actor (bool exclusive,
     std::set<unavailable_target_t> unavailable_targets;
     const auto complete_existing =
       [&] (const authority_snapshot_t &current) -> std::optional<result_t<actor_create_result_t>> {
+        const auto payload = read_actor_authority_payload (current.payload, actor_id.value ());
         if (current.allocation.stable_type != stable_type)
             return result_t<actor_create_result_t>::failure (framework_error_kind_t::type_mismatch,
                                                              "Actor stable type does not match");
-        const auto payload = decode_direct_actor_authority_payload (current.payload);
-        if (!payload)
-            return result_t<actor_create_result_t>::failure (framework_error_kind_t::unavailable,
-                                                             "Actor authority is unavailable");
-        if (payload->state != actor_authority_state_t::ready)
+        if (payload.state != actor_authority_state_t::ready)
             return std::nullopt;
         if (exclusive)
             return result_t<actor_create_result_t>::failure (framework_error_kind_t::already_exists,

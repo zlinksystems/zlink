@@ -7,6 +7,7 @@ using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Service;
 using BytesValue = Google.Protobuf.WellKnownTypes.BytesValue;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -171,11 +172,28 @@ public sealed class MeshReplyPayloadOwnershipTests
         }
     }
 
-    private static Message[] Wrap(IReadOnlyList<Message> parts) =>
+    private static Message[] Wrap(IReadOnlyList<Message> parts)
+    {
+        var reply = new Pb.ServiceRecord
+        {
+            Reply = new()
+            {
+                Correlation = 7,
+                TerminalResult = Pb.RequestTerminalResult.Ok,
+                Tail = new() { OtherwiseCase = new() },
+                PayloadDescriptor = new()
+                {
+                    PacketName = "ZLinkFrameworkMultipart",
+                    ContentType = "application/x-zlink-multipart",
+                },
+            },
+        };
+        return
         [
-            Message.From(ZLinkServiceWireCodec.EncodeReply(7, (int)RequestResult.Ok, 0)),
-            ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(parts),
+            Message.From(reply.ToByteArray()),
+            Message.From(ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(parts)),
         ];
+    }
 
     private static ZLinkEnvelopeHeader Header() =>
         new(

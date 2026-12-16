@@ -3386,11 +3386,18 @@ public sealed class ActorHandoffTests : IAsyncLifetime
             BoundSessionAcceptedHighWater: request.BoundSessionAcceptedHighWater
         );
 
-        Assert.True(await admissions.TryBeginCompletionAsync(completion, targetSpot));
+        Assert.True(
+            await ZLinkFrameworkRuntime.TryBeginRouterActorHandoffCompletionAsync(
+                admissions,
+                completion,
+                targetSpot
+            )
+        );
         await admissions.CancelCompletionAsync(completion, targetSpot);
         var changedRoute = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
-            admissions
-                .TryBeginCompletionAsync(
+            ZLinkFrameworkRuntime
+                .TryBeginRouterActorHandoffCompletionAsync(
+                    admissions,
                     completion with
                     {
                         BoundSessionOwnerLeaseGeneration = 31,
@@ -3400,6 +3407,17 @@ public sealed class ActorHandoffTests : IAsyncLifetime
                 .AsTask()
         );
         Assert.Equal(ZLinkFrameworkErrorKind.Rejected, changedRoute.Kind);
+
+        // Canonical completion gets its Session binding from the relocation stream.
+        Assert.True(
+            await admissions.TryBeginCompletionAsync(
+                completion with
+                {
+                    BoundSessionOwnerLeaseGeneration = 31,
+                },
+                targetSpot
+            )
+        );
     }
 
     [Fact]

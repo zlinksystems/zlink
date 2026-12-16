@@ -113,9 +113,9 @@ inline std::optional<std::string> actor_type_from_authority (runtime::live_locat
     if (!snapshot || snapshot->allocation.state != placement_allocation_state_t::active
         || snapshot->allocation.object_kind != placement_object_kind_t::actor)
         return std::nullopt;
-    const auto projection =
-      runtime::decode_actor_authority_payload (snapshot->payload, snapshot->object_generation);
-    if (!projection || projection->actor.actor_id ().value () != actor_id)
+    const auto projection = runtime::decode_actor_authority_payload (
+      snapshot->payload, snapshot->object_generation, actor_id);
+    if (!projection)
         return std::nullopt;
     return std::string (
       ::zlink::framework::detail::actor_ref_access_t::actor_type (projection->actor));

@@ -1,7 +1,9 @@
+const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 'use strict';
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const serviceGolden = require('../fixtures/service-record-v2-protoc.json');
 const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 const envelope = require('../../packages/framework/dist/runtime/channels/channel-envelope');
 const { runWithFlow } = require('../../packages/framework/dist/runtime/diagnostics/flow-context');
@@ -52,13 +54,14 @@ for (const size of [0, 1, 1024, 4096, 70000]) {
 }
 
 test('ingress wire golden: node/channel routing headers and terminal reply', () => {
-  const id = 0x0102030405060708n;
-  assert.equal(wire.encodeNodeSendHeader().toString('hex'), '5a4d011000');
-  assert.equal(wire.encodeNodeRequestHeader(id).toString('hex'), '5a4d0111000102030405060708');
-  assert.equal(wire.encodeChannelSendHeader('echo').toString('hex'), '5a4d011200046563686f');
-  assert.equal(wire.encodeChannelRequestHeader(id, 'echo').toString('hex'), '5a4d0113000102030405060708046563686f');
-  assert.equal(wire.encodeReplyHeader(id).toString('hex'), '5a4d01140001020304050607080000000000000000');
-  assert.equal(wire.encodeReplyHeader(id, 104, 16).toString('hex'), '5a4d01140001020304050607080000006800000010');
+  const service = require('./helpers/route-mesh-wire');
+  const descriptor = { packetName: 'P', contentType: 'c' };
+  assert.equal(service.encodeNodeSendHeader(descriptor).toString('hex'), serviceGolden.nodeSend);
+  assert.equal(service.encodeNodeRequestHeader(1n, descriptor).toString('hex'), serviceGolden.nodeRequest);
+  assert.equal(service.encodeChannelSendHeader('echo', descriptor).toString('hex'), serviceGolden.channelSend);
+  assert.equal(service.encodeChannelRequestHeader(1n, 'echo', descriptor).toString('hex'), serviceGolden.channelRequest);
+  assert.equal(service.encodeReplyHeader(1n, 0, 0, descriptor).toString('hex'), serviceGolden.successReply);
+  assert.equal(service.encodeReplyHeader(1n, 104, code.requestProtocolError).toString('hex'), serviceGolden.protocolErrorReply);
 });
 
 test('ingress wire golden: multipart packing and direct packing produce identical bytes', () => {

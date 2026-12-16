@@ -15,7 +15,7 @@ import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
-import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
+import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
@@ -35,8 +35,8 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
     private static final long TARGET_GENERATION = 17;
     private static final int CHANNEL = 4;
     private static final int UDP_GENERATION = 7;
-    private static final ZLinkBoundSessionPushCodec.Header COMMAND =
-            new ZLinkBoundSessionPushCodec.Header(
+    private static final ZLinkServiceM6BWireCodec.BoundSessionSend COMMAND =
+            new ZLinkServiceM6BWireCodec.BoundSessionSend(
                     new ZLinkServiceM6BWireCodec.ActorRouteFence(
                             new ZLinkBackendActorRef(TARGET, "actor-a", 3),
                             TARGET_GENERATION,
@@ -82,6 +82,56 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
     }
 
     @Test
+    void udpCommand36UsesTheCurrentOwnersSlotAndUdpGeneration() {
+        var index = new ZLinkStreamBindingIndex(new ZLinkStateLane());
+        var deliveries = new java.util.ArrayList<List<Integer>>();
+        RoutingId sessionRid = RoutingId.from("udp-session");
+        var stream =
+                new ZLinkStreamRuntimeIngressTest.FakeStream() {
+                    @Override
+                    public CompletionStage<Void> sendBoundSessionPushAsync(
+                            RoutingId peer,
+                            int actorSlot,
+                            List<Message> parts,
+                            int channel,
+                            int udpGeneration) {
+                        assertEquals(sessionRid, peer);
+                        assertEquals(1, parts.size());
+                        deliveries.add(List.of(actorSlot, channel, udpGeneration));
+                        return CompletableFuture.completedFuture(null);
+                    }
+                };
+        var owner = new ZLinkSessionActorsRuntime(stream, sessionRid, null, null);
+        var routes = index.forSession(owner, () -> true, stream, sessionRid);
+        routes.publish("actor-a", 3, 37, 1, 17).toCompletableFuture().join();
+        assertTrue(
+                index.submit(
+                                new ZLinkServiceM6BWireCodec.BoundSessionSend(
+                                        COMMAND.actor(), 37, 0),
+                                PAYLOAD)
+                        .toCompletableFuture()
+                        .join());
+
+        routes.publish("actor-a", 3, 38, 2, 23).toCompletableFuture().join();
+        assertFalse(
+                index.submit(
+                                new ZLinkServiceM6BWireCodec.BoundSessionSend(
+                                        COMMAND.actor(), 37, 255),
+                                PAYLOAD)
+                        .toCompletableFuture()
+                        .join());
+        assertTrue(
+                index.submit(
+                                new ZLinkServiceM6BWireCodec.BoundSessionSend(
+                                        COMMAND.actor(), 38, 255),
+                                PAYLOAD)
+                        .toCompletableFuture()
+                        .join());
+
+        assertEquals(List.of(List.of(1, 0, 17), List.of(2, 255, 23)), deliveries);
+    }
+
+    @Test
     void staleObjectGenerationIsTracedOnceWithoutPhysicalSubmission() {
         var accepted = new AtomicInteger();
         try (var routes = new Routes()) {
@@ -94,7 +144,9 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
                             current.targetNodeGeneration(),
                             current.authorityOwnerGeneration(),
                             current.ownerLeaseGeneration());
-            assertFalse(routes.dispatch(new ZLinkBoundSessionPushCodec.Header(stale, 37, CHANNEL)));
+            assertFalse(
+                    routes.dispatch(
+                            new ZLinkServiceM6BWireCodec.BoundSessionSend(stale, 37, CHANNEL)));
             assertEquals(0, accepted.get());
             assertEquals(1, routes.fixture.flow.tracedCount());
             assertTrue(routes.dispatch());
@@ -139,7 +191,7 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
             routes.publish("current", 38, accepted, SubmitResult.OK);
             assertTrue(
                     routes.dispatch(
-                            new ZLinkBoundSessionPushCodec.Header(
+                            new ZLinkServiceM6BWireCodec.BoundSessionSend(
                                     routes.command.actor(), 38, CHANNEL)));
             assertEquals(2, accepted.get());
             assertEquals(2, flow.tracedCount(), "an admitted push adds no rejection trace");
@@ -180,7 +232,7 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
     private static final class Routes implements AutoCloseable {
         private final ZLinkStreamBoundPushTestFixture fixture =
                 new ZLinkStreamBoundPushTestFixture();
-        private final ZLinkBoundSessionPushCodec.Header command;
+        private final ZLinkServiceM6BWireCodec.BoundSessionSend command;
 
         Routes() {
             command = COMMAND;
@@ -189,7 +241,7 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
         Routes(String actorId) {
             var fence = COMMAND.actor();
             command =
-                    new ZLinkBoundSessionPushCodec.Header(
+                    new ZLinkServiceM6BWireCodec.BoundSessionSend(
                             new ZLinkServiceM6BWireCodec.ActorRouteFence(
                                     new ZLinkBackendActorRef(
                                             TARGET, actorId, fence.actor().generation()),
@@ -204,7 +256,7 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
             return dispatch(command);
         }
 
-        boolean dispatch(ZLinkBoundSessionPushCodec.Header command) {
+        boolean dispatch(ZLinkServiceM6BWireCodec.BoundSessionSend command) {
             return fixture.runtime
                     .handleBoundSessionSend(TARGET, TARGET_GENERATION, command, PAYLOAD, true)
                     .toCompletableFuture()

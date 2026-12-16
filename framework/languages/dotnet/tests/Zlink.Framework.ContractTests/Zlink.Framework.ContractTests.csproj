@@ -64,6 +64,9 @@
         <Compile Include="Coverage/SourceLayoutContracts.cs"/>
         <Compile Include="Coverage/TerminatorInventoryTests.cs"/>
         <Compile Include="Locations/AuthorityStoreContracts.cs"/>
+        <Compile Include="Locations/AuthorityIsolationContracts.cs"/>
+        <Compile Include="../Common/EtcdTestNamespace.cs" Link="Common/EtcdTestNamespace.cs"/>
+        <Compile Include="../Zlink.Framework.Locations.Redis.Tests/RedisTestFixture.cs" Link="Common/RedisTestFixture.cs"/>
         <Compile Include="Locations/LocationContracts.cs"/>
         <Compile Include="Locations/ProviderStoreContracts.cs"/>
         <Compile Include="Handlers/HandlerContracts.cs"/>

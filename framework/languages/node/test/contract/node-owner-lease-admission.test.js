@@ -4,6 +4,10 @@ const { createRelayMeshHost } = require('./fixtures/relay-host');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const framework = require('../../packages/framework/dist/internal');
+const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
+const { channelErrorCodeName } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
+const { DefaultZLinkSpotManager } = require('../../packages/framework/dist/runtime/spots');
+const { ZLinkSpotActivation } = require('../../packages/framework/dist/runtime/spots/spot-activation-state');
 const { ZLinkSubmitStatus } = require('../../packages/framework/dist/runtime/messaging/submission-result');
 
 function scenario(t, ownerUsable) {
@@ -126,6 +130,7 @@ async function actorEndpoint(t, s, entry) {
   class Spot {}
   class Handler { async handle() { actorCalls++; return 'reply'; } }
   const actor = new Actor();
+  let activation;
   let dispatch;
   let execute;
   let observeAdmission;
@@ -146,7 +151,7 @@ async function actorEndpoint(t, s, entry) {
       entrySpotType: Spot,
       entrySpotActorRequestHandlers: [{ entrySpotType: Spot, actorType: Actor, handlerType: Handler, packetName: 'Probe' }]
     });
-    const activation = manager.entryActivations.get('mesh');
+    activation = manager.entryActivations.get('mesh');
     t.after(() => activation.dispose());
     dispatch = (origin, _actorId, parts, returnResponse) => activation.dispatchActorPacket({ origin, actorId: 'actor', parts, returnResponse });
     execute = operation => activation.executeActor('actor', operation);
@@ -158,19 +163,29 @@ async function actorEndpoint(t, s, entry) {
     const serial = new framework.ZLinkSpotSerialTurnExecutor(true, 'actor');
     const barrier = new framework.ZLinkExecutionBarrier();
     barrier.setExecutionPolicy(() => s.host.locationOwner.runtime);
-    serial.setExecutionBarrier(barrier);
     t.after(async () => { serial.closeAdmission(); await serial.whenIdle(); });
-    const activation = {
-      meshName: 'mesh', spotId: 'room', spot: { context: { meshName: 'mesh' } },
+    activation = new ZLinkSpotActivation({
+      meshName: 'mesh',
+      spotId: 'room',
+      domain: {
+        kind: 'user',
+        executionMode: framework.ZLinkUserSpotExecutionMode.SpotWide,
+        relocationCoordinationMode: framework.ZLinkSpotRelocationCoordinationMode.FrameworkManaged
+      },
+      spotType: Spot,
+      spot: { context: { meshName: 'mesh' } },
+      serial,
+      executionBarrier: barrier,
+      timers: {},
       actorHandlers: registry,
-      resolveJoinedActor: () => actor,
-      executeActor: (_id, operation) => operation(serial)
-    };
+      handlers: {}
+    });
+    activation.commitActorJoin(actor);
     const coordinator = new framework.ZLinkSpotActorAdmissionCoordinator({ admission: s.admission });
     dispatch = (...args) => coordinator.dispatchActorPacketDirect(args[0], activation, ...args.slice(1));
-    execute = operation => serial.execute(operation);
-    admissionExecutor = serial;
-    admissionMethod = 'execute';
+    execute = operation => activation.executeActor('actor', operation);
+    admissionExecutor = activation;
+    admissionMethod = 'executeActor';
   }
   const admit = admissionExecutor[admissionMethod].bind(admissionExecutor);
   t.mock.method(admissionExecutor, admissionMethod, (...args) => {
@@ -179,7 +194,7 @@ async function actorEndpoint(t, s, entry) {
     observeAdmission = undefined;
     return pending;
   });
-  return { dispatch, execute, actorCalls: () => actorCalls,
+  return { activation, dispatch, execute, actorCalls: () => actorCalls,
     nextAdmission: () => new Promise(resolve => { observeAdmission = resolve; }) };
 }
 
@@ -199,27 +214,49 @@ for (const entry of [true, false]) {
     test(`Node Actor relay checks owner at actual callback (entry=${entry}, usable=${ownerUsable})`, async t => {
       const s = scenario(t, ownerUsable);
       const endpoint = await actorEndpoint(t, s, entry);
-      s.host.setActorManager({ getState: () => entry ? undefined : { spotId: 'room' } });
-      s.meshRuntime.dispatchEntryActorPacket = endpoint.dispatch;
-      s.spotManager.dispatchRoutedActorPacket = (origin, _spot, ...args) => endpoint.dispatch(origin, ...args);
+      const spotManager = new DefaultZLinkSpotManager({
+        admission: s.admission,
+        detachedTaskRunner: {},
+        dispatchEntryActorDelivery: ({ origin, actorId, parts, returnResponse }) =>
+          endpoint.dispatch(origin, actorId, parts, returnResponse)
+      });
+      if (!entry) spotManager.activations.register(endpoint.activation);
+      s.host.setSpotManager(spotManager);
       const parts = actorParts();
-      const payload = relayWire.encodeRemoteActorPacketRelayPayload({
-        actorId: 'actor', header: parts[0].data(), payload: parts[1].data(), returnResponse: true
-      });
-      parts.forEach(part => part.close());
-      let result;
-      s.host.channelRuntime.dispatchMeshRoute = (_mesh, _record, _signal, admit) => admit(async () => {
-        result = await s.relay.actorPackets.receiveRemoteActorPacketRelay(payload, {
-          meshName: 'mesh', sourceNodeRid: 'source'
+      let reply;
+      let replies = 0;
+      try {
+        await s.host.dispatchMeshRecord(() => 'remote', 'mesh', {
+          spotId: entry ? null : 'room',
+          actor: { actorId: 'actor', nodeRid: 'node', generation: 1n }
+        }, {
+          kind: framework.ReceiveKind.ActorRequest,
+          domain: framework.ReadyDomain.Application,
+          sourceNodeRid: 'source',
+          sourceBindingGeneration: 0n,
+          parts,
+          reply(parts) {
+            replies++;
+            reply = protocol.tryDecodeStreamFrame(parts[0]);
+            return SubmitResult.Ok;
+          }
         });
-      });
-      await s.host.dispatchMeshRecord(() => 'remote', 'mesh', {}, {
-        kind: framework.ReceiveKind.NodeRequest, domain: framework.ReadyDomain.Application, parts: []
-      });
-      assert.equal(result.ok, ownerUsable);
+      } finally {
+        parts.forEach(part => part.close());
+      }
+      assert.equal(replies, 1);
+      assert.equal(
+        protocol.decodeStreamHeader(reply.header).kind,
+        ownerUsable ? protocol.ZLinkStreamMessageKind.Response : protocol.ZLinkStreamMessageKind.Error
+      );
       assert.equal(endpoint.actorCalls(), ownerUsable ? 1 : 0);
       assert.equal(s.ownerReads(), ownerUsable ? 1 : 0);
-      if (!ownerUsable) assert.equal(result.errorKind, framework.ZLinkFrameworkInternalErrorKind.RuntimeShutdown);
+      if (!ownerUsable) {
+        assert.equal(
+          JSON.parse(Buffer.from(reply.payload).toString()).code,
+          channelErrorCodeName(require('../../packages/framework/dist').ZLinkFrameworkErrorKind.ShuttingDown)
+        );
+      }
       assert.equal(s.admission.pending('mesh'), 0);
     });
   }
@@ -262,48 +299,84 @@ for (const entry of [true, false]) {
   }
 }
 
-test('Actor relay bind acknowledgement stays independent of owner lease', async t => {
+test('ActorBinding acknowledgement stays independent of owner lease', async t => {
   const s = scenario(t, false);
-  s.host.setActorManager({ getState: () => ({ nativeActorRef: { actorId: 'actor' } }) });
-  const payload = relayWire.encodeRemoteActorPacketRelayPayload({
-    actorId: 'actor',
-    header: protocol.encodeStreamHeader({
-      kind: protocol.ZLinkStreamMessageKind.Send,
-      codec: protocol.ZLinkStreamCodec.Raw,
-      flags: protocol.ZLinkStreamHeaderFlags.None,
-      name: relayWire.ZLINK_REMOTE_ACTOR_SESSION_BIND_PACKET,
-      metadata: new Map()
-    }),
-    payload: relayWire.encodeRemoteActorSessionBinding({ sessionNodeRid: 'source', sessionRid: 'session' })
+  const actor = { actorId: 'actor', nodeRid: 'node', generation: 1n };
+  const state = {
+    nativeActorRef: actor,
+    meshName: 'mesh',
+    locationGeneration: 3n,
+    installBoundSessionBinding(binding) { this.boundSession = binding; }
+  };
+  s.host.setActorManager({ getState: () => state });
+  s.meshRuntime.meshNode = () => ({ status: () => ({ routingId: 'node', lifecycleGeneration: 2n }) });
+  t.mock.method(s.relay.boundSessions, 'resolveRemoteBoundSessionTarget', () => ({
+    routerChannelId: 'mesh', targetNodeRid: 'source', spotId: 'entry'
+  }));
+  let acknowledgements = 0;
+  await s.host.dispatchMeshRecord(() => 'remote', 'mesh', {}, {
+    kind: framework.ReceiveKind.ActorBinding,
+    kindData: {
+      kind: 'actorBinding',
+      transition: 'active',
+      actor,
+      actorNodeGeneration: 2n,
+      authorityOwnerGeneration: 3n,
+      ownerLeaseGeneration: 4n,
+      sessionNodeRid: 'source',
+      sessionRid: 'session',
+      sessionOwnerNodeGeneration: 5n,
+      sessionOwnerId: 'owner',
+      sessionOwnerLeaseGeneration: 6n,
+      bindingGeneration: 7n
+    },
+    reply(parts) {
+      assert.equal(parts.length, 0);
+      acknowledgements++;
+      return SubmitResult.Ok;
+    },
+    replyFailure() {
+      assert.fail('ActorBinding acknowledgement failed');
+    }
   });
-  const result = await s.relay.actorPackets.receiveRemoteActorPacketRelay(payload, {
-    meshName: 'mesh', sourceNodeRid: 'source'
-  });
-  assert.equal(result.ok, true);
+  assert.equal(acknowledgements, 1);
+  assert.equal(state.boundSession.bindingGeneration, 7n);
   assert.equal(s.ownerReads(), 0);
 });
 
-test('Actor relay disconnect cleanup survives expired owner and mesh seal', async t => {
+test('ActorSend disconnect cleanup survives expired owner and mesh seal', async t => {
   const s = scenario(t, false);
   s.admission.seal('mesh');
-  s.host.setActorManager({ getState: () => undefined });
   let disconnects = 0;
-  s.meshRuntime.dispatchEntryActorPacket = async () => { disconnects++; };
-  const payload = relayWire.encodeRemoteActorPacketRelayPayload({
-    actorId: 'actor',
-    header: protocol.encodeStreamHeader({
+  s.host.setSpotManager(new DefaultZLinkSpotManager({
+    detachedTaskRunner: {},
+    dispatchEntryActorDelivery: async () => { disconnects++; }
+  }));
+  const parts = [
+    new ZLinkBufferMessage(protocol.encodeStreamHeader({
       kind: protocol.ZLinkStreamMessageKind.Send,
       codec: protocol.ZLinkStreamCodec.Raw,
       flags: protocol.ZLinkStreamHeaderFlags.None,
       name: relayWire.ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET,
       metadata: new Map()
-    }),
-    payload: Buffer.alloc(0)
-  });
-  const result = await s.relay.actorPackets.receiveRemoteActorPacketRelay(payload, {
-    meshName: 'mesh', sourceNodeRid: 'source'
-  });
-  assert.equal(result.ok, true);
-  assert.equal(disconnects, 1);
-  assert.equal(s.ownerReads(), 0);
+    })),
+    new ZLinkBufferMessage(Buffer.alloc(0))
+  ];
+  try {
+    await s.host.dispatchMeshRecord(() => 'remote', 'mesh', {
+      spotId: null,
+      actor: { actorId: 'actor', nodeRid: 'node', generation: 1n }
+    }, {
+      kind: framework.ReceiveKind.ActorSend,
+      domain: framework.ReadyDomain.Application,
+      sourceNodeRid: 'source',
+      sourceBindingGeneration: 0n,
+      parts,
+      reply() { assert.fail('ActorSend disconnect emitted a reply'); }
+    });
+    assert.equal(disconnects, 1);
+    assert.equal(s.ownerReads(), 0);
+  } finally {
+    parts.forEach(part => part.close());
+  }
 });

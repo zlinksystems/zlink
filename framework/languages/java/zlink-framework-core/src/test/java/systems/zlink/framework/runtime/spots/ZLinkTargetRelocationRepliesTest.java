@@ -10,18 +10,20 @@ import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFix
 import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.recoveryNode;
 import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.sourceAuthority;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterOptions;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityGenerationTransition;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
@@ -32,6 +34,8 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRo
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
 import systems.zlink.framework.runtime.internal.locations.ZLinkSpotTypeCapacityDelta;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.CoordinatorFence;
@@ -39,11 +43,13 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWi
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.RelocationId;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.ReplyRelay;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.RequestSourceFence;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.StoredReply;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec.ApplicationPayloadEnvelopeV1;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.AuthorityState;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.FakeStagingBackend;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.TestSpot;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.time.Duration;
 import java.util.List;
@@ -99,7 +105,7 @@ final class ZLinkTargetRelocationRepliesTest {
                             "room",
                             false,
                             true,
-                            new byte[] {1},
+                            ZLinkRelocationStreamFixture.placeholder(),
                             List.of(participant));
 
             var codec = new ZLinkServiceRelocationWireCodec();
@@ -118,11 +124,15 @@ final class ZLinkTargetRelocationRepliesTest {
                             1,
                             1,
                             0,
-                            0);
-            var payload =
-                    new ApplicationPayloadEnvelopeV1(
-                            "reply", "application/octet-stream", new byte[] {42});
-            var frames = codec.encodeReplyRelayFrames(relay, payload);
+                            FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
+            var reply =
+                    new StoredReply(
+                            relay,
+                            ServiceWireV1.PayloadDescriptor.newBuilder()
+                                    .setPacketName("reply")
+                                    .setContentType("application/octet-stream")
+                                    .build(),
+                            new byte[] {42});
             var row =
                     new ZLinkRelocationReplyRow(
                             aggregateId,
@@ -133,7 +143,7 @@ final class ZLinkTargetRelocationRepliesTest {
                             "33",
                             writer,
                             State.PENDING,
-                            codec.encodeStoredReply(relay, payload));
+                            codec.encodeStoredReply(reply));
             authority.replyRows.put(row.key(), row.accepted());
             var replies =
                     new ZLinkTargetRelocationReplies(
@@ -144,15 +154,9 @@ final class ZLinkTargetRelocationRepliesTest {
                     new RequestSourceFence(
                             writer.ownerId(), writer.leaseGeneration(), rid, generation);
             var ack =
-                    codec.decodeReplyRelayAck(
-                            client.relayCanonicalReply(
-                                            rid,
-                                            current,
-                                            frames.getFirst(),
-                                            frames.subList(1, frames.size()),
-                                            timeout)
-                                    .toCompletableFuture()
-                                    .join());
+                    client.relayCanonicalReply(rid, current, reply, timeout)
+                            .toCompletableFuture()
+                            .join();
             assertEquals(2, ack.status());
             assertEquals(current, ack.requestSource());
 
@@ -166,12 +170,7 @@ final class ZLinkTargetRelocationRepliesTest {
                                                     () -> row,
                                                     ignored ->
                                                             client.relayCanonicalReply(
-                                                                            rid,
-                                                                            earlier,
-                                                                            frames.getFirst(),
-                                                                            frames.subList(
-                                                                                    1,
-                                                                                    frames.size()),
+                                                                            rid, earlier, reply,
                                                                             timeout)
                                                                     .thenApply(
                                                                             encoded ->
@@ -230,7 +229,7 @@ final class ZLinkTargetRelocationRepliesTest {
                         Map.of(
                                 "spot",
                                 List.of(
-                                        new ZLinkSerialExecutionQueue.QueuedRecord(
+                                        new ZLinkQueuedWireRecord(
                                                 1, acceptedSpotRequest(spotId, 2)))));
         var storeParticipants =
                 List.of(
@@ -258,8 +257,9 @@ final class ZLinkTargetRelocationRepliesTest {
                         targetAttemptGeneration,
                         targetAttemptGeneration,
                         storeParticipants,
-                        ZLinkCanonicalUserSpotRelocationEnvelope.encode(
-                                finalEnvelope, aggregateId, 5, 1, participants),
+                        ZLinkRelocationStreamFixture.receive(
+                                ZLinkCanonicalUserSpotRelocationEnvelope.encode(
+                                        finalEnvelope, aggregateId, 5, 1, participants)),
                         new ZLinkMeshNodeDescriptorKey("mesh", targetRid),
                         targetNodeGeneration,
                         new ZLinkPlacementCapacityBundle(
@@ -338,7 +338,7 @@ final class ZLinkTargetRelocationRepliesTest {
                         "room",
                         false,
                         true,
-                        storeRequest.root(),
+                        ZLinkRelocationStreamFixture.receive(storeRequest.rootPayload().bytes()),
                         participants);
 
         endpoint.stage(
@@ -350,9 +350,9 @@ final class ZLinkTargetRelocationRepliesTest {
         var firstPutEntered = new CompletableFuture<Void>();
         var releaseFirstPut = new CompletableFuture<Void>();
         var resubmissions = new AtomicInteger();
-        List<byte[]> verified = List.of();
+        List<WireRecord> verified = List.of();
         if (requests == 2) {
-            byte[] concurrentRequest =
+            WireRecord concurrentRequest =
                     ZLinkAcceptedJournalTestRecords.spot(
                             "source", spotId, 43, "packet-3", Map.of(), new byte[] {3}, 3);
             endpoint.stageRelayedRecord(request, concurrentRequest).toCompletableFuture().join();

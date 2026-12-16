@@ -40,7 +40,6 @@ export interface ZLinkSessionActorCoordinatorOptions {
   readonly nativeActorMeshNameProvider?: () => string | undefined;
   readonly confirmRemoteActorSessionBinding?: (
     actor: ActorRef,
-    sessionRid: ActorRef['nodeRid'],
     signal?: AbortSignal,
     options?: ZLinkSessionBindingConfirmationOptions
   ) => Promise<void>;
@@ -154,18 +153,13 @@ export class ZLinkSessionActorCoordinator {
     }
     if (this.options.confirmRemoteActorSessionBinding !== undefined) {
       const waitForAcknowledgement = previous === undefined;
-      const confirmation = this.options.confirmRemoteActorSessionBinding(
-        boundActorRef,
-        this.actorBindingRoutingId(context),
-        undefined,
-        {
-          waitForAcknowledgement,
-          binding:
-            context.stream instanceof ZLinkManagedStream
-              ? context.stream.actorBinding(actorRef.actorId)
-              : undefined
-        }
-      );
+      const confirmation = this.options.confirmRemoteActorSessionBinding(boundActorRef, undefined, {
+        waitForAcknowledgement,
+        binding:
+          context.stream instanceof ZLinkManagedStream
+            ? context.stream.actorBinding(actorRef.actorId)
+            : undefined
+      });
       const reportFailure = (error: unknown) => {
         // A fire-and-forget route update retains the already-current binding;
         // its failure is bounded diagnostics rather than a rollback. The

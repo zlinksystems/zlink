@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/protocol/service_record_codec.hpp"
+
 #include "runtime/protocol/actor_join_recovery_codec.hpp"
 #include "runtime/stateful/public_host_runtime_internal.hpp"
 
@@ -26,8 +28,6 @@
 #include <limits>
 #include <memory>
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_constants.hpp>
-#include <service_wire_pilot_codec.hpp>
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
@@ -248,9 +248,8 @@ public_host_runtime_t::admit_session_relocation_seal (
                                                     seal.session_routing_id,
                                                     seal.binding_generation,
                                                     admission.seal_result};
-    const auto ready =
-      admission.seal_result == protocol::session_relocation_seal_result_t::binding_absent
-      || _sessions.remote_route_seal_ready (admission.barrier);
+    const auto ready = admission.seal_result == protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT
+                       || _sessions.remote_route_seal_ready (admission.barrier);
     bool inserted = false;
     std::optional<protocol::session_relocation_sealed_t> immediate;
     _relocation_session_terminal_lane.run_sync ([&] {
@@ -342,92 +341,89 @@ task_t<bool> public_host_runtime_t::seal_session_remote (
         co_return false;
     const auto expected = seal;
     const auto weak_host = weak_from_this ();
-    auto response =
-      std::make_shared<std::function<void (foundation::operation_terminal_t, zlink::message_t)>> (
-        [weak_host, expected, relocation_key, operation_deadline,
-         relocations = std::move (relocations), capture_journal = std::move (capture_journal),
-         completion = std::move (completion)] (foundation::operation_terminal_t terminal,
-                                               zlink::message_t payload) mutable {
-            if (terminal != foundation::operation_terminal_t::completed) {
-                completion (terminal, std::nullopt);
-                return;
-            }
-            try {
-                const auto host = weak_host.lock ();
-                if (!host) {
-                    completion (foundation::operation_terminal_t::transport_failed, std::nullopt);
-                    return;
-                }
-                const auto sealed =
-                  protocol::decode_session_relocation_sealed (protocol::message_bytes (payload));
-                if (sealed.relocation != expected.relocation
-                    || sealed.coordinator != expected.coordinator || sealed.actor != expected.actor
-                    || sealed.session_owner_node_routing_id
-                         != expected.session_owner_node_routing_id
-                    || sealed.session_owner_node_generation
-                         != expected.session_owner_node_generation
-                    || sealed.session_owner_id != expected.session_owner_id
-                    || sealed.session_owner_lease_generation
-                         != expected.session_owner_lease_generation
-                    || sealed.session_routing_id != expected.session_routing_id
-                    || sealed.binding_generation != expected.binding_generation) {
-                    completion (foundation::operation_terminal_t::transport_failed, std::nullopt);
-                    return;
-                }
-                if (sealed.seal_result
-                    == protocol::session_relocation_seal_result_t::binding_absent) {
-                    completion (terminal, session_relocation_seal_result_t{sealed, {}});
-                    return;
-                }
-                stateful::durable_session_journal_record_t record{
-                  expected.relocation.high,
-                  expected.relocation.low,
-                  stateful::object_ref_t{
-                    stateful::object_kind_t::actor,
-                    expected.actor.actor_id,
-                    expected.actor.object_generation,
-                    expected.actor.authority_owner_generation,
-                    {},
-                    zlink::routing_id_t::from (expected.actor.target_node_routing_id).to_string ()},
-                  expected.binding_generation,
-                  0,
-                  capture_journal ()};
-                stateful::durable_session_journal_store_t journal_store (relocations);
-                const auto root = journal_store.prepare (record, operation_deadline);
-                const auto recovered = journal_store.recover (root);
-                if (!recovered || *recovered != record) {
-                    journal_store.cleanup (root);
-                    completion (foundation::operation_terminal_t::transport_failed, std::nullopt);
-                    return;
-                }
-                const session_relocation_seal_result_t result{sealed, root};
-                std::optional<session_relocation_seal_result_t> existing_result;
-                bool conflicting_terminal = false;
-                host->_relocation_session_terminal_lane.run_sync ([&] {
-                    const auto [stored, inserted] = host->_session_journal_terminals.emplace (
-                      relocation_key, std::pair{expected, result});
-                    if (!inserted) {
-                        journal_store.cleanup (root);
-                        conflicting_terminal = stored->second.first != expected;
-                        if (!conflicting_terminal)
-                            existing_result = stored->second.second;
-                    }
-                });
-                if (conflicting_terminal) {
-                    completion (foundation::operation_terminal_t::transport_failed, std::nullopt);
-                    return;
-                }
-                if (existing_result) {
-                    completion (terminal, std::move (existing_result));
-                    return;
-                }
-                completion (terminal, result);
-            }
-            catch (...) {
-                // The seal reply arrived. A journal failure still requires recovery.
-                completion (foundation::operation_terminal_t::transport_failed, std::nullopt);
-            }
-        });
+    auto response = std::make_shared<std::function<void (
+      foundation::operation_terminal_t, std::optional<protocol::session_relocation_sealed_t>)>> (
+      [weak_host, expected, relocation_key, operation_deadline,
+       relocations = std::move (relocations), capture_journal = std::move (capture_journal),
+       completion = std::move (completion)] (
+        foundation::operation_terminal_t terminal,
+        std::optional<protocol::session_relocation_sealed_t> reply) mutable {
+          if (terminal != foundation::operation_terminal_t::completed) {
+              completion (terminal, std::nullopt);
+              return;
+          }
+          try {
+              const auto host = weak_host.lock ();
+              if (!host || !reply) {
+                  completion (foundation::operation_terminal_t::transport_failed, std::nullopt);
+                  return;
+              }
+              const auto &sealed = *reply;
+              if (sealed.relocation != expected.relocation
+                  || sealed.coordinator != expected.coordinator || sealed.actor != expected.actor
+                  || sealed.session_owner_node_routing_id != expected.session_owner_node_routing_id
+                  || sealed.session_owner_node_generation != expected.session_owner_node_generation
+                  || sealed.session_owner_id != expected.session_owner_id
+                  || sealed.session_owner_lease_generation
+                       != expected.session_owner_lease_generation
+                  || sealed.session_routing_id != expected.session_routing_id
+                  || sealed.binding_generation != expected.binding_generation) {
+                  completion (foundation::operation_terminal_t::transport_failed, std::nullopt);
+                  return;
+              }
+              if (sealed.seal_result == protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT) {
+                  completion (terminal, session_relocation_seal_result_t{sealed, {}});
+                  return;
+              }
+              stateful::durable_session_journal_record_t record{
+                expected.relocation.high,
+                expected.relocation.low,
+                stateful::object_ref_t{
+                  stateful::object_kind_t::actor,
+                  expected.actor.actor_id,
+                  expected.actor.object_generation,
+                  expected.actor.authority_owner_generation,
+                  {},
+                  zlink::routing_id_t::from (expected.actor.target_node_routing_id).to_string ()},
+                expected.binding_generation,
+                0,
+                capture_journal ()};
+              stateful::durable_session_journal_store_t journal_store (relocations);
+              const auto root = journal_store.prepare (record, operation_deadline);
+              const auto recovered = journal_store.recover (root);
+              if (!recovered || *recovered != record) {
+                  journal_store.cleanup (root);
+                  completion (foundation::operation_terminal_t::transport_failed, std::nullopt);
+                  return;
+              }
+              const session_relocation_seal_result_t result{sealed, root};
+              std::optional<session_relocation_seal_result_t> existing_result;
+              bool conflicting_terminal = false;
+              host->_relocation_session_terminal_lane.run_sync ([&] {
+                  const auto [stored, inserted] = host->_session_journal_terminals.emplace (
+                    relocation_key, std::pair{expected, result});
+                  if (!inserted) {
+                      journal_store.cleanup (root);
+                      conflicting_terminal = stored->second.first != expected;
+                      if (!conflicting_terminal)
+                          existing_result = stored->second.second;
+                  }
+              });
+              if (conflicting_terminal) {
+                  completion (foundation::operation_terminal_t::transport_failed, std::nullopt);
+                  return;
+              }
+              if (existing_result) {
+                  completion (terminal, std::move (existing_result));
+                  return;
+              }
+              completion (terminal, result);
+          }
+          catch (...) {
+              // The seal reply arrived. A journal failure still requires recovery.
+              completion (foundation::operation_terminal_t::transport_failed, std::nullopt);
+          }
+      });
 
     const auto local = status ();
     if (local.routing_id ().to_bytes () == session_owner_node.to_bytes ()) {
@@ -441,14 +437,9 @@ task_t<bool> public_host_runtime_t::seal_session_remote (
         const auto owner = owner_resolver ();
         if (!owner)
             co_return false;
-        auto local_completion =
-          [response] (foundation::operation_terminal_t terminal,
-                      std::optional<protocol::session_relocation_sealed_t> sealed) mutable {
-              (*response) (terminal, sealed
-                                       ? zlink::message_t::from (
-                                           protocol::encode_session_relocation_sealed (*sealed))
-                                       : zlink::message_t{});
-          };
+        const auto local_completion = [response] (auto terminal, auto sealed) {
+            (*response) (terminal, std::move (sealed));
+        };
         auto [accepted, immediate] =
           admit_session_relocation_seal (seal, *owner, {}, local_completion, reconcile);
         if (!accepted)
@@ -459,11 +450,14 @@ task_t<bool> public_host_runtime_t::seal_session_remote (
     }
     co_return co_await _transport->request_session_relocation_seal (
       session_owner_node.to_bytes (), std::move (seal), timeout,
-      [response] (foundation::operation_terminal_t terminal,
-                  ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-          auto payload = std::move (completion_payload.value ());
-          (*response) (terminal, std::move (payload));
-      });
+      foundation::completion_sink_t::with_reply (
+        [response] (foundation::operation_terminal_t terminal,
+                    foundation::completion_payload_t payload) {
+            const auto *sealed = payload.sealed ();
+            (*response) (terminal,
+                         sealed ? std::optional{protocol::read_session_relocation_sealed (**sealed)}
+                                : std::nullopt);
+        }));
 }
 
 task_t<stateful::relocation_prepare_result_t>
@@ -488,7 +482,7 @@ public_host_runtime_t::prepare_relocation_remote (const zlink::routing_id_t &tar
                            + " kind=" + std::to_string (static_cast<int> (kind)));
         co_return stateful::relocation_prepare_result_t{
           classify_relocation_failure_reason (response.failed->failure_code),
-          static_cast<protocol::framework_error_code> (response.failed->failure_code)};
+          static_cast<protocol::pb::FrameworkErrorCode> (response.failed->failure_code)};
     }
     if (!response.ready)
         co_return stateful::relocation_prepare_result_t{
@@ -498,7 +492,7 @@ public_host_runtime_t::prepare_relocation_remote (const zlink::routing_id_t &tar
         || ready.target_attempt_generation != prepare.target_attempt_generation
         || ready.coordinator != prepare.coordinator || ready.target != prepare.target
         || ready.object != prepare.object
-        || ready.sender_role != protocol::relocation_role_t::target)
+        || ready.sender_role != protocol::pb::RELOCATION_ROLE_TARGET)
         co_return stateful::relocation_prepare_result_t{
           stateful::relocation_reason_t::restore_failed};
     co_return stateful::relocation_prepare_result_t{stateful::relocation_reason_t::none};
@@ -723,7 +717,7 @@ void public_host_runtime_t::cancel_actor_join_relocation (std::string handoff_id
             cancellation->request_stop ();
         for (const auto &assembly : assemblies)
             host->reply_relocation_assembly_failure (
-              assembly, static_cast<protocol::framework_error_code> (
+              assembly, static_cast<protocol::pb::FrameworkErrorCode> (
                           messaging::request_failure_mapper_t{}.target_failure_code (
                             framework_error_kind_t::unavailable)));
     };
@@ -759,7 +753,7 @@ task_t<void> public_host_runtime_t::seal_relocation_targets ()
         cancellation->request_stop ();
     for (const auto &assembly : assemblies)
         reply_relocation_assembly_failure (
-          assembly, static_cast<protocol::framework_error_code> (
+          assembly, static_cast<protocol::pb::FrameworkErrorCode> (
                       messaging::request_failure_mapper_t{}.target_failure_code (
                         framework_error_kind_t::shutting_down)));
     auto activations = co_await _lifecycle_configuration_lane.run_task (
@@ -845,7 +839,7 @@ task_t<void> public_host_runtime_t::discard_relocation_target_attempts (
             const auto &cause = failure ? *failure : stopped;
             trace_mesh_host ("relocation-assembly-failed", cause.what ());
             reply_relocation_assembly_failure (
-              *attempt.pending, static_cast<protocol::framework_error_code> (
+              *attempt.pending, static_cast<protocol::pb::FrameworkErrorCode> (
                                   messaging::request_failure_mapper_t{}.target_failure_code (
                                     cause.kind (), detail::failure_code (cause))));
         }
@@ -970,7 +964,7 @@ void public_host_runtime_t::flush_pending_session_relocation_seals ()
         std::map<session_relocation_key_t, protocol::session_relocation_seal_t> records;
         for (const auto &[key, record] : _session_seal_terminals)
             if (record.consumed
-                && record.sealed.seal_result == protocol::session_relocation_seal_result_t::sealed)
+                && record.sealed.seal_result == protocol::pb::SESSION_SEAL_RESULT_SEALED)
                 records.emplace (key, record.seal);
         return records;
     });
@@ -985,8 +979,7 @@ void public_host_runtime_t::flush_pending_session_relocation_seals ()
     _relocation_session_terminal_lane.run_sync ([&] {
         for (auto it = _session_seal_terminals.begin (); it != _session_seal_terminals.end ();) {
             const auto &[key, record] = *it;
-            if (record.sealed.seal_result
-                == protocol::session_relocation_seal_result_t::binding_absent) {
+            if (record.sealed.seal_result == protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT) {
                 if (record.expires_at <= now) {
                     it = _session_seal_terminals.erase (it);
                     continue;
@@ -1184,7 +1177,7 @@ void public_host_runtime_t::observe_relocation_ready (
                 *request,
                 protocol::relocation_failed_t{
                   prepare.relocation, prepare.target_attempt_generation, prepare.coordinator,
-                  prepare.target, prepare.object, protocol::relocation_role_t::target,
+                  prepare.target, prepare.object, protocol::pb::RELOCATION_ROLE_TARGET,
                   messaging::request_failure_mapper_t{}.target_failure_code (
                     error.kind (), detail::failure_code (error))});
           };
@@ -1361,7 +1354,7 @@ task_t<bool> public_host_runtime_t::activate_relocation_assembly (
 task_t<void> public_host_runtime_t::reply_relocation_assembly_failure (
   relocation_attempt_key_t key,
   std::shared_ptr<const pending_relocation_assembly_t> pending,
-  protocol::framework_error_code code)
+  protocol::pb::FrameworkErrorCode code)
 {
     const auto terminal = co_await _relocation_session_terminal_lane.run_task ([&] {
         const auto found = _relocation_target_attempts.find (key);
@@ -1392,7 +1385,7 @@ bool public_host_runtime_t::register_relocation_target_queue (
         return _relocation_wire->register_target (
           {prepare.relocation, prepare.target_attempt_generation, prepare.coordinator,
            prepare.source_node_routing_id, prepare.source_node_generation, wire_object,
-           [this, target, attempt_key, participant_id] (const protocol::relocation_data_t &data) {
+           [this, target, attempt_key, participant_id] (protocol::relocation_data_t &data) {
                /* 28 §4.4: a pre-boundary relay record waits in the attempt's
                 * boundary batch as its own accepted record; the verified
                 * cutover alone stages the batch. A record after that
@@ -1404,7 +1397,8 @@ bool public_host_runtime_t::register_relocation_target_queue (
                        || !relocation_target_wire_ready (found->second))
                        return false;
                    if (found->second.phase == relocation_target_phase_t::waiting_cutover)
-                       found->second.boundary_batch.emplace_back (target, data, participant_id);
+                       found->second.boundary_batch.emplace_back (target, std::move (data),
+                                                                  participant_id);
                    return true;
                });
            },
@@ -1585,8 +1579,8 @@ task_t<void> public_host_runtime_t::ingest_cut_original (stateful::object_ref_t 
     }
     catch (const protocol::service_wire_error_t &) {
         failure = messaging::request_wire_failure_t{
-          static_cast<std::uint32_t> (protocol::request_terminal_result::protocolError),
-          static_cast<std::uint32_t> (protocol::framework_error_code::requestProtocolError)};
+          static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR),
+          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR)};
     }
     catch (const framework_exception_t &error) {
         if (error.kind () == framework_error_kind_t::internal_failure)

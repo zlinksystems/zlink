@@ -26,6 +26,7 @@ for (const state of ['reserved', 'active']) {
     'operation',
     'metadata',
     'metadataBytes',
+    'corrupt',
     'match'
   ]) {
     test(`${state}: stored ZLIA ${field} preserves Store`, async () => {
@@ -68,10 +69,11 @@ for (const state of ['reserved', 'active']) {
       }
       if (field.startsWith('metadata'))
         stored.metadataFrame =
-          require('../../packages/framework/dist/runtime/foundation/service-metadata-codec').encodeServiceMetadataFrame(
+          require('../../packages/framework/dist/runtime/foundation/service-metadata-codec').createServiceMetadata(
             new Map([['key', 'value']])
           );
       const root = encodeInstanceActivationRecoveryEnvelope(stored);
+      const storedBytes = field === 'corrupt' ? root.subarray(0, 1) : root;
       const snapshot = {
         kind: 'snapshot',
         storeVersion: { value: 'v1' },
@@ -127,11 +129,15 @@ for (const state of ['reserved', 'active']) {
         },
         relocationStore: {
           async read() {
-            return { kind: 'found', bytes: root };
+            return { kind: 'found', bytes: storedBytes };
           },
           async put() {
             writes++;
             throw new Error('unexpected put');
+          },
+          async delete() {
+            writes++;
+            throw new Error('unexpected delete');
           }
         },
         meshName: 'mesh',
@@ -142,7 +148,7 @@ for (const state of ['reserved', 'active']) {
       try {
         const metadata =
           field === 'metadataBytes'
-            ? require('../../packages/framework/dist/runtime/foundation/service-metadata-codec').encodeServiceMetadataFrame(
+            ? require('../../packages/framework/dist/runtime/foundation/service-metadata-codec').createServiceMetadata(
                 new Map([['key', 'other']])
               )
             : undefined;
@@ -153,6 +159,11 @@ for (const state of ['reserved', 'active']) {
             applicationPayloadFrame: payload
           });
           assert.equal(result.kind, state === 'reserved' ? 'creating' : 'ready');
+        } else if (field === 'corrupt') {
+          await assert.rejects(
+            runtime.runMissingInstanceActivation(record, payload, metadata),
+            { kind: ZLinkFrameworkErrorKind.DataLost, message: /Stored Instance activation is invalid/ }
+          );
         } else
           await assert.rejects(
             runtime.runMissingInstanceActivation(record, payload, metadata),

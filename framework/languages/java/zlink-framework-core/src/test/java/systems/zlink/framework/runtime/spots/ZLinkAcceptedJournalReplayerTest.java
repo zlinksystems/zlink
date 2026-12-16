@@ -10,12 +10,15 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -62,7 +65,7 @@ final class ZLinkAcceptedJournalReplayerTest {
                                 return relay;
                             }
                         });
-        byte[] record =
+        var record =
                 lane.equals("spot")
                         ? ZLinkAcceptedJournalTestRecords.spot(
                                 "source", "room-a", 41, "query", Map.of(), new byte[0])
@@ -71,7 +74,7 @@ final class ZLinkAcceptedJournalReplayerTest {
         var terminal =
                 replayer.replay(
                                 lane.equals("spot") ? "spot" : "actor:actor-a",
-                                new ZLinkSerialExecutionQueue.QueuedRecord(1, record))
+                                new ZLinkQueuedWireRecord(1, record))
                         .toCompletableFuture();
         assertFalse(terminal.isDone());
         if (lane.equals("spot")) spotHandler.completeExceptionally(original);
@@ -90,7 +93,7 @@ final class ZLinkAcceptedJournalReplayerTest {
     @Test
     void decodesSpotRequestAndRelaysReplyAfterDispatch() {
         List<String> order = new ArrayList<>();
-        byte[] encoded;
+        WireRecord encoded;
         try (var received =
                 new ZLinkBackendReceived(
                         systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult
@@ -98,7 +101,7 @@ final class ZLinkAcceptedJournalReplayerTest {
                         Optional.of(RoutingId.from("source")),
                         Optional.of("room-a"),
                         Optional.of(17L),
-                        new byte[0],
+                        MetadataFrame.getDefaultInstance(),
                         ZLinkAcceptedJournalTestRecords.spot(
                                 "room-a", "room-b", 17, "probe", Map.of(), new byte[] {1}),
                         List.of(Message.from(new byte[] {1})),
@@ -137,9 +140,7 @@ final class ZLinkAcceptedJournalReplayerTest {
                             }
                         });
 
-        replayer.replay("spot", new ZLinkSerialExecutionQueue.QueuedRecord(1, encoded))
-                .toCompletableFuture()
-                .join();
+        replayer.replay("spot", new ZLinkQueuedWireRecord(1, encoded)).toCompletableFuture().join();
 
         assertEquals(List.of("dispatch", "reply:17"), order);
     }
@@ -154,7 +155,7 @@ final class ZLinkAcceptedJournalReplayerTest {
                         Optional.of(41L),
                         "probe",
                         Map.of());
-        byte[] encoded;
+        WireRecord encoded;
         try (Message payload = Message.from(new byte[] {3})) {
             encoded =
                     ZLinkActorAcceptedJournal.encode(
@@ -199,16 +200,13 @@ final class ZLinkAcceptedJournalReplayerTest {
                 assertThrows(
                         CompletionException.class,
                         () ->
-                                replayer.replay(
-                                                "actor-a",
-                                                new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                        1, encoded))
+                                replayer.replay("actor-a", new ZLinkQueuedWireRecord(1, encoded))
                                         .toCompletableFuture()
                                         .join());
         assertInstanceOf(IllegalArgumentException.class, bareLane.getCause());
         assertEquals("unknown accepted journal lane: actor-a", bareLane.getCause().getMessage());
 
-        replayer.replay("actor:actor-a", new ZLinkSerialExecutionQueue.QueuedRecord(1, encoded))
+        replayer.replay("actor:actor-a", new ZLinkQueuedWireRecord(1, encoded))
                 .toCompletableFuture()
                 .join();
 
@@ -217,16 +215,14 @@ final class ZLinkAcceptedJournalReplayerTest {
                 () ->
                         replayer.prepareReplay(
                                 "actor:actor-b",
-                                new ZLinkSerialExecutionQueue.QueuedRecord(1, encoded),
+                                new ZLinkQueuedWireRecord(1, encoded),
                                 new CompletableFuture<>(),
                                 observed -> fail("mismatched record must not attach an observer")));
 
         assertThrows(
                 CompletionException.class,
                 () ->
-                        replayer.replay(
-                                        "actor:actor-b",
-                                        new ZLinkSerialExecutionQueue.QueuedRecord(1, encoded))
+                        replayer.replay("actor:actor-b", new ZLinkQueuedWireRecord(1, encoded))
                                 .toCompletableFuture()
                                 .join());
     }
@@ -271,7 +267,7 @@ final class ZLinkAcceptedJournalReplayerTest {
                             }
                         });
         var queued =
-                new ZLinkSerialExecutionQueue.QueuedRecord(
+                new ZLinkQueuedWireRecord(
                         11,
                         ZLinkAcceptedJournalTestRecords.actor(
                                 "actor-a", 41, "probe", Map.of(), new byte[] {3}));

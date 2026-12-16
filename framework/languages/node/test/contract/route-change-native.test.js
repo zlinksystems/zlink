@@ -1,12 +1,10 @@
+const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { routeChangePeers } = require('./helpers/route-change-peer');
 const {
   ServiceStatefulRuntime
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
-const {
-  decodeActorJoin28
-} = require('../../packages/framework/dist/runtime/protocol/service_wire_pilot_codec.generated');
 const {
   encodeStatefulReply
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
@@ -24,9 +22,10 @@ test('cross-node Join preserves DeadlineExceeded after replacement admission wit
     let delivered = 0;
     let terminal;
     f.target.raw.setServiceIngress((record) => {
-      const request = decodeActorJoin28(record.parts);
+      assert.equal(record.wire.command, 'actorJoin');
+      const request = record.wire.actorJoin;
       delivered++;
-      terminal ??= [encodeStatefulReply(request.correlation, RequestResult.Rejected, 15)];
+      terminal ??= [encodeStatefulReply(request.correlation, RequestResult.Rejected, code.requestRejected)];
       f.target.raw.replyService(record, terminal);
       return 'infrastructure';
     });
@@ -87,9 +86,10 @@ test('cross-node Join receives one original 106/15 reply when both routes are ad
     let delivered = 0;
     let terminal;
     f.target.raw.setServiceIngress((record) => {
-      const request = decodeActorJoin28(record.parts);
+      assert.equal(record.wire.command, 'actorJoin');
+      const request = record.wire.actorJoin;
       delivered++;
-      terminal ??= [encodeStatefulReply(request.correlation, RequestResult.Rejected, 15)];
+      terminal ??= [encodeStatefulReply(request.correlation, RequestResult.Rejected, code.requestRejected)];
       f.target.raw.replyService(record, terminal);
       return 'infrastructure';
     });
@@ -125,7 +125,7 @@ test('cross-node Join receives one original 106/15 reply when both routes are ad
     await f.until(() => outcome !== undefined, 'original Join terminal');
     await finished;
     assert.equal(outcome.terminalResult, RequestResult.Rejected);
-    assert.equal(outcome.failureCode, 15);
+    assert.equal(outcome.failureCode, code.requestRejected);
     assert.equal(delivered, 1);
     assert.equal(f.targetRequests(), 1);
   } finally {

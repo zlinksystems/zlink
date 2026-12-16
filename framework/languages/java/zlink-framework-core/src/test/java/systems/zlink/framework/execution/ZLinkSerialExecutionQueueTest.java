@@ -2614,7 +2614,12 @@ final class ZLinkSerialExecutionQueueTest {
         systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit.Commit
                 commit =
                         systems.zlink.framework.runtime.internal.relocation
-                                .ZLinkRetainedSerialQueueCommit.retain(queue, seal)
+                                .ZLinkRetainedSerialQueueCommit.retain(
+                                        queue,
+                                        ZLinkSpotCloseCallAccess.relocationPreparationSeal(queue)
+                                                .toCompletableFuture()
+                                                .join()
+                                                .orElseThrow())
                                 .toCompletableFuture()
                                 .join()
                                 .orElseThrow();
@@ -3045,6 +3050,35 @@ final class ZLinkSerialExecutionQueueTest {
         dispatch.get(3, TimeUnit.SECONDS);
         queue.awaitQuiescence().toCompletableFuture().get(3, TimeUnit.SECONDS);
         assertTrue(queue.trySealRelocation().toCompletableFuture().join().isPresent());
+    }
+
+    @Test
+    void publicCaptureCopiesBytesAndInternalCaptureKeepsTheWireRecord() throws Exception {
+        var executor = new CountingExecutor();
+        var queue = new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.generic());
+        byte[] bytes = {1};
+        var wire = ZLinkSerialExecutionQueueTestAccess.fixtureRecord(new byte[] {2});
+        queue.enqueueRelocatable(
+                bytes, () -> CompletableFuture.completedFuture(null), () -> {}, null);
+        assertTrue(
+                ZLinkSpotCloseCallAccess.tryEnqueueRelocatable(
+                        queue, wire, () -> CompletableFuture.completedFuture(null)));
+        bytes[0] = 9;
+
+        var seal = queue.trySealRelocation().toCompletableFuture().join().orElseThrow();
+        var captured = seal.captured();
+        assertArrayEquals(new byte[] {1}, captured.getFirst().payload());
+        captured.getLast().payload()[0] = 9;
+        assertArrayEquals(new byte[] {2}, captured.getLast().payload());
+
+        var internal =
+                ZLinkSpotCloseCallAccess.relocationPreparationSeal(queue)
+                        .toCompletableFuture()
+                        .join()
+                        .orElseThrow();
+        assertSame(wire, internal.captured().getLast().payload());
+        assertTrue(queue.abortRelocation(seal).toCompletableFuture().join());
+        executor.runUntil(queue.awaitQuiescence().toCompletableFuture());
     }
 
     @Test

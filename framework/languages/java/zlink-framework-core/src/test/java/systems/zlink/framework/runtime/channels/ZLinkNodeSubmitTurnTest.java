@@ -24,6 +24,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationReg
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.List;
@@ -1008,8 +1010,8 @@ final class ZLinkNodeSubmitTurnTest {
                                             case "sendToNode":
                                                 if (args.length == 3) {
                                                     metadata.set(
-                                                            ZLinkApplicationMetadata.decode(
-                                                                    (byte[]) args[1]));
+                                                            ZLinkApplicationMetadata.values(
+                                                                    (MetadataFrame) args[1]));
                                                     nodeSends.incrementAndGet();
                                                     onNodeBinding.run();
                                                     return CompletableFuture.completedFuture(null);
@@ -1019,8 +1021,8 @@ final class ZLinkNodeSubmitTurnTest {
                                                 if (args.length == 8) {
                                                     timeout.set((Duration) args[3]);
                                                     metadata.set(
-                                                            ZLinkApplicationMetadata.decode(
-                                                                    (byte[]) args[1]));
+                                                            ZLinkApplicationMetadata.values(
+                                                                    (MetadataFrame) args[1]));
                                                     ZLinkServiceOperationRegistry operations =
                                                             (ZLinkServiceOperationRegistry) args[4];
                                                     UUID operationId = (UUID) args[5];

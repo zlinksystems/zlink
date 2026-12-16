@@ -36,6 +36,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescripto
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
@@ -185,7 +186,8 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
                             0L,
                             "application/json",
                             new byte[0],
-                            "application/x-zlink-multipart");
+                            "application/x-zlink-multipart",
+                            true);
 
             var submission =
                     join.relocate(goal, TIMEOUT)
@@ -282,7 +284,7 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
         public CompletionStage<Void> relay(
                 RoutingId targetNodeRid,
                 ZLinkSpotRetireControl.Fence fence,
-                byte[] frozenRecord,
+                WireRecord frozenRecord,
                 Duration timeout) {
             return CompletableFuture.completedFuture(null);
         }

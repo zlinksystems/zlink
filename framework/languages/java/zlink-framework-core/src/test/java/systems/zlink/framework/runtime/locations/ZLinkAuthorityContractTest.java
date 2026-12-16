@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -100,8 +102,7 @@ final class ZLinkAuthorityContractTest {
                         7,
                         ZLinkPlacementCapacityBundle.actor(1));
         ZLinkAuthoritySnapshot snapshot =
-                new ZLinkAuthoritySnapshot(
-                        "v1", payload, 11, 12, "owner", 13, allocation, Instant.EPOCH);
+                authoritySnapshot("v1", payload, 11, 12, "owner", 13, allocation, Instant.EPOCH);
         ZLinkAuthorityPut put = new ZLinkAuthorityPut(payload);
         ZLinkAuthorityStored stored =
                 new ZLinkAuthorityStored(

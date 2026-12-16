@@ -1,4 +1,5 @@
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 
@@ -110,8 +111,8 @@ internal sealed class ZLinkBackendSpotWrapper
                 received.SpotId,
                 SpotId,
                 received.MessageFollowHopCount,
-                ZLinkMeshMetadataCodec.Encode(received.Metadata).Span,
-                ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(received.Parts),
+                received.WireMetadata,
+                ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(received.Parts),
                 route
             );
 
@@ -167,7 +168,7 @@ internal sealed class ZLinkBackendSpotWrapper
         ZLinkBackendRequestCallback callback,
         SendFlags flags,
         TimeSpan? timeout,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     )
     {
         return RequestToChannel(channelName, new[] { message }, callback, flags, timeout, metadata);
@@ -179,7 +180,7 @@ internal sealed class ZLinkBackendSpotWrapper
         ZLinkBackendRequestCallback callback,
         SendFlags flags,
         TimeSpan? timeout,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     )
     {
         var submit = _spot.RequestToChannel(
@@ -197,7 +198,7 @@ internal sealed class ZLinkBackendSpotWrapper
         string channelName,
         Message message,
         SendFlags flags,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     )
     {
         return _spot.SendToChannel(channelName, new[] { message }, flags, metadata);
@@ -207,7 +208,7 @@ internal sealed class ZLinkBackendSpotWrapper
         string channelName,
         IReadOnlyList<Message> parts,
         SendFlags flags,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     )
     {
         return _spot.SendToChannel(channelName, parts, flags, metadata);
@@ -218,7 +219,7 @@ internal sealed class ZLinkBackendSpotWrapper
         IReadOnlyList<Message> parts,
         SendFlags flags,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     ) =>
         RequireManagedNode()
             .SendToChannelDirectAsync(
@@ -236,7 +237,7 @@ internal sealed class ZLinkBackendSpotWrapper
         SendFlags flags,
         TimeSpan timeout,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default,
+        Pb.MetadataFrame? metadata = default,
         ZLinkRequestAdmission? requestAdmission = null
     ) =>
         RequireManagedNode()
@@ -256,7 +257,7 @@ internal sealed class ZLinkBackendSpotWrapper
         string topic,
         Message message,
         SendFlags flags,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     )
     {
         _spot.Publish(channelName, topic, new[] { message }, flags, metadata);
@@ -267,7 +268,7 @@ internal sealed class ZLinkBackendSpotWrapper
         string topic,
         IReadOnlyList<Message> parts,
         SendFlags flags,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     )
     {
         _spot.Publish(channelName, topic, parts, flags, metadata);
@@ -279,7 +280,7 @@ internal sealed class ZLinkBackendSpotWrapper
         ulong spotGeneration,
         Message message,
         SendFlags flags,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     )
     {
         return _spot.SendToSpot(
@@ -298,7 +299,7 @@ internal sealed class ZLinkBackendSpotWrapper
         ulong spotGeneration,
         IReadOnlyList<Message> parts,
         SendFlags flags,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     )
     {
         return _spot.SendToSpot(targetRid, spotId, spotGeneration, parts, flags, metadata);
@@ -311,9 +312,8 @@ internal sealed class ZLinkBackendSpotWrapper
         IReadOnlyList<Message> parts,
         SendFlags flags,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default,
-        Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.InstanceRouteV1Case0? readyRoute =
-            null
+        Pb.MetadataFrame? metadata = default,
+        Pb.InstanceRouteV1.Types.Case1? readyRoute = null
     ) =>
         RequireManagedNode()
             .SendToSpotDirectAsync(
@@ -336,9 +336,8 @@ internal sealed class ZLinkBackendSpotWrapper
         SendFlags flags,
         TimeSpan timeout,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default,
-        Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.InstanceRouteV1Case0? readyRoute =
-            null,
+        Pb.MetadataFrame? metadata = default,
+        Pb.InstanceRouteV1.Types.Case1? readyRoute = null,
         ZLinkRequestAdmission? requestAdmission = null
     ) =>
         RequireManagedNode()
@@ -364,7 +363,7 @@ internal sealed class ZLinkBackendSpotWrapper
         ZLinkBackendRequestCallback callback,
         SendFlags flags,
         TimeSpan? timeout,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     )
     {
         return RequestToSpot(
@@ -387,7 +386,7 @@ internal sealed class ZLinkBackendSpotWrapper
         ZLinkBackendRequestCallback callback,
         SendFlags flags,
         TimeSpan? timeout,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     )
     {
         var correlationId = _node.AllocateOperationId();
@@ -419,7 +418,7 @@ internal sealed class ZLinkBackendSpotWrapper
         ulong ownerLeaseGeneration,
         byte messageFollowHopCount,
         IReadOnlyList<Message> parts,
-        ReadOnlyMemory<byte> metadata,
+        Pb.MetadataFrame? metadata,
         CancellationToken cancellationToken
     ) =>
         RequireManagedNode()
@@ -452,7 +451,7 @@ internal sealed class ZLinkBackendSpotWrapper
         ZLinkBackendRequestCallback callback,
         SendFlags flags,
         TimeSpan? timeout,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     )
     {
         var correlationId = _node.AllocateOperationId();

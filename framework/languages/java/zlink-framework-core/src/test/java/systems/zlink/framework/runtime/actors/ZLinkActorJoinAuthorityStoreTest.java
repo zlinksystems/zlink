@@ -3,6 +3,8 @@ package systems.zlink.framework.runtime.actors;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -64,7 +66,7 @@ final class ZLinkActorJoinAuthorityStoreTest {
     @Test
     void incompleteFenceIsProtocolError() {
         ZLinkAuthoritySnapshot invalid =
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         "v1",
                         new byte[0],
                         7L,
@@ -112,7 +114,7 @@ final class ZLinkActorJoinAuthorityStoreTest {
                         Map.<String, Class<? extends ZLinkActorFactory>>of(),
                         Duration.ofSeconds(1),
                         new ZLinkJsonMessageSerializer());
-        runtime.setDirectJoinRelocationStores(store);
+        runtime.setActorJoinAuthorityStore(store);
         return runtime;
     }
 
@@ -140,7 +142,7 @@ final class ZLinkActorJoinAuthorityStoreTest {
     }
 
     private static ZLinkAuthoritySnapshot row() {
-        return new ZLinkAuthoritySnapshot(
+        return authoritySnapshot(
                 "v1",
                 new byte[0],
                 7L,

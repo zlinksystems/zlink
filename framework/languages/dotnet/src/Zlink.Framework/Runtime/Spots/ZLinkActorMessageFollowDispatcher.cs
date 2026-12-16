@@ -138,7 +138,7 @@ internal static class ZLinkActorMessageFollowDispatcher
                 messageFollowRoute,
                 "the source-to-target route has expired or was cancelled"
             );
-        if (!route.IsDirectRoute)
+        if (route.OperationId == default)
             return;
         if (route.MessageFollowHopCount >= 8)
             throw Stale(messageFollowRoute, "the Message Follow chain reached the 8-hop limit");

@@ -1,12 +1,11 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
-/// <summary>Builds the generated boundSessionSend(36) head record the way the
-/// Actor owner does (04-session/02-session-actor-binding §5).</summary>
+/// <summary>Builds a protobuf boundSessionSend(36) record with the Actor owner's route fence.</summary>
 internal static class BoundSessionSendFixture
 {
-    internal static ServiceWireCodec.BoundSessionSend36 Record(
+    internal static Pb.BoundSessionSend Record(
         string actorId,
         ulong objectGeneration,
         RoutingId targetNodeRid,
@@ -15,18 +14,23 @@ internal static class BoundSessionSendFixture
         ulong ownerLeaseGeneration,
         ulong expectedBindingGeneration,
         byte? unreliableChannel = null
-    ) =>
-        new(
-            unreliableChannel is null ? (byte)0 : (byte)ServiceWireConstants.Flag.Unreliable,
-            new ServiceWireCodec.ActorRouteFence(
-                new(new(actorId), new(objectGeneration)),
-                new(targetNodeRid),
-                new(targetNodeGeneration),
-                new(authorityOwnerGeneration),
-                new(ownerLeaseGeneration)
+    )
+    {
+        var record = new Pb.BoundSessionSend
+        {
+            Actor = ZLinkServiceWireCodec.ToWireActorRouteFence(
+                actorId,
+                objectGeneration,
+                targetNodeRid,
+                targetNodeGeneration,
+                authorityOwnerGeneration,
+                ownerLeaseGeneration
             ),
-            new(expectedBindingGeneration),
-            unreliableChannel is { } channel ? new(channel) : null,
-            default
-        );
+            ExpectedBindingGeneration = expectedBindingGeneration,
+            PayloadDescriptor = ZLinkServiceWireCodec.FrameworkMultipartDescriptor(),
+        };
+        if (unreliableChannel is { } channel)
+            record.Channel = channel;
+        return record;
+    }
 }

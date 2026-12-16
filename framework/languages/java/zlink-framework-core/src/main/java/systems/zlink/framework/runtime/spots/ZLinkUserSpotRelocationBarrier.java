@@ -4,6 +4,7 @@ import systems.zlink.framework.configuration.ZLinkSpotRelocationCoordinationMode
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkCompositeRelocationBarrier;
 import systems.zlink.framework.spots.ZLinkSpotRelocationReadyOutcome;
@@ -596,8 +597,7 @@ final class ZLinkUserSpotRelocationBarrier {
                                                                     LinkedHashMap<
                                                                                     String,
                                                                                     List<
-                                                                                            ZLinkSerialExecutionQueue
-                                                                                                    .QueuedRecord>>
+                                                                                            ZLinkQueuedWireRecord>>
                                                                             heldIngress =
                                                                                     new LinkedHashMap<>(
                                                                                             committed
@@ -630,8 +630,7 @@ final class ZLinkUserSpotRelocationBarrier {
                         });
     }
 
-    CompletionStage<Optional<Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>>>>
-            freezeIngress(Seal seal) {
+    CompletionStage<Optional<Map<String, List<ZLinkQueuedWireRecord>>>> freezeIngress(Seal seal) {
         return inStateLane(
                         () -> {
                             if (committing || seal == null || seal != active) {
@@ -650,11 +649,7 @@ final class ZLinkUserSpotRelocationBarrier {
                             return barrier.freezeIngress(composite)
                                     .thenApply(
                                             frozen -> {
-                                                LinkedHashMap<
-                                                                String,
-                                                                List<
-                                                                        ZLinkSerialExecutionQueue
-                                                                                .QueuedRecord>>
+                                                LinkedHashMap<String, List<ZLinkQueuedWireRecord>>
                                                         held =
                                                                 new LinkedHashMap<>(
                                                                         frozen.orElseThrow(
@@ -735,8 +730,8 @@ final class ZLinkUserSpotRelocationBarrier {
         }
     }
 
-    private CompletionStage<Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>>>
-            captureRecords(ZLinkCompositeRelocationBarrier.Seal seal) {
+    private CompletionStage<Map<String, List<ZLinkQueuedWireRecord>>> captureRecords(
+            ZLinkCompositeRelocationBarrier.Seal seal) {
         return barrier.captured(seal)
                 .thenApply(
                         captured ->
@@ -752,7 +747,7 @@ final class ZLinkUserSpotRelocationBarrier {
         private final ZLinkCompositeRelocationBarrier.Seal composite;
         private final byte[] timerEnvelope;
         private final List<String> participantActorIds;
-        private final Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> capturedRecords;
+        private final Map<String, List<ZLinkQueuedWireRecord>> capturedRecords;
         private boolean applicationSignaled;
         private boolean completionScheduled;
         private boolean aborting;
@@ -761,7 +756,7 @@ final class ZLinkUserSpotRelocationBarrier {
                 ZLinkCompositeRelocationBarrier.Seal composite,
                 byte[] timerEnvelope,
                 List<String> participantActorIds,
-                Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> capturedRecords) {
+                Map<String, List<ZLinkQueuedWireRecord>> capturedRecords) {
             this.composite = composite;
             this.timerEnvelope = timerEnvelope;
             this.participantActorIds = List.copyOf(participantActorIds);
@@ -780,7 +775,7 @@ final class ZLinkUserSpotRelocationBarrier {
             return participantActorIds;
         }
 
-        Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> capturedRecords() {
+        Map<String, List<ZLinkQueuedWireRecord>> capturedRecords() {
             return capturedRecords;
         }
 
@@ -816,7 +811,7 @@ final class ZLinkUserSpotRelocationBarrier {
     record Preview(
             byte[] timerEnvelope,
             List<String> participantActorIds,
-            Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> capturedRecords) {
+            Map<String, List<ZLinkQueuedWireRecord>> capturedRecords) {
         Preview {
             timerEnvelope = timerEnvelope.clone();
             participantActorIds = List.copyOf(participantActorIds);
@@ -833,7 +828,7 @@ final class ZLinkUserSpotRelocationBarrier {
             long generation,
             byte[] timerEnvelope,
             List<String> participantActorIds,
-            Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> heldIngress) {
+            Map<String, List<ZLinkQueuedWireRecord>> heldIngress) {
         Committed {
             timerEnvelope = timerEnvelope.clone();
             participantActorIds = List.copyOf(participantActorIds);

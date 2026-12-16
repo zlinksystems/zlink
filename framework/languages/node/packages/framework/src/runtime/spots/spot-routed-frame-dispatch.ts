@@ -6,15 +6,10 @@ import type {
   ZLinkSpotActorJoinResult
 } from '../../contracts';
 import type { ZLinkProviderResolver } from '../../contracts/Common/ZLinkProviderResolver';
-import type { RoutingId } from '../../contracts';
 import type { ActorRef } from '../../contracts/Common/ActorRef';
-import type { ZLinkRemoteActorPacketTarget, ZLinkRemoteBoundSessionTarget } from '../actors';
 import type { ZLinkBackendReceived } from '../backend/contracts';
 import type { ZLinkDispatchErrorReporter } from '../channels';
 import type { ZLinkChannelEnvelopeCodecRegistry } from '../channels/channel-envelope';
-import { decodeRemoteActorPacketRelay } from './spot-remote-route-codec';
-import { ZLinkSpotActorPacketRelayDispatch } from './spot-actor-packet-relay-dispatch';
-import type { ZLinkActorPacketDelivery } from './spot-actor-packet-dispatch';
 import { ZLinkSpotRoutePacketDispatch } from './spot-route-packet-dispatch';
 import { ZLinkSpotRoutedActorAdmission } from './spot-routed-actor-admission';
 import { ZLinkSpotRoutedBoundSessionDispatch } from './spot-routed-bound-session-dispatch';
@@ -33,7 +28,6 @@ interface ZLinkSpotRoutedFrameDispatchOptions {
   readonly resolveActor: (actorId: string) => ZLinkActor | undefined;
   readonly getTarget: () => ZLinkRoutedFrameAdmissionTarget & ZLinkSpot;
   readonly defaultAccept: boolean;
-  readonly actorPacketHandler?: (delivery: ZLinkActorPacketDelivery) => Promise<unknown>;
   readonly routedBoundSessionReceiver?: (
     actorId: string,
     frame: Buffer,
@@ -51,15 +45,6 @@ interface ZLinkSpotRoutedFrameDispatchOptions {
     actorPacketTarget?: unknown,
     signal?: AbortSignal
   ) => Promise<void>;
-  readonly actorPacketTargetProvider?: (
-    actorId: string
-  ) => ZLinkRemoteActorPacketTarget | undefined;
-  readonly bindRemoteSession?: (
-    actor: ActorRef,
-    sourceNodeRid: RoutingId,
-    sourceSessionRid: RoutingId,
-    declaredTarget?: ZLinkRemoteBoundSessionTarget
-  ) => void;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly providerResolver?: ZLinkProviderResolver;
   readonly dispatchErrors?: ZLinkDispatchErrorReporter;
@@ -69,7 +54,6 @@ interface ZLinkSpotRoutedFrameDispatchOptions {
 export class ZLinkSpotRoutedFrameDispatch {
   private readonly packetHandlers = new Map<string, ZLinkSpotHandlerRegistration[]>();
   private readonly routedBoundSessionDispatch: ZLinkSpotRoutedBoundSessionDispatch;
-  private readonly actorPacketRelayDispatch: ZLinkSpotActorPacketRelayDispatch;
   private readonly routePacketDispatch: ZLinkSpotRoutePacketDispatch;
   private readonly routedActorAdmission: ZLinkSpotRoutedActorAdmission;
 
@@ -80,12 +64,6 @@ export class ZLinkSpotRoutedFrameDispatch {
       routedBoundSessionResponseReceiver: options.routedBoundSessionResponseReceiver,
       routedBoundSessionErrorReceiver: options.routedBoundSessionErrorReceiver,
       dispatchErrors: options.dispatchErrors
-    });
-    this.actorPacketRelayDispatch = new ZLinkSpotActorPacketRelayDispatch({
-      actorPacketHandler: options.actorPacketHandler,
-      actorPacketTargetProvider: options.actorPacketTargetProvider,
-      bindRemoteSession: options.bindRemoteSession,
-      flowEnabled: () => options.dispatchErrors?.flow.flowCreationEnabled() ?? true
     });
     this.routePacketDispatch = new ZLinkSpotRoutePacketDispatch({
       packetHandlers: this.packetHandlers,
@@ -137,17 +115,6 @@ export class ZLinkSpotRoutedFrameDispatch {
       return;
     }
     if (await this.routedBoundSessionDispatch.dispatch(received)) {
-      return;
-    }
-    const actorPacketRelay = decodeRemoteActorPacketRelay(
-      received.parts,
-      this.channelCodecs(),
-      this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true
-    );
-    if (
-      actorPacketRelay !== undefined &&
-      (await this.actorPacketRelayDispatch.dispatch(received, actorPacketRelay))
-    ) {
       return;
     }
     if (await this.routePacketDispatch.dispatch(received)) {

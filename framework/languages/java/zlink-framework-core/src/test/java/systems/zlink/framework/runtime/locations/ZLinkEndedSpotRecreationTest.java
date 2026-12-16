@@ -14,8 +14,8 @@ import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.internal.locations.*;
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.spots.ZLinkSpotKind;
-import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -626,7 +626,14 @@ final class ZLinkEndedSpotRecreationTest {
                                                                 fixture.newDescriptor.rid()),
                                                         1,
                                                         fixture.newOwner,
-                                                        new byte[] {1},
+                                                        spotPayload(
+                                                                ZLinkPlacementObjectKind
+                                                                        .INSTANCE_SPOT,
+                                                                "non-membership-creation",
+                                                                fixture.newOwner,
+                                                                fixture.newDescriptor,
+                                                                ZLinkServiceAuthorityPayloadCodec
+                                                                        .State.CREATING),
                                                         ZLinkPlacementCapacityBundle.spot(
                                                                 ZLinkPlacementObjectKind
                                                                         .INSTANCE_SPOT,
@@ -640,7 +647,15 @@ final class ZLinkEndedSpotRecreationTest {
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
                 fixture.store
-                        .commit(reservation, new byte[] {2}, () -> false)
+                        .commit(
+                                reservation,
+                                spotPayload(
+                                        ZLinkPlacementObjectKind.INSTANCE_SPOT,
+                                        "non-membership-creation",
+                                        fixture.newOwner,
+                                        fixture.newDescriptor,
+                                        ZLinkServiceAuthorityPayloadCodec.State.READY),
+                                () -> false)
                         .toCompletableFuture()
                         .join());
     }
@@ -1234,9 +1249,11 @@ final class ZLinkEndedSpotRecreationTest {
                 new IllegalStateException("injected Store scan failure");
         private boolean enabled;
         private int scans;
+        private int isolationScans;
         private Runnable afterSnapshot;
         private boolean captureNextWrite;
         private ZLinkStoreWriteResult capturedWrite;
+        private ZLinkStoreWriteRequest capturedRequest;
 
         private ScanBoundaryProvider(boolean expire, boolean fail) {
             this.expire = expire;
@@ -1255,6 +1272,7 @@ final class ZLinkEndedSpotRecreationTest {
             var write = delegate.write(request, cancellation);
             if (!captureNextWrite) return write;
             captureNextWrite = false;
+            capturedRequest = request;
             return write.thenApply(
                     result -> {
                         capturedWrite = result;
@@ -1276,6 +1294,11 @@ final class ZLinkEndedSpotRecreationTest {
                                     }
                                     return result;
                                 });
+            if (request.prefix().equals("authority-isolation\0")) {
+                isolationScans++;
+                return delegate.scan(request, cancellation);
+            }
+            assertEquals("authority\0actor\0", request.prefix());
             scans++;
             if (fail) return java.util.concurrent.CompletableFuture.failedFuture(failure);
             if (scans == 1)
@@ -1321,7 +1344,10 @@ final class ZLinkEndedSpotRecreationTest {
                                                         "dead-member",
                                                         fixture.newDescriptor,
                                                         fixture.newOwner,
-                                                        new byte[] {1}),
+                                                        newActorPayload(
+                                                                "dead-member",
+                                                                fixture.newDescriptor,
+                                                                fixture.newOwner)),
                                                 () -> false)
                                         .toCompletableFuture()
                                         .join())
@@ -1351,7 +1377,10 @@ final class ZLinkEndedSpotRecreationTest {
                                                                         "independent-member",
                                                                         fixture.newDescriptor,
                                                                         fixture.newOwner,
-                                                                        new byte[] {1}),
+                                                                        newActorPayload(
+                                                                                "independent-member",
+                                                                                fixture.newDescriptor,
+                                                                                fixture.newOwner)),
                                                                 () -> false)
                                                         .toCompletableFuture()
                                                         .join())
@@ -1458,6 +1487,7 @@ final class ZLinkEndedSpotRecreationTest {
         provider.enabled = true;
         reserveNewSpot(fixture);
         assertEquals(expire ? 3 : 2, provider.scans);
+        assertEquals(1, provider.isolationScans);
         assertInstanceOf(
                 ZLinkAuthorityMissing.class,
                 fixture.store.read(dead.authorityKey(), () -> false).toCompletableFuture().join());
@@ -1501,7 +1531,7 @@ final class ZLinkEndedSpotRecreationTest {
                                                 ZLinkAuthorityGenerationTransition.PRESERVE,
                                                 before.payload(),
                                                 new byte[0])),
-                                relocationRoot(),
+                                ZLinkRelocationStreamFixture.receive(relocationRoot()),
                                 new ZLinkMeshNodeDescriptorKey("mesh", fixture.oldDescriptor.rid()),
                                 1,
                                 ZLinkPlacementCapacityBundle.actor(0),
@@ -1566,18 +1596,23 @@ final class ZLinkEndedSpotRecreationTest {
 
     @ParameterizedTest
     @CsvSource({
-        "provider, 2041, true",
+        "provider, 2040, true",
+        "provider, 2041, false",
         "provider, 2042, false",
         "memory, 2043, true",
         "memory, 2044, false"
     })
     void endedMemberReleaseIsBoundedByOneProviderBatch(String backend, int members, boolean fits) {
-        // The Spot authority, owner lease and two descriptors use four keys.
-        // The provider uses three active capacity counters for Spots, the Spot type
-        // and Actors. The in-memory repository counts one capacity record for the node.
+        // The Spot authority, owner lease and two descriptors use four keys. The provider
+        // also checks one isolation revision and updates three active capacity counters.
+        // The in-memory repository counts one capacity record for the node.
+        var probe = new ScanBoundaryProvider(false, false);
+        boolean provider = backend.equals("provider");
         var fixture =
                 fixture(
-                        backend,
+                        provider
+                                ? new ZLinkProviderLocationRepository(probe)
+                                : new ZLinkInMemoryLocationStore(),
                         ZLinkPlacementObjectKind.USER_SPOT,
                         ZLinkServiceAuthorityPayloadCodec.State.READY,
                         members);
@@ -1585,8 +1620,45 @@ final class ZLinkEndedSpotRecreationTest {
         for (int index = 0; index < members; index++)
             keys.add(endedMember(fixture, "bulk-" + index, true).authorityKey());
         fixture.store.releaseOwnerLease(fixture.oldOwner).toCompletableFuture().join();
+        probe.captureNextWrite = true;
         if (fits) {
             reserveNewSpot(fixture);
+            if (provider) {
+                var batch = probe.capturedRequest;
+                assertEquals(
+                        2048,
+                        systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits
+                                .validateWrite(batch)
+                                .size());
+                assertEquals(
+                        1,
+                        batch.conditions().stream()
+                                .filter(
+                                        new ZLinkStoreMissingCondition(
+                                                        new ZLinkStoreKey(
+                                                                "authority-isolation-revision"))
+                                                ::equals)
+                                .count());
+                assertTrue(
+                        batch.conditions()
+                                .contains(
+                                        new ZLinkStoreMissingCondition(
+                                                ZLinkOwnerLeaseRecordCodec.key(
+                                                        fixture.oldOwner.ownerId()))));
+                assertEquals(
+                        members + 3,
+                        batch.conditions().stream()
+                                .filter(ZLinkStoreVersionCondition.class::isInstance)
+                                .count());
+                assertEquals(
+                        members + 1,
+                        batch.mutations().stream()
+                                .filter(ZLinkStoreDelete.class::isInstance)
+                                .count());
+                assertEquals(
+                        3,
+                        batch.mutations().stream().filter(ZLinkStoreAdd.class::isInstance).count());
+            }
             for (String key : keys)
                 assertInstanceOf(
                         ZLinkAuthorityMissing.class,
@@ -1673,13 +1745,9 @@ final class ZLinkEndedSpotRecreationTest {
                 fixture.store.read(key, () -> false).toCompletableFuture().join();
     }
 
-    private static byte[] relocationRoot() throws java.io.IOException {
-        var fixtureJson =
-                new com.fasterxml.jackson.databind.ObjectMapper()
-                        .readTree(
-                                java.nio.file.Files.readString(
-                                        ZLinkWireFiles.golden("relocation-envelope-v1.json")));
-        return java.util.HexFormat.of().parseHex(fixtureJson.findValue("logicalHex").asText());
+    private static byte[] relocationRoot() {
+        return ZLinkCanonicalRelocationAuthorityStateCodecTestAccess.goldenRoot(
+                new java.util.UUID(0, 9));
     }
 
     private static ZLinkObjectReservation reserveNewSpot(Fixture fixture) {
@@ -1722,13 +1790,11 @@ final class ZLinkEndedSpotRecreationTest {
                                                         id,
                                                         fixture.oldDescriptor,
                                                         fixture.oldOwner,
-                                                        activated
-                                                                ? new byte[] {1}
-                                                                : endedMemberPayload(
-                                                                        fixture,
-                                                                        id,
-                                                                        ZLinkActorAuthorityPayloadCodec
-                                                                                .State.CREATING)),
+                                                        endedMemberPayload(
+                                                                fixture,
+                                                                id,
+                                                                ZLinkActorAuthorityPayloadCodec
+                                                                        .State.CREATING)),
                                                 () -> false)
                                         .toCompletableFuture()
                                         .join())
@@ -1781,7 +1847,10 @@ final class ZLinkEndedSpotRecreationTest {
                                                                 fixture.newDescriptor.rid()),
                                                         1,
                                                         fixture.newOwner,
-                                                        new byte[] {1},
+                                                        newActorPayload(
+                                                                id,
+                                                                fixture.newDescriptor,
+                                                                fixture.newOwner),
                                                         ZLinkPlacementCapacityBundle.actor(1)),
                                                 () -> false)
                                         .toCompletableFuture()
@@ -1991,13 +2060,7 @@ final class ZLinkEndedSpotRecreationTest {
         var before =
                 (ZLinkAuthoritySnapshot)
                         fixture.store.read(fixture.key, () -> false).toCompletableFuture().join();
-        var fixtureJson =
-                new com.fasterxml.jackson.databind.ObjectMapper()
-                        .readTree(
-                                java.nio.file.Files.readString(
-                                        ZLinkWireFiles.golden("relocation-envelope-v1.json")));
-        byte[] root =
-                java.util.HexFormat.of().parseHex(fixtureJson.findValue("logicalHex").asText());
+        byte[] root = relocationRoot();
         var relocation =
                 new ZLinkAggregateRelocationCoordinator.Request(
                         new java.util.UUID(0, 9),
@@ -2013,7 +2076,7 @@ final class ZLinkEndedSpotRecreationTest {
                                         ZLinkAuthorityGenerationTransition.PRESERVE,
                                         before.payload(),
                                         new byte[0])),
-                        root,
+                        ZLinkRelocationStreamFixture.receive(root),
                         new ZLinkMeshNodeDescriptorKey("mesh", fixture.oldDescriptor.rid()),
                         1,
                         ZLinkPlacementCapacityBundle.actor(0),
@@ -2219,32 +2282,57 @@ final class ZLinkEndedSpotRecreationTest {
                                         .toCompletableFuture()
                                         .join())
                         .reservation();
-        var codec = new ZLinkServiceAuthorityPayloadCodec();
-        byte[] payload =
-                kind == ZLinkPlacementObjectKind.USER_SPOT
-                        ? codec.encodeUser(
-                                state,
-                                "room",
-                                "ended-spot",
-                                oldOwner.ownerId(),
-                                oldOwner.leaseGeneration(),
-                                "mesh",
-                                oldDescriptor.rid(),
-                                1)
-                        : codec.encodeInstance(
-                                state,
-                                "room",
-                                "ended-spot",
-                                oldOwner.ownerId(),
-                                oldOwner.leaseGeneration(),
-                                "mesh",
-                                oldDescriptor.rid(),
-                                1);
+        byte[] payload = spotPayload(kind, "ended-spot", oldOwner, oldDescriptor, state);
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
                 store.commit(reservation, payload, () -> false).toCompletableFuture().join());
         return new Fixture(
                 store, kind, key, oldOwner, newOwner, oldDescriptor, newDescriptor, reservation);
+    }
+
+    private static byte[] spotPayload(
+            ZLinkPlacementObjectKind kind,
+            String id,
+            ZLinkLocationOwnerToken owner,
+            ZLinkMeshNodeDescriptor descriptor,
+            ZLinkServiceAuthorityPayloadCodec.State state) {
+        var codec = new ZLinkServiceAuthorityPayloadCodec();
+        return kind == ZLinkPlacementObjectKind.USER_SPOT
+                ? codec.encodeUser(
+                        state,
+                        "room",
+                        id,
+                        owner.ownerId(),
+                        owner.leaseGeneration(),
+                        "mesh",
+                        descriptor.rid(),
+                        1)
+                : codec.encodeInstance(
+                        state,
+                        "room",
+                        id,
+                        owner.ownerId(),
+                        owner.leaseGeneration(),
+                        "mesh",
+                        descriptor.rid(),
+                        1);
+    }
+
+    private static byte[] newActorPayload(
+            String id, ZLinkMeshNodeDescriptor descriptor, ZLinkLocationOwnerToken owner) {
+        return new ZLinkActorAuthorityPayloadCodec()
+                .encode(
+                        ZLinkActorAuthorityPayloadCodec.State.CREATING,
+                        "player",
+                        id,
+                        "entry",
+                        1,
+                        ZLinkSpotKind.ENTRY.value(),
+                        owner.ownerId(),
+                        owner.leaseGeneration(),
+                        "mesh",
+                        descriptor.rid(),
+                        1);
     }
 
     private static ZLinkObjectReservationRequest request(
@@ -2261,7 +2349,12 @@ final class ZLinkEndedSpotRecreationTest {
                 new ZLinkMeshNodeDescriptorKey("mesh", descriptor.rid()),
                 1,
                 owner,
-                new byte[] {1},
+                spotPayload(
+                        fixture.kind,
+                        ZLinkAuthorityKeyCodec.decode(fixture.key).id(),
+                        owner,
+                        descriptor,
+                        ZLinkServiceAuthorityPayloadCodec.State.CREATING),
                 ZLinkPlacementCapacityBundle.spot(fixture.kind, "room", 1));
     }
 
