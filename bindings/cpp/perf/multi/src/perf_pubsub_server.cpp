@@ -38,48 +38,46 @@ bool wait_for_start_signal (size_t msg_size)
     return perf::multi::wait_for_start_from_stdin (msg_size);
 }
 
-bool publish_record (::perf::socket_t &publisher, const std::vector<uint8_t> &buffer,
-                     zlink::send_flags_t flags)
+bool publish_record (::perf::socket_t &publisher, const std::vector<uint8_t> &buffer)
 {
     while (!g_stop_requested) {
         auto part = zlink::message_t::from (buffer);
         int rc;
         if (perf::multi::measurement_part_count () == 2) {
             auto tail = perf::multi::measurement_empty_part ();
-            rc = publisher.publish (k_topic, part, tail, static_cast<int> (flags));
+            rc = publisher.publish (k_topic, part, tail);
         } else {
-            rc = publisher.publish (k_topic, part, static_cast<int> (flags));
+            rc = publisher.publish (k_topic, part);
         }
         if (rc == 0)
             return true;
-        if (errno == EINTR)
-            continue;
-        if (errno != EAGAIN && errno != EWOULDBLOCK)
+        if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)
             return false;
-        zlink::poller_t writable;
-        publisher.poller_add (writable, zlink::poll_event_flag_t::pollout);
-        zlink::poll_event_t event;
-        while (!g_stop_requested) {
-            try {
-                if (writable.wait (&event, 1, std::chrono::milliseconds (100))
-                    && perf::poll_event_has (event.revents, zlink::poll_event_flag_t::pollout))
-                    break;
-            }
-            catch (const zlink::binding_error_t &error) {
-                if (error.internal_errno () != EINTR)
-                    throw;
-            }
-        }
     }
     return false;
 }
 
-bool publish_stop_token (::perf::socket_t &publisher, size_t size, uint32_t run,
-                         perf_metric::phase_t phase)
+bool publish_stop_token (::perf::socket_t &publisher)
 {
-    std::vector<uint8_t> marker (perf_metric::header_size ());
-    return perf_metric::stamp_payload (marker.data (), marker.size (), run, phase, size, 0, 0)
-           && publish_record (publisher, marker, zlink::send_flags_t::none);
+    const size_t token_size = std::strlen (perf::multi::k_stop_token);
+    while (!g_stop_requested) {
+        zlink::message_t part (token_size);
+        if (!part.valid ())
+            return false;
+        std::memcpy (part.data (), perf::multi::k_stop_token, token_size);
+
+        const int rc =
+          publisher.publish (k_topic, part, static_cast<int> (zlink::send_flags_t::none));
+        if (rc == 0)
+            return true;
+
+        const int err = errno;
+        if (err == EINTR || err == EAGAIN || err == EWOULDBLOCK || err == ETIMEDOUT)
+            continue;
+        return false;
+    }
+
+    return true;
 }
 
 bool run_phase (::perf::socket_t &publisher,
@@ -130,7 +128,7 @@ bool run_phase (::perf::socket_t &publisher,
             if (!perf_metric::stamp_payload (buffer.data (), send_size, run_id, message_phase,
                                              msg_size, seq++, perf_metric::now_ns ()))
                 return false;
-            if (!publish_record (publisher, buffer, zlink::send_flags_t::dontwait))
+            if (!publish_record (publisher, buffer))
                 return false;
             if (schedule)
                 schedule->accepted (static_cast<uint64_t> (perf_metric::now_ns ()));
@@ -199,7 +197,7 @@ bool perf_pubsub_server (const std::string &lib_name, const std::string &transpo
                     &active_sends))
         return false;
 
-    if (!publish_stop_token (publisher.sock (), msg_size, run_id, perf_metric::phase_active))
+    if (!publish_stop_token (publisher.sock ()))
         return false;
 
     std::cout << "PHASE_DONE," << msg_size << ',' << static_cast<int> (perf_metric::phase_active)
@@ -241,7 +239,7 @@ bool perf_pubsub_server (const std::string &lib_name, const std::string &transpo
       run_phase (publisher.sock (), msg_size, run_id, seq, perf_metric::phase_latency,
                  std::chrono::seconds (2 * settings.latency_duration_seconds), true, NULL,
                  &schedule, &caught_up_ns);
-    const bool stop_ok = paced_ok && publish_stop_token (publisher.sock (), msg_size, run_id, perf_metric::phase_latency);
+    const bool stop_ok = paced_ok && publish_stop_token (publisher.sock ());
     std::cout << "PHASE_DONE," << msg_size << ',' << static_cast<int> (perf_metric::phase_latency)
               << std::endl;
     phase_input.join ();

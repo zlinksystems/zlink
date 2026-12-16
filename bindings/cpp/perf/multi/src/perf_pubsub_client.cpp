@@ -31,7 +31,7 @@ static const char *k_pattern_env = "PUBSUB";
 static const char *k_pattern_result = "PUBSUB";
 static const char *k_topic = "bench";
 static const uint32_t k_run_id = 1U;
-static constexpr auto k_receive_poll = std::chrono::milliseconds (10);
+static constexpr auto k_receive_poll = std::chrono::milliseconds (100);
 static constexpr auto k_drain_quiet = std::chrono::milliseconds (50);
 // PERF_MULTI_TEST_POLICY.md §5.1: Multi PUBSUB receive drain watchdog.
 static constexpr auto k_drain_duration = std::chrono::seconds (60);
@@ -59,7 +59,6 @@ enum pubsub_recv_result_t
 
 pubsub_recv_result_t recv_one_pubsub_message (zlink::sub_socket_t &sock,
                                               size_t expected_msg_size,
-                                              perf_metric::phase_t phase,
                                               perf_metric::header_t *header_out)
 {
     zlink::topic_message_t message;
@@ -78,6 +77,8 @@ pubsub_recv_result_t recv_one_pubsub_message (zlink::sub_socket_t &sock,
     const auto &part = single_part ? message.first_part () : message.parts ().front ();
     const size_t recv_size = part.size ();
     const void *recv_data = part.data ();
+    if (perf::multi::is_stop_token (recv_data, recv_size))
+        return single_part ? pubsub_recv_stop : pubsub_recv_error;
     const bool valid_parts = perf::multi::measurement_part_count () == 1
                                ? single_part
                                : perf::multi::measurement_parts_valid (message.parts ());
@@ -91,8 +92,6 @@ pubsub_recv_result_t recv_one_pubsub_message (zlink::sub_socket_t &sock,
         return pubsub_recv_payload;
     }
 
-    if (header.phase == phase && header.seq == 0 && header.sent_ts_ns == 0)
-        return pubsub_recv_stop;
     if (recv_size != std::max<size_t> (expected_msg_size, perf_metric::header_size ()))
         return pubsub_recv_payload;
     if (header_out)
@@ -302,7 +301,7 @@ class pubsub_client_bench_t
                 for (size_t n = 0; n < perf_multi_measurement::max_burst_per_sender; ++n) {
                     perf_metric::header_t header = {};
                     const pubsub_recv_result_t rc =
-                      recv_one_pubsub_message (*_sockets[slot], _msg_size, perf_metric::phase_active, &header);
+                      recv_one_pubsub_message (*_sockets[slot], _msg_size, &header);
                     if (rc == pubsub_recv_error)
                         return false;
                     if (rc == pubsub_recv_empty)
@@ -365,8 +364,9 @@ class pubsub_client_bench_t
             }
             if (poll_start >= drain_deadline)
                 break;
-            const size_t ready =
-              _poller.wait (_poll_events.data (), _poll_events.size (), k_receive_poll);
+            const auto end = poll_start < deadline ? deadline : drain_deadline;
+            const auto wait = std::min (perf::multi::remaining_bounded_timeout (end), k_receive_poll);
+            const size_t ready = _poller.wait (_poll_events.data (), _poll_events.size (), wait);
             for (size_t i = 0; i < ready; ++i) {
                 const size_t slot = _poll_events[i].slot;
                 if (slot >= _sockets.size ())
@@ -374,7 +374,7 @@ class pubsub_client_bench_t
                 for (size_t n = 0; n < perf_multi_measurement::max_burst_per_sender; ++n) {
                     perf_metric::header_t header = {};
                     const pubsub_recv_result_t rc =
-                      recv_one_pubsub_message (*_sockets[slot], _msg_size, perf_metric::phase_latency, &header);
+                      recv_one_pubsub_message (*_sockets[slot], _msg_size, &header);
                     if (rc == pubsub_recv_error) {
                         flush_catch_up_diagnostics ();
                         return false;
