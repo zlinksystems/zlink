@@ -136,7 +136,7 @@ inline bool run_routed_echo_relay (zlink::router_socket_t &server,
         try {
             const auto wait = stopping
               ? std::min (std::chrono::milliseconds (50), remaining_bounded_timeout (deadline))
-              : std::chrono::milliseconds (200);
+              : std::chrono::milliseconds (100);
             const size_t ready = poller.wait (&event, 1, wait);
             if (reserved && replies->pending < pending && !replies->error
                 && detail::submit_reply (server, replies, *reserved))

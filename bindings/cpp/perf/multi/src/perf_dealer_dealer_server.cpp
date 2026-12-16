@@ -126,9 +126,7 @@ bool perf_dealer_dealer_server (const std::string &lib_name,
                     if (rc != static_cast<int> (zlink::recv_result_t::no_data) && errno != EAGAIN
                         && errno != EWOULDBLOCK)
                         return false;
-                    const auto remaining = perf::multi::remaining_bounded_timeout (drain_deadline);
-                    (void) poller.wait (&event, 1,
-                                        std::min (remaining, std::chrono::milliseconds (10)));
+                    (void) poller.wait (&event, 1, std::chrono::milliseconds (-1));
                     continue;
                 }
 
