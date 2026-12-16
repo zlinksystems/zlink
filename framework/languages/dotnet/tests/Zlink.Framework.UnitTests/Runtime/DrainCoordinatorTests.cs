@@ -1952,8 +1952,12 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         Assert.Equal(1, provider.Disposals);
     }
 
-    [Fact]
-    public async Task Shutdown_Hands_Off_Unresponsive_Provider_And_Disposes_After_Late_Terminal()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Shutdown_Hands_Off_Unresponsive_Provider_And_Disposes_After_Late_Terminal(
+        bool disposeHostBeforeProviderCompletes
+    )
     {
         var provider = new UnresponsiveCleanupProvider();
         var builder = Host.CreateApplicationBuilder();
@@ -1970,13 +1974,16 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
             Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, result.Outcome);
             Assert.Equal(ZLinkFrameworkTerminationReason.TeardownFailed, result.Reason);
             Assert.Equal(result, await runtime.ShutdownAsync(TimeSpan.FromMilliseconds(500)));
-            host.Dispose();
+            if (disposeHostBeforeProviderCompletes)
+                host.Dispose();
             Assert.Equal(0, provider.Disposals);
             var calls = provider.Calls;
             provider.Release.TrySetResult(
                 new ZLinkStoreScanResult.Page(new([], new("late"), DateTimeOffset.UtcNow))
             );
             await provider.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            if (!disposeHostBeforeProviderCompletes)
+                Assert.Equal(result, runtime.Status.TerminationResult);
             Assert.Equal(calls, provider.Calls);
             Assert.Equal(1, provider.Disposals);
         }
