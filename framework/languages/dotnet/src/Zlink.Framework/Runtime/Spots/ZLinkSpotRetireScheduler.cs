@@ -907,12 +907,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                 {
                     using var sourceStop = runtime.CreateSourceStopDeadline();
                     targetAuthorityOwnerGeneration = await target
-                        .PublishAsync(
-                            reservation,
-                            committedPublication,
-                            deadline,
-                            sourceStop.Token
-                        )
+                        .PublishAsync(reservation, committedPublication, deadline, sourceStop.Token)
                         .ConfigureAwait(false);
                     targetPublished = true;
                     metric.CompleteSource(ZLinkSourceSettlement.TargetCommitted);
