@@ -25,7 +25,6 @@ import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
 import systems.zlink.framework.runtime.spots.SpotNodeRegistration;
 
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -210,23 +209,20 @@ public final class ZLinkLocationAutoConnectHost implements AutoCloseable {
 
     public CompletionStage<Void> stop() {
         sealDiscovery();
-        var stops = new ArrayList<CompletableFuture<Void>>();
-        loops.forEach(loop -> stops.add(stopStage(loop::stop)));
-        if (clientServers != null) stops.add(stopStage(clientServers::stop));
-        if (fanout != null) stops.add(stopStage(fanout::stop));
-        return CompletableFuture.allOf(stops.toArray(CompletableFuture[]::new))
-                .whenComplete(
-                        (ignored, failure) -> {
-                            loops.clear();
-                        });
-    }
-
-    private static CompletableFuture<Void> stopStage(Supplier<CompletionStage<Void>> stop) {
-        try {
-            return stop.get().toCompletableFuture();
-        } catch (RuntimeException failure) {
-            return CompletableFuture.failedFuture(failure);
+        CompletionStage<Void> chain =
+                clientServers == null
+                        ? CompletableFuture.completedFuture(null)
+                        : clientServers.stop();
+        if (fanout != null) {
+            chain = chain.thenCompose(ignored -> fanout.stop());
         }
+        for (ZLinkAutoConnectLoop loop : loops) {
+            chain = chain.thenCompose(ignored -> loop.stop());
+        }
+        return chain.whenComplete(
+                (ignored, failure) -> {
+                    loops.clear();
+                });
     }
 
     static List<String> actorCapabilities(Collection<String> actorTypes) {
