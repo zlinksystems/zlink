@@ -18,10 +18,12 @@
 
 extern "C" zlink_config_result_t __real_zlink_poller_add_fd (void *, zlink_fd_t, void *, short);
 extern "C" zlink_close_result_t __real_zlink_poller_destroy (void **);
+static std::atomic_int native_adds{}, native_waits{}, native_sizes{};
 static std::atomic_int paused_fd{-1}, destroys{};
 static std::latch added (1), publish (1), converted (1), resume_wait (1);
 static std::atomic_bool pause_wait{};
 static std::function<void ()> before_add, after_add, before_destroy, before_wait, after_remove;
+static std::function<void ()> after_size;
 static bool skip_receive = false;
 
 extern "C" zlink_config_result_t __real_zlink_poller_remove (void *, void *);
@@ -36,6 +38,7 @@ extern "C" zlink_config_result_t __wrap_zlink_poller_remove (void *poller, void 
 extern "C" zlink_config_result_t __wrap_zlink_poller_add_fd (
   void *poller, zlink_fd_t fd, void *data, short events)
 {
+    ++native_adds;
     if (before_add)
         before_add ();
     const auto rc = __real_zlink_poller_add_fd (poller, fd, data, events);
@@ -54,6 +57,16 @@ extern "C" zlink_close_result_t __wrap_zlink_poller_destroy (void **handle)
     if (before_destroy)
         before_destroy ();
     return __real_zlink_poller_destroy (handle);
+}
+
+extern "C" int __real_zlink_poller_size (void *, zlink_config_result_t *);
+extern "C" int __wrap_zlink_poller_size (void *poller, zlink_config_result_t *error)
+{
+    ++native_sizes;
+    const int result = __real_zlink_poller_size (poller, error);
+    if (after_size)
+        after_size ();
+    return result;
 }
 
 extern "C" void *__real_zlink_ctx_new ();
@@ -97,25 +110,71 @@ void test_close_before_native_call (bool waiting)
     CHECK (pipe (fd) == 0);
     const int before = destroys;
     auto &hook = waiting ? before_wait : before_add;
+    std::latch entered (waiting ? 1 : 2), proceed (1);
     hook = [&] {
+        entered.count_down ();
+        proceed.wait ();
+        CHECK (destroys == before);
+    };
+    const auto add = [&] (int index) {
+        poller.add_fd (fd[index], zlink::poll_event_flag_t::pollin, index);
+    };
+    std::thread first ([&] {
+        if (waiting) {
+            zlink::poll_event_t event;
+            CHECK (poller.wait (&event, 1, std::chrono::milliseconds (0)) == 0);
+        } else
+            add (0);
+    });
+    std::thread second;
+    if (!waiting)
+        second = std::thread (add, 1);
+    entered.wait ();
+    // Keep the size observation strictly before wait enters Core. The
+    // active-wait test separately requires a real native Busy result.
+    std::latch probed (1), finished (1);
+    if (waiting)
+        after_size = [&] {
+            probed.count_down ();
+            finished.wait ();
+        };
+    std::atomic_bool returned{};
+    std::thread closer ([&] {
         try {
             poller.close ();
         }
         catch (const zlink::close_error_t &failure) {
-            CHECK (failure.result () == zlink::close_result_t::busy && poller.valid ());
+            std::fprintf (stderr, "close errno=%d native destroys=%d\n",
+                          failure.internal_errno (), destroys.load () - before);
+            CHECK (false);
         }
-        CHECK (destroys == before);
-    };
-    if (waiting) {
-        zlink::poll_event_t event;
-        CHECK (poller.wait (&event, 1, std::chrono::milliseconds (0)) == 0);
-    } else
-        poller.add_fd (fd[0], zlink::poll_event_flag_t::pollin, 7);
-    hook = {};
-    poller.close ();
-    CHECK (destroys == before + 1 && !poller.valid ());
+        returned = true;
+    });
+    while (poller.valid () && !returned)
+        std::this_thread::yield ();
+    if (waiting)
+        probed.wait ();
+    CHECK (!returned && destroys == before);
     CHECK (has_config_result ([&] { (void) poller.size (); },
                               zlink::config_result_t::invalid_handle));
+    proceed.count_down ();
+    first.join ();
+    if (second.joinable ())
+        second.join ();
+    finished.count_down ();
+    closer.join ();
+    after_size = {};
+    hook = {};
+    CHECK (destroys == before + 1 && !poller.valid ());
+    const int adds = native_adds, waits = native_waits, sizes = native_sizes;
+    zlink::poll_event_t event;
+    CHECK (has_config_result ([&] { (void) poller.size (); },
+                              zlink::config_result_t::invalid_handle));
+    CHECK (has_config_result ([&] { add (0); }, zlink::config_result_t::invalid_handle));
+    CHECK (has_config_result ([&] { (void) poller.wait (&event, 1, std::chrono::milliseconds (0)); },
+                              zlink::config_result_t::invalid_handle));
+    CHECK (native_adds == adds && native_waits == waits && native_sizes == sizes);
+    std::printf ("pre-entry %s: destroys=1 calls after destroy=0\n", waiting ? "wait" : "two adds");
     close (fd[0]);
     close (fd[1]);
 }
@@ -344,6 +403,7 @@ void test_active_wait_uses_core_busy ()
             CHECK (error.result () == zlink::close_result_t::busy);
         }
         CHECK (destroys == before + 1 && poller.valid ());
+        std::puts ("active wait: native destroy returned Busy once, poller valid");
         add_busy =
           has_config_result ([&] { poller.add_fd (other[0], zlink::poll_event_flag_t::pollin, 0); },
                              zlink::config_result_t::busy);
@@ -673,6 +733,7 @@ extern "C" int __wrap_zlink_poller_wait (void *poller_,
                                          long timeout_,
                                          zlink_config_result_t *error_)
 {
+    ++native_waits;
     if (inject_wait_error.exchange (false)) {
         if (error_)
             *error_ = ZLINK_CONFIG_NOT_FOUND;

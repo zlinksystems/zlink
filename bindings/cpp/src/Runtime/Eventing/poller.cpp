@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cerrno>
 #include <climits>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -72,21 +73,19 @@ struct poller_t::impl
 
     void close ()
     {
-        const unsigned active = calls.fetch_or (closing);
-        if (active & closing)
+        if (calls.fetch_or (closing) & closing)
             return;
-        if (active) {
-            // With exactly one pin, BUSY from size proves that the call
-            // already entered Core's wait. Only then can destroy race it
-            // safely and report Core's own close result. No new call can
-            // enter between this observation and destroy.
-            zlink_config_result_t error = ZLINK_CONFIG_OK;
-            if (active == 1)
+        // No new calls can enter. Only a single remaining call and a
+        // BUSY size result prove that the last caller is inside Core wait.
+        // In that case destroy decides whether the poller can close.
+        while (const unsigned active = calls.load () & ~closing) {
+            if (active == 1) {
+                zlink_config_result_t error = ZLINK_CONFIG_OK;
                 (void) zlink_poller_size (poller, &error);
-            if (error != ZLINK_CONFIG_BUSY) {
-                calls.fetch_and (~closing);
-                throw close_error_t (close_result_t::busy, EBUSY);
+                if (error == ZLINK_CONFIG_BUSY)
+                    break;
             }
+            std::this_thread::yield ();
         }
         void *handle = poller;
         const auto result = static_cast<close_result_t> (zlink_poller_destroy (&handle));
