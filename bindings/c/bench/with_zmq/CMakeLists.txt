@@ -9,14 +9,19 @@ if(NOT ZLINK_C_BUILD_NATIVE_BENCHES_ONLY)
         set(STD_LIBZMQ_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/libzmq/libzmq_dist/linux-x64")
         find_library(STD_LIBZMQ_LIBRARY NAMES zmq libzmq.so.5)
         if(NOT STD_LIBZMQ_LIBRARY)
-            message(FATAL_ERROR "with_zmq requires system libzmq 4.3.5. Install libzmq3-dev (or libzmq5 on Debian/Ubuntu).")
+            message(WARNING
+                "The libzmq comparison targets require system libzmq 4.3.5. "
+                "Install libzmq3-dev or libzmq5 on Debian/Ubuntu.")
         endif()
+    endif()
+    set(STD_LIBZMQ_INCLUDE_DIR "${STD_LIBZMQ_ROOT}/include")
 
+    if(NOT WIN32 AND STD_LIBZMQ_LIBRARY)
         # Check the linked library itself, including installs with no pkg-config metadata.
         include(CheckCXXSourceRuns)
         include(CMakePushCheckState)
         cmake_push_check_state(RESET)
-        set(CMAKE_REQUIRED_INCLUDES "${STD_LIBZMQ_ROOT}/include")
+        set(CMAKE_REQUIRED_INCLUDES "${STD_LIBZMQ_INCLUDE_DIR}")
         set(CMAKE_REQUIRED_LIBRARIES "${STD_LIBZMQ_LIBRARY}")
         unset(ZLINK_STD_LIBZMQ_VERSION_MATCHES CACHE)
         check_cxx_source_runs("
@@ -34,7 +39,6 @@ if(NOT ZLINK_C_BUILD_NATIVE_BENCHES_ONLY)
                 "Version check failed for ${STD_LIBZMQ_LIBRARY}.")
         endif()
     endif()
-    set(STD_LIBZMQ_INCLUDE_DIR "${STD_LIBZMQ_ROOT}/include")
 endif()
 
 set(ZLINK_INCLUDE_DIR "${ZLINK_C_BINDINGS_DIR}/include")
