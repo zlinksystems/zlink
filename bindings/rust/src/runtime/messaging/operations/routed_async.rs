@@ -359,6 +359,79 @@ mod tests {
     use std::{sync::mpsc, thread};
 
     #[test]
+    fn blocking_caller_drains_after_another_caller_leaves() {
+        use crate::runtime::messaging::completion_owner::{
+            BEFORE_COMPLETION_CAPTURE, BEFORE_ENTRY_WAIT,
+        };
+
+        let limit = Duration::from_secs(5);
+        let ctx = ZlinkContext::new().unwrap();
+        let router = ctx.create_router_socket().unwrap();
+        let dealer = ctx.create_dealer_socket().unwrap();
+        router
+            .common_options()
+            .set_receive_timeout(Some(limit))
+            .unwrap();
+        let endpoint = "inproc://rust-inline-takeover";
+        router.bind(endpoint).unwrap();
+        dealer.connect(endpoint).unwrap();
+        let request = |body: &[u8]| {
+            dealer
+                .request()
+                .message(Message::try_from(body).unwrap())
+                .timeout(limit)
+        };
+        let echo = |body: &[u8]| {
+            let mut received = Received::empty();
+            assert!(router.recv(&mut received, RecvFlags::NONE).unwrap());
+            assert_eq!(received.parts()[0].as_bytes(), body);
+            received
+                .reply()
+                .message(Message::try_from(body).unwrap())
+                .submit()
+                .unwrap();
+        };
+        let first = request(b"first");
+        let second = request(b"last");
+        let owner = first.inner.completion_owner.clone();
+        let (captured, active) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let drainer = thread::spawn(move || {
+            BEFORE_COMPLETION_CAPTURE.with(|hook| {
+                hook.set(Some(Box::new(move || {
+                    captured.send(()).unwrap();
+                    resume.recv_timeout(limit).unwrap();
+                })))
+            });
+            first.submit_sync().unwrap()
+        });
+        echo(b"first");
+        active.recv_timeout(limit).unwrap();
+
+        let (waiting, ready) = mpsc::channel();
+        let (reply, done) = mpsc::channel();
+        let caller = thread::spawn(move || {
+            BEFORE_ENTRY_WAIT.with(|hook| {
+                hook.set(Some(Box::new(move || {
+                    waiting.send(()).unwrap();
+                })))
+            });
+            reply.send(second.submit_sync()).unwrap();
+        });
+        ready.recv_timeout(limit).unwrap();
+        release.send(()).unwrap();
+        assert_eq!(drainer.join().unwrap()[0].as_bytes(), b"first");
+        // No consumer remains to collect the second response for this caller.
+        echo(b"last");
+        let result = done.recv_timeout(limit);
+        if result.is_err() {
+            owner.shutdown();
+        }
+        caller.join().unwrap();
+        assert_eq!(result.unwrap().unwrap()[0].as_bytes(), b"last");
+    }
+
+    #[test]
     fn inline_request_does_not_wait_for_another_callers_publication() {
         let limit = Duration::from_secs(5);
         let ctx = ZlinkContext::new().unwrap();
