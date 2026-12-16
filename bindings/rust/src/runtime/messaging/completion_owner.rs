@@ -349,6 +349,11 @@ impl CompletionEntry {
 // on their own result and recheck progress when the current driver leaves.
 struct Drain<'a>(&'a CompletionOwner);
 
+enum DrainKind {
+    Public,
+    Inline,
+}
+
 impl Drop for Drain<'_> {
     fn drop(&mut self) {
         self.0.draining.store(false, Ordering::SeqCst);
@@ -543,7 +548,7 @@ impl CompletionOwner {
             }
 
             wakers.extend(
-                self.capture_completion(&mut completion)
+                self.capture_completion(&mut completion, DrainKind::Public)
                     .into_iter()
                     .flatten(),
             );
@@ -588,7 +593,7 @@ impl CompletionOwner {
                     return Err(error.into());
                 }
                 for waker in self
-                    .capture_completion(&mut completion)
+                    .capture_completion(&mut completion, DrainKind::Inline)
                     .into_iter()
                     .flatten()
                 {
@@ -599,7 +604,11 @@ impl CompletionOwner {
         entry.wait_request().map_err(Into::into)
     }
 
-    fn capture_completion(&self, completion: &mut ffi::zlink_completion_t) -> Wakers {
+    fn capture_completion(
+        &self,
+        completion: &mut ffi::zlink_completion_t,
+        kind: DrainKind,
+    ) -> Wakers {
         #[cfg(test)]
         BEFORE_COMPLETION_CAPTURE.with(|hook| {
             if let Some(hook) = hook.take() {
@@ -612,7 +621,9 @@ impl CompletionOwner {
             let request_completion =
                 completion.kind == ffi::zlink_completion_kind_t::ZLINK_COMPLETION_REQUEST;
             let captured = entry.capture(completion);
-            if captured.early {
+            // Only a public wait reports progress for this record (§5).
+            // An inline caller can keep pulling until its own reply arrives.
+            if captured.early && matches!(kind, DrainKind::Public) {
                 entry.wait_for_result(|phase| matches!(phase, Phase::Early(_)));
             }
             if request_completion
@@ -1233,7 +1244,7 @@ mod tests {
                         hook.set(Some(Box::new(move || joining_tx.send(()).unwrap())));
                     });
                 }
-                let wakers = owner.capture_completion(&mut completion);
+                let wakers = owner.capture_completion(&mut completion, DrainKind::Public);
                 assert!(wakers.iter().all(Option::is_none));
                 assert!(completion.user_context.is_null());
                 assert_eq!(completion.completion_id, 0);

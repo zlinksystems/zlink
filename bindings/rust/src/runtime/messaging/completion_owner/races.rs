@@ -28,7 +28,7 @@ fn early_request_publisher_does_not_park_behind_drainer() {
         record.kind = ffi::zlink_completion_kind_t::ZLINK_COMPLETION_REQUEST;
         record.request_result = ffi::zlink_request_result_t::ZLINK_REQUEST_OK;
         record.completion_id = 31;
-        owner.capture_completion(&mut record);
+        owner.capture_completion(&mut record, DrainKind::Public);
         assert!(record.user_context.is_null());
     });
     ready.recv_timeout(LIMIT).unwrap();
@@ -55,7 +55,7 @@ fn reply_drop_during_retry_keeps_admission_registered() {
     record.kind = ffi::zlink_completion_kind_t::ZLINK_COMPLETION_WRITABLE;
     record.completion_id = 41;
     record.send_result = ffi::zlink_send_complete_result_t::ZLINK_SEND_ADMITTED as i32;
-    owner.capture_completion(&mut record);
+    owner.capture_completion(&mut record, DrainKind::Public);
     let (retry, started) = mpsc::channel();
     let (resume, latch) = mpsc::channel();
     let admission = Arc::clone(&entry);
@@ -78,7 +78,7 @@ fn reply_drop_during_retry_keeps_admission_registered() {
     record.kind = ffi::zlink_completion_kind_t::ZLINK_COMPLETION_WRITABLE;
     record.completion_id = 42;
     record.send_result = ffi::zlink_send_complete_result_t::ZLINK_SEND_ADMITTED as i32;
-    owner.capture_completion(&mut record);
+    owner.capture_completion(&mut record, DrainKind::Public);
     assert!(matches!(
         entry.poll_writable(Waker::noop()),
         Poll::Ready(Ok(()))
@@ -159,7 +159,7 @@ fn blocking_result_does_not_wait_for_consumer_release() {
     record.kind = ffi::zlink_completion_kind_t::ZLINK_COMPLETION_REQUEST;
     record.completion_id = 65;
     record.request_result = ffi::zlink_request_result_t::ZLINK_REQUEST_OK;
-    owner.capture_completion(&mut record);
+    owner.capture_completion(&mut record, DrainKind::Public);
     let result = done.recv_timeout(LIMIT);
     drop(consumer);
     caller.join().unwrap();
