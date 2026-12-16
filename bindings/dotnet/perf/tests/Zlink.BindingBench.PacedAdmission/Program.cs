@@ -79,17 +79,28 @@ Task receiver = Task.Factory.StartNew(() =>
 ready.Wait();
 var schedule = new MultiPacedSchedule(20_000);
 long seq = 0;
+long? acceptedAfterBlockedAttempt = null;
 try
 {
     PerfMultiDealerDealerClient.RunSendWindow(poller, senders,
-        Size, 1, schedule, schedule.EpochNs + 250_000_000, () => false, ref seq);
+        Size, 1, schedule, schedule.EpochNs + 250_000_000,
+        () =>
+        {
+            // The first sender stays blocked until the healthy sender receives four messages.
+            if (seq == 1)
+                acceptedAfterBlockedAttempt ??= schedule.AcceptedCount;
+            return false;
+        }, ref seq);
 }
 finally
 {
     stopped.Cancel();
     receiver.GetAwaiter().GetResult();
 }
-Console.WriteLine($"backpressured={backpressured} healthy_while_blocked={healthyWhileBlocked} "
+Require(acceptedAfterBlockedAttempt == 0,
+    "The first blocked submission must leave the schedule at zero until admission.");
+Console.WriteLine($"backpressured={backpressured} accepted_after_blocked_attempt={acceptedAfterBlockedAttempt} "
+    + $"healthy_while_blocked={healthyWhileBlocked} "
     + $"resumed={resumed} accepted={schedule.AcceptedCount}");
 return healthyWhileBlocked == ExpectedHealthy && resumed == 1
     && schedule.AcceptedCount >= ExpectedHealthy + 1 ? 0 : 1;
