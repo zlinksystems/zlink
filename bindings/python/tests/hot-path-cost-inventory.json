@@ -22,8 +22,8 @@
     {
       "path": "src/zlink/_runtime/messaging/routed_async.py:CompletionOwner",
       "owner": "Socket-local completion registry and drain ownership",
-      "cost_class": "lock",
-      "guard_test": "test_raw_hot_path_keeps_gil_release_and_whole_message_calls"
+      "cost_class": "allocation",
+      "guard_test": "test_completion_sources"
     },
     {
       "path": "src/zlink/_native/_zlink_native.c:Py_BEGIN_ALLOW_THREADS",

@@ -2,14 +2,36 @@
 
 from __future__ import annotations
 
-import threading
 import errno
 from typing import Optional
 
+from ..._native.atomic import AtomicWord, yield_during_close
 from ..core.routing_id import RoutingId
 from ..errors.errors import RecvError
 from ..sockets.codes import RecvResult
 from .message import Message
+
+
+class _ReceiveState(AtomicWord):
+    """One receive may write the packet. Only close waits for that writer."""
+
+    def acquire(self, blocking=True):
+        while not self.cas(0, 1):
+            if not blocking:
+                return False
+            # A blocking receive may have no deadline. Sleep between checks.
+            yield_during_close(0.001)
+        return True
+
+    def release(self):
+        if not self.cas(1, 0):
+            raise RuntimeError("packet has no active receive")
+
+    def __enter__(self):
+        self.acquire()
+
+    def __exit__(self, *exc):
+        self.release()
 
 
 class StreamPacket:
@@ -23,7 +45,7 @@ class StreamPacket:
         self.routing_id = None
         self.header = None
         self.body = None
-        self._receive_lock = threading.Lock()
+        self._receive_lock = _ReceiveState()
 
     @property
     def is_empty(self) -> bool:
