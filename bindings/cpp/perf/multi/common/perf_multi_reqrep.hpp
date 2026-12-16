@@ -10,7 +10,9 @@
 
 #include <atomic>
 #include <csignal>
+#include <deque>
 #include <exception>
+#include <unordered_map>
 #include <memory>
 #include <type_traits>
 
@@ -608,29 +610,38 @@ inline void server_signal_handler (int)
     server_stop_flag ().store (true, std::memory_order_release);
 }
 
-inline bool submit_router_reply (zlink::received_t &received_,
-                                 zlink::message_t &part_)
+inline bool submit_router_reply (zlink::received_t &received_)
 {
+    auto &parts = received_.parts ();
     try {
-        if (measurement_part_count () == 2) {
-            zlink::message_t tail = measurement_empty_part ();
-            received_.reply ().message (part_).message (tail).submit ();
-        } else {
-            received_.reply ().message (part_).submit ();
-        }
+        if (parts.size () == 2)
+            received_.reply ().message (parts.front ()).message (parts.back ()).submit ();
+        else
+            received_.reply ().message (parts.front ()).submit ();
         return true;
     }
     catch (const zlink::submit_error_t &err) {
-        errno = err.internal_errno ();
-        return false;
+        const int code = err.internal_errno ();
+        if (err.result () == zlink::submit_result_t::backpressured
+            && (code == EAGAIN || code == EWOULDBLOCK))
+            return false;
+        if (server_stop_flag ().load (std::memory_order_acquire) && (code == ENOTCONN || !code))
+            return true;
+        throw;
     }
+}
+
+inline std::string reply_key (const zlink::received_t &received_)
+{
+    const auto &rid = *received_.routing_id ();
+    return std::string (reinterpret_cast<const char *> (rid.data ()), rid.size ());
 }
 
 inline bool run_server (const config_t &config_,
                         const std::string &lib_name_,
                         const std::string &transport_,
                         size_t msg_size_)
-{
+try {
     static_cast<void> (msg_size_);
     set_perf_pattern_env (config_.env_pattern);
     if (!is_supported_transport (transport_)) {
@@ -669,6 +680,9 @@ inline bool run_server (const config_t &config_,
     zlink::poller_t poller;
     poller.add (server, zlink::poll_event_flag_t::pollin, 0);
     zlink::poll_event_t event;
+    std::deque<zlink::received_t> pending;
+    std::unordered_map<std::string, size_t> pending_by_rid;
+    using flags = zlink::poll_event_flag_t;
     while (!server_stop_flag ().load (std::memory_order_acquire)) {
         try {
             if (poller.wait (&event, 1, std::chrono::milliseconds (100)) == 0)
@@ -679,26 +693,56 @@ inline bool run_server (const config_t &config_,
                 continue;
             return false;
         }
-        for (;;) {
-            zlink::received_t received;
-            const int rc = server.recv (received, zlink::recv_flags_t::dontwait);
-            if (rc != 0) {
-                if (rc == static_cast<int> (zlink::recv_result_t::no_data) || errno == EAGAIN
-                    || errno == EWOULDBLOCK || errno == EINTR)
-                    break;
-                return false;
+        if (server_stop_flag ().load (std::memory_order_acquire))
+            break;
+        const bool was_empty = pending.empty ();
+        if (static_cast<short> (event.revents) & ZLINK_POLLIN) {
+            for (;;) {
+                zlink::received_t received;
+                const int rc = server.recv (received, zlink::recv_flags_t::dontwait);
+                if (rc != 0) {
+                    if (rc == static_cast<int> (zlink::recv_result_t::no_data) || errno == EAGAIN
+                        || errno == EWOULDBLOCK || errno == EINTR)
+                        break;
+                    return false;
+                }
+                if (!measurement_parts_valid (received.parts ()) || !received.reply_token ()
+                    || !received.routing_id ())
+                    continue;
+                // Keep later replies for the same route behind its blocked reply.
+                if (!pending.empty ()) {
+                    auto it = pending_by_rid.find (reply_key (received));
+                    if (it != pending_by_rid.end ()) {
+                        ++it->second;
+                        pending.push_back (std::move (received));
+                        continue;
+                    }
+                }
+                if (!submit_router_reply (received)) {
+                    pending_by_rid.emplace (reply_key (received), 1);
+                    pending.push_back (std::move (received));
+                }
             }
-            // PERF_POLICY / C parity: the reference server receives and echoes
-            // one native part. Use the public single-part view so the C++ case
-            // does not add vector materialization that is absent from C.
-            if (!measurement_parts_valid (received.parts ()) || !received.reply_token ().has_value ())
-                continue;
-            zlink::message_t &part = received.parts ().front ();
-            if (!submit_router_reply (received, part))
-                return false;
         }
+        if ((static_cast<short> (event.revents) & ZLINK_POLLOUT) && !pending.empty ()) {
+            auto &reply = pending.front ();
+            if (submit_router_reply (reply)) {
+                auto it = pending_by_rid.find (reply_key (reply));
+                if (--it->second == 0)
+                    pending_by_rid.erase (it);
+            } else {
+                pending.push_back (std::move (reply));
+            }
+            pending.pop_front ();
+        }
+        if (was_empty != pending.empty ())
+            poller.modify (server, pending.empty () ? flags::pollin : flags::pollin | flags::pollout);
     }
     return true;
+}
+catch (const zlink::binding_error_t &err) {
+    errno = err.internal_errno ();
+    return false;
 }
 
 template <typename SocketT>
