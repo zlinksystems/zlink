@@ -41,7 +41,36 @@ struct poller_t::impl
     poller_item_registry_t registry;
     void *const poller = zlink_poller_new ();
     static constexpr unsigned closing = 1u << (sizeof (unsigned) * CHAR_BIT - 1);
-    std::atomic<unsigned> calls{poller ? 0u : closing};
+    static constexpr unsigned closed = closing >> 1;
+    static constexpr unsigned probing = closed >> 1;
+    std::atomic<unsigned> calls{poller ? 0u : closed};
+
+    // Each overlapping close keeps its own result until it returns. A later
+    // destroy attempt cannot overwrite an earlier Busy result.
+    struct close_request_t
+    {
+        close_request_t *next;
+        close_result_t result = close_result_t::ok;
+        int error = 0;
+        std::atomic<bool> done{};
+    };
+    std::atomic<close_request_t *> closers{};
+
+    static void yield_for_close ()
+    {
+        // Only the close path and callers awaiting its native result yield.
+        std::this_thread::yield ();
+    }
+
+    unsigned settled_state () const noexcept
+    {
+        auto state = calls.load ();
+        while (state & closing) {
+            yield_for_close ();
+            state = calls.load ();
+        }
+        return state;
+    }
 
     // Pin before exposing the handle. A closed poller has the same result
     // as a null handle in Core, even if its address has since been reused.
@@ -49,18 +78,21 @@ struct poller_t::impl
     {
         explicit call_t (impl &owner_) : owner (owner_)
         {
-            auto state = owner.calls.load ();
+            unsigned state;
             do {
-                if (state & closing)
+                state = owner.settled_state ();
+                if (state & closed)
                     throw config_error_t (config_result_t::invalid_handle, EFAULT);
-            } while (!owner.calls.compare_exchange_weak (state, state + 1));
+                // A new caller invalidates a size probe even if the previous
+                // sole caller retires and the count returns to one.
+            } while (!owner.calls.compare_exchange_weak (state, (state & ~probing) + 1));
         }
         call_t (const call_t &) = delete;
         ~call_t () { --owner.calls; }
         impl &owner;
     };
 
-    bool valid () const noexcept { return !(calls.load () & closing); }
+    bool valid () const noexcept { return !(settled_state () & closed); }
 
     ~impl ()
     {
@@ -71,29 +103,66 @@ struct poller_t::impl
         }
     }
 
-    void close ()
+    void destroy (close_request_t &request)
     {
-        if (calls.fetch_or (closing) & closing)
-            return;
-        // No new calls can enter. Only a single remaining call and a
-        // BUSY size result prove that the last caller is inside Core wait.
-        // In that case destroy decides whether the poller can close.
-        while (const unsigned active = calls.load () & ~closing) {
+        for (;;) {
+            auto state = calls.load ();
+            if (state & closed)
+                return;
+            const auto active = state & ~probing;
+            if (active > 1) {
+                yield_for_close ();
+                continue;
+            }
             if (active == 1) {
+                if (!(state & probing) && !calls.compare_exchange_strong (state, probing | 1))
+                    continue;
+                state = probing | 1;
                 zlink_config_result_t error = ZLINK_CONFIG_OK;
                 (void) zlink_poller_size (poller, &error);
-                if (error == ZLINK_CONFIG_BUSY)
-                    break;
+                if (error != ZLINK_CONFIG_BUSY) {
+                    yield_for_close ();
+                    continue;
+                }
             }
-            std::this_thread::yield ();
+            // Only an idle handle or the very same active wait may proceed.
+            if (calls.compare_exchange_strong (state, closing | active))
+                break;
         }
         void *handle = poller;
-        const auto result = static_cast<close_result_t> (zlink_poller_destroy (&handle));
-        if (result != close_result_t::ok) {
+        request.result = static_cast<close_result_t> (zlink_poller_destroy (&handle));
+        if (request.result != close_result_t::ok) {
+            request.error = detail::current_errno ();
             calls.fetch_and (~closing);
-            detail::throw_if_failed<close_error_t> (result);
+            return;
         }
+        // The wait may still be returning from Core and dropping its pin.
+        calls.fetch_xor (closing | closed);
         release_all ();
+    }
+
+    void close ()
+    {
+        close_request_t request;
+        request.next = closers.load ();
+        while (!closers.compare_exchange_weak (request.next, &request)) {
+        }
+        if (!request.next) {
+            destroy (request);
+            auto *peer = closers.exchange (nullptr);
+            while (peer != &request) {
+                auto *next = peer->next;
+                peer->result = request.result;
+                peer->error = request.error;
+                // The peer can leave its stack frame as soon as it sees done.
+                peer->done = true;
+                peer = next;
+            }
+        } else {
+            while (!request.done.load ())
+                yield_for_close ();
+        }
+        detail::throw_if_failed<close_error_t> (request.result, request.error);
     }
 
     void release_all () noexcept

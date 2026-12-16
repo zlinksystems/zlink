@@ -16,6 +16,7 @@
 #include <thread>
 #include <stdexcept>
 #include <algorithm>
+#include <utility>
 #include <unistd.h>
 
 namespace
@@ -51,6 +52,16 @@ static std::atomic_bool pause_wait{};
 static std::function<void ()> before_add, after_add, before_destroy, before_wait, after_remove;
 static std::function<void ()> after_size, before_socket_close;
 static bool skip_receive = false;
+
+// Observe the first yield of a specific caller while its peer is held in a hook.
+static thread_local test_signal_t *on_yield;
+extern "C" int __real_sched_yield ();
+extern "C" int __wrap_sched_yield ()
+{
+    if (auto *signal = std::exchange (on_yield, nullptr))
+        signal->signal ();
+    return __real_sched_yield ();
+}
 
 static thread_local int transfers, releases;
 extern "C" void __real__ZN5zlink6detail18completion_owner_t18transfer_to_publicEPKv (
@@ -173,13 +184,18 @@ void test_close_before_native_call (bool waiting)
     // Keep the size observation strictly before wait enters Core. The
     // active-wait test separately requires a real native Busy result.
     test_signal_t probed, finished;
+    const auto observer = std::this_thread::get_id ();
     if (waiting)
         after_size = [&] {
-            probed.signal ();
-            finished.await ();
+            if (std::this_thread::get_id () != observer) {
+                probed.signal ();
+                finished.await ();
+            }
         };
     std::atomic_bool returned{};
     std::thread closer ([&] {
+        if (!waiting)
+            on_yield = &probed;
         try {
             poller.close ();
         }
@@ -190,16 +206,10 @@ void test_close_before_native_call (bool waiting)
         }
         returned = true;
     });
-    const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
-    while (poller.valid () && !returned) {
-        CHECK (std::chrono::steady_clock::now () < deadline);
-        std::this_thread::yield ();
-    }
-    if (waiting)
-        probed.await ();
+    probed.await ();
     CHECK (!returned && destroys == before);
-    CHECK (
-      has_config_result ([&] { (void) poller.size (); }, zlink::config_result_t::invalid_handle));
+    const int prior_sizes = native_sizes;
+    CHECK (poller.valid () && poller.size () == 0 && native_sizes == prior_sizes + 1);
     proceed.set_value ();
     first.join ();
     if (second.joinable ())
@@ -223,17 +233,70 @@ void test_close_before_native_call (bool waiting)
     close (fd[1]);
 }
 
+void check_overlapping_close (zlink::poller_t &poller, int fd, bool busy)
+{
+    const int before = destroys;
+    test_signal_t entered, resume, adding, sizing, joining;
+    before_destroy = [&] {
+        CHECK (destroys == before + 1);
+        entered.signal ();
+        resume.await ();
+    };
+    const auto close_poller = [&] {
+        try {
+            poller.close ();
+            CHECK (!busy);
+        }
+        catch (const zlink::close_error_t &error) {
+            CHECK (busy && error.result () == zlink::close_result_t::busy
+                   && error.internal_errno () == EBUSY);
+        }
+    };
+    std::thread first (close_poller);
+    entered.await ();
+    const int adds = native_adds, sizes = native_sizes;
+    const auto expected =
+      busy ? zlink::config_result_t::busy : zlink::config_result_t::invalid_handle;
+    std::thread add ([&] {
+        on_yield = &adding;
+        CHECK (has_config_result ([&] { poller.add_fd (fd, zlink::poll_event_flag_t::pollin, 0); },
+                                  expected));
+        CHECK (!on_yield);
+    });
+    std::thread size ([&] {
+        on_yield = &sizing;
+        CHECK (has_config_result ([&] { (void) poller.size (); }, expected));
+        CHECK (!on_yield);
+    });
+    std::thread second ([&] {
+        on_yield = &joining;
+        close_poller ();
+        CHECK (!on_yield);
+    });
+    adding.await ();
+    sizing.await ();
+    joining.await ();
+    CHECK (native_adds == adds && native_sizes == sizes && destroys == before + 1);
+    resume.signal ();
+    first.join ();
+    second.join ();
+    add.join ();
+    size.join ();
+    before_destroy = {};
+    CHECK (poller.valid () == busy && destroys == before + 1);
+    CHECK (native_adds == adds + busy && native_sizes == sizes + busy);
+    std::printf ("overlap: close x2=%s destroys=1 native add=%d size=%d\n", busy ? "Busy" : "OK",
+                 native_adds - adds, native_sizes - sizes);
+}
+
 void test_double_close ()
 {
     zlink::poller_t poller;
-    const int before = destroys;
-    before_destroy = [&] {
-        CHECK (destroys == before + 1);
-        poller.close ();
-    };
-    poller.close ();
-    before_destroy = {};
-    CHECK (!poller.valid () && destroys == before + 1);
+    int fd[2];
+    CHECK (pipe (fd) == 0);
+    check_overlapping_close (poller, fd[0], false);
+    close (fd[0]);
+    close (fd[1]);
 }
 
 void test_claim_on_registry_retry (bool modify)
@@ -552,7 +615,7 @@ void test_blocking_request_after_detach ()
     std::puts ("blocking request: reply consumed before the detached snapshot was released");
 }
 
-void test_active_wait_uses_core_busy ()
+void test_active_wait_uses_core_busy (bool replace_wait = false)
 {
     zlink::poller_t poller;
     int fds[2];
@@ -577,7 +640,8 @@ void test_active_wait_uses_core_busy ()
     bool modify_busy = false;
     bool remove_busy = false;
     bool wait_busy = false;
-    if (core_busy) {
+    if (core_busy && !replace_wait) {
+        check_overlapping_close (poller, other[0], true);
         const int before = destroys;
         try {
             poller.close ();
@@ -603,12 +667,47 @@ void test_active_wait_uses_core_busy ()
           },
           zlink::config_result_t::busy);
     }
+    // A Busy probe must still refer to the same call when close claims the handle.
+    const int before = destroys;
+    test_signal_t probed, resume_probe, retired, adding, resume_add;
+    std::thread closer;
+    if (replace_wait) {
+        CHECK (core_busy);
+        after_size = [&, first = true] () mutable {
+            if (std::exchange (first, false)) {
+                probed.signal ();
+                resume_probe.await ();
+                on_yield = &retired;
+            }
+        };
+        closer = std::thread ([&] { poller.close (); });
+        probed.await ();
+    }
     const char wake = 1;
     CHECK (write (fds[1], &wake, 1) == 1);
     waiter.join ();
-    CHECK (core_busy && add_busy && modify_busy && remove_busy && wait_busy);
-    CHECK (poller.size () == 1);
-    CHECK (poller.remove_fd (fds[0]));
+    if (replace_wait) {
+        before_add = [&] {
+            adding.signal ();
+            resume_add.await ();
+            CHECK (destroys == before);
+        };
+        std::thread add ([&] { poller.add_fd (other[0], zlink::poll_event_flag_t::pollin, 1); });
+        adding.await ();
+        resume_probe.signal ();
+        retired.await ();
+        CHECK (destroys == before);
+        resume_add.signal ();
+        add.join ();
+        closer.join ();
+        before_add = after_size = {};
+        CHECK (!poller.valid () && destroys == before + 1);
+        std::puts ("replacement: destroy waited for the new add after a stale Busy probe");
+    } else {
+        CHECK (core_busy && add_busy && modify_busy && remove_busy && wait_busy);
+        CHECK (poller.size () == 1);
+        CHECK (poller.remove_fd (fds[0]));
+    }
     close (fds[0]);
     close (fds[1]);
     close (other[0]);
@@ -1129,6 +1228,8 @@ int main (int argc_, char **argv_)
         test_concurrent_registration ();
         test_active_wait_uses_core_busy ();
     }
+    if (argc_ == 1 || std::strcmp (argv_[1], "replace-wait") == 0)
+        test_active_wait_uses_core_busy (true);
     if (argc_ == 1 || std::strcmp (argv_[1], "projection") == 0)
         test_wait_uses_error_out ();
 }

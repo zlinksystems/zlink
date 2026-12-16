@@ -120,7 +120,7 @@ int main ()
 
     const auto poller_file = cpp_root / "src" / "Runtime" / "Eventing" / "poller.cpp";
     // Permit one yield in poller_t::impl::close, where native calls retire.
-    const std::string close_signature = "    void close ()";
+    const std::string close_signature = "    static void yield_for_close ()";
     const std::string close_yield = "std::this_thread::yield ()";
     for (const auto &file : files) {
         const auto path = file.generic_string ();
