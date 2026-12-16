@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -45,7 +44,7 @@ func connectSockets(cfg benchmarkConfig, binder, connector singleSocket, binderR
 		if index < len(activity) {
 			socket = activity[index]
 		}
-		perfcommon.Must(waitReady(monitor, socket))
+		perfcommon.Must(perfcommon.WaitReady(monitor, socket, 1, time.Now().Add(perfcommon.SingleReadyTimeout())))
 	}
 
 	connectorRole := "sender"
@@ -75,51 +74,6 @@ func (cfg benchmarkConfig) checkHWM(snd, rcv uint64) error {
 		return fmt.Errorf("socket HWM readback: SNDHWM=%d RCVHWM=%d, want SNDHWM=%d RCVHWM=%d", snd, rcv, wantSnd, wantRcv)
 	}
 	return nil
-}
-
-// Each side has a separate deadline. Poll the corresponding routed
-// socket with its monitor to let Core process connection commands.
-func waitReady(monitor *zlink.SocketMonitor, activity zlink.SocketTarget) error {
-	deadline := time.Now().Add(perfcommon.SingleReadyTimeout())
-	poller, err := zlink.NewPoller()
-	if err != nil {
-		return err
-	}
-	defer poller.Close()
-	if err := poller.AddMonitor(monitor, zlink.PollIn, 0); err != nil {
-		return err
-	}
-	if activity != nil {
-		if err := poller.AddSocket(activity, zlink.PollIn, 1); err != nil {
-			return err
-		}
-	}
-	var events [1]zlink.PollEvent
-	for time.Now().Before(deadline) {
-		event, err := perfcommon.WaitPollerOne(poller, events[:], max(time.Millisecond, time.Until(deadline)))
-		if err != nil {
-			if perfcommon.IsTransient(err) {
-				continue
-			}
-			return err
-		}
-		if event == nil || event.Slot != 0 {
-			continue
-		}
-		info, err := monitor.Recv(zlink.RecvFlagsDontWait)
-		if err != nil && !isNoData(err) {
-			return err
-		}
-		if info != nil && info.IsConnectionReady() {
-			return nil
-		}
-	}
-	return fmt.Errorf("connection did not become ready")
-}
-
-func isNoData(err error) bool {
-	var recvErr *zlink.RecvError
-	return errors.As(err, &recvErr) && recvErr.Result == zlink.RecvNoData
 }
 
 func requireReceived(ok bool, err error) {

@@ -38,18 +38,13 @@ func runMultiStreamServer(cfg multiConfig) {
 	perfcommon.Must(perfcommon.ConfigureTLSServer(server, cfg.transport))
 	perfcommon.ApplyMultiHWM(server, cfg.pattern)
 	perfcommon.ApplyMultiBenchmarkSocketOptions(server, cfg.transport)
-	monitor := perfcommon.OpenMonitor(server)
+	monitor := perfcommon.OpenMultiMonitor(server)
 	endpoint := perfcommon.BindAndResolveEndpoint(server, cfg.transport, "perf-multi-stream")
 	stopSender, senderErrors := startMultiStreamEchoServer(server)
 	control := newMultiStreamControl(os.Stdin, cfg.msgSize)
 	flushControlLine("READY,%s", endpoint)
 	perfcommon.Must(control.waitForStart(perfcommon.MultiReadyTimeout()))
-	perfcommon.Must(perfcommon.WaitUntilReady(perfcommon.ReadyConfig{
-		Monitor:   monitor,
-		MinEvents: multiStreamExpectedClients(cfg),
-		Timeout:   perfcommon.MultiReadyTimeout(),
-		Name:      "multi stream server connections",
-	}))
+	perfcommon.Must(perfcommon.WaitReady(monitor, nil, multiStreamExpectedClients(cfg), time.Now().Add(perfcommon.MultiReadyTimeout())))
 	perfcommon.ApplyMultiHWM(server, cfg.pattern)
 	perfcommon.Must(ctx.RecalculateAutoHwm())
 	perfcommon.PrintMultiSocketAutoHWMDetail(

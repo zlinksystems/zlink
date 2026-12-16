@@ -214,7 +214,7 @@ func runMultiPubSubClient(cfg multiConfig, endpoint string) perfcommon.Result {
 		perfcommon.Must(perfcommon.ConfigureTLSClient(sub, cfg.transport))
 		perfcommon.ApplyMultiHWM(sub, cfg.pattern)
 		perfcommon.ApplyMultiBenchmarkSocketOptions(sub, cfg.transport)
-		subMon := perfcommon.OpenMonitor(sub)
+		subMon := perfcommon.OpenMultiMonitor(sub)
 		if err := sub.SetSubscription(""); err != nil {
 			perfcommon.Must(fmt.Errorf("multi pubsub subscribe[%d]: %w", i, err))
 		}
@@ -223,8 +223,9 @@ func runMultiPubSubClient(cfg multiConfig, endpoint string) perfcommon.Result {
 		}
 		monitors = append(monitors, subMon)
 	}
+	readyDeadline := time.Now().Add(perfcommon.MultiReadyTimeout())
 	for _, monitor := range monitors {
-		perfcommon.WaitConnectedWithTimeout(perfcommon.MultiReadyTimeout(), monitor)
+		perfcommon.Must(perfcommon.WaitReady(monitor, nil, 1, readyDeadline))
 	}
 	// PERF_MULTI_TEST_POLICY § 1.6: recalculate after target connections ready.
 	perfcommon.Must(ctx.RecalculateAutoHwm())

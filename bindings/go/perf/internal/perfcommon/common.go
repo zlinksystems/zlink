@@ -558,11 +558,19 @@ func UniqueEndpoint(transport, prefix string) string {
 }
 
 func OpenMonitor(socket zlink.SocketTarget) *zlink.SocketMonitor {
+	return openMonitor(socket, zlink.MonitorEventConnectionReady)
+}
+
+func OpenMultiMonitor(socket zlink.SocketTarget) *zlink.SocketMonitor {
+	return openMonitor(socket, zlink.MonitorEventConnectionReady|zlink.MonitorEventBindFailed|zlink.MonitorEventAcceptFailed|zlink.MonitorEventCloseFailed|zlink.MonitorEventHandshakeFailedNoDetail|zlink.MonitorEventHandshakeFailedProtocol|zlink.MonitorEventHandshakeFailedAuth)
+}
+
+func openMonitor(socket zlink.SocketTarget, events zlink.MonitorEventMask) *zlink.SocketMonitor {
 	hwmBytes, err := monitorHwmBytesFromEnv()
 	Must(err)
 	mon, err := zlink.OpenSocketMonitor(
 		socket,
-		zlink.MonitorEventConnectionReady,
+		events,
 		zlink.MonitorHwmBytes(hwmBytes),
 	)
 	Must(err)

@@ -163,7 +163,7 @@ func runMultiDealerRouterReqRepClient(cfg multiConfig, endpoint string) {
 		}
 		perfcommon.ApplyMultiHWM(socket, cfg.pattern)
 		perfcommon.ApplyMultiBenchmarkSocketOptions(socket, cfg.transport)
-		monitor := perfcommon.OpenMonitor(socket)
+		monitor := perfcommon.OpenMultiMonitor(socket)
 		if err := perfcommon.ConfigureTLSClient(socket, cfg.transport); err != nil {
 			perfcommon.Must(fmt.Errorf("multi reqrep configure dealer[%d]: %w", i, err))
 		}
@@ -189,7 +189,7 @@ func runMultiRouterRouterReqRepClient(cfg multiConfig, endpoint string) {
 		perfcommon.Must(socketErr)
 		perfcommon.ApplyMultiHWM(socket, cfg.pattern)
 		perfcommon.ApplyMultiBenchmarkSocketOptions(socket, cfg.transport)
-		monitor := perfcommon.OpenMonitor(socket)
+		monitor := perfcommon.OpenMultiMonitor(socket)
 		perfcommon.Must(perfcommon.ConfigureTLSClient(socket, cfg.transport))
 		perfcommon.Must(socket.SetRoutingID(zlink.NewRoutingID([]byte(fmt.Sprintf("client_%d", i)))))
 
@@ -219,8 +219,9 @@ func runMultiReqRepClients(cfg multiConfig, clientCtx *zlink.Context, clients []
 			}
 		}
 	}()
+	readyDeadline := time.Now().Add(perfcommon.MultiReadyTimeout())
 	for i := range clients {
-		perfcommon.WaitConnectedWithTimeout(perfcommon.MultiReadyTimeout(), clients[i].monitor)
+		perfcommon.Must(perfcommon.WaitReady(clients[i].monitor, nil, 1, readyDeadline))
 	}
 	// PERF_MULTI_TEST_POLICY § 1.6: recalculate after target connections ready.
 	if err := clientCtx.RecalculateAutoHwm(); err != nil {

@@ -119,17 +119,18 @@ func runMultiDealerDealerClient(cfg multiConfig, endpoint string) {
 	for i := 0; i < cfg.clients; i++ {
 		client, err := clientCtx.DealerSocket()
 		perfcommon.Must(err)
-		clientMon := perfcommon.OpenMonitor(client)
+		clientMon := perfcommon.OpenMultiMonitor(client)
 		perfcommon.Must(perfcommon.ConfigureTLSClient(client, cfg.transport))
 		perfcommon.ApplyMultiHWM(client, cfg.pattern)
 		perfcommon.ApplyMultiBenchmarkSocketOptions(client, cfg.transport)
-		rid := zlink.NewRoutingID([]byte(fmt.Sprintf("dealer-%06d", i)))
+		rid := zlink.NewRoutingID([]byte(fmt.Sprintf("client_%d", i)))
 		perfcommon.Must(client.SetRoutingID(rid))
 		perfcommon.Must(client.Connect(endpoint))
 		clients = append(clients, dealerDealerClient{socket: client, mon: clientMon})
 	}
+	readyDeadline := time.Now().Add(perfcommon.MultiReadyTimeout())
 	for _, client := range clients {
-		perfcommon.WaitConnectedWithTimeout(perfcommon.MultiReadyTimeout(), client.mon)
+		perfcommon.Must(perfcommon.WaitReady(client.mon, nil, 1, readyDeadline))
 	}
 	// PERF_MULTI_TEST_POLICY § 1.6: connection count feeds the plan, so
 	// recalculate once every target connection is ready.

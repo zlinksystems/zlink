@@ -134,18 +134,19 @@ func runMultiRouterRouterClientRole(cfg multiConfig, endpoint string) perfcommon
 	for i := 0; i < cfg.clients; i++ {
 		client, socketErr := clientCtx.RouterSocket()
 		perfcommon.Must(socketErr)
-		clientMon := perfcommon.OpenMonitor(client)
+		clientMon := perfcommon.OpenMultiMonitor(client)
 		perfcommon.Must(perfcommon.ConfigureTLSClient(client, cfg.transport))
 		perfcommon.ApplyMultiHWM(client, cfg.pattern)
 		perfcommon.ApplyMultiBenchmarkSocketOptions(client, cfg.transport)
-		clientID := zlink.NewRoutingID([]byte(fmt.Sprintf("router-%06d", i)))
+		clientID := zlink.NewRoutingID([]byte(fmt.Sprintf("client_%d", i)))
 		perfcommon.Must(client.SetRoutingID(clientID))
 		perfcommon.Must(client.SetConnectRoutingID(serverID))
 		perfcommon.Must(client.Connect(endpoint))
 		clients = append(clients, multiRouterClient{socket: client, monitor: clientMon})
 	}
+	readyDeadline := time.Now().Add(perfcommon.MultiReadyTimeout())
 	for _, client := range clients {
-		perfcommon.WaitConnectedWithTimeout(perfcommon.MultiReadyTimeout(), client.monitor)
+		perfcommon.Must(perfcommon.WaitReady(client.monitor, nil, 1, readyDeadline))
 	}
 	// PERF_MULTI_TEST_POLICY § 1.6: recalculate after target connections ready.
 	perfcommon.Must(clientCtx.RecalculateAutoHwm())
