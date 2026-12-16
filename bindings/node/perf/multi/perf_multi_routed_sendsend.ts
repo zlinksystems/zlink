@@ -44,8 +44,7 @@ const {
   pollEventHas,
   recvNoWaitInto,
   sendRouted,
-  waitForConnectionReady,
-  waitForConnectionReadyCount,
+  connectClients,
   waitPollerOne
 } = require('./perf_multi_runtime');
 
@@ -353,8 +352,8 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
       replies.push(new zlink.Received());
     }
 
+    await connectClients(sockets, options.endpoint);
     for (let i = 0; i < sockets.length; i += 1) {
-      await waitForConnectionReady(sockets[i], () => sockets[i].connect(options.endpoint));
       poller.add(sockets[i], pollEvents(POLLIN | POLLCOMPLETION), i);
     }
     ctx.recalculateAutoHwm();
@@ -514,7 +513,6 @@ async function runRoutedSendSendServer({ options, pattern, family }) {
     emitMultiSocketHwmDetail(router, 'endpoint', options.transport, options.msgSize);
     poller.add(router, pollEvents(POLLIN | POLLCOMPLETION), 0);
     pollBuffer = zlink.createPollEvents(1);
-    const readyBarrier = waitForConnectionReadyCount(router, options.clients);
     console.log(`READY,${options.endpoint}`);
 
     // PERF_POLICY.md:469-471 - the C send/send echo relay server has only a
@@ -528,7 +526,6 @@ async function runRoutedSendSendServer({ options, pattern, family }) {
       }
     });
 
-    await readyBarrier;
     while (!stopController.signal.aborted) {
       // Pending public admission stages and stdin both run on this event loop.
       // A zero-time readiness probe followed by setImmediate keeps those

@@ -31,7 +31,7 @@ const {
   pollEvents,
   pollEventHas,
   measurementPayload,
-  waitForConnectionReady
+  connectClients
 } = require('./perf_multi_runtime');
 const monotonicNs = () => process.hrtime.bigint();
 
@@ -64,10 +64,10 @@ async function main() {
       applySocketPolicy(sub);
       configureTlsClient(sub, options.transport);
       sub.setSubscription('');
-      await waitForConnectionReady(sub, () => sub.connect(options.endpoint));
       subs.push(sub);
       receivedBySub.push(new zlink.TopicMessage());
     }
+    await connectClients(subs, options.endpoint);
     ctx.recalculateAutoHwm();
     for (const sub of subs) {
       emitMultiSocketHwmDetail(sub, 'endpoint', options.transport, options.msgSize);

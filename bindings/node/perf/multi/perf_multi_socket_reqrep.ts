@@ -23,7 +23,7 @@ const {
   emitMultiSocketHwmDetail,
   pollEvents,
   waitPollerOne,
-  waitForConnectionReady
+  connectClients
 } = require('./perf_multi_runtime');
 const {
   MULTI_DRAIN_LIMIT_NS,
@@ -74,8 +74,8 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
       socket.setRoutingId(zlink.RoutingId.from(Buffer.from(`CLIENT-${i}`, 'ascii')));
       if (routerClient) socket.options.setConnectRoutingId(serverRoutingId);
       sockets.push(socket);
-      await waitForConnectionReady(socket, () => socket.connect(options.endpoint));
     }
+    await connectClients(sockets, options.endpoint);
     ctx.recalculateAutoHwm();
     for (const socket of sockets) {
       emitMultiSocketHwmDetail(socket, 'endpoint', options.transport, options.msgSize);

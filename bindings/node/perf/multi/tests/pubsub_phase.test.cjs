@@ -155,7 +155,7 @@ async function runPubsubClient(scenario) {
     pollEvents: () => 1,
     pollEventHas: () => true,
     measurementPayload: ([part]) => part,
-    waitForConnectionReady: async () => {}
+    connectClients: async () => {}
   };
   const fakeProcess = {
     argv: ['node', clientPath, '--msg-size', '64', '--duration', '1'],

@@ -124,7 +124,7 @@ test('DEALER_DEALER keeps its sender open through PHASE_COMPLETE', { timeout: 2_
         }
         return ok;
       },
-      waitForConnectionReady: async () => {},
+      connectClients: async () => {},
       waitPollerOne() {}
     }
   };
@@ -298,7 +298,7 @@ test('SENDSEND submits due sends in the receive turn after 64 paced replies', as
       measurementPayload: (parts) => parts[0],
       pollEvents() {},
       pollEventHas: () => true,
-      waitForConnectionReady: async () => {},
+      connectClients: async () => {},
       sendRouted(_socket, [payload]) {
         if (pacedReplies > 0) sendsAtBoundary.push(pacedReplies);
         replies.push(Buffer.from(payload));
@@ -416,7 +416,7 @@ async function checkReqRepTurns(transport, msgSize, turnLimit) {
         applySocketPolicy() {},
         emitMultiSocketHwmDetail() {},
         pollEvents() {},
-        waitForConnectionReady: async () => {},
+        connectClients: async () => {},
         waitPollerOne(_poller, _events, waitMs) {
           if (activeSendsPerPoll.length * turnLimit < options.clients) {
             activeSendsPerPoll.push(activeSends);
@@ -551,7 +551,6 @@ async function checkDealerDealerReceiveWindow(drainTimeout) {
         emitMultiSocketHwmDetail() {},
         measurementPayload: (parts) => parts[0],
         pollEvents() {},
-        waitForConnectionReadyCount: async () => {},
         waitPollerOne(_poller, _events, waitMs) {
           assert.ok(drainTimeout && phase === PHASE_LATENCY, 'unexpected receive poll');
           pacedDrainPolls += 1;

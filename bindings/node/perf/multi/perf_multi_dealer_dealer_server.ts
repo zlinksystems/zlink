@@ -20,8 +20,7 @@ const {
   emitMultiSocketHwmDetail,
   measurementPayload,
   pollEvents,
-  waitPollerOne,
-  waitForConnectionReadyCount
+  waitPollerOne
 } = require('./perf_multi_runtime');
 const { isStopTokenParts } = require('../perf_stop_token');
 const {
@@ -92,7 +91,6 @@ async function main() {
     ctx.recalculateAutoHwm();
     poller.add(server, pollEvents(POLLIN), 0);
     pollBuffer = zlink.createPollEvents(1);
-    const readyBarrier = waitForConnectionReadyCount(server, options.clients);
     console.log(`READY,${options.endpoint}`);
 
     rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -104,7 +102,6 @@ async function main() {
         continue;
       }
 
-      await readyBarrier;
       const runId = createRunId();
       const window = { server, poller, pollBuffer, received, options, runId };
       const activeDrainSeconds = options.msgSize >= LARGE_MESSAGE_BYTES

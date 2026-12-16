@@ -226,47 +226,42 @@ async function waitForConnectionReadyCount(
   connectFn = null,
   timeoutMs = integerEnvPair('PERF_MULTI_CONNECT_READY_TIMEOUT_MS', 'PERF_CONNECT_READY_TIMEOUT_MS', 10000)
 ) {
-  const monitor = socket.monitorOpen(
-    [MonitorEventType.ConnectionReady],
-    BigInt(resolveMultiMonitorHwm())
-  );
+  return waitForReady([socket], expectedCount, connectFn, timeoutMs);
+}
+
+async function connectClients(sockets, endpoint) {
+  const timeoutMs = integerEnvPair('PERF_MULTI_CONNECT_READY_TIMEOUT_MS', 'PERF_CONNECT_READY_TIMEOUT_MS', 10000);
+  return waitForReady(sockets, 1, socket => socket.connect(endpoint), timeoutMs);
+}
+
+async function waitForReady(sockets, expectedCount, connect, timeoutMs) {
+  const monitors = [];
   try {
-    if (typeof connectFn === 'function') {
-      await connectFn();
+    for (const socket of sockets) {
+      monitors.push(socket.monitorOpen(
+        [MonitorEventType.ConnectionReady], BigInt(resolveMultiMonitorHwm())
+      ));
+      connect?.(socket);
     }
-    const targetCount = Math.max(1, Math.trunc(expectedCount || 1));
-    let readyCount = 0;
     const deadline = monotonicMs() + timeoutMs;
-    while (monotonicMs() < deadline) {
-      let drained = false;
-      try {
-        while (true) {
-          const event = monitor.recv(RecvFlags.DontWait);
-          if (!event) {
-            break;
-          }
-          drained = true;
-          if (event.event === MonitorEventType.ConnectionReady) {
-            readyCount = Number(event.value);
-            if (readyCount >= targetCount) {
-              return;
-            }
-          }
+    for (const monitor of monitors) {
+      let readyCount = 0;
+      while (readyCount < expectedCount) {
+        if (monotonicMs() >= deadline) {
+          throw new Error(`connection ready timeout after ${timeoutMs}ms (${readyCount}/${expectedCount})`);
         }
-      } catch (error) {
-        if (!(error instanceof zlink.RecvError && error.result === RecvResult.NoData)) {
-          throw error;
+        let event;
+        try {
+          event = monitor.recv(RecvFlags.DontWait);
+        } catch (error) {
+          if (!(error instanceof zlink.RecvError && error.result === RecvResult.NoData)) throw error;
         }
-      }
-      if (!drained) {
-        await sleepMs(1);
+        if (!event) await sleepMs(1);
+        else if (event.event === MonitorEventType.ConnectionReady) readyCount = Number(event.value);
       }
     }
-    throw new Error(
-      `connection ready timeout after ${timeoutMs}ms (${readyCount}/${targetCount})`
-    );
   } finally {
-    monitor.close();
+    for (const monitor of monitors) monitor.close();
   }
 }
 
@@ -356,6 +351,7 @@ module.exports = {
   appendMeasurement,
   measurementParts,
   measurementPayload,
+  connectClients,
   waitForRunnerStart,
   waitForConnectionReadyCount,
   waitForConnectionReady

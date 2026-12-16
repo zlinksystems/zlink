@@ -21,7 +21,7 @@ const {
   measurementParts,
   pollEvents,
   sendRouted,
-  waitForConnectionReady,
+  connectClients,
   waitPollerOne
 } = require('./perf_multi_runtime');
 const { STOP_TOKEN_BYTES } = require('../perf_stop_token');
@@ -158,10 +158,9 @@ async function main() {
       configureTlsClient(dealer, options.transport);
       dealers.push(dealer);
     }
+    await connectClients(dealers, options.endpoint);
     for (let i = 0; i < dealers.length; i += 1) {
-      const dealer = dealers[i];
-      await waitForConnectionReady(dealer, () => dealer.connect(options.endpoint));
-      poller.add(dealer, pollEvents(POLLCOMPLETION), i);
+      poller.add(dealers[i], pollEvents(POLLCOMPLETION), i);
     }
     ctx.recalculateAutoHwm();
     for (const dealer of dealers) {
