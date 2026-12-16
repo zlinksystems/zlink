@@ -438,6 +438,47 @@ test(
   }
 );
 
+test('Host discovery does not submit another page after a late Shutdown scan', { timeout: 5000 }, async (t) => {
+  const scanEntered = deferred();
+  const releaseScan = deferred();
+  const scanReturned = deferred();
+  let polling = false;
+  let scanSignal;
+  const pages = [];
+  const { host, callbacks } = createPollingHost(t, {
+    scan(request, signal) {
+      if (!polling || request.prefix !== 'mesh-node\0play\0') return undefined;
+      pages.push(request.cursor?.value);
+      if (scanSignal !== undefined) return undefined;
+      scanSignal = signal;
+      scanEntered.resolve();
+      return releaseScan.promise.then(() => {
+        scanReturned.resolve();
+        return { kind: 'page', value: { items: [], storeNow: new Date(), nextCursor: { value: 'late-page' } } };
+      });
+    }
+  });
+  await host.start();
+  polling = true;
+  t.mock.timers.tick(1000);
+  await scanEntered.promise;
+  const shutdown = host.shutdown({ deadlineMs: 100 });
+  try {
+    t.mock.timers.tick(100);
+    await shutdown;
+    assert.equal(scanSignal.aborted, true);
+    const callbackCount = callbacks.length;
+    releaseScan.resolve();
+    await scanReturned.promise;
+    await nextEventLoopTurn();
+    assert.deepEqual(pages, [undefined]);
+    assert.equal(callbacks.length, callbackCount);
+  } finally {
+    releaseScan.resolve();
+    await shutdown;
+  }
+});
+
 for (const emptyFirstPage of [true, false]) {
   test(`Actor discovery consumes continuation after ${emptyFirstPage ? 'empty page' : 'candidate and preserves Store failure'}`, async () => {
     const provider = new framework.ZLinkInMemoryProviderLocationStore();

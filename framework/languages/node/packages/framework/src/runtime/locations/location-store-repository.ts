@@ -2662,6 +2662,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     page: ZLinkPageRequest = {},
     signal?: AbortSignal
   ): Promise<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> {
+    signal?.throwIfAborted();
     const result = await this.provider.scan(
       {
         prefix: meshPrefix(meshName),
@@ -2673,6 +2674,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       },
       signal
     );
+    signal?.throwIfAborted();
     if (result.kind === 'expired') {
       throw new Error('Location Store scan snapshot expired.');
     }
