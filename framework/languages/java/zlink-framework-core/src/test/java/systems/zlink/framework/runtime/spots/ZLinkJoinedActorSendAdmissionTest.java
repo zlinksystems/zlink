@@ -336,7 +336,8 @@ final class ZLinkJoinedActorSendAdmissionTest {
 
     @Test
     void sendWithoutHandlerIsAdmittedAndReportedWithoutPoisoningActor() throws Exception {
-        var options = options("send-missing-handler", null, null, null, true);
+        String sourcePrefix = "send-missing-handler";
+        var options = options(sourcePrefix, null, null, null, true);
         var dropped = new CompletableFuture<String>();
         var logger =
                 Logger.getLogger(
@@ -349,6 +350,7 @@ final class ZLinkJoinedActorSendAdmissionTest {
                         String line = record.getMessage();
                         if (line != null
                                 && line.contains(" event_id=zlink.dispatch_error ")
+                                && line.contains(" source_rid=" + sourcePrefix + "-")
                                 && line.contains(" packet=Unhandled ")
                                 && line.contains(" actor=" + PLAYER + " ")) {
                             dropped.complete(line);

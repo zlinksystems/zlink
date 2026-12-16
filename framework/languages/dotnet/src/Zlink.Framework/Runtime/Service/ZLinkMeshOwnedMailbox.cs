@@ -236,7 +236,7 @@ internal sealed class ZLinkMeshQueuedRecord : IDisposable
         _payloadOwner = payloadOwner;
         _pendingBytes = ComputePendingBytes(
             _payloadBytes,
-            (ulong)(record.ApplicationMetadata?.Length ?? 0)
+            (ulong)(record.ApplicationMetadata?.CalculateSize() ?? 0)
         );
     }
 

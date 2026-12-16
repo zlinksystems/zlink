@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include <map>
+
 #include <zlink/framework/contracts/dispatch/task.hpp>
 #include <zlink/framework/contracts/streams/stream.hpp>
 #include <atomic>
@@ -30,6 +32,17 @@ namespace zlink::framework
 struct location_owner_token_t;
 struct mesh_node_descriptor_t;
 } // namespace zlink::framework
+
+namespace zlink::framework::runtime::protocol
+{
+struct service_control_record_t;
+}
+
+namespace zlink::framework::service::v1
+{
+class BoundSessionSend;
+class ServiceRecord;
+}
 
 namespace zlink::framework::runtime::mesh
 {
@@ -79,9 +92,8 @@ class service_mailbox_application_t
   public:
     struct bound_session_push_t
     {
-        protocol::bound_session_send_t head;
         detail::stream_header_t header;
-        // The offset survives moving a record whose wire message stores inline bytes.
+        // Offsets survive moves of the received message.
         std::size_t payload_offset;
         std::size_t payload_size;
     };
@@ -95,6 +107,7 @@ class service_mailbox_application_t
     {
         _original.emplace<bound_session_push_t> (std::move (push));
     }
+
     service_mailbox_application_t () = default;
     service_mailbox_application_t (host::local_application_dispatch_t &&original) :
         _original (std::move (original))
@@ -189,10 +202,21 @@ class service_mailbox_reply_target_t
     std::vector<std::uint8_t> source_routing_id;
     std::optional<std::uint64_t> correlation;
 
+    std::optional<protocol::service_command_t> request_command;
+
   private:
     std::optional<zlink::routing_id_t> _routing_id;
     std::optional<zlink::reply_token_t> _token;
     std::uint64_t _route_generation;
+};
+
+struct service_application_route_t
+{
+    std::variant<protocol::spot_message_header_t, protocol::actor_message_header_t> route;
+    std::string packet_name;
+    std::string content_type;
+
+    static service_application_route_t read (const service::v1::ServiceRecord &record);
 };
 
 struct service_mailbox_record_t
@@ -211,6 +235,14 @@ struct service_mailbox_record_t
     // Admission moves with the original until its handler or terminal takes it.
     std::optional<application_job_queue_t::permit_t> application_permit;
     service_mailbox_application_t application;
+    std::unique_ptr<protocol::relocation_control_t> relocation_control;
+    mutable std::unique_ptr<protocol::instance_spot_service_record_t> instance_spot;
+    std::unique_ptr<protocol::actor_join_service_record_t> actor_join;
+    mutable std::shared_ptr<const protocol::service_control_record_t> service_control;
+    std::string service_channel;
+    std::string multicast_topic;
+    mutable std::shared_ptr<const service_application_route_t> application_route;
+    std::shared_ptr<const std::map<std::string, std::string>> service_metadata;
     messaging::envelope_header_t envelope_header{.content_type = {}};
     service_mailbox_settlement_t transferred;
     // Read once by the publication owner before the mailbox accepts the record.
@@ -264,8 +296,7 @@ struct service_mailbox_record_t
         return record;
     }
     const std::vector<zlink::message_t> &parts () const { return _received.parts (); }
-    // capture_flow follows the dispatch flow-tracing setting so a sender's flow id is kept.
-    bool decode_bound_session_push (std::uint64_t admitted_generation, bool capture_flow);
+    bool decode_bound_session_push (const service::v1::BoundSessionSend &send, bool capture_flow);
     std::pair<detail::stream_header_t, zlink::message_t> take_bound_session_frame ();
     // The service prefix stays immutable between whole-parts replacements.
     std::span<zlink::message_t> body_parts ()
@@ -277,17 +308,14 @@ struct service_mailbox_record_t
     void replace_parts (std::vector<zlink::message_t> parts)
     {
         _received.parts () = std::move (parts);
+        service_control.reset ();
+        application_route.reset ();
         _service_header.reset ();
         _application_kind.reset ();
         if (application.bound_session_push ())
             application.reset ();
     }
-    std::vector<zlink::message_t> take_parts ()
-    {
-        auto parts = std::move (_received.parts ());
-        replace_parts ({});
-        return parts;
-    }
+    std::vector<zlink::message_t> take_parts () { return std::exchange (_received.parts (), {}); }
     const std::optional<zlink::routing_id_t> &routing_id () const noexcept
     {
         return _received.routing_id ();
@@ -303,8 +331,14 @@ struct service_mailbox_record_t
     }
     const protocol::service_wire_header_t &service_header () const;
     std::optional<host::record_kind_t> application_kind () const;
+    std::optional<protocol::service_command_t> classified_command () const noexcept
+    {
+        return _service_header ? std::optional{_service_header->kind} : std::nullopt;
+    }
 
     std::shared_ptr<const service_mailbox_reply_target_t> reply_source () const;
+
+    void classify (protocol::service_wire_header_t header) const;
 
   private:
     zlink::received_t _received;
@@ -324,6 +358,7 @@ class service_mailbox_reply_view_t
     service_mailbox_reply_view_t (const service_mailbox_record_t &record) noexcept :
         source_routing_id (record.source_routing_id),
         correlation (record.correlation),
+        request_command (record.classified_command ()),
         _routing_id (record.routing_id ()),
         _token (record.reply_token ())
     {
@@ -331,6 +366,7 @@ class service_mailbox_reply_view_t
     service_mailbox_reply_view_t (const service_mailbox_reply_target_t &target) noexcept :
         source_routing_id (target.source_routing_id),
         correlation (target.correlation),
+        request_command (target.request_command),
         _routing_id (target.routing_id ()),
         _token (target.reply_token ())
     {
@@ -339,6 +375,8 @@ class service_mailbox_reply_view_t
     const zlink::routing_id_t &source_rid () const { return _routing_id.value (); }
     const std::vector<std::uint8_t> &source_routing_id;
     const std::optional<std::uint64_t> &correlation;
+
+    std::optional<protocol::service_command_t> request_command;
 
   private:
     const std::optional<zlink::routing_id_t> &_routing_id;

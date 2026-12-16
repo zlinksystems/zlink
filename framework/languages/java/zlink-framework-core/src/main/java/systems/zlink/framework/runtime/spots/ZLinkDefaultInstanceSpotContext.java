@@ -10,6 +10,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
 import systems.zlink.framework.spots.ZLinkInstanceSpotContext;
 import systems.zlink.framework.spots.ZLinkInstanceSpotHandlerRegistry;
@@ -388,10 +389,11 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
 
     CompletionStage<Void> enqueueMessage(
             ZLinkBackendReceived received,
-            Supplier<byte[]> acceptedRecord,
+            Supplier<WireRecord> acceptedRecord,
             Supplier<CompletionStage<Void>> operation,
             CompletableFuture<Void> admission) {
-        return dispatchQueue.enqueueMessage(
+        return ZLinkSpotCloseCallAccess.enqueueMessage(
+                dispatchQueue,
                 received,
                 DefaultInstanceSpotContext::hasInstanceIntent,
                 acceptedRecord,
@@ -426,7 +428,7 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
     @Override
     public CompletionStage<Void> enqueueActorDispatch(
             String actorId,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             long acceptedJournalRecordSizeHint,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,

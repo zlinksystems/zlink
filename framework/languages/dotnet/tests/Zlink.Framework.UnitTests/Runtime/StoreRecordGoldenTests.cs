@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.UnitTests.Runtime;
@@ -202,6 +203,154 @@ public sealed class StoreRecordGoldenTests
             ownerLeaseValueVector.GetProperty("jsonBytesHex").GetString(),
             Convert.ToHexString(producedJson).ToLowerInvariant()
         );
+    }
+
+    [Fact]
+    public async Task Authority_isolation_runtime_records_match_store_record_golden()
+    {
+        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath(
+            "golden/store-record-v1.json"
+        );
+        using var fixture = JsonDocument.Parse(File.ReadAllText(fixturePath));
+        var root = fixture.RootElement;
+        var keys = root.GetProperty("keyDerivation")
+            .EnumerateArray()
+            .ToDictionary(item => item.GetProperty("record").GetString()!, item => item);
+        var vectors = root.GetProperty("valueVectors")
+            .GetProperty("genericOpaqueRecord")
+            .EnumerateArray()
+            .ToDictionary(item => item.GetProperty("name").GetString()!, item => item);
+
+        var q = DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_001_000);
+        var time = new ControllableTimeProvider(q);
+        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var repository = new ZLinkProviderLocationRepository(store, time)
+        {
+            CloseIsolatedExecutionsAsync = (_, _) => ValueTask.CompletedTask,
+        };
+        var authority = ZLinkAuthorityKeyCodec.EncodeActor("user:42");
+        var rawKey = ZLinkProviderLocationRepository.AuthorityMetaKey(authority);
+        var revisionKey = new ZLinkStoreKey("authority-isolation-revision");
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await store.WriteAsync(
+                new(
+                    [],
+                    [
+                        new ZLinkStoreMutation.Put(rawKey, "{"u8.ToArray(), null),
+                        new ZLinkStoreMutation.Put(
+                            revisionKey,
+                            JsonSerializer.SerializeToUtf8Bytes(
+                                new { recordVersion = 1, revision = "2" }
+                            ),
+                            null
+                        ),
+                    ]
+                )
+            )
+        );
+        var dataLost = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            repository.ReadTypedAuthorityAsync(authority).AsTask()
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.DataLost, dataLost.Kind);
+
+        var markerKey = new ZLinkStoreKey("authority-isolation\0actor\0user:42");
+        var pending = vectors["authorityIsolationMarker-pending"];
+        AssertStoreKey(keys["authority-isolation-revision"], revisionKey.Value);
+        AssertStoreKey(keys["authority-isolation"], markerKey.Value);
+
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await store.WriteAsync(
+                new(
+                    [],
+                    [
+                        new ZLinkStoreMutation.Put(
+                            markerKey,
+                            Convert.FromHexString(pending.GetProperty("jsonBytesHex").GetString()!),
+                            null
+                        ),
+                        new ZLinkStoreMutation.Put(
+                            ZLinkProviderLocationRepository.OwnerKey("owner-a"),
+                            ZLinkProviderLocationRepository.EncodeOwnerLeaseRecordForGoldenTest(
+                                "owner-a",
+                                5
+                            ),
+                            TimeSpan.FromMinutes(5)
+                        ),
+                    ]
+                )
+            )
+        );
+        var renewed = await repository.RenewOwnerLeaseAsync(
+            new ZLinkLocationOwnerToken("owner-a", 5),
+            TimeSpan.FromMinutes(5)
+        );
+        Assert.IsType<ZLinkOwnerLeaseRenewResult.Renewed>(renewed);
+
+        var revision = Assert
+            .IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(revisionKey))
+            .Value;
+        Assert.Equal(
+            Convert.FromHexString(
+                vectors["authorityIsolationRevision"].GetProperty("jsonBytesHex").GetString()!
+            ),
+            revision.Bytes.ToArray()
+        );
+        var ackVector = vectors["authorityIsolationAck"];
+        var ackKey = new ZLinkStoreKey(
+            ackVector
+                .GetProperty("originalKey")
+                .GetString()!
+                .Replace("\\u0000", "\0", StringComparison.Ordinal)
+        );
+        AssertStoreKey(keys["authority-isolation-ack"], ackKey.Value);
+        var ack = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(ackKey)).Value;
+        Assert.Equal(
+            Convert.FromHexString(ackVector.GetProperty("jsonBytesHex").GetString()!),
+            ack.Bytes.ToArray()
+        );
+
+        repository.ScheduleIsolatedAuthorityRelease(
+            new(new HashSet<ZLinkAuthorityKey> { authority }, q),
+            TimeSpan.FromDays(1),
+            CancellationToken.None
+        );
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            var current = Assert.IsType<ZLinkStoreReadResult.Found>(
+                await store.ReadAsync(markerKey)
+            );
+            using var marker = JsonDocument.Parse(current.Value.Bytes);
+            if (
+                marker.RootElement.GetProperty("isolatedAtStoreMs").ValueKind
+                == JsonValueKind.Number
+            )
+            {
+                Assert.Equal(
+                    Convert.FromHexString(
+                        vectors["authorityIsolationMarker-confirmed"]
+                            .GetProperty("jsonBytesHex")
+                            .GetString()!
+                    ),
+                    current.Value.Bytes.ToArray()
+                );
+                return;
+            }
+            await Task.Delay(10);
+        }
+        Assert.Fail("Isolation marker timestamp was not recorded.");
+
+        static void AssertStoreKey(JsonElement vector, string actualKey)
+        {
+            var preimage = Encoding.UTF8.GetBytes(actualKey);
+            Assert.Equal(
+                vector.GetProperty("preimageHex").GetString(),
+                Convert.ToHexString(preimage).ToLowerInvariant()
+            );
+            Assert.Equal(
+                vector.GetProperty("sha256Hex").GetString(),
+                Convert.ToHexString(SHA256.HashData(preimage)).ToLowerInvariant()
+            );
+        }
     }
 
     private static string AssertPreimage(JsonElement vector, string producedKeyValue)

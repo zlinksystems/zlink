@@ -1,9 +1,25 @@
+const { ServiceWireCommand: generatedServiceCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { createRelayHost } = require('./fixtures/relay-host');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const framework = require('../../packages/framework/dist/internal');
-const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const wire = require('./helpers/route-mesh-wire');
+
+test('admission decoder rejects a different command with the same descriptor', () => {
+  const descriptor = {
+    meshName: 'mesh', nodeRoutingId: 'peer', lifecycleGeneration: 1n,
+    descriptorRevision: 1n, advertisedEndpoint: 'inproc://peer', channels: [],
+    securityIdentity: 'default', state: 'serving', applicationVersion: 1n,
+    protocolCapabilities: [], objectRole: 'none', placementWeight: 1,
+    activeCapacityLimit: 0, pendingCapacityLimit: 0, activeCapacityUsed: 0, pendingCapacityUsed: 0
+  };
+  const head = wire.encodeRouteMeshAdmission(generatedServiceCommand.admit, descriptor);
+  assert.throws(
+    () => wire.decodeRouteMeshAdmission(head, generatedServiceCommand.update, descriptor.nodeRoutingId),
+    { code: 'ERR_ASSERTION' }
+  );
+});
 
 test('discovery sends HELLO while Location Store admission is closed', async (t) => {
   const meshName = `peer-discovery-${process.pid}`;
@@ -32,15 +48,15 @@ test('discovery sends HELLO while Location Store admission is closed', async (t)
     await raw.observeSelectedRoutes();
     backend.expectPeer(discovered);
     assert.equal(admission.accepts(meshName), false);
-    assert.deepEqual(sent, [wire.M6aServiceWireCommand.hello]);
+    assert.deepEqual(sent, [generatedServiceCommand.hello]);
     ownerOpen = true;
     backend.expectPeer(discovered);
     assert.equal(admission.accepts(meshName), true);
-    assert.deepEqual(sent, [wire.M6aServiceWireCommand.hello],
+    assert.deepEqual(sent, [generatedServiceCommand.hello],
       'opening application admission leaves the transport exchange in progress');
     admission.seal(meshName);
     backend.expectPeer(discovered);
-    assert.deepEqual(sent, [wire.M6aServiceWireCommand.hello],
+    assert.deepEqual(sent, [generatedServiceCommand.hello],
       'discovery cannot bypass shutdown admission');
   } finally { await host.stop(); }
 });
@@ -76,7 +92,7 @@ for (const withChannel of [true, false]) {
       ]);
       t.mock.method(raw.router, 'send', async (target, parts) => {
         sent.push({ target, parts: parts.map((part) => Buffer.from(part)) });
-        if (wire.decodeHeader(parts[0]).command === wire.M6aServiceWireCommand.update)
+        if (wire.decodeHeader(parts[0]).command === generatedServiceCommand.update)
           resolvePublished();
       });
       t.mock.method(raw.router, 'submitSend', (target, parts) => {
@@ -101,13 +117,13 @@ for (const withChannel of [true, false]) {
       await raw.observeSelectedRoutes();
       assert.equal(
         await receive(admitted, [
-          wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.hello, admitted)
+          wire.encodeRouteMeshAdmission(generatedServiceCommand.hello, admitted)
         ]),
         'infrastructure'
       );
       assert.equal(
         wire.decodeHeader(sent.at(-1).parts[0]).command,
-        wire.M6aServiceWireCommand.admit
+        generatedServiceCommand.admit
       );
       assert(raw.topology.peer(admitted.nodeRoutingId));
       raw.expectPeerByRoutingId(newcomer.advertisedEndpoint, newcomer.nodeRoutingId);
@@ -116,7 +132,7 @@ for (const withChannel of [true, false]) {
         sent.filter(
           (record) =>
             record.target === newcomer.nodeRoutingId &&
-            wire.decodeHeader(record.parts[0]).command === wire.M6aServiceWireCommand.hello
+            wire.decodeHeader(record.parts[0]).command === generatedServiceCommand.hello
         ).length,
         1
       );
@@ -131,14 +147,14 @@ for (const withChannel of [true, false]) {
       for (const parts of [
         [],
         [Buffer.alloc(0)],
-        [wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.hello, newcomer)]
+        [wire.encodeRouteMeshAdmission(generatedServiceCommand.hello, newcomer)]
       ]) {
         assert.equal(await receive(newcomer, parts), 'dropped');
       }
       assert.equal(raw.topology.peer(newcomer.nodeRoutingId), undefined);
       assert.equal(
         await receive(admitted, [
-          wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.update, {
+          wire.encodeRouteMeshAdmission(generatedServiceCommand.update, {
             ...admitted,
             descriptorRevision: admitted.descriptorRevision + 1n,
             state: 'draining'
@@ -151,7 +167,7 @@ for (const withChannel of [true, false]) {
       assert.equal(sent[0].target, admitted.nodeRoutingId);
       const update = wire.decodeRouteMeshAdmission(
         sent[0].parts[0],
-        wire.M6aServiceWireCommand.update,
+        generatedServiceCommand.update,
         local.nodeRoutingId
       );
       assert.equal(update.state, 'draining');

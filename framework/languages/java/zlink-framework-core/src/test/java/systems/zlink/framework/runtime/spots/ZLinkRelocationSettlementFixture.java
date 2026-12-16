@@ -40,10 +40,13 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReserved;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -101,9 +104,9 @@ final class ZLinkRelocationSettlementFixture {
         final java.util.concurrent.BlockingQueue<Runnable> management =
                 new java.util.concurrent.LinkedBlockingQueue<>();
         final AtomicBoolean dropCutover = new AtomicBoolean();
-        final AtomicReference<java.util.function.Predicate<byte[]>> dropData =
+        final AtomicReference<java.util.function.Predicate<WireRecord>> dropData =
                 new AtomicReference<>(record -> false);
-        final List<byte[]> data = new CopyOnWriteArrayList<>();
+        final List<List<byte[]>> data = new CopyOnWriteArrayList<>();
         final AtomicReference<byte[]> cutover = new AtomicReference<>();
         final AtomicReference<Runnable> cutoverWarning = new AtomicReference<>();
         final RecordingEndpoint endpoint = new RecordingEndpoint();
@@ -126,7 +129,7 @@ final class ZLinkRelocationSettlementFixture {
         final CompletableFuture<Void> stateEntered = new CompletableFuture<>();
         final AtomicInteger failedReplies = new AtomicInteger();
         final AtomicLong targetAttemptGeneration = new AtomicLong();
-        final List<Long> failedFailureCodes = new CopyOnWriteArrayList<>();
+        final List<Integer> failedFailureCodes = new CopyOnWriteArrayList<>();
         CompletableFuture<Void> prepareCompletion = CompletableFuture.completedFuture(null);
         final CompletableFuture<CompletionStage<?>> prepareEntered = new CompletableFuture<>();
         volatile boolean honorPrepareCancellation;
@@ -372,7 +375,7 @@ final class ZLinkRelocationSettlementFixture {
                             "actor-type",
                             false,
                             true,
-                            root,
+                            ZLinkRelocationStreamFixture.receive(root),
                             List.of(
                                     new ZLinkSpotRetireControl.ParticipantFence(
                                             authorityKey,
@@ -487,8 +490,8 @@ final class ZLinkRelocationSettlementFixture {
             return runtime;
         }
 
-        void relay(byte[]... records) {
-            for (byte[] record : records) {
+        void relay(WireRecord... records) {
+            for (WireRecord record : records) {
                 source.relay(targetRid, request.fence(), record, Duration.ofSeconds(2))
                         .toCompletableFuture()
                         .handle((ignored, failure) -> null)
@@ -496,7 +499,7 @@ final class ZLinkRelocationSettlementFixture {
             }
         }
 
-        void stageAndRelay(byte[]... records) {
+        void stageAndRelay(WireRecord... records) {
             stage();
             relay(records);
         }
@@ -507,8 +510,14 @@ final class ZLinkRelocationSettlementFixture {
                     .join();
         }
 
+        void applyDataToTarget(List<byte[]> frames) {
+            ZLinkCanonicalRelocationProtocolTest.deliverControl(target, sourceRid, frames)
+                    .toCompletableFuture()
+                    .join();
+        }
+
         void applyToTarget(int command, byte[] encoded) {
-            target.apply(sourceRid, command, encoded)
+            ZLinkCanonicalRelocationProtocolTest.applyControl(target, sourceRid, command, encoded)
                     .toCompletableFuture()
                     .handle((ignored, failure) -> null)
                     .join();
@@ -575,64 +584,76 @@ final class ZLinkRelocationSettlementFixture {
                                             yield (AutoCloseable) () -> {};
                                         }
                                         case "requestCanonicalRelocationPrepare" -> {
-                                            byte[] encoded = ((byte[]) args[1]).clone();
+                                            byte[] encoded =
+                                                    ZLinkCanonicalRelocationProtocolTest
+                                                            .prepareHead(args[1]);
                                             targetAttemptGeneration.set(
-                                                    ZLinkCanonicalRelocationProtocol.decodePrepare(
-                                                                    encoded)
+                                                    ZLinkCanonicalRelocationProtocolTest
+                                                            .decodePrepare(encoded)
                                                             .targetAttemptGeneration());
                                             var reply =
-                                                    peer.get()
-                                                            .apply(
+                                                    ZLinkCanonicalRelocationProtocolTest
+                                                            .applyControl(
+                                                                    peer.get(),
                                                                     localRid,
                                                                     1L,
-                                                                    Byte.toUnsignedInt(encoded[3]),
+                                                                    ZLinkCanonicalRelocationProtocolTest
+                                                                            .command(encoded),
                                                                     encoded);
                                             ((CompletableFuture<Void>) args[3]).complete(null);
                                             yield reply.thenApply(
                                                     encodedReply -> {
-                                                        if (Byte.toUnsignedInt(encodedReply[3])
-                                                                == ServiceWireConstants
-                                                                        .COMMAND_RELOCATION_FAILED) {
+                                                        if (ZLinkCanonicalRelocationProtocolTest
+                                                                        .command(encodedReply)
+                                                                == ServiceRecord
+                                                                        .RELOCATION_FAILED_FIELD_NUMBER) {
                                                             failedReplies.incrementAndGet();
                                                             failedFailureCodes.add(
-                                                                    ZLinkCanonicalRelocationProtocol
+                                                                    ZLinkCanonicalRelocationProtocolTest
                                                                             .decodeFailed(
                                                                                     encodedReply)
                                                                             .failureCode());
                                                         }
-                                                        return encodedReply;
+                                                        return ZLinkCanonicalRelocationProtocolTest
+                                                                .replyRecord(encodedReply);
                                                     });
                                         }
                                         case "sendCanonicalRelocationControl" -> {
-                                            byte[] encoded = ((byte[]) args[1]).clone();
-                                            int command = Byte.toUnsignedInt(encoded[3]);
+                                            var frames =
+                                                    ZLinkCanonicalRelocationProtocolTest.wireFrames(
+                                                            args);
+                                            byte[] encoded = frames.getFirst();
+                                            int command =
+                                                    ZLinkCanonicalRelocationProtocolTest.command(
+                                                            encoded);
                                             if (!sourceSide
                                                     && command
-                                                            == ServiceWireConstants
-                                                                    .COMMAND_RELOCATION_FAILED) {
+                                                            == ServiceRecord
+                                                                    .RELOCATION_FAILED_FIELD_NUMBER) {
                                                 failedReplies.incrementAndGet();
                                             }
                                             if (sourceSide
                                                     && command
-                                                            == ServiceWireConstants
-                                                                    .COMMAND_RELOCATION_STATE) {
+                                                            == ServiceRecord
+                                                                    .RELOCATION_STATE_FIELD_NUMBER) {
                                                 stateEntered.complete(null);
                                                 yield stateDelivery.thenCompose(
                                                         ignored ->
-                                                                peer.get()
-                                                                        .apply(
-                                                                                localRid, command,
-                                                                                encoded));
+                                                                ZLinkCanonicalRelocationProtocolTest
+                                                                        .deliverControl(
+                                                                                peer.get(),
+                                                                                localRid,
+                                                                                frames));
                                             }
                                             if (sourceSide
                                                     && command
-                                                            == ServiceWireConstants
-                                                                    .COMMAND_RELOCATION_DATA) {
-                                                data.add(encoded);
-                                                byte[] record =
-                                                        ZLinkCanonicalRelocationProtocol.decodeData(
-                                                                        encoded)
-                                                                .frozenRecord();
+                                                            == ServiceRecord
+                                                                    .RELOCATION_DATA_FIELD_NUMBER) {
+                                                data.add(frames);
+                                                WireRecord record =
+                                                        ZLinkCanonicalRelocationProtocolTest
+                                                                .decodeData(frames)
+                                                                .frozen();
                                                 if (dropData.get().test(record)) {
                                                     if (silentlyDrop.get())
                                                         yield CompletableFuture.completedFuture(
@@ -645,8 +666,8 @@ final class ZLinkRelocationSettlementFixture {
                                             }
                                             if (sourceSide
                                                     && command
-                                                            == ServiceWireConstants
-                                                                    .COMMAND_RELOCATION_CUTOVER) {
+                                                            == ServiceRecord
+                                                                    .RELOCATION_CUTOVER_FIELD_NUMBER) {
                                                 cutover.set(encoded);
                                                 if (dropCutover.get()) {
                                                     if (silentlyDrop.get())
@@ -658,7 +679,8 @@ final class ZLinkRelocationSettlementFixture {
                                                                             + " connection"));
                                                 }
                                             }
-                                            yield peer.get().apply(localRid, command, encoded);
+                                            yield ZLinkCanonicalRelocationProtocolTest
+                                                    .deliverControl(peer.get(), localRid, frames);
                                         }
                                         default ->
                                                 throw new UnsupportedOperationException(
@@ -710,9 +732,9 @@ final class ZLinkRelocationSettlementFixture {
         final CompletableFuture<Void> abortedEvent = new CompletableFuture<>();
         final CompletableFuture<Void> publishedEvent = new CompletableFuture<>();
         CompletableFuture<Void> relayCompletion = CompletableFuture.completedFuture(null);
-        private final List<byte[]> relayed = new CopyOnWriteArrayList<>();
+        private final List<WireRecord> relayed = new CopyOnWriteArrayList<>();
 
-        List<byte[]> relayed() {
+        List<WireRecord> relayed() {
             return new ArrayList<>(relayed);
         }
 
@@ -724,15 +746,15 @@ final class ZLinkRelocationSettlementFixture {
 
         @Override
         public CompletionStage<Void> stageRelayedRecord(
-                ZLinkSpotRetireControl.StageRequest request, byte[] frozenRecord) {
-            relayed.add(frozenRecord.clone());
+                ZLinkSpotRetireControl.StageRequest request, WireRecord frozenRecord) {
+            relayed.add(frozenRecord);
             return relayCompletion;
         }
 
         @Override
         public ZLinkTargetRelocationReplies prepareCompletions(
                 ZLinkSpotRetireControl.StageRequest request,
-                List<byte[]> verifiedBatch,
+                List<WireRecord> verifiedBatch,
                 java.util.function.Consumer<Runnable> resubmit) {
             return ZLinkSpotRuntimeTestAccess.noAcceptedRelocationRequests(request, resubmit);
         }

@@ -1,7 +1,9 @@
 package systems.zlink.framework.runtime.actors;
 
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
 import java.util.List;
 import java.util.Optional;
@@ -33,14 +35,14 @@ public interface ZLinkActorDispatchTarget {
 
     CompletionStage<Void> executeActor(
             ZLinkActorSerialExecutor activation,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
             CompletableFuture<Void> admission);
 
     CompletionStage<Void> executeActorLazyRecord(
             ZLinkActorSerialExecutor activation,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             long acceptedJournalRecordSizeHint,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
@@ -56,14 +58,14 @@ public interface ZLinkActorDispatchTarget {
 
     CompletionStage<Void> executeActor(
             String actorId,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
             CompletableFuture<Void> admission);
 
     CompletionStage<Void> executeActorLazyRecord(
             String actorId,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             long acceptedJournalRecordSizeHint,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
@@ -79,32 +81,28 @@ public interface ZLinkActorDispatchTarget {
 
     boolean isActorQueueCurrent(String actorId);
 
-    CompletionStage<Optional<ZLinkSerialExecutionQueue.RelocationSeal>> trySealActorRelocation(
-            String actorId);
+    CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealActorRelocation(String actorId);
 
     ZLinkSerialExecutionQueue actorRelocationLane(String actorId);
 
     CompletionStage<ZLinkSerialExecutionQueue> actorRelocationLaneAsync(String actorId);
 
-    CompletionStage<Boolean> abortActorRelocation(
-            String actorId, ZLinkSerialExecutionQueue.RelocationSeal seal);
+    CompletionStage<Boolean> abortActorRelocation(String actorId, ZLinkQueuedWireRecord.Seal seal);
 
     CompletionStage<Boolean> abortActorRelocationAsync(
-            String actorId, ZLinkSerialExecutionQueue.RelocationSeal seal);
+            String actorId, ZLinkQueuedWireRecord.Seal seal);
 
-    CompletionStage<Optional<List<ZLinkSerialExecutionQueue.QueuedRecord>>> commitActorRelocation(
-            String actorId, ZLinkSerialExecutionQueue.RelocationSeal seal);
+    CompletionStage<Optional<List<ZLinkQueuedWireRecord>>> commitActorRelocation(
+            String actorId, ZLinkQueuedWireRecord.Seal seal);
 
     CompletionStage<Optional<ZLinkRetainedSerialQueueCommit.Commit>> retainActorRelocationCommit(
-            String actorId, ZLinkSerialExecutionQueue.RelocationSeal seal);
+            String actorId, ZLinkQueuedWireRecord.Seal seal);
 
     CompletionStage<Optional<ZLinkRetainedSerialQueueCommit.Commit>>
-            retainActorRelocationCommitAsync(
-                    String actorId, ZLinkSerialExecutionQueue.RelocationSeal seal);
+            retainActorRelocationCommitAsync(String actorId, ZLinkQueuedWireRecord.Seal seal);
 
-    CompletionStage<Optional<List<ZLinkSerialExecutionQueue.QueuedRecord>>>
-            freezeActorRelocationIngress(
-                    String actorId, ZLinkSerialExecutionQueue.RelocationSeal seal);
+    CompletionStage<Optional<List<ZLinkQueuedWireRecord>>> freezeActorRelocationIngress(
+            String actorId, ZLinkQueuedWireRecord.Seal seal);
 
     CompletionStage<Void> awaitActorQuiescence(String actorId);
 

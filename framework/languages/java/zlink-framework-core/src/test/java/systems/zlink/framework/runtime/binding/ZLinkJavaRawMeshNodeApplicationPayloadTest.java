@@ -6,7 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.messaging.Message;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
@@ -36,8 +35,7 @@ final class ZLinkJavaRawMeshNodeApplicationPayloadTest {
                 Message payload = Message.from(body)) {
             var wirePayload = ZLinkJavaRawMeshNode.applicationPayload(List.of(header, payload));
 
-            assertEquals(
-                    ServiceWireConstants.FRAMEWORK_MULTIPART_PACKET_NAME, wirePayload.packetName());
+            assertEquals("ZLinkFrameworkMultipart", wirePayload.packetName());
             List<Message> decoded =
                     systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
                             .decodeFrameworkMultipart(wirePayload);
@@ -70,8 +68,7 @@ final class ZLinkJavaRawMeshNodeApplicationPayloadTest {
                 Message payload = Message.from(new byte[] {1, 2, 3})) {
             var wirePayload = ZLinkJavaRawMeshNode.applicationPayload(List.of(packetName, payload));
 
-            assertEquals(
-                    ServiceWireConstants.FRAMEWORK_MULTIPART_PACKET_NAME, wirePayload.packetName());
+            assertEquals("ZLinkFrameworkMultipart", wirePayload.packetName());
             List<Message> decoded =
                     systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
                             .decodeFrameworkMultipart(wirePayload);

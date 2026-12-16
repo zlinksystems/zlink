@@ -17,9 +17,11 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceive
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionAvailability;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -312,7 +314,7 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
     @Override
     public CompletionStage<Void> enqueueActorDispatch(
             String actorId,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             long acceptedJournalRecordSizeHint,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
@@ -775,7 +777,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return serials.prepareRelocationTarget(() -> runLifecycleExecution(operation));
     }
 
-    CompletionStage<ZLinkSerialExecutionQueue.RelocationSeal> relocationPreparationSeal() {
+    CompletionStage<ZLinkQueuedWireRecord.Seal> relocationPreparationSeal() {
         return serials.relocationPreparationSeal();
     }
 
@@ -866,7 +868,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
     @Override
     public CompletionStage<Void> enqueueActorDispatch(
             String actorId,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             long acceptedJournalRecordSizeHint,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
@@ -902,7 +904,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
     }
 
     CompletionStage<Void> enqueueAcceptedDispatch(
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease) {
         return serials.executeAcceptedSpot(
@@ -912,7 +914,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
     }
 
     CompletionStage<Void> enqueueAcceptedDispatch(
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             long acceptedJournalRecordSizeHint,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease) {
@@ -925,7 +927,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
     }
 
     CompletionStage<Void> enqueueAcceptedDispatch(
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             long acceptedJournalRecordSizeHint,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
@@ -1092,16 +1094,16 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         }
     }
 
-    CompletionStage<Optional<ZLinkSerialExecutionQueue.RelocationSeal>> trySealRelocation() {
+    CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealRelocation() {
         return serials.trySealRelocation();
     }
 
-    CompletionStage<Boolean> abortRelocation(ZLinkSerialExecutionQueue.RelocationSeal seal) {
+    CompletionStage<Boolean> abortRelocation(ZLinkQueuedWireRecord.Seal seal) {
         return serials.abortRelocation(seal);
     }
 
-    CompletionStage<Optional<List<ZLinkSerialExecutionQueue.QueuedRecord>>> commitRelocation(
-            ZLinkSerialExecutionQueue.RelocationSeal seal) {
+    CompletionStage<Optional<List<ZLinkQueuedWireRecord>>> commitRelocation(
+            ZLinkQueuedWireRecord.Seal seal) {
         return serials.commitRelocation(seal);
     }
 

@@ -1,13 +1,13 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Timers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Spots;
 
@@ -84,6 +84,18 @@ internal sealed class ZLinkSpotNodeCatalog(
 
     public IReadOnlyCollection<ZLinkSpotActivation> Spots =>
         AwaitStateLane(SnapshotActivationsAsync());
+
+    internal bool HasPendingIsolatedCreation(IReadOnlySet<ZLinkAuthorityKey> keys) =>
+        AwaitStateLane(
+            _lane.RunAsync(() =>
+                _pending
+                    .Keys.Concat(_preparedSpotTypes.Keys)
+                    .Any(id => keys.Contains(ZLinkAuthorityKeyCodec.EncodeSpot(id.Value)))
+                || _closes.Keys.Any(pair =>
+                    keys.Contains(ZLinkAuthorityKeyCodec.EncodeSpot(pair.SpotId))
+                )
+            )
+        );
 
     /// <summary>Spots activated on this MeshNode, counted without copying the catalog.</summary>
     internal int ActiveSpotCount => AwaitStateLane(_lane.RunAsync(() => _spots.Count));
@@ -812,6 +824,7 @@ internal sealed class ZLinkSpotNodeCatalog(
             {
                 EnsureSpotTypeRegisteredLocked(spotType);
                 EnsureCreationAdmissionOpenLocked();
+                lifecycle?.EnsureSpotAvailable(requestedSpotId);
                 ThrowIfClosingLocked(requestedSpotId);
 
                 if (_spots.TryGetValue(requestedSpotId, out var existing))
@@ -1000,6 +1013,7 @@ internal sealed class ZLinkSpotNodeCatalog(
             {
                 EnsureSpotTypeRegisteredLocked(spotType);
                 EnsureCreationAdmissionOpenLocked();
+                lifecycle?.EnsureSpotAvailable(requestedSpotId);
                 if (_spots.TryGetValue(requestedSpotId, out var existing))
                 {
                     ThrowIfClosingLocked(requestedSpotId);
@@ -1123,6 +1137,7 @@ internal sealed class ZLinkSpotNodeCatalog(
             .RunAsync(() =>
             {
                 EnsureCreationAdmissionOpenLocked();
+                lifecycle?.EnsureSpotAvailable(requestedSpotId);
                 ThrowIfClosingLocked(requestedSpotId);
                 if (_spots.TryGetValue(requestedSpotId, out var existing))
                 {
@@ -1825,6 +1840,7 @@ internal sealed class ZLinkSpotNodeCatalog(
     private void PublishActivationLocked(ZLinkSpotActivation activation)
     {
         lifecycle?.EnsureOwnerAdmissionOpen();
+        lifecycle?.EnsureSpotAvailable(activation.SpotId);
         // Ready includes the Location Store commit. Until publication the existing
         // Spot ingress queue owns multicast payloads without running handlers.
         activation.AttachNativeDispatch();
@@ -2138,7 +2154,10 @@ internal sealed class ZLinkSpotNodeCatalog(
                             _lane.RunAsync(async () =>
                             {
                                 if (outcome.Successor is { } successor)
+                                {
+                                    lifecycle?.EnsureSpotAvailable(successor.SpotId);
                                     _spots[activation.RuntimeSpotId] = successor;
+                                }
                                 await ZLinkRuntimeTaskRunner
                                     .WithoutExecutionContextFlow(completeSuccessor)
                                     .ConfigureAwait(false);
@@ -2246,8 +2265,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                 $"Spot '{spotId}' generation {expected} is not the current generation {observed}."
             )
             {
-                FrameworkFailureCode = (int)
-                    ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale,
+                FrameworkFailureCode = (int)Pb.FrameworkErrorCode.SpotGenerationStale,
             };
     }
 
@@ -2289,7 +2307,7 @@ internal sealed class ZLinkSpotNodeCatalog(
     private static ZLinkFrameworkException CloseMoving(string message) =>
         new(ZLinkFrameworkErrorKind.Unavailable, message, ZLinkRetryAdvice.RetryAfterBackoff)
         {
-            FrameworkFailureCode = (int)ServiceWireConstants.FrameworkErrorCode.SpotMoving,
+            FrameworkFailureCode = (int)Pb.FrameworkErrorCode.SpotMoving,
         };
 
     private async ValueTask<CloseAuthority> BeginCloseAuthorityAsync(
@@ -2308,7 +2326,7 @@ internal sealed class ZLinkSpotNodeCatalog(
             return new CloseAuthority(CloseAuthorityState.Kept);
         var snapshot = found.Snapshot;
         ThrowIfOtherIncarnation(spotId, activation.ObjectGeneration, snapshot.ObjectGeneration);
-        if (snapshot.Relocation is { Phase: not ServiceWireCodec.RelocationPhase.Aborted })
+        if (snapshot.Relocation is { Phase: not Pb.RelocationPhase.Aborted })
             throw CloseMoving($"Spot '{spotId}' authority is still relocating.");
 
         var userDecoded = ZLinkUserSpotAuthorityPayloadCodec.TryDecode(
@@ -2320,7 +2338,7 @@ internal sealed class ZLinkSpotNodeCatalog(
             && snapshot.Relocation is null
             && !userDecoded
             && ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(snapshot, out var canonical)
-            && canonical.Phase < (byte)ServiceWireCodec.RelocationPhase.Aborted
+            && canonical.RuntimePhase < Pb.RelocationPhase.Aborted
         )
             throw CloseMoving($"User Spot '{spotId}' authority is moving.");
         var instanceDecoded = ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
@@ -2639,8 +2657,8 @@ internal sealed class ZLinkSpotNodeCatalog(
                         "The Instance Spot Close released authority without Reincarnate."
                     ),
                     drainOwner == ZLinkDrainOwner.Shutdown
-                        ? ServiceWireConstants.FrameworkErrorCode.None
-                        : ServiceWireConstants.FrameworkErrorCode.RouteNotConnected
+                        ? Pb.FrameworkErrorCode.Unspecified
+                        : Pb.FrameworkErrorCode.RouteNotConnected
                 )
                 : null
         );

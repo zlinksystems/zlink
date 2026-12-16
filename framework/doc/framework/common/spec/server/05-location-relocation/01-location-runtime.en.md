@@ -436,7 +436,7 @@ exactly one authority row (§3.3). The
 pins the key-derivation vectors for this preimage shape.
 
 The provider stores and compares each record's value only as bytes, without interpreting
-its meaning. A creation terminal's value is the `creation-operation-terminal-v1` bytes as
+its meaning. A creation terminal's value is the `creation-operation-terminal-v2` bytes as
 they are (§7). Every other record's value is a canonical JSON value that includes at least
 the following fields.
 
@@ -544,7 +544,7 @@ number precision).
 | Field | Meaning |
 |---|---|
 | `recordVersion` | Same as above. The current value is `1`. |
-| `payload` | Framework authority payload bytes that hold the Actor or Spot authority state. The format is the `ZLAU` envelope, and its byte layout matches the shared golden (`*AuthorityPayloadHex` in `framework/runtime/wire/golden/aggregate-storage-v1.json`). The owner ID, owner lease generation, mesh name, node RID, and node generation inside it (the **owner location values**) are written in the same change as this record's owner. The Location Store doesn't interpret these bytes. Encoded in JSON as base64 in all four languages. |
+| `payload` | Framework authority payload bytes that hold the Actor or Spot authority state. The format is the `ZLAU` envelope (`authority-payload-v1`, unchanged in 0.38.0 — [07 §10](../02-channel-transport/07-service-wire-schema.en.md#10-durable-envelope)), and its byte layout matches the shared golden (`*AuthorityPayloadHex` in `framework/runtime/wire/golden/aggregate-storage-v1.json`). The owner ID, owner lease generation, mesh name, node RID, and node generation inside it (the **owner location values**) are written in the same change as this record's owner. The Location Store doesn't interpret these bytes. Encoded in JSON as base64 in all four languages. |
 | `objectGeneration` | The object's (§3.2) current generation. Issued from the Store-wide monotonic sequence defined above. |
 | `authorityOwnerGeneration` | The value distinguishing owner changes (§3.2). |
 | `ownerId`, `ownerLeaseGeneration` | The current owner's `(OwnerId, LeaseGeneration)` (§3.1). |
@@ -576,6 +576,8 @@ separate lock record; whether one is in progress and the pre-commit values are d
 The `aggregate` field holds the aggregate marker fields and an optional `relocation` field. In a relocation whose aggregate marker has not been materialized yet, `aggregate` may hold only `relocation`; that shape does not mean an aggregate transaction marker is prepared. When `aggregate` is present, the marker fields are either all present or all absent, and an empty object is invalid. An authority change that materializes or updates the aggregate marker preserves the existing `aggregate.relocation`, and meanwhile `visibleStoreVersion` keeps the public StoreVersion from before aggregate preparation. Relocation progress is removed by the existing terminal cleanup's conditional authority change; if no marker remains after removal, the `aggregate` field is omitted.
 
 `aggregate.relocation` owns this record's durable relocation phase and the source, target, and coordinator fences. The same facts are not also recorded in `payload` or `visibleStoreVersion`; `payload` stays the §3.4 authority record `payload` (the `ZLAU` envelope). The aggregate generation is owned only by the same record's aggregate marker (`aggregate.aggregateGeneration`), with no copy in `aggregate.relocation`. A Direct Join whose marker doesn't exist yet receives the aggregate generation from the fence of the move request its caller holds. Source cleanup progress is represented by the single phase `cleaning`, with no separate cleanup-state field. Earlier language-specific relocation encodings are read only as compatibility input, and new writers write this one representation. The field is an optional extension of `recordVersion` 1. Existing records without it are read as is, but its absence is not taken to mean there is no relocation. Finish in-flight relocations before upgrading to a runtime that writes this field, and do not roll back to an earlier version while records still carry it.
+
+**An unreadable authority record ends with `DataLost`.** When the authority record's canonical JSON or its `payload` (the `ZLAU` envelope) cannot be decoded, or a required field from the table above is missing or malformed, lookup, creation, deletion, and relocation of that ID fail with `DataLost`. The record is not treated as absent and is neither overwritten nor deleted, because losing the owner and relocation facts left in a broken record could create the same object on two nodes. On each such failure the Framework logs the object kind, the ID, and the Location Store key. Recovery is an operator deleting that key from the store and creating the object again; the Framework never does this on its own (user decision 2026-12-11, #66).
 
 Payloads the Relocation Store holds (the cold-activation envelope)
 don't use this opaque record. A separately versioned key space and raw-bytes storage
@@ -1394,7 +1396,7 @@ exists before creation.
 
 | Stored final result | Contract |
 |---|---|
-| Format | `creation-operation-terminal-v1`. Network correlation and reply route aren't stored. |
+| Format | `creation-operation-terminal-v2` (a protobuf message, [07 §10](../02-channel-transport/07-service-wire-schema.en.md#10-durable-envelope)). Network correlation and reply route aren't stored. |
 | Storage | One opaque record, `creation-terminal` in §3.4. No companion meta/payload key exists. |
 | Size | At most 1,048,576 bytes. |
 | Retention | Up to 5 minutes after the original deadline. Uses the Store time the provider returned. |
@@ -1806,8 +1808,8 @@ target attempt (`target.attemptGeneration`) changes.
 record store bytes as they are, not JSON. The new authority payload record is the
 bytes that become the participant authority's `payload` at commit, with only the owner location values
 (§3.4 authority record `payload`) left at the source authority's values, and
-the membership change record is the body bytes of the normative schema's
-`aggregate-participant-mutation-bytes`. The type's u32 length prefix is used only on the wire and isn't
+the membership change record is the body bytes of
+`aggregate-participant-mutation-bytes` ([09. JSON Storage Formats §3](09-json-storage-formats.en.md#3-values-whose-format-did-not-change)). The length prefix isn't
 stored in the record. The size limits and SHA-256 apply to the body bytes. The common body rules below
 don't apply to these two records.
 
@@ -1858,7 +1860,7 @@ equal (`AlreadyPrepared` and `Conflict` of §8.1).
 
 **Inventory root and pages.** The inventory sorts participants by the UTF-8 bytes of their
 canonical authority key in ascending order and numbers them (`index`) from 0. A saved-work
-participant ID is `index + 1` (the normative schema's `saved-work-vector`). A level-0 page (leaf)
+participant ID is `index + 1` (the participant ID rule in [09. JSON Storage Formats §3](09-json-storage-formats.en.md#3-values-whose-format-did-not-change)). A level-0 page (leaf)
 holds entries, and a page at level 1 or above holds references to pages one level below. One page
 holds at most 1,024 entries or references and at most 1 MiB encoded
 ([02 §4](02-location-store-redis.en.md#4-conditional-atomic-batch)).
@@ -2116,6 +2118,10 @@ takes it over.
 **Retention.** Rows are kept by Location Store expiry. `accepted` and `pending` rows keep 24 hours, and the writer extends
 them by rewriting the same value before they expire. A terminal-state row is shortened to 5 minutes by that CAS (as for the
 creation terminal). The Store removes expired rows, so there's no separate deleter.
+An unreadable row (undecodable value, or a field that differs from its key) is only observed as `DataLost`; the writer does not
+extend it, because without its state it cannot pick the extension period (24 hours or 5 minutes). The Store removes that row at
+the expiry it was last written with. The runtime neither deletes nor overwrites it, and a scan skips only that row and keeps
+processing the rest.
 
 **Relocation end and the next relocation.** When dispatch opens, the relocation publication is released and `Completed` is
 recorded. `Completed` doesn't wait for row states. Remaining `pending` rows don't block the object's next `Relocate`; the

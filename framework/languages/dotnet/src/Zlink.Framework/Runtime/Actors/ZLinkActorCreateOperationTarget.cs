@@ -1,5 +1,6 @@
-using System.Globalization;
-using Systems.Zlink.Framework.Runtime.Protocol;
+using Google.Protobuf;
+using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Actors;
 
@@ -30,7 +31,7 @@ internal sealed class ZLinkActorOperationTarget(
             .ConfigureAwait(false);
         if (retained is not null)
         {
-            var retainedTerminal = DecodeTerminal(retained);
+            var retainedTerminal = DecodeTerminal(retained, operation.ActorId);
             await PublishCreatedActorAsync(operation, retainedTerminal, cancellationToken)
                 .ConfigureAwait(false);
             return retainedTerminal;
@@ -100,8 +101,7 @@ internal sealed class ZLinkActorOperationTarget(
                 ZLinkRetryAdvice.RetryAfterBackoff
             )
             {
-                FrameworkFailureCode = (int)
-                    ServiceWireConstants.FrameworkErrorCode.RouteNotConnected,
+                FrameworkFailureCode = (int)Pb.FrameworkErrorCode.RouteNotConnected,
             };
         }
 
@@ -137,29 +137,38 @@ internal sealed class ZLinkActorOperationTarget(
                         cancellationToken
                     )
                     .ConfigureAwait(false);
-                cancellationToken.ThrowIfCancellationRequested();
-                runtime.LocationLifecycle?.EnsureOwnerAdmissionOpen();
+                if (prepared.Response is not { Accepted: false })
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    runtime.LocationLifecycle?.EnsureOwnerAdmissionOpen();
+                }
             }
             catch (Exception exception)
             {
                 ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"actor_create_prepare_failed actor={operation.ActorId} target={node.RoutingId} exception={exception.GetType().Name} message={exception.Message}"
                 );
-                try
+                if (admission is not null)
                 {
-                    if (
-                        runtime.TryGetActorState(operation.ActorId, out var staged)
-                        && staged.NativeActorRef?.Generation == reservation.ObjectGeneration
-                    )
-                        await runtime
-                            .DiscardReservedActorAsync(operation.ActorId, CancellationToken.None)
-                            .ConfigureAwait(false);
-                }
-                catch (Exception cleanupFailure)
-                {
-                    ZLinkFrameworkDebugLog.SpotDiscovery(
-                        $"actor_create_discard_failed actor={operation.ActorId} exception={cleanupFailure.GetType().Name} message={cleanupFailure.Message}"
-                    );
+                    try
+                    {
+                        if (
+                            runtime.TryGetActorState(operation.ActorId, out var staged)
+                            && staged.NativeActorRef?.Generation == reservation.ObjectGeneration
+                        )
+                            await runtime
+                                .DiscardReservedActorAsync(
+                                    operation.ActorId,
+                                    CancellationToken.None
+                                )
+                                .ConfigureAwait(false);
+                    }
+                    catch (Exception cleanupFailure)
+                    {
+                        ZLinkFrameworkDebugLog.SpotDiscovery(
+                            $"actor_create_discard_failed actor={operation.ActorId} exception={cleanupFailure.GetType().Name} message={cleanupFailure.Message}"
+                        );
+                    }
                 }
                 if (
                     ZLinkCreationApplicationException.IsPrimary(exception)
@@ -190,9 +199,9 @@ internal sealed class ZLinkActorOperationTarget(
                         reservation,
                         new ActorCreateOperationTerminal(
                             RequestResult.Ok,
-                            ServiceWireConstants.FrameworkErrorCode.None,
+                            Pb.FrameworkErrorCode.Unspecified,
                             new ActorCreateCompletion(ActorCreateResult.Rejected, default),
-                            EncodeReply(operation.Correlation, rejected.Reply)
+                            EncodeReply(rejected.Reply)
                         ),
                         readyPayload: null,
                         cancellationToken
@@ -219,9 +228,9 @@ internal sealed class ZLinkActorOperationTarget(
             );
             var terminal = new ActorCreateOperationTerminal(
                 RequestResult.Ok,
-                ServiceWireConstants.FrameworkErrorCode.None,
+                Pb.FrameworkErrorCode.Unspecified,
                 new ActorCreateCompletion(ActorCreateResult.Created, published),
-                EncodeReply(operation.Correlation, prepared.Response?.Reply)
+                EncodeReply(prepared.Response?.Reply)
             );
             ActorCreateOperationTerminal completed;
             try
@@ -377,7 +386,7 @@ internal sealed class ZLinkActorOperationTarget(
     {
         var terminal = new ActorCreateOperationTerminal(
             RequestResult.InternalError,
-            ServiceWireConstants.FrameworkErrorCode.ActorCreateFailed
+            Pb.FrameworkErrorCode.ActorCreateFailed
         );
         return await CompleteAsync(
                 operation,
@@ -399,13 +408,13 @@ internal sealed class ZLinkActorOperationTarget(
         CancellationToken cancellationToken
     )
     {
-        var envelope = ZLinkActorCreationTerminalCodec.Encode(terminal, codecs);
+        var envelope = ZLinkActorCreationTerminalCodec.Encode(terminal);
         var publication = new ZLinkCreationTerminalPublication(
             operationId,
             envelope,
             DateTimeOffset
                 .FromUnixTimeMilliseconds(checked((long)operation.DeadlineUnixMs))
-                .Add(ZLinkCreationTerminalPublication.Retention)
+                .Add(ZLinkServiceRuntimeRules.ActorCreationTerminalRetention)
         );
         ZLinkObjectCreationCompletion completion =
             readyPayload is { } ready
@@ -420,7 +429,7 @@ internal sealed class ZLinkActorOperationTarget(
         {
             case ZLinkObjectCreationCompleteResult.Created created:
             {
-                var createdTerminal = DecodeTerminal(created.Terminal);
+                var createdTerminal = terminal;
                 await PublishCreatedActorAsync(
                         operation,
                         createdTerminal,
@@ -430,13 +439,12 @@ internal sealed class ZLinkActorOperationTarget(
                     .ConfigureAwait(false);
                 return createdTerminal;
             }
-            case ZLinkObjectCreationCompleteResult.Rejected rejected:
-                return DecodeTerminal(rejected.Terminal);
-            case ZLinkObjectCreationCompleteResult.Failed failed:
-                return DecodeTerminal(failed.Terminal);
+            case ZLinkObjectCreationCompleteResult.Rejected:
+            case ZLinkObjectCreationCompleteResult.Failed:
+                return terminal;
             case ZLinkObjectCreationCompleteResult.AlreadyCompleted existing:
             {
-                var existingTerminal = DecodeTerminal(existing.Terminal);
+                var existingTerminal = DecodeTerminal(existing.Terminal, operation.ActorId);
                 await PublishCreatedActorAsync(operation, existingTerminal, CancellationToken.None)
                     .ConfigureAwait(false);
                 return existingTerminal;
@@ -461,25 +469,21 @@ internal sealed class ZLinkActorOperationTarget(
             .ReadCreationTerminalAsync(operationId, CancellationToken.None)
             .ConfigureAwait(false);
         if (replay is ZLinkCreationTerminalReadResult.Found found)
-            return DecodeTerminal(found.Record);
+            return DecodeTerminal(found.Record, actorId);
         throw CreationStale(
             actorId,
             "Actor creation lost its reservation without a retained terminal."
         );
     }
 
-    private ActorCreateOperationTerminal DecodeTerminal(ZLinkCreationTerminalRecord record)
+    private ActorCreateOperationTerminal DecodeTerminal(
+        ZLinkCreationTerminalRecord record,
+        string actorId
+    )
     {
-        if (
-            !ZLinkActorCreationTerminalCodec.TryDecode(
-                record.TerminalEnvelope,
-                codecs,
-                out var decoded
-            )
-        )
-            throw Protocol(string.Empty, "The retained Actor creation terminal is invalid.");
+        var decoded = ZLinkActorCreationTerminalCodec.DecodeRetained(record, actorId);
         ActorCreateCompletion? completion = null;
-        if (decoded.Completion is { } retained)
+        if (ZLinkActorCreationTerminalCodec.ProjectCompletion(decoded.Creation) is { } retained)
             completion = new ActorCreateCompletion(
                 retained.Result,
                 retained.Result == ActorCreateResult.Rejected
@@ -492,43 +496,26 @@ internal sealed class ZLinkActorOperationTarget(
                     )
             );
         return new ActorCreateOperationTerminal(
-            decoded.Result,
-            decoded.FailureCode,
+            ZLinkActorCreationTerminalCodec.Result(decoded),
+            ZLinkActorCreationTerminalCodec.FailureCode(decoded),
             completion,
-            decoded.ReplyParts
+            decoded.PayloadDescriptor is { } descriptor ? (descriptor, decoded.Payload) : null
         );
     }
 
-    private IReadOnlyList<ReadOnlyMemory<byte>>? EncodeReply(ulong correlation, ZLinkMessage? reply)
+    private (Pb.PayloadDescriptor, ByteString)? EncodeReply(ZLinkMessage? reply)
     {
         if (reply is null)
             return null;
-        var parts = ZLinkEnvelopeCodec.EncodeParts(
-            new ZLinkEnvelopeHeader(
-                ZLinkMessageKind.Response,
-                string.Empty,
-                string.Empty,
-                ZLinkEnvelopeCodec.DefaultContentType,
-                correlation.ToString(CultureInfo.InvariantCulture),
-                null,
-                null,
-                null,
-                null
-            ),
-            reply,
-            typeof(ZLinkMessage),
-            codecs
+        var encoded = reply.Encode(codecs);
+        return (
+            new()
+            {
+                PacketName = ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
+                ContentType = encoded.ContentType,
+            },
+            UnsafeByteOperations.UnsafeWrap(encoded.Payload.Bytes)
         );
-        try
-        {
-            return parts
-                .Select(static part => (ReadOnlyMemory<byte>)part.AsReadOnlyMemory().ToArray())
-                .ToArray();
-        }
-        finally
-        {
-            ZLinkMessageParts.DisposeAll(parts);
-        }
     }
 
     private static void ValidateFence(
@@ -566,12 +553,12 @@ internal sealed class ZLinkActorOperationTarget(
     }
 
     private static ZLinkFrameworkException CreationStale(string actorId, string message) =>
-        Stale(actorId, message, ServiceWireConstants.FrameworkErrorCode.ActorLocationStale);
+        Stale(actorId, message, Pb.FrameworkErrorCode.ActorLocationStale);
 
     private static ZLinkFrameworkException Stale(
         string actorId,
         string message,
-        ServiceWireConstants.FrameworkErrorCode code = ServiceWireConstants.FrameworkErrorCode.None
+        Pb.FrameworkErrorCode code = Pb.FrameworkErrorCode.Unspecified
     ) =>
         new(
             ZLinkFrameworkErrorKind.Unavailable,

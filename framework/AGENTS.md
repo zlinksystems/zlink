@@ -45,9 +45,9 @@ Server public contract의 단일 규범 원천은 `framework/doc/framework/commo
 - **토폴로지·라우팅**: `13-mesh-node`, `21-location-runtime`, `45-internal-routing-and-cache`,
   `46-internal-dispatch-loop`, `50-internal-message-ownership`.
 - **wire 프로토콜(규범)**: [`51-internal-service-wire-protocol`](./doc/framework/common/spec/server/02-channel-transport/06-wire-protocol.ko.md)
-  + `service-wire-v1.schema.json`(zlink-wire 저장소 소유, `scripts/wire/fetch-wire.sh`가 `runtime/wire/schema/`로 받는다). **스키마가 유일
-  규범 wire source**다. command ID·frame·body는 스키마의 닫힌 정의를 따르며, 생성기
-  (zlink-wire `gen/generate-service-wire-assets.mjs`)와 검증기(`gen/validate-service-wire-schema.mjs`)를 통과해야 한다.
+  + `service-wire-v1.proto`(zlink-wire 저장소 소유, `scripts/wire/fetch-wire.sh`가 받는다). **`.proto`가 유일 규범 wire source**다.
+  command ID·frame·필드는 `.proto`와 생성된 validator를 따르며, 생성 파일은 직접 고치지 않는다
+  ([07. Service wire protobuf schema](./doc/framework/common/spec/server/02-channel-transport/07-service-wire-schema.ko.md)).
 - **relocation**: `28-relocation-flow`, `30-host-relocation-flow`, `52-internal-relocation-handoff`,
   `23-relocation-store-redis`, `43-internal-completion`, `44-internal-relocation-continuity`.
 - **liveness·admission**: `29-transport-liveness`, `49-internal-liveness-and-state`,
@@ -88,7 +88,7 @@ Server public contract의 단일 규범 원천은 `framework/doc/framework/commo
 ## 교차언어 불변식 (자주 깨지는 지점)
 
 - **4언어 동일 프로토콜**이 근간이다. 한 언어의 사설 dialect(예: private JSON fallback)로
-  cross-language 경로를 우회하지 않는다 — 카논 service-wire(스키마)를 발행한다.
+  cross-language 경로를 우회하지 않는다 — 카논 service-wire(`.proto`)를 발행한다.
 - **generation·token 비교 규칙(재발 버그류)**: `.NET`이 `ulong`로 보내는 값은 최상위 비트가 켜지면
   다른 언어(Java `long` 등)에서 **음수로 디코드**된다. 형태를 `01-glossary`에서 확인하고 구분한다.
   - **full-range opaque equality token**(Lifecycle/node generation, OperationId 등: "0이 아닌 opaque

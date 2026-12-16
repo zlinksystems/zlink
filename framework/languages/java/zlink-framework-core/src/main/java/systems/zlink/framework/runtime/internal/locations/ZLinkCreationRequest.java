@@ -23,14 +23,12 @@ public final class ZLinkCreationRequest {
         }
         return ZLinkHandlerStages.fromStageSupplier(
                         () -> repository.readCreationRequest(pending.reservationId(), cancellation))
-                .thenApply(
-                        content ->
-                                content.filter(
-                                        bytes ->
-                                                bytes.length == pending.requestEncodedSize()
-                                                        && MessageDigest.isEqual(
-                                                                sha256(bytes),
-                                                                pending.requestSha256())));
+                .thenApply(content -> content.filter(bytes -> matches(pending, bytes)));
+    }
+
+    static boolean matches(ZLinkPendingObjectCreation pending, byte[] bytes) {
+        return bytes.length == pending.requestEncodedSize()
+                && MessageDigest.isEqual(sha256(bytes), pending.requestSha256());
     }
 
     static byte[] sha256(byte[] bytes) {

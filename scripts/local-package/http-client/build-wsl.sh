@@ -56,6 +56,7 @@ build_node() {
     echo "Node Core binding package is required before http-client packaging: $zlink_package" >&2
     exit 1
   }
+  bash "$repo_root/scripts/wire/fetch-wire.sh"
   (
     cd "$repo_root/framework/languages/node"
     compiler="${repo_root}/framework/languages/node/node_modules/typescript/bin/tsc"
@@ -79,12 +80,14 @@ build_node() {
         --ignore-scripts --no-audit --no-fund \
         typescript@5.8.3 @types/node@22.15.30 \
         @opentelemetry/api@1.9.0 @opentelemetry/api-logs@0.221.0 \
-        undici@6.27.0 protobufjs@8.8.1 "$zlink_package"
+        undici@6.27.0 protobufjs@8.8.1 protobufjs-cli@2.7.1 "$zlink_package"
       ln -s "$bootstrap_dir/node_modules" \
         "${repo_root}/framework/languages/node/node_modules"
       bootstrap_linked=1
       compiler="${repo_root}/framework/languages/node/node_modules/typescript/bin/tsc"
     fi
+    # The HTTP client build also compiles its Framework project reference.
+    npm run generate:service-wire
     "$compiler" -b packages/http-client
     npm pack --pack-destination "$out_dir" ./packages/http-client
     ZLINK_LOCAL_PACKAGE_ROOT="$artifact_root" \

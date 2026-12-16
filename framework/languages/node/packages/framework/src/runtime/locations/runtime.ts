@@ -1,3 +1,4 @@
+import type { IsolationHost } from './authority-isolation';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '../../contracts';
 import { ZLinkConfigurationException } from '../../contracts/Configuration/ConfigurationException';
@@ -48,6 +49,7 @@ import {
   type ZLinkLocationTopologyEntry,
   type ZLinkLocationTopologyFilter,
   type ZLinkLocationWriteResult,
+  type ZLinkAuthorityKey,
   type ZLinkAuthoritySnapshot,
   type ZLinkPageRequest,
   type ZLinkPeerLocation,
@@ -209,9 +211,11 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     readonly retained: Map<WeakRef<object>, ZLinkRetainedExecution>;
     readonly retainedByOwner: WeakMap<object, ZLinkRetainedExecution>;
   };
+  private isolatedKeys: ReadonlySet<string> = new Set();
+  private readonly isolationHost: IsolationHost;
   private readonly discardedExecutions = new WeakSet<object>();
   private readonly discardedAuthorities = new Map<
-    ZLinkExecutionRecovery,
+    ZLinkExecutionRecovery | { readonly key: ZLinkAuthorityKey },
     {
       settled?: Promise<void> | 'failed';
       pending?: Promise<void>;
@@ -220,6 +224,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   private readonly executions = new Map<
     object,
     {
+      readonly key?: ZLinkAuthorityKey;
       readonly steadyReady: () => boolean;
       readonly discard: (error: unknown) => void | Promise<void>;
       readonly captureRecovery?: (reference: WeakRef<object>) => ZLinkExecutionRecovery | undefined;
@@ -233,10 +238,42 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     owner: object,
     steadyReady: () => boolean,
     discard: (error: unknown) => void | Promise<void>,
-    captureRecovery?: (reference: WeakRef<object>) => ZLinkExecutionRecovery | undefined
+    captureRecovery?: (reference: WeakRef<object>) => ZLinkExecutionRecovery | undefined,
+    key?: ZLinkAuthorityKey
   ): void {
+    if (key !== undefined && this.isolatedKeys.has(key.value)) {
+      this.discardedExecutions.add(owner);
+      this.wakeExecution();
+      throw this.executionFailure();
+    }
     if (!this.discardedExecutions.has(owner) && !this.executions.has(owner))
-      this.executions.set(owner, { steadyReady, discard, captureRecovery });
+      this.executions.set(owner, { steadyReady, discard, captureRecovery, key });
+  }
+
+  /** The ACK certifies completed disposal, including callbacks that were already running. */
+  private async closeIsolatedAuthorities(keys: ReadonlySet<string>): Promise<void> {
+    this.isolatedKeys = keys;
+    if (keys.size === 0) return;
+    let pending = false;
+    for (const [owner, execution] of this.executions) {
+      const key =
+        execution.key?.value ?? execution.captureRecovery?.(new WeakRef(owner))?.key.value;
+      if (key === undefined || !keys.has(key)) continue;
+      if (!execution.steadyReady()) {
+        // Admission ends immediately. Existing work must settle before disposal can be acknowledged.
+        this.discardedExecutions.add(owner);
+        this.wakeExecution();
+        pending = true;
+        continue;
+      }
+      this.discardExecution(owner);
+    }
+    for (const [recovery, record] of this.discardedAuthorities) {
+      if (!keys.has(recovery.key.value)) continue;
+      if (record.settled === 'failed') pending = true;
+      else await record.settled;
+    }
+    if (pending || !this.started) throw this.executionFailure();
   }
 
   forgetExecution(owner: object): void {
@@ -245,15 +282,17 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
 
   discardExecution(owner: object): void {
     if (!this.started) return;
-    if (this.discardedExecutions.has(owner)) return;
     const execution = this.executions.get(owner);
+    if (execution === undefined && this.discardedExecutions.has(owner)) return;
     const recovery = execution?.captureRecovery?.(new WeakRef(owner));
     this.discardedExecutions.add(owner);
     this.wakeExecution();
     this.forgetExecution(owner);
     if (execution === undefined) return;
     const record: { settled?: Promise<void> | 'failed'; pending?: Promise<void> } = {};
-    if (recovery !== undefined) this.discardedAuthorities.set(recovery, record);
+    const authority =
+      recovery ?? (execution.key === undefined ? undefined : { key: execution.key });
+    if (authority !== undefined) this.discardedAuthorities.set(authority, record);
     try {
       const settled = execution.discard(this.executionFailure());
       if (settled !== undefined) {
@@ -261,12 +300,16 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
         void settled.then(
           () => {
             record.settled = undefined;
+            if (authority !== undefined && recovery === undefined)
+              this.discardedAuthorities.delete(authority);
           },
           (error: unknown) => {
             record.settled = 'failed';
             this.lastError = errorMessage(error);
           }
         );
+      } else if (authority !== undefined && recovery === undefined) {
+        this.discardedAuthorities.delete(authority);
       }
     } catch (error) {
       this.lastError = errorMessage(error);
@@ -380,6 +423,10 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   constructor(runtimeOptions: ZLinkLocationRuntimeOptions) {
     this.stores = runtimeOptions.stores;
     this.options = { ...zlinkRuntimeDefaultLocationOptions, ...runtimeOptions.options };
+    this.isolationHost = {
+      releaseAfterMs: this.options.ownerLeaseTtlMs + this.options.ownerLeaseRenewIntervalMs,
+      close: (keys) => this.closeIsolatedAuthorities(keys)
+    };
     this.ownerId = runtimeOptions.ownerId ?? randomUUID().replaceAll('-', '');
     this.events = runtimeOptions.events;
     this.metrics = runtimeOptions.metrics;
@@ -440,8 +487,13 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
 
   get ownerLeaseRecoveryRequired(): boolean {
     // A failed local disposal can never progress, so it must not keep recovery running.
-    for (const record of this.discardedAuthorities.values())
-      if (record.settled !== 'failed') return true;
+    for (const [recovery, record] of this.discardedAuthorities)
+      if (
+        'cleanup' in recovery &&
+        record.settled !== 'failed' &&
+        !this.isolatedKeys.has(recovery.key.value)
+      )
+        return true;
     if (this.storeOutage !== undefined)
       for (const record of this.storeOutage.retained.values())
         if (record.phase !== 'recovered') return true;
@@ -494,6 +546,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       );
       const operations: Promise<void>[] = [];
       for (const [recovery, record] of discarded) {
+        if (!('cleanup' in recovery) || this.isolatedKeys.has(recovery.key.value)) continue;
         if (record.pending !== undefined) {
           operations.push(record.pending);
           continue;
@@ -504,6 +557,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
           if (identity.kind !== 'actor') {
             const members = [...this.discardedAuthorities].filter(
               ([member]) =>
+                'memberOf' in member &&
                 member.memberOf?.spotId === identity.globalId &&
                 member.memberOf.objectGeneration === recovery.incarnation.objectGeneration
             );
@@ -864,7 +918,8 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
           this.stores.ownerLeaseStore.renewOwnerLease(
             renewingOwner,
             this.options.ownerLeaseTtlMs,
-            renewSignal
+            renewSignal,
+            this.isolationHost
           ),
         this.options.ownerLeaseRenewTimeoutMs,
         signal
@@ -1042,7 +1097,8 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
           (request = this.stores.ownerLeaseStore.claimOwnerLease(
             this.ownerId,
             this.options.ownerLeaseTtlMs,
-            claimSignal
+            claimSignal,
+            this.isolationHost
           )),
         remainingTimeoutMs(timeoutStartedAtMs, this.options.ownerLeaseRenewTimeoutMs),
         signal
@@ -1079,7 +1135,16 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     let confirmed: Awaited<ReturnType<ZLinkLocationRuntime['readClaimedOwnerLease']>>;
     try {
       confirmed = await withTimeout(
-        (readSignal) => this.readClaimedOwnerLease(readSignal),
+        async (readSignal) => {
+          const lease = await this.readClaimedOwnerLease(readSignal);
+          if (lease !== undefined)
+            await this.stores.locationStore.confirmIsolation?.(
+              lease.token,
+              this.isolationHost,
+              readSignal
+            );
+          return lease;
+        },
         timeoutMs,
         signal
       );

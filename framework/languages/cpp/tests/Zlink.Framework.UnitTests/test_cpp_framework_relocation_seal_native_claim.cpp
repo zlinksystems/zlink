@@ -21,7 +21,8 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/timers/timer_runtime.hpp"
 #include <gtest/gtest.h>
-#include <service_wire_pilot_codec.hpp>
+#include "runtime/protocol/service_record_codec.hpp"
+
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -38,6 +39,8 @@
 #include "../support/relocation_seal_host_access.hpp"
 #include "../support/relocation_seal_execution_fixture.hpp"
 #include "../support/relocation_seal_native_records.hpp"
+
+namespace wire_pb = ::zlink::framework::service::v1;
 
 using namespace framework_relocation_seal_fixture;
 
@@ -62,9 +65,9 @@ mesh::service_mailbox_record_t local_native_spot_record (host::public_host_runti
                                                          std::uint64_t operation)
 {
     auto original = native_spot_record (host, spot, operation, std::nullopt);
-    const auto bytes = protocol::message_bytes (original.parts ().front ());
-    const auto header =
-      protocol::decode_spot_message_header (bytes, protocol::decode_header (bytes).kind);
+    (void) original.service_header ();
+    const auto &header =
+      std::get<protocol::spot_message_header_t> (original.application_route->route);
     original.application.emplace ();
     original.application->owner.owner_kind = host::owner_kind_t::spot;
     original.application->owner.spot_id = spot.key;
@@ -74,7 +77,7 @@ mesh::service_mailbox_record_t local_native_spot_record (host::public_host_runti
       zlink::routing_id_t::from (original.source_routing_id);
     original.application->record.spot_route = header.target;
     original.application->parts =
-      protocol::decode_application_parts (std::move (original.body_parts ().back ()));
+      protocol::decode_service_multipart (std::move (original.body_parts ().back ()));
     original.replace_parts ({});
     return original;
 }
@@ -456,8 +459,9 @@ TEST (FrameworkRelocationSealContract, native_public_requester_terminal_uses_reg
     const protocol::relocation_coordinator_fence_t coordinator{
       lease->owner_id, 3, host->status ().routing_id ().to_bytes (),
       host->status ().lifecycle_generation (), "native-local-authority"};
+    const auto request = protocol::project_saved_record (*saved.front ().frozen_record);
     const auto relay = stateful::maintenance_runtime_t::terminal_identity (
-      {2119, 6}, 1, coordinator, 1, *saved.front ().frozen_record);
+      {2119, 6}, 1, coordinator, 1, request.operation, request.reply_route_id.value ());
     header.kind = messaging::message_kind_t::response;
     std::vector<zlink::message_t> response;
     response.push_back (messaging::envelope_codec_t{}.encode_header (header));
@@ -580,8 +584,10 @@ TEST (FrameworkRelocationSealContract,
     ASSERT_TRUE (claim);
     auto accepted = previous->transport ().mailbox ().take ({claim, 0});
     ASSERT_TRUE (accepted);
-    auto header = protocol::decode_spot_message_header (
-      protocol::message_bytes (accepted->parts ().front ()), protocol::command::spotRequest);
+    ASSERT_EQ (accepted->service_header ().kind, protocol::service_command_t::kSpotRequest);
+    ASSERT_TRUE (accepted->application_route);
+    const auto &header =
+      std::get<protocol::spot_message_header_t> (accepted->application_route->route);
     ASSERT_TRUE (header.correlation);
     EXPECT_EQ (header.operation.high, pending.id.high);
     EXPECT_EQ (header.operation.low, pending.id.low);
@@ -599,14 +605,14 @@ TEST (FrameworkRelocationSealContract,
                                   coordinator,
                                   1,
                                   1,
-                                  0,
-                                  protocol::framework_error_code::none};
+                                  wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                  protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
     const auto reply = protocol::application_payload_t::from_parts (parts);
     const auto relay_record = [&] (const protocol::reply_relay_t &value) {
         return mesh::service_mailbox_record_t::from_parts (
           {}, mesh::service_mailbox_domain_t::infrastructure,
           detail::backend::materialize_binding_parts (
-            {protocol::encode_reply_relay (value), protocol::encode_application_payload (reply)}),
+            protocol::encode_reply_relay_service_record (value, &reply)),
           target->status ().routing_id ().to_bytes (), std::nullopt,
           target->status ().lifecycle_generation ());
     };

@@ -1,6 +1,19 @@
 const { goldenPath } = require('../../scripts/wire-paths');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const { liveUserSpotAuthority } = require('../helpers/live-user-spot-authority');
+const {
+  actorAuthorityPayload,
+  aggregateDescriptor,
+  createReadyUserSpot,
+  userSpotReserveRequest
+} = require('./helpers/location-aggregate-fixture');
+const { createReadyActor } = require('./helpers/location-aggregate-actor-fixture');
+const {
+  encodeActorAuthorityPayload
+} = require('../../packages/framework/dist/runtime/actors/actor-authority-payload-codec');
+const {
+  encodeServiceUserSpotAuthorityPayload
+} = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
 const { ownerLeaseClaimMutation } = require('./helpers/owner-lease-claim-mutation');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -210,6 +223,1289 @@ test('authority key codec consumes the shared fixture and rejects non-canonical 
   ]) {
     assert.throws(() => authorityKeys.decodeAuthorityKey({ value }), TypeError);
   }
+});
+
+test('an isolation racing renewal closes the old Actor before the same lease acknowledges it', async (t) => {
+  const provider = new internal.ZLinkInMemoryProviderLocationStore();
+  const repository = testLocationStoreRepository(provider);
+  const runtime = runtimeFor(repository, { ownerId: 'live' });
+  await runtime.start(rid('live'));
+  t.after(() => runtime.stop());
+  const owner = runtime.currentOwnerToken;
+  const leaseKey = { value: 'owner-lease\0live' };
+  const lease = await provider.read(leaseKey);
+  const key = authorityKeys.encodeAuthorityKey('actor', 'isolated');
+  const original = { value: 'authority\0actor\0isolated' };
+  const markerKey = { value: 'authority-isolation\0actor\0isolated' };
+  const revisionKey = { value: 'authority-isolation-revision' };
+  const actor = {};
+  const closing = deferred();
+  const closed = deferred();
+  runtime.trackExecution(
+    actor,
+    () => true,
+    () => {
+      closing.resolve();
+      return closed.promise;
+    },
+    undefined,
+    key
+  );
+  const write = provider.write.bind(provider);
+  const bad = await write({
+    conditions: [],
+    mutations: [{ kind: 'put', key: original, bytes: Buffer.from('{') }]
+  });
+  const renewals = [];
+  t.mock.method(provider, 'write', async (batch, signal) => {
+    if (batch.mutations.some((m) => m.kind === 'put' && m.key.value === leaseKey.value)) {
+      renewals.push(batch);
+      if (renewals.length === 1) {
+        await assert.rejects(repository.readAuthority(key), {
+          kind: framework.ZLinkFrameworkErrorKind.DataLost
+        });
+      }
+    }
+    return write(batch, signal);
+  });
+
+  const renewal = runtime.renewOwnerLeaseOnce();
+  await Promise.race([closing.promise, renewal.then(() => assert.fail('renewed before disposal'))]);
+  assert.equal(runtime.executionDecision(actor), 'lost');
+  assert.equal(runtime.executionDecision({}), 'allowed');
+  assert.deepEqual((await provider.read(leaseKey)).value.version, lease.value.version);
+  const marker = JSON.parse(Buffer.from((await provider.read(markerKey)).value.bytes));
+  assert.match(marker.isolationGeneration, /^[0-9a-f]{32}$/);
+  assert.equal(marker.brokenRawVersion, bad.putVersions[0].version.value);
+  const ackKey = {
+    value: [
+      'authority-isolation-ack',
+      'actor',
+      'isolated',
+      marker.isolationGeneration,
+      owner.ownerId,
+      owner.leaseGeneration
+    ].join('\0')
+  };
+  assert.equal((await provider.read(ackKey)).kind, 'missing');
+  closed.resolve();
+  assert.equal(await renewal, true);
+  assert.deepEqual(runtime.currentOwnerToken, owner);
+  assert.equal(renewals.length, 2);
+  assert.ok(
+    renewals[0].conditions.some((c) => c.kind === 'missing' && c.key.value === revisionKey.value)
+  );
+  const revision = await provider.read(revisionKey);
+  assert.ok(
+    renewals[1].conditions.some(
+      (c) =>
+        c.kind === 'version' &&
+        c.key.value === revisionKey.value &&
+        c.expected.value === revision.value.version.value
+    )
+  );
+  assert.ok(renewals[1].mutations.some((m) => m.key.value === ackKey.value));
+  assert.deepEqual(JSON.parse(Buffer.from((await provider.read(ackKey)).value.bytes)), {
+    recordVersion: 1,
+    isolationGeneration: marker.isolationGeneration,
+    brokenRawVersion: marker.brokenRawVersion,
+    ownerId: owner.ownerId,
+    leaseGeneration: owner.leaseGeneration.toString()
+  });
+  assert.equal(runtime.executionDecision(actor), 'lost');
+  assert.throws(() =>
+    runtime.trackExecution(
+      {},
+      () => true,
+      () => {},
+      undefined,
+      key
+    )
+  );
+});
+
+async function isolationFixture(t, kind = 'actor') {
+  const margin = 100;
+  let now = 0;
+  const provider = new internal.ZLinkInMemoryProviderLocationStore(() => new Date(now));
+  const repository = new internal.ZLinkLocationStoreRepository(
+    provider,
+    () => new Date(now),
+    undefined,
+    () => now,
+    margin
+  );
+  const runtime = runtimeFor(repository, {
+    ownerId: 'isolating',
+    monotonicNowMs: () => now,
+    locationOptions: {
+      ownerLeaseTtlMs: 1000,
+      ownerLeaseRenewIntervalMs: 250,
+      ownerLeaseFencingMarginMs: margin
+    }
+  });
+  await runtime.start(rid('isolating'));
+  t.after(() => runtime.stop());
+  const key = authorityKeys.encodeAuthorityKey(kind === 'actor' ? 'actor' : 'user_spot', 'damaged');
+  const row = { value: 'authority\0' + kind + '\0damaged' };
+  const marker = { value: 'authority-isolation\0' + kind + '\0damaged' };
+  const counters = ['object-counter', 'authority-owner-counter'].map((name) => ({
+    value: 'zlink:v12:' + name + '\0' + kind + '\0damaged'
+  }));
+  async function damage(bytes) {
+    assert.equal(
+      (
+        await provider.write({
+          conditions: [],
+          mutations: [{ kind: 'put', key: row, bytes }]
+        })
+      ).kind,
+      'applied'
+    );
+    await assert.rejects(repository.readAuthority(key), {
+      kind: framework.ZLinkFrameworkErrorKind.DataLost
+    });
+    assert.equal((await provider.read(marker)).kind, 'found');
+  }
+  async function renew(at) {
+    now = at;
+    assert.equal(await runtime.renewOwnerLeaseOnce(), true);
+    await repository[inspectRuntime]().isolationRelease;
+  }
+  return {
+    provider,
+    repository,
+    runtime,
+    key,
+    row,
+    marker,
+    counters,
+    damage,
+    renew,
+    advance: (at) => {
+      now = at;
+    }
+  };
+}
+
+for (const lostReply of [false, true]) {
+  test('isolation timestamps a delayed marker commit, lost reply=' + lostReply, async (t) => {
+    const { provider, marker, damage, renew, advance } = await isolationFixture(t);
+    const write = provider.write.bind(provider);
+    t.mock.method(provider, 'write', async (batch, signal) => {
+      if (batch.conditions.some((c) => c.kind === 'missing' && c.key.value === marker.value)) {
+        advance(100);
+        const result = await write(batch, signal);
+        advance(200);
+        if (lostReply) throw new Error('Lost marker reply');
+        return result;
+      }
+      return write(batch, signal);
+    });
+    await damage(Buffer.from('{'));
+    const q = lostReply ? 200 : 100;
+    const timed = JSON.parse(Buffer.from((await provider.read(marker)).value.bytes));
+    assert.equal(timed.isolatedAtStoreMs, q);
+    await renew(500);
+    await renew(q + 1249);
+    assert.equal((await provider.read(marker)).kind, 'found');
+    await renew(q + 1250);
+    assert.equal((await provider.read(marker)).kind, 'missing');
+  });
+}
+
+test('isolation acknowledges a null timestamp and defers deletion until exact read recovery', async (t) => {
+  const { provider, runtime, marker, damage, renew } = await isolationFixture(t);
+  const write = provider.write.bind(provider);
+  let blocked = true;
+  t.mock.method(provider, 'write', (batch, signal) => {
+    if (blocked && batch.mutations.length === 1 && batch.mutations[0].key.value === marker.value)
+      throw new Error('Timestamp write failed');
+    return write(batch, signal);
+  });
+  await damage(Buffer.from('{'));
+  await renew(500);
+  await renew(1250);
+  const untimed = JSON.parse(Buffer.from((await provider.read(marker)).value.bytes));
+  assert.equal(untimed.isolatedAtStoreMs, null);
+  const { ownerId, leaseGeneration } = runtime.currentOwnerToken;
+  const ack = {
+    value: [
+      'authority-isolation-ack',
+      'actor',
+      'damaged',
+      untimed.isolationGeneration,
+      ownerId,
+      leaseGeneration
+    ].join('\0')
+  };
+  assert.equal((await provider.read(ack)).kind, 'found');
+  blocked = false;
+  await renew(1500);
+  const timed = JSON.parse(Buffer.from((await provider.read(marker)).value.bytes));
+  assert.equal(timed.isolatedAtStoreMs, 1500);
+  assert.equal(timed.isolationGeneration, untimed.isolationGeneration);
+  await renew(2200);
+  await renew(2749);
+  assert.equal((await provider.read(marker)).kind, 'found');
+  await renew(2750);
+  assert.equal((await provider.read(marker)).kind, 'missing');
+});
+
+test('isolation accepts a complete scan after the earlier unobserved lease has expired', async (t) => {
+  const { provider, repository, marker, damage, renew } = await isolationFixture(t);
+  assert.equal((await repository.claimOwnerLease('unobserved', 300)).kind, 'claimed');
+  await damage(Buffer.from('{'));
+  await renew(500);
+  await renew(1250);
+  assert.equal((await provider.read(marker)).kind, 'missing');
+});
+
+for (const replacement of ['healthy', 'missing']) {
+  test('isolation prevents typed access after an external change to ' + replacement, async (t) => {
+    const { provider, repository, row, key, marker, damage, renew } = await isolationFixture(t);
+    const descriptor = await ownedPlacementDescriptor(repository, 'external', 'external', 500);
+    const owner = { ownerId: descriptor.ownerId, leaseGeneration: descriptor.leaseGeneration };
+    await repository.updateMeshNode(descriptor, internal.ZLinkLocationWriteIntent.NewClaim);
+    const request = authorityReserveRequest('damaged', descriptor, owner);
+    assert.equal((await repository.reserve(request)).kind, 'reserved');
+    const original = await provider.read(row);
+    await damage(Buffer.from('{'));
+    const isolated = await provider.read(marker);
+    const mutation =
+      replacement === 'healthy'
+        ? { kind: 'put', key: row, bytes: original.value.bytes }
+        : { kind: 'delete', key: row };
+    assert.equal((await provider.write({ conditions: [], mutations: [mutation] })).kind, 'applied');
+    const changed = await provider.read(row);
+    const dataLost = { kind: framework.ZLinkFrameworkErrorKind.DataLost };
+    await assert.rejects(repository.readAuthority(key), dataLost);
+    await assert.rejects(repository.reserve(request), dataLost);
+    const page = await repository.listAuthorities('zla1:a:', undefined, 10);
+    assert.equal(page.kind, 'page');
+    assert.equal(page.items.length, 0);
+    await renew(500);
+    await renew(1250);
+    assert.deepEqual((await provider.read(marker)).value.version, isolated.value.version);
+    const retained = await provider.read(row);
+    assert.equal(retained.kind, changed.kind);
+    if (retained.kind === 'found') assert.deepEqual(retained.value.version, changed.value.version);
+  });
+}
+
+test('isolation on a new host rejects late activation and acknowledges its own lease generation', async (t) => {
+  const { provider, repository, key, marker, damage } = await isolationFixture(t);
+  await damage(Buffer.from('{'));
+  const next = runtimeFor(repository, { ownerId: 'other' });
+  await next.start(rid('other'));
+  t.after(() => next.stop());
+  const { isolationGeneration } = JSON.parse(
+    Buffer.from((await provider.read(marker)).value.bytes)
+  );
+  const { ownerId, leaseGeneration } = next.currentOwnerToken;
+  const ack = await provider.read({
+    value: [
+      'authority-isolation-ack',
+      'actor',
+      'damaged',
+      isolationGeneration,
+      ownerId,
+      leaseGeneration
+    ].join('\0')
+  });
+  assert.equal(ack.kind, 'found');
+  const late = {};
+  assert.throws(() =>
+    next.trackExecution(
+      late,
+      () => true,
+      () => {},
+      undefined,
+      key
+    )
+  );
+  assert.equal(next.executionDecision(late), 'lost');
+});
+
+test('isolation withholds renewal while a local operation can still publish the old Actor', async (t) => {
+  const { provider, runtime, key, damage } = await isolationFixture(t);
+  let settled = false;
+  let discarded = 0;
+  const actor = {};
+  const lease = { value: 'owner-lease\0isolating' };
+  const original = await provider.read(lease);
+  runtime.trackExecution(
+    actor,
+    () => settled,
+    () => {
+      discarded++;
+    },
+    undefined,
+    key
+  );
+  await damage(Buffer.from('{'));
+  assert.equal(await runtime.renewOwnerLeaseOnce(), false);
+  assert.equal(runtime.executionDecision(actor), 'lost');
+  assert.equal(discarded, 0);
+  assert.deepEqual((await provider.read(lease)).value.version, original.value.version);
+  settled = true;
+  assert.equal(await runtime.renewOwnerLeaseOnce(), true);
+  assert.equal(discarded, 1);
+  assert.equal(runtime.executionDecision(actor), 'lost');
+});
+
+for (const committed of [false, true]) {
+  test(
+    'isolation preserves DataLost after ' + (committed ? 'lost reply' : 'lost request'),
+    async (t) => {
+      const { provider, repository, key, row, marker } = await isolationFixture(t);
+      await provider.write({
+        conditions: [],
+        mutations: [{ kind: 'put', key: row, bytes: Buffer.from('{') }]
+      });
+      const write = provider.write.bind(provider);
+      const writes = t.mock.method(provider, 'write', async (batch, signal) => {
+        if (committed) await write(batch, signal);
+        throw new Error('Store did not reply');
+      });
+      const read = () =>
+        assert.rejects(repository.readAuthority(key), {
+          kind: framework.ZLinkFrameworkErrorKind.DataLost
+        });
+      await read();
+      writes.mock.restore();
+      const observed = await provider.read(marker);
+      assert.equal(observed.kind, committed ? 'found' : 'missing');
+      await read();
+      const confirmed = await provider.read(marker);
+      assert.equal(confirmed.kind, 'found');
+      if (committed) assert.deepEqual(confirmed.value.version, observed.value.version);
+    }
+  );
+}
+
+test('isolation does not convert provider read failure into DataLost', async (t) => {
+  const { provider, repository, key, row, marker } = await isolationFixture(t);
+  const read = provider.read.bind(provider);
+  t.mock.method(provider, 'read', (target, signal) => {
+    if (target.value === row.value) throw new Error('Store cannot read this record');
+    return read(target, signal);
+  });
+  await assert.rejects(repository.readAuthority(key), {
+    kind: framework.ZLinkFrameworkErrorKind.Unavailable
+  });
+  assert.equal((await read(marker)).kind, 'missing');
+});
+
+test('isolation uses a newer raw version when another write wins before the marker', async (t) => {
+  const { provider, repository, key, row, marker } = await isolationFixture(t);
+  const write = provider.write.bind(provider);
+  await write({ conditions: [], mutations: [{ kind: 'put', key: row, bytes: Buffer.from('{') }] });
+  let newer;
+  t.mock.method(provider, 'write', async (batch, signal) => {
+    if (newer === undefined && batch.mutations.some((m) => m.key.value === marker.value)) {
+      newer = await write({
+        conditions: [],
+        mutations: [{ kind: 'put', key: row, bytes: Buffer.from('[') }]
+      });
+    }
+    return write(batch, signal);
+  });
+  await assert.rejects(repository.readAuthority(key), {
+    kind: framework.ZLinkFrameworkErrorKind.DataLost
+  });
+  const stored = JSON.parse(Buffer.from((await provider.read(marker)).value.bytes));
+  assert.equal(stored.brokenRawVersion, newer.putVersions[0].version.value);
+  assert.deepEqual((await provider.read(row)).value.version, newer.putVersions[0].version);
+});
+
+for (const committed of [false, true]) {
+  test(
+    'isolation checks an indeterminate deletion without replaying old mutations, applied=' +
+      committed,
+    async (t) => {
+      const { provider, row, marker, damage, renew } = await isolationFixture(t);
+      await damage(Buffer.from('{'));
+      await renew(500);
+      const write = provider.write.bind(provider);
+      let submitted = 0;
+      t.mock.method(provider, 'write', async (batch, signal) => {
+        if (batch.mutations.some((m) => m.kind === 'delete' && m.key.value === row.value)) {
+          submitted++;
+          if (submitted === 1) {
+            if (committed) {
+              await write(batch, signal);
+              await write({
+                conditions: [],
+                mutations: [{ kind: 'put', key: row, bytes: Buffer.from('replacement') }]
+              });
+            }
+            throw new Error('Lost delete result');
+          }
+        }
+        return write(batch, signal);
+      });
+      await renew(1250);
+      assert.equal(submitted, 1);
+      assert.equal((await provider.read(marker)).kind, committed ? 'missing' : 'found');
+      await renew(1500);
+      if (committed) {
+        assert.equal(submitted, 1);
+        assert.equal(Buffer.from((await provider.read(row)).value.bytes).toString(), 'replacement');
+      } else {
+        assert.equal(submitted, 2);
+        assert.equal((await provider.read(row)).kind, 'missing');
+      }
+    }
+  );
+}
+
+test('isolation retains all rows when a new lease races the final batch', async (t) => {
+  const { provider, repository, row, marker, damage, renew } = await isolationFixture(t);
+  await damage(Buffer.from('{'));
+  await renew(500);
+  const contender = runtimeFor(repository, { ownerId: 'competitor' });
+  const write = provider.write.bind(provider);
+  let attempted = false;
+  t.mock.method(provider, 'write', async (batch, signal) => {
+    if (
+      !attempted &&
+      batch.mutations.some((m) => m.kind === 'delete' && m.key.value === row.value)
+    ) {
+      attempted = true;
+      await contender.start(rid('competitor'));
+      t.after(() => contender.stop());
+    }
+    return write(batch, signal);
+  });
+  await renew(1250);
+  assert.ok(attempted);
+  assert.equal((await provider.read(marker)).kind, 'found');
+  assert.equal((await provider.read(row)).kind, 'found');
+  await renew(1500);
+  assert.equal((await provider.read(row)).kind, 'missing');
+  assert.equal((await provider.read(marker)).kind, 'missing');
+});
+
+test('isolation requires both absent generation counters before deleting unreadable JSON', async (t) => {
+  const { provider, repository, key, row, marker, counters, damage, renew } =
+    await isolationFixture(t);
+  await damage(Buffer.from('{'));
+  const original = await provider.read(row);
+  const writes = t.mock.method(provider, 'write');
+  await renew(500);
+  await renew(1249);
+  assert.deepEqual((await provider.read(row)).value.version, original.value.version);
+  await renew(1250);
+  assert.equal((await repository.readAuthority(key)).kind, 'missing');
+  assert.equal((await provider.read(marker)).kind, 'missing');
+  const deletion = writes.mock.calls
+    .map((call) => call.arguments[0])
+    .find((request) =>
+      request.mutations.some((m) => m.kind === 'delete' && m.key.value === row.value)
+    );
+  for (const counter of counters) {
+    assert.ok(
+      deletion.conditions.some((c) => c.kind === 'missing' && c.key.value === counter.value)
+    );
+  }
+  for (const guarded of [row, marker]) {
+    assert.ok(
+      deletion.conditions.some((c) => c.kind === 'version' && c.key.value === guarded.value)
+    );
+    assert.ok(deletion.mutations.some((m) => m.kind === 'delete' && m.key.value === guarded.value));
+  }
+  assert.ok(
+    deletion.mutations.some(
+      (m) => m.kind === 'delete' && m.key.value.startsWith('authority-isolation-ack\0')
+    )
+  );
+  const revision = await provider.read({ value: 'authority-isolation-revision' });
+  assert.equal(JSON.parse(Buffer.from(revision.value.bytes)).revision, '2');
+});
+
+for (const changed of ['object counter', 'authority owner counter', 'raw version']) {
+  test('isolation preserves unreadable JSON after a change to ' + changed, async (t) => {
+    const { provider, row, marker, counters, damage, renew } = await isolationFixture(t);
+    await damage(Buffer.from('{'));
+    await renew(500);
+    const key = changed === 'raw version' ? row : counters[changed === 'object counter' ? 0 : 1];
+    await provider.write({
+      conditions: [],
+      mutations: [{ kind: 'put', key, bytes: Buffer.from('2') }]
+    });
+    const original = await provider.read(row);
+    await renew(1250);
+    assert.deepEqual((await provider.read(row)).value.version, original.value.version);
+    assert.equal((await provider.read(marker)).kind, 'found');
+  });
+}
+
+test('isolation requires every live owner to acknowledge the same generation', async (t) => {
+  const { provider, repository, row, marker, damage, renew } = await isolationFixture(t);
+  const previouslyLive = await repository.claimOwnerLease('another', 3000);
+  assert.equal(previouslyLive.kind, 'claimed');
+  await damage(Buffer.from('{'));
+  await renew(500);
+  await renew(1250);
+  assert.equal((await provider.read(row)).kind, 'found');
+  assert.equal((await provider.read(marker)).kind, 'found');
+  const host = { async close() {}, releaseAfterMs: 3250 };
+  assert.equal(
+    (await repository.renewOwnerLease(previouslyLive.token, 3000, undefined, host)).kind,
+    'renewed'
+  );
+  const { isolationGeneration } = JSON.parse(
+    Buffer.from((await provider.read(marker)).value.bytes)
+  );
+  const ack = {
+    value: [
+      'authority-isolation-ack',
+      'actor',
+      'damaged',
+      isolationGeneration,
+      previouslyLive.token.ownerId,
+      previouslyLive.token.leaseGeneration
+    ].join('\0')
+  };
+  const record = JSON.parse(Buffer.from((await provider.read(ack)).value.bytes));
+  const replace = (bytes) =>
+    provider.write({ conditions: [], mutations: [{ kind: 'put', key: ack, bytes }] });
+  await replace(Buffer.from(JSON.stringify({ ...record, brokenRawVersion: 'another-version' })));
+  await renew(1400);
+  assert.equal((await provider.read(row)).kind, 'found');
+  // A provider may preserve JSON escaped characters from another runtime.
+  await replace(Buffer.from(JSON.stringify(record).replace('another', '\\u0061nother')));
+  await renew(1500);
+  assert.equal((await provider.read(row)).kind, 'missing');
+});
+
+for (const observed of [false, true]) {
+  test(
+    'isolation checks unacknowledged tokens observed by the holder scan, observed=' + observed,
+    async (t) => {
+      const { provider, repository, row, marker, damage, renew } = await isolationFixture(t);
+      const descriptor = await ownedPlacementDescriptor(
+        repository,
+        'earlier',
+        'earlier',
+        observed ? 1450 : 750
+      );
+      await repository.updateMeshNode(descriptor, internal.ZLinkLocationWriteIntent.NewClaim);
+      const owner = { ownerId: descriptor.ownerId, leaseGeneration: descriptor.leaseGeneration };
+      const request = authorityReserveRequest('damaged', descriptor, owner);
+      assert.equal((await repository.reserve(request)).kind, 'reserved');
+      const record = JSON.parse(Buffer.from((await provider.read(row)).value.bytes));
+      record.payload = Buffer.from('broken').toString('base64');
+      await damage(Buffer.from(JSON.stringify(record)));
+      await renew(500);
+      await renew(1250);
+      if (!observed) {
+        assert.equal((await provider.read(row)).kind, 'missing');
+        return;
+      }
+      assert.equal((await provider.read(marker)).kind, 'found');
+      await renew(1500);
+      await renew(1799);
+      assert.equal((await provider.read(marker)).kind, 'found');
+      const writes = t.mock.method(provider, 'write');
+      await renew(1800);
+      assert.equal((await provider.read(row)).kind, 'missing');
+      const deletion = writes.mock.calls
+        .map((call) => call.arguments[0])
+        .find((request) =>
+          request.mutations.some((m) => m.kind === 'delete' && m.key.value === row.value)
+        );
+      assert.ok(
+        deletion.conditions.some(
+          (c) => c.kind === 'missing' && c.key.value === 'owner-lease\0earlier'
+        )
+      );
+    }
+  );
+}
+
+for (const scenario of ['empty', 'member', 'missing Spot type']) {
+  test(
+    'isolation checks User Spot membership and allocation before returning active capacity, ' +
+      scenario,
+    async (t) => {
+      const { provider, repository, runtime, row, marker, damage, renew } = await isolationFixture(
+        t,
+        'spot'
+      );
+      const target = {
+        owner: runtime.currentOwnerToken,
+        meshName: 'play',
+        nodeRid: 'isolating',
+        nodeLifecycleGeneration: 1n
+      };
+      const descriptor = aggregateDescriptor(target, 1);
+      descriptor.objectCapabilities.push(
+        ...placementDescriptor('isolating', 'Player', 1, 0, 0).objectCapabilities
+      );
+      descriptor.populationCapacity.actors.limit = 1;
+      await repository.updateMeshNode(descriptor, internal.ZLinkLocationWriteIntent.NewClaim);
+      const ready = await createReadyUserSpot(repository, 'damaged', target);
+      if (scenario === 'member') {
+        await createReadyActor(
+          repository,
+          'guest',
+          'Player',
+          target,
+          encodeActorAuthorityPayload({
+            state: 'ready',
+            stableType: 'Player',
+            actorId: 'guest',
+            currentSpotKind: framework.ZLinkSpotKind.User,
+            currentSpotId: 'damaged',
+            currentSpotGeneration: ready.objectGeneration,
+            ownerId: target.owner.ownerId,
+            ownerLeaseGeneration: target.owner.leaseGeneration,
+            meshName: target.meshName,
+            nodeRid: target.nodeRid,
+            nodeGeneration: target.nodeLifecycleGeneration
+          })
+        );
+      }
+      const record = JSON.parse(Buffer.from((await provider.read(row)).value.bytes));
+      if (scenario === 'missing Spot type') record.allocation.capacity.spotType = null;
+      record.payload = Buffer.from('broken ZLAU').toString('base64');
+      await damage(Buffer.from(JSON.stringify(record)));
+      const before = await provider.read(row);
+      await renew(500);
+      await renew(1250);
+      if (scenario !== 'empty') {
+        assert.equal((await provider.read(marker)).kind, 'found');
+        assert.deepEqual((await provider.read(row)).value.version, before.value.version);
+      } else {
+        assert.equal((await provider.read(marker)).kind, 'missing');
+        assert.equal((await provider.read(row)).kind, 'missing');
+        const next = await createReadyUserSpot(repository, 'damaged', target);
+        assert.ok(next.objectGeneration > ready.objectGeneration);
+      }
+    }
+  );
+}
+
+async function isolatedReservation(t, { id = 'damaged', actorLimit = 1, kind = 'actor' } = {}) {
+  const fixture = await isolationFixture(t, kind);
+  const { provider, repository, runtime } = fixture;
+  const owner = runtime.currentOwnerToken;
+  const target = { owner, meshName: 'play', nodeRid: 'isolating', nodeLifecycleGeneration: 1n };
+  const descriptor =
+    kind === 'actor'
+      ? { ...placementDescriptor('isolating', 'Player', 1, 0, 0), ...owner }
+      : aggregateDescriptor(target, 1);
+  descriptor.populationCapacity.actors.limit = actorLimit;
+  await repository.updateMeshNode(descriptor, internal.ZLinkLocationWriteIntent.NewClaim);
+  const request =
+    kind === 'actor'
+      ? authorityReserveRequest(id, descriptor, owner)
+      : userSpotReserveRequest(id, target);
+  const writes = t.mock.method(provider, 'write');
+  const reserved = await repository.reserve(request);
+  assert.equal(reserved.kind, 'reserved');
+  const batch = writes.mock.calls.at(-1).arguments[0];
+  writes.mock.restore();
+  const source = { value: 'authority\0' + kind + '\0' + id };
+  const record = JSON.parse(Buffer.from((await provider.read(source)).value.bytes));
+  record.payload = Buffer.from('invalid ZLAU').toString('base64');
+  const capacityKey = batch.mutations.find((m) => m.kind === 'add').key;
+  const descriptorKey = batch.conditions.find((c) => c.key?.value.startsWith('mesh-node\0')).key;
+  const creationKey = { value: 'creation-request\0' + reserved.reservationId };
+  return { ...fixture, request, reserved, record, capacityKey, creationKey, descriptorKey };
+}
+
+for (const kind of ['actor', 'spot']) {
+  for (const change of [
+    'unknown reference',
+    'missing reference',
+    'missing request',
+    'length',
+    'hash'
+  ]) {
+    test(
+      'isolation checks the ' + kind + ' creation request by reservation ID, ' + change,
+      async (t) => {
+        const { provider, row, marker, record, capacityKey, creationKey, damage, renew } =
+          await isolatedReservation(t, { kind });
+        const pending = record.pendingCreation;
+        if (change === 'unknown reference') pending.requestContentReference = 'unknown';
+        if (change === 'missing reference') delete pending.requestContentReference;
+        if (change === 'length') pending.requestEncodedSize++;
+        if (change === 'hash') pending.requestSha256 = '00'.repeat(32);
+        if (change === 'missing request')
+          await provider.write({
+            conditions: [],
+            mutations: [{ kind: 'delete', key: creationKey }]
+          });
+        const request = await provider.read(creationKey);
+        const capacity = await provider.read(capacityKey);
+        await damage(Buffer.from(JSON.stringify(record)));
+        await renew(500);
+        const writes = t.mock.method(provider, 'write');
+        await renew(1250);
+        if (change === 'length' || change === 'hash') {
+          assert.equal((await provider.read(marker)).kind, 'found');
+          assert.equal((await provider.read(row)).kind, 'found');
+          assert.deepEqual(
+            (await provider.read(capacityKey)).value.version,
+            capacity.value.version
+          );
+          assert.deepEqual((await provider.read(creationKey)).value.version, request.value.version);
+          return;
+        }
+        for (const key of [row, marker, creationKey])
+          assert.equal((await provider.read(key)).kind, 'missing');
+        const release = writes.mock.calls
+          .map((call) => call.arguments[0])
+          .find((batch) =>
+            batch.mutations.some((m) => m.kind === 'delete' && m.key.value === row.value)
+          );
+        const expected =
+          request.kind === 'missing'
+            ? { kind: 'missing', key: creationKey }
+            : { kind: 'version', key: creationKey, expected: request.value.version };
+        assert.deepEqual(
+          release.conditions.find((c) => c.key.value === creationKey.value),
+          expected
+        );
+      }
+    );
+  }
+}
+
+test('isolation never debits another Actor when both generation counters are missing', async (t) => {
+  const { provider, row, marker, counters, record, capacityKey, creationKey, damage, renew } =
+    await isolatedReservation(t, { id: 'other' });
+  const capacity = await provider.read(capacityKey);
+  const creation = await provider.read(creationKey);
+  await damage(Buffer.from(JSON.stringify(record)));
+  await renew(500);
+  await renew(1250);
+  for (const key of [row, marker, ...counters])
+    assert.equal((await provider.read(key)).kind, 'missing');
+  assert.deepEqual((await provider.read(capacityKey)).value.version, capacity.value.version);
+  assert.deepEqual((await provider.read(creationKey)).value.version, creation.value.version);
+});
+
+for (const invalid of [
+  'missing object',
+  'missing owner',
+  'unissued object',
+  'unissued owner',
+  'invalid capacity'
+]) {
+  test('isolation retains an inconsistent reservation with ' + invalid, async (t) => {
+    const { provider, row, marker, counters, record, capacityKey, creationKey, damage, renew } =
+      await isolatedReservation(t);
+    if (invalid === 'invalid capacity') {
+      record.allocation.capacity.actors = 0;
+    } else {
+      const object = invalid.endsWith('object');
+      const key = counters[object ? 0 : 1];
+      const issued = object ? record.objectGeneration : record.authorityOwnerGeneration;
+      const mutation = invalid.startsWith('missing')
+        ? { kind: 'delete', key }
+        : { kind: 'put', key, bytes: Buffer.from(issued) };
+      assert.equal(
+        (await provider.write({ conditions: [], mutations: [mutation] })).kind,
+        'applied'
+      );
+    }
+    await damage(Buffer.from(JSON.stringify(record)));
+    const rows = [row, marker, capacityKey, creationKey];
+    const versions = await Promise.all(
+      rows.map(async (key) => (await provider.read(key)).value.version)
+    );
+    await renew(500);
+    await renew(1250);
+    for (const [index, key] of rows.entries()) {
+      const retained = await provider.read(key);
+      assert.equal(retained.kind, 'found');
+      assert.deepEqual(retained.value.version, versions[index]);
+    }
+  });
+}
+
+test('isolation writes the shared Store key and canonical value vectors', async (t) => {
+  const fixture = JSON.parse(fs.readFileSync(goldenPath('store-record-v1.json'), 'utf8'));
+  const values = fixture.valueVectors.genericOpaqueRecord;
+  const vector = (name) => values.find((entry) => entry.name === 'authorityIsolation' + name);
+  const marker = vector('Marker-confirmed').decoded;
+  const owner = vector('Ack').decoded;
+  const provider = new internal.ZLinkInMemoryProviderLocationStore(
+    () => new Date(marker.isolatedAtStoreMs)
+  );
+  const repository = new internal.ZLinkLocationStoreRepository(provider);
+  const key = authorityKeys.encodeAuthorityKey(marker.kind, marker.id);
+  const put = (value, bytes) => ({ kind: 'put', key: { value }, bytes: Buffer.from(bytes) });
+  // Advance the in-memory provider's opaque version to the fixture's brokenRawVersion.
+  const mutations = Array.from({ length: Number(marker.brokenRawVersion) - 3 }, (_, i) =>
+    put('padding-' + i, '')
+  );
+  mutations.push(
+    put('zlink:v11:owner-counter', owner.leaseGeneration),
+    put('authority-isolation-revision', JSON.stringify({
+      recordVersion: 1, revision: String(BigInt(vector('Revision').decoded.revision) - 1n)
+    })),
+    put(['authority', marker.kind, marker.id].join('\0'), '{')
+  );
+  await provider.write({ conditions: [], mutations });
+  const writes = t.mock.method(provider, 'write');
+  const random = t.mock.method(crypto, 'randomBytes', () => Buffer.from(marker.isolationGeneration, 'hex'));
+  await assert.rejects(repository.readAuthority(key), { kind: framework.ZLinkFrameworkErrorKind.DataLost });
+  random.mock.restore();
+  const claim = await repository.claimOwnerLease(owner.ownerId, 1000, undefined, {
+    async close() {}, releaseAfterMs: 1250
+  });
+  assert.equal(claim.kind, 'claimed');
+  function check(batch, record, name) {
+    const { preimageHex } = fixture.keyDerivation.find((entry) => entry.record === record);
+    const mutation = writes.mock.calls[batch].arguments[0].mutations.find(
+      (entry) => Buffer.from(entry.key.value).toString('hex') === preimageHex
+    );
+    assert.ok(mutation, name);
+    assert.equal(Buffer.from(mutation.bytes).toString('hex'), vector(name).jsonBytesHex);
+  }
+  check(0, 'authority-isolation-revision', 'Revision');
+  check(0, 'authority-isolation', 'Marker-pending');
+  check(1, 'authority-isolation', 'Marker-confirmed');
+  check(2, 'authority-isolation-ack', 'Ack');
+});
+
+const { ZLINK_PROVIDER_MAX_WRITE_KEYS: writeLimit } =
+  require('../../packages/framework/dist/contracts/Locations/Stores');
+
+async function seedIsolations(provider, count) {
+  const revision = { value: 'authority-isolation-revision' };
+  const markers = Array.from({ length: count }, (_, i) => ({
+    kind: 'put',
+    key: { value: 'authority-isolation\0actor\0' + i },
+    bytes: Buffer.from(JSON.stringify({
+      recordVersion: 1, kind: 'actor', id: String(i),
+      isolationGeneration: (i + 1).toString(16).padStart(32, '0'),
+      brokenRawVersion: '17', isolatedAtStoreMs: 0
+    }))
+  }));
+  for (let i = 0; i < count; i += writeLimit - 1) {
+    const mutations = markers.slice(i, i + writeLimit - 1);
+    mutations.push({
+      kind: 'put', key: revision,
+      bytes: Buffer.from(JSON.stringify({ recordVersion: 1, revision: String(i + 1) }))
+    });
+    await provider.write({ conditions: [], mutations });
+  }
+  return (await provider.read(revision)).value.version;
+}
+
+for (const count of [writeLimit - 3, writeLimit - 2, writeLimit - 1, writeLimit, writeLimit + 1]) {
+  test('isolation renew fences every batch and reuses acknowledgments for ' + count + ' markers', async (t) => {
+    const { provider, renew } = await isolationFixture(t);
+    const revision = await seedIsolations(provider, count);
+    const writes = t.mock.method(provider, 'write');
+    await renew(250);
+    const batches = writes.mock.calls.map((call) => call.arguments[0]);
+    let acknowledgments = 0;
+    for (const batch of batches) {
+      assert.ok(batch.conditions.some((c) => c.key.value === 'authority-isolation-revision' &&
+        c.kind === 'version' && c.expected.value === revision.value));
+      acknowledgments += batch.mutations.filter((m) => m.key.value.startsWith('authority-isolation-ack\0')).length;
+    }
+    assert.equal(acknowledgments, count);
+    assert.equal(batches.length === 1, count + 2 <= writeLimit);
+    assert.ok(batches.at(-1).mutations.some((m) => m.key.value.startsWith('owner-lease\0')));
+    if (batches.length > 1) assert.equal(batches.at(-1).mutations.length, 1);
+    writes.mock.resetCalls();
+    await renew(500);
+    assert.equal(writes.mock.callCount(), 1);
+    assert.equal(writes.mock.calls[0].arguments[0].mutations.length, 1);
+  });
+}
+
+test('isolation cleanup logs an oversized batch and retries on the next heartbeat', async (t) => {
+  const { provider, runtime, row, marker, record, damage, renew } = await isolatedReservation(t);
+  await damage(Buffer.from(JSON.stringify(record)));
+  const markerRecord = JSON.parse(Buffer.from((await provider.read(marker)).value.bytes));
+  const owner = runtime.currentOwnerToken;
+  const acknowledgments = Array.from({ length: writeLimit }, (_, index) => {
+    const ownerId = index === 0 ? owner.ownerId : `stale-${index}`;
+    const leaseGeneration = index === 0 ? owner.leaseGeneration : BigInt(100000 + index);
+    return {
+      kind: 'put',
+      key: {
+        value: [
+          'authority-isolation-ack',
+          'actor',
+          'damaged',
+          markerRecord.isolationGeneration,
+          ownerId,
+          leaseGeneration.toString()
+        ].join('\0')
+      },
+      bytes: Buffer.from(JSON.stringify({
+        recordVersion: 1,
+        isolationGeneration: markerRecord.isolationGeneration,
+        brokenRawVersion: markerRecord.brokenRawVersion,
+        ownerId,
+        leaseGeneration: leaseGeneration.toString()
+      }))
+    };
+  });
+  await provider.write({ conditions: [], mutations: acknowledgments });
+  const { messageFlowDelivery } =
+    require('../../packages/framework/dist/runtime/diagnostics/message-flow-delivery');
+  const diagnostics = t.mock.method(messageFlowDelivery(), 'submit', () => {});
+  await renew(500);
+  await renew(1250);
+  for (const key of [row, marker]) assert.equal((await provider.read(key)).kind, 'found');
+  const limit = diagnostics.mock.calls.map((call) => call.arguments[1])
+    .find((entry) => entry.marker === 'authority_isolation_release_batch_limit');
+  assert.equal(limit.level, 'error');
+  assert.deepEqual(limit.detail.authorities, [
+    { objectKind: 'actor', objectId: 'damaged', storeKey: marker.value }
+  ]);
+  await provider.write({ conditions: [], mutations: acknowledgments.map(({ key }) => ({ kind: 'delete', key })) });
+  await renew(1500);
+  assert.equal((await provider.read(row)).kind, 'missing');
+  assert.equal((await provider.read(marker)).kind, 'missing');
+});
+
+test('isolation never extends the lease after a partial acknowledgment write', async (t) => {
+  const { provider, runtime, advance } = await isolationFixture(t);
+  await seedIsolations(provider, writeLimit + 1);
+  const lease = { value: 'owner-lease\0isolating' };
+  const before = await provider.read(lease);
+  const write = provider.write.bind(provider);
+  let calls = 0;
+  t.mock.method(provider, 'write', (request, signal) => {
+    if (++calls === 2) throw new Error('Second batch unavailable');
+    return write(request, signal);
+  });
+  advance(250);
+  assert.equal(await runtime.renewOwnerLeaseOnce(), false);
+  assert.equal(calls, 2);
+  const after = await provider.read(lease);
+  assert.deepEqual(after.value.version, before.value.version);
+  assert.deepEqual(after.value.expiresAt, before.value.expiresAt);
+});
+
+test('isolation rescans after the revision changes during split acknowledgment writes', async (t) => {
+  const { provider, runtime, advance } = await isolationFixture(t);
+  await seedIsolations(provider, writeLimit + 1);
+  const revisionKey = { value: 'authority-isolation-revision' };
+  const newMarkerKey = { value: 'authority-isolation\0actor\0added-during-split' };
+  const write = provider.write.bind(provider);
+  const requests = [];
+  const firstBatchAcknowledgments = new Map();
+  let acknowledgmentBatches = 0;
+  let leaseAtConflict;
+  t.mock.method(provider, 'write', async (request, signal) => {
+    const hasAcknowledgment = request.mutations.some((mutation) =>
+      mutation.key.value.startsWith('authority-isolation-ack\0')
+    );
+    if (hasAcknowledgment && ++acknowledgmentBatches === 2) {
+      const current = await provider.read(revisionKey);
+      const currentRecord = JSON.parse(Buffer.from(current.value.bytes).toString('utf8'));
+      await write({
+        conditions: [
+          {
+            kind: 'version',
+            key: revisionKey,
+            expected: current.value.version
+          }
+        ],
+        mutations: [
+          {
+            kind: 'put',
+            key: revisionKey,
+            bytes: Buffer.from(
+              JSON.stringify({
+                recordVersion: 1,
+                revision: String(BigInt(currentRecord.revision) + 1n)
+              })
+            )
+          },
+          {
+            kind: 'put',
+            key: newMarkerKey,
+            bytes: Buffer.from(JSON.stringify({
+              recordVersion: 1,
+              kind: 'actor',
+              id: 'added-during-split',
+              isolationGeneration: 'ffeeddccbbaa99887766554433221100',
+              brokenRawVersion: '17',
+              isolatedAtStoreMs: 0
+            }))
+          }
+        ]
+      });
+    }
+    const result = await write(request, signal);
+    if (hasAcknowledgment) {
+      if (result.kind === 'applied' && acknowledgmentBatches === 1) {
+        for (const mutation of request.mutations) {
+          if (!mutation.key.value.startsWith('authority-isolation-ack\0')) continue;
+          firstBatchAcknowledgments.set(
+            mutation.key.value,
+            (await provider.read(mutation.key)).value.version.value
+          );
+        }
+      }
+      if (acknowledgmentBatches === 2 && result.kind === 'conflict')
+        leaseAtConflict = await provider.read({ value: 'owner-lease\0isolating' });
+      requests.push({ request, result, batch: acknowledgmentBatches });
+    }
+    return result;
+  });
+  const leaseBefore = await provider.read({ value: 'owner-lease\0isolating' });
+  advance(250);
+  assert.equal(await runtime.renewOwnerLeaseOnce(), true);
+  assert.equal(acknowledgmentBatches, 3);
+  assert.equal(requests[0].result.kind, 'applied');
+  assert.equal(requests[1].result.kind, 'conflict');
+  assert.deepEqual(leaseAtConflict.value.version, leaseBefore.value.version);
+  assert.equal((await provider.read(newMarkerKey)).kind, 'found');
+  const revision = await provider.read(revisionKey);
+  const acknowledgments = [];
+  let cursor;
+  do {
+    const page = await provider.scan({
+      prefix: 'authority-isolation-ack\0',
+      cursor,
+      limit: 1000
+    });
+    assert.equal(page.kind, 'page');
+    acknowledgments.push(...page.value.items);
+    cursor = page.value.nextCursor;
+  } while (cursor !== undefined);
+  assert.equal(acknowledgments.length, writeLimit + 2);
+  for (const [key, version] of firstBatchAcknowledgments)
+    assert.equal((await provider.read({ value: key })).value.version.value, version);
+  assert.ok(
+    requests[2].request.conditions.some(
+      (condition) =>
+        condition.key.value === revisionKey.value &&
+        condition.kind === 'version' &&
+        condition.expected.value === revision.value.version.value
+    )
+  );
+});
+
+test('isolation releases a ZLAU record with only its checksum damaged', async (t) => {
+  const { provider, row, marker, damage, renew } = await isolatedReservation(t);
+  const record = JSON.parse(Buffer.from((await provider.read(row)).value.bytes));
+  const payload = Buffer.from(record.payload, 'base64');
+  assert.equal(payload.subarray(0, 4).toString(), 'ZLAU');
+  payload[payload.length - 1] ^= 1;
+  record.payload = payload.toString('base64');
+  await damage(Buffer.from(JSON.stringify(record)));
+  await renew(500);
+  await renew(1250);
+  for (const key of [row, marker]) assert.equal((await provider.read(key)).kind, 'missing');
+});
+
+test('isolation skips a malformed timestamp and continues with other markers', async (t) => {
+  const { provider, repository, marker, row, damage, renew } = await isolationFixture(t);
+  await damage(Buffer.from('{'));
+  const otherKey = authorityKeys.encodeAuthorityKey('actor', 'other-damaged');
+  const otherRow = { value: 'authority\0actor\0other-damaged' };
+  await provider.write({
+    conditions: [],
+    mutations: [{ kind: 'put', key: otherRow, bytes: Buffer.from('{') }]
+  });
+  await assert.rejects(repository.readAuthority(otherKey), {
+    kind: framework.ZLinkFrameworkErrorKind.DataLost
+  });
+  const otherMarker = { value: 'authority-isolation\0actor\0other-damaged' };
+  const original = JSON.parse(Buffer.from((await provider.read(marker)).value.bytes));
+  await provider.write({
+    conditions: [],
+    mutations: [{ kind: 'put', key: marker,
+      bytes: Buffer.from(JSON.stringify({ ...original, isolatedAtStoreMs: '0' })) }]
+  });
+  const { messageFlowDelivery } =
+    require('../../packages/framework/dist/runtime/diagnostics/message-flow-delivery');
+  const diagnostics = t.mock.method(messageFlowDelivery(), 'submit', () => {});
+  await renew(500);
+  await renew(1250);
+  for (const key of [row, marker]) assert.equal((await provider.read(key)).kind, 'found');
+  assert.equal((await provider.read(otherRow)).kind, 'missing');
+  assert.equal((await provider.read(otherMarker)).kind, 'missing');
+  const invalid = diagnostics.mock.calls.map((call) => call.arguments[1])
+    .find((entry) => entry.marker === 'authority_isolation_timestamp_invalid');
+  assert.equal(invalid.level, 'error');
+  assert.deepEqual(invalid.detail, {
+    objectKind: 'actor',
+    objectId: 'damaged',
+    storeKey: marker.value,
+    errorKind: framework.ZLinkFrameworkErrorKind.DataLost
+  });
+});
+
+test('isolation holder scan may stall and fail without delaying renewals', async (t) => {
+  const { provider, repository, runtime, marker, damage, renew, advance } = await isolationFixture(t);
+  await damage(Buffer.from('{'));
+  await renew(500);
+  const { messageFlowDelivery } =
+    require('../../packages/framework/dist/runtime/diagnostics/message-flow-delivery');
+  const diagnostics = t.mock.method(messageFlowDelivery(), 'submit', () => {});
+  const scan = provider.scan.bind(provider);
+  const started = deferred();
+  const blocked = deferred();
+  let attempts = 0;
+  t.mock.method(provider, 'scan', async (request, signal) => {
+    if (request.prefix === 'owner-lease\0' && ++attempts === 1) {
+      started.resolve();
+      await blocked.promise;
+      throw new Error('Holder scan failed');
+    }
+    return scan(request, signal);
+  });
+  advance(1250);
+  const renewal = runtime.renewOwnerLeaseOnce();
+  await started.promise;
+  try {
+    assert.equal(await renewal, true);
+    advance(1500);
+    assert.equal(await runtime.renewOwnerLeaseOnce(), true);
+    assert.equal(attempts, 1);
+  } finally {
+    blocked.resolve();
+    await repository[inspectRuntime]().isolationRelease;
+  }
+  assert.equal((await provider.read(marker)).kind, 'found');
+  const failure = diagnostics.mock.calls.map((call) => call.arguments[1])
+    .find((entry) => entry.marker === 'authority_isolation_release_failed');
+  assert.equal(failure.level, 'error');
+  assert.deepEqual(failure.detail.storeKeys, [marker.value]);
+  await renew(1750);
+  assert.equal((await provider.read(marker)).kind, 'missing');
+});
+
+test('isolation returns reserved Actor capacity only from independently readable JSON', async (t) => {
+  const {
+    provider,
+    repository,
+    row,
+    marker,
+    counters,
+    request,
+    reserved,
+    record,
+    descriptorKey,
+    creationKey,
+    damage,
+    renew
+  } = await isolatedReservation(t);
+  await damage(Buffer.from(JSON.stringify(record)));
+  await renew(500);
+  const writes = t.mock.method(provider, 'write');
+  await renew(1250);
+  const release = writes.mock.calls
+    .map((call) => call.arguments[0])
+    .find((batch) => batch.mutations.some((m) => m.kind === 'delete' && m.key.value === row.value));
+  for (const key of [...counters, descriptorKey]) {
+    const current = await provider.read(key);
+    assert.equal(current.kind, 'found');
+    assert.ok(
+      release.conditions.some(
+        (c) =>
+          c.kind === 'version' &&
+          c.key.value === key.value &&
+          c.expected.value === current.value.version.value
+      )
+    );
+  }
+  for (const key of [marker, row, creationKey])
+    assert.equal((await provider.read(key)).kind, 'missing');
+  const replacement = await repository.reserve(request);
+  assert.equal(replacement.kind, 'reserved');
+  assert.ok(replacement.creating.objectGeneration > reserved.creating.objectGeneration);
+});
+
+test('isolation retains the allocation when a generation counter changes before deletion', async (t) => {
+  const { provider, row, marker, counters, capacityKey, record, damage, renew } =
+    await isolatedReservation(t);
+  await damage(Buffer.from(JSON.stringify(record)));
+  await renew(500);
+  const before = await provider.read(capacityKey);
+  const write = provider.write.bind(provider);
+  let raced = false;
+  t.mock.method(provider, 'write', async (batch, signal) => {
+    if (!raced && batch.mutations.some((m) => m.kind === 'delete' && m.key.value === row.value)) {
+      raced = true;
+      const unchanged = await provider.read(counters[1]);
+      await write({
+        conditions: [],
+        mutations: [{ kind: 'put', key: counters[1], bytes: unchanged.value.bytes }]
+      });
+    }
+    return write(batch, signal);
+  });
+  await renew(1250);
+  assert.equal(raced, true);
+  assert.equal((await provider.read(marker)).kind, 'found');
+  assert.equal((await provider.read(row)).kind, 'found');
+  assert.deepEqual((await provider.read(capacityKey)).value.version, before.value.version);
+  await renew(1500);
+  assert.equal((await provider.read(row)).kind, 'missing');
+});
+
+test('isolation checks a shared descriptor once when releasing two reservations', async (t) => {
+  const { provider, repository, row, record, request, capacityKey, descriptorKey, damage, renew } =
+    await isolatedReservation(t, { actorLimit: 2 });
+  const other = { ...request, key: { kind: 'actor', globalId: 'second' } };
+  other.creatingPayload = fixtureAuthorityPayload(other, 'creating');
+  assert.equal((await repository.reserve(other)).kind, 'reserved');
+  const otherRow = { value: 'authority\0actor\0second' };
+  const second = JSON.parse(Buffer.from((await provider.read(otherRow)).value.bytes));
+  second.payload = record.payload;
+  await provider.write({
+    conditions: [],
+    mutations: [{ kind: 'put', key: otherRow, bytes: Buffer.from(JSON.stringify(second)) }]
+  });
+  await assert.rejects(
+    repository.readAuthority(authorityKeys.encodeAuthorityKey('actor', 'second')),
+    {
+      kind: framework.ZLinkFrameworkErrorKind.DataLost
+    }
+  );
+  await damage(Buffer.from(JSON.stringify(record)));
+  await renew(500);
+  const writes = t.mock.method(provider, 'write');
+  await renew(1250);
+  const release = writes.mock.calls
+    .map((call) => call.arguments[0])
+    .find((batch) => batch.mutations.some((m) => m.kind === 'delete' && m.key.value === row.value));
+  assert.equal(release.conditions.filter((c) => c.key.value === descriptorKey.value).length, 1);
+  assert.ok(release.mutations.some((m) => m.kind === 'delete' && m.key.value === otherRow.value));
+  assert.equal(Buffer.from((await provider.read(capacityKey)).value.bytes).toString(), '0');
+});
+
+test('an expired isolation scan cannot extend the lease deadline', async (t) => {
+  let now = 0;
+  const provider = new internal.ZLinkInMemoryProviderLocationStore(() => new Date(now));
+  const repository = testLocationStoreRepository(provider);
+  const runtime = runtimeFor(repository, {
+    ownerId: 'expired-scan',
+    monotonicNowMs: () => now,
+    locationOptions: { ownerLeaseTtlMs: 1000, ownerLeaseFencingMarginMs: 100 }
+  });
+  await runtime.start(rid('expired-scan'));
+  t.after(() => runtime.stop());
+  const leaseKey = { value: 'owner-lease\0expired-scan' };
+  const before = await provider.read(leaseKey);
+  const scan = provider.scan.bind(provider);
+  t.mock.method(provider, 'scan', async (request, signal) =>
+    request.prefix === 'authority-isolation\0' ? { kind: 'expired' } : scan(request, signal)
+  );
+  now = 500;
+  assert.equal(await runtime.renewOwnerLeaseOnce(), false);
+  assert.deepEqual((await provider.read(leaseKey)).value.version, before.value.version);
+  now = 901;
+  assert.equal(runtime.ownerAdmissionOpen, false);
 });
 
 test('location runtime renews owner lease, records store failure, and recovers', async () => {
@@ -3108,7 +4404,7 @@ test('production repository persists owner lease and MeshNode records through on
   assert.equal(canonical.kind, 'found');
   const envelope = JSON.parse(Buffer.from(canonical.value.bytes).toString('utf8'));
   assert.equal(envelope.recordVersion, 1);
-  assert.equal(envelope.payload, '3q2+7w==');
+  assert.equal(envelope.payload, Buffer.from([0xde, 0xad, 0xbe, 0xef]).toString('base64'));
   assert.equal(envelope.objectGeneration, '1');
   assert.equal(envelope.authorityOwnerGeneration, '1');
   const objectCounter = await provider.read({
@@ -3793,7 +5089,11 @@ test('production repository rejects legacy public records without recordVersion'
   });
   assert.equal(written.kind, 'applied');
   const repository = testLocationStoreRepository(provider);
-  await assert.rejects(repository.readAuthority(authorityKey), /unrecognized recordVersion/);
+  await assert.rejects(repository.readAuthority(authorityKey), (error) => {
+    assert.equal(error.kind, framework.ZLinkFrameworkErrorKind.DataLost);
+    assert.match(error.cause.message, /unrecognized recordVersion/);
+    return true;
+  });
 });
 
 test('production owner sweep preserves descriptors without issuing delete writes', async () => {
@@ -4470,6 +5770,7 @@ test('creation Store calculations follow authority and owner qualification', asy
   let operationIndex = 0n;
   const reads = [];
   const provider = {
+    scan: inner.scan.bind(inner),
     async read(key, signal) {
       if (armed) {
         reads.push(key.value);
@@ -4523,7 +5824,7 @@ test('creation Store calculations follow authority and owner qualification', asy
               target: request.target,
               completion: {
                 kind: 'created',
-                readyPayload: Buffer.from('ready'),
+                readyPayload: fixtureAuthorityPayload(request, 'ready'),
                 terminal: {
                   operation: {
                     sourceNodeRid: descriptor.rid,
@@ -4569,7 +5870,7 @@ test('creation Store calculations follow authority and owner qualification', asy
 });
 
 function authorityReserveRequest(globalId, descriptor, owner) {
-  return {
+  const request = {
     key: { kind: 'actor', globalId },
     intent: {
       stableType: 'Player',
@@ -4581,9 +5882,25 @@ function authorityReserveRequest(globalId, descriptor, owner) {
       nodeLifecycleGeneration: descriptor.lifecycleGeneration,
       owner
     },
-    capacity: { actors: 1, spots: 0 },
-    creatingPayload: Buffer.from(globalId)
+    capacity: { actors: 1, spots: 0 }
   };
+  return { ...request, creatingPayload: fixtureAuthorityPayload(request, 'creating') };
+}
+
+function fixtureAuthorityPayload(request, state) {
+  const { key, intent, target } = request;
+  return key.kind === 'actor'
+    ? actorAuthorityPayload(key.globalId, target, state, intent.stableType)
+    : encodeServiceUserSpotAuthorityPayload({
+        state,
+        stableType: intent.stableType,
+        spotId: key.globalId,
+        ownerId: target.owner.ownerId,
+        ownerLeaseGeneration: target.owner.leaseGeneration,
+        ownerMeshName: target.meshName,
+        ownerNodeRid: String(target.nodeRid),
+        ownerNodeGeneration: target.nodeLifecycleGeneration
+      });
 }
 
 function rid(value) {
@@ -4696,6 +6013,7 @@ async function creationDescriptorFixture(objectKind = 'actor') {
   };
 
   request.key.kind = objectKind;
+  request.creatingPayload = fixtureAuthorityPayload(request, 'creating');
   if (objectKind === 'user_spot')
     request.capacity = {
       actors: 0,
@@ -4749,7 +6067,7 @@ async function applyCreationTransition(fixture, transition) {
       : transition === 'Commit'
         ? await fixture.repository.commit({
             ...fixture.transition,
-            readyPayload: Buffer.from('ready')
+            readyPayload: fixtureAuthorityPayload(fixture.request, 'ready')
           })
         : await fixture.repository.abort(fixture.transition);
   assert.equal(
@@ -4768,7 +6086,16 @@ for (const objectKind of ['actor', 'user_spot']) {
       await applyCreationTransition(fixture, transition);
       const conditions = fixture.writes[0].conditions;
       const expectedLimits = objectKind === 'actor' ? 1 : 2;
-      assert.equal(conditions.length, transition === 'Reserve' ? 6 + expectedLimits : 3);
+      const marker =
+        'authority-isolation\0' +
+        (objectKind === 'actor' ? 'actor' : 'spot') +
+        '\0' +
+        fixture.request.key.globalId;
+      assert.equal(conditions.length, transition === 'Reserve' ? 7 + expectedLimits : 4);
+      assert.equal(
+        conditions.filter((c) => c.kind === 'missing' && c.key.value === marker).length,
+        1
+      );
       assert.equal(
         conditions.filter((condition) => condition.kind === 'sumAtMost').length,
         transition === 'Reserve' ? expectedLimits : 0
@@ -4837,7 +6164,7 @@ test('previousLifecycleCommitIsRejected', async () => {
   const fixture = await creationDescriptorFixture();
   fixture.beforeWrite(() => fixture.republish({ lifecycleGeneration: '2' }));
   assert.equal(
-    (await fixture.repository.commit({ ...fixture.transition, readyPayload: Buffer.from('ready') }))
+    (await fixture.repository.commit({ ...fixture.transition, readyPayload: fixtureAuthorityPayload(fixture.request, 'ready') }))
       .kind,
     'stale'
   );

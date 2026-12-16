@@ -675,6 +675,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     internal ZLinkAcceptedWorkAdmission TryImportAcceptedRelocation(
         ZLinkSerialRelocationSeal seal,
         ReadOnlyMemory<byte> payload,
+        int payloadLength,
+        object? acceptedState,
         Func<CancellationToken, ValueTask> callback,
         Action relocationRelease,
         out ZLinkSerialWorkItem item
@@ -682,13 +684,14 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     {
         RequireSharedGate();
         return TryPostAcceptedCore(
-            payload.Length,
+            payloadLength,
             null,
             payload,
             callback,
             relocationRelease,
             previousOwnerMessageFollow: false,
             out item,
+            acceptedState,
             capturedSeal: seal
         );
     }

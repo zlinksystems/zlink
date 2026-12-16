@@ -2,6 +2,9 @@
 
 #include "runtime/mesh/service_mailbox.hpp"
 #include "runtime/mesh/receive_path_probe.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
+#include "service_wire_validator.generated.hpp"
+#include "runtime/protocol/instance_spot_service_record.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 
 #include "runtime/dispatch/dispatch_limits.hpp"
@@ -21,34 +24,36 @@ bool has_original (const service_mailbox_record_t &record) noexcept
 {
     return !record.parts ().empty () || record.application;
 }
+
+zlink::message_t *bound_session_body_part (service_mailbox_record_t &record)
+{
+    const auto body = record.body_parts ();
+    return body.size () == 1 ? &body.front () : nullptr;
+}
 } // namespace
 
-bool service_mailbox_record_t::decode_bound_session_push (std::uint64_t admitted_generation,
+bool service_mailbox_record_t::decode_bound_session_push (const service::v1::BoundSessionSend &send,
                                                           bool capture_flow)
 {
-    if (parts ().size () != 2 || reply_token () || admitted_generation == 0)
+    const auto *part = bound_session_body_part (*this);
+    if (!part)
         return false;
-    const bool unreliable =
-      (service_header ().flags & static_cast<std::uint8_t> (protocol::flag::unreliable)) != 0;
-    // A multipart application part is one STREAM frame. Record 36 carries one frame.
-    const auto wire = protocol::message_bytes (parts ().back ());
-    const auto frame = protocol::decode_application_frame (wire);
+    const auto wire = protocol::message_bytes (*part);
+    const auto &descriptor = send.payload_descriptor ();
+    const auto frame = protocol::decode_application_frame (descriptor.packet_name (),
+                                                           descriptor.content_type (), wire);
     if (!frame)
-        return false;
-    auto send = protocol::decode_bound_session_send (protocol::message_bytes (parts ().front ()));
-    if (send.actor.target_node_routing_id != source_routing_id
-        || send.actor.target_node_generation != admitted_generation)
         return false;
     try {
         auto [header, payload] = detail::stream_runtime_t::decode_frame_view (*frame, capture_flow);
         using detail::stream_header_flags_t;
-        if (unreliable
+        if (send.has_channel ()
             && (header.flags () & stream_header_flags_t::payload_compressed)
                  != stream_header_flags_t::none)
             return false;
         application.emplace_bound_session_push (
-          {std::move (send), std::move (header),
-           static_cast<std::size_t> (payload.data () - wire.data ()), payload.size ()});
+          {std::move (header), static_cast<std::size_t> (payload.data () - wire.data ()),
+           payload.size ()});
         return true;
     }
     catch (const framework_exception_t &error) {
@@ -62,11 +67,10 @@ std::pair<detail::stream_header_t, zlink::message_t>
 service_mailbox_record_t::take_bound_session_frame ()
 {
     auto &push = *application.bound_session_push ();
-    auto &wire = body_parts ().front ();
     if (push.payload_size == 0)
         return {std::move (push.header), zlink::message_t{}};
 
-    auto owner = std::make_unique<zlink::message_t> (std::move (wire));
+    auto owner = std::make_unique<zlink::message_t> (std::move (*bound_session_body_part (*this)));
     auto payload = zlink::advanced::external_message_t::from (
       owner->bytes ().subspan (push.payload_offset, push.payload_size),
       [] (void *, void *hint) { delete static_cast<zlink::message_t *> (hint); }, owner.get ());
@@ -76,6 +80,22 @@ service_mailbox_record_t::take_bound_session_frame ()
     return {std::move (push.header), std::move (payload)};
 }
 
+service_application_route_t
+service_application_route_t::read (const service::v1::ServiceRecord &record)
+{
+    if (record.has_actor_send () || record.has_actor_request ()) {
+        const auto &payload = record.has_actor_send ()
+                                ? record.actor_send ().payload_descriptor ()
+                                : record.actor_request ().payload_descriptor ();
+        return {protocol::read_route_mesh_actor (record), payload.packet_name (),
+                payload.content_type ()};
+    }
+    const auto &payload = record.has_spot_send () ? record.spot_send ().payload_descriptor ()
+                                                  : record.spot_request ().payload_descriptor ();
+    return {protocol::read_route_mesh_spot (record), payload.packet_name (),
+            payload.content_type ()};
+}
+
 const protocol::service_wire_header_t &service_mailbox_record_t::service_header () const
 {
     if (!_service_header) {
@@ -83,38 +103,59 @@ const protocol::service_wire_header_t &service_mailbox_record_t::service_header 
         if (receive_path_probe)
             ++receive_path_probe->classifications;
 #endif
-        const auto header = protocol::decode_header (protocol::message_bytes (parts ().front ()));
-        switch (header.kind) {
-            case protocol::command::nodeSend:
-                _application_kind = host::record_kind_t::node_send;
-                break;
-            case protocol::command::nodeRequest:
-                _application_kind = host::record_kind_t::node_request;
-                break;
-            case protocol::command::channelSend:
-                _application_kind = host::record_kind_t::channel_send;
-                break;
-            case protocol::command::channelRequest:
-                _application_kind = host::record_kind_t::channel_request;
-                break;
-            case protocol::command::spotSend:
-                _application_kind = host::record_kind_t::spot_send;
-                break;
-            case protocol::command::spotRequest:
-                _application_kind = host::record_kind_t::spot_request;
-                break;
-            case protocol::command::actorSend:
-                _application_kind = host::record_kind_t::actor_send;
-                break;
-            case protocol::command::actorRequest:
-                _application_kind = host::record_kind_t::actor_request;
-                break;
-            default:
-                break;
-        }
-        _service_header = header;
+        if (parts ().empty ())
+            throw protocol::service_wire_error_t ("mailbox record is missing its head");
+        const auto bytes = protocol::message_bytes (parts ().front ());
+        auto parsed = std::make_shared<protocol::service_control_record_t> ();
+        if (!protocol::parse_service_record_head (bytes, parsed->record))
+            throw protocol::service_wire_error_t ("mailbox record has an invalid ServiceRecord");
+        protocol::validate_service_record (parsed->record, parts ().size (),
+                                           parts ().size () > 1 ? std::optional{parts ()[1].size ()}
+                                                                : std::nullopt);
+        if (parsed->record.has_instance_spot () || parsed->record.has_instance_spot_follow ())
+            instance_spot = std::make_unique<protocol::instance_spot_service_record_t> (
+              protocol::read_instance_spot_service_record (parsed->record));
+        if (parsed->record.has_actor_send () || parsed->record.has_actor_request ()
+            || parsed->record.has_spot_send () || parsed->record.has_spot_request ())
+            application_route = std::make_shared<const service_application_route_t> (
+              service_application_route_t::read (parsed->record));
+        classify ({parsed->record.command_case (), 0});
+        service_control = std::move (parsed);
     }
     return *_service_header;
+}
+
+void service_mailbox_record_t::classify (protocol::service_wire_header_t header) const
+{
+    switch (header.kind) {
+        case protocol::service_command_t::kNodeSend:
+            _application_kind = host::record_kind_t::node_send;
+            break;
+        case protocol::service_command_t::kNodeRequest:
+            _application_kind = host::record_kind_t::node_request;
+            break;
+        case protocol::service_command_t::kChannelSend:
+            _application_kind = host::record_kind_t::channel_send;
+            break;
+        case protocol::service_command_t::kChannelRequest:
+            _application_kind = host::record_kind_t::channel_request;
+            break;
+        case protocol::service_command_t::kSpotSend:
+            _application_kind = host::record_kind_t::spot_send;
+            break;
+        case protocol::service_command_t::kSpotRequest:
+            _application_kind = host::record_kind_t::spot_request;
+            break;
+        case protocol::service_command_t::kActorSend:
+            _application_kind = host::record_kind_t::actor_send;
+            break;
+        case protocol::service_command_t::kActorRequest:
+            _application_kind = host::record_kind_t::actor_request;
+            break;
+        default:
+            break;
+    }
+    _service_header = header;
 }
 
 std::optional<host::record_kind_t> service_mailbox_record_t::application_kind () const
@@ -127,6 +168,7 @@ service_mailbox_reply_target_t::service_mailbox_reply_target_t (
   const service_mailbox_record_t &record) :
     source_routing_id (record.source_routing_id),
     correlation (record.correlation),
+    request_command (record.classified_command ()),
     _routing_id (record.routing_id ()),
     _token (record.reply_token ()),
     _route_generation (record.route_generation ())

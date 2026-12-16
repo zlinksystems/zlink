@@ -65,17 +65,14 @@ internal sealed record ZLinkReservedObjectCreation(
         var content = await repository
             .ReadCreationRequestAsync(ReservationId, cancellationToken)
             .ConfigureAwait(false);
-        if (
-            content is not { } bytes
-            || bytes.Length != RequestEncodedSize
-            || !CryptographicOperations.FixedTimeEquals(
-                SHA256.HashData(bytes.Span),
-                RequestSha256.Span
-            )
-        )
+        if (content is not { } bytes || !MatchesRequest(bytes))
             return null;
         return bytes;
     }
+
+    internal bool MatchesRequest(ReadOnlyMemory<byte> bytes) =>
+        bytes.Length == RequestEncodedSize
+        && CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes.Span), RequestSha256.Span);
 }
 
 internal sealed class ZLinkHexBytesJsonConverter : JsonConverter<ReadOnlyMemory<byte>>

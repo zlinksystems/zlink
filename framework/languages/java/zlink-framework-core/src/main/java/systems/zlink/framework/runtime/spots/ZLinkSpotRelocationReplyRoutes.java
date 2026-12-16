@@ -1,19 +1,20 @@
 package systems.zlink.framework.runtime.spots;
 
-import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.FRAMEWORK_ERROR_NONE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue.QueuedRecord;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 
@@ -57,7 +58,7 @@ final class ZLinkSpotRelocationReplyRoutes {
     }
 
     Registration register(
-            byte[] acceptedRecord,
+            WireRecord acceptedRecord,
             ZLinkBackendReceived received,
             String spotId,
             long objectGeneration) {
@@ -152,7 +153,7 @@ final class ZLinkSpotRelocationReplyRoutes {
     }
 
     LazyRegistration registerLazy(
-            Supplier<byte[]> acceptedRecord,
+            Supplier<WireRecord> acceptedRecord,
             ZLinkBackendReceived received,
             String spotId,
             long objectGeneration) {
@@ -161,7 +162,7 @@ final class ZLinkSpotRelocationReplyRoutes {
     }
 
     Registration registerActor(
-            byte[] acceptedRecord,
+            WireRecord acceptedRecord,
             String actorId,
             long objectGeneration,
             Function<List<byte[]>, CompletionStage<Void>> reply,
@@ -179,7 +180,7 @@ final class ZLinkSpotRelocationReplyRoutes {
     }
 
     private Registration registerActorOnLane(
-            byte[] acceptedRecord,
+            WireRecord acceptedRecord,
             String actorId,
             long objectGeneration,
             Function<List<byte[]>, CompletionStage<Void>> reply,
@@ -221,7 +222,7 @@ final class ZLinkSpotRelocationReplyRoutes {
     }
 
     LazyRegistration registerActorLazy(
-            Supplier<byte[]> acceptedRecord,
+            Supplier<WireRecord> acceptedRecord,
             String actorId,
             long objectGeneration,
             Function<List<byte[]>, CompletionStage<Void>> reply,
@@ -245,7 +246,7 @@ final class ZLinkSpotRelocationReplyRoutes {
     }
 
     CompletionStage<Void> bindCommittedAsync(
-            Map<String, List<QueuedRecord>> journal, TargetFence target) {
+            Map<String, List<ZLinkQueuedWireRecord>> journal, TargetFence target) {
         return stateLane.runNowOrQueue(
                 () -> {
                     List<Route> selected = new ArrayList<>();
@@ -276,7 +277,7 @@ final class ZLinkSpotRelocationReplyRoutes {
     }
 
     private void selectForBinding(
-            byte[] acceptedRecord, boolean actor, TargetFence target, List<Route> selected) {
+            WireRecord acceptedRecord, boolean actor, TargetFence target, List<Route> selected) {
         if (actor) {
             var frozen = ZLinkServiceFrozenRecordCodec.decodeActor(acceptedRecord);
             if (frozen.replyRouteId().isEmpty()) return;
@@ -409,13 +410,16 @@ final class ZLinkSpotRelocationReplyRoutes {
                                     || route.replyRouteId != relay.replyRouteId()
                                     || relay.hopCount() < 0
                                     || relay.hopCount()
-                                            > ZLinkServiceMessageFollowWireCodec.MAX_HOP_COUNT) {
+                                            > ServiceWireValidator.BOUNDS.messageFollowHopCount) {
                                 return RouteSelection.notAcknowledged();
                             }
                             return claimTerminal(route);
                         });
         return deliverTerminal(
-                selection, relay.parts(), RequestResult.OK.value(), (int) FRAMEWORK_ERROR_NONE);
+                selection,
+                relay.parts(),
+                RequestResult.OK.value(),
+                FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
     }
 
     private RouteSelection claimTerminal(Route route) {
@@ -586,21 +590,22 @@ final class ZLinkSpotRelocationReplyRoutes {
     }
 
     static final class LazyRegistration {
-        private final Supplier<byte[]> recordSupplier;
-        private final Function<byte[], Registration> registration;
+        private final Supplier<WireRecord> recordSupplier;
+        private final Function<WireRecord, Registration> registration;
         private final ZLinkStateLane stateLane = new ZLinkStateLane();
-        private byte[] record;
+        private WireRecord record;
         private Registration delegate;
         private boolean completedLocally;
 
         private LazyRegistration(
-                Supplier<byte[]> recordSupplier, Function<byte[], Registration> registration) {
+                Supplier<WireRecord> recordSupplier,
+                Function<WireRecord, Registration> registration) {
             this.recordSupplier = Objects.requireNonNull(recordSupplier, "recordSupplier");
             this.registration = Objects.requireNonNull(registration, "registration");
         }
 
-        byte[] record() {
-            byte[] existing =
+        WireRecord record() {
+            WireRecord existing =
                     inStateLane(
                             () -> {
                                 if (completedLocally)
@@ -609,7 +614,7 @@ final class ZLinkSpotRelocationReplyRoutes {
                                 return record;
                             });
             if (existing != null) return existing;
-            byte[] supplied =
+            WireRecord supplied =
                     Objects.requireNonNull(
                             recordSupplier.get(), "accepted record supplier returned null");
             Registration created = registration.apply(supplied);

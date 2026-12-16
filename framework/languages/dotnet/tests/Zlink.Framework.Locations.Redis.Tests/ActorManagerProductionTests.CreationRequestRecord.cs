@@ -1,12 +1,12 @@
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Locations.Redis.Tests;
 
@@ -60,16 +60,9 @@ public sealed partial class ActorManagerProductionTests
             );
             var terminal = Assert.Single(await ScanItemsAsync(inner, "creation-terminal\0"));
             Assert.True(
-                ZLinkActorCreationTerminalCodec.TryDecode(
-                    terminal.Value.Bytes,
-                    runtime.Registration.Codecs,
-                    out var decoded
-                )
+                ZLinkActorCreationTerminalCodec.TryDecode(terminal.Value.Bytes, out var decoded)
             );
-            Assert.Equal(
-                ServiceWireConstants.FrameworkErrorCode.ActorCreateFailed,
-                decoded.FailureCode
-            );
+            Assert.Equal(Pb.FrameworkErrorCode.ActorCreateFailed, decoded.FailureCode);
             Assert.Empty(await ScanItemsAsync(inner, CreationRequestKeyPrefix));
             Assert.Equal(
                 (0L, 0L),

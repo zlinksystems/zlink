@@ -33,6 +33,7 @@
 #include <string_view>
 #include <utility>
 #include <variant>
+#include <set>
 #include <vector>
 
 namespace zlink::framework::runtime::relocation_completion
@@ -47,12 +48,15 @@ namespace zlink::framework
 // only the opaque location_store_t and relocation_store_t public SPI.
 
 inline constexpr std::size_t location_page_item_limit = 1000;
-inline constexpr auto creation_terminal_retention = std::chrono::minutes (5);
+extern const std::chrono::milliseconds creation_terminal_retention;
+inline constexpr std::size_t location_record_payload_limit = 1024u * 1024u;
 
 struct authority_key_t
 {
     std::string value;
 };
+
+using isolated_authorities_t = std::shared_ptr<const std::set<std::string>>;
 
 struct object_creation_target_t
 {
@@ -115,6 +119,11 @@ struct pending_object_creation_t
         return request_content_reference == record_reference;
     }
 
+    bool matches_request (const std::vector<std::byte> &bytes) const
+    {
+        return bytes.size () == request_encoded_size && runtime::sha256 (bytes) == request_sha256;
+    }
+
     bool operator== (const pending_object_creation_t &) const = default;
 };
 
@@ -143,6 +152,21 @@ struct authority_snapshot_t
                && target.node_lifecycle_generation == next.node_lifecycle_generation;
     }
 };
+
+namespace runtime
+{
+inline std::optional<instance_closing_state_t>
+decode_instance_closing_state (const authority_snapshot_t &snapshot)
+{
+    if (const auto instance = decode_instance_spot_authority_payload (snapshot.payload);
+        instance && instance->state == instance_spot_authority_state_t::closing)
+        return instance_closing_state_t{instance->stable_type, instance->spot_id,
+                                        snapshot.object_generation,
+                                        snapshot.authority_owner_generation};
+    return std::nullopt;
+}
+
+} // namespace runtime
 
 inline const pending_object_creation_t *
 creation_request_to_delete (const authority_snapshot_t &snapshot)
@@ -711,6 +735,8 @@ class location_repository_t
         std::function<bool ()> admit;
         std::function<void (authority_key_t, authority_snapshot_t)> observe;
         std::function<void (authority_key_t, std::optional<std::string>)> observe_route;
+        std::function<task_t<void> (isolated_authorities_t)> isolate;
+        std::chrono::milliseconds renew_interval{};
     };
     void configure_access (std::shared_ptr<const access_t> access)
     {
@@ -724,8 +750,7 @@ class location_repository_t
         if (!pending.uses_creation_request_record ())
             co_return std::nullopt;
         auto bytes = co_await read_creation_request_bytes (pending.reservation_id);
-        if (!bytes || bytes->size () != pending.request_encoded_size
-            || runtime::sha256 (*bytes) != pending.request_sha256)
+        if (!bytes || !pending.matches_request (*bytes))
             co_return std::nullopt;
         co_return std::move (bytes);
     }
@@ -792,16 +817,12 @@ class location_repository_t
     task_t<authority_read_result_t> read_authority (authority_key_t key,
                                                     location_store_cancellation_t cancellation = {})
     {
-        require_admission ();
-        auto result = co_await read_authority_core (key, cancellation);
-        const auto access = std::atomic_load (&_access);
-        const auto *snapshot = std::get_if<authority_snapshot_t> (&result);
-        if (access && access->observe_route)
-            access->observe_route (key, snapshot ? std::make_optional (snapshot->store_version)
-                                                 : std::nullopt);
-        if (access && access->observe && snapshot)
-            access->observe (std::move (key), *snapshot);
-        co_return result;
+        return read_admitted_authority (std::move (key), cancellation,
+                                        framework_error_kind_t::unavailable);
+    }
+    task_t<authority_read_result_t> read_actor_creation_authority (authority_key_t key)
+    {
+        return read_admitted_authority (std::move (key), {}, framework_error_kind_t::shutting_down);
     }
     virtual task_t<authority_read_result_t>
     read_authority_core (authority_key_t key, location_store_cancellation_t cancellation = {}) = 0;
@@ -1005,16 +1026,36 @@ class location_repository_t
           result_t<std::optional<std::uint64_t>>::success (std::nullopt));
     }
 
+  protected:
+    std::shared_ptr<const access_t> host_access () const { return std::atomic_load (&_access); }
+
   private:
     virtual task_t<std::optional<std::vector<std::byte>>>
     read_creation_request_bytes (std::string reservation_id) = 0;
     std::shared_ptr<const access_t> _access;
-    void require_admission () const
+    void
+    require_admission (framework_error_kind_t closed = framework_error_kind_t::unavailable) const
     {
         const auto access = std::atomic_load (&_access);
         if (access && access->admit && !access->admit ())
-            throw framework_exception_t (framework_error_kind_t::unavailable,
-                                         "Location admission is closed");
+            throw framework_exception_t (closed, "Location admission is closed");
+    }
+
+    task_t<authority_read_result_t>
+    read_admitted_authority (authority_key_t key,
+                             location_store_cancellation_t cancellation,
+                             framework_error_kind_t closed)
+    {
+        require_admission (closed);
+        auto result = co_await read_authority_core (key, cancellation);
+        const auto access = std::atomic_load (&_access);
+        const auto *snapshot = std::get_if<authority_snapshot_t> (&result);
+        if (access && access->observe_route)
+            access->observe_route (key, snapshot ? std::make_optional (snapshot->store_version)
+                                                 : std::nullopt);
+        if (access && access->observe && snapshot)
+            access->observe (std::move (key), *snapshot);
+        co_return result;
     }
 
   protected:
@@ -1027,6 +1068,25 @@ class location_repository_t
                              .try_emplace (std::pair{owner.owner_id, owner.lease_generation}, now)
                              .first;
         return reclaim_delay_elapsed (now - first->second);
+    }
+
+    using holder_set_t = std::set<std::pair<std::string, std::int64_t>>;
+    // Remember only tokens actually seen without an ACK. A later empty lease scan
+    // cannot erase their obligation to pass the invalid-owner wait in §6.1.
+    holder_set_t pending_isolation_holders (const std::string &generation,
+                                            const holder_set_t &missing)
+    {
+        const std::lock_guard lock (_reclaim_mutex);
+        auto &pending = _unacknowledged[generation];
+        pending.insert (missing.begin (), missing.end ());
+        return pending;
+    }
+
+    void retire_isolation_holders (const std::set<std::string> &active)
+    {
+        const std::lock_guard lock (_reclaim_mutex);
+        std::erase_if (_unacknowledged,
+                       [&] (const auto &item) { return !active.contains (item.first); });
     }
 
     // Fixed RID claims retain the descriptor-scoped observation.
@@ -1111,10 +1171,11 @@ class location_repository_t
     };
     std::mutex _reclaim_mutex;
     std::map<std::string, reclaim_observation_t> _reclaim_observations;
+    std::map<std::string, holder_set_t> _unacknowledged;
     std::map<std::pair<std::string, std::int64_t>, std::chrono::steady_clock::time_point>
       _authority_reclaim_observations;
     std::uint64_t _reclaim_sequence = 0;
-    std::chrono::milliseconds _reclaim_margin{detail::default_owner_lease_fencing_margin};
+    std::chrono::milliseconds _reclaim_margin{detail::default_owner_lease_fencing_margin ()};
     std::function<std::chrono::steady_clock::time_point ()> _reclaim_now{
       std::chrono::steady_clock::now};
 };

@@ -14,6 +14,8 @@
 #include <stop_token>
 #include <thread>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace
 {
 using namespace zlink::framework;
@@ -187,8 +189,15 @@ TEST_F (ReceiveManagement, RecalculatesDeadlineAfterRelocationRelayRegistration)
       "management-owner", 7, local.node_routing_id, local.lifecycle_generation, "management-store"};
     const protocol::request_source_fence_t source{
       "request-owner", 9, zlink::routing_id_t::from ("source").to_bytes (), 11};
-    const protocol::reply_relay_t relay{
-      {1, 2}, 3, {4, 5}, 6, coordinator, 7, 8, 0, protocol::framework_error_code::none};
+    const protocol::reply_relay_t relay{{1, 2},
+                                        3,
+                                        {4, 5},
+                                        6,
+                                        coordinator,
+                                        7,
+                                        8,
+                                        wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                        protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
     auto &relocation = native->relocation_wire ();
     ASSERT_TRUE (relocation.register_terminal_target (
       {relay, source, std::nullopt, [] (protocol::reply_relay_ack_status_t) { return true; },

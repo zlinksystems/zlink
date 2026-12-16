@@ -95,6 +95,8 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
             co_return aggregate_prepare_conflict_t{};
         store_write_request_t claim{{missing_condition (key)},
                                     {store_put_t{key, to_bytes (preparing.dump ()), std::nullopt}}};
+        if (!(co_await guard_authorities (claim, request.participants)))
+            co_return aggregate_prepare_conflict_t{};
         (void) co_await write_async (std::move (claim));
         current = co_await _store.read (key);
     }
@@ -219,6 +221,8 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
                 co_return aggregate_prepare_conflict_t{};
             publish.conditions.push_back (*attempt);
         }
+        if (!(co_await guard_authorities (publish, request.participants)))
+            co_return aggregate_prepare_conflict_t{};
         capacity.append_to (publish);
         if (std::holds_alternative<store_write_applied_t> (
               co_await write_async (std::move (publish))))
@@ -258,8 +262,10 @@ provider_location_repository_t::aggregate_attempt_condition (const aggregate_fen
     const auto *row = std::get_if<store_found_t> (&read);
     if (!row)
         co_return std::nullopt;
-    const auto snapshot =
-      decode_authority (row->value.bytes, row->value.version, row->value.store_now);
+    const auto decoded = co_await checked_authority_row (key, *row);
+    if (!decoded)
+        co_return std::nullopt;
+    const auto &snapshot = decoded->second;
     if (!authority_aggregate_codec::holds_aggregate_attempt (
           snapshot, aggregate_inventory::uuid (fence.aggregate_id), attempt.generation, target,
           committed))
@@ -314,6 +320,8 @@ provider_location_repository_t::commit_aggregate (aggregate_fence_t fence,
           {store_put_t{key, to_bytes (record.dump ()), std::nullopt}}};
         if (attempt)
             commit.conditions.push_back (*attempt);
+        if (!(co_await guard_authorities (commit, *participants)))
+            co_return aggregate_commit_result_t::stale;
         for (std::size_t index = 0; index != participants->size (); ++index) {
             const auto &participant = (*participants)[index];
             const auto authority_key = key_authority (participant.key.value);
@@ -321,10 +329,10 @@ provider_location_repository_t::commit_aggregate (aggregate_fence_t fence,
             const auto *row = std::get_if<store_found_t> (&read);
             if (!row)
                 co_return aggregate_commit_result_t::stale;
-            const auto authority =
-              parse_canonical_record (row->value.bytes, location_record_fields::authority);
-            const auto snapshot =
-              decode_authority (authority, row->value.version.value, row->value.store_now);
+            const auto decoded = co_await checked_authority_row (authority_key, *row);
+            if (!decoded)
+                co_return aggregate_commit_result_t::stale;
+            const auto &snapshot = decoded->second;
             if (!snapshot.aggregate
                 || !matches_aggregate_marker (snapshot.aggregate->encoded, fence,
                                               aggregate_inventory::entry (participant, index)))
@@ -381,6 +389,8 @@ provider_location_repository_t::abort_aggregate (aggregate_fence_t fence,
             co_return aggregate_abort_result_t::stale;
         abort.conditions.push_back (*attempt);
     }
+    if (!(co_await guard_authorities (abort, {}, &record)))
+        co_return aggregate_abort_result_t::stale;
     append_aggregate_abort (abort,
                             stored_aggregate_t{key, found->value.version, std::move (record)});
     co_return std::holds_alternative<store_write_applied_t> (
@@ -433,94 +443,151 @@ provider_location_repository_t::read_relocation_inventory (aggregate_fence_t fen
 task_t<bool> provider_location_repository_t::delete_relocation_inventory (
   aggregate_fence_t fence, location_store_cancellation_t cancellation)
 {
-    const auto aggregate_key = key_aggregate (fence);
-    const auto aggregate = co_await _store.read (aggregate_key, cancellation);
-    const auto condition = condition_for (aggregate_key, aggregate);
-    const auto *terminal = std::get_if<store_found_t> (&aggregate);
-    if (terminal) {
-        const auto record = parse_json (terminal->value.bytes);
-        if (!matches_aggregate_fence (record, fence))
-            co_return false;
-        const auto state = record.at (location_record_fields::state);
-        if (state != aggregate_status::committed && state != aggregate_status::aborted)
-            co_return true;
-        if (std::holds_alternative<store_found_t> (
-              co_await _store.read (key_inventory_root (fence), cancellation))) {
-            const auto participants = co_await read_inventory (
-              fence, record.at (location_record_fields::inventoryDigestSha256).get<std::string> (),
-              nullptr, cancellation);
-            if (!participants)
-                co_return false;
-            const auto id = aggregate_inventory::uuid (fence.aggregate_id);
-            for (std::size_t index = 0; index < participants->size (); ++index) {
-                const auto &participant = (*participants)[index];
-                const auto key = key_authority (participant.key.value);
-                auto row = co_await _store.read (key, cancellation);
-                const auto observed = co_await resolve_authority_async (key, row, cancellation);
-                if (!observed)
-                    continue;
-                const auto &snapshot = observed->snapshot;
-                if (snapshot.aggregate && snapshot.aggregate->relocation
-                    && snapshot.aggregate->relocation->relocation_id == id)
-                    co_return true;
-                const auto &found = std::get<store_found_t> (row);
-                const auto authority = parse_json (found.value.bytes);
-                const auto marker = authority.find (location_record_fields::aggregate);
-                if (marker == authority.end ()
-                    || marker->value (location_record_fields::aggregateId, "") != id
-                    || marker->at (location_record_fields::aggregateGeneration)
-                         != std::to_string (fence.aggregate_generation))
-                    continue;
-                if (!matches_aggregate_marker (*marker, fence,
-                                               aggregate_inventory::entry (participant, index)))
+    for (std::size_t restart = 0; restart <= inventory_scan_restart_limit; ++restart) {
+        const auto aggregate_key = key_aggregate (fence);
+        const auto aggregate = co_await _store.read (aggregate_key, cancellation);
+        const auto condition = condition_for (aggregate_key, aggregate);
+        const auto *stored_aggregate = std::get_if<store_found_t> (&aggregate);
+        const auto root = key_inventory_root (fence);
+        const auto prefix = inventory_prefix (aggregate_inventory::key_suffix (fence)) + ":";
+        std::vector<store_scan_item_t> records;
+        std::optional<store_scan_cursor_t> cursor;
+        bool scan_expired = false;
+        do {
+            auto result =
+              co_await _store.scan ({prefix, cursor, inventory_scan_page_items}, cancellation);
+            auto *page = std::get_if<store_scan_page_t> (&result);
+            if (!page) {
+                scan_expired = true;
+                break;
+            }
+            for (auto &item : page->items) {
+                item.value.bytes.clear ();
+                item.value.expires_at.reset ();
+                item.value.store_now = {};
+                records.push_back (std::move (item));
+            }
+            cursor = std::move (page->next_cursor);
+        } while (cursor);
+        if (scan_expired)
+            continue;
+
+        if (stored_aggregate) {
+            try {
+                const auto record = parse_json (stored_aggregate->value.bytes);
+                if (!matches_aggregate_fence (record, fence))
                     co_return false;
-                // Detach the authority before deleting the records that its marker references.
-                store_write_request_t normalize{
-                  {condition, version_condition (key, found.value.version)},
-                  {store_put_t{key, encode_authority (snapshot), std::nullopt}}};
-                if (!std::holds_alternative<store_write_applied_t> (co_await write_async (
-                      std::move (normalize), nullptr, {}, "compare_exchange",
-                      std::chrono::steady_clock::time_point::max (), cancellation)))
-                    co_return false;
+                const auto state = record.at (location_record_fields::state);
+                const bool terminal =
+                  state == aggregate_status::committed || state == aggregate_status::aborted;
+                std::ranges::sort (records, {},
+                                   [] (const auto &row) -> const auto & { return row.key.value; });
+                inventory_rejection_t rejection;
+                cleanup_validation_t cleanup{records};
+                const auto participants = co_await read_inventory (
+                  fence,
+                  record.at (location_record_fields::inventoryDigestSha256).get<std::string> (),
+                  &rejection, &cleanup, cancellation);
+                if (cleanup.version_changed)
+                    continue;
+                if (!participants) {
+                    if (!terminal
+                        || rejection.reason != inventory_rejection_t::reason_t::missing_record)
+                        throw framework_exception_t (framework_error_kind_t::data_lost,
+                                                     "Unreadable aggregate inventory at "
+                                                       + rejection.key.value);
+                } else {
+                    if (participants->size ()
+                        != record.at (location_record_fields::participantCount).get<std::size_t> ())
+                        throw framework_exception_t (
+                          framework_error_kind_t::data_lost,
+                          "Aggregate inventory participant count differs at "
+                            + aggregate_key.value);
+                    if (!terminal)
+                        co_return true;
+                    const auto id = aggregate_inventory::uuid (fence.aggregate_id);
+                    for (std::size_t index = 0; index < participants->size (); ++index) {
+                        const auto &participant = (*participants)[index];
+                        const auto key = key_authority (participant.key.value);
+                        auto row = co_await _store.read (key, cancellation);
+                        const auto observed =
+                          co_await resolve_authority_async (key, row, cancellation);
+                        if (!observed)
+                            continue;
+                        const auto &snapshot = observed->snapshot;
+                        if (snapshot.aggregate && snapshot.aggregate->relocation
+                            && snapshot.aggregate->relocation->relocation_id == id)
+                            co_return true;
+                        const auto &found = std::get<store_found_t> (row);
+                        const auto authority = parse_json (found.value.bytes);
+                        const auto marker = authority.find (location_record_fields::aggregate);
+                        if (marker == authority.end ()
+                            || marker->value (location_record_fields::aggregateId, "") != id
+                            || marker->at (location_record_fields::aggregateGeneration)
+                                 != std::to_string (fence.aggregate_generation))
+                            continue;
+                        if (!matches_aggregate_marker (*marker, fence, cleanup.entries[index]))
+                            co_return false;
+                        // Detach the authority before deleting the records that its marker references.
+                        store_write_request_t normalize{
+                          {condition, version_condition (key, found.value.version)},
+                          {store_put_t{key, encode_authority (snapshot), std::nullopt}}};
+                        if (!std::holds_alternative<store_write_applied_t> (co_await write_async (
+                              std::move (normalize), nullptr, {}, "compare_exchange",
+                              std::chrono::steady_clock::time_point::max (), cancellation)))
+                            co_return false;
+                    }
+                }
+            }
+            catch (const nlohmann::json::exception &) {
+                throw framework_exception_t (framework_error_kind_t::data_lost,
+                                             "Unreadable aggregate record at "
+                                               + aggregate_key.value);
             }
         }
-    }
-    const auto prefix = inventory_prefix (aggregate_inventory::key_suffix (fence)) + ":";
-    std::vector<store_version_condition_t> records;
-    std::optional<store_scan_cursor_t> cursor;
-    do {
-        auto result =
-          co_await _store.scan ({prefix, cursor, location_page_item_limit}, cancellation);
-        auto *page = std::get_if<store_scan_page_t> (&result);
-        if (!page)
-            co_return false;
-        for (auto &item : page->items)
-            records.push_back ({std::move (item.key), std::move (item.value.version)});
-        cursor = std::move (page->next_cursor);
-    } while (cursor);
 
-    std::ranges::partition (
-      records, [] (const auto &record) { return !record.key.value.ends_with (":root"); });
-    for (const auto &record : records) {
-        store_write_request_t remove{{condition, record}, {store_delete_t{record.key}}};
-        if (std::holds_alternative<store_write_applied_t> (
-              co_await write_async (std::move (remove), nullptr, {}, "compare_exchange",
-                                    std::chrono::steady_clock::time_point::max (), cancellation)))
+        std::ranges::sort (records, [&root] (const auto &left, const auto &right) {
+            if (left.key.value == root.value)
+                return false;
+            if (right.key.value == root.value)
+                return true;
+            return left.key.value > right.key.value;
+        });
+        bool cleanup_conflict = false;
+        for (const auto &record : records) {
+            store_write_request_t remove{
+              {condition, version_condition (record.key, record.value.version)},
+              {store_delete_t{record.key}}};
+            if (std::holds_alternative<store_write_applied_t> (co_await write_async (
+                  std::move (remove), nullptr, {}, "compare_exchange",
+                  std::chrono::steady_clock::time_point::max (), cancellation)))
+                continue;
+            const auto current = co_await _store.read (record.key, cancellation);
+            if (!std::holds_alternative<store_missing_t> (current)) {
+                cleanup_conflict = true;
+                break;
+            }
+        }
+        if (cleanup_conflict)
             continue;
-        const auto current = co_await _store.read (record.key, cancellation);
-        if (!std::holds_alternative<store_missing_t> (current))
-            co_return false;
+        if (stored_aggregate) {
+            store_write_request_t remove{{condition}, {store_delete_t{aggregate_key}}};
+            const auto written =
+              co_await write_async (std::move (remove), nullptr, {}, "compare_exchange",
+                                    std::chrono::steady_clock::time_point::max (), cancellation);
+            if (!std::holds_alternative<store_write_applied_t> (written)) {
+                if (std::holds_alternative<store_missing_t> (
+                      co_await _store.read (aggregate_key, cancellation)))
+                    co_return true;
+                cleanup_conflict = true;
+            }
+        }
+        if (cleanup_conflict)
+            continue;
+        co_return true;
     }
-    if (terminal) {
-        store_write_request_t remove{{condition}, {store_delete_t{aggregate_key}}};
-        const auto written =
-          co_await write_async (std::move (remove), nullptr, {}, "compare_exchange",
-                                std::chrono::steady_clock::time_point::max (), cancellation);
-        if (!std::holds_alternative<store_write_applied_t> (written))
-            co_return std::holds_alternative<store_missing_t> (
-              co_await _store.read (aggregate_key, cancellation));
-    }
-    co_return true;
+    throw framework_exception_t (framework_error_kind_t::unavailable,
+                                 "Aggregate inventory scan restart limit exceeded");
 }
 
 } // namespace zlink::framework::runtime

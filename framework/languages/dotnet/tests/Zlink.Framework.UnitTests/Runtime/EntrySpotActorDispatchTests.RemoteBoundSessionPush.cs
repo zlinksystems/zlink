@@ -1,6 +1,6 @@
 using System.Net.Sockets;
+using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
@@ -12,6 +12,7 @@ using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Streams;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -77,12 +78,13 @@ public sealed partial class EntrySpotActorDispatchTests
                 push =>
                 {
                     Assert.Equal(ownerRid, push.SessionNodeRid);
-                    Assert.Null(push.Record.Channel);
+                    Assert.False(push.Record.HasChannel);
                 },
                 push =>
                 {
                     Assert.Equal(ownerRid, push.SessionNodeRid);
-                    Assert.Equal((byte)7, push.Record.Channel?.Value);
+                    Assert.True(push.Record.HasChannel);
+                    Assert.Equal(7u, push.Record.Channel);
                 }
             );
             Assert.Equal(closeCount + 1, node.BoundSessionCloses.Count);
@@ -97,14 +99,14 @@ public sealed partial class EntrySpotActorDispatchTests
         : CapturingSpotNode,
             IZLinkBackendBoundSessionClose
     {
-        public List<ServiceWireCodec.BoundSessionClose54> BoundSessionCloses { get; } = [];
+        public List<Pb.BoundSessionClose> BoundSessionCloses { get; } = [];
 
         public void SetBoundSessionCloseHandler(
-            Func<ServiceWireCodec.BoundSessionClose54, CancellationToken, ValueTask> handler
+            Func<Pb.BoundSessionClose, CancellationToken, ValueTask> handler
         ) { }
 
         public ValueTask CloseBoundSessionAsync(
-            ServiceWireCodec.BoundSessionClose54 request,
+            Pb.BoundSessionClose request,
             TimeSpan timeout,
             CancellationToken cancellationToken
         )
@@ -1124,26 +1126,18 @@ public sealed partial class EntrySpotActorDispatchTests
 
             var push = Assert.Single(node.BoundSessionPushes);
             Assert.Equal(sessionOwner, push.SessionNodeRid);
-            Assert.Equal(
-                ServiceWireCodec.EncodeBoundSessionSend36Header(
-                    BoundSessionSendFixture.Record(
-                        actor.ActorId,
-                        actor.Generation,
-                        node.RoutingId,
-                        1,
-                        41,
-                        51,
-                        5,
-                        channel
-                    ),
-                    ServiceWireCodec.DecodeContext.Empty
-                ),
-                ServiceWireCodec.EncodeBoundSessionSend36Header(
-                    push.Record,
-                    ServiceWireCodec.DecodeContext.Empty
-                )
+            var expected = BoundSessionSendFixture.Record(
+                actor.ActorId,
+                actor.Generation,
+                node.RoutingId,
+                1,
+                41,
+                51,
+                5,
+                channel
             );
-            Assert.Equal(channel is null, push.Record.Channel is null);
+            Assert.Equal(expected.ToByteArray(), push.Record.ToByteArray());
+            Assert.Equal(channel.HasValue, push.Record.HasChannel);
             // The Actor owner sends the plain Send frame; the Session owner converts it.
             var (kind, body) = DescribePushFrame(push.Frame);
             Assert.Equal(ZlinkStreamMessageKind.Send, kind);

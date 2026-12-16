@@ -21,7 +21,7 @@ function fixture() {
   const source = {
     ...terminal,
     resolve(value) {
-      terminal.resolve({ terminalResult: 0, failureErrno: 0,
+      terminal.resolve({ terminalResult: 0, failureCode: 0,
         parts: encodeChannelEnvelopeParts(2 /* Response */, 'mesh', 'Reply', value, undefined, undefined, undefined, '11111111111111111111111111111111')
           .map(part => ZLinkBufferMessage.from(part)) });
     }

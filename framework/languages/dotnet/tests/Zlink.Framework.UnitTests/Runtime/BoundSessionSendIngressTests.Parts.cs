@@ -161,7 +161,7 @@ public sealed partial class BoundSessionSendIngressTests
         {
             using var wireHead = Message.From(head);
             using var payload = Message.From(
-                ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
+                ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
                     parts.Select(part => (ReadOnlyMemory<byte>)part).ToArray()
                 )
             );

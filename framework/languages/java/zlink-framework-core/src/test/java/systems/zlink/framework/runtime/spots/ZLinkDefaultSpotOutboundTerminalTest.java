@@ -16,6 +16,8 @@ import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
@@ -184,7 +186,7 @@ final class ZLinkDefaultSpotOutboundTerminalTest {
                                             probe.address.spotId(),
                                             probe.address.spotGeneration(),
                                             probe.address.targetNodeGeneration(),
-                                            null,
+                                            MetadataFrame.getDefaultInstance(),
                                             java.util.List.of(payload),
                                             registry,
                                             operation,

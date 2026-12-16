@@ -14,6 +14,7 @@ import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteIntent;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStatus;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
@@ -321,6 +322,53 @@ final class ZLinkLocationStoreFormatStartupTest {
         public Instant instant() {
             return now;
         }
+    }
+
+    @Test
+    void brokenInventoryOfOneV11AggregateDoesNotStopSettlingTheOthers() throws Exception {
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var brokenId = UUID.fromString("00000000-0000-4000-8000-0000000000a2");
+        var healthyId = UUID.fromString("00000000-0000-4000-8000-0000000000a3");
+        var brokenKey = new ZLinkStoreKey("zlink:v11:aggregate:" + brokenId + ":1");
+        var healthyKey = new ZLinkStoreKey("zlink:v11:aggregate:" + healthyId + ":1");
+        var brokenRootKey =
+                new ZLinkStoreKey("zlink:v11:aggregate-inventory:" + brokenId + ":1:root");
+        byte[] broken = legacyAggregateRecord(brokenId, 0);
+        put(store, brokenKey, broken);
+        put(store, healthyKey, legacyAggregateRecord(healthyId, 0));
+        put(store, brokenRootKey, "{}");
+
+        var logged = new ArrayList<String>();
+        var capture =
+                new java.util.logging.Handler() {
+                    @Override
+                    public void publish(java.util.logging.LogRecord record) {
+                        logged.add(record.getMessage());
+                    }
+
+                    @Override
+                    public void flush() {}
+
+                    @Override
+                    public void close() {}
+                };
+        var root = java.util.logging.Logger.getLogger("");
+        root.addHandler(capture);
+        try (var host = start(store)) {
+            startup(host);
+            ZLinkTelemetryTestFence.awaitIdle();
+        } finally {
+            root.removeHandler(capture);
+        }
+
+        // 01-location-runtime.ko.md:521: every DataLost is logged with the Store key
+        assertTrue(
+                logged.stream()
+                        .anyMatch(message -> message.contains("storeKey=" + brokenKey.value())),
+                logged.toString());
+        assertNull(value(store, healthyKey));
+        assertArrayEquals(broken, bytes(store, brokenKey));
+        assertEquals("{}", value(store, brokenRootKey));
     }
 
     @Test

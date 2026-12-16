@@ -6,9 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_CREATE_FAILED;
-import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.FRAMEWORK_ERROR_REQUEST_FAILED;
-import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.FRAMEWORK_ERROR_SPOT_CREATE_FAILED;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -198,11 +198,11 @@ final class ZLinkActorCreationDescriptorConflictTest {
             assertEquals(RequestResult.INTERNAL_ERROR.value(), terminal.terminalResult());
             assertEquals(
                     actor
-                            ? FRAMEWORK_ERROR_ACTOR_CREATE_FAILED
-                            : FRAMEWORK_ERROR_SPOT_CREATE_FAILED,
+                            ? FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE
+                            : FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE,
                     terminal.failureCode());
             assertNull(terminal.creation());
-            assertNull(terminal.applicationPayloadFrame());
+            assertNull(terminal.applicationPayload());
             assertEquals(0, store.records("creation-request\0").size());
         }
     }
@@ -247,8 +247,8 @@ final class ZLinkActorCreationDescriptorConflictTest {
             assertEquals(RequestResult.INTERNAL_ERROR.value(), terminal.terminalResult());
             assertEquals(
                     actor
-                            ? FRAMEWORK_ERROR_ACTOR_CREATE_FAILED
-                            : FRAMEWORK_ERROR_SPOT_CREATE_FAILED,
+                            ? FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE
+                            : FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE,
                     terminal.failureCode());
             assertEquals(0, store.records("creation-request\0").size());
         } finally {
@@ -300,7 +300,7 @@ final class ZLinkActorCreationDescriptorConflictTest {
                     ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
                     assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
             assertEquals(
-                    FRAMEWORK_ERROR_REQUEST_FAILED,
+                    FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE,
                     ZLinkRequestFailureMapping.outgoing(failure.getCause())[1]);
         }
     }

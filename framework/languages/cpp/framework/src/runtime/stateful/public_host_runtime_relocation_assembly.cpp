@@ -26,8 +26,6 @@
 #include <limits>
 #include <memory>
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_constants.hpp>
-#include <service_wire_pilot_codec.hpp>
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
@@ -49,8 +47,8 @@ void public_host_runtime_t::complete_relocation_assembly (
     auto &pending = *held_pending;
     // Verified identity and payload-integrity failures retain relocationDataLost.
     // Restore failures preserve their Framework kind and cause code instead.
-    const auto reply_failure = [&] (protocol::framework_error_code code =
-                                      protocol::framework_error_code::relocationDataLost) {
+    const auto reply_failure = [&] (protocol::pb::FrameworkErrorCode code =
+                                      protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST) {
         auto failed = std::make_shared<task_t<void>> (
           reply_relocation_assembly_failure (key, held_pending, code));
         detail::observe_task_completion (
@@ -59,19 +57,14 @@ void public_host_runtime_t::complete_relocation_assembly (
           });
     };
     try {
-        auto payload = pending.assembly.take_payload ();
-        /* The direct-transfer payload is exactly the schema's
-     * relocation-envelope-v1 logical stream (28 §4.2): no provider
-     * envelope, no embedded digest, no session-route section. Identity
-     * and integrity were already verified by the assembly against the
-     * command-40 manifest. */
-        const auto envelope = stateful::maintenance_runtime_t::decode_envelope (payload);
+        auto envelope = pending.assembly.take_envelope ();
         if (!envelope) {
             trace_mesh_host ("relocation-assembly-failed", "stage=decode");
             reply_failure ();
             return;
         }
-        if (envelope->object != pending.prepare.object
+        if (envelope->relocation != pending.prepare.relocation
+            || envelope->object != pending.prepare.object
             || envelope->application_version != pending.prepare.application_version) {
             trace_mesh_host ("relocation-assembly-failed",
                              "stage=principal-identity-or-application-version");
@@ -100,7 +93,7 @@ void public_host_runtime_t::complete_relocation_assembly (
         principal_identity.owner.key = envelope->object.object_id;
         principal_identity.owner.object_generation = envelope->object.object_generation;
         principal_identity.owner.authority_owner_generation =
-          pending.prepare.object.expected_authority_owner_generation;
+          envelope->object.expected_authority_owner_generation;
         principal_identity.owner.mesh_name = _options.mesh.descriptor.mesh_name;
         principal_identity.owner.node_id =
           std::string (pending.prepare.source_node_routing_id.begin (),
@@ -152,7 +145,7 @@ void public_host_runtime_t::complete_relocation_assembly (
                 }
             }
             if (principal_identity.owner.authority_owner_generation == 0) {
-                reply_failure (protocol::framework_error_code::requestFailed);
+                reply_failure (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED);
                 return;
             }
             inventory.push_back (principal_identity);
@@ -164,7 +157,7 @@ void public_host_runtime_t::complete_relocation_assembly (
             if (!rows) {
                 // Inventory enumeration unavailable — a staging failure, not a
                 // verified payload integrity failure.
-                reply_failure (protocol::framework_error_code::requestFailed);
+                reply_failure (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED);
                 return;
             }
             for (auto &row : *rows) {
@@ -206,8 +199,9 @@ void public_host_runtime_t::complete_relocation_assembly (
             }
         }
 
-        auto materialized =
-          stateful::maintenance_runtime_t::materialize_envelope (*envelope, std::move (inventory));
+        auto session_bindings = std::move (envelope->session_bindings);
+        auto materialized = stateful::maintenance_runtime_t::materialize_envelope (
+          std::move (*envelope), std::move (inventory));
         if (!materialized) {
             trace_mesh_host ("relocation-assembly-failed", "stage=materialize");
             reply_failure ();
@@ -259,7 +253,7 @@ void public_host_runtime_t::complete_relocation_assembly (
             return;
         }
 
-        for (const auto &binding : envelope->session_bindings) {
+        for (const auto &binding : session_bindings) {
             if (binding.participant_id == 0 || binding.participant_id > frozen.size ()) {
                 reply_failure ();
                 return;
@@ -272,7 +266,7 @@ void public_host_runtime_t::complete_relocation_assembly (
             protocol::session_relocation_route_t route;
             route.relocation = pending.prepare.relocation;
             route.coordinator = pending.prepare.coordinator;
-            route.sender_role = protocol::relocation_role_t::target;
+            route.sender_role = protocol::pb::RELOCATION_ROLE_TARGET;
             route.actor = {saved.owner.key, saved.owner.object_generation};
             route.session_owner_node_routing_id = binding.session_owner_node_rid;
             route.session_owner_node_generation = binding.session_owner_node_generation;
@@ -305,13 +299,13 @@ void public_host_runtime_t::complete_relocation_assembly (
     }
     catch (const framework_exception_t &error) {
         _options.mesh.runtime_failures->report (std::current_exception ());
-        reply_failure (static_cast<protocol::framework_error_code> (
+        reply_failure (static_cast<protocol::pb::FrameworkErrorCode> (
           messaging::request_failure_mapper_t{}.target_failure_code (
             error.kind (), detail::failure_code (error))));
     }
     catch (const std::exception &) {
         _options.mesh.runtime_failures->report (std::current_exception ());
-        reply_failure (static_cast<protocol::framework_error_code> (
+        reply_failure (static_cast<protocol::pb::FrameworkErrorCode> (
           messaging::request_failure_mapper_t{}.target_failure_code (
             framework_error_kind_t::internal_failure)));
     }

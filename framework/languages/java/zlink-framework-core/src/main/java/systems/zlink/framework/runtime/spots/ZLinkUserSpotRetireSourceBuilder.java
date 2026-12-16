@@ -5,7 +5,6 @@ import static systems.zlink.framework.runtime.spots.SpotActivationBase.unwrapCom
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkRelocationCancellation;
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
@@ -15,16 +14,21 @@ import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactory
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocatableSpotFactory;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocationPolicy;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.StreamPayload;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -515,10 +519,8 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                 List<ZLinkSpotRetireControl.ParticipantFence>
                                                         inventory = participantFences(exact);
                                                 var bindings =
-                                                        new java.util.ArrayList<
-                                                                systems.zlink.framework.runtime
-                                                                        .protocol
-                                                                        .ServiceWirePilotCodec
+                                                        new ArrayList<
+                                                                ServiceWireV1
                                                                         .RelocationSessionBinding>();
                                                 for (int index = 0;
                                                         index < inventory.size();
@@ -535,9 +537,9 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                             bindings.add(route.binding(index + 1L));
                                                     }
                                                 }
-                                                byte[] root =
+                                                var root =
                                                         ZLinkCanonicalUserSpotRelocationEnvelope
-                                                                .encode(
+                                                                .encodePayload(
                                                                         exact.staging(),
                                                                         aggregateId,
                                                                         exact.inventory()
@@ -752,13 +754,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
     }
 
     private List<ZLinkSpotRetireControl.SessionRouteFence> sessionRoutes(
-            Inventory inventory,
-            Map<
-                            String,
-                            List<
-                                    systems.zlink.framework.execution.ZLinkSerialExecutionQueue
-                                            .QueuedRecord>>
-                    acceptedRecords) {
+            Inventory inventory, Map<String, List<ZLinkQueuedWireRecord>> acceptedRecords) {
         List<ZLinkSpotRetireControl.SessionRouteFence> routes = new ArrayList<>();
         for (Owned actor : inventory.actors()) {
             // Session-Actor binding §4: command 42 carries the Session owner identity stored
@@ -779,20 +775,16 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                     route.sessionRid(),
                                                     route.bindingGeneration())));
         }
-        for (byte[] encoded :
+        for (WireRecord encoded :
                 acceptedRecords.values().stream()
                         .flatMap(List::stream)
-                        .map(
-                                systems.zlink.framework.execution.ZLinkSerialExecutionQueue
-                                                .QueuedRecord
-                                        ::payload)
+                        .map(ZLinkQueuedWireRecord::payload)
                         .toList()) {
-            ZLinkActorAcceptedJournal.Record record;
-            try {
-                record = ZLinkActorAcceptedJournal.decode(encoded);
-            } catch (IllegalArgumentException notActorRecord) {
+            if (!systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec
+                    .isActorRecord(encoded)) {
                 continue;
             }
+            var record = ZLinkActorAcceptedJournal.decode(encoded);
             if (record.sourceSessionRid() == null
                     || routes.stream()
                             .anyMatch(route -> route.actorId().equals(record.actorId()))) {
@@ -1290,7 +1282,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
     private ZLinkSpotRetireControl.StageRequest stageRequest(
             Captured captured,
             ZLinkAggregateFence fence,
-            byte[] relocationPayload,
+            StreamPayload relocationPayload,
             ZLinkMeshNodeDescriptor target) {
         ZLinkAuthoritySnapshot source = captured.inventory().spot().snapshot();
         var inventory = participantFences(captured);
@@ -1475,9 +1467,9 @@ final class ZLinkUserSpotRetireSourceBuilder {
             return retained.capture()
                     .thenCompose(
                             cut -> {
-                                Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> relayed =
+                                Map<String, List<ZLinkQueuedWireRecord>> relayed =
                                         cut.committed().heldIngress();
-                                Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> requests =
+                                Map<String, List<ZLinkQueuedWireRecord>> requests =
                                         new LinkedHashMap<>(captured.staging().acceptedJournal());
                                 relayed.forEach(
                                         (lane, records) ->
@@ -1498,9 +1490,8 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                         bindCommittedReplies(requests, target)
                                                 .thenCompose(
                                                         ignored -> recordBoundReplyFence(target));
-                                for (List<ZLinkSerialExecutionQueue.QueuedRecord> lane :
-                                        relayed.values()) {
-                                    for (ZLinkSerialExecutionQueue.QueuedRecord record : lane) {
+                                for (List<ZLinkQueuedWireRecord> lane : relayed.values()) {
+                                    for (ZLinkQueuedWireRecord record : lane) {
                                         chain =
                                                 chain.thenCompose(
                                                         ignored ->
@@ -1603,7 +1594,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
         }
 
         private CompletionStage<Void> bindCommittedReplies(
-                Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journal,
+                Map<String, List<ZLinkQueuedWireRecord>> journal,
                 ZLinkSpotRelocationReplyRoutes.TargetFence target) {
             if (relocationReplies == null) {
                 throw new IllegalStateException("relocation reply runtime is unavailable");

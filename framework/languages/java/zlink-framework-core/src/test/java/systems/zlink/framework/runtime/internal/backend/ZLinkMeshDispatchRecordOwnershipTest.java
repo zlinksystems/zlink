@@ -21,7 +21,7 @@ final class ZLinkMeshDispatchRecordOwnershipTest {
                             new ReadyRecord(null, 0, null, null),
                             new ReceiveRecord(
                                     null, 0, null, null, null, null, null, null, null, null, null,
-                                    null, null, 0, 0, 0, 2),
+                                    null, 0, 0, 0, 2),
                             parts);
 
             assertEquals(0, parts.materializedCount());

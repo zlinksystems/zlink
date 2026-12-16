@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.actors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE;
+
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -44,7 +46,6 @@ import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -310,7 +311,7 @@ final class ZLinkObjectCreationDeadlineTest {
                 var unavailable = assertInstanceOf(ZLinkFrameworkException.class, error.getCause());
                 assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, unavailable.kind());
                 assertEquals(
-                        ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_LOCATION_STALE,
+                        FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE,
                         mesh.node.actorCreateFailure(ACTOR, NODE, unavailable)[1]);
                 assertInstanceOf(
                         ZLinkAuthoritySnapshot.class,
@@ -397,6 +398,9 @@ final class ZLinkObjectCreationDeadlineTest {
                                                     ActorPlacementFixture.status(
                                                             NODE, MeshNodeState.READY, 1);
                                             case "peers" -> List.of();
+                                            case "actorCreateFailure" ->
+                                                    java.lang.reflect.InvocationHandler
+                                                            .invokeDefault(proxy, method, args);
                                             case "requestActorCreate" -> {
                                                 assertEquals(NODE, args[0]);
                                                 var intent = (ActorCreateIntent) args[1];

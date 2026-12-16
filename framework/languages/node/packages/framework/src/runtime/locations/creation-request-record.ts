@@ -42,6 +42,16 @@ export function describeCreationRequest(request: ZLinkObjectReserveRequest): {
   };
 }
 
+export function matchesCreationRequest(
+  pending: ZLinkPendingObjectCreation,
+  bytes: Uint8Array
+): boolean {
+  return (
+    BigInt(bytes.byteLength) === pending.requestEncodedSize &&
+    createHash('sha256').update(bytes).digest().equals(pending.requestSha256)
+  );
+}
+
 export async function readCreationRequest(
   store: Pick<ZLinkObjectCreationStore, 'readCreationRequest'>,
   pending: ZLinkPendingObjectCreation,
@@ -49,12 +59,5 @@ export async function readCreationRequest(
 ): Promise<Uint8Array | undefined> {
   if (pending.requestContentReference !== RECORD_REFERENCE) return undefined;
   const bytes = await store.readCreationRequest(pending.reservationId, signal);
-  if (
-    bytes === undefined ||
-    BigInt(bytes.byteLength) !== pending.requestEncodedSize ||
-    !createHash('sha256').update(bytes).digest().equals(pending.requestSha256)
-  ) {
-    return undefined;
-  }
-  return bytes;
+  return bytes !== undefined && matchesCreationRequest(pending, bytes) ? bytes : undefined;
 }

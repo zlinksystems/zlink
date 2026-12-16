@@ -6,6 +6,7 @@ using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -228,7 +229,7 @@ public sealed partial class EntrySpotActorDispatchTests
                         restartedTarget.CreateAsync(replaced, cancellation.Token).AsTask()
                     );
                     Assert.Equal(
-                        (int)ServiceWireConstants.FrameworkErrorCode.SpotMoving,
+                        (int)Pb.FrameworkErrorCode.SpotMoving,
                         mismatch.FrameworkFailureCode
                     );
                     return;
@@ -309,7 +310,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     );
                     Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, moving.Kind);
                     Assert.Equal(
-                        (int)ServiceWireConstants.FrameworkErrorCode.SpotMoving,
+                        (int)Pb.FrameworkErrorCode.SpotMoving,
                         moving.FrameworkFailureCode
                     );
                     Assert.False(probe.Started.Task.IsCompleted);
@@ -322,10 +323,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     return;
                 case "invalid-envelope":
                     var failed = await target.CreateAsync(operation, cancellation.Token);
-                    Assert.Equal(
-                        ServiceWireConstants.FrameworkErrorCode.SpotCreateFailed,
-                        failed.FailureCode
-                    );
+                    Assert.Equal(Pb.FrameworkErrorCode.SpotCreateFailed, failed.FailureCode);
                     Assert.False(probe.Started.Task.IsCompleted);
                     Assert.IsType<ZLinkCreationTerminalReadResult.Found>(
                         await store.ReadCreationTerminalAsync(operationId)
@@ -354,10 +352,7 @@ public sealed partial class EntrySpotActorDispatchTests
                         cancellation.Token
                     );
                     Assert.Equal(RequestResult.InternalError, failedReplay.Result);
-                    Assert.Equal(
-                        ServiceWireConstants.FrameworkErrorCode.SpotCreateFailed,
-                        failedReplay.FailureCode
-                    );
+                    Assert.Equal(Pb.FrameworkErrorCode.SpotCreateFailed, failedReplay.FailureCode);
                     Assert.Null(failedReplay.Completion);
                     Assert.Equal(1, Assert.Single(node.CreatedSpots).DisposeCount);
                     break;
@@ -528,7 +523,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     );
                     Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, stale.Kind);
                     Assert.Equal(
-                        (int)ServiceWireConstants.FrameworkErrorCode.ActorLocationStale,
+                        (int)Pb.FrameworkErrorCode.ActorLocationStale,
                         stale.FrameworkFailureCode
                     );
                     Assert.False(probe.Started.Task.IsCompleted);
@@ -544,7 +539,7 @@ public sealed partial class EntrySpotActorDispatchTests
                         target.CreateAsync(operation, cancellation.Token).AsTask()
                     );
                     Assert.Equal(
-                        (int)ServiceWireConstants.FrameworkErrorCode.RouteNotConnected,
+                        (int)Pb.FrameworkErrorCode.RouteNotConnected,
                         unavailable.FrameworkFailureCode
                     );
                     Assert.False(probe.Started.Task.IsCompleted);
@@ -560,10 +555,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     break;
                 case "callback-exception":
                     var failed = await target.CreateAsync(operation, cancellation.Token);
-                    Assert.Equal(
-                        ServiceWireConstants.FrameworkErrorCode.ActorCreateFailed,
-                        failed.FailureCode
-                    );
+                    Assert.Equal(Pb.FrameworkErrorCode.ActorCreateFailed, failed.FailureCode);
                     break;
             }
 

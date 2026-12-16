@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
+#include "runtime/mesh/mesh_node_host_actor_creation_internal.hpp"
+#include "service-wire-v1.pb.h"
 
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/execution/task_result.hpp"
 
-#include <service_wire_codec.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -19,18 +20,27 @@
 
 namespace zlink::framework::runtime
 {
-namespace terminal_codec = zlink::framework::runtime::protocol::generated::detail;
 
 namespace mesh_node_host_service_detail
 {
+bool actor_abort_allows_refusal (const object_abort_result_t *outcome)
+{
+    if (!outcome)
+        return false;
+    const auto *conflict = std::get_if<object_abort_conflict_t> (outcome);
+    return !(conflict && std::holds_alternative<authority_snapshot_t> (conflict->current))
+           && !std::holds_alternative<authority_generation_exhausted_t> (*outcome);
+}
+
 namespace
 {
-using terminal = protocol::request_terminal_result;
-using code = protocol::framework_error_code;
+using terminal = service::v1::RequestTerminalResult;
+using code = service::v1::FrameworkErrorCode;
 
-host::actor_create_operation_result_t actor_create_failure (std::uint64_t correlation,
-                                                            terminal result_code,
-                                                            code failure_code = code::none)
+host::actor_create_operation_result_t
+actor_create_failure (std::uint64_t correlation,
+                      terminal result_code,
+                      code failure_code = code::FRAMEWORK_ERROR_CODE_UNSPECIFIED)
 {
     host::actor_create_operation_result_t result;
     result.reply.header = {correlation, static_cast<std::uint32_t> (result_code),
@@ -56,8 +66,9 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
     const auto status = node->status ();
     if (!store || request.reservation.target_node_routing_id != status.routing_id ().to_bytes ()
         || request.reservation.target_node_generation != status.lifecycle_generation ()) {
-        completion (
-          actor_create_failure (request.correlation, terminal::conflict, code::actorLocationStale));
+        completion (actor_create_failure (request.correlation,
+                                          terminal::REQUEST_TERMINAL_RESULT_CONFLICT,
+                                          code::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE));
         co_return;
     }
     const creation_operation_identity_t operation{
@@ -72,13 +83,6 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
             co_return;
         }
     }
-    const auto pending = co_await read_actor_creation_reservation (*store, request);
-    if (!pending) {
-        completion (
-          actor_create_failure (request.correlation, terminal::conflict, code::actorLocationStale));
-        co_return;
-    }
-
     mesh_node_descriptor_t target;
     target.mesh_name = node->mesh_name ();
     target.rid = status.routing_id ();
@@ -115,11 +119,28 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
                    const object_reservation_fence_t &fence, const auto &finish,
                    std::uint64_t correlation, messaging::request_wire_failure_t wire_failure)
                  -> task_t<void> {
-            (void) co_await await_result (store.abort ({key, fence}));
-            finish (actor_create_failure (correlation, wire_failure));
+            const auto aborted = co_await await_result (store.abort ({key, fence}));
+            finish (actor_abort_allows_refusal (aborted ? &aborted.value () : nullptr)
+                      ? actor_create_failure (correlation, wire_failure)
+                      : actor_create_failure (correlation,
+                                              terminal::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                                              code::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED));
         }(*store, key, fence, finish, request.correlation,
                  failure_mapper.target_failure_reply (failure).value ());
     };
+    const auto reservation =
+      co_await await_result (read_actor_creation_reservation (*store, request));
+    if (!reservation) {
+        co_await abort (reservation.exception ());
+        co_return;
+    }
+    const auto &pending = reservation.value ();
+    if (!pending) {
+        completion (actor_create_failure (request.correlation,
+                                          terminal::REQUEST_TERMINAL_RESULT_CONFLICT,
+                                          code::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE));
+        co_return;
+    }
     const auto fail_creation = [&] {
         return [] (location_repository_t &store, const object_creation_key_t &key,
                    const object_reservation_fence_t &fence,
@@ -140,8 +161,9 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
                 co_await abort (*interrupted);
                 co_return;
             }
-            finish (
-              actor_create_failure (correlation, terminal::internalError, code::actorCreateFailed));
+            finish (actor_create_failure (correlation,
+                                          terminal::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                                          code::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED));
         }(*store, key, fence, operation, deadline, request.correlation, abort, finish);
     };
 
@@ -244,16 +266,15 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
     }
 
     const bool accepted = joined.value ().result_code == 0;
-    const auto result_kind = accepted ? terminal_codec::actor_create_result_t::created
-                                      : terminal_codec::actor_create_result_t::rejected;
+    const auto result_kind = accepted ? protocol::actor_create_result_t::created
+                                      : protocol::actor_create_result_t::rejected;
     std::optional<protocol::application_payload_t> application_reply;
     if (!joined.value ().reply.is_empty ())
         application_reply.emplace (request.stable_type, "application/octet-stream",
                                    joined.value ().reply.to_bytes ());
     const creation_terminal_publication_t publication{
       operation,
-      actor_terminal_envelope (terminal_codec::request_terminal_result_t::ok,
-                               terminal_codec::framework_error_code_t::none, result_kind,
+      actor_terminal_envelope (terminal::REQUEST_TERMINAL_RESULT_OK, std::nullopt, result_kind,
                                accepted ? actor : std::nullopt, application_reply),
       deadline};
     object_creation_completion_t creation = object_creation_rejected_t{publication};
@@ -285,12 +306,13 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
     }
     if (!published
         || !std::holds_alternative<object_creation_completed_result_t> (published.value ())) {
-        finish (
-          actor_create_failure (request.correlation, terminal::conflict, code::actorLocationStale));
+        finish (actor_create_failure (request.correlation,
+                                      terminal::REQUEST_TERMINAL_RESULT_CONFLICT,
+                                      code::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE));
         co_return;
     }
     host::actor_create_operation_result_t result;
-    result.reply.header = {request.correlation, 0u, 0u};
+    result.reply.header = {request.correlation, terminal::REQUEST_TERMINAL_RESULT_OK, 0u};
     result.reply.result = accepted ? protocol::actor_create_result_t::created
                                    : protocol::actor_create_result_t::rejected;
     result.reply.node_routing_id =

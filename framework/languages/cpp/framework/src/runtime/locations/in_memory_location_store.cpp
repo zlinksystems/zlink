@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "service_wire_validator.generated.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 
 #include "runtime/locations/aggregate_commit_payload.hpp"
@@ -1434,8 +1435,7 @@ in_memory_location_repository_t::user_membership_commit_failure (
         const auto spot = _authorities.find (spot_authority_key (member->current_spot_id).value);
         if (spot == _authorities.end ())
             return framework_error_kind_t::not_found;
-        const auto ready =
-          stateful::authority_relocation_payload_codec_t::decode_ready_user_spot (spot->second);
+        const auto ready = decode_ready_user_spot_authority_payload (spot->second.payload);
         if (authority_mutation_locked_on_lane (spot->first) || !ready
             || ready->spot_id != member->current_spot_id
             || spot->second.allocation.object_kind != placement_object_kind_t::user_spot
@@ -1514,8 +1514,7 @@ bool in_memory_location_repository_t::release_ended_reservation_on_lane (
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "Actor is not steady Ready");
         if (!discarded && snapshot.allocation.object_kind == placement_object_kind_t::user_spot) {
-            const auto spot =
-              stateful::authority_relocation_payload_codec_t::decode_ready_user_spot (snapshot);
+            const auto spot = decode_ready_user_spot_authority_payload (snapshot.payload);
             if (!spot || spot->spot_id != request->key.global_id
                 || spot->stable_type != request->intent.stable_type)
                 throw framework_exception_t (framework_error_kind_t::unavailable,
@@ -1658,7 +1657,8 @@ bool in_memory_location_repository_t::valid_mesh_node_descriptor (
         || descriptor.lifecycle_generation == 0 || descriptor.descriptor_revision == 0
         || descriptor.descriptor_revision > max_generation || descriptor.endpoint.empty ()
         || descriptor.application_version < 0 || descriptor.placement_weight < 0
-        || descriptor.placement_weight > 10000 || descriptor.activation_concurrency.limit <= 0
+        || descriptor.placement_weight > static_cast<int> (protocol::service_wire::BOUNDS.weightMax)
+        || descriptor.activation_concurrency.limit <= 0
         || descriptor.activation_concurrency.active
              > static_cast<std::uint32_t> (descriptor.activation_concurrency.limit)
         || descriptor.security_identity.empty () || descriptor.owner_id.empty ()
@@ -1676,7 +1676,8 @@ bool in_memory_location_repository_t::valid_mesh_node_descriptor (
             && !descriptor.object_capabilities.empty ()))
         return false;
     for (const auto &[name, weight] : descriptor.channel_weights) {
-        if (name.empty () || weight < 0 || weight > 10000)
+        if (name.empty () || weight < 0
+            || weight > static_cast<int> (protocol::service_wire::BOUNDS.weightMax))
             return false;
     }
     std::pair<int, std::string> previous;
@@ -1783,7 +1784,8 @@ bool in_memory_location_repository_t::valid_client_server_descriptor (
     return !descriptor.channel_name.empty () && descriptor.server_rid.size () != 0
            && descriptor.lifecycle_generation != 0 && descriptor.descriptor_revision != 0
            && descriptor.descriptor_revision <= max_generation && !descriptor.endpoint.empty ()
-           && descriptor.weight >= 0 && descriptor.weight <= 10000
+           && descriptor.weight >= 0
+           && descriptor.weight <= static_cast<int> (protocol::service_wire::BOUNDS.weightMax)
            && !descriptor.security_identity.empty () && !descriptor.owner_id.empty ()
            && descriptor.lease_generation > 0;
 }
@@ -1822,7 +1824,7 @@ bool in_memory_location_repository_t::valid_fanout_descriptor (
 
 bool in_memory_location_repository_t::valid_fanout_descriptor_text (std::string_view value) noexcept
 {
-    return !value.empty () && value.size () <= protocol::shortTextBytes
+    return !value.empty () && value.size () <= protocol::service_wire::BOUNDS.shortTextBytes
            && value.find ('\0') == std::string_view::npos;
 }
 

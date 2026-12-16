@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import static systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess.fixtureRecord;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -19,6 +21,7 @@ import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor;
 import systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutorTesting;
@@ -179,8 +182,9 @@ final class ZLinkActorDispatchSerialsTest {
         queue.sealClosingAdmission();
         var admission = new CompletableFuture<Void>();
         var terminal =
-                queue.enqueueRelocatableLazyRecord(
-                        () -> new byte[] {1},
+                ZLinkSpotCloseCallAccess.enqueueRelocatableLazyRecord(
+                        queue,
+                        () -> fixtureRecord(new byte[] {1}),
                         1,
                         () -> {
                             throw new AssertionError("rejected Spot cannot execute");
@@ -238,7 +242,7 @@ final class ZLinkActorDispatchSerialsTest {
         return lazy
                 ? dispatches.enqueueLazyRecord(
                         turn,
-                        () -> new byte[] {1},
+                        () -> fixtureRecord(new byte[] {1}),
                         1,
                         operation,
                         () -> {},
@@ -260,7 +264,7 @@ final class ZLinkActorDispatchSerialsTest {
                 0,
                 Message.from(new byte[] {1}),
                 false,
-                () -> new byte[] {1},
+                () -> fixtureRecord(new byte[] {1}),
                 "application/json",
                 () -> {},
                 redirect);
@@ -1237,7 +1241,7 @@ final class ZLinkActorDispatchSerialsTest {
         CompletionStage<Void> first =
                 dispatches.enqueue(
                         dispatches.prepareAsync("actor-1").toCompletableFuture().join(),
-                        new byte[] {1},
+                        fixtureRecord(new byte[] {1}),
                         () -> {
                             order.add("first");
                             return CompletableFuture.completedFuture(null);
@@ -1245,7 +1249,7 @@ final class ZLinkActorDispatchSerialsTest {
         CompletionStage<Void> second =
                 dispatches.enqueue(
                         dispatches.prepareAsync("actor-1").toCompletableFuture().join(),
-                        new byte[] {2},
+                        fixtureRecord(new byte[] {2}),
                         () -> {
                             order.add("second");
                             return CompletableFuture.completedFuture(null);
@@ -1447,7 +1451,7 @@ final class ZLinkActorDispatchSerialsTest {
             ZLinkActorDispatchSerials dispatches, List<String> order, String step) {
         return dispatches.enqueueLazyRecord(
                 dispatches.prepareAsync("actor-1").toCompletableFuture().join(),
-                () -> new byte[] {1},
+                () -> fixtureRecord(new byte[] {1}),
                 1,
                 () -> {
                     order.add(step);

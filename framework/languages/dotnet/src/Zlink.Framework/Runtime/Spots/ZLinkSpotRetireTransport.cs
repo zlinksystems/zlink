@@ -7,10 +7,11 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.Runtime.Spots;
 
@@ -268,7 +269,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     reservation.TargetOwner.OwnerId,
                     checked((ulong)reservation.TargetOwner.LeaseGeneration)
                 ),
-                1,
+                ZLinkRelocationRole.Source,
                 CreateCanonicalRelocationObject(
                     spot.ObjectKind,
                     reservation.Inventory.StableType,
@@ -306,13 +307,11 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     prepare.Coordinator,
                     prepare.InitiatorRole,
                     prepare.Object,
-                    new(
-                        ZLinkCanonicalSpotRelocationWriter.EncodeAcceptedJob(
-                            job,
-                            reservation.Inventory.SpotId,
-                            spot,
-                            reservation.Inventory.SourceNodeRid
-                        )
+                    ZLinkCanonicalSpotRelocationWriter.CreateAcceptedRecord(
+                        job,
+                        reservation.Inventory.SpotId,
+                        spot,
+                        reservation.Inventory.SourceNodeRid
                     )
                 ))
                 .ToArray();
@@ -323,9 +322,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 prepare.InitiatorRole,
                 prepare.Object,
                 checked((ulong)data.Length),
-                ZLinkRelocationBoundaryBatch.ComputeChecksum(
-                    data.Select(static record => record.FrozenRecord.Encoded)
-                )
+                ZLinkRelocationBoundaryBatch.EncodeAndComputeChecksum(data)
             );
             await ZLinkStandaloneActorRelocationRuntime
                 .SubmitBoundaryAsync(
@@ -612,7 +609,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             prepare.Target.OwnerLeaseGeneration,
             prepare.Object.ObjectId,
             stableType,
-            prepare.Object.Kind == (byte)ServiceWireCodec.StatefulObjectKind.InstanceSpot,
+            prepare.Object.Kind == (byte)ZLinkPlacementObjectKind.InstanceSpot,
             string.Empty,
             prepare.PayloadChecksumCrc32c,
             actors,
@@ -781,7 +778,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             return;
         ZLinkFrameworkDebugLog.SpotDiscovery($"cutover_timeout object=spot");
         ZLinkRuntimeMetrics.RecordRelocationCutoverTimeout(
-            prepare.Object.Kind == (byte)ServiceWireCodec.StatefulObjectKind.InstanceSpot
+            prepare.Object.Kind == (byte)ZLinkPlacementObjectKind.InstanceSpot
                 ? ZLinkRuntimeMetrics.NormalizedInstanceSpotKind
                 : ZLinkRuntimeMetrics.NormalizedUserSpotKind
         );
@@ -975,7 +972,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             data.SenderRole,
             data.Object,
             sourceNodeRid,
-            ServiceWireConstants.Command.RelocationData
+            WireCommand.RelocationData
         );
         return stage.AppendCanonicalInboundDataAsync(data);
     }
@@ -996,7 +993,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 cutover.SenderRole,
                 cutover.Object,
                 sourceNodeRid,
-                ServiceWireConstants.Command.RelocationCutover
+                WireCommand.RelocationCutover
             );
         }
         catch (ZLinkFrameworkException exception)
@@ -1051,8 +1048,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                         () =>
                             ZLinkRuntimeMetrics.RecordRelocationTargetResume(
                                 Stopwatch.GetElapsedTime(resumeStartedTimestamp),
-                                cutover.Object.Kind
-                                == (byte)ServiceWireCodec.StatefulObjectKind.InstanceSpot
+                                cutover.Object.Kind == (byte)ZLinkPlacementObjectKind.InstanceSpot
                                     ? ZLinkRuntimeMetrics.NormalizedInstanceSpotKind
                                     : ZLinkRuntimeMetrics.NormalizedUserSpotKind
                             )
@@ -1083,10 +1079,10 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         ZLinkServiceWireCodec.RelocationWireId relocationId,
         ulong targetAttemptGeneration,
         ZLinkServiceWireCodec.RelocationCoordinatorFence coordinator,
-        byte senderRole,
+        ZLinkRelocationRole senderRole,
         ZLinkServiceWireCodec.RelocationObjectRecord relocationObject,
         RoutingId sourceNodeRid,
-        ServiceWireConstants.Command command
+        WireCommand command
     )
     {
         var fence = ZLinkAggregateInventory.RelocationFence(DecodeRelocationId(relocationId));
@@ -1107,7 +1103,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 ? 0UL
                 : spot.AuthorityOwnerGeneration;
         if (
-            senderRole != 1
+            senderRole != ZLinkRelocationRole.Source
             || stage.SourceNodeRid != sourceNodeRid
             || coordinator.NodeRid != sourceNodeRid
             || coordinator.NodeGeneration != stage.SourceNodeLifecycleGeneration
@@ -1327,7 +1323,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         );
         if (Volatile.Read(ref stage.AdmissionOpened) == 0)
             await FinalizeStageCoreAsync(stage, cancellationToken).ConfigureAwait(false);
-        if (!stage.Envelope.CanonicalLogicalStream.IsEmpty)
+        if (stage.Envelope.IsCanonicalStream)
         {
             foreach (var actor in stage.ActorStates)
                 actor.Handoff.OpenTransferredActorDispatch(
@@ -1418,7 +1414,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 source = await ReadRestoreSourceAsync(store, request, envelope, cancellationToken)
                     .ConfigureAwait(false);
                 if (
-                    source?.Relocation?.Phase != ServiceWireCodec.RelocationPhase.Prepared
+                    source?.Relocation?.Phase != Pb.RelocationPhase.Prepared
                     || !await AbortLocalTargetStageAsync(fence, previous).ConfigureAwait(false)
                 )
                     return false;
@@ -1440,10 +1436,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 .ConfigureAwait(false);
             if (source is null)
                 return false;
-            if (
-                existing is not null
-                && source.Relocation?.Phase != ServiceWireCodec.RelocationPhase.Prepared
-            )
+            if (existing is not null && source.Relocation?.Phase != Pb.RelocationPhase.Prepared)
                 return false;
         }
         var stage = await runtime
@@ -1455,10 +1448,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         {
             if (
                 source.Relocation
-                    is {
-                        Phase: ServiceWireCodec.RelocationPhase.Prepared,
-                        Target: { } attempt
-                    } relocation
+                    is { Phase: Pb.RelocationPhase.Prepared, Target: { } attempt } relocation
                 && attempt.AttemptGeneration != request.TargetAttemptGeneration
             )
             {
@@ -1509,7 +1499,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         CancellationToken cancellationToken
     )
     {
-        if (envelope.CanonicalLogicalStream.IsEmpty)
+        if (!envelope.IsCanonicalStream)
             return (
                 envelope,
                 envelope.Participants.ToDictionary(
@@ -1535,10 +1525,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         var representative = await ReadAuthorityAsync(spotKey).ConfigureAwait(false);
         var capture =
             representative.Relocation
-                is {
-                    Phase: ServiceWireCodec.RelocationPhase.Captured
-                        or ServiceWireCodec.RelocationPhase.Prepared,
-                } progress
+                is { Phase: Pb.RelocationPhase.Captured or Pb.RelocationPhase.Prepared } progress
             && progress.RelocationId == request.AggregateId
                 ? progress
                 : null;
@@ -1827,7 +1814,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         await runtime
             .PublishInboundSpotAggregateCoreAsync(stage, cancellationToken)
             .ConfigureAwait(false);
-        if (stage.Envelope.CanonicalLogicalStream.IsEmpty)
+        if (!stage.Envelope.IsCanonicalStream)
             return;
         // Admission opens from the publish path once the queue merge is
         // complete: replay orders the staged journal and held ingress, then
@@ -1838,19 +1825,14 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         await runtime
             .OpenInboundSpotAggregateAdmissionAsync(
                 stage,
-                () =>
-                    RecordTargetPhaseAsync(
-                        stage,
-                        ServiceWireCodec.RelocationPhase.Activated,
-                        cancellationToken
-                    )
+                () => RecordTargetPhaseAsync(stage, Pb.RelocationPhase.Activated, cancellationToken)
             )
             .ConfigureAwait(false);
     }
 
     private async ValueTask RecordTargetPhaseAsync(
         TargetStage stage,
-        ServiceWireCodec.RelocationPhase phase,
+        Pb.RelocationPhase phase,
         CancellationToken cancellationToken
     )
     {
@@ -1884,7 +1866,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         IZLinkLocationRepository store,
         TargetStage stage,
         ZLinkAuthoritySnapshot snapshot,
-        ServiceWireCodec.RelocationPhase phase,
+        Pb.RelocationPhase phase,
         CancellationToken cancellationToken
     )
     {
@@ -2213,13 +2195,13 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
 
             if (
                 participant.AuthorityKey == stage.SpotParticipant.AuthorityKey
-                && !stage.Envelope.CanonicalLogicalStream.IsEmpty
+                && stage.Envelope.IsCanonicalStream
             )
                 authority = await WriteTargetPhaseAsync(
                         authorityStore,
                         stage,
                         authority,
-                        ServiceWireCodec.RelocationPhase.Completed,
+                        Pb.RelocationPhase.Completed,
                         cancellationToken
                     )
                     .ConfigureAwait(false);
@@ -2886,18 +2868,23 @@ internal sealed record TargetStage(
                     || (verified is not null && count != (ulong)verified.Length)
                 )
                     throw new InvalidDataException(
-                        $"Command {(byte)ServiceWireConstants.Command.RelocationCutover} boundary count does not match the staged relay batch."
+                        $"Command {(byte)WireCommand.RelocationCutover} boundary count does not match the staged relay batch."
                     );
 
                 var batch = held.Skip(held.Count - (int)count);
                 if (
                     cutover.BoundaryChecksumCrc32c
                     != ZLinkRelocationBoundaryBatch.ComputeChecksum(
-                        batch.Select(static job => job.Payload)
+                        batch.Select(static job =>
+                            job.RequireFrozenRecord().ReceivedBytes
+                            ?? throw new InvalidDataException(
+                                "The boundary record bytes are missing."
+                            )
+                        )
                     )
                 )
                     throw new InvalidDataException(
-                        $"Command {(byte)ServiceWireConstants.Command.RelocationCutover} boundary values do not match the staged relay span."
+                        $"Command {(byte)WireCommand.RelocationCutover} boundary values do not match the staged relay span."
                     );
                 if (verified is not null)
                     return;
@@ -3056,16 +3043,15 @@ internal sealed record TargetStage(
                 || Volatile.Read(ref AuthorityPublished) != 0
             )
                 throw new InvalidDataException(
-                    $"Command {(byte)ServiceWireConstants.Command.RelocationData} arrived after target cutover."
+                    $"Command {(byte)WireCommand.RelocationData} arrived after target cutover."
                 );
             // The verified batch receives its accepted sequences at cutover.
-            held.Add(
-                ZLinkRelocationEnvelopeCodec.DecodeCanonicalSavedWork(
-                    order: 0,
-                    data.FrozenRecord.Encoded.ToArray(),
-                    data.Object
-                )
+            var job = ZLinkRelocationEnvelopeCodec.ProjectSavedWork(
+                order: 0,
+                data.FrozenRecord,
+                data.Object
             );
+            held.Add(job);
         });
 
     private AbortCleanupPreparation PrepareAbortCleanup()

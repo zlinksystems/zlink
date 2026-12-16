@@ -20,6 +20,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationReg
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -114,7 +116,7 @@ final class ZLinkSpotDirectOutbound {
                             spotId,
                             spotGeneration,
                             targetNodeGeneration,
-                            metadata.encode(),
+                            MetadataFrame.getDefaultInstance(),
                             parts);
         } catch (RuntimeException | Error failure) {
             ZLinkFrameworkMultipartView.closeAll(parts);
@@ -193,7 +195,7 @@ final class ZLinkSpotDirectOutbound {
                             spotId,
                             spotGeneration,
                             targetNodeGeneration,
-                            metadata.encode(),
+                            MetadataFrame.getDefaultInstance(),
                             requestParts,
                             operations,
                             operation,
@@ -255,8 +257,7 @@ final class ZLinkSpotDirectOutbound {
                         metadata.values(),
                         captureOutboundFlow());
         CompletionStage<Void> result =
-                spot.publishAsync(
-                        channelName, topic, metadata.encode(), parts, SendFlags.DONT_WAIT);
+                spot.publishAsync(channelName, topic, metadata.frame(), parts, SendFlags.DONT_WAIT);
         result.whenComplete((ignored, failure) -> parts.forEach(Message::close));
         return ZLinkOneWayCalls.adaptOneWay(result);
     }

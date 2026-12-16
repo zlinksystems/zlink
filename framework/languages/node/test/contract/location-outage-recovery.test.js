@@ -10,7 +10,6 @@ const {
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const {
   publishInitialActorAuthority,
-  isActorAuthorityPayload,
   rewriteActorAuthorityOwner
 } = require('../../packages/framework/dist/runtime/actors/actor-authority-publication');
 const {
@@ -169,7 +168,18 @@ async function fixture(t, provider, kind = 'actor', capacity = 10, onDiscard, re
       },
       target,
       capacity: { actors: 0, spots: 1 },
-      creatingPayload: Buffer.from([1])
+      creatingPayload: (kind === 'user_spot'
+        ? encodeServiceUserSpotAuthorityPayload
+        : encodeServiceInstanceAuthorityPayload)({
+        state: kind === 'user_spot' ? 'creating' : 'coldActivating',
+        stableType: 'game',
+        spotId: id,
+        ownerId: originalOwner.ownerId,
+        ownerLeaseGeneration: originalOwner.leaseGeneration,
+        ownerMeshName: 'play',
+        ownerNodeRid: String(rid),
+        ownerNodeGeneration: 1n
+      })
     });
     assert.equal(reserved.kind, 'reserved');
     const committed = await store.commit({
@@ -1041,7 +1051,18 @@ async function addScaleSpot(s, index, kind) {
     },
     target,
     capacity: { actors: 0, spots: 1 },
-    creatingPayload: Buffer.from([1])
+    creatingPayload: (kind === 'user_spot'
+      ? encodeServiceUserSpotAuthorityPayload
+      : encodeServiceInstanceAuthorityPayload)({
+      state: kind === 'user_spot' ? 'creating' : 'coldActivating',
+      stableType: 'game',
+      spotId: id,
+      ownerId: owner.ownerId,
+      ownerLeaseGeneration: owner.leaseGeneration,
+      ownerMeshName: 'play',
+      ownerNodeRid: String(rid),
+      ownerNodeGeneration: 1n
+    })
   });
   assert.equal(reserved.kind, 'reserved');
   const committed = await s.store.commit({

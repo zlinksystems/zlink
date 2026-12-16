@@ -1,10 +1,8 @@
+const { parseServiceWireMessage } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { ServiceStatefulRuntime } = require('../../packages/framework/dist/internal');
 const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
-const {
-  encodeApplicationPayload
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 
 test('cold event and request have distinct operation identities on the same source', async () => {
   const records = [];
@@ -14,11 +12,11 @@ test('cold event and request have distinct operation identities on the same sour
       isPeerRouteReady: () => true,
       peerLifecycleGeneration: (rid) => (rid === 'target' ? 7n : undefined),
       async sendApplication(target, parts) {
-        records.push(wire.decodeStatefulHeader(parts[0]));
+        records.push(wire.decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', parts[0])));
         return true;
       },
       async requestService(target, parts) {
-        const record = wire.decodeStatefulHeader(parts[0]);
+        const record = wire.decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', parts[0]));
         records.push(record);
         return [wire.encodeStatefulReply(record.replyRouteId, 0, 0)];
       }
@@ -34,13 +32,13 @@ test('cold event and request have distinct operation identities on the same sour
     targetMeshName: 'mesh',
     descriptorVersion: '1'
   };
-  const payload = encodeApplicationPayload({
+  const payload = {
     packetName: 'Query',
     contentType: 'application/json',
     payload: Buffer.from('{}')
-  });
+  };
   try {
-    await runtime.sendToMissingInstanceSpotFrame(target, payload, BigInt(Date.now() + 5000));
+    await runtime.sendToMissingInstanceSpot(target, payload, BigInt(Date.now() + 5000));
     const pending = runtime.requestToMissingInstanceSpotFrame(
       target,
       payload,
@@ -105,11 +103,14 @@ test('same Spot ID shares activation before subsequent operations enter the appl
     operationKind: operation === 1n ? 'send' : 'request',
     deadlineUnixMs: BigInt(Date.now() + 5000)
   });
+  const ingress = { wire: { command: 'instanceSpot', instanceSpot: {
+    payloadDescriptor: { packetName: 'Query', contentType: 'application/json' }
+  } } };
   try {
-    const event = runtime.continueMissingInstanceActivation({}, record(1n), Buffer.from('{}'));
-    const request = runtime.continueMissingInstanceActivation({}, record(2n), Buffer.from('{}'));
+    const event = runtime.continueMissingInstanceActivation(ingress, record(1n), Buffer.from('{}'));
+    const request = runtime.continueMissingInstanceActivation(ingress, record(2n), Buffer.from('{}'));
     const differentType = runtime.continueMissingInstanceActivation(
-      {},
+      ingress,
       record(3n, 'Other'),
       Buffer.from('{}')
     );

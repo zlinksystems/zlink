@@ -519,7 +519,7 @@ internal sealed class ZLinkActorHandoffState(
         );
     }
 
-    internal ZLinkActorHandoffCaptureResult TryCaptureTargetRequest(
+    internal ZLinkActorHandoffCaptureResult TryCaptureTargetIngress(
         string handoffId,
         ZLinkSpotActorFrame frame,
         ZLinkFrameworkRuntime runtime

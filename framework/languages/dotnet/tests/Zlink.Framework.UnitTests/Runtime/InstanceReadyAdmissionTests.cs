@@ -1,8 +1,8 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -93,11 +93,11 @@ public sealed partial class StatefulServiceRuntimeTests
                 resolvedGeneration,
                 [payload],
                 SendFlags.None,
-                ReadOnlyMemory<byte>.Empty,
+                null,
                 TimeSpan.FromSeconds(5),
                 CancellationToken.None,
                 readyRoute
-                    ? Assert.IsType<ServiceWireCodec.InstanceRouteV1Case0>(
+                    ? Assert.IsType<Pb.InstanceRouteV1.Types.Case1>(
                         ZLinkServiceWireCodec.CreateInstanceReadyRoute(snapshot, true)
                     )
                     : null
@@ -129,9 +129,9 @@ public sealed partial class StatefulServiceRuntimeTests
                 (int)(
                     nodeGenerationOffset == 1
                         ? resolvedGeneration > currentGeneration
-                            ? ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale
-                            : ServiceWireConstants.FrameworkErrorCode.SpotMoving
-                        : ServiceWireConstants.FrameworkErrorCode.ActorLocationStale
+                            ? Pb.FrameworkErrorCode.SpotGenerationStale
+                            : Pb.FrameworkErrorCode.SpotMoving
+                        : Pb.FrameworkErrorCode.ActorLocationStale
                 ),
                 failure.FailureErrno
             );

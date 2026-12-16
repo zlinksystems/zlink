@@ -62,7 +62,6 @@ import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 
 import java.net.URI;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -2130,23 +2129,15 @@ final class ChannelMessagingTest {
     }
 
     private static void admitRawClient(ZLinkBackendDealerSocket dealer) throws Exception {
-        byte[] channel = "profile".getBytes(StandardCharsets.UTF_8);
-        byte[] identity = "default".getBytes(StandardCharsets.UTF_8);
-        int bodySize = 1 + channel.length + 1 + 1 + identity.length + Integer.BYTES;
-        ByteBuffer hello = ByteBuffer.allocate(10 + 3 + bodySize);
-        hello.put(new byte[] {0x5a, 0x4d, 1, 1, 0, 2});
-        hello.putInt(3 + bodySize);
-        hello.put((byte) 1).putShort((short) bodySize);
-        hello.put((byte) channel.length).put(channel);
-        hello.put((byte) 1);
-        hello.put((byte) identity.length).put(identity);
-        hello.putInt(Integer.MAX_VALUE);
-        try (Message request = Message.from(hello.array());
+        byte[] hello =
+                ZLinkChannelRuntimeTestAccess.encodeClientServerHello(
+                        "profile", "default", Integer.MAX_VALUE);
+        try (Message request = Message.from(hello);
                 ZLinkBackendReceived reply = awaitRawReply(dealer, List.of(request))) {
-            byte[] admit = reply.parts().get(0).data();
-            assertEquals(0x5a, Byte.toUnsignedInt(admit[0]));
-            assertEquals(0x4d, Byte.toUnsignedInt(admit[1]));
-            assertEquals(2, Byte.toUnsignedInt(admit[3]));
+            String channel =
+                    ZLinkChannelRuntimeTestAccess.requireClientServerAdmitChannel(
+                            reply.parts().get(0).data());
+            assertEquals("profile", channel);
         }
     }
 

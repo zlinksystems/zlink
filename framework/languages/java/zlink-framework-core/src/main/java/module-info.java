@@ -69,6 +69,8 @@ module systems.zlink.framework {
             zlink.framework.testkit;
     exports systems.zlink.framework.runtime.internal.service to
             zlink.framework.testkit;
+    exports zlink.framework.service.v1 to
+            zlink.framework.testkit;
 
     uses systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
     uses systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationAdapter;
