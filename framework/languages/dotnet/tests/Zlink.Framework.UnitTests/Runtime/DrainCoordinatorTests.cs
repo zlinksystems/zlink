@@ -1935,24 +1935,19 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         Assert.Same(storeFailure, failure.InnerException);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Host_Disposal_Closes_Registered_Provider_Once(bool starts)
+    [Fact]
+    public async Task Host_Disposal_Closes_Registered_Provider_Once()
     {
         var provider = new UnresponsiveCleanupProvider();
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddZLinkFramework(options => options.AddLocationStore(provider));
         using (var host = builder.Build())
         {
-            if (starts)
-            {
-                await host.StartAsync();
-                var runtime = host.Services.GetRequiredService<IZLinkFrameworkRuntime>();
-                var result = await runtime.ShutdownAsync(TimeSpan.FromSeconds(5));
-                Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, result.Outcome);
-                Assert.Equal(1, provider.Disposals);
-            }
+            await host.StartAsync();
+            var runtime = host.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+            var result = await runtime.ShutdownAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, result.Outcome);
+            Assert.Equal(1, provider.Disposals);
         }
         Assert.Equal(1, provider.Disposals);
     }

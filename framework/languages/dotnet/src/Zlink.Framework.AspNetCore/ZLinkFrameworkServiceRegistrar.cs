@@ -432,10 +432,9 @@ internal static class ZLinkFrameworkServiceRegistrar
         if (locations.StoreInstance is { } store)
         {
             services.AddSingleton(_ => new ZLinkLocationStoreInstanceOwner(locations));
-            // Host construction resolves its options even if the host never starts.
-            services
-                .AddOptions<HostOptions>()
-                .Configure<ZLinkLocationStoreInstanceOwner>(static (_, _) => { });
+            services.AddSingleton<IHostedService>(static provider =>
+                provider.GetRequiredService<ZLinkLocationStoreInstanceOwner>()
+            );
             services.AddSingleton<IZLinkLocationStore>(store);
             if (locations.RelocationStoreInstance is { } relocationStore)
                 services.AddSingleton<IZLinkRelocationStore>(relocationStore);
@@ -577,8 +576,12 @@ internal static class ZLinkFrameworkServiceRegistrar
 }
 
 internal sealed class ZLinkLocationStoreInstanceOwner(ZLinkLocationRegistration registration)
-    : IAsyncDisposable
+    : IHostedService, IAsyncDisposable
 {
+    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
     private readonly object _disposeGate = new();
     private readonly List<IAsyncDisposable> _beforeStoreDispose = [];
     private Task? _disposeTask;
