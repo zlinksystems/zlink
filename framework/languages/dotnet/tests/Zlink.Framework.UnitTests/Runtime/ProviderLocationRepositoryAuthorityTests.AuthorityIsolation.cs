@@ -305,7 +305,11 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [InlineData(ZLinkLocationStoreLimits.MaximumUniqueKeys - 1)]
     [InlineData(ZLinkLocationStoreLimits.MaximumUniqueKeys)]
     [InlineData(ZLinkLocationStoreLimits.MaximumUniqueKeys + 1)]
-    public async Task RenewStagesIsolationAcknowledgmentsWithinProviderBatchLimit(int markerCount)
+    [InlineData(ZLinkLocationStoreLimits.MaximumUniqueKeys + 1, true)]
+    public async Task RenewStagesIsolationAcknowledgmentsWithinProviderBatchLimit(
+        int markerCount,
+        bool changeRevisionDuringSplit = false
+    )
     {
         var time = new ControllableTimeProvider();
         var backing = new ZLinkInMemoryProviderLocationStore(time);
@@ -314,6 +318,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var options = new ZLinkLocationOptions();
         await using var runtime = new ZLinkLocationRuntime(options, repository, time);
         Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        var ownerKey = ZLinkProviderLocationRepository.OwnerKey(runtime.OwnerToken.OwnerId);
+        var ownerBefore = Assert
+            .IsType<ZLinkStoreReadResult.Found>(await backing.ReadAsync(ownerKey))
+            .Value;
 
         var markerMutations = new List<ZLinkStoreMutation>();
         for (var index = 0; index < markerCount; index++)
@@ -338,17 +346,79 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             Assert.IsType<ZLinkStoreWriteResult.Applied>(await backing.WriteAsync(new([], chunk)));
 
         var writes = new List<ZLinkStoreWriteRequest>();
-        observed.Inspect = batch =>
+        var acknowledgmentBatches = 0;
+        var revisionChanged = false;
+        observed.Inspect = async batch =>
         {
             writes.Add(batch);
-            return Task.CompletedTask;
+            if (
+                changeRevisionDuringSplit
+                && batch
+                    .Mutations.OfType<ZLinkStoreMutation.Put>()
+                    .Any(put =>
+                        put.Key.Value.StartsWith(
+                            "authority-isolation-ack\0",
+                            StringComparison.Ordinal
+                        )
+                    )
+                && Interlocked.Increment(ref acknowledgmentBatches) == 2
+                && !revisionChanged
+            )
+            {
+                Assert.NotEmpty(await ScanKeysAsync(backing, "authority-isolation-ack\0"));
+                var ownerDuringStaging = Assert
+                    .IsType<ZLinkStoreReadResult.Found>(await backing.ReadAsync(ownerKey))
+                    .Value;
+                Assert.Equal(ownerBefore.Version, ownerDuringStaging.Version);
+                Assert.Equal(ownerBefore.ExpiresAt, ownerDuringStaging.ExpiresAt);
+                revisionChanged = true;
+                await backing.WriteAsync(
+                    new(
+                        [new ZLinkStoreCondition.Missing(new("authority-isolation-revision"))],
+                        [
+                            new ZLinkStoreMutation.Put(
+                                new("authority-isolation-revision"),
+                                JsonSerializer.SerializeToUtf8Bytes(
+                                    new { recordVersion = 1, revision = "1" }
+                                ),
+                                null
+                            ),
+                            new ZLinkStoreMutation.Put(
+                                new("authority-isolation\0actor\0added-during-stage"),
+                                JsonSerializer.SerializeToUtf8Bytes(
+                                    new
+                                    {
+                                        recordVersion = 1,
+                                        kind = "actor",
+                                        id = "added-during-stage",
+                                        isolationGeneration = "ffffffffffffffffffffffffffffffff",
+                                        brokenRawVersion = "17",
+                                        isolatedAtStoreMs = (long?)null,
+                                    }
+                                ),
+                                null
+                            ),
+                        ]
+                    )
+                );
+            }
         };
         time.Advance(options.OwnerLeaseRenewInterval);
-        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        var renewed = await runtime.RenewOwnerLeaseOnceAsync();
+        Assert.True(renewed, runtime.GetHealthSnapshot().LeaseError);
         Assert.Equal(
-            markerCount,
+            markerCount + (changeRevisionDuringSplit ? 1 : 0),
             (await ScanKeysAsync(backing, "authority-isolation-ack\0")).Count
         );
+        Assert.Equal(changeRevisionDuringSplit, revisionChanged);
+        if (changeRevisionDuringSplit)
+        {
+            var ownerAfter = Assert
+                .IsType<ZLinkStoreReadResult.Found>(await backing.ReadAsync(ownerKey))
+                .Value;
+            Assert.NotEqual(ownerBefore.Version, ownerAfter.Version);
+            Assert.NotEqual(ownerBefore.ExpiresAt, ownerAfter.ExpiresAt);
+        }
         var capturedWrites = writes.ToArray();
         Assert.Contains(
             capturedWrites,
@@ -358,8 +428,11 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     && put.Key == ZLinkProviderLocationRepository.OwnerKey(runtime.OwnerId)
                 )
                 && batch.Conditions.Any(condition =>
-                    condition is ZLinkStoreCondition.Missing missing
-                    && missing.Key.Value == "authority-isolation-revision"
+                    changeRevisionDuringSplit
+                        ? condition is ZLinkStoreCondition.Version version
+                            && version.Key.Value == "authority-isolation-revision"
+                        : condition is ZLinkStoreCondition.Missing missing
+                            && missing.Key.Value == "authority-isolation-revision"
                 )
         );
         Assert.All(
@@ -454,6 +527,74 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         {
             releaseGate.TrySetResult();
             await AwaitIsolationCleanupAsync(repository);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ShutdownWaitsForBackgroundIsolationCleanup(bool dispose)
+    {
+        var time = new ControllableTimeProvider();
+        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var observed = new InspectAuthorityBatchLocationStore(backing);
+        var repository = new ZLinkProviderLocationRepository(observed, time);
+        await using var runtime = new ZLinkLocationRuntime(
+            new ZLinkLocationOptions(),
+            repository,
+            time
+        );
+        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var marker = new ZLinkStoreKey("authority-isolation\0actor\0pending");
+        observed.BeforeRead = async (key, _) =>
+        {
+            if (key != marker)
+                return;
+            started.TrySetResult();
+            await release.Task;
+        };
+
+        try
+        {
+            repository.ScheduleIsolatedAuthorityRelease(
+                new(
+                    new HashSet<ZLinkAuthorityKey>
+                    {
+                        ZLinkAuthorityKeyCodec.EncodeActor("pending"),
+                    },
+                    time.GetUtcNow()
+                ),
+                TimeSpan.Zero,
+                CancellationToken.None
+            );
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var cleanup = Assert.IsAssignableFrom<Task>(repository.IsolationCleanupTask);
+            var shutdown = ObserveShutdownAsync(cleanup);
+
+            // Give an early shutdown a chance to report its order while the Store is blocked.
+            await Task.WhenAny(shutdown, Task.Delay(TimeSpan.FromSeconds(1)));
+            release.TrySetResult();
+
+            Assert.True(
+                await shutdown.WaitAsync(TimeSpan.FromSeconds(5)),
+                "Isolation cleanup must complete before shutdown returns."
+            );
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        async Task<bool> ObserveShutdownAsync(Task cleanup)
+        {
+            if (dispose)
+                await runtime.DisposeAsync();
+            else
+                await runtime.StopAsync();
+            return cleanup.IsCompletedSuccessfully;
         }
     }
 

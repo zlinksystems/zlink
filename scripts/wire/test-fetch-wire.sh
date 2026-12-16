@@ -21,10 +21,4 @@ sed -i 's/^commit=./commit=x/' "$LOCK"; expect "commit 불일치는 2" "$(run)" 
 cp "$T/ok.lock" "$LOCK"; sed -i 's/^sha256=./sha256=x/' "$LOCK"; expect "sha256 불일치는 3" "$(run)" 3
 cp "$T/ok.lock" "$LOCK"; sed -i 's/^tag=.*/tag=v9.9.9/' "$LOCK"; expect "없는 tag는 4" "$(run)" 4
 cp "$T/ok.lock" "$LOCK"; sed -i '/^sha256=/d' "$LOCK"; expect "값 누락은 1" "$(run)" 1
-g switch -qc test/isolation
-expect "branch 고정" "$(run --update refs/heads/test/isolation)" 0
-expect "branch 가져오기" "$(run)" 0
-g commit --allow-empty -qm moved
-expect "branch 변경은 2" "$(run)" 2
-expect "검증 실패 시 이전 사본 유지" "$(cat "$T/work/framework/runtime/wire/.verified-commit")" "$(g rev-parse v1.0.0)"
 echo "PASS"

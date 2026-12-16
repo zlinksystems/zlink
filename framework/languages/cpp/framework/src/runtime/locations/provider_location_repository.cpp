@@ -59,6 +59,33 @@ namespace zlink::framework::runtime
 {
 namespace
 {
+template <typename T> class cancellable_provider_task_t
+{
+  public:
+    cancellable_provider_task_t (task_t<T> task, std::stop_token cancellation) :
+        _task (std::move (task)), _cancellation (std::move (cancellation))
+    {
+    }
+
+    bool await_ready () const noexcept { return _task.await_ready (); }
+
+    template <typename TPromise> void await_suspend (std::coroutine_handle<TPromise> continuation)
+    {
+        // Bind shutdown only to the provider wait, preserving its caller's execution context.
+        auto ambient = detail::capture_ambient_context ();
+        if (!ambient.wait_owner.stop_possible ())
+            ambient.wait_owner = _cancellation;
+        const auto owner = detail::enter_ambient_context (ambient, false);
+        _task.await_suspend (continuation);
+    }
+
+    decltype (auto) await_resume () { return _task.await_resume (); }
+
+  private:
+    task_t<T> _task;
+    std::stop_token _cancellation;
+};
+
 constexpr std::string_view authority_domain = "authority";
 constexpr std::string_view isolation_domain = "authority-isolation";
 const store_key_t isolation_revision_key{"authority-isolation-revision"};
@@ -242,14 +269,15 @@ provider_location_repository_t::provider_boundary_t::read (store_key_t key)
 task_t<store_read_result_t> provider_location_repository_t::provider_boundary_t::read (
   store_key_t key, location_store_cancellation_t cancellation)
 {
-    if (cancellation.stop_requested ())
+    if (cancellation.stop_requested () || _repository._isolation_cleanup_stop.stop_requested ())
         co_return co_await cancelled<store_read_result_t> ();
     try {
-        co_return co_await _provider.read (std::move (key));
+        auto pending = _provider.read (std::move (key));
+        co_return co_await cancellable_provider_task_t (
+          std::move (pending), _repository._isolation_cleanup_stop.get_token ());
     }
     catch (...) {
-        _repository.record_store_error ("read");
-        rethrow_provider_failure ();
+        rethrow_provider_failure ("read");
     }
 }
 
@@ -262,14 +290,15 @@ provider_location_repository_t::provider_boundary_t::write (store_write_request_
 task_t<store_write_result_t> provider_location_repository_t::provider_boundary_t::write_as (
   store_write_request_t request, const char *operation, location_store_cancellation_t cancellation)
 {
-    if (cancellation.stop_requested ())
+    if (cancellation.stop_requested () || _repository._isolation_cleanup_stop.stop_requested ())
         co_return co_await cancelled<store_write_result_t> ();
     try {
-        co_return co_await _provider.write (std::move (request));
+        auto pending = _provider.write (std::move (request));
+        co_return co_await cancellable_provider_task_t (
+          std::move (pending), _repository._isolation_cleanup_stop.get_token ());
     }
     catch (...) {
-        _repository.record_store_error (operation);
-        rethrow_provider_failure ();
+        rethrow_provider_failure (operation);
     }
 }
 
@@ -282,19 +311,23 @@ provider_location_repository_t::provider_boundary_t::scan (store_scan_request_t 
 task_t<store_scan_result_t> provider_location_repository_t::provider_boundary_t::scan (
   store_scan_request_t request, location_store_cancellation_t cancellation)
 {
-    if (cancellation.stop_requested ())
+    if (cancellation.stop_requested () || _repository._isolation_cleanup_stop.stop_requested ())
         co_return co_await cancelled<store_scan_result_t> ();
     try {
-        co_return co_await _provider.scan (std::move (request));
+        auto pending = _provider.scan (std::move (request));
+        co_return co_await cancellable_provider_task_t (
+          std::move (pending), _repository._isolation_cleanup_stop.get_token ());
     }
     catch (...) {
-        _repository.record_store_error ("read");
-        rethrow_provider_failure ();
+        rethrow_provider_failure ("read");
     }
 }
 
-void provider_location_repository_t::provider_boundary_t::rethrow_provider_failure ()
+void provider_location_repository_t::provider_boundary_t::rethrow_provider_failure (
+  const char *operation)
 {
+    if (!_repository._isolation_cleanup_stop.stop_requested ())
+        _repository.record_store_error (operation);
     try {
         throw;
     }
@@ -330,6 +363,7 @@ provider_location_repository_t::provider_location_repository_t (
 
 provider_location_repository_t::~provider_location_repository_t ()
 {
+    _isolation_cleanup_stop.request_stop ();
     wait_isolation_cleanup ();
 }
 
@@ -2654,6 +2688,8 @@ task_t<void> provider_location_repository_t::finish_isolations (const isolation_
       std::chrono::floor<std::chrono::milliseconds> (scan.started.time_since_epoch ());
     std::set<std::string> active;
     for (const auto &item : scan.markers) {
+        if (_isolation_cleanup_stop.stop_requested ())
+            break;
         try {
             const auto marker = parse_canonical_record (item.value.bytes, "authority isolation");
             const auto &generation =
@@ -2695,6 +2731,8 @@ task_t<void> provider_location_repository_t::finish_isolations (const isolation_
                   + detail::encode_hex (std::as_bytes (std::span (item.key.value))));
         }
         catch (const std::exception &error) {
+            if (_isolation_cleanup_stop.stop_requested ())
+                break;
             _monitoring->diagnostics_logger.error (
               "Authority isolation cleanup failed store_key_hex="
               + detail::encode_hex (std::as_bytes (std::span (item.key.value)))

@@ -30,6 +30,7 @@ import {
 } from './provider-write-request';
 import { opaqueRecordPreimage } from './opaque-record-key';
 import { validateStoreWriteRequest, StoreBatchBoundError } from './provider-store-input';
+import { logDiagnostic } from '../diagnostics/diagnostic-log';
 
 const revisionKey = storeKey('authority-isolation-revision');
 const markerPrefix = opaqueRecordPreimage('authority-isolation', '');
@@ -369,10 +370,21 @@ export class AuthorityIsolation {
         const exact = await this.provider.read(item.row.key);
         if (exact.kind === 'found') await this.recoverTimestamp(item.row.key, exact.value);
       } else if (typeof when !== 'number' || !Number.isSafeInteger(when) || when < 0) {
-        throw new ZLinkFrameworkException(
+        const error = new ZLinkFrameworkException(
           ZLinkFrameworkErrorKind.DataLost,
           'Invalid isolation timestamp at ' + JSON.stringify(item.row.key.value)
         );
+        logDiagnostic(undefined, 'error', 'location', 'authority_isolation_timestamp_invalid', {
+          message: 'An authority isolation marker has an invalid timestamp.',
+          detail: {
+            objectKind: item.marker.kind,
+            objectId: item.marker.id,
+            storeKey: item.row.key.value,
+            errorKind: ZLinkFrameworkErrorKind.DataLost
+          },
+          error
+        });
+        continue;
       } else if (when + releaseAfterMs <= started) ready.push(item);
     }
     return ready;
@@ -477,7 +489,20 @@ export class AuthorityIsolation {
     try {
       validateStoreWriteRequest(request);
     } catch (error) {
-      if (error instanceof StoreBatchBoundError) return;
+      if (error instanceof StoreBatchBoundError) {
+        logDiagnostic(undefined, 'error', 'location', 'authority_isolation_release_batch_limit', {
+          message: 'Authority isolation cleanup exceeds the Location Store batch limit.',
+          detail: {
+            authorities: candidates.map(({ marker, row }) => ({
+              objectKind: marker.kind,
+              objectId: marker.id,
+              storeKey: row.key.value
+            }))
+          },
+          error
+        });
+        return;
+      }
       throw error;
     }
     try {

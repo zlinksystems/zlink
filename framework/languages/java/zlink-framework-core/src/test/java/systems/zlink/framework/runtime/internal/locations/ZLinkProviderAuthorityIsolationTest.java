@@ -187,23 +187,7 @@ final class ZLinkProviderAuthorityIsolationTest {
     @ValueSource(ints = {2045, 2046, 2047, 2048, 2049})
     void leaseAcknowledgmentBatchLimitBoundary(int count) throws Exception {
         var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
-        var json = new com.fasterxml.jackson.databind.ObjectMapper();
-        for (int index = 0; index < count; index++) {
-            var id = "bulk:" + index;
-            var marker =
-                    json.createObjectNode()
-                            .put("recordVersion", 1)
-                            .put("kind", "actor")
-                            .put("id", id)
-                            .put("isolationGeneration", String.format("%032x", index + 1))
-                            .put("brokenRawVersion", "17");
-            marker.putNull("isolatedAtStoreMs");
-            put(
-                    fixture.provider.delegate,
-                    ZLinkOpaqueRecordKey.of("authority-isolation", "actor", id),
-                    json.writeValueAsBytes(marker));
-        }
-
+        putIsolationMarkers(fixture, count);
         acknowledge(fixture);
 
         var acknowledgmentBatches =
@@ -243,6 +227,26 @@ final class ZLinkProviderAuthorityIsolationTest {
                                                                                         key.value()
                                                                                                 .equals(
                                                                                                         "authority-isolation-revision")))));
+    }
+
+    private static void putIsolationMarkers(
+            ZLinkProviderCreationTerminalTest.Fixture fixture, int count) throws Exception {
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        for (int index = 0; index < count; index++) {
+            var id = "bulk:" + index;
+            var marker =
+                    json.createObjectNode()
+                            .put("recordVersion", 1)
+                            .put("kind", "actor")
+                            .put("id", id)
+                            .put("isolationGeneration", String.format("%032x", index + 1))
+                            .put("brokenRawVersion", "17");
+            marker.putNull("isolatedAtStoreMs");
+            put(
+                    fixture.provider.delegate,
+                    ZLinkOpaqueRecordKey.of("authority-isolation", "actor", id),
+                    json.writeValueAsBytes(marker));
+        }
     }
 
     @Test
@@ -902,14 +906,19 @@ final class ZLinkProviderAuthorityIsolationTest {
                         .join());
     }
 
-    @Test
-    void renewalRescansWhenAnIsolationStartsAfterTheLastPage() {
+    @ParameterizedTest
+    @ValueSource(ints = {0, 2048})
+    void renewalRescansWhenIsolationStartsBeforeLeaseOrSplitAcknowledgmentWrite(int existing)
+            throws Exception {
         var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
         var store = fixture.provider;
+        putIsolationMarkers(fixture, existing);
+        var lease = snapshot(store, "owner-lease\0");
+        var committed = new TreeMap<String, String>();
         var key = ZLinkAuthorityKeyCodec.actor("race");
         put(store.delegate, ZLinkAuthorityKeyCodec.storeKey(key), new byte[] {'{'});
         var stopped = new ArrayList<Set<String>>();
-        store.beforeNextWrite =
+        java.util.function.Consumer<ZLinkStoreWriteRequest> isolate =
                 request -> {
                     var rejected =
                             assertThrows(
@@ -924,6 +933,21 @@ final class ZLinkProviderAuthorityIsolationTest {
                             assertInstanceOf(ZLinkFrameworkException.class, rejected.getCause())
                                     .kind());
                 };
+        if (existing == 0) {
+            store.beforeNextWrite = isolate;
+        } else {
+            store.beforeNextWrite =
+                    first ->
+                            store.beforeNextWrite =
+                                    second -> {
+                                        committed.putAll(
+                                                snapshot(store, "authority-isolation-ack\0"));
+                                        assertTrue(
+                                                !committed.isEmpty()
+                                                        && committed.size() < existing);
+                                        isolate.accept(second);
+                                    };
+        }
         assertInstanceOf(
                 ZLinkOwnerLeaseRenewed.class,
                 fixture.repository
@@ -931,12 +955,25 @@ final class ZLinkProviderAuthorityIsolationTest {
                                 fixture.owner,
                                 Duration.ofHours(1),
                                 isolated -> {
+                                    assertEquals(lease, snapshot(store, "owner-lease\0"));
+                                    if (!stopped.isEmpty()) {
+                                        assertEquals(
+                                                committed,
+                                                snapshot(store, "authority-isolation-ack\0"));
+                                    }
                                     stopped.add(isolated);
                                     return CompletableFuture.completedFuture(null);
                                 })
                         .toCompletableFuture()
                         .join());
-        assertEquals(List.of(Set.of(), Set.of(key)), stopped);
+        assertEquals(2, stopped.size());
+        assertEquals(existing, stopped.getFirst().size());
+        var expected = new java.util.HashSet<>(stopped.getFirst());
+        assertTrue(expected.add(key));
+        assertEquals(expected, stopped.getLast());
+        var acknowledgments = snapshot(store, "authority-isolation-ack\0");
+        assertEquals(existing + 1, acknowledgments.size());
+        assertTrue(acknowledgments.entrySet().containsAll(committed.entrySet()));
         var writes = store.writes.getLast();
         var revisionKey = new ZLinkStoreKey("authority-isolation-revision");
         var revision =

@@ -430,19 +430,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                 .ConfigureAwait(false);
             var heartbeat = stop?.Heartbeat;
             var heartbeatLoop = stop?.HeartbeatLoop;
-            if (heartbeat is not null)
-                await heartbeat.CancelAsync().ConfigureAwait(false);
-
-            if (heartbeatLoop is not null)
-            {
-                try
-                {
-                    await heartbeatLoop.ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) { }
-            }
-
-            heartbeat?.Dispose();
+            await StopHeartbeatAndIsolationCleanupAsync(heartbeat, heartbeatLoop)
+                .ConfigureAwait(false);
             try
             {
                 await DrainDiscardedLocalExecutionsAsync(cancellationToken).ConfigureAwait(false);
@@ -544,15 +533,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                 .ConfigureAwait(false);
             var heartbeat = heartbeatState.heartbeat;
             var heartbeatLoop = heartbeatState.heartbeatLoop;
-            if (heartbeat is not null)
-                await heartbeat.CancelAsync().ConfigureAwait(false);
-            if (heartbeatLoop is not null)
-                try
-                {
-                    await heartbeatLoop.ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) { }
-            heartbeat?.Dispose();
+            await StopHeartbeatAndIsolationCleanupAsync(heartbeat, heartbeatLoop)
+                .ConfigureAwait(false);
 
             try
             {
@@ -636,6 +618,31 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             })
         );
         heartbeatStarted?.TrySetResult();
+    }
+
+    private async ValueTask StopHeartbeatAndIsolationCleanupAsync(
+        CancellationTokenSource? heartbeat,
+        Task? heartbeatLoop
+    )
+    {
+        if (heartbeat is not null)
+            await heartbeat.CancelAsync().ConfigureAwait(false);
+
+        if (heartbeatLoop is not null)
+        {
+            try
+            {
+                await heartbeatLoop.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+        }
+
+        heartbeat?.Dispose();
+        if (
+            _store is ZLinkProviderLocationRepository provider
+            && provider.IsolationCleanupTask is { } isolationCleanup
+        )
+            await isolationCleanup.ConfigureAwait(false);
     }
 
     public ValueTask DisposeAsync()

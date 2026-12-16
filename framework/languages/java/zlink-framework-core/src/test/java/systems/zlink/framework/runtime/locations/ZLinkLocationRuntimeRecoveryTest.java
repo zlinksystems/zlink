@@ -11,6 +11,7 @@ import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEW
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -1192,14 +1193,15 @@ final class ZLinkLocationRuntimeRecoveryTest {
         }
     }
 
-    @Test
-    void isolationCleanupDelayDoesNotDelayOwnerLeaseRenewal() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"renew", "stop", "close"})
+    void isolationCleanupDelayDoesNotDelayOwnerLeaseRenewal(String operation) throws Exception {
         var token = new ZLinkLocationOwnerToken("owner-a", 1);
         var now = Instant.now();
         var renewals = new AtomicInteger();
         var cleanupCalls = new AtomicInteger();
-        var cleanupStarted = new CountDownLatch(1);
         var pendingCleanup = new CompletableFuture<Boolean>();
+        var cancellationSignal = new CompletableFuture<ZLinkStoreCancellation>();
         var markers =
                 new java.util.concurrent.atomic.AtomicReference<>(
                         java.util.Set.of("actor\0isolated"));
@@ -1232,8 +1234,13 @@ final class ZLinkLocationRuntimeRecoveryTest {
                     public CompletionStage<Boolean> cleanupIsolation(
                             String key, Duration minimumAge, ZLinkStoreCancellation cancellation) {
                         cleanupCalls.incrementAndGet();
-                        cleanupStarted.countDown();
+                        cancellationSignal.complete(cancellation);
                         return pendingCleanup;
+                    }
+
+                    @Override
+                    public CompletionStage<Long> removeAllByOwner(ZLinkLocationOwnerToken owner) {
+                        return CompletableFuture.completedFuture(0L);
                     }
 
                     @Override
@@ -1251,21 +1258,47 @@ final class ZLinkLocationRuntimeRecoveryTest {
                     }
                 };
         try (var runtime =
-                new ZLinkLocationRuntime(
-                        ZLinkRegisteredLocationStores.fromUnified(store),
-                        "owner-a",
-                        Duration.ofSeconds(30),
-                        Duration.ofSeconds(5),
-                        Duration.ofSeconds(2),
-                        Duration.ofSeconds(1))) {
+                        new ZLinkLocationRuntime(
+                                ZLinkRegisteredLocationStores.fromUnified(store),
+                                "owner-a",
+                                Duration.ofSeconds(30),
+                                Duration.ofSeconds(5),
+                                Duration.ofSeconds(2),
+                                Duration.ofSeconds(1));
+                AutoCloseable releaseCleanup = () -> pendingCleanup.complete(false)) {
             runtime.start(RoutingId.from("node-a")).toCompletableFuture().join();
             assertTrue(
                     runtime.renewOwnerLeaseOnce().toCompletableFuture().get(1, TimeUnit.SECONDS));
             assertEquals(1, renewals.get());
-            assertTrue(cleanupStarted.await(1, TimeUnit.SECONDS));
+            var signal = cancellationSignal.get(1, TimeUnit.SECONDS);
             assertEquals(1, cleanupCalls.get());
             assertFalse(pendingCleanup.isDone());
 
+            if (!operation.equals("renew")) {
+                var shutdownReturned = new CountDownLatch(1);
+                var cleanupCompletedBeforeShutdown = new AtomicBoolean();
+                var shutdown =
+                        (operation.equals("stop")
+                                        ? runtime.stop().toCompletableFuture()
+                                        : CompletableFuture.runAsync(runtime::close))
+                                .whenComplete(
+                                        (ignored, error) -> {
+                                            cleanupCompletedBeforeShutdown.set(
+                                                    runtime.isolationCleanupCompletion()
+                                                            .toCompletableFuture()
+                                                            .isDone());
+                                            shutdownReturned.countDown();
+                                        });
+                // Let an early return record its order while the Store is still blocked.
+                shutdownReturned.await(1, TimeUnit.SECONDS);
+                pendingCleanup.complete(false);
+                shutdown.get(3, TimeUnit.SECONDS);
+                assertTrue(
+                        cleanupCompletedBeforeShutdown.get(),
+                        "Isolation cleanup must complete before " + operation + " returns.");
+                assertTrue(signal.isCancellationRequested());
+                return;
+            }
             pendingCleanup.completeExceptionally(new IllegalStateException("Store unavailable"));
             markers.set(java.util.Set.of());
             assertTrue(
@@ -1281,15 +1314,13 @@ final class ZLinkLocationRuntimeRecoveryTest {
                             disposed::incrementAndGet);
             freshIncarnation.ready().toCompletableFuture().join();
             assertEquals(0, disposed.get());
-        } finally {
-            pendingCleanup.complete(false);
         }
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
+    @CsvSource({"false,false", "true,true", "true,false"})
     void pendingLocalCompletionFailsThisRenewalAndTheNextRenewalProceedsWhenItCompletes(
-            boolean peerEndsMarker) throws Exception {
+            boolean failed, boolean peerEndsMarker) throws Exception {
         var token = new ZLinkLocationOwnerToken("owner-a", 1);
         var now = Instant.ofEpochMilli(100_000);
         var markers =
@@ -1299,6 +1330,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
         var renewSubmissions = new AtomicInteger();
         var cleanupStarted = new CountDownLatch(1);
         var localCompletion = new CompletableFuture<Void>();
+        var attempts = new AtomicInteger();
         var store =
                 new ZLinkLocationStoreTestAdapter() {
                     @Override
@@ -1363,7 +1395,9 @@ final class ZLinkLocationRuntimeRecoveryTest {
                             () -> null,
                             () -> {
                                 cleanupStarted.countDown();
-                                return localCompletion;
+                                return attempts.incrementAndGet() == 1
+                                        ? localCompletion
+                                        : CompletableFuture.completedFuture(null);
                             })
                     .ready()
                     .toCompletableFuture()
@@ -1375,15 +1409,16 @@ final class ZLinkLocationRuntimeRecoveryTest {
             assertFalse(localCompletion.isDone());
             assertEquals(0, acceptedRenewals.get());
             assertEquals(previousRenewedAt, runtime.ownerLeaseRenewedAt());
-            if (peerEndsMarker) {
+            if (failed) {
                 localCompletion.completeExceptionally(
                         new IllegalStateException("local completion failed"));
-                markers.set(java.util.Set.of());
+                if (peerEndsMarker) markers.set(java.util.Set.of());
             } else {
                 localCompletion.complete(null);
             }
             assertTrue(
                     runtime.renewOwnerLeaseOnce().toCompletableFuture().get(1, TimeUnit.SECONDS));
+            assertEquals(failed && !peerEndsMarker ? 2 : 1, attempts.get());
             assertEquals(1, acceptedRenewals.get());
             assertEquals(2, renewSubmissions.get());
             assertTrue(runtime.ownerLeaseRenewedAt().isAfter(previousRenewedAt));

@@ -72,20 +72,6 @@ internal sealed partial class ZLinkLocationRuntime
                         )
                         .Select(item => item.Key)
                         .ToHashSet();
-                    while (failed.Count != 0)
-                    {
-                        var descendants = _discardedExecutions
-                            .Where(item =>
-                                item.Value.Parent is { } parent
-                                && failed.Contains(parent)
-                                && !failed.Contains(item.Key)
-                            )
-                            .Select(item => item.Key)
-                            .ToArray();
-                        if (descendants.Length == 0)
-                            break;
-                        failed.UnionWith(descendants);
-                    }
                     foreach (var execution in failed)
                         _discardedExecutions.Remove(execution);
                     if (CaptureExecutions is { } capture)
@@ -207,6 +193,18 @@ internal sealed partial class ZLinkLocationRuntime
                 item.Execution,
                 new DiscardedExecution(item.Key, item.Parent, item.Snapshot, localCompletion)
             );
+        var retriedParents = snapshots.Select(item => item.Execution).ToHashSet();
+        foreach (var execution in discarded)
+            if (
+                _discardedExecutions.TryGetValue(execution, out var discardedExecution)
+                && discardedExecution.Parent is { } parent
+                && retriedParents.Contains(parent)
+                && discardedExecution.LocalCompletion.IsFaulted
+            )
+                _discardedExecutions[execution] = discardedExecution with
+                {
+                    LocalCompletion = localCompletion,
+                };
 
         async Task DiscardLocalAsync()
         {

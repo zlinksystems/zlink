@@ -87,7 +87,7 @@ class provider_location_repository_t final : public location_repository_t
                                           location_store_cancellation_t cancellation);
 
       private:
-        [[noreturn]] static void rethrow_provider_failure ();
+        [[noreturn]] void rethrow_provider_failure (const char *operation);
 
         location_store_t &_provider;
         provider_location_repository_t &_repository;
@@ -824,6 +824,7 @@ class provider_location_repository_t final : public location_repository_t
     provider_boundary_t _store;
     std::mutex _isolation_cleanup_mutex;
     std::future<void> _isolation_cleanup;
+    std::stop_source _isolation_cleanup_stop;
 };
 
 } // namespace zlink::framework::runtime

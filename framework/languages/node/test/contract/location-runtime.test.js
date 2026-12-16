@@ -1124,6 +1124,54 @@ for (const count of [writeLimit - 3, writeLimit - 2, writeLimit - 1, writeLimit,
   });
 }
 
+test('isolation cleanup logs an oversized batch and retries on the next heartbeat', async (t) => {
+  const { provider, runtime, row, marker, record, damage, renew } = await isolatedReservation(t);
+  await damage(Buffer.from(JSON.stringify(record)));
+  const markerRecord = JSON.parse(Buffer.from((await provider.read(marker)).value.bytes));
+  const owner = runtime.currentOwnerToken;
+  const acknowledgments = Array.from({ length: writeLimit }, (_, index) => {
+    const ownerId = index === 0 ? owner.ownerId : `stale-${index}`;
+    const leaseGeneration = index === 0 ? owner.leaseGeneration : BigInt(100000 + index);
+    return {
+      kind: 'put',
+      key: {
+        value: [
+          'authority-isolation-ack',
+          'actor',
+          'damaged',
+          markerRecord.isolationGeneration,
+          ownerId,
+          leaseGeneration.toString()
+        ].join('\0')
+      },
+      bytes: Buffer.from(JSON.stringify({
+        recordVersion: 1,
+        isolationGeneration: markerRecord.isolationGeneration,
+        brokenRawVersion: markerRecord.brokenRawVersion,
+        ownerId,
+        leaseGeneration: leaseGeneration.toString()
+      }))
+    };
+  });
+  await provider.write({ conditions: [], mutations: acknowledgments });
+  const { messageFlowDelivery } =
+    require('../../packages/framework/dist/runtime/diagnostics/message-flow-delivery');
+  const diagnostics = t.mock.method(messageFlowDelivery(), 'submit', () => {});
+  await renew(500);
+  await renew(1250);
+  for (const key of [row, marker]) assert.equal((await provider.read(key)).kind, 'found');
+  const limit = diagnostics.mock.calls.map((call) => call.arguments[1])
+    .find((entry) => entry.marker === 'authority_isolation_release_batch_limit');
+  assert.equal(limit.level, 'error');
+  assert.deepEqual(limit.detail.authorities, [
+    { objectKind: 'actor', objectId: 'damaged', storeKey: marker.value }
+  ]);
+  await provider.write({ conditions: [], mutations: acknowledgments.map(({ key }) => ({ kind: 'delete', key })) });
+  await renew(1500);
+  assert.equal((await provider.read(row)).kind, 'missing');
+  assert.equal((await provider.read(marker)).kind, 'missing');
+});
+
 test('isolation never extends the lease after a partial acknowledgment write', async (t) => {
   const { provider, runtime, advance } = await isolationFixture(t);
   await seedIsolations(provider, writeLimit + 1);
@@ -1143,6 +1191,108 @@ test('isolation never extends the lease after a partial acknowledgment write', a
   assert.deepEqual(after.value.expiresAt, before.value.expiresAt);
 });
 
+test('isolation rescans after the revision changes during split acknowledgment writes', async (t) => {
+  const { provider, runtime, advance } = await isolationFixture(t);
+  await seedIsolations(provider, writeLimit + 1);
+  const revisionKey = { value: 'authority-isolation-revision' };
+  const newMarkerKey = { value: 'authority-isolation\0actor\0added-during-split' };
+  const write = provider.write.bind(provider);
+  const requests = [];
+  const firstBatchAcknowledgments = new Map();
+  let acknowledgmentBatches = 0;
+  let leaseAtConflict;
+  t.mock.method(provider, 'write', async (request, signal) => {
+    const hasAcknowledgment = request.mutations.some((mutation) =>
+      mutation.key.value.startsWith('authority-isolation-ack\0')
+    );
+    if (hasAcknowledgment && ++acknowledgmentBatches === 2) {
+      const current = await provider.read(revisionKey);
+      const currentRecord = JSON.parse(Buffer.from(current.value.bytes).toString('utf8'));
+      await write({
+        conditions: [
+          {
+            kind: 'version',
+            key: revisionKey,
+            expected: current.value.version
+          }
+        ],
+        mutations: [
+          {
+            kind: 'put',
+            key: revisionKey,
+            bytes: Buffer.from(
+              JSON.stringify({
+                recordVersion: 1,
+                revision: String(BigInt(currentRecord.revision) + 1n)
+              })
+            )
+          },
+          {
+            kind: 'put',
+            key: newMarkerKey,
+            bytes: Buffer.from(JSON.stringify({
+              recordVersion: 1,
+              kind: 'actor',
+              id: 'added-during-split',
+              isolationGeneration: 'ffeeddccbbaa99887766554433221100',
+              brokenRawVersion: '17',
+              isolatedAtStoreMs: 0
+            }))
+          }
+        ]
+      });
+    }
+    const result = await write(request, signal);
+    if (hasAcknowledgment) {
+      if (result.kind === 'applied' && acknowledgmentBatches === 1) {
+        for (const mutation of request.mutations) {
+          if (!mutation.key.value.startsWith('authority-isolation-ack\0')) continue;
+          firstBatchAcknowledgments.set(
+            mutation.key.value,
+            (await provider.read(mutation.key)).value.version.value
+          );
+        }
+      }
+      if (acknowledgmentBatches === 2 && result.kind === 'conflict')
+        leaseAtConflict = await provider.read({ value: 'owner-lease\0isolating' });
+      requests.push({ request, result, batch: acknowledgmentBatches });
+    }
+    return result;
+  });
+  const leaseBefore = await provider.read({ value: 'owner-lease\0isolating' });
+  advance(250);
+  assert.equal(await runtime.renewOwnerLeaseOnce(), true);
+  assert.equal(acknowledgmentBatches, 3);
+  assert.equal(requests[0].result.kind, 'applied');
+  assert.equal(requests[1].result.kind, 'conflict');
+  assert.deepEqual(leaseAtConflict.value.version, leaseBefore.value.version);
+  assert.equal((await provider.read(newMarkerKey)).kind, 'found');
+  const revision = await provider.read(revisionKey);
+  const acknowledgments = [];
+  let cursor;
+  do {
+    const page = await provider.scan({
+      prefix: 'authority-isolation-ack\0',
+      cursor,
+      limit: 1000
+    });
+    assert.equal(page.kind, 'page');
+    acknowledgments.push(...page.value.items);
+    cursor = page.value.nextCursor;
+  } while (cursor !== undefined);
+  assert.equal(acknowledgments.length, writeLimit + 2);
+  for (const [key, version] of firstBatchAcknowledgments)
+    assert.equal((await provider.read({ value: key })).value.version.value, version);
+  assert.ok(
+    requests[2].request.conditions.some(
+      (condition) =>
+        condition.key.value === revisionKey.value &&
+        condition.kind === 'version' &&
+        condition.expected.value === revision.value.version.value
+    )
+  );
+});
+
 test('isolation releases a ZLAU record with only its checksum damaged', async (t) => {
   const { provider, row, marker, damage, renew } = await isolatedReservation(t);
   const record = JSON.parse(Buffer.from((await provider.read(row)).value.bytes));
@@ -1156,18 +1306,42 @@ test('isolation releases a ZLAU record with only its checksum damaged', async (t
   for (const key of [row, marker]) assert.equal((await provider.read(key)).kind, 'missing');
 });
 
-test('isolation does not use a malformed cleanup timestamp to reject the lease or delete the row', async (t) => {
-  const { provider, marker, row, damage, renew } = await isolationFixture(t);
+test('isolation skips a malformed timestamp and continues with other markers', async (t) => {
+  const { provider, repository, marker, row, damage, renew } = await isolationFixture(t);
   await damage(Buffer.from('{'));
+  const otherKey = authorityKeys.encodeAuthorityKey('actor', 'other-damaged');
+  const otherRow = { value: 'authority\0actor\0other-damaged' };
+  await provider.write({
+    conditions: [],
+    mutations: [{ kind: 'put', key: otherRow, bytes: Buffer.from('{') }]
+  });
+  await assert.rejects(repository.readAuthority(otherKey), {
+    kind: framework.ZLinkFrameworkErrorKind.DataLost
+  });
+  const otherMarker = { value: 'authority-isolation\0actor\0other-damaged' };
   const original = JSON.parse(Buffer.from((await provider.read(marker)).value.bytes));
   await provider.write({
     conditions: [],
     mutations: [{ kind: 'put', key: marker,
       bytes: Buffer.from(JSON.stringify({ ...original, isolatedAtStoreMs: '0' })) }]
   });
+  const { messageFlowDelivery } =
+    require('../../packages/framework/dist/runtime/diagnostics/message-flow-delivery');
+  const diagnostics = t.mock.method(messageFlowDelivery(), 'submit', () => {});
   await renew(500);
   await renew(1250);
   for (const key of [row, marker]) assert.equal((await provider.read(key)).kind, 'found');
+  assert.equal((await provider.read(otherRow)).kind, 'missing');
+  assert.equal((await provider.read(otherMarker)).kind, 'missing');
+  const invalid = diagnostics.mock.calls.map((call) => call.arguments[1])
+    .find((entry) => entry.marker === 'authority_isolation_timestamp_invalid');
+  assert.equal(invalid.level, 'error');
+  assert.deepEqual(invalid.detail, {
+    objectKind: 'actor',
+    objectId: 'damaged',
+    storeKey: marker.value,
+    errorKind: framework.ZLinkFrameworkErrorKind.DataLost
+  });
 });
 
 test('isolation holder scan may stall and fail without delaying renewals', async (t) => {
