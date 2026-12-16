@@ -34,7 +34,8 @@ void test_writable_before_send_registration ()
 {
     completion_test::fixture_t fixture;
     completion_test::active = &fixture;
-    std::latch received (1);
+    std::promise<void> received;
+    auto received_future = received.get_future ();
     std::promise<void> at_no_data;
     auto at_no_data_future = at_no_data.get_future ();
     std::promise<void> allow_no_data;
@@ -47,12 +48,13 @@ void test_writable_before_send_registration ()
                     == std::future_status::ready);
         }
     };
-    fixture.after_recv = [&] { received.count_down (); };
+    fixture.after_recv = [&] { received.set_value (); };
     std::thread drain;
     fixture.first_submit = [&] {
         fixture.writable (0, "peer");
         drain = std::thread ([&] { assert (fixture.owner->drain () == 1); });
-        received.wait ();
+        assert (received_future.wait_for (std::chrono::seconds (5))
+                == std::future_status::ready);
         assert (at_no_data_future.wait_for (std::chrono::milliseconds (50))
                 == std::future_status::timeout);
     };
@@ -141,13 +143,18 @@ void test_early_request_waits_for_admission ()
 {
     completion_test::fixture_t fixture;
     completion_test::active = &fixture;
-    std::latch received (1);
+    std::promise<void> received;
+    auto received_future = received.get_future ();
     std::future<size_t> drain;
-    fixture.after_recv = [&] { received.count_down (); };
+    fixture.after_recv = [&] {
+        if (fixture.attempts.size () == 1)
+            received.set_value ();
+    };
     fixture.first_submit = [&] {
         fixture.writable (0, "peer");
         drain = std::async (std::launch::async, [&] { return fixture.owner->drain (); });
-        received.wait ();
+        assert (received_future.wait_for (std::chrono::seconds (5))
+                == std::future_status::ready);
         assert (drain.wait_for (std::chrono::milliseconds (50)) == std::future_status::timeout);
     };
     auto request = fixture.socket.request (zlink::routing_id_t::from ("peer"))
