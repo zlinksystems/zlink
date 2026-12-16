@@ -2,6 +2,9 @@ package systems.zlink.framework.spring;
 
 import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
+import org.springframework.beans.factory.support.AbstractBeanDefinition;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
+import org.springframework.beans.factory.support.RootBeanDefinition;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -53,12 +56,36 @@ public class ZLinkFrameworkAutoConfiguration {
     @ConditionalOnBean(ZLinkFrameworkEnabled.class)
     @ConditionalOnMissingBean
     public DefaultZLinkFrameworkOptions zlinkFrameworkOptions(
-            List<ZLinkFrameworkConfigurer> configurers) {
+            List<ZLinkFrameworkConfigurer> configurers, DefaultListableBeanFactory beanFactory) {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         for (ZLinkFrameworkConfigurer configurer : configurers) {
             configurer.configure(options);
         }
+        var registration = options.registration();
+        transferStoreDestruction(beanFactory, registration.locations().storeInstance());
+        transferStoreDestruction(beanFactory, registration.relocationStore());
         return options;
+    }
+
+    private static void transferStoreDestruction(
+            DefaultListableBeanFactory beanFactory, Object store) {
+        if (!(store instanceof AutoCloseable)) {
+            return;
+        }
+        for (String name : beanFactory.getSingletonNames()) {
+            if (beanFactory.getSingleton(name) != store
+                    || !beanFactory.containsBeanDefinition(name)) {
+                continue;
+            }
+            var definition = (RootBeanDefinition) beanFactory.getMergedBeanDefinition(name);
+            if (AbstractBeanDefinition.INFER_METHOD.equals(definition.getDestroyMethodName())) {
+                definition.registerExternallyManagedDestroyMethod("close");
+                // The Store was already instantiated for the configurer. Rebuild Spring's
+                // destruction callback from the updated definition, preserving other callbacks.
+                beanFactory.registerDisposableBean(
+                        name, () -> beanFactory.destroyBean(name, store));
+            }
+        }
     }
 
     @Bean

@@ -66,7 +66,7 @@ public final class DispatchServerApplication {
         };
     }
 
-    @Bean(destroyMethod = "")
+    @Bean
     ZLinkRedisLocationStore locationStore(SampleTopology topology) {
         return SampleLocationStore.create(topology);
     }

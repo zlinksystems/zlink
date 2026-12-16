@@ -49,7 +49,7 @@ public final class CourierSessionApplication {
         };
     }
 
-    @Bean(destroyMethod = "")
+    @Bean
     ZLinkRedisLocationStore locationStore(SampleTopology topology) {
         return SampleLocationStore.create(topology);
     }

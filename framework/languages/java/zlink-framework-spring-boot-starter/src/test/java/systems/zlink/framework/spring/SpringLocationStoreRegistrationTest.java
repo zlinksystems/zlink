@@ -105,7 +105,7 @@ class SpringLocationStoreRegistrationTest {
             return new AtomicInteger();
         }
 
-        @Bean(destroyMethod = "")
+        @Bean
         CloseableStore registeredStore(AtomicInteger closes) {
             var store = new ZLinkInMemoryLocationStore();
             return (CloseableStore)
