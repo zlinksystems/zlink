@@ -4,11 +4,14 @@
 //! Only the winning transition delivers notifications. No native call or
 //! user wake runs inside a retried update.
 
-use arc_swap::{ArcSwap, ArcSwapOption};
+use crate::internal::Bucket;
+use arc_swap::ArcSwap;
 use atomic_take::AtomicTake;
 use std::ffi::c_void;
+use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, Ordering::SeqCst};
 use std::task::{Poll, Waker};
 
 use crate::contracts::errors::errors::{
@@ -83,6 +86,9 @@ impl CompletionEntry {
     pub(crate) fn new(kind: CompletionEntryKind) -> Arc<Self> {
         Arc::new(Self {
             kind,
+            key: AtomicUsize::new(0),
+            next: AtomicPtr::default(),
+            retired_next: AtomicPtr::default(),
             state: ArcSwap::from_pointee(EntryState::default()),
         })
     }
@@ -363,12 +369,166 @@ impl Drop for Drain<'_> {
     }
 }
 
+// Each link owns one Arc. A reader enters before loading any link. Removed
+// nodes keep their next link intact until all pre-existing readers have left.
+struct Visit<'a>(&'a Bucket);
+
+impl Drop for Visit<'_> {
+    fn drop(&mut self) {
+        let bucket = self.0;
+        if bucket.readers.fetch_sub(1, SeqCst) != 1 {
+            return;
+        }
+        // Detach before checking for new visits. A new reader could have
+        // followed a link retired after the decrement above.
+        loop {
+            let mut node = bucket.retired.swap(ptr::null_mut(), SeqCst);
+            if node.is_null() {
+                return;
+            }
+            let release = bucket.readers.load(SeqCst) == 0;
+            while !node.is_null() {
+                // Only this detached batch owns these registry references.
+                let next = unsafe { (*node).retired_next.load(SeqCst) };
+                if release {
+                    unsafe { drop(Arc::from_raw(node)) };
+                } else {
+                    bucket.retire(node);
+                }
+                node = next;
+            }
+            // A visit that ended during requeue may have missed this batch.
+            if release || bucket.readers.load(SeqCst) != 0 {
+                return;
+            }
+        }
+    }
+}
+
+impl Bucket {
+    fn insert(&self, entry: &Arc<CompletionEntry>) {
+        let raw = Arc::into_raw(entry.clone()).cast_mut();
+        let _visit = self.enter();
+        let mut head = self.head.load(SeqCst);
+        loop {
+            entry.next.store(head, Ordering::Relaxed);
+            match self.head.compare_exchange_weak(head, raw, SeqCst, SeqCst) {
+                Ok(_) => return,
+                Err(current) => head = current,
+            }
+        }
+    }
+
+    fn enter(&self) -> Visit<'_> {
+        self.readers.fetch_add(1, SeqCst);
+        Visit(self)
+    }
+
+    fn visit<T>(
+        &self,
+        mut f: impl FnMut(&CompletionEntry, *const CompletionEntry) -> Option<T>,
+    ) -> Option<T> {
+        let _visit = self.enter();
+        let mut node = self.head.load(SeqCst);
+        while !node.is_null() {
+            // The visit protects every linked and subsequently retired Arc.
+            let entry = unsafe { &*node };
+            if let Some(value) = f(entry, node) {
+                return Some(value);
+            }
+            node = entry.next.load(SeqCst);
+        }
+        None
+    }
+
+    fn remove(&self, key: usize) {
+        if key != 0
+            && self
+                .visit(|entry, _| {
+                    (entry.key.load(SeqCst) == key && entry.key.swap(0, SeqCst) == key)
+                        .then_some(())
+                })
+                .is_some()
+        {
+            self.sweep();
+        }
+    }
+
+    // One caller splices out tombstones. Concurrent removers only mark their
+    // key and post another pass. No caller waits for reclamation.
+    fn sweep(&self) {
+        if self.removals.fetch_add(1, SeqCst) != 0 {
+            return;
+        }
+        let _visit = self.enter();
+        loop {
+            let pending = self.removals.load(SeqCst);
+            let mut link = &self.head;
+            let mut node = link.load(SeqCst);
+            while !node.is_null() {
+                // Only this pass unlinks nodes. Insertion can change the head.
+                let entry = unsafe { &*node };
+                let next = entry.next.load(SeqCst);
+                if entry.key.load(SeqCst) != 0 {
+                    link = &entry.next;
+                    node = next;
+                } else {
+                    match link.compare_exchange(node, next, SeqCst, SeqCst) {
+                        Ok(_) => {
+                            self.retire(node);
+                            node = next;
+                        }
+                        Err(head) => node = head,
+                    }
+                }
+            }
+            if self.removals.fetch_sub(pending, SeqCst) == pending {
+                break;
+            }
+        }
+    }
+
+    fn retire(&self, node: *mut CompletionEntry) {
+        let mut head = self.retired.load(SeqCst);
+        loop {
+            // The unlinked node still owns its registry reference.
+            unsafe { (*node).retired_next.store(head, SeqCst) };
+            match self
+                .retired
+                .compare_exchange_weak(head, node, SeqCst, SeqCst)
+            {
+                Ok(_) => break,
+                Err(current) => head = current,
+            }
+        }
+    }
+}
+
+impl Drop for Bucket {
+    fn drop(&mut self) {
+        // Exclusive access excludes visits and insertions.
+        for (mut node, retired) in [
+            (*self.head.get_mut(), false),
+            (*self.retired.get_mut(), true),
+        ] {
+            while !node.is_null() {
+                let entry = unsafe { Arc::from_raw(node) };
+                node = if retired {
+                    entry.retired_next.load(SeqCst)
+                } else {
+                    entry.next.load(SeqCst)
+                };
+            }
+        }
+    }
+}
+
 impl CompletionOwner {
     pub(crate) fn new(socket: *mut c_void) -> Arc<Self> {
-        let empty = Arc::new(Vec::new());
         Arc::new(Self {
             socket: socket as usize,
-            buckets: std::array::from_fn(|_| ArcSwapOption::from(Some(empty.clone()))),
+            buckets: std::array::from_fn(|_| Bucket::default()),
+            closed: AtomicBool::new(false),
             next_context: AtomicUsize::new(1),
             public_owner: AtomicUsize::new(0),
             draining: AtomicBool::new(false),
@@ -392,7 +552,7 @@ impl CompletionOwner {
     }
 
     fn closed(&self) -> bool {
-        self.buckets[0].load().is_none()
+        self.closed.load(SeqCst)
     }
 
     pub(crate) fn ensure_open(&self) -> Result<(), SubmitError> {
@@ -421,44 +581,27 @@ impl CompletionOwner {
         &self.buckets[key % self.buckets.len()]
     }
 
-    // Insert before entering Core. Closing exchanges each bucket for None,
-    // so an insertion either fails or is visible to the closer.
     fn register(
         &self,
         key: usize,
         kind: CompletionEntryKind,
     ) -> Result<Arc<CompletionEntry>, SubmitError> {
         let entry = CompletionEntry::new(kind);
-        let bucket = self.bucket(key);
-        let closed = || {
-            SubmitError::new(
+        entry.key.store(key, Ordering::Relaxed);
+        self.bucket(key).insert(&entry);
+        // A concurrent close either visits the new head or precedes this load.
+        if self.closed() {
+            self.unregister(key as *mut c_void);
+            return Err(SubmitError::new(
                 if kind == CompletionEntryKind::Request {
                     SubmitResult::InvalidState
                 } else {
                     SubmitResult::Terminated
                 },
                 libc::ESHUTDOWN,
-            )
-        };
-        let mut current = bucket.load();
-        loop {
-            let entries = current.as_ref().ok_or_else(closed)?;
-            let mut next = Vec::with_capacity(entries.len() + 1);
-            next.extend_from_slice(entries);
-            next.push((key, entry.clone()));
-            let previous = bucket.compare_and_swap(&current, Some(Arc::new(next)));
-            if previous
-                .as_ref()
-                .is_some_and(|old| Arc::ptr_eq(old, entries))
-            {
-                return if self.closed() {
-                    Err(closed())
-                } else {
-                    Ok(entry)
-                };
-            }
-            current = previous;
+            ));
         }
+        Ok(entry)
     }
 
     pub(crate) fn register_request(
@@ -489,25 +632,20 @@ impl CompletionOwner {
 
     pub(crate) fn unregister(&self, user_context: *mut c_void) {
         let key = user_context as usize;
-        self.bucket(key).rcu(|snapshot| {
-            let entries = snapshot.as_ref()?;
-            let Some(i) = entries.iter().position(|(id, _)| *id == key) else {
-                return snapshot.clone();
-            };
-            let mut next = Vec::with_capacity(entries.len() - 1);
-            next.extend_from_slice(&entries[..i]);
-            next.extend_from_slice(&entries[i + 1..]);
-            Some(Arc::new(next))
-        });
+        self.bucket(key).remove(key);
     }
 
     fn find(&self, key: usize) -> Option<Arc<CompletionEntry>> {
-        self.bucket(key)
-            .load()
-            .as_ref()?
-            .iter()
-            .find(|(id, _)| *id == key)
-            .map(|(_, entry)| entry.clone())
+        self.bucket(key).visit(|entry, ptr| {
+            if entry.key.load(SeqCst) != key || key == 0 {
+                return None;
+            }
+            // The bucket retains its Arc until this visit ends.
+            unsafe {
+                Arc::increment_strong_count(ptr);
+                Some(Arc::from_raw(ptr))
+            }
+        })
     }
 
     fn try_drain(&self, owner: usize) -> Option<Drain<'_>> {
@@ -673,20 +811,19 @@ impl CompletionOwner {
 
     fn wake_blocking_requests(&self) {
         for bucket in &self.buckets {
-            if let Some(entries) = bucket.load().as_ref() {
-                for (_, entry) in entries.iter() {
-                    let state = entry.state.load();
-                    if matches!(
-                        state.phase,
-                        Phase::Waiting {
-                            writable: false,
-                            ..
-                        }
-                    ) {
-                        CompletionEntry::notify(state.waiter.clone());
+            bucket.visit(|entry, _| {
+                let state = entry.state.load();
+                if matches!(
+                    state.phase,
+                    Phase::Waiting {
+                        writable: false,
+                        ..
                     }
+                ) {
+                    CompletionEntry::notify(state.waiter.clone());
                 }
-            }
+                None::<()>
+            });
         }
     }
 
@@ -704,12 +841,15 @@ impl CompletionOwner {
     /// Fails every registered entry that Core has not delivered a record for.
     /// A record already delivered keeps its result.
     pub(crate) fn shutdown(self: &Arc<Self>) {
+        self.closed.store(true, SeqCst);
         for bucket in &self.buckets {
-            if let Some(entries) = bucket.swap(None) {
-                for (_, entry) in entries.iter() {
+            bucket.visit(|entry, _| {
+                if entry.key.swap(0, SeqCst) != 0 {
                     entry.shutdown();
                 }
-            }
+                None::<()>
+            });
+            bucket.sweep();
         }
     }
 }

@@ -236,3 +236,61 @@ fn native_registration_failure_keeps_previous_consumer() {
     assert!(owner.try_drain(2).is_none());
     assert!(owner.try_drain(1).is_some());
 }
+
+#[test]
+fn removal_keeps_the_registry_reference_until_the_last_visit_ends() {
+    let owner = CompletionOwner::new(std::ptr::null_mut());
+    let (entry, context) = owner.register_request().unwrap();
+    let key = context as usize;
+    let weak = Arc::downgrade(&entry);
+    drop(entry);
+    let (entered, ready) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let reader = owner.clone();
+    let visit = thread::spawn(move || {
+        reader
+            .bucket(key)
+            .visit(|entry, _| {
+                entered.send(()).unwrap();
+                resume.recv_timeout(LIMIT).unwrap();
+                assert_eq!(entry.key.load(SeqCst), 0);
+                Some(())
+            })
+            .unwrap();
+    });
+    ready.recv_timeout(LIMIT).unwrap();
+    owner.unregister(context);
+    assert!(owner.find(key).is_none());
+    assert!(weak.upgrade().is_some());
+    release.send(()).unwrap();
+    visit.join().unwrap();
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn concurrent_removals_leave_no_live_or_retired_entries() {
+    let owner = CompletionOwner::new(std::ptr::null_mut());
+    let callers: Vec<_> = (0..4)
+        .map(|_| {
+            let owner = owner.clone();
+            thread::spawn(move || {
+                let requests: Vec<_> = (0..128)
+                    .map(|_| owner.register_request().unwrap())
+                    .collect();
+                requests
+                    .into_iter()
+                    .map(|(entry, key)| {
+                        assert!(Arc::ptr_eq(&entry, &owner.find(key as usize).unwrap()));
+                        owner.unregister(key);
+                        Arc::downgrade(&entry)
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    let entries: Vec<_> = callers
+        .into_iter()
+        .flat_map(|caller| caller.join().unwrap())
+        .collect();
+    assert!(entries.iter().all(|weak| weak.upgrade().is_none()));
+}

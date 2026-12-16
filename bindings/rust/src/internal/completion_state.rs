@@ -2,9 +2,10 @@
 
 //! Per-operation snapshots and the socket's completion registry.
 
-use arc_swap::{ArcSwap, ArcSwapOption};
+use arc_swap::ArcSwap;
 use atomic_take::AtomicTake;
 use std::sync::Arc;
+use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize};
 use std::task::Waker;
 
@@ -54,15 +55,28 @@ pub(crate) struct EntryState {
 
 pub(crate) struct CompletionEntry {
     pub(crate) kind: CompletionEntryKind,
+    pub(crate) key: AtomicUsize,
+    pub(crate) next: AtomicPtr<CompletionEntry>,
+    pub(crate) retired_next: AtomicPtr<CompletionEntry>,
     pub(crate) state: ArcSwap<EntryState>,
 }
 
-pub(crate) type Bucket = ArcSwapOption<Vec<(usize, Arc<CompletionEntry>)>>;
+// Context IDs are sequential. Sharding bounds contention without limiting
+// the number of outstanding requests.
+pub(crate) const BUCKET_COUNT: usize = 32;
+
+#[derive(Default)]
+pub(crate) struct Bucket {
+    pub(crate) head: AtomicPtr<CompletionEntry>,
+    pub(crate) retired: AtomicPtr<CompletionEntry>,
+    pub(crate) readers: AtomicUsize,
+    pub(crate) removals: AtomicUsize,
+}
 
 pub(crate) struct CompletionOwner {
     pub(crate) socket: usize,
-    // An empty vector accepts insertions. None seals a bucket permanently.
-    pub(crate) buckets: [Bucket; 32],
+    pub(crate) buckets: [Bucket; BUCKET_COUNT],
+    pub(crate) closed: AtomicBool,
     pub(crate) next_context: AtomicUsize,
     pub(crate) public_owner: AtomicUsize,
     pub(crate) draining: AtomicBool,
