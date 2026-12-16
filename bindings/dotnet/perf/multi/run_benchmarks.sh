@@ -81,7 +81,7 @@ DEFAULT_MULTI_MSG_SIZES="64,256,1024,4096,16384,65536"
 DEFAULT_MULTI_STREAM_MSG_SIZES="64,256,1024,65536"
 MSG_SIZES="${PERF_MSG_SIZES:-}"
 STREAM_MSG_SIZES="${PERF_MULTI_STREAM_MSG_SIZES:-${PERF_STREAM_MSG_SIZES:-${DEFAULT_MULTI_STREAM_MSG_SIZES}}}"
-CLIENTS="${PERF_MULTI_CLIENTS:-}"
+CLIENTS="${PERF_MULTI_CLIENTS:-${PERF_CLIENTS:-}}"
 EFFECTIVE_DEFAULT_CLIENTS="${PERF_MULTI_DEFAULT_CLIENTS:-${PERF_DEFAULT_CLIENTS:-100}}"
 EFFECTIVE_DEFAULT_STREAM_CLIENTS="${PERF_MULTI_DEFAULT_STREAM_CLIENTS:-${PERF_STREAM_DEFAULT_CLIENTS:-100}}"
 STREAM_NON_TCP_CLIENTS_MAX="${PERF_STREAM_NON_TCP_CLIENTS_MAX:-${PERF_MULTI_STREAM_NON_TCP_CLIENTS_MAX:-10000}}"
@@ -312,7 +312,7 @@ ensure_stream_client() {
 
   cmake -S "${REPO_DIR}/bindings/c" -B "${STREAM_BUILD_DIR}" \
     -DCMAKE_BUILD_TYPE=Release \
-    -DENABLE_LTO=OFF >/dev/null
+    -DENABLE_LTO=OFF -DZLINK_C_BUILD_BENCHMARKS=ON >/dev/null
   cmake --build "${STREAM_BUILD_DIR}" --target perf_stream_client >/dev/null
 }
 
@@ -1596,6 +1596,7 @@ run_multi_process() {
   local effective_ready_timeout="${READY_TIMEOUT_MS}"
   local server_shutdown_timeout_ms="${SERVER_SHUTDOWN_TIMEOUT_MS}"
   if [[ "${pattern}" == "STREAM" && "${role}" == "server" ]]; then
+    role_io_threads="${SERVER_IO_THREADS:-${PERF_MULTI_STREAM_SERVER_IO_THREADS:-${PERF_STREAM_SERVER_IO_THREADS:-${role_io_threads}}}}"
     server_shutdown_timeout_ms="${STREAM_DRAIN_TIMEOUT_MS}"
   fi
   local env_prefix=(
@@ -1684,7 +1685,7 @@ run_external_stream_client() {
   local endpoint="$1"
   local control_fifo="$2"
   local stream_clients="${pattern_clients}"
-  local stream_completion_wait_ms="${PERF_MULTI_STREAM_COMPLETION_WAIT_MS:-${PERF_STREAM_COMPLETION_WAIT_MS:-${SERVER_SHUTDOWN_TIMEOUT_MS}}}"
+  local stream_completion_wait_ms="${PERF_MULTI_STREAM_COMPLETION_WAIT_MS:-${PERF_STREAM_COMPLETION_WAIT_MS:-500}}"
   local cmd=(
     "${STREAM_CLIENT}" --transport "${transport}" --pattern STREAM
     --sizes "${size}" --runs 1 --duration "${DURATION}"
@@ -1692,7 +1693,7 @@ run_external_stream_client() {
     --ccu "${stream_clients}" --send-stop-token 0 --endpoint "${endpoint}"
     --completion-wait-ms "${stream_completion_wait_ms}"
     --start-gate 1
-    --io-threads "${CLIENT_IO_THREADS:-${COMMON_IO_THREADS:-${EFFECTIVE_DEFAULT_IO_THREADS:-4}}}"
+    --io-threads "${CLIENT_IO_THREADS:-${PERF_MULTI_STREAM_CLIENT_IO_THREADS:-${PERF_STREAM_CLIENT_IO_THREADS:-${COMMON_IO_THREADS:-${EFFECTIVE_DEFAULT_IO_THREADS:-4}}}}}"
   )
   if [[ "${PIN_CPU}" -eq 1 && "$(uname -s)" == Linux* ]] \
     && command -v taskset >/dev/null 2>&1; then

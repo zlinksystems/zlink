@@ -228,32 +228,26 @@ internal static class PerfMultiStreamServer
                 if (!packets.TryPeek(out var packet))
                     continue;
 
-                try
+                SendSubmission submission = server.Send(packet.Route)
+                    .Message(packet.Payload).Async(cancellationToken);
+                if (submission.Result == SubmitResult.Backpressured)
                 {
-                    SendSubmission submission = server.Send(packet.Route)
-                        .Message(packet.Payload).Async(cancellationToken);
-                    if (submission.Result == SubmitResult.Backpressured)
+                    // The binding drains WRITABLE and retries the retained send.
+                    while (!submission.Admitted.IsCompleted && CanReceive())
                     {
-                        // The binding drains WRITABLE and retries the retained send.
-                        while (!submission.Admitted.IsCompleted && CanReceive())
-                        {
-                            inputReady = await Task.Run(waitForInput)
-                                .ConfigureAwait(false);
-                            DrainInput();
-                        }
-                        if (!submission.Admitted.IsCompleted)
-                        {
-                            poller.Modify(server, PollEventFlags.PollCompletion);
-                            while (!submission.Admitted.IsCompleted)
-                                await Task.Run(waitForInput).ConfigureAwait(false);
-                            poller.Modify(server, inputEvents);
-                        }
+                        inputReady = await Task.Run(waitForInput)
+                            .ConfigureAwait(false);
+                        DrainInput();
                     }
-                    await submission.Admitted.ConfigureAwait(false);
+                    if (!submission.Admitted.IsCompleted)
+                    {
+                        poller.Modify(server, PollEventFlags.PollCompletion);
+                        while (!submission.Admitted.IsCompleted)
+                            await Task.Run(waitForInput).ConfigureAwait(false);
+                        poller.Modify(server, inputEvents);
+                    }
                 }
-                catch (ZlinkSubmitException ex) when (IsStaleRoute(ex))
-                {
-                }
+                await submission.Admitted.ConfigureAwait(false);
 
                 packets.Dequeue().Payload.Dispose();
             }
@@ -303,12 +297,6 @@ internal static class PerfMultiStreamServer
                 + $"errno={zlinkError.NativeErrno}: {error}");
         else
             Console.Error.WriteLine($"{Pattern} {operation} failed: {error}");
-    }
-
-    private static bool IsStaleRoute(ZlinkSubmitException error)
-    {
-        return error.Result == ZlinkSubmitException.ErrorCode.NotConnected
-            || error.Result == ZlinkSubmitException.ErrorCode.NotFound;
     }
 
     private sealed class ControlState
