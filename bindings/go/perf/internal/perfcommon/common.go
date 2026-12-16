@@ -202,7 +202,8 @@ func PrintMultiSocketAutoHWMDetail(
 	socketType zlink.SocketType,
 	msgSize int,
 ) {
-	if socket == nil || !EnvEnabled("PERF_MULTI_PRINT_AUTO_HWM_DETAIL", EnvEnabled("PERF_PRINT_AUTO_HWM_DETAIL", true)) {
+	printDetail := EnvEnabled("PERF_MULTI_PRINT_AUTO_HWM_DETAIL", EnvEnabled("PERF_PRINT_AUTO_HWM_DETAIL", true))
+	if socket == nil || (!printDetail && socketType != zlink.SocketTypeStream) {
 		return
 	}
 	ownedMonitor := monitor == nil
@@ -211,6 +212,15 @@ func PrintMultiSocketAutoHWMDetail(
 		defer monitor.Close()
 	}
 	snapshot, err := monitor.Status()
+	if socketType == zlink.SocketTypeStream {
+		Must(err)
+		if snapshot == nil {
+			Must(fmt.Errorf("missing connected STREAM monitor snapshot"))
+		}
+		if !printDetail {
+			return
+		}
+	}
 	if err != nil || snapshot == nil {
 		return
 	}
@@ -614,6 +624,10 @@ func NewMultiContext() (*zlink.Context, error) {
 
 func NewMultiServerContext() (*zlink.Context, error) {
 	return newContextWithIOThreads(4, "PERF_MULTI_SERVER_IO_THREADS", "PERF_IO_THREADS", "PERF_MULTI_DEFAULT_IO_THREADS", "PERF_DEFAULT_IO_THREADS")
+}
+
+func NewStreamServerContext() (*zlink.Context, error) {
+	return newContextWithIOThreads(4, "PERF_MULTI_SERVER_IO_THREADS", "PERF_SERVER_IO_THREADS", "PERF_MULTI_STREAM_SERVER_IO_THREADS", "PERF_STREAM_SERVER_IO_THREADS", "PERF_IO_THREADS", "PERF_MULTI_DEFAULT_IO_THREADS", "PERF_DEFAULT_IO_THREADS")
 }
 
 func NewMultiClientContext() (*zlink.Context, error) {

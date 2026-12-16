@@ -26,7 +26,7 @@ var multiStreamDrainTimeoutMS string
 // run_benchmarks_multi.sh (mirroring the dotnet runner). There is no
 // Go STREAM client reimplementation.
 func runMultiStreamServer(cfg multiConfig) {
-	ctx, err := perfcommon.NewMultiServerContext()
+	ctx, err := perfcommon.NewStreamServerContext()
 	perfcommon.Must(err)
 	defer ctx.Close()
 
@@ -39,7 +39,6 @@ func runMultiStreamServer(cfg multiConfig) {
 	perfcommon.ApplyMultiHWM(server, cfg.pattern)
 	perfcommon.ApplyMultiBenchmarkSocketOptions(server, cfg.transport)
 	monitor := perfcommon.OpenMonitor(server)
-	defer monitor.Close()
 	endpoint := perfcommon.BindAndResolveEndpoint(server, cfg.transport, "perf-multi-stream")
 	stopSender, senderErrors := startMultiStreamEchoServer(server)
 	control := newMultiStreamControl(os.Stdin, cfg.msgSize)
@@ -51,15 +50,17 @@ func runMultiStreamServer(cfg multiConfig) {
 		Timeout:   perfcommon.MultiReadyTimeout(),
 		Name:      "multi stream server connections",
 	}))
+	perfcommon.ApplyMultiHWM(server, cfg.pattern)
 	perfcommon.Must(ctx.RecalculateAutoHwm())
+	perfcommon.PrintMultiSocketAutoHWMDetail(
+		server, monitor, cfg.pattern, cfg.transport, "server-connected", "endpoint", zlink.SocketTypeStream, cfg.msgSize,
+	)
+	perfcommon.Must(monitor.Close())
 	flushControlLine("SERVER_START_READY,%d", cfg.msgSize)
 	select {
 	case <-control.stop:
 	case <-senderErrors:
 	}
-	perfcommon.PrintMultiSocketAutoHWMDetail(
-		server, monitor, cfg.pattern, cfg.transport, "server", "endpoint", zlink.SocketTypeStream, cfg.msgSize,
-	)
 	perfcommon.Must(stopSender())
 }
 
@@ -130,7 +131,7 @@ func startMultiStreamEchoServer(server *zlink.StreamSocket) (func() error, <-cha
 				}
 			}
 
-			event, err := perfcommon.WaitPollerOne(poller, events, 50*time.Millisecond)
+			event, err := perfcommon.WaitPollerOne(poller, events, 100*time.Millisecond)
 			if err != nil {
 				if perfcommon.IsTransient(err) {
 					continue
@@ -145,16 +146,29 @@ func startMultiStreamEchoServer(server *zlink.StreamSocket) (func() error, <-cha
 				event.Revents&perfcommon.ZLinkPollIn == 0 {
 				continue
 			}
-			ok, recvErr := server.RecvPacket(&received, zlink.RecvFlagsDontWait)
-			if recvErr != nil {
-				dispatch.recordError(fmt.Errorf("multi stream server recv: %w", recvErr))
-				beginStop()
-				continue
-			}
-			if ok {
+			for dispatchDone == nil {
+				select {
+				case <-stop:
+					beginStop()
+					continue
+				default:
+				}
+				ok, recvErr := server.RecvPacket(&received, zlink.RecvFlagsDontWait)
+				if recvErr != nil || (ok && !received.HasRoutingID()) {
+					if recvErr == nil {
+						recvErr = fmt.Errorf("missing routing ID")
+					}
+					dispatch.recordError(fmt.Errorf("multi stream server recv: %w", recvErr))
+					beginStop()
+					break
+				}
+				if !ok {
+					break
+				}
 				packet := perfcommon.FrameStreamPacketMessage(received.Header(), received.Body())
 				dispatch.enqueue(received.RoutingID(), packet)
 			}
+
 		}
 	}()
 	return func() error {

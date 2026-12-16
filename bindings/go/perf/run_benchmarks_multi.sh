@@ -97,7 +97,10 @@ run_external_stream_client() {
   local endpoint="$5"
   local client_out="$6"
   local client_err="$7"
-  local stream_client_io_threads="${CLIENT_IO_THREADS:-${PERF_MULTI_CLIENT_IO_THREADS:-${IO_THREADS:-${PERF_IO_THREADS:-${PERF_MULTI_DEFAULT_IO_THREADS:-${PERF_DEFAULT_IO_THREADS:-4}}}}}}"
+  local stream_client_io_threads="${PERF_MULTI_CLIENT_IO_THREADS:-${PERF_CLIENT_IO_THREADS:-}}"
+  if [[ -z "${stream_client_io_threads}" ]]; then
+    stream_client_io_threads="${PERF_MULTI_STREAM_CLIENT_IO_THREADS:-${PERF_STREAM_CLIENT_IO_THREADS:-${PERF_IO_THREADS:-${PERF_MULTI_DEFAULT_IO_THREADS:-${PERF_DEFAULT_IO_THREADS:-4}}}}}"
+  fi
   local stream_clients="${clients}"
   local non_tcp_max="${PERF_STREAM_NON_TCP_CLIENTS_MAX:-${PERF_MULTI_STREAM_NON_TCP_CLIENTS_MAX:-10000}}"
   if [[ "${transport}" != "tcp" && "${stream_clients}" =~ ^[0-9]+$ \
@@ -112,7 +115,7 @@ run_external_stream_client() {
     "${STREAM_CLIENT}" --transport "${transport}" --pattern STREAM \
     --sizes "${size}" --runs 1 --duration "${duration}" \
     --ccu "${stream_clients}" --io-threads "${stream_client_io_threads}" \
-    --completion-wait-ms "${PERF_MULTI_STREAM_COMPLETION_WAIT_MS:-${PERF_STREAM_COMPLETION_WAIT_MS:-${SERVER_SHUTDOWN_TIMEOUT_MS:-${PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS:-${PERF_SERVER_SHUTDOWN_TIMEOUT_MS:-5000}}}}}" \
+    --completion-wait-ms "${PERF_MULTI_STREAM_COMPLETION_WAIT_MS:-${PERF_STREAM_COMPLETION_WAIT_MS:-500}}" \
     --send-stop-token 0 --start-gate 1 --endpoint "${endpoint}" \
     > "${client_out}" 2> "${client_err}"
 }
