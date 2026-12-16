@@ -91,9 +91,9 @@ struct bench_result_t
 struct socket_state_t
 {
     zlink::dealer_socket_t *sock;
-    size_t payload_size;
+    std::vector<uint8_t> payload;
 
-    socket_state_t () : sock (NULL), payload_size (0) {}
+    socket_state_t () : sock (NULL) {}
 };
 
 class dealer_dealer_client_bench_t
@@ -202,7 +202,7 @@ class dealer_dealer_client_bench_t
 
                 socket_state_t state;
                 state.sock = &sock;
-                state.payload_size = std::max<size_t> (_msg_size, perf_metric::header_size ());
+                state.payload.resize (std::max<size_t> (_msg_size, perf_metric::header_size ()));
                 _socket_states.push_back (state);
             }
 
@@ -241,7 +241,7 @@ class dealer_dealer_client_bench_t
         if (!state.sock)
             co_return false;
 
-        const size_t payload_size = state.payload_size;
+        const size_t payload_size = state.payload.size ();
         if (payload_size == 0)
             co_return false;
 
@@ -258,10 +258,6 @@ class dealer_dealer_client_bench_t
                 co_await ready_queue.keep_turn ();
                 continue;
             }
-            zlink::message_t payload;
-            payload.init (payload_size);
-            if (!payload.valid ())
-                co_return false;
             const uint64_t seq = _seq.fetch_add (1, std::memory_order_relaxed);
             const perf_metric::phase_t message_phase =
               schedule
@@ -269,10 +265,11 @@ class dealer_dealer_client_bench_t
                                                               _settings.latency_duration_seconds)
                 ? perf_metric::phase_warmup
                 : phase;
-            if (!perf_metric::stamp_payload (payload.data (), payload_size, _run_id, message_phase,
+            if (!perf_metric::stamp_payload (state.payload.data (), payload_size, _run_id, message_phase,
                                              _msg_size, seq, now))
                 co_return false;
             try {
+                auto payload = zlink::message_t::from (state.payload);
                 auto builder = std::move (state.sock->send ()).message (payload);
                 if (perf::multi::measurement_part_count () == 2)
                     std::move (builder).message (perf::multi::measurement_empty_part ());
@@ -324,7 +321,7 @@ class dealer_dealer_client_bench_t
             : std::chrono::steady_clock::now ();
         const auto deadline = start + duration;
         const auto drain_deadline =
-          deadline + std::chrono::milliseconds (_settings.send_drain_timeout_ms);
+          deadline + std::chrono::seconds (5);
         zlink::poller_t poller;
         try {
             for (size_t i = 0; i < _socket_states.size (); ++i) {

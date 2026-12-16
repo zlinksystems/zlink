@@ -133,14 +133,17 @@ bool perf_dealer_dealer_server (const std::string &lib_name,
                 }
 
                 const auto &parts = received.parts ();
-                if (parts.size () == 1
-                    && perf::multi::is_stop_token (parts.front ().data (), parts.front ().size ())) {
+                if (received.routing_id () || parts.empty ())
+                    return false;
+                if (perf::multi::is_stop_token (parts.front ().data (), parts.front ().size ())) {
+                    if (parts.size () != 1)
+                        return false;
                     if (++stop_count == settings.clients)
                         return true;
                     continue;
                 }
                 if (!perf::multi::measurement_parts_valid (parts))
-                    continue;
+                    return false;
                 const auto &payload = parts.front ();
                 perf_metric::header_t header;
                 if (payload.size () != payload_size
