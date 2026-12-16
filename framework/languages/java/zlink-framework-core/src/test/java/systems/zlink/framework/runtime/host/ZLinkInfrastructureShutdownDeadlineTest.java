@@ -48,6 +48,37 @@ final class ZLinkInfrastructureShutdownDeadlineTest {
     }
 
     @Test
+    void closeHandsOffUnresponsiveOwnerCleanupAtDefaultDeadline() throws Exception {
+        var store = new UnresponsiveCleanupStore();
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(store);
+        var runtime =
+                ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                        options,
+                        new ZLinkJavaBackendAdapterFactory(),
+                        ZLinkHandlerActivator.reflection(),
+                        null,
+                        new ZLinkFrameworkRuntimeTestAccess.Construction());
+        runtime.startupCompletion().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+        store.holdCleanup = true;
+        var closing = CompletableFuture.runAsync(runtime::close);
+        try {
+            store.entered.get(2, TimeUnit.SECONDS);
+            closing.get(WAIT_SECONDS + 5, TimeUnit.SECONDS);
+            var terminal = runtime.status().terminationResult().orElseThrow();
+            assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, terminal.outcome());
+            assertEquals(ZLinkFrameworkTerminationReason.TEARDOWN_FAILED, terminal.reason());
+            assertEquals(0, store.disposals.get());
+        } finally {
+            store.release.complete(
+                    new ZLinkStoreScanPageResult(
+                            new ZLinkStoreScanPage(List.of(), null, Instant.now())));
+        }
+        store.disposed.get(2, TimeUnit.SECONDS);
+        assertEquals(1, store.disposals.get());
+    }
+
+    @Test
     void shutdownHandsOffUnresponsiveOwnerCleanup() throws Exception {
         var store = new UnresponsiveCleanupStore();
         var options = new DefaultZLinkFrameworkOptions();
