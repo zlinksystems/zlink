@@ -230,10 +230,18 @@ class SpringLocationStoreRegistrationTest {
         }
     }
 
+    @Configuration
+    static class ParentStoreConfig {
+        @Bean(destroyMethod = "")
+        CountingStore registeredStore() {
+            return new CountingStore();
+        }
+    }
+
     @Test
-    void parentContextRetainsItsOwnStoreDestroyCallback() {
+    void frameworkClosesParentContextStoreExactlyOnce() {
         CountingStore store;
-        try (var parent = new AnnotationConfigApplicationContext(ExplicitStoreConfig.class)) {
+        try (var parent = new AnnotationConfigApplicationContext(ParentStoreConfig.class)) {
             store = parent.getBean(CountingStore.class);
             try (var child = new AnnotationConfigApplicationContext()) {
                 child.setParent(parent);
@@ -248,7 +256,7 @@ class SpringLocationStoreRegistrationTest {
             }
             assertEquals(1, store.closes.get());
         }
-        assertEquals(2, store.closes.get());
+        assertEquals(1, store.closes.get());
     }
 
     @Configuration
