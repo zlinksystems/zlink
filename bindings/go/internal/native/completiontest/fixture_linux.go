@@ -87,6 +87,9 @@ const (
 	BeforeNoData
 	AfterModify
 	AfterSize
+	BeforeDestroy
+	BeforeCloseBusy
+	BeforeTerm
 )
 
 func Pause(at int)      { C.fixture_pause(C.int(at)) }

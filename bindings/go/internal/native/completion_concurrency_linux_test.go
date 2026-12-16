@@ -26,9 +26,20 @@ func TestLockFreeSources(t *testing.T) {
 		if name == "utility.go" {
 			source, _, _ = strings.Cut(source, "type Thread struct")
 		}
+		var function string
 		for i, line := range strings.Split(source, "\n") {
+			if strings.HasPrefix(line, "func ") {
+				function = line
+			}
 			for _, word := range []string{"sync.Mutex", "sync.RWMutex", "sync.Cond", ".Lock(", ".RLock(", ".TryLock(", "sync.Map", "sync.Once", "runtime.Gosched(", "time.Sleep(", "<-"} {
 				if !strings.Contains(line, word) {
+					continue
+				}
+				// Only lifecycle calls may wait for native retirement or a Close result.
+				if name == "poller.go" && (function == "func NewPoller() (*Poller, error) {" || function == "func (p *Poller) destroy() error {") && strings.TrimSpace(line) == "runtime.Gosched()" {
+					continue
+				}
+				if name == "context.go" && function == "func (g *closeGroup) run(closeNative func() error) error {" && strings.TrimSpace(line) == "<-active.done" {
 					continue
 				}
 				switch strings.TrimSpace(line) {
@@ -176,16 +187,9 @@ func TestLockFreePollerLifetime(t *testing.T) {
 					return err
 				}
 			})
-			defer func() {
-				completiontest.Release()
-				checkCall(t, done)
-				if err := p.Close(); err != nil || completiontest.Destroys() != before+1 {
-					t.Fatalf("destroy count %d, close %v", completiontest.Destroys()-before, err)
-				}
-			}()
-			checkCall(t, concurrentCall(p.Close))
-			if completiontest.Destroys() != before {
-				t.Fatal("destroy while handle is borrowed")
+			closeAfterBorrow(t, p, done, before)
+			if err := p.Close(); err != nil || completiontest.Destroys() != before+1 {
+				t.Fatalf("destroy count %d, close %v", completiontest.Destroys()-before, err)
 			}
 			if _, err := p.Size(); err == nil {
 				t.Fatal("new call after close")
@@ -224,7 +228,8 @@ func TestLockFreeAddBeforeReturn(t *testing.T) {
 	}))
 }
 
-func TestLockFreeDrainHandover(t *testing.T) {
+// Both wakes are injected. Check exclusive consumption and delivery on the next wake.
+func TestLockFreeDrainHandoverOnInjectedWake(t *testing.T) {
 	p, s := pollerFixture(t)
 	if err := p.AddSocket(s, PollCompletion, 1); err != nil {
 		t.Fatal(err)
@@ -261,7 +266,7 @@ func TestLockFreeDrainHandover(t *testing.T) {
 	}
 	completiontest.Wake(2)
 	if n, err = q.Wait(make([]PollEvent, 1), 0); err != nil || n != 1 {
-		t.Fatalf("level readiness: %d %v", n, err)
+		t.Fatalf("completion on second injected wake: %d %v", n, err)
 	}
 	if _, err = sub.Reply(ctx); err != nil {
 		t.Fatal(err)
@@ -315,16 +320,14 @@ func TestLockFreeEarlyRequestSingleConsumer(t *testing.T) {
 	}
 }
 
-func TestLockFreeCloseReleasesOwnerBeforeLastBorrow(t *testing.T) {
+func TestLockFreeCloseReleasesOwnerOnReturn(t *testing.T) {
 	p, s := pollerFixture(t)
 	if err := p.AddSocket(s, PollCompletion, 1); err != nil {
 		t.Fatal(err)
 	}
+	before := completiontest.Destroys()
 	done := pausedCall(t, completiontest.AfterSize, func() error { _, err := p.Size(); return err })
-	defer func() { completiontest.Release(); checkCall(t, done) }()
-	if err := p.Close(); err != nil {
-		t.Fatal(err)
-	}
+	closeAfterBorrow(t, p, done, before)
 	var submitErr *SubmitError
 	_, err := s.Request(NewRoutingIDString("target")).Bytes([]byte("orphan")).Submit(context.Background())
 	if !errors.As(err, &submitErr) || submitErr.Result != SubmitInvalidState {

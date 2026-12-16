@@ -33,6 +33,7 @@ zlink_close_result_t __real_zlink_poller_destroy(void **);
 zlink_close_result_t __wrap_zlink_poller_destroy(void **handle)
 {
     atomic_fetch_add(&destroys, 1);
+    pause_once(8);
     return __real_zlink_poller_destroy(handle);
 }
 
@@ -127,6 +128,7 @@ int __real_zlink_close(void *);
 int __wrap_zlink_close(void *socket)
 {
     if (owns_socket(socket) && atomic_exchange(&override_close_busy, 0)) {
+        pause_once(9);
         errno = EBUSY;
         return ZLINK_CLOSE_BUSY;
     }
@@ -192,6 +194,7 @@ int __wrap_zlink_ctx_shutdown(void *context)
 int __real_zlink_ctx_term(void *);
 int __wrap_zlink_ctx_term(void *context)
 {
+    pause_once(10);
     const int rc = __real_zlink_ctx_term(context);
     if (context != NULL && context == atomic_load(&watched_context) && rc == ZLINK_CLOSE_OK)
         record_call('T');

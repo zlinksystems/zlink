@@ -26,10 +26,39 @@ func RuntimeVersion() Version {
 	return Version{Major: int(major), Minor: int(minor), Patch: int(patch)}
 }
 
+// Concurrent Close callers observe the same native result. Only a failed
+// attempt is replaced, so a later explicit Close can retry it.
+type closeGroup struct {
+	current atomic.Pointer[closeAttempt]
+}
+
+type closeAttempt struct {
+	done chan struct{}
+	err  error
+}
+
+func (g *closeGroup) run(closeNative func() error) error {
+	for {
+		if active := g.current.Load(); active != nil {
+			<-active.done
+			return active.err
+		}
+		call := &closeAttempt{done: make(chan struct{})}
+		if g.current.CompareAndSwap(nil, call) {
+			call.err = closeNative()
+			if call.err != nil {
+				g.current.Store(nil)
+			}
+			close(call.done)
+			return call.err
+		}
+	}
+}
+
 type Context struct {
 	handle           atomic.Pointer[byte]
 	closed           atomic.Bool
-	closing          atomic.Bool
+	closing          closeGroup
 	sockets          atomic.Pointer[[]*socketCore]
 	optionsMu        sync.RWMutex
 	options          *ContextOptions
@@ -66,10 +95,10 @@ func (c *Context) Close() error {
 	if c == nil {
 		return nil
 	}
-	if !c.closing.CompareAndSwap(false, true) {
-		return nil
-	}
-	defer c.closing.Store(false)
+	return c.closing.run(c.close)
+}
+
+func (c *Context) close() error {
 	if c.closed.Load() || c.raw() == nil {
 		return nil
 	}

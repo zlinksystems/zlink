@@ -18,7 +18,7 @@ import (
 
 type socketCore struct {
 	handle     atomic.Pointer[byte]
-	closing    atomic.Bool
+	closing    closeGroup
 	context    *Context
 	completion *completionOwner
 }
@@ -91,10 +91,10 @@ func (s *socketCore) Close() error {
 	if s == nil {
 		return nil
 	}
-	if !s.closing.CompareAndSwap(false, true) {
-		return nil
-	}
-	defer s.closing.Store(false)
+	return s.closing.run(s.close)
+}
+
+func (s *socketCore) close() error {
 	if s.raw() == nil {
 		return nil
 	}
