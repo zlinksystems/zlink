@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "support.hpp"
+#include "allocation_counter.hpp"
 #include <Runtime/Messaging/completion_owner.hpp>
 #include <Runtime/Sockets/socket_access.hpp>
 #include <Runtime/Sockets/socket_runtime_state.hpp>
@@ -166,8 +167,46 @@ extern "C" zlink_recv_result_t __wrap_zlink_completion_recv (
     return ZLINK_RECV_NO_DATA;
 }
 
+void test_immediate_send_allocations ()
+{
+    zlink::context_t context;
+    zlink::pair_socket_t socket (context);
+    const std::array<std::string, 1> payloads{"ok"};
+    send_fixture_t fixture{payloads};
+    fixture.accept = true;
+    active = &fixture;
+    const auto send = [&] {
+        auto submission = socket.send ().message (zlink::message_t::from ("ok")).async ();
+        assert (submission.result == ZLINK_SUBMIT_OK);
+        return std::move (submission.admitted).operator co_await ();
+    };
+    auto first = send ();
+    for (int i = 0; i < 64; ++i)
+        send ().await_resume ();
+    allocation_count = 0;
+    count_allocations = true;
+    for (int i = 0; i < 128; ++i) {
+        auto admitted = send ();
+        assert (admitted.await_ready ());
+        admitted.await_resume ();
+    }
+    count_allocations = false;
+    std::fprintf (stderr, "immediate SEND calls=128 allocations=%zu\n", allocation_count.load ());
+    assert (allocation_count == 0);
+    assert (fixture.attempts == 193);
+    first.await_resume ();
+    try {
+        first.await_resume ();
+        assert (false && "admission consumed twice");
+    }
+    catch (const std::logic_error &) {
+    }
+    active = nullptr;
+}
+
 int main ()
 {
+    test_immediate_send_allocations ();
     zlink::context_t context;
     zlink::pair_socket_t pair (context);
     const bool raw = test_tokenless_backpressure (

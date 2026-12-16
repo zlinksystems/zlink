@@ -69,9 +69,10 @@ send_submission_t submit_send_awaitable (
         // async() owns every source object once the packet is admitted.
         detail::detach_async_send_sources (*state_);
         detail::release_state (std::move (state_));
-        return {ZLINK_SUBMIT_OK,
-                detail::async_result_access_t::make<void> (
-                  std::make_shared<detail::immediate_send_result_t> ())};
+        // The awaiter owns consumption. All admitted sends share the same
+        // immutable ready result, including sends that overlap on one thread.
+        static const auto ready = std::make_shared<detail::immediate_send_result_t> ();
+        return {ZLINK_SUBMIT_OK, detail::async_result_access_t::make<void> (ready)};
     }
 
     // Only a backpressured send needs an awaitable and retained parts.

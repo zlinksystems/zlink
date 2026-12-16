@@ -73,18 +73,9 @@ class immediate_send_result_t final : public async_result_state_t<void>
         return false;
     }
 
-    void take () override
-    {
-        if (_consumed)
-            throw std::logic_error ("async result was already consumed");
-        _consumed = true;
-    }
-
+    void take () override {}
     void detach () noexcept override {}
     void abandon (std::coroutine_handle<>) noexcept override {}
-
-  private:
-    bool _consumed = false;
 };
 
 // A single consumer publishes the scheduler before installing its slot.
@@ -124,8 +115,6 @@ class async_operation_state_t final : public async_result_state_t<T>
     {
         if (!ready ())
             throw std::logic_error ("async result is not complete");
-        if (std::exchange (_consumed, true))
-            throw std::logic_error ("async result was already consumed");
         if (_failure)
             std::rethrow_exception (_failure);
         if constexpr (!std::is_void_v<T>)
@@ -187,7 +176,6 @@ class async_operation_state_t final : public async_result_state_t<T>
     enum state_t { open, binding, waiting, detached, terminal };
     std::atomic<state_t> _state{open};
     std::atomic_flag _claimed{};
-    bool _consumed = false;
     std::optional<std::conditional_t<std::is_void_v<T>, bool, T>> _value;
     std::exception_ptr _failure;
     std::weak_ptr<void> _lifetime;

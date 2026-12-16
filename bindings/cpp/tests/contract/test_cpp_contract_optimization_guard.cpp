@@ -208,11 +208,13 @@ int main ()
             && request_snapshot != std::string::npos
             && request_refused < request_snapshot);
 
-    // An immediately admitted awaitable SEND allocates no completion bundle
-    // and takes no waiter-map node: the single DONTWAIT attempt runs before
-    // the bundle exists, and only a rejected record builds and registers one.
+    // S1 reserves a reusable slot before submit. After warmup, each
+    // immediate success allocates nothing (send_without_wait_token counts
+    // allocations across two full passes over the registration buckets).
     const std::string send_operations = read_file (
       cpp_root / "src" / "Runtime" / "Messaging" / "send_operations.cpp");
+    const std::size_t reserve_slot = send_operations.find (
+      "registration.emplace (*runtime->completion)");
     const std::size_t send_submit = send_operations.find (
       "detail::submit_raw_send_state (*state_, submit_context,");
     const std::size_t send_bundle = send_operations.find (
@@ -220,8 +222,9 @@ int main ()
     const std::size_t send_registration = send_operations.find (
       "registration->publish (entry)", send_bundle);
     const std::size_t send_admitted_result = send_operations.find (
-      "std::make_shared<detail::immediate_send_result_t> ()");
-    assert (send_submit != std::string::npos
+      "static const auto ready = std::make_shared<detail::immediate_send_result_t> ()");
+    assert (reserve_slot != std::string::npos && reserve_slot < send_submit
+            && send_submit != std::string::npos
             && send_bundle != std::string::npos
             && send_registration != std::string::npos
             && send_admitted_result != std::string::npos

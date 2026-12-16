@@ -79,7 +79,7 @@ template <typename T> class async_result_t
                 _state->abandon (_continuation);
         }
 
-        bool await_ready () const noexcept { return _state->ready (); }
+        bool await_ready () const noexcept { return !_state || _state->ready (); }
 
         template <typename TPromise>
         bool await_suspend (std::coroutine_handle<TPromise> continuation_)
@@ -101,7 +101,13 @@ template <typename T> class async_result_t
             return state->suspend (continuation_, std::move (scheduler));
         }
 
-        T await_resume () { return _state->take (); }
+        T await_resume ()
+        {
+            if (!_state)
+                throw std::logic_error ("async result was already consumed");
+            auto state = std::move (_state);
+            return state->take ();
+        }
 
       private:
         std::shared_ptr<detail::async_result_state_t<T>> _state;
