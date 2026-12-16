@@ -220,6 +220,7 @@ class app_state_t
     };
 
     void wait_relocation_cleanup ();
+    std::exception_ptr release_termination_stores () noexcept;
     void complete_termination (termination_result_t terminal);
 
     service_collection_t services;

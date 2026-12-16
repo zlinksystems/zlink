@@ -44,6 +44,18 @@ void app_state_t::wait_relocation_cleanup ()
     (void) detail::task_result_access_t::read (terminal);
 }
 
+std::exception_ptr app_state_t::release_termination_stores () noexcept
+{
+    try {
+        auto provider = services.build_provider ();
+        service_scope_access_t::release_store_instances (provider);
+        return {};
+    }
+    catch (...) {
+        return std::current_exception ();
+    }
+}
+
 void app_state_t::complete_termination (termination_result_t terminal)
 {
     std::vector<std::shared_ptr<termination_waiter_t>> waiters;
@@ -1147,8 +1159,7 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
     }
 
     state.delays.finish_shutdown_deadline ();
-    auto services = state.services.build_provider ();
-    detail::service_scope_access_t::release_store_instances (services);
+    const auto store_release_failure = state.release_termination_stores ();
 
     termination_result_t terminal{termination_outcome_t::stopped, termination_reason_t::none};
     if (const auto *forced = std::get_if<shutdown_forced_t> (&result)) {
@@ -1162,9 +1173,11 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
                 break;
         }
     }
-    if (state.termination_operation.store_calls_handed_off->load ()) {
+    if (store_release_failure || state.termination_operation.store_calls_handed_off->load ()) {
         terminal = {termination_outcome_t::force_stopped, termination_reason_t::teardown_failed};
     }
+    if (store_release_failure)
+        state.monitoring->runtime_failures->report_diagnostic (store_release_failure);
     runtime::runtime_metrics_t metrics (state.monitoring);
     if (metrics.enabled ()) {
         metrics.histogram (

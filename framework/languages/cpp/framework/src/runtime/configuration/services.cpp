@@ -353,6 +353,10 @@ void detail::service_scope_access_t::with_registry_turn (service_provider_t &pro
 
 void detail::service_scope_access_t::release_store_instances (service_provider_t &provider)
 {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (before_store_release_for_test)
+        before_store_release_for_test ();
+#endif
     provider._registry->release_stores ();
 }
 

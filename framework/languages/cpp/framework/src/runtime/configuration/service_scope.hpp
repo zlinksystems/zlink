@@ -24,6 +24,7 @@ class service_scope_access_t
     }
 
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    static inline thread_local void (*before_store_release_for_test) () = nullptr;
     static void with_registry_turn (service_provider_t &provider,
                                     const std::function<void ()> &action);
 #endif
