@@ -73,4 +73,4 @@ fi
 ./Configure "${target[@]}" no-shared no-tests -fPIC --prefix="$QUIC_OPENSSL_PREFIX" \
   --openssldir="$openssldir" --libdir=lib
 make -j4 "MODULESDIR=$modulesdir" "ENGINESDIR=$enginesdir"
-make install_sw "MODULESDIR=$modulesdir" "ENGINESDIR=$enginesdir"
+make install_dev "MODULESDIR=$modulesdir" "ENGINESDIR=$enginesdir"

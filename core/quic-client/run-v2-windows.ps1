@@ -189,8 +189,18 @@ try {
                 tar.exe -xzf $archive --strip-components=1
                 $prefix = $WindowsOpenSSL.Replace('\', '/')
                 perl Configure @flags "--prefix=$prefix" "--openssldir=$env:QUIC_OPENSSL_WINDOWS_DIR"
+                $makefile = Get-Content -LiteralPath 'Makefile' -Raw
+                $prefixPath = [IO.Path]::GetFullPath($WindowsOpenSSL)
+                $moduleBuildPath = Join-Path $prefixPath 'lib/ossl-modules'
+                $engineBuildPath = Join-Path $prefixPath 'lib/engines-3'
+                if (!$makefile.Contains($moduleBuildPath) -or !$makefile.Contains($engineBuildPath)) {
+                    throw 'OpenSSL Makefile does not contain the expected prefix module paths'
+                }
+                $makefile = $makefile.Replace($moduleBuildPath, $env:QUIC_OPENSSL_WINDOWS_MODULES_DIR)
+                $makefile = $makefile.Replace($engineBuildPath, $env:QUIC_OPENSSL_WINDOWS_ENGINES_DIR)
+                [IO.File]::WriteAllText('Makefile', $makefile, [Text.Encoding]::ASCII)
                 nmake.exe /nologo "MODULESDIR=$env:QUIC_OPENSSL_WINDOWS_MODULES_DIR" "ENGINESDIR=$env:QUIC_OPENSSL_WINDOWS_ENGINES_DIR"
-                nmake.exe /nologo install_sw "MODULESDIR=$env:QUIC_OPENSSL_WINDOWS_MODULES_DIR" "ENGINESDIR=$env:QUIC_OPENSSL_WINDOWS_ENGINES_DIR"
+                nmake.exe /nologo install_dev "MODULESDIR=$env:QUIC_OPENSSL_WINDOWS_MODULES_DIR" "ENGINESDIR=$env:QUIC_OPENSSL_WINDOWS_ENGINES_DIR"
             } finally {
                 Pop-Location
                 if ($source.Parent.FullName -eq (Get-Item -LiteralPath $env:RUNNER_TEMP).FullName) {

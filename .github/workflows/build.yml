@@ -135,14 +135,14 @@ jobs:
       - name: Resolve Windows OpenSSL cache inputs
         id: openssl-inputs
         run: |
-          "QUIC_OPENSSL_PREFIX=$env:RUNNER_TOOL_CACHE/quic-v2-openssl-$env:QUIC_OPENSSL_VERSION" >> $env:GITHUB_ENV
+          "QUIC_OPENSSL_PREFIX=$env:RUNNER_TOOL_CACHE/quic-v3-openssl-$env:QUIC_OPENSSL_VERSION" >> $env:GITHUB_ENV
           "image=$env:ImageOS-$env:ImageVersion" >> $env:GITHUB_OUTPUT
       - name: Cache Windows static OpenSSL
         id: quic-openssl
         uses: actions/cache@v5
         with:
           path: ${{ env.QUIC_OPENSSL_PREFIX }}
-          key: quic-client-windows-${{ runner.arch }}-${{ steps.openssl-inputs.outputs.image }}-${{ env.QUIC_OPENSSL_VERSION }}-${{ env.QUIC_OPENSSL_SHA256 }}-${{ env.QUIC_OPENSSL_WINDOWS_FLAGS }}-${{ env.QUIC_OPENSSL_WINDOWS_DIR }}-${{ env.QUIC_OPENSSL_WINDOWS_MODULES_DIR }}-${{ env.QUIC_OPENSSL_WINDOWS_ENGINES_DIR }}
+          key: quic-client-windows-v2-${{ runner.arch }}-${{ steps.openssl-inputs.outputs.image }}-${{ env.QUIC_OPENSSL_VERSION }}-${{ env.QUIC_OPENSSL_SHA256 }}-${{ env.QUIC_OPENSSL_WINDOWS_FLAGS }}-${{ env.QUIC_OPENSSL_WINDOWS_DIR }}-${{ env.QUIC_OPENSSL_WINDOWS_MODULES_DIR }}-${{ env.QUIC_OPENSSL_WINDOWS_ENGINES_DIR }}
       - name: Build Windows static OpenSSL
         if: steps.quic-openssl.outputs.cache-hit != 'true'
         run: ./core/quic-client/run-v2-windows.ps1 -Step OpenSSL
