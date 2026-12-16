@@ -213,6 +213,11 @@ function printDiagnostic({
   );
 }
 
+function sendDrainTimeoutMs() {
+  const value = Number(process.env.PERF_MULTI_SEND_DRAIN_TIMEOUT_MS);
+  return Number.isSafeInteger(value) && value > 0 ? value : 5000;
+}
+
 function pacedLatencySeconds(activeSeconds, configured = process.env.PERF_MULTI_LATENCY_DURATION_SECONDS) {
   return Math.max(1, Number(configured) || activeSeconds);
 }
@@ -260,6 +265,7 @@ module.exports = {
   pollTimeoutUntil,
   printDiagnostic,
   scheduledCount,
+  sendDrainTimeoutMs,
   summarizePacedMetrics,
   targetRate
 };
