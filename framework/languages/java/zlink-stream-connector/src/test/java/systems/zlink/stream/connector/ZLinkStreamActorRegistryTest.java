@@ -389,6 +389,15 @@ final class ZLinkStreamActorRegistryTest {
                 assertEquals(2, received.size());
                 assertEquals(ZLinkStreamConnectionState.CONNECTED, connector.state());
 
+                var actor = connector.actor("player-a").orElseThrow();
+                actor.send("Move", "step").unreliable(255).submit().toCompletableFuture().join();
+                var outbound =
+                        ConnectorTestAwait.awaitCompletion(server.readApplicationFrameAsync());
+                assertEquals(7, outbound.header().actorSlot());
+                assertEquals(
+                        new ZLinkStreamWireProtocol.Unreliable(255, 1),
+                        outbound.header().unreliable());
+
                 // unbound clears the generation: a later bind of the slot starts without one
                 server.sendAsync(controlHeader(ZLinkStreamActorRegistry.UNBOUND), unboundControl(7))
                         .join();

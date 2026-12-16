@@ -473,6 +473,11 @@ final class ZLinkStreamJsonTest {
 
     private static final class NoopSendCall implements ZLinkStreamSendCall {
         @Override
+        public ZLinkStreamSendCall unreliable(int channel) {
+            return this;
+        }
+
+        @Override
         public ZLinkStreamSendCall packetName(String name) {
             return this;
         }

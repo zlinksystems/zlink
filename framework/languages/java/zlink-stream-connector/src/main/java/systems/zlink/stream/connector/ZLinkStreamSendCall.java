@@ -16,5 +16,7 @@ public interface ZLinkStreamSendCall {
     /** Enables compression on this call and returns the same call. */
     ZLinkStreamSendCall compress();
 
+    ZLinkStreamSendCall unreliable(int channel);
+
     CompletionStage<Void> submit();
 }

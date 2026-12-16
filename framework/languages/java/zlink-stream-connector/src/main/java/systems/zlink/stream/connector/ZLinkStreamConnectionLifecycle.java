@@ -214,6 +214,15 @@ final class ZLinkStreamConnectionLifecycle {
         disconnectedNotifier.accept(reason);
     }
 
+    FrameEnqueue<Void> oneWayEnqueue(
+            ZLinkStreamSendChain sendChain, ZLinkStreamWireProtocol.Unreliable unreliable) {
+        return unreliable == null
+                ? sendChain::enqueueDeferred
+                : (owner, write, writeFailure) ->
+                        sendChain.enqueueUnreliable(
+                                owner, unreliable.channel(), write, writeFailure);
+    }
+
     <T> CompletionStage<T> enqueueFrame(
             ZLinkStreamSendChain sendChain, byte[] frame, FrameEnqueue<T> enqueue) {
         CompletableFuture<T> publication;

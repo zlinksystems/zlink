@@ -13,6 +13,7 @@ final class ZLinkStreamConnectorSendCall implements ZLinkStreamSendCall {
     private final DefaultZLinkStreamConnector connector;
     private ZLinkStreamEncodedPayload payload;
     private boolean compressed;
+    private Integer unreliableChannel;
     private final ZLinkStreamActorRegistry.DefaultActor actor;
     private final ZLinkStreamCallSubmission submission = new ZLinkStreamCallSubmission();
 
@@ -60,11 +61,17 @@ final class ZLinkStreamConnectorSendCall implements ZLinkStreamSendCall {
     }
 
     @Override
+    public ZLinkStreamSendCall unreliable(int channel) {
+        unreliableChannel = ZLinkStreamWireProtocol.validateUnreliableChannel(channel);
+        return this;
+    }
+
+    @Override
     public CompletionStage<Void> submit() {
         if (!submission.tryClaim()) {
             return ZLinkStreamCallSubmission.duplicate();
         }
-        return connector.submit(payload, compressed, actor);
+        return connector.submit(payload, compressed, actor, unreliableChannel);
     }
 }
 

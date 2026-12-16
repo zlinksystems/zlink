@@ -13,6 +13,7 @@ final class ZLinkTypedStreamConnectorSendCall implements ZLinkTypedStreamSendCal
     private String name;
     private Map<String, String> metadata;
     private boolean compressed;
+    private Integer unreliableChannel;
     private final ZLinkStreamCallSubmission submission = new ZLinkStreamCallSubmission();
 
     ZLinkTypedStreamConnectorSendCall(
@@ -67,6 +68,12 @@ final class ZLinkTypedStreamConnectorSendCall implements ZLinkTypedStreamSendCal
     }
 
     @Override
+    public ZLinkTypedStreamSendCall unreliable(int channel) {
+        unreliableChannel = ZLinkStreamWireProtocol.validateUnreliableChannel(channel);
+        return this;
+    }
+
+    @Override
     public CompletionStage<Void> submit() {
         if (!submission.tryClaim()) {
             return ZLinkStreamCallSubmission.duplicate();
@@ -76,6 +83,9 @@ final class ZLinkTypedStreamConnectorSendCall implements ZLinkTypedStreamSendCal
         ZLinkStreamSendCall call = actor == null ? connector.send(encoded) : actor.send(encoded);
         if (!metadata.isEmpty()) {
             call = call.metadata(metadata);
+        }
+        if (unreliableChannel != null) {
+            call = call.unreliable(unreliableChannel);
         }
         return (compressed ? call.compress() : call).submit();
     }
