@@ -233,10 +233,11 @@ internal sealed class ZLinkProviderRelocationRepository(
                 cancellationToken
             );
 
-    private static bool IsProviderFailure(Exception exception, CancellationToken cancellationToken) =>
-        exception
-            is not ArgumentException
-                and not System.Text.Json.JsonException
+    private static bool IsProviderFailure(
+        Exception exception,
+        CancellationToken cancellationToken
+    ) =>
+        exception is not ArgumentException and not System.Text.Json.JsonException
         && !ZLinkStoreLifetime.IsCallCancellation(exception, cancellationToken)
         && exception
             is not ZLinkFrameworkException { Kind: not ZLinkFrameworkErrorKind.Unavailable };
