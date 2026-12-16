@@ -54,9 +54,10 @@ public sealed class InstanceSpotCreatingFollowTests
         var releaseRead = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        var releaseScan = new TaskCompletionSource(
+        var polledAfterRequest = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        var requestExpired = 0;
         try
         {
             await initializing.Task.WaitAsync(watchdog.Token);
@@ -70,29 +71,27 @@ public sealed class InstanceSpotCreatingFollowTests
                 descriptor.MeshName,
                 descriptor.Rid
             );
-            var hidePendingTarget = new AsyncLocal<bool>();
             var expiringRequest = new AsyncLocal<bool>();
             var creatingScans = 0;
-            store.FilterScanPage = async page =>
+            store.FilterScanPage = page =>
             {
-                if (!hidePendingTarget.Value || !page.Items.Any(item => item.Key == targetKey))
-                    return page;
+                if (!page.Items.Any(item => item.Key == targetKey))
+                    return ValueTask.FromResult(page);
 
-                // Keep the initializing owner hidden from the caller's Creating lookup.
-                // The owner's own lease and authority remain available for its Ready commit.
+                // Hide the initializing mesh node from discovery. Its lease and authority
+                // use separate Store keys and remain available for the Ready commit.
                 if (Interlocked.Increment(ref creatingScans) == 1)
                     time.Advance(timeout + TimeSpan.FromMilliseconds(1));
-                else if (!expiringRequest.Value)
+                else
                 {
                     polledAfterDeadline.TrySetResult();
-                    if (forceStop is null)
-                        await releaseScan.Task;
+                    if (Volatile.Read(ref requestExpired) != 0)
+                        polledAfterRequest.TrySetResult();
                 }
 
-                return page with
-                {
-                    Items = page.Items.Where(item => item.Key != targetKey).ToArray(),
-                };
+                return ValueTask.FromResult(
+                    page with { Items = page.Items.Where(item => item.Key != targetKey).ToArray() }
+                );
             };
 
             var send = host
@@ -102,9 +101,7 @@ public sealed class InstanceSpotCreatingFollowTests
             if (selectMesh)
                 send.InMesh(SpotCloseHost.MeshName);
 
-            hidePendingTarget.Value = true;
             var pending = send.Async().AsTask();
-            hidePendingTarget.Value = false;
             var first = await Task.WhenAny(pending, polledAfterDeadline.Task)
                 .WaitAsync(watchdog.Token);
             if (first == pending)
@@ -124,7 +121,7 @@ public sealed class InstanceSpotCreatingFollowTests
                     );
                     store.BeforeRead = key =>
                     {
-                        if (!hidePendingTarget.Value || key != authorityKey)
+                        if (key != authorityKey)
                             return Task.CompletedTask;
                         readEntered.TrySetResult();
                         return releaseRead.Task;
@@ -159,24 +156,26 @@ public sealed class InstanceSpotCreatingFollowTests
                     time.Advance(timeout + TimeSpan.FromMilliseconds(1));
                 return Task.CompletedTask;
             };
-            hidePendingTarget.Value = true;
             expiringRequest.Value = true;
             var request = host.RequestInstanceAsync(spotId, "request-deadline", timeout);
             expiringRequest.Value = false;
-            hidePendingTarget.Value = false;
             var expired = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                 request.WaitAsync(watchdog.Token)
             );
             Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, expired.Kind);
+            Volatile.Write(ref requestExpired, 1);
+            Assert.Same(
+                polledAfterRequest.Task,
+                await Task.WhenAny(pending, polledAfterRequest.Task).WaitAsync(watchdog.Token)
+            );
             Assert.Equal("Creating", await host.AuthorityAsync(spotId));
             Assert.False(pending.IsCompleted);
 
             store.BeforeRead = null;
-            store.FilterScanPage = null;
-            releaseScan.TrySetResult();
             releaseInitialization.SetResult();
             var original = await originalAttempt.WaitAsync(watchdog.Token);
             Assert.Equal("Ready", await host.AuthorityAsync(spotId));
+            store.FilterScanPage = null;
             await pending.WaitAsync(watchdog.Token);
             while (!host.State.InstanceHandlerMarkers.Contains(marker))
                 await Task.Delay(TimeSpan.FromMilliseconds(10), watchdog.Token);
@@ -185,7 +184,6 @@ public sealed class InstanceSpotCreatingFollowTests
         finally
         {
             releaseRead.TrySetResult();
-            releaseScan.TrySetResult();
             releaseInitialization.TrySetResult();
             if (stop is not null)
             {
