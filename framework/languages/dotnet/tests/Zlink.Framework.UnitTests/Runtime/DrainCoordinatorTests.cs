@@ -1986,14 +1986,68 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
 
         var first = Task.Factory.StartNew(Resolve, TaskCreationOptions.LongRunning);
         var second = Task.Factory.StartNew(Resolve, TaskCreationOptions.LongRunning);
-        var firstRepositories = await first;
-        var secondRepositories = await second;
+        var firstRepositories = await first.WaitAsync(TimeSpan.FromSeconds(5));
+        var secondRepositories = await second.WaitAsync(TimeSpan.FromSeconds(5));
         for (var index = 0; index < registrations.Length; index++)
         {
             Assert.NotNull(firstRepositories[index]);
             Assert.Same(firstRepositories[index], secondRepositories[index]);
             await registrations[index].CloseStoresAsync();
         }
+    }
+
+    [Fact]
+    public async Task Closing_Stores_Waits_For_Concurrent_Repository_Creation()
+    {
+        var budget = TimeSpan.FromSeconds(5);
+        var creating = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var allowCreation = new ManualResetEventSlim();
+        var store = new UnresponsiveCleanupProvider();
+        var registration = new ZLinkLocationRegistration(() =>
+        {
+            creating.SetResult();
+            Assert.True(allowCreation.Wait(budget));
+            return TimeProvider.System;
+        })
+        {
+            StoreInstance = store,
+        };
+
+        var resolve = Task.Factory.StartNew(
+            registration.ResolveStore,
+            TaskCreationOptions.LongRunning
+        );
+        Task close;
+        Task completedWhileCreating;
+        try
+        {
+            await creating.Task.WaitAsync(budget);
+            close = Task
+                .Factory.StartNew(
+                    () =>
+                    {
+                        closing.SetResult();
+                        return registration.CloseStoresAsync().AsTask();
+                    },
+                    TaskCreationOptions.LongRunning
+                )
+                .Unwrap();
+            await closing.Task.WaitAsync(budget);
+            completedWhileCreating = await Task.WhenAny(
+                store.Disposed.Task,
+                Task.Delay(TimeSpan.FromMilliseconds(250))
+            );
+        }
+        finally
+        {
+            allowCreation.Set();
+        }
+
+        Assert.NotNull(await resolve.WaitAsync(budget));
+        await close.WaitAsync(budget);
+        Assert.NotSame(store.Disposed.Task, completedWhileCreating);
+        Assert.Equal(1, store.Disposals);
     }
 
     [Fact]
