@@ -1249,9 +1249,11 @@ final class ZLinkEndedSpotRecreationTest {
                 new IllegalStateException("injected Store scan failure");
         private boolean enabled;
         private int scans;
+        private int isolationScans;
         private Runnable afterSnapshot;
         private boolean captureNextWrite;
         private ZLinkStoreWriteResult capturedWrite;
+        private ZLinkStoreWriteRequest capturedRequest;
 
         private ScanBoundaryProvider(boolean expire, boolean fail) {
             this.expire = expire;
@@ -1270,6 +1272,7 @@ final class ZLinkEndedSpotRecreationTest {
             var write = delegate.write(request, cancellation);
             if (!captureNextWrite) return write;
             captureNextWrite = false;
+            capturedRequest = request;
             return write.thenApply(
                     result -> {
                         capturedWrite = result;
@@ -1291,6 +1294,11 @@ final class ZLinkEndedSpotRecreationTest {
                                     }
                                     return result;
                                 });
+            if (request.prefix().equals("authority-isolation\0")) {
+                isolationScans++;
+                return delegate.scan(request, cancellation);
+            }
+            assertEquals("authority\0actor\0", request.prefix());
             scans++;
             if (fail) return java.util.concurrent.CompletableFuture.failedFuture(failure);
             if (scans == 1)
@@ -1479,6 +1487,7 @@ final class ZLinkEndedSpotRecreationTest {
         provider.enabled = true;
         reserveNewSpot(fixture);
         assertEquals(expire ? 3 : 2, provider.scans);
+        assertEquals(1, provider.isolationScans);
         assertInstanceOf(
                 ZLinkAuthorityMissing.class,
                 fixture.store.read(dead.authorityKey(), () -> false).toCompletableFuture().join());
@@ -1587,18 +1596,23 @@ final class ZLinkEndedSpotRecreationTest {
 
     @ParameterizedTest
     @CsvSource({
-        "provider, 2041, true",
+        "provider, 2040, true",
+        "provider, 2041, false",
         "provider, 2042, false",
         "memory, 2043, true",
         "memory, 2044, false"
     })
     void endedMemberReleaseIsBoundedByOneProviderBatch(String backend, int members, boolean fits) {
-        // The Spot authority, owner lease and two descriptors use four keys.
-        // The provider uses three active capacity counters for Spots, the Spot type
-        // and Actors. The in-memory repository counts one capacity record for the node.
+        // The Spot authority, owner lease and two descriptors use four keys. The provider
+        // also checks one isolation revision and updates three active capacity counters.
+        // The in-memory repository counts one capacity record for the node.
+        var probe = new ScanBoundaryProvider(false, false);
+        boolean provider = backend.equals("provider");
         var fixture =
                 fixture(
-                        backend,
+                        provider
+                                ? new ZLinkProviderLocationRepository(probe)
+                                : new ZLinkInMemoryLocationStore(),
                         ZLinkPlacementObjectKind.USER_SPOT,
                         ZLinkServiceAuthorityPayloadCodec.State.READY,
                         members);
@@ -1606,8 +1620,45 @@ final class ZLinkEndedSpotRecreationTest {
         for (int index = 0; index < members; index++)
             keys.add(endedMember(fixture, "bulk-" + index, true).authorityKey());
         fixture.store.releaseOwnerLease(fixture.oldOwner).toCompletableFuture().join();
+        probe.captureNextWrite = true;
         if (fits) {
             reserveNewSpot(fixture);
+            if (provider) {
+                var batch = probe.capturedRequest;
+                assertEquals(
+                        2048,
+                        systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits
+                                .validateWrite(batch)
+                                .size());
+                assertEquals(
+                        1,
+                        batch.conditions().stream()
+                                .filter(
+                                        new ZLinkStoreMissingCondition(
+                                                        new ZLinkStoreKey(
+                                                                "authority-isolation-revision"))
+                                                ::equals)
+                                .count());
+                assertTrue(
+                        batch.conditions()
+                                .contains(
+                                        new ZLinkStoreMissingCondition(
+                                                ZLinkOwnerLeaseRecordCodec.key(
+                                                        fixture.oldOwner.ownerId()))));
+                assertEquals(
+                        members + 3,
+                        batch.conditions().stream()
+                                .filter(ZLinkStoreVersionCondition.class::isInstance)
+                                .count());
+                assertEquals(
+                        members + 1,
+                        batch.mutations().stream()
+                                .filter(ZLinkStoreDelete.class::isInstance)
+                                .count());
+                assertEquals(
+                        3,
+                        batch.mutations().stream().filter(ZLinkStoreAdd.class::isInstance).count());
+            }
             for (String key : keys)
                 assertInstanceOf(
                         ZLinkAuthorityMissing.class,

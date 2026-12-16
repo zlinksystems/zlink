@@ -68,8 +68,8 @@ internal sealed partial class ZLinkProviderLocationRepository(
             ZLinkStoreWriteResult result;
             try
             {
-                result = await _provider
-                    .WriteAsync(
+                result = await WriteOwnerLeaseAsync(
+                        token,
                         new ZLinkStoreWriteRequest(
                             [
                                 new ZLinkStoreCondition.Missing(ownerKey),
@@ -133,6 +133,8 @@ internal sealed partial class ZLinkProviderLocationRepository(
                             string.Equals(record.OwnerId, ownerId, StringComparison.Ordinal)
                             && record.LeaseGeneration == token.LeaseGeneration
                             && found.Value.ExpiresAt is { } expiresAt
+                            && await ConfirmIsolationAsync(token, deadline.Token)
+                                .ConfigureAwait(false)
                         )
                         {
                             return new ZLinkOwnerLeaseClaimResult.Claimed(
@@ -225,8 +227,8 @@ internal sealed partial class ZLinkProviderLocationRepository(
         if (DecodeOwner(found.Value.Bytes).LeaseGeneration != token.LeaseGeneration)
             return new ZLinkOwnerLeaseRenewResult.Stale();
 
-        var result = await _provider
-            .WriteAsync(
+        var result = await WriteOwnerLeaseAsync(
+                token,
                 new ZLinkStoreWriteRequest(
                     [new ZLinkStoreCondition.Version(key, found.Value.Version)],
                     [new ZLinkStoreMutation.Put(key, found.Value.Bytes, leaseTtl)]
@@ -518,10 +520,11 @@ internal sealed partial class ZLinkProviderLocationRepository(
         foreach (var row in rows)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            AuthorityMeta meta;
+            AuthorityMeta? meta;
             try
             {
-                meta = ReadAuthorityMeta(row.Key, row.Value.Bytes);
+                meta = await ReadAuthorityMetaAsync(row.Key, row.Value, cancellationToken)
+                    .ConfigureAwait(false);
             }
             catch (ZLinkFrameworkException error)
                 when (error.Kind == ZLinkFrameworkErrorKind.DataLost)
@@ -529,7 +532,8 @@ internal sealed partial class ZLinkProviderLocationRepository(
                 continue;
             }
             if (
-                meta.OwnerId != owner.OwnerId
+                meta is null
+                || meta.OwnerId != owner.OwnerId
                 || meta.OwnerLeaseGeneration != owner.LeaseGeneration
                 || meta.AggregateFence is not null
             )
@@ -1212,7 +1216,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 result = await provider
-                    .WriteAsync(request, cancellationToken)
+                    .WriteAsync(FenceAuthorityMutations(request), cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (Exception error)

@@ -7,6 +7,13 @@ namespace Zlink.Framework.Runtime.Locations;
 /// <summary>Separates caller validation and settled relocation failures from uncertain Store calls.</summary>
 internal static class ZLinkLocationStoreFailure
 {
+    internal static ZLinkFrameworkException IsolatedAuthority(ZLinkAuthorityKey key) =>
+        UnreadableAuthority(
+            key,
+            ZLinkProviderLocationRepository.AuthorityMetaKey(key),
+            new InvalidDataException("The authority is isolated.")
+        );
+
     internal static ZLinkFrameworkException UnreadableAuthority(
         ZLinkAuthorityKey authority,
         ZLinkStoreKey key,

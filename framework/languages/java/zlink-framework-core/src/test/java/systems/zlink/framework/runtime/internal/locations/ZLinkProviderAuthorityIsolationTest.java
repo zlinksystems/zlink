@@ -10,6 +10,8 @@ import static systems.zlink.framework.runtime.internal.locations.ZLinkAggregateC
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
@@ -28,9 +30,12 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
+import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
+import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -55,6 +60,944 @@ final class ZLinkProviderAuthorityIsolationTest {
             () -> false;
     private static final ZLinkStoreCancellation REPO_OPEN = () -> false;
     private static final String AGGREGATE_ROWS = "zlink:v11:aggregate";
+
+    private static final Duration ELIGIBLE = Duration.ofMinutes(65);
+
+    private static void isolate(
+            ZLinkProviderCreationTerminalTest.Fixture fixture, String key, byte[] bytes) {
+        put(fixture.provider.delegate, ZLinkAuthorityKeyCodec.storeKey(key), bytes);
+        var lost =
+                assertThrows(
+                        CompletionException.class,
+                        () -> fixture.repository.read(key, REPO_OPEN).toCompletableFuture().join());
+        assertEquals(
+                ZLinkFrameworkErrorKind.DATA_LOST,
+                assertInstanceOf(ZLinkFrameworkException.class, lost.getCause()).kind());
+    }
+
+    private static void acknowledge(ZLinkProviderCreationTerminalTest.Fixture fixture) {
+        assertInstanceOf(
+                ZLinkOwnerLeaseRenewed.class,
+                fixture.repository
+                        .renewOwnerLease(
+                                fixture.owner,
+                                Duration.ofHours(2),
+                                isolated -> CompletableFuture.completedFuture(null))
+                        .toCompletableFuture()
+                        .join());
+    }
+
+    private static boolean cleanup(ZLinkProviderCreationTerminalTest.Fixture fixture, String key) {
+        return fixture.repository
+                .cleanupIsolation(key, ELIGIBLE, REPO_OPEN)
+                .toCompletableFuture()
+                .join();
+    }
+
+    @Test
+    void liveLeaseWithoutAnAcknowledgmentKeepsTheIsolation() {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = ZLinkAuthorityKeyCodec.actor("unconfirmed");
+        isolate(fixture, key, new byte[] {'{'});
+        assertEquals(
+                false,
+                fixture.repository
+                        .cleanupIsolation(key, Duration.ZERO, REPO_OPEN)
+                        .toCompletableFuture()
+                        .join());
+        assertEquals(1, snapshot(fixture.provider, "authority-isolation\0").size());
+        assertThrows(
+                CompletionException.class,
+                () ->
+                        fixture.repository
+                                .confirmOwnerLease(
+                                        fixture.owner.ownerId(),
+                                        ignored -> CompletableFuture.completedFuture(null))
+                                .toCompletableFuture()
+                                .join());
+        acknowledge(fixture);
+        assertInstanceOf(
+                ZLinkOwnerLeaseFound.class,
+                fixture.repository
+                        .confirmOwnerLease(
+                                fixture.owner.ownerId(),
+                                ignored -> CompletableFuture.completedFuture(null))
+                        .toCompletableFuture()
+                        .join());
+    }
+
+    @Test
+    void existingIsolationAcknowledgmentIsNotRewritten() throws Exception {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = ZLinkAuthorityKeyCodec.actor("ack-reuse");
+        isolate(fixture, key, new byte[] {'{'});
+        acknowledge(fixture);
+        fixture.provider.writes.clear();
+
+        acknowledge(fixture);
+
+        assertTrue(
+                fixture.provider.writes.stream()
+                        .flatMap(batch -> batch.mutations().stream())
+                        .noneMatch(
+                                mutation ->
+                                        mutation.key()
+                                                .value()
+                                                .startsWith("authority-isolation-ack\0")));
+    }
+
+    @Test
+    void malformedIsolationTimestampDoesNotBlockRenewAndIsDataLostOnCleanup() throws Exception {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var id = "bad-q";
+        var key = ZLinkOpaqueRecordKey.of("authority-isolation", "actor", id);
+        var marker =
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                        .createObjectNode()
+                        .put("recordVersion", 1)
+                        .put("kind", "actor")
+                        .put("id", id)
+                        .put("isolationGeneration", "00112233445566778899aabbccddeeff")
+                        .put("brokenRawVersion", "17")
+                        .put("isolatedAtStoreMs", "invalid");
+        put(
+                fixture.provider.delegate,
+                key,
+                new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsBytes(marker));
+
+        acknowledge(fixture);
+
+        var failure =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                fixture.repository
+                                        .cleanupIsolation(
+                                                ZLinkAuthorityKeyCodec.actor(id),
+                                                ELIGIBLE,
+                                                REPO_OPEN)
+                                        .toCompletableFuture()
+                                        .join());
+        assertEquals(
+                ZLinkFrameworkErrorKind.DATA_LOST,
+                assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {2045, 2046, 2047, 2048, 2049})
+    void leaseAcknowledgmentBatchLimitBoundary(int count) throws Exception {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        putIsolationMarkers(fixture, count);
+        acknowledge(fixture);
+
+        var acknowledgmentBatches =
+                fixture.provider.writes.stream()
+                        .filter(
+                                batch ->
+                                        batch.mutations().stream()
+                                                .anyMatch(
+                                                        mutation ->
+                                                                mutation.key()
+                                                                        .value()
+                                                                        .startsWith(
+                                                                                "authority-isolation-ack\0")))
+                        .toList();
+        assertEquals(count < 2048 ? 1 : 2, acknowledgmentBatches.size());
+        assertEquals(
+                count,
+                acknowledgmentBatches.stream()
+                        .flatMap(batch -> batch.mutations().stream())
+                        .filter(
+                                mutation ->
+                                        mutation.key()
+                                                .value()
+                                                .startsWith("authority-isolation-ack\0"))
+                        .count());
+        assertEquals(count <= 2046 ? 1 : count == 2047 ? 2 : 3, fixture.provider.writes.size());
+        assertTrue(
+                acknowledgmentBatches.stream()
+                        .allMatch(
+                                batch ->
+                                        batch.conditions().stream()
+                                                .anyMatch(
+                                                        condition ->
+                                                                condition.keys().stream()
+                                                                        .anyMatch(
+                                                                                key ->
+                                                                                        key.value()
+                                                                                                .equals(
+                                                                                                        "authority-isolation-revision")))));
+    }
+
+    private static void putIsolationMarkers(
+            ZLinkProviderCreationTerminalTest.Fixture fixture, int count) throws Exception {
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        for (int index = 0; index < count; index++) {
+            var id = "bulk:" + index;
+            var marker =
+                    json.createObjectNode()
+                            .put("recordVersion", 1)
+                            .put("kind", "actor")
+                            .put("id", id)
+                            .put("isolationGeneration", String.format("%032x", index + 1))
+                            .put("brokenRawVersion", "17");
+            marker.putNull("isolatedAtStoreMs");
+            put(
+                    fixture.provider.delegate,
+                    ZLinkOpaqueRecordKey.of("authority-isolation", "actor", id),
+                    json.writeValueAsBytes(marker));
+        }
+    }
+
+    @Test
+    void completeScanAfterDeadlineExcludesTheGenerationThatExpiredBeforeTheFirstScan()
+            throws Exception {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = fixture.reservation.authorityKey();
+        var row = ZLinkAuthorityKeyCodec.storeKey(key);
+        var raw =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        fixture.provider.read(row, OPEN).toCompletableFuture().join());
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var fields =
+                (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(raw.value().bytes());
+        fields.put("payload", "AA==");
+        isolate(fixture, key, json.writeValueAsBytes(fields));
+        fixture.clock.advance(ELIGIBLE);
+        var repository =
+                new ZLinkProviderLocationRepository(
+                        fixture.provider, () -> 0L, Duration.ofNanos(10));
+        assertTrue(
+                repository.cleanupIsolation(key, ELIGIBLE, REPO_OPEN).toCompletableFuture().join());
+        assertInstanceOf(
+                ZLinkStoreReadMissing.class,
+                fixture.provider.read(row, OPEN).toCompletableFuture().join());
+    }
+
+    @Test
+    void observedUnacknowledgedLeaseRequiresTheFullInvalidationWaitAndFinalCondition() {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = ZLinkAuthorityKeyCodec.spot("unacknowledged");
+        var now = new java.util.concurrent.atomic.AtomicLong();
+        var repository =
+                new ZLinkProviderLocationRepository(
+                        fixture.provider, now::get, Duration.ofNanos(10));
+        isolate(fixture, key, new byte[] {'{'});
+        var intervalAndTtl = Duration.ofMinutes(30);
+        fixture.clock.advance(intervalAndTtl);
+        assertEquals(
+                false,
+                repository
+                        .cleanupIsolation(key, intervalAndTtl, REPO_OPEN)
+                        .toCompletableFuture()
+                        .join());
+        fixture.clock.advance(intervalAndTtl);
+        assertEquals(
+                false,
+                repository
+                        .cleanupIsolation(key, intervalAndTtl, REPO_OPEN)
+                        .toCompletableFuture()
+                        .join());
+        now.set(29);
+        assertEquals(
+                false,
+                repository
+                        .cleanupIsolation(key, intervalAndTtl, REPO_OPEN)
+                        .toCompletableFuture()
+                        .join());
+        now.set(30);
+        assertTrue(
+                repository
+                        .cleanupIsolation(key, intervalAndTtl, REPO_OPEN)
+                        .toCompletableFuture()
+                        .join());
+        assertTrue(
+                fixture.provider
+                        .writes
+                        .getLast()
+                        .conditions()
+                        .contains(
+                                new systems.zlink.framework.locationprovider
+                                        .ZLinkStoreMissingCondition(
+                                        ZLinkOwnerLeaseRecordCodec.key(fixture.owner.ownerId()))));
+    }
+
+    @Test
+    void isolationStartsWithNullAndRecordsTheCommitTimeUnderTheReturnedVersion() throws Exception {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = ZLinkAuthorityKeyCodec.actor("delayed");
+        var marker = ZLinkOpaqueRecordKey.of("authority-isolation", "actor", "delayed");
+        var store = fixture.provider;
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        store.beforeNextWrite =
+                batch -> {
+                    fixture.clock.advance(Duration.ofSeconds(5));
+                    store.beforeNextWrite =
+                            stamp -> {
+                                var raw =
+                                        assertInstanceOf(
+                                                        ZLinkStoreReadFound.class,
+                                                        store.read(marker, OPEN)
+                                                                .toCompletableFuture()
+                                                                .join())
+                                                .value();
+                                assertEquals(
+                                        List.of(
+                                                new systems.zlink.framework.locationprovider
+                                                        .ZLinkStoreVersionCondition(
+                                                        marker, raw.version())),
+                                        stamp.conditions());
+                                fixture.clock.advance(Duration.ofSeconds(7));
+                            };
+                };
+        var expected = fixture.clock.instant().plusSeconds(5).toEpochMilli();
+        isolate(fixture, key, new byte[] {'{'});
+        var initial =
+                store.writes.getFirst().mutations().stream()
+                        .filter(m -> m.key().equals(marker))
+                        .findFirst()
+                        .orElseThrow();
+        assertTrue(
+                json.readTree(((ZLinkStorePut) initial).bytes())
+                        .path("isolatedAtStoreMs")
+                        .isNull());
+        var recorded =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        store.read(marker, OPEN).toCompletableFuture().join());
+        assertEquals(
+                expected,
+                json.readTree(recorded.value().bytes()).get("isolatedAtStoreMs").longValue());
+    }
+
+    @Test
+    void hostsCanAcknowledgeAnUnstampedMarkerButCannotDeleteIt() throws Exception {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = ZLinkAuthorityKeyCodec.actor("pending-time");
+        var marker = ZLinkOpaqueRecordKey.of("authority-isolation", "actor", "pending-time");
+        fixture.provider.beforeNextWrite =
+                initial ->
+                        fixture.provider.beforeNextWrite =
+                                stamp -> {
+                                    throw new IllegalStateException(
+                                            "The timestamp write did not reach the provider");
+                                };
+        isolate(fixture, key, new byte[] {'{'});
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var raw =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        fixture.provider.read(marker, OPEN).toCompletableFuture().join());
+        assertTrue(json.readTree(raw.value().bytes()).path("isolatedAtStoreMs").isNull());
+        acknowledge(fixture);
+        assertEquals(1, snapshot(fixture.provider, "authority-isolation-ack\0").size());
+        fixture.clock.advance(ELIGIBLE);
+        assertEquals(false, cleanup(fixture, key));
+        var stamped =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        fixture.provider.read(marker, OPEN).toCompletableFuture().join());
+        assertEquals(
+                fixture.clock.instant().toEpochMilli(),
+                json.readTree(stamped.value().bytes()).get("isolatedAtStoreMs").longValue());
+        fixture.clock.advance(ELIGIBLE);
+        assertTrue(cleanup(fixture, key));
+    }
+
+    @Test
+    void lostMarkerReplyDoesNotChangeTheExactReadDataLossOrStartAnotherGeneration()
+            throws Exception {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = ZLinkAuthorityKeyCodec.actor("lost-reply");
+        fixture.provider.beforeNextWrite =
+                request -> {
+                    assertInstanceOf(
+                            ZLinkStoreWriteApplied.class,
+                            fixture.provider
+                                    .delegate
+                                    .write(request, OPEN)
+                                    .toCompletableFuture()
+                                    .join());
+                    fixture.clock.advance(Duration.ofSeconds(7));
+                    throw new IllegalStateException("Lost isolation reply");
+                };
+        isolate(fixture, key, new byte[] {'{'});
+        var original = snapshot(fixture.provider, "authority-isolation\0");
+        assertEquals(1, original.size());
+        assertThrows(
+                CompletionException.class,
+                () -> fixture.repository.read(key, REPO_OPEN).toCompletableFuture().join());
+        assertEquals(original, snapshot(fixture.provider, "authority-isolation\0"));
+        assertEquals(2, fixture.provider.writes.size());
+        var saved =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        fixture.provider
+                                .read(
+                                        ZLinkOpaqueRecordKey.of(
+                                                "authority-isolation", "actor", "lost-reply"),
+                                        OPEN)
+                                .toCompletableFuture()
+                                .join());
+        assertEquals(
+                fixture.clock.instant().toEpochMilli(),
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                        .readTree(saved.value().bytes())
+                        .get("isolatedAtStoreMs")
+                        .longValue());
+    }
+
+    @Test
+    void unallocatedAuthorityEndsOnlyAtTheStoreDeadlineAndWithBothCountersMissing() {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = ZLinkAuthorityKeyCodec.actor("unallocated");
+        isolate(fixture, key, new byte[] {'{'});
+        acknowledge(fixture);
+        fixture.clock.advance(ELIGIBLE.minusMillis(1));
+        assertEquals(false, cleanup(fixture, key));
+        fixture.clock.advance(Duration.ofMillis(1));
+        assertTrue(cleanup(fixture, key));
+        var batch = fixture.provider.writes.getLast();
+        for (String counter : List.of("object-counter", "authority-owner-counter"))
+            assertTrue(
+                    batch.conditions()
+                            .contains(
+                                    new systems.zlink.framework.locationprovider
+                                            .ZLinkStoreMissingCondition(
+                                            ZLinkOpaqueRecordKey.of(
+                                                    "zlink:v12:" + counter,
+                                                    "actor",
+                                                    "unallocated"))));
+        assertInstanceOf(
+                ZLinkStoreReadMissing.class,
+                fixture.provider
+                        .read(ZLinkAuthorityKeyCodec.storeKey(key), OPEN)
+                        .toCompletableFuture()
+                        .join());
+        assertTrue(snapshot(fixture.provider, "authority-isolation\0").isEmpty());
+        assertTrue(snapshot(fixture.provider, "authority-isolation-ack\0").isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"object-counter", "authority-owner-counter"})
+    void eitherPermanentCounterFencesUnrecoverableJson(String counter) {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = ZLinkAuthorityKeyCodec.spot("ambiguous");
+        isolate(fixture, key, new byte[] {'{'});
+        acknowledge(fixture);
+        fixture.clock.advance(ELIGIBLE);
+        fixture.provider.beforeNextWrite =
+                batch ->
+                        put(
+                                fixture.provider.delegate,
+                                ZLinkOpaqueRecordKey.of(
+                                        "zlink:v12:" + counter, "spot", "ambiguous"),
+                                new byte[] {'2'});
+        assertEquals(false, cleanup(fixture, key));
+        assertInstanceOf(
+                ZLinkStoreReadFound.class,
+                fixture.provider
+                        .read(ZLinkAuthorityKeyCodec.storeKey(key), OPEN)
+                        .toCompletableFuture()
+                        .join());
+        assertEquals(1, snapshot(fixture.provider, "authority-isolation\0").size());
+    }
+
+    @Test
+    void newOwnerGenerationAfterHolderScanPreventsDeletion() {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = ZLinkAuthorityKeyCodec.actor("holder-race");
+        isolate(fixture, key, new byte[] {'{'});
+        acknowledge(fixture);
+        fixture.clock.advance(ELIGIBLE);
+        var counter = ZLinkProviderOwnerLeaseRepository.OWNER_COUNTER;
+        var value =
+                assertInstanceOf(
+                                ZLinkStoreReadFound.class,
+                                fixture.provider.read(counter, OPEN).toCompletableFuture().join())
+                        .value();
+        fixture.provider.beforeNextWrite =
+                batch -> put(fixture.provider.delegate, counter, value.bytes());
+        assertEquals(false, cleanup(fixture, key));
+        assertEquals(1, snapshot(fixture.provider, "authority-isolation\0").size());
+        assertTrue(cleanup(fixture, key));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void malformedMarkerOrChangedRawVersionReportsDataLost(boolean corruptMarker) {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = ZLinkAuthorityKeyCodec.actor("invalid-marker");
+        isolate(fixture, key, new byte[] {'{'});
+        if (corruptMarker) {
+            put(
+                    fixture.provider.delegate,
+                    ZLinkOpaqueRecordKey.of("authority-isolation", "actor", "invalid-marker"),
+                    new byte[] {'{'});
+        } else {
+            put(fixture.provider.delegate, ZLinkAuthorityKeyCodec.storeKey(key), new byte[] {'['});
+        }
+        var failure =
+                assertThrows(
+                        CompletionException.class,
+                        () -> fixture.repository.read(key, REPO_OPEN).toCompletableFuture().join());
+        assertEquals(
+                ZLinkFrameworkErrorKind.DATA_LOST,
+                assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+        assertEquals(1, snapshot(fixture.provider, "authority-isolation\0").size());
+    }
+
+    @Test
+    void rawReplacementBetweenReadAndDeleteKeepsBothReplacementAndIsolation() {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = ZLinkAuthorityKeyCodec.actor("replace");
+        var row = ZLinkAuthorityKeyCodec.storeKey(key);
+        isolate(fixture, key, new byte[] {'{'});
+        acknowledge(fixture);
+        fixture.clock.advance(ELIGIBLE);
+        byte[] replacement = {'n', 'e', 'w'};
+        fixture.provider.beforeNextWrite =
+                batch -> put(fixture.provider.delegate, row, replacement);
+        assertEquals(false, cleanup(fixture, key));
+        assertArrayEquals(
+                replacement,
+                assertInstanceOf(
+                                ZLinkStoreReadFound.class,
+                                fixture.provider.read(row, OPEN).toCompletableFuture().join())
+                        .value()
+                        .bytes());
+        assertEquals(1, snapshot(fixture.provider, "authority-isolation\0").size());
+    }
+
+    private static void isolateEnvelope(
+            ZLinkProviderCreationTerminalTest.Fixture fixture,
+            java.util.function.Consumer<com.fasterxml.jackson.databind.node.ObjectNode> alter)
+            throws Exception {
+        var key = fixture.reservation.authorityKey();
+        var row = ZLinkAuthorityKeyCodec.storeKey(key);
+        var original =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        fixture.provider.read(row, OPEN).toCompletableFuture().join());
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var fields =
+                (com.fasterxml.jackson.databind.node.ObjectNode)
+                        json.readTree(original.value().bytes());
+        fields.put("payload", "AA==");
+        alter.accept(fields);
+        isolate(fixture, key, json.writeValueAsBytes(fields));
+        acknowledge(fixture);
+        fixture.clock.advance(ELIGIBLE);
+    }
+
+    @Test
+    void onlyTheZlauChecksumIsDamagedAndRenewalStillPermitsCleanup() throws Exception {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = fixture.reservation.authorityKey();
+        var row = ZLinkAuthorityKeyCodec.storeKey(key);
+        var original =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        fixture.provider.read(row, OPEN).toCompletableFuture().join());
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var fields =
+                (com.fasterxml.jackson.databind.node.ObjectNode)
+                        json.readTree(original.value().bytes());
+        var payload = fields.required("payload").binaryValue();
+        assertEquals("ZLAU", new String(payload, 0, 4, StandardCharsets.US_ASCII));
+        payload[payload.length - 1] ^= 1;
+        fields.put("payload", payload);
+        isolate(fixture, key, json.writeValueAsBytes(fields));
+        acknowledge(fixture);
+        fixture.clock.advance(ELIGIBLE);
+        assertTrue(cleanup(fixture, key));
+        assertInstanceOf(
+                ZLinkStoreReadMissing.class,
+                fixture.provider.read(row, OPEN).toCompletableFuture().join());
+        assertEquals(0, fixture.creationRequestCount());
+    }
+
+    @Test
+    void isolationWritesTheSharedStoreKeysAndCanonicalValues() throws Exception {
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var golden =
+                json.readTree(
+                        java.nio.file.Files.readString(
+                                systems.zlink.framework.testfixtures.ZLinkWireFiles.golden(
+                                        "store-record-v1.json")));
+        var keys = new TreeMap<String, ZLinkStoreKey>();
+        for (var entry : golden.required("keyDerivation"))
+            keys.put(
+                    entry.required("record").asText(),
+                    new ZLinkStoreKey(
+                            new String(
+                                    HexFormat.of().parseHex(entry.required("preimageHex").asText()),
+                                    StandardCharsets.UTF_8)));
+        var values = new TreeMap<String, byte[]>();
+        for (var entry : golden.required("valueVectors").required("genericOpaqueRecord"))
+            values.put(
+                    entry.required("name").asText(),
+                    HexFormat.of().parseHex(entry.required("jsonBytesHex").asText()));
+
+        var revision = keys.get("authority-isolation-revision");
+        var marker = keys.get("authority-isolation");
+        var pending = values.get("authorityIsolationMarker-pending");
+        var confirmed = values.get("authorityIsolationMarker-confirmed");
+        var ack = values.get("authorityIsolationAck");
+        var fields = json.readTree(confirmed);
+        var authority = ZLinkAuthorityKeyCodec.actor(fields.required("id").asText());
+        var now = java.time.Instant.ofEpochMilli(fields.required("isolatedAtStoreMs").longValue());
+        var store =
+                new systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore(
+                        java.time.Clock.fixed(now, java.time.ZoneOffset.UTC));
+        var isolation = new ZLinkAuthorityIsolation(store);
+        var row = ZLinkAuthorityKeyCodec.storeKey(authority);
+        // Advance the provider version to the vector's raw version before isolating the row.
+        put(
+                store,
+                revision,
+                "{\"recordVersion\":1,\"revision\":\"2\"}".getBytes(StandardCharsets.UTF_8));
+        for (int version = 2; version <= fields.required("brokenRawVersion").asInt(); version++)
+            put(store, row, new byte[] {'{'});
+        var raw =
+                assertInstanceOf(
+                                ZLinkStoreReadFound.class,
+                                store.read(row, OPEN).toCompletableFuture().join())
+                        .value();
+        assertTrue(isolation.isolate(authority, raw, OPEN).toCompletableFuture().join());
+        assertArrayEquals(
+                values.get("authorityIsolationRevision"),
+                assertInstanceOf(
+                                ZLinkStoreReadFound.class,
+                                store.read(revision, OPEN).toCompletableFuture().join())
+                        .value()
+                        .bytes());
+        // Replay a peer's pending marker with the fixture generation and recover q by exact read.
+        put(store, marker, pending);
+        assertTrue(isolation.isolate(authority, raw, OPEN).toCompletableFuture().join());
+        assertArrayEquals(
+                confirmed,
+                assertInstanceOf(
+                                ZLinkStoreReadFound.class,
+                                store.read(marker, OPEN).toCompletableFuture().join())
+                        .value()
+                        .bytes());
+        var owner = json.readTree(ack);
+        put(
+                store,
+                new ZLinkStoreKey("zlink:v11:owner-counter"),
+                owner.required("leaseGeneration").asText().getBytes(StandardCharsets.UTF_8));
+        assertInstanceOf(
+                ZLinkOwnerLeaseClaimed.class,
+                new ZLinkProviderLocationRepository(store)
+                        .claimOwnerLease(
+                                owner.required("ownerId").asText(),
+                                Duration.ofSeconds(30),
+                                ignored -> CompletableFuture.completedFuture(null))
+                        .toCompletableFuture()
+                        .join());
+        assertArrayEquals(
+                ack,
+                assertInstanceOf(
+                                ZLinkStoreReadFound.class,
+                                store.read(keys.get("authority-isolation-ack"), OPEN)
+                                        .toCompletableFuture()
+                                        .join())
+                        .value()
+                        .bytes());
+    }
+
+    private static ZLinkStoreKey actorCounter(String name) {
+        return ZLinkOpaqueRecordKey.of("zlink:v12:" + name, "actor", "actor");
+    }
+
+    @Test
+    void missingCountersDoNotReleaseCapacityOrRequestsEvenWithReadableAllocation()
+            throws Exception {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        isolateEnvelope(fixture, fields -> {});
+        for (var name : List.of("object-counter", "authority-owner-counter"))
+            remove(fixture.provider.delegate, actorCounter(name).value());
+        assertTrue(cleanup(fixture, fixture.reservation.authorityKey()));
+        var batch = fixture.provider.writes.getLast();
+        for (var name : List.of("object-counter", "authority-owner-counter"))
+            assertTrue(
+                    batch.conditions()
+                            .contains(
+                                    new systems.zlink.framework.locationprovider
+                                            .ZLinkStoreMissingCondition(actorCounter(name))));
+        assertArrayEquals(
+                new byte[] {'1'},
+                assertInstanceOf(
+                                ZLinkStoreReadFound.class,
+                                fixture.provider
+                                        .read(fixture.capacityKey("pending"), OPEN)
+                                        .toCompletableFuture()
+                                        .join())
+                        .value()
+                        .bytes());
+        assertEquals(1, fixture.creationRequestCount());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"object-counter", "authority-owner-counter"})
+    void incompleteOrContradictoryIssuanceKeepsTheAllocationIsolated(String name) throws Exception {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        isolateEnvelope(fixture, fields -> {});
+        var counter = actorCounter(name);
+        var key = fixture.reservation.authorityKey();
+        remove(fixture.provider.delegate, counter.value());
+        assertEquals(false, cleanup(fixture, key));
+        put(fixture.provider.delegate, counter, new byte[] {'1'});
+        assertEquals(false, cleanup(fixture, key));
+        put(fixture.provider.delegate, counter, new byte[] {'x'});
+        assertEquals(false, cleanup(fixture, key));
+        assertEquals(1, fixture.creationRequestCount());
+        assertEquals(1, snapshot(fixture.provider, "authority-isolation\0").size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"object-counter", "authority-owner-counter", "request", "descriptor"})
+    void allocationEvidenceChangesBeforeDeleteKeepTheIsolation(String name) throws Exception {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        isolateEnvelope(fixture, fields -> {});
+        var evidence =
+                switch (name) {
+                    case "request" -> fixture.requestKey();
+                    case "descriptor" ->
+                            ZLinkProviderDescriptorRepository.meshKey(
+                                    fixture.descriptor.meshName(), fixture.descriptor.rid());
+                    default -> actorCounter(name);
+                };
+        var original =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        fixture.provider.read(evidence, OPEN).toCompletableFuture().join());
+        fixture.provider.beforeNextWrite =
+                batch -> put(fixture.provider.delegate, evidence, original.value().bytes());
+        assertEquals(false, cleanup(fixture, fixture.reservation.authorityKey()));
+        assertTrue(
+                fixture.provider
+                        .writes
+                        .getLast()
+                        .conditions()
+                        .contains(
+                                new systems.zlink.framework.locationprovider
+                                        .ZLinkStoreVersionCondition(
+                                        evidence, original.value().version())));
+        assertEquals(1, fixture.creationRequestCount());
+        assertEquals(1, snapshot(fixture.provider, "authority-isolation\0").size());
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = ZLinkPlacementObjectKind.class,
+            names = {"ACTOR", "USER_SPOT"})
+    void inconsistentRequestContentRetainsIsolationUntilMissingIsConfirmed(
+            ZLinkPlacementObjectKind kind) throws Exception {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture(kind);
+        var key = fixture.reservation.authorityKey();
+        var request = fixture.requestKey();
+        isolateEnvelope(fixture, fields -> {});
+        for (var invalid : List.of(new byte[1], new byte[] {1, 0, 0, 0})) {
+            put(fixture.provider.delegate, request, invalid);
+            assertEquals(false, cleanup(fixture, key));
+            assertEquals(1, fixture.creationRequestCount());
+        }
+        remove(fixture.provider.delegate, request.value());
+        assertTrue(cleanup(fixture, key));
+        assertTrue(
+                fixture.provider
+                        .writes
+                        .getLast()
+                        .conditions()
+                        .contains(
+                                new systems.zlink.framework.locationprovider
+                                        .ZLinkStoreMissingCondition(request)));
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = ZLinkPlacementObjectKind.class,
+            names = {"ACTOR", "USER_SPOT"})
+    void requestCleanupDoesNotDependOnTheReferenceString(ZLinkPlacementObjectKind kind)
+            throws Exception {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture(kind);
+        isolateEnvelope(
+                fixture,
+                fields -> fields.withObject("/pendingCreation").put("requestContentReference", ""));
+        assertTrue(cleanup(fixture, fixture.reservation.authorityKey()));
+        assertEquals(0, fixture.creationRequestCount());
+    }
+
+    @Test
+    void anInvalidReferenceAloneCannotAuthorizeCapacityRelease() throws Exception {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = fixture.reservation.authorityKey();
+        var row = ZLinkAuthorityKeyCodec.storeKey(key);
+        var original =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        fixture.provider.read(row, OPEN).toCompletableFuture().join());
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var fields = json.readTree(original.value().bytes());
+        fields.withObject("/pendingCreation").put("requestContentReference", "");
+        isolate(fixture, key, json.writeValueAsBytes(fields));
+        acknowledge(fixture);
+        fixture.clock.advance(ELIGIBLE);
+        assertEquals(false, cleanup(fixture, key));
+        assertEquals(1, fixture.creationRequestCount());
+    }
+
+    @ParameterizedTest
+    @EnumSource(ZLinkPlacementObjectKind.class)
+    void allocationMustMatchOneObjectAndItsSpotType(ZLinkPlacementObjectKind kind)
+            throws Exception {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture(kind);
+        isolateEnvelope(
+                fixture,
+                fields -> {
+                    var allocation = fields.withObject("/allocation");
+                    if (kind == ZLinkPlacementObjectKind.ACTOR)
+                        allocation.withObject("/capacity").put("actors", 0);
+                    else if (kind == ZLinkPlacementObjectKind.USER_SPOT)
+                        allocation.put("stableType", "other");
+                    else allocation.put("objectKind", "userSpot");
+                });
+        assertEquals(false, cleanup(fixture, fixture.reservation.authorityKey()));
+        assertEquals(1, snapshot(fixture.provider, "authority-isolation\0").size());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "ACTOR,true",
+        "ACTOR,false",
+        "USER_SPOT,true",
+        "USER_SPOT,false",
+        "INSTANCE_SPOT,true",
+        "INSTANCE_SPOT,false"
+    })
+    void malformedEnvelopeReleasesOnlyIndependentlyValidatedCapacity(
+            ZLinkPlacementObjectKind kind, boolean active) throws Exception {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture(kind);
+        if (active)
+            fixture.repository
+                    .commit(fixture.reservation, fixture.readyPayload(), REPO_OPEN)
+                    .toCompletableFuture()
+                    .join();
+        var key = fixture.reservation.authorityKey();
+        isolateEnvelope(fixture, fields -> {});
+        assertTrue(cleanup(fixture, key));
+        var capacity = fixture.capacityKey(active ? "active" : "pending");
+        assertArrayEquals(
+                new byte[] {'0'},
+                assertInstanceOf(
+                                ZLinkStoreReadFound.class,
+                                fixture.provider.read(capacity, OPEN).toCompletableFuture().join())
+                        .value()
+                        .bytes());
+        assertEquals(0, fixture.creationRequestCount());
+        assertInstanceOf(
+                ZLinkObjectReserved.class,
+                fixture.repository
+                        .reserve(fixture.request("actor"), REPO_OPEN)
+                        .toCompletableFuture()
+                        .join());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 2048})
+    void renewalRescansWhenIsolationStartsBeforeLeaseOrSplitAcknowledgmentWrite(int existing)
+            throws Exception {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var store = fixture.provider;
+        putIsolationMarkers(fixture, existing);
+        var lease = snapshot(store, "owner-lease\0");
+        var committed = new TreeMap<String, String>();
+        var key = ZLinkAuthorityKeyCodec.actor("race");
+        put(store.delegate, ZLinkAuthorityKeyCodec.storeKey(key), new byte[] {'{'});
+        var stopped = new ArrayList<Set<String>>();
+        java.util.function.Consumer<ZLinkStoreWriteRequest> isolate =
+                request -> {
+                    var rejected =
+                            assertThrows(
+                                    CompletionException.class,
+                                    () ->
+                                            fixture.repository
+                                                    .read(key, REPO_OPEN)
+                                                    .toCompletableFuture()
+                                                    .join());
+                    assertEquals(
+                            ZLinkFrameworkErrorKind.DATA_LOST,
+                            assertInstanceOf(ZLinkFrameworkException.class, rejected.getCause())
+                                    .kind());
+                };
+        if (existing == 0) {
+            store.beforeNextWrite = isolate;
+        } else {
+            store.beforeNextWrite =
+                    first ->
+                            store.beforeNextWrite =
+                                    second -> {
+                                        committed.putAll(
+                                                snapshot(store, "authority-isolation-ack\0"));
+                                        assertTrue(
+                                                !committed.isEmpty()
+                                                        && committed.size() < existing);
+                                        isolate.accept(second);
+                                    };
+        }
+        assertInstanceOf(
+                ZLinkOwnerLeaseRenewed.class,
+                fixture.repository
+                        .renewOwnerLease(
+                                fixture.owner,
+                                Duration.ofHours(1),
+                                isolated -> {
+                                    assertEquals(lease, snapshot(store, "owner-lease\0"));
+                                    if (!stopped.isEmpty()) {
+                                        assertEquals(
+                                                committed,
+                                                snapshot(store, "authority-isolation-ack\0"));
+                                    }
+                                    stopped.add(isolated);
+                                    return CompletableFuture.completedFuture(null);
+                                })
+                        .toCompletableFuture()
+                        .join());
+        assertEquals(2, stopped.size());
+        assertEquals(existing, stopped.getFirst().size());
+        var expected = new java.util.HashSet<>(stopped.getFirst());
+        assertTrue(expected.add(key));
+        assertEquals(expected, stopped.getLast());
+        var acknowledgments = snapshot(store, "authority-isolation-ack\0");
+        assertEquals(existing + 1, acknowledgments.size());
+        assertTrue(acknowledgments.entrySet().containsAll(committed.entrySet()));
+        var writes = store.writes.getLast();
+        var revisionKey = new ZLinkStoreKey("authority-isolation-revision");
+        var revision =
+                assertInstanceOf(
+                                ZLinkStoreReadFound.class,
+                                store.read(revisionKey, OPEN).toCompletableFuture().join())
+                        .value();
+        assertTrue(
+                writes.conditions()
+                        .contains(
+                                new systems.zlink.framework.locationprovider
+                                        .ZLinkStoreVersionCondition(
+                                        revisionKey, revision.version())));
+        assertEquals(1, snapshot(store, "authority-isolation-ack\0actor\0race\0").size());
+        assertEquals(
+                fixture.owner,
+                assertInstanceOf(
+                                ZLinkOwnerLeaseFound.class,
+                                fixture.repository
+                                        .readOwnerLease(fixture.owner.ownerId())
+                                        .toCompletableFuture()
+                                        .join())
+                        .token());
+    }
 
     @Test
     void malformedAuthorityScanKeyIsObservedAndSkippedWhileValidRowsAndCursorContinue() {
@@ -373,6 +1316,93 @@ final class ZLinkProviderAuthorityIsolationTest {
             assertEquals(state, aggregateState(provider, fence), damage);
             assertEquals(pending, pendingCapacity(provider, fixture.request()), damage);
         }
+    }
+
+    @Test
+    void isolatedParticipantPreventsTheInitialPreparingClaim() {
+        var fixture = ZLinkProviderAuthorityRepositoryTest.preparedFixture(2, UUID.randomUUID(), 1);
+        var request = fixture.request();
+        var fence = seal(fixture);
+        var representative =
+                request.participants().get(request.representativeIndex()).authorityKey();
+        var source =
+                assertInstanceOf(
+                        ZLinkAuthoritySnapshot.class,
+                        fixture.repository()
+                                .read(representative, REPO_OPEN)
+                                .toCompletableFuture()
+                                .join());
+        var key =
+                request.participants().stream()
+                        .map(ZLinkAggregateParticipant::authorityKey)
+                        .filter(candidate -> !candidate.equals(representative))
+                        .findFirst()
+                        .orElseThrow();
+        put(fixture.store(), ZLinkAuthorityKeyCodec.storeKey(key), new byte[] {'{'});
+        var lost =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                fixture.repository()
+                                        .read(key, REPO_OPEN)
+                                        .toCompletableFuture()
+                                        .join());
+        assertEquals(
+                ZLinkFrameworkErrorKind.DATA_LOST,
+                assertInstanceOf(ZLinkFrameworkException.class, lost.getCause()).kind());
+        var blocked =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                fixture.repository()
+                                        .prepareAggregate(
+                                                withPreparedAttempt(request, source), REPO_OPEN)
+                                        .toCompletableFuture()
+                                        .join());
+        assertEquals(
+                ZLinkFrameworkErrorKind.DATA_LOST,
+                assertInstanceOf(ZLinkFrameworkException.class, blocked.getCause()).kind());
+        assertInstanceOf(
+                ZLinkStoreReadMissing.class,
+                fixture.store()
+                        .read(ZLinkProviderAuthorityRepository.aggregateKey(fence), OPEN)
+                        .toCompletableFuture()
+                        .join());
+    }
+
+    @Test
+    void isolatedParticipantKeepsPreparedInventoryAndCapacityDuringAbort() {
+        var fixture = ZLinkProviderAuthorityRepositoryTest.preparedFixture(2, UUID.randomUUID(), 1);
+        var fence = sealAndPrepare(fixture, fixture.repository());
+        var key = fixture.request().participants().getLast().authorityKey();
+        var held = pendingCapacity(fixture.store(), fixture.request());
+        var before = snapshot(fixture.store(), AGGREGATE_ROWS);
+        put(fixture.store(), ZLinkAuthorityKeyCodec.storeKey(key), new byte[] {'{'});
+        var lost =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                fixture.repository()
+                                        .read(key, REPO_OPEN)
+                                        .toCompletableFuture()
+                                        .join());
+        assertEquals(
+                ZLinkFrameworkErrorKind.DATA_LOST,
+                assertInstanceOf(ZLinkFrameworkException.class, lost.getCause()).kind());
+        var blocked =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                fixture.repository()
+                                        .abortAggregate(fence, REPO_OPEN)
+                                        .toCompletableFuture()
+                                        .join());
+        assertEquals(
+                ZLinkFrameworkErrorKind.DATA_LOST,
+                assertInstanceOf(ZLinkFrameworkException.class, blocked.getCause()).kind());
+        assertEquals(before, snapshot(fixture.store(), AGGREGATE_ROWS));
+        assertEquals("prepared", aggregateState(fixture.store(), fence));
+        assertEquals(held, pendingCapacity(fixture.store(), fixture.request()));
     }
 
     @Test

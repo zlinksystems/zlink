@@ -4989,9 +4989,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     zlink_enable_coverage(test_cpp_framework_locations_etcd)
     target_use_zlink_gtest_main(test_cpp_framework_locations_etcd)
     target_link_libraries(test_cpp_framework_locations_etcd PRIVATE
-      zlink::framework_locations_etcd gRPC::grpc++ protobuf::libprotobuf nlohmann_json::nlohmann_json)
+      zlink::framework zlink::framework_locations_etcd gRPC::grpc++ protobuf::libprotobuf nlohmann_json::nlohmann_json)
     target_include_directories(test_cpp_framework_locations_etcd PRIVATE
       "${ZLINK_ETCD_GENERATED_DIR}"
+      "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp"
       "${ZLINK_FRAMEWORK_CPP_DIR}/extensions/framework-locations-etcd/src"
       "${ZLINK_FRAMEWORK_CPP_DIR}/framework/src")
     target_compile_definitions(test_cpp_framework_locations_etcd PRIVATE
@@ -5057,6 +5058,18 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     COMMAND test_cpp_framework_location_store_counters --gtest_filter=InMemory/*
     LABELS "framework-unit;framework-location"
     TIMEOUT 30)
+  if(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL)
+    target_link_libraries(test_cpp_framework_location_store_counters PRIVATE
+      zlink::framework_locations_postgresql PostgreSQL::PostgreSQL)
+    target_compile_definitions(test_cpp_framework_location_store_counters PRIVATE
+      ZLINK_TEST_LOCATION_COUNTERS_POSTGRESQL)
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_location_store_counters_postgresql
+      COMMAND test_cpp_framework_location_store_counters --gtest_filter=PostgreSQL/*AuthorityIsolation*
+      LABELS "framework-extension;framework-location"
+      TIER integration
+      TIMEOUT 30)
+  endif()
   if(_zlink_framework_redis_target)
     target_link_libraries(test_cpp_framework_location_store_counters PRIVATE
       zlink::framework_locations_redis ${_zlink_framework_redis_target})

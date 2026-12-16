@@ -234,6 +234,16 @@ task_t<void> mesh_node_runtime_t::start (
           [weak = std::weak_ptr (spot_state)] {
               if (auto state = weak.lock ())
                   spot_node_runtime_t (state).resume_location_execution ();
+          },
+          [weak = std::weak_ptr (spot_state)] (isolated_authorities_t ids) -> task_t<void> {
+              if (auto state = weak.lock ())
+                  return spot_node_runtime_t (state).request_location_execution_discard (
+                    [] (const auto &) {
+                        return runtime::serial_execution_queue_t::execution_status_t::
+                          ownership_lost;
+                    },
+                    std::move (ids));
+              return task_t<void> (result_t<void>::success ());
           });
         node->configure_location_execution (
           spot_state->location_lifecycle->execution_runtime ().execution_clock (),

@@ -1,4 +1,12 @@
 import {
+  AuthorityIsolation,
+  AUTHORITY_PREIMAGE_PREFIX,
+  fenceAuthorityWrites,
+  type IsolationCleanup,
+  type IsolationHost,
+  type IsolationScan
+} from './authority-isolation';
+import {
   canonicalAuthorityCapacity,
   encodeAuthorityRecord,
   type AuthorityRecord,
@@ -30,6 +38,7 @@ import {
   decodeServiceReadySpotAuthority,
   decodeSpotAuthority
 } from '../foundation/service-authority-payload-codec';
+import { inspectRuntime } from '../internal-observation';
 import { logDiagnostic } from '../diagnostics/diagnostic-log';
 import { decodeActorAuthorityPayload } from '../actors/actor-authority-payload-codec';
 import { projectRelocationAuthorityPayload } from './authority-payload-projection';
@@ -84,7 +93,7 @@ import {
   readCapacity
 } from './capacity-counters';
 import { StoreBatchBoundError, validateStoreWriteRequest } from './provider-store-input';
-import { readStoreCounter } from './provider-write-request';
+import { conditionFor, readStoreCounter } from './provider-write-request';
 import {
   encodeAggregateStorageJson,
   ZLinkAggregateInventoryConflictError,
@@ -105,7 +114,7 @@ import {
 import { decodeAuthorityKey, encodeAuthorityKey } from './authority-key-codec';
 import { ZLinkInMemoryLocationStore } from './in-memory-location-store';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
-import { describeCreationRequest } from './creation-request-record';
+import { describeCreationRequest, matchesCreationRequest } from './creation-request-record';
 import {
   ZLinkInternalMeshNodeWriteIntent,
   type ZLinkMeshNodeWriteIntent
@@ -241,6 +250,8 @@ interface OwnerCleanupCandidate {
  */
 export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   private readonly provider: ZLinkLocationStore;
+  private readonly isolation: AuthorityIsolation;
+  private isolationRelease?: Promise<void>;
   private readonly confirmedCapacities = new Map<string, ReadonlyMap<string, number> | undefined>();
   private generationFloor?: Promise<bigint>;
   private storeFormatConverted = false;
@@ -269,7 +280,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       async write(request, signal) {
         let result;
         try {
-          result = await provider.write(request, signal);
+          result = await provider.write(fenceAuthorityWrites(request), signal);
         } catch (error) {
           throw locationStoreProviderFailure(error, signal);
         }
@@ -289,10 +300,15 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         }
       }
     };
+    this.isolation = new AuthorityIsolation(this.provider, this.isolationCleanup.bind(this));
     this.aggregateInventory = new ZLinkAggregateInventoryStore(this.provider);
     this.relocationReplies = new RelocationReplyStore(this.provider, (owner) =>
       leaseValueCondition(ownerKey(owner.ownerId), owner)
     );
+  }
+
+  [inspectRuntime]() {
+    return { isolationRelease: this.isolationRelease };
   }
 
   private writeBounded(request: ZLinkStoreWriteRequest, failure: string, signal?: AbortSignal) {
@@ -371,9 +387,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     counters: readonly AuthorityCounter[],
     signal?: AbortSignal
   ) {
-    const { kind, globalId } = decodeAuthorityKey(authority);
-    const identity = `${kind === 'actor' ? 'actor' : 'spot'}\0${globalId}`;
-    const keys = counters.map((counter) => storeKey(`zlink:v12:${counter}\0${identity}`));
+    const keys = authorityGenerationKeys(authority, counters);
     const reads = await Promise.all(keys.map((key) => this.provider.read(key, signal)));
     const floor = reads.some((read) => read.kind === 'missing')
       ? await this.readGenerationFloor()
@@ -391,6 +405,199 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     };
   }
 
+  // The lease deadline covers the complete acknowledgment scan, never the holder scan (§3.5).
+  private scheduleIsolationRelease(
+    scan: IsolationScan & { closed: Set<string> },
+    host: IsolationHost
+  ) {
+    if (this.isolationRelease !== undefined || scan.markers.length === 0) return;
+    this.isolationRelease = this.releaseIsolations(scan, host.releaseAfterMs)
+      .catch((error: unknown) => {
+        logDiagnostic(undefined, 'error', 'location', 'authority_isolation_release_failed', {
+          message: 'Authority isolation cleanup failed. The next heartbeat will check it again.',
+          detail: { storeKeys: scan.markers.map(({ row }) => row.key.value) },
+          error
+        });
+      })
+      .finally(() => {
+        this.isolationRelease = undefined;
+      });
+  }
+
+  private async releaseIsolations(
+    scan: IsolationScan & { closed: Set<string> },
+    releaseAfterMs: number,
+    signal?: AbortSignal
+  ) {
+    const markers = await this.isolation.eligible(scan, releaseAfterMs);
+    if (markers.length === 0) return;
+    // Claims advance OWNER_COUNTER_KEY. A concurrent claim invalidates the holder snapshot.
+    const counter = await this.provider.read(OWNER_COUNTER_KEY, signal);
+    if (counter.kind === 'missing') return;
+    const nextGeneration = counterNextValue(counter);
+    const holders: ZLinkLocationOwnerToken[] = [];
+    for (const { key, value } of await this.isolation.rows(
+      opaqueRecordPreimage('owner-lease', ''),
+      signal
+    )) {
+      const lease = decodeOwnerRecord(value.bytes);
+      const leaseGeneration = generation(lease.leaseGeneration);
+      if (
+        ownerKey(lease.ownerId).value !== key.value ||
+        leaseGeneration >= nextGeneration ||
+        requireOwnerLeaseExpiry(value).getTime() <= value.storeNow.getTime()
+      )
+        return;
+      holders.push({ ownerId: lease.ownerId, leaseGeneration });
+    }
+    if (holders.length === 0) return;
+    const released = await this.isolation.release(
+      { before: scan.before, markers },
+      holders,
+      conditionFor(OWNER_COUNTER_KEY, counter),
+      async (owner) => {
+        const key = ownerKey(owner.ownerId);
+        const read = await this.provider.read(key, signal);
+        if (
+          read.kind === 'found' &&
+          matchesLiveOwnerLease(read, owner.ownerId, owner.leaseGeneration)
+        )
+          return undefined;
+        return this.ownerLeaseReleaseDelay.allowsAuthority(owner)
+          ? conditionFor(key, read)
+          : undefined;
+      },
+      signal
+    );
+    // A later scan installs its own set. A delayed release must never reopen that set.
+    if (released !== undefined) for (const key of released) scan.closed.delete(key);
+  }
+
+  private async isolationCleanup(
+    key: ZLinkAuthorityKey,
+    value: ZLinkStoreValue,
+    signal?: AbortSignal
+  ): Promise<IsolationCleanup | undefined> {
+    // Both permanent counters are next-to-issue values. An unissued ID owns no capacity
+    // or creation request, even when its damaged row contains another allocation's JSON.
+    const keys = authorityGenerationKeys(key, [OBJECT_COUNTER, AUTHORITY_OWNER_COUNTER]);
+    const counters = await Promise.all(keys.map((counter) => this.provider.read(counter, signal)));
+    const conditions = keys.map((counter, index) => conditionFor(counter, counters[index]!));
+    const mutations: ZLinkStoreMutation[] = [];
+    if (counters.every((counter) => counter.kind === 'missing')) return { conditions, mutations };
+    const [object, owner] = counters;
+    if (object.kind === 'missing' || owner.kind === 'missing') return undefined;
+
+    let record: AuthorityRecord;
+    try {
+      record = parseAuthorityEnvelope(value.bytes, 'cleanup');
+    } catch (error) {
+      unreadableAuthorityRecord(authorityKey(key.value), error);
+      return undefined;
+    }
+    const snapshot = record.snapshot;
+    // Preserve valid legacy relocation slots. An unreadable ZLAU cannot supply cleanup
+    // fields. The independently decoded aggregate and allocation own them (§3.5 4a).
+    try {
+      if (hasRelocationAuthority(snapshot.payload)) return undefined;
+    } catch (error) {
+      if (!isAuthorityDataLost(error)) throw error;
+      unreadableAuthorityRecord(authorityKey(key.value), error);
+    }
+    const { allocation, pendingCreation } = snapshot;
+    const identity = decodeAuthorityKey(key);
+    const actor = allocation.objectKind === 'actor';
+    const { actors, spots, spotType } = allocation.capacity;
+    if (
+      (readStoreCounter(object.value.bytes) ?? 0n) <= snapshot.objectGeneration ||
+      (readStoreCounter(owner.value.bytes) ?? 0n) <= snapshot.authorityOwnerGeneration ||
+      record.aggregate !== undefined ||
+      record.visibleStoreVersion !== undefined ||
+      snapshot.relocation !== undefined ||
+      (identity.kind === 'actor') !== actor ||
+      (allocation.state === 'reserved') !== (pendingCreation !== undefined) ||
+      (actor
+        ? actors !== 1 || spots !== 0 || spotType !== undefined
+        : actors !== 0 ||
+          spots !== 1 ||
+          spotType?.count !== 1 ||
+          spotType.objectKind !== allocation.objectKind ||
+          spotType.stableType !== allocation.stableType)
+    )
+      return undefined;
+    if (allocation.objectKind === 'user_spot') {
+      const members = await this.readEndedSpotMembers(
+        identity.globalId,
+        snapshot.objectGeneration,
+        signal,
+        true
+      );
+      if (members.length !== 0) return undefined;
+    }
+    const descriptor = meshKey(allocation.descriptor.meshName, allocation.descriptor.rid);
+    conditions.push(conditionFor(descriptor, await this.provider.read(descriptor, signal)));
+    addCreationRequestDelete(mutations, snapshot);
+    for (const mutation of mutations) {
+      if (pendingCreation === undefined) return undefined;
+      const request = await this.provider.read(mutation.key, signal);
+      if (request.kind === 'found' && !matchesCreationRequest(pendingCreation, request.value.bytes))
+        return undefined;
+      conditions.push(conditionFor(mutation.key, request));
+    }
+    return { conditions, mutations, allocation };
+  }
+
+  // External changes to the raw row cannot end isolation. Only the release CAS removes the marker.
+  private async requireVisibleAuthority(key: ZLinkStoreKey, signal?: AbortSignal) {
+    if (await this.isolation.active(key, signal))
+      throw unreadableAuthorityRecord(key, new Error('Authority isolation remains active.'));
+  }
+
+  private async decodeAuthorityRecord(
+    key: ZLinkStoreKey,
+    value: ZLinkStoreValue,
+    signal?: AbortSignal,
+    intent: 'read' | 'conditionalWrite' = 'read'
+  ): Promise<AuthorityRecord> {
+    let failure: ZLinkFrameworkException | undefined;
+    for (;;) {
+      let record: AuthorityRecord | undefined;
+      try {
+        record = parseAuthorityRecord(value.bytes);
+      } catch (error) {
+        failure = unreadableAuthorityRecord(key, error);
+      }
+      if (record !== undefined) {
+        if (failure !== undefined) break;
+        if (intent === 'read') await this.requireVisibleAuthority(key, signal);
+        return record;
+      }
+      // Only an exact read can qualify a failed scan row. Recheck a replacement using its own bytes.
+      const current = await this.provider.read(key, signal);
+      if (current.kind === 'missing') break;
+      if (
+        current.value.version.value === value.version.value &&
+        (await this.isolation.isolate(key, current.value, signal))
+      )
+        break;
+      value = current.value;
+    }
+    throw failure;
+  }
+
+  private async decodeScannedAuthorityRecord(
+    key: ZLinkStoreKey,
+    value: ZLinkStoreValue,
+    signal?: AbortSignal
+  ): Promise<AuthorityRecord | undefined> {
+    try {
+      return await this.decodeAuthorityRecord(key, value, signal);
+    } catch (error) {
+      if (!isAuthorityDataLost(error)) throw error;
+      return undefined;
+    }
+  }
+
   override async readAuthority(
     key: ZLinkAuthorityKey,
     signal?: AbortSignal
@@ -405,11 +612,12 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     const rowKey = authorityKey(key.value);
     const result = await this.provider.read(rowKey, signal);
     if (result.kind === 'missing') {
+      await this.requireVisibleAuthority(rowKey, signal);
       return { kind: 'missing', storeNow: result.storeNow };
     }
     return await this.projectAuthority(
       rowKey,
-      decodeAuthorityRecord(rowKey, result.value.bytes),
+      await this.decodeAuthorityRecord(rowKey, result.value, signal),
       result.value.version,
       result.value.storeNow,
       signal
@@ -450,7 +658,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     for (const item of scan.value.items) {
       const key = tryDecodeScannedAuthorityKey(item.key);
       if (key === undefined || !key.value.startsWith(prefix)) continue;
-      const record = decodeScannedAuthorityRecord(item.key, item.value.bytes);
+      const record = await this.decodeScannedAuthorityRecord(item.key, item.value, signal);
       if (record === undefined) continue;
       try {
         const snapshot = await this.projectAuthority(
@@ -502,7 +710,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       }
       const { record, aggregate } = await this.readAuthorityAggregate(
         rowKey,
-        decodeAuthorityRecord(rowKey, current.value.bytes),
+        await this.decodeAuthorityRecord(rowKey, current.value, signal),
         signal
       );
       const snapshot = await this.projectAuthority(
@@ -903,9 +1111,11 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         if (error instanceof ZLinkAggregateInventoryConflictError) return { kind: 'conflict' };
         throw error;
       }
+      const isolation = await this.isolation.groupCondition(request.participants, signal);
+      if (isolation === undefined) return { kind: 'conflict' };
       const claimed = await this.provider.write(
         {
-          conditions: [{ kind: 'missing', key: rowKey }],
+          conditions: [{ kind: 'missing', key: rowKey }, isolation],
           mutations: [{ kind: 'put', key: rowKey, bytes: preparingBytes }]
         },
         signal
@@ -949,7 +1159,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           await this.abortAggregateStaging(fence, signal);
           return { kind: 'conflict' };
         }
-        const record = decodeAuthorityRecord(authorityRowKey, current.value.bytes);
+        const record = await this.decodeAuthorityRecord(authorityRowKey, current.value, signal);
         if (sameAggregateMarkerEntry(record.aggregate, fence, index, entry)) {
           if (participant.ownerTransition === 'newOwner') {
             sourceCapacity = addCapacityVector(sourceCapacity, record.snapshot.allocation.capacity);
@@ -1036,7 +1246,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           if (
             raced.kind === 'found' &&
             sameAggregateMarkerEntry(
-              decodeAuthorityRecord(authorityRowKey, raced.value.bytes).aggregate,
+              (await this.decodeAuthorityRecord(authorityRowKey, raced.value, signal)).aggregate,
               fence,
               index,
               entry
@@ -1095,10 +1305,13 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           return { kind: 'conflict' };
         }
 
+        const isolation = await this.isolation.groupCondition(entries, signal);
+        if (isolation === undefined) return { kind: 'conflict' };
         const reserved = await this.provider.write(
           {
             conditions: [
               { kind: 'version', key: rowKey, expected: aggregateRead.value.version },
+              isolation,
               ...capacity.conditions,
               ...capacity.limits
             ],
@@ -1175,7 +1388,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     entries: readonly StoredAggregateInventoryEntry[],
     signal?: AbortSignal
   ): Promise<boolean> {
-    if (request.participants.every(({ relocation }) => relocation === undefined)) return true;
+    if (request.participants.every(({ relocation }) => relocation === undefined))
+      return (await this.isolation.groupCondition(entries, signal)) !== undefined;
     const representativeKey = request.representativeAuthorityKey?.value;
     const representativeIndex =
       representativeKey === undefined
@@ -1191,7 +1405,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     for (;;) {
       const current = await this.provider.read(key, signal);
       if (current.kind !== 'found') return false;
-      const record = decodeAuthorityRecord(key, current.value.bytes);
+      const record = await this.decodeAuthorityRecord(key, current.value, signal);
       if (!sameAggregateMarkerEntry(record.aggregate, fence, representativeIndex, entry)) {
         return false;
       }
@@ -1202,10 +1416,12 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       if (replacement === undefined) {
         return false;
       }
+      const isolation = await this.isolation.groupCondition(entries, signal);
+      if (isolation === undefined) return false;
       if (replacement === record.snapshot.relocation) return true;
       const stored = await this.provider.write(
         {
-          conditions: [{ kind: 'version', key, expected: current.value.version }],
+          conditions: [{ kind: 'version', key, expected: current.value.version }, isolation],
           mutations: [
             {
               kind: 'put',
@@ -1334,7 +1550,11 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         const rowKeyForParticipant = authorityKey(entry.authorityKey);
         const current = await this.provider.read(rowKeyForParticipant, signal);
         if (current.kind === 'missing') return { kind: 'stale' };
-        const record = decodeAuthorityRecord(rowKeyForParticipant, current.value.bytes);
+        const record = await this.decodeAuthorityRecord(
+          rowKeyForParticipant,
+          current.value,
+          signal
+        );
         if (!sameAggregateMarkerEntry(record.aggregate, fence, index, entry)) {
           // A competing committer may already have published the aggregate and
           // normalized this participant before this reader reached it.  The
@@ -1466,9 +1686,12 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         fence.capturedRequests ?? [],
         aggregate.targetOwner
       );
+      const isolation = await this.isolation.groupCondition(entries, signal, membershipConditions);
+      if (isolation === undefined) return { kind: 'stale' };
       const publication: ZLinkStoreWriteRequest = {
         conditions: [
           { kind: 'version', key: rowKey, expected: aggregateRead.value.version },
+          isolation,
           leaseValueCondition(targetLeaseKey, aggregate.targetOwner),
           ...membershipConditions,
           ...replyBatch.conditions,
@@ -1540,10 +1763,15 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         return { kind: 'alreadyAborted' };
       }
       if (aggregate.state === 'committed') return { kind: 'stale' };
-      const result = await this.provider.write(
-        this.aggregateAbortWrite(rowKey, current.value.version, aggregate),
+      const request = await this.aggregateAbortWrite(
+        fence,
+        rowKey,
+        current.value.version,
+        aggregate,
         signal
       );
+      if (request === undefined) return { kind: 'stale' };
+      const result = await this.provider.write(request, signal);
       if (result.kind === 'conflict') continue;
       await this.clearAggregateMarkersByScan(fence, signal);
       return { kind: 'aborted' };
@@ -1575,16 +1803,26 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     if (aggregate.state === 'committed') return 'changed';
     if (aggregate.state !== 'prepared') return undefined;
     // Preserve and NewOwner compete on the participant and aggregate versions.
-    return this.aggregateAbortWrite(key, current.value.version, aggregate);
+    return this.aggregateAbortWrite(fence, key, current.value.version, aggregate, signal);
   }
 
-  private aggregateAbortWrite(
+  private async aggregateAbortWrite(
+    fence: ZLinkAggregateFence,
     key: ZLinkStoreKey,
     version: ZLinkStoreVersion,
-    aggregate: AggregateRecord
-  ): ZLinkStoreWriteRequest {
+    aggregate: AggregateRecord,
+    signal?: AbortSignal
+  ): Promise<ZLinkStoreWriteRequest | undefined> {
+    const entries = await this.aggregateInventory.read(
+      fence,
+      Buffer.from(aggregate.inventoryDigestSha256, 'hex'),
+      signal
+    );
+    if (entries.length !== aggregate.participantCount) return undefined;
+    const isolation = await this.isolation.groupCondition(entries, signal);
+    if (isolation === undefined) return undefined;
     return {
-      conditions: [{ kind: 'version', key, expected: version }],
+      conditions: [{ kind: 'version', key, expected: version }, isolation],
       mutations: [
         {
           kind: 'put',
@@ -1671,7 +1909,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       }
       const { record, aggregate } = await this.readAuthorityAggregate(
         rowKey,
-        decodeAuthorityRecord(rowKey, current.value.bytes),
+        await this.decodeAuthorityRecord(rowKey, current.value, signal),
         signal
       );
       if (
@@ -1898,6 +2136,14 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           )
         )
       );
+      if (members.length !== 0) {
+        const isolation = await this.isolation.groupCondition([], signal, [
+          { key: rowKey },
+          ...members
+        ]);
+        if (isolation === undefined) return 'notReclaimable';
+        conditions.push(isolation);
+      }
       const result = await this.writeBounded(
         { conditions, mutations },
         'User Spot member release exceeds one Location Store batch.',
@@ -1917,7 +2163,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   private async readEndedSpotMembers(
     spotId: string,
     spotGeneration: bigint,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    requireReadable = false
   ): Promise<EndedSpotMember[]> {
     membershipSnapshot: for (;;) {
       const members: EndedSpotMember[] = [];
@@ -1935,8 +2182,11 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         if (page.kind === 'expired') continue membershipSnapshot;
         for (const item of page.value.items) {
           if (tryDecodeScannedAuthorityKey(item.key) === undefined) continue;
-          const record = decodeScannedAuthorityRecord(item.key, item.value.bytes);
-          if (record === undefined) continue;
+          const record = await this.decodeScannedAuthorityRecord(item.key, item.value, signal);
+          if (record === undefined) {
+            if (requireReadable) unavailableMember = true;
+            continue;
+          }
           const authority = record.snapshot;
           if (authority.allocation.objectKind !== 'actor') continue;
           const actor = decodeActorAuthorityPayload(
@@ -2004,7 +2254,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       const leaseKey = ownerKey(request.target.owner.ownerId);
       const current = await this.provider.read(rowKey, signal);
       if (current.kind === 'found') {
-        const record = decodeAuthorityRecord(rowKey, current.value.bytes);
+        const record = await this.decodeAuthorityRecord(rowKey, current.value, signal);
         const snapshot = authoritySnapshot(
           record.snapshot,
           current.value.version,
@@ -2097,6 +2347,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       }
       const result = await this.provider.write({ conditions, mutations }, signal);
       if (result.kind === 'conflict') {
+        // The normal write checks marker absence in its own batch.
+        await this.requireVisibleAuthority(rowKey, signal);
         capacityConflict = true;
         continue;
       }
@@ -2131,7 +2383,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       throwIfOperationExpired(signal, deadlineUnixMs);
       const current = await this.provider.read(rowKey, signal);
       if (current.kind === 'missing') return { kind: 'stale' };
-      const record = decodeAuthorityRecord(rowKey, current.value.bytes);
+      const record = await this.decodeAuthorityRecord(rowKey, current.value, signal);
       if (
         record.terminal === 'committed' &&
         record.snapshot.pendingCreation === undefined &&
@@ -2215,7 +2467,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       throwIfOperationExpired(signal, deadlineUnixMs);
       const current = await this.provider.read(rowKey, signal);
       if (current.kind === 'missing') return { kind: 'stale' };
-      const record = decodeAuthorityRecord(rowKey, current.value.bytes);
+      const record = await this.decodeAuthorityRecord(rowKey, current.value, signal);
       if (
         record.snapshot.pendingCreation?.reservationId !== request.reservationId ||
         current.value.version.value !== request.expectedStoreVersion ||
@@ -2287,6 +2539,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       );
       const existingTerminal = await this.provider.read(terminalRowKey, signal);
       if (existingTerminal.kind === 'found') {
+        await this.requireVisibleAuthority(rowKey, signal);
         return {
           kind: 'alreadyCompleted',
           terminal: retainedCreationTerminal(
@@ -2299,7 +2552,12 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       }
       const current = await this.provider.read(rowKey, signal);
       if (current.kind === 'missing') return { kind: 'stale' };
-      const record = decodeAuthorityRecord(rowKey, current.value.bytes);
+      const record = await this.decodeAuthorityRecord(
+        rowKey,
+        current.value,
+        signal,
+        'conditionalWrite'
+      );
       if (
         record.snapshot.allocation.objectKind !== request.key.kind ||
         record.snapshot.pendingCreation?.reservationId !== request.reservationId ||
@@ -2387,7 +2645,10 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         },
         signal
       );
-      if (result.kind === 'conflict') continue;
+      if (result.kind === 'conflict') {
+        await this.requireVisibleAuthority(rowKey, signal);
+        continue;
+      }
       const publishedTerminal = {
         ...terminalAtStore,
         storeNow: result.storeNow
@@ -2438,20 +2699,26 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         };
   }
 
+  confirmIsolation(token: ZLinkLocationOwnerToken, host: IsolationHost, signal?: AbortSignal) {
+    return this.isolation.confirm(token, host, signal);
+  }
+
   override async claimOwnerLease(
     ownerId: string,
     leaseTtlMs: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    host?: IsolationHost
   ): Promise<ZLinkOwnerLeaseClaimResult> {
     return this.observeStore('compare_exchange', () =>
-      this.claimOwnerLeaseRequest(ownerId, leaseTtlMs, signal)
+      this.claimOwnerLeaseRequest(ownerId, leaseTtlMs, signal, host)
     );
   }
 
   private async claimOwnerLeaseRequest(
     ownerId: string,
     leaseTtlMs: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    host?: IsolationHost
   ): Promise<ZLinkOwnerLeaseClaimResult> {
     requireOwnerInput(ownerId, leaseTtlMs);
     for (;;) {
@@ -2471,7 +2738,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           ? { kind: 'missing', key: OWNER_COUNTER_KEY }
           : { kind: 'version', key: OWNER_COUNTER_KEY, expected: counter.value.version }
       ];
-      const result = await this.provider.write(
+      const { result } = await this.isolation.writeLease(
+        token,
         {
           conditions,
           mutations: [
@@ -2488,6 +2756,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
             }
           ]
         },
+        host,
         signal
       );
       if (result.kind === 'conflict') continue;
@@ -2529,17 +2798,19 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   override async renewOwnerLease(
     token: ZLinkLocationOwnerToken,
     leaseTtlMs: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    host?: IsolationHost
   ): Promise<ZLinkOwnerLeaseRenewResult> {
     return this.observeStore('lease_renew', () =>
-      this.renewOwnerLeaseRequest(token, leaseTtlMs, signal)
+      this.renewOwnerLeaseRequest(token, leaseTtlMs, signal, host)
     );
   }
 
   private async renewOwnerLeaseRequest(
     token: ZLinkLocationOwnerToken,
     leaseTtlMs: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    host?: IsolationHost
   ): Promise<ZLinkOwnerLeaseRenewResult> {
     requireOwnerInput(token.ownerId, leaseTtlMs);
     const key = ownerKey(token.ownerId);
@@ -2547,7 +2818,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     if (current.kind === 'missing') return { kind: 'stale' };
     const record = decodeOwnerRecord(current.value.bytes);
     if (BigInt(record.leaseGeneration) !== token.leaseGeneration) return { kind: 'stale' };
-    const result = await this.provider.write(
+    const scan = await this.isolation.writeLease(
+      token,
       {
         conditions: [{ kind: 'version', key, expected: current.value.version }],
         mutations: [
@@ -2559,9 +2831,12 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           }
         ]
       },
+      host,
       signal
     );
+    const { result } = scan;
     if (result.kind === 'conflict') return { kind: 'stale' };
+    if (host !== undefined) this.scheduleIsolationRelease(scan, host);
     return {
       kind: 'renewed',
       leaseExpiresAt: new Date(result.storeNow.getTime() + leaseTtlMs),
@@ -3226,7 +3501,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         continue;
       const key = tryDecodeScannedAuthorityKey(candidate.key);
       if (key === undefined) continue;
-      const record = decodeScannedAuthorityRecord(candidate.key, current.value.bytes);
+      const record = await this.decodeScannedAuthorityRecord(candidate.key, current.value, signal);
       if (record === undefined) continue;
       if (
         record.snapshot.ownerId !== owner.ownerId ||
@@ -3519,7 +3794,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     const key = authorityKey(encodeAuthorityKey('user_spot', spotId).value);
     const read = await this.provider.read(key, signal);
     if (read.kind === 'missing') return { failureKind: ZLinkFrameworkErrorKind.NotFound };
-    const record = decodeAuthorityRecord(key, read.value.bytes);
+    const record = await this.decodeAuthorityRecord(key, read.value, signal);
     const snapshot = record.snapshot;
     if (
       record.aggregate !== undefined ||
@@ -3860,7 +4135,11 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       }
       for (const authority of page.value.items) {
         if (tryDecodeScannedAuthorityKey(authority.key) === undefined) continue;
-        const record = decodeScannedAuthorityRecord(authority.key, authority.value.bytes);
+        const record = await this.decodeScannedAuthorityRecord(
+          authority.key,
+          authority.value,
+          signal
+        );
         if (record === undefined) {
           settled = false;
           continue;
@@ -3976,7 +4255,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         if (current.kind === 'missing') {
           throw new Error('Committed aggregate participant authority is missing.');
         }
-        const record = decodeAuthorityRecord(rowKey, current.value.bytes);
+        const record = await this.decodeAuthorityRecord(rowKey, current.value, signal);
         const payload = projectRelocationAuthorityPayload(entry.authorityPayload, {
           owner: aggregate.targetOwner,
           descriptor: aggregate.targetDescriptor,
@@ -4050,25 +4329,21 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     for (;;) {
       const current = await this.provider.read(key, signal);
       if (current.kind === 'missing') return;
-      const record = decodeJson<AggregateRecord>(current.value.bytes);
+      const record = decodeAggregateRecord(current.value.bytes, fence);
       if (record.state === 'aborted') {
         await this.clearAggregateMarkersByScan(fence, signal);
         return;
       }
       if (record.state !== 'preparing') return;
-      const result = await this.provider.write(
-        {
-          conditions: [{ kind: 'version', key, expected: current.value.version }],
-          mutations: [
-            {
-              kind: 'put',
-              key,
-              bytes: encodeJson({ ...record, state: 'aborted' } satisfies AggregateRecord)
-            }
-          ]
-        },
+      const request = await this.aggregateAbortWrite(
+        fence,
+        key,
+        current.value.version,
+        record,
         signal
       );
+      if (request === undefined) return;
+      const result = await this.provider.write(request, signal);
       if (result.kind === 'applied') {
         await this.clearAggregateMarkersByScan(fence, signal);
         return;
@@ -4094,14 +4369,16 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         cursor = undefined;
         continue;
       }
-      const matching = result.value.items.filter((item) => {
-        if (tryDecodeScannedAuthorityKey(item.key) === undefined) return false;
-        const record = decodeScannedAuthorityRecord(item.key, item.value.bytes);
-        return (
+      const matching: ZLinkStoreScanItem[] = [];
+      for (const item of result.value.items) {
+        if (tryDecodeScannedAuthorityKey(item.key) === undefined) continue;
+        const record = await this.decodeScannedAuthorityRecord(item.key, item.value, signal);
+        if (
           record?.aggregate?.aggregateId === fence.aggregateId.value &&
           record.aggregate.aggregateGeneration === fence.aggregateGeneration
-        );
-      });
+        )
+          matching.push(item);
+      }
       await parallelForEach(matching, LOCATION_STORE_WRITE_CONCURRENCY, async (item) => {
         await this.clearAggregateMarker(fence, item.key, signal);
       });
@@ -4118,7 +4395,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     for (;;) {
       const current = await this.provider.read(key, signal);
       if (current.kind === 'missing') return;
-      const record = decodeScannedAuthorityRecord(key, current.value.bytes);
+      const record = await this.decodeScannedAuthorityRecord(key, current.value, signal);
       if (
         record?.aggregate === undefined ||
         record.aggregate.aggregateId !== fence.aggregateId.value ||
@@ -4433,8 +4710,6 @@ function ownerKey(ownerId: string) {
   return storeKey(opaqueRecordPreimage('owner-lease', requireNoNul(ownerId, 'OwnerId')));
 }
 
-const AUTHORITY_PREIMAGE_PREFIX = `${opaqueRecordPreimage('authority')}\0`;
-
 function authorityScanPrefix(prefix: string): string {
   switch (prefix) {
     case '':
@@ -4446,6 +4721,15 @@ function authorityScanPrefix(prefix: string): string {
     default:
       throw new TypeError(`unsupported authority scan prefix: ${prefix}`);
   }
+}
+
+function authorityGenerationKeys(
+  authority: ZLinkAuthorityKey,
+  counters: readonly AuthorityCounter[]
+) {
+  const { kind, globalId } = decodeAuthorityKey(authority);
+  const identity = `${kind === 'actor' ? 'actor' : 'spot'}\0${globalId}`;
+  return counters.map((counter) => storeKey(`zlink:v12:${counter}\0${identity}`));
 }
 
 function authorityKey(value: string) {
@@ -4848,26 +5132,6 @@ function runtimeState(state: string): ZLinkFrameworkRuntimeState {
   return index as ZLinkFrameworkRuntimeState;
 }
 
-function decodeAuthorityRecord(key: ZLinkStoreKey, bytes: Uint8Array): AuthorityRecord {
-  try {
-    return parseAuthorityRecord(bytes);
-  } catch (error) {
-    throw unreadableAuthorityRecord(key, error);
-  }
-}
-
-function decodeScannedAuthorityRecord(
-  key: ZLinkStoreKey,
-  bytes: Uint8Array
-): AuthorityRecord | undefined {
-  try {
-    return decodeAuthorityRecord(key, bytes);
-  } catch (error) {
-    if (!isAuthorityDataLost(error)) throw error;
-    return undefined;
-  }
-}
-
 function isAuthorityDataLost(error: unknown): error is ZLinkFrameworkException {
   return (
     error instanceof ZLinkFrameworkException && error.kind === ZLinkFrameworkErrorKind.DataLost
@@ -4886,6 +5150,27 @@ function unreadableAuthorityRecord(key: ZLinkStoreKey, cause: unknown): ZLinkFra
 }
 
 function parseAuthorityRecord(bytes: Uint8Array): AuthorityRecord {
+  const record = parseAuthorityEnvelope(bytes);
+  const {
+    payload,
+    allocation: { objectKind }
+  } = record.snapshot;
+  const application = serviceRelocationAuthorityApplicationPayload(payload);
+  const validPayload =
+    objectKind === 'actor'
+      ? decodeActorAuthorityPayload(application) !== undefined
+      : decodeSpotAuthority(application)?.kind === objectKind;
+  if (!validPayload) {
+    throw new TypeError('Location Store authority payload is invalid.');
+  }
+  return record;
+}
+
+// §3.5 allows only independently validated JSON fields to qualify capacity release.
+function parseAuthorityEnvelope(
+  bytes: Uint8Array,
+  intent: 'read' | 'cleanup' = 'read'
+): AuthorityRecord {
   const value = jsonObject(JSON.parse(AUTHORITY_JSON_DECODER.decode(bytes)));
   requireRecordVersion(value, 'authority');
   if ('aggregateFence' in value || 'aggregateParticipantIndex' in value) {
@@ -4906,10 +5191,12 @@ function parseAuthorityRecord(bytes: Uint8Array): AuthorityRecord {
   );
   let pendingCreation: StoredAuthoritySnapshot['pendingCreation'];
   if (pending !== null) {
-    const requestContentReference = authorityRecordText(
-      pending.requestContentReference,
-      'requestContentReference'
-    );
+    // §7 deletes Actor and User Spot request records by reservationId even if their
+    // reference is unreadable. This metadata is never returned to a request reader.
+    const requestContentReference =
+      intent === 'cleanup' && objectKind !== 'instance_spot'
+        ? ''
+        : authorityRecordText(pending.requestContentReference, 'requestContentReference');
     pendingCreation = {
       reservationId: authorityRecordText(pending.reservationId, 'reservationId'),
       requestContentReference,
@@ -4924,14 +5211,6 @@ function parseAuthorityRecord(bytes: Uint8Array): AuthorityRecord {
   const payload = Buffer.from(payloadBase64, 'base64');
   if (payload.toString('base64') !== payloadBase64) {
     throw new TypeError('Location Store authority payload is not canonical base64.');
-  }
-  const application = serviceRelocationAuthorityApplicationPayload(payload);
-  const validPayload =
-    objectKind === 'actor'
-      ? decodeActorAuthorityPayload(application) !== undefined
-      : decodeSpotAuthority(application)?.kind === objectKind;
-  if (!validPayload) {
-    throw new TypeError('Location Store authority payload is invalid.');
   }
   return {
     terminal: value.terminal as AuthorityRecord['terminal'],
@@ -5170,12 +5449,6 @@ function liveTargetDescriptor(
     leaseExpiresAt.getTime() > leaseRead.value.storeNow.getTime()
     ? descriptor
     : undefined;
-}
-
-function conditionFor(key: ZLinkStoreKey, read: ZLinkStoreReadResult): ZLinkStoreCondition {
-  return read.kind === 'missing'
-    ? { kind: 'missing', key }
-    : { kind: 'version', key, expected: read.value.version };
 }
 
 function versionCondition(key: ZLinkStoreKey, read: ZLinkStoreReadResult): ZLinkStoreCondition {

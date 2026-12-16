@@ -413,7 +413,16 @@ void CreationTerminalTest::verify_creation_conditions (bool user_spot)
           std::count_if (conditions.begin (), conditions.end (), [] (const auto &condition) {
               return std::holds_alternative<store_sum_at_most_condition_t> (condition);
           }));
-        EXPECT_EQ (conditions.size (), transition == 0 ? 6u + limited_dimensions : 3u);
+        const auto marker = std::string ("authority-isolation") + '\0'
+                            + (user_spot ? "spot" : "actor") + '\0' + reserve_request.key.global_id;
+        EXPECT_EQ (std::count_if (conditions.begin (), conditions.end (),
+                                  [&] (const auto &condition) {
+                                      const auto *missing =
+                                        std::get_if<store_missing_condition_t> (&condition);
+                                      return missing && missing->key.value == marker;
+                                  }),
+                   1);
+        EXPECT_EQ (conditions.size (), transition == 0 ? 7u + limited_dimensions : 4u);
         const auto request_key = std::string ("creation-request") + '\0' + fence.reservation_id;
         const auto &mutations = provider.creation_writes.front ().mutations;
         const auto missing_request = [&] (const store_condition_t &condition) {

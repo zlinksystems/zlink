@@ -430,6 +430,28 @@ TEST_P (JoinMembershipFailure, StorePreservesCommitFailureKind)
               repository.read_authority (actor_authority_key ("join-actor")).result ().value ());
             EXPECT_EQ ("join-spot",
                        decode_direct_actor_authority_payload (current.payload)->current_spot_id);
+            if (provider_backend) {
+                const auto actor_key =
+                  std::string ("authority") + '\0' + "actor" + '\0' + "join-actor";
+                const store_key_t spot_isolation{std::string ("authority-isolation") + '\0' + "spot"
+                                                 + '\0' + "join-spot"};
+                const bool fenced_membership =
+                  std::ranges::any_of (provider.writes, [&] (const auto &request) {
+                      const bool writes_actor =
+                        std::ranges::any_of (request.mutations, [&] (const auto &mutation) {
+                            const auto *put = std::get_if<store_put_t> (&mutation);
+                            return put && put->key.value == actor_key;
+                        });
+                      const bool guards_spot =
+                        std::ranges::any_of (request.conditions, [&] (const auto &condition) {
+                            const auto *missing =
+                              std::get_if<store_missing_condition_t> (&condition);
+                            return missing && missing->key.value == spot_isolation.value;
+                        });
+                      return writes_actor && guards_spot;
+                  });
+                EXPECT_TRUE (fenced_membership);
+            }
             state->serial_queue->drain ();
             state->channel_runtime->serializers = nullptr;
         } else {

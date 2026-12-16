@@ -606,9 +606,9 @@ for (const backend of ['provider', 'memory'] as const) {
           ? new ZLinkLocationStoreRepository(provider, () => now)
           : new ZLinkInMemoryLocationStore(() => now);
       // The Spot and member-a share one owner lease and the source descriptor.
-      // The batch also fences the target descriptor. Provider uses three active
-      // counter keys, while memory models capacity with one key for the source.
-      const fixedBatchKeys = backend === 'provider' ? 8 : 6;
+      // Provider uses three active counters plus one isolation revision for all members.
+      // The fixed keys include member-a. At 2,040 members the provider batch has 2,048 keys.
+      const fixedBatchKeys = backend === 'provider' ? 9 : 6;
       const batchFits = 2048 - fixedBatchKeys;
       const bulk =
         scenario === 'batchFits' ? batchFits : scenario === 'batchBound' ? batchFits + 1 : 0;
@@ -1007,6 +1007,27 @@ for (const backend of ['provider', 'memory'] as const) {
         if (releasedCapacity.kind !== 'found') throw new Error('member capacity missing');
         assert.equal(Buffer.from(releasedCapacity.value.bytes).toString(), '0');
         return;
+      }
+      if (backend === 'provider' && scenario === 'batchFits') {
+        const write = provider.write.bind(provider);
+        provider.write = async (batch, signal) => {
+          if (
+            batch.mutations.some(
+              (m) => m.kind === 'delete' && m.key.value === 'authority\0actor\0member-a'
+            )
+          ) {
+            assert.equal(members.length, 2040);
+            const keys = new Set(batch.mutations.map((m) => m.key.value));
+            for (const condition of batch.conditions) {
+              if (condition.kind === 'sumAtMost')
+                for (const key of condition.keys) keys.add(key.value);
+              else keys.add(condition.key.value);
+            }
+            assert.ok(keys.has('authority-isolation-revision'));
+            assert.equal(keys.size, 2048);
+          }
+          return write(batch, signal);
+        };
       }
       if (scenario === 'dead' || scenario === 'staleRoute' || scenario === 'batchFits') {
         const recreated = await store.reserve(next);

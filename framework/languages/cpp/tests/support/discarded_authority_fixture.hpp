@@ -31,8 +31,12 @@ class observed_store_t final : public location_store_t
             auto callback = std::exchange (before_write, {});
             co_await callback ();
         }
-        writes.push_back (request);
-        co_return co_await inner.write (std::move (request));
+        const auto committed_request = request;
+        const auto result = co_await inner.write (std::move (request));
+        writes.push_back (committed_request);
+        if (after_write)
+            co_await after_write (committed_request, result);
+        co_return result;
     }
     task_t<store_scan_result_t> scan (store_scan_request_t request) override
     {
@@ -52,6 +56,8 @@ class observed_store_t final : public location_store_t
     std::vector<std::string> scan_prefixes;
     std::size_t scanned_items = 0;
     std::function<task_t<void> ()> before_write;
+    std::function<task_t<void> (const store_write_request_t &, const store_write_result_t &)>
+      after_write;
     bool fail_scan = false;
     bool expire_scan = false;
 };

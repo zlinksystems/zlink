@@ -40,7 +40,10 @@ final class ZLinkProviderCreationDescriptorTest {
         apply(fixture, transition);
         var conditions = fixture.provider.writes.getFirst().conditions();
         boolean reserves = transition.equals("Reserve");
-        assertEquals(reserves ? 7 : 3, conditions.size());
+        var kind = objectKind == ZLinkPlacementObjectKind.ACTOR ? "actor" : "spot";
+        var marker = ZLinkOpaqueRecordKey.of("authority-isolation", kind, "actor");
+        assertTrue(conditions.contains(new ZLinkStoreMissingCondition(marker)));
+        assertEquals(reserves ? 8 : 4, conditions.size());
         assertEquals(
                 reserves ? List.of(reservationLimit(fixture)) : List.of(),
                 conditions.stream()

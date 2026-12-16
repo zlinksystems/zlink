@@ -33,6 +33,7 @@
 #include <string_view>
 #include <utility>
 #include <variant>
+#include <set>
 #include <vector>
 
 namespace zlink::framework::runtime::relocation_completion
@@ -54,6 +55,8 @@ struct authority_key_t
 {
     std::string value;
 };
+
+using isolated_authorities_t = std::shared_ptr<const std::set<std::string>>;
 
 struct object_creation_target_t
 {
@@ -114,6 +117,11 @@ struct pending_object_creation_t
     bool uses_creation_request_record () const
     {
         return request_content_reference == record_reference;
+    }
+
+    bool matches_request (const std::vector<std::byte> &bytes) const
+    {
+        return bytes.size () == request_encoded_size && runtime::sha256 (bytes) == request_sha256;
     }
 
     bool operator== (const pending_object_creation_t &) const = default;
@@ -727,6 +735,8 @@ class location_repository_t
         std::function<bool ()> admit;
         std::function<void (authority_key_t, authority_snapshot_t)> observe;
         std::function<void (authority_key_t, std::optional<std::string>)> observe_route;
+        std::function<task_t<void> (isolated_authorities_t)> isolate;
+        std::chrono::milliseconds renew_interval{};
     };
     void configure_access (std::shared_ptr<const access_t> access)
     {
@@ -740,8 +750,7 @@ class location_repository_t
         if (!pending.uses_creation_request_record ())
             co_return std::nullopt;
         auto bytes = co_await read_creation_request_bytes (pending.reservation_id);
-        if (!bytes || bytes->size () != pending.request_encoded_size
-            || runtime::sha256 (*bytes) != pending.request_sha256)
+        if (!bytes || !pending.matches_request (*bytes))
             co_return std::nullopt;
         co_return std::move (bytes);
     }
@@ -1017,6 +1026,9 @@ class location_repository_t
           result_t<std::optional<std::uint64_t>>::success (std::nullopt));
     }
 
+  protected:
+    std::shared_ptr<const access_t> host_access () const { return std::atomic_load (&_access); }
+
   private:
     virtual task_t<std::optional<std::vector<std::byte>>>
     read_creation_request_bytes (std::string reservation_id) = 0;
@@ -1056,6 +1068,25 @@ class location_repository_t
                              .try_emplace (std::pair{owner.owner_id, owner.lease_generation}, now)
                              .first;
         return reclaim_delay_elapsed (now - first->second);
+    }
+
+    using holder_set_t = std::set<std::pair<std::string, std::int64_t>>;
+    // Remember only tokens actually seen without an ACK. A later empty lease scan
+    // cannot erase their obligation to pass the invalid-owner wait in §6.1.
+    holder_set_t pending_isolation_holders (const std::string &generation,
+                                            const holder_set_t &missing)
+    {
+        const std::lock_guard lock (_reclaim_mutex);
+        auto &pending = _unacknowledged[generation];
+        pending.insert (missing.begin (), missing.end ());
+        return pending;
+    }
+
+    void retire_isolation_holders (const std::set<std::string> &active)
+    {
+        const std::lock_guard lock (_reclaim_mutex);
+        std::erase_if (_unacknowledged,
+                       [&] (const auto &item) { return !active.contains (item.first); });
     }
 
     // Fixed RID claims retain the descriptor-scoped observation.
@@ -1140,6 +1171,7 @@ class location_repository_t
     };
     std::mutex _reclaim_mutex;
     std::map<std::string, reclaim_observation_t> _reclaim_observations;
+    std::map<std::string, holder_set_t> _unacknowledged;
     std::map<std::pair<std::string, std::int64_t>, std::chrono::steady_clock::time_point>
       _authority_reclaim_observations;
     std::uint64_t _reclaim_sequence = 0;

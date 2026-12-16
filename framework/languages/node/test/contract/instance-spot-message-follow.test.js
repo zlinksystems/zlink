@@ -401,7 +401,7 @@ function committedInstanceSendScenario(scenario) {
         throw new AggregateError(errors, 'Instance Spot scenario cleanup failed.');
     });
 
-    async function start(rid, peer) {
+    async function start(rid) {
       const builder = nest
         .zlinkFramework()
         .addLocationStore(locationStore)
@@ -410,7 +410,6 @@ function committedInstanceSendScenario(scenario) {
       builder.configureLocations().pollingIntervalMs(20).ownerLeaseFencingMarginMs(1);
       const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0').routingId(rid);
       route.channel(mesh).server();
-      if (peer !== undefined) route.peerConnections().connect(peer.rid, peer.descriptor.endpoint);
       class App {}
       class Room {}
       class NoticeHandler {
@@ -462,7 +461,7 @@ function committedInstanceSendScenario(scenario) {
         const descriptor = (await query.listMeshNodeDescriptors(mesh)).items.find(
           (item) => String(item.rid) === rid && item.state === 1
         );
-        if (descriptor !== undefined) return { app, host, node, rid, descriptor };
+        if (descriptor !== undefined) return { app, host, node, rid };
         await delay(10, undefined, { signal: t.signal });
       }
       t.signal.throwIfAborted();
@@ -507,9 +506,9 @@ function committedInstanceSendScenario(scenario) {
     const runtime = previous.host.serviceRelocation;
     const oldRoute = snapshotRoute(await runtime.options.locationStore().readAuthority(key));
     assert.equal(oldRoute.targetNodeRid, previous.rid);
-    const current = await start('target', previous);
+    const current = await start('target');
     const callerPeer = direct ? current : previous;
-    const caller = await start(callerRid, callerPeer);
+    const caller = await start(callerRid);
     let nextRoute;
     if (holdConfirmation) {
       const nextSpotId = 'next-room';

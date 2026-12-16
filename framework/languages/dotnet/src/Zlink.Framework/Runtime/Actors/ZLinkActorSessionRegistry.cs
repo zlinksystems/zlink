@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Spots;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
@@ -15,6 +16,8 @@ internal sealed class ZLinkActorSessionRegistry(
 )
 {
     private readonly ZLinkStateLane _lane = lane ?? new();
+    private readonly ZLinkLocationRuntime? _locations =
+        services?.GetService<ZLinkLocationRuntime>();
     private readonly Dictionary<ZLinkActorId, ZLinkActorRuntimeState> _states = [];
     private readonly Dictionary<
         SourceMembershipKey,
@@ -305,6 +308,7 @@ internal sealed class ZLinkActorSessionRegistry(
     internal ValueTask<ZLinkActorRuntimeState> GetOrCreateAsync(ZLinkActorId actorId) =>
         _lane.RunAsync(() =>
         {
+            _locations?.EnsureAuthorityAvailable(ZLinkAuthorityKeyKind.Actor, actorId.Value);
             if (_states.TryGetValue(actorId, out var existing))
                 return existing;
 

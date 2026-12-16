@@ -57,18 +57,8 @@ internal sealed partial class ZLinkProviderLocationRepository
     )
     {
         var batch = new ZLinkStoreWriteRequest(conditions, mutations);
-        if (hasReplyRows)
-        {
-            var conditionKeys = conditions.SelectMany(ZLinkStoreBatchKeys.ForCondition).ToArray();
-            var mutationKeys = mutations.Select(ZLinkStoreBatchKeys.ForMutation).ToArray();
-            if (
-                conditionKeys.Union(mutationKeys).Count()
-                    > ZLinkLocationStoreLimits.MaximumUniqueKeys
-                || ZLinkStoreBatchKeys.EncodedBytes(batch, conditionKeys, mutationKeys)
-                    > ZLinkLocationStoreLimits.MaximumEncodedBatchBytes
-            )
-                throw new ZLinkRelocationReplyBatchLimitException();
-        }
+        if (hasReplyRows && !FitsProviderBatch(batch))
+            throw new ZLinkRelocationReplyBatchLimitException();
         return _provider.WriteAsync(batch, cancellationToken);
     }
 

@@ -95,6 +95,8 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
             co_return aggregate_prepare_conflict_t{};
         store_write_request_t claim{{missing_condition (key)},
                                     {store_put_t{key, to_bytes (preparing.dump ()), std::nullopt}}};
+        if (!(co_await guard_authorities (claim, request.participants)))
+            co_return aggregate_prepare_conflict_t{};
         (void) co_await write_async (std::move (claim));
         current = co_await _store.read (key);
     }
@@ -219,6 +221,8 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
                 co_return aggregate_prepare_conflict_t{};
             publish.conditions.push_back (*attempt);
         }
+        if (!(co_await guard_authorities (publish, request.participants)))
+            co_return aggregate_prepare_conflict_t{};
         capacity.append_to (publish);
         if (std::holds_alternative<store_write_applied_t> (
               co_await write_async (std::move (publish))))
@@ -258,7 +262,10 @@ provider_location_repository_t::aggregate_attempt_condition (const aggregate_fen
     const auto *row = std::get_if<store_found_t> (&read);
     if (!row)
         co_return std::nullopt;
-    const auto snapshot = decode_authority_row (key, *row).second;
+    const auto decoded = co_await checked_authority_row (key, *row);
+    if (!decoded)
+        co_return std::nullopt;
+    const auto &snapshot = decoded->second;
     if (!authority_aggregate_codec::holds_aggregate_attempt (
           snapshot, aggregate_inventory::uuid (fence.aggregate_id), attempt.generation, target,
           committed))
@@ -313,6 +320,8 @@ provider_location_repository_t::commit_aggregate (aggregate_fence_t fence,
           {store_put_t{key, to_bytes (record.dump ()), std::nullopt}}};
         if (attempt)
             commit.conditions.push_back (*attempt);
+        if (!(co_await guard_authorities (commit, *participants)))
+            co_return aggregate_commit_result_t::stale;
         for (std::size_t index = 0; index != participants->size (); ++index) {
             const auto &participant = (*participants)[index];
             const auto authority_key = key_authority (participant.key.value);
@@ -320,7 +329,10 @@ provider_location_repository_t::commit_aggregate (aggregate_fence_t fence,
             const auto *row = std::get_if<store_found_t> (&read);
             if (!row)
                 co_return aggregate_commit_result_t::stale;
-            const auto snapshot = decode_authority_row (authority_key, *row).second;
+            const auto decoded = co_await checked_authority_row (authority_key, *row);
+            if (!decoded)
+                co_return aggregate_commit_result_t::stale;
+            const auto &snapshot = decoded->second;
             if (!snapshot.aggregate
                 || !matches_aggregate_marker (snapshot.aggregate->encoded, fence,
                                               aggregate_inventory::entry (participant, index)))
@@ -377,6 +389,8 @@ provider_location_repository_t::abort_aggregate (aggregate_fence_t fence,
             co_return aggregate_abort_result_t::stale;
         abort.conditions.push_back (*attempt);
     }
+    if (!(co_await guard_authorities (abort, {}, &record)))
+        co_return aggregate_abort_result_t::stale;
     append_aggregate_abort (abort,
                             stored_aggregate_t{key, found->value.version, std::move (record)});
     co_return std::holds_alternative<store_write_applied_t> (

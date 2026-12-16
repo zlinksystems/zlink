@@ -39,6 +39,7 @@
 // provider_location_repository.hpp (below) are the real production writer
 // driven by the finding-3 block near the end of main(); unlike the headers
 // above, that does pull in zlink::framework (see the CMakeLists.txt target).
+#include "../support/provider_location_repository_test_access.hpp"
 #include "runtime/locations/base64.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
@@ -490,6 +491,97 @@ int main ()
                             [] (std::uint8_t left, std::byte right) {
                                 return left == std::to_integer<std::uint8_t> (right);
                             }));
+    }
+
+    // Drive both marker variants through the production ACK path. The marker
+    // and revision bytes come from the shared wire golden; the resulting key
+    // and ACK bytes must match the same fixture after a real lease renewal.
+    {
+        using namespace zlink::framework;
+        using namespace zlink::framework::runtime;
+        const auto &vectors = root.at ("valueVectors").at ("genericOpaqueRecord");
+        const auto value_vector = [&] (std::string_view name) -> const nlohmann::json & {
+            const auto found = std::find_if (vectors.begin (), vectors.end (), [&] (const auto &v) {
+                return v.at ("name").template get<std::string> () == name;
+            });
+            assert (found != vectors.end ());
+            return *found;
+        };
+        const auto key_preimage = [&] (std::string_view record) {
+            const auto found = std::find_if (
+              key_derivations.begin (), key_derivations.end (), [&] (const auto &key) {
+                  return key.at ("record").template get<std::string> () == record;
+              });
+            assert (found != key_derivations.end ());
+            const auto raw = from_hex (found->at ("preimageHex").get<std::string> ());
+            return std::string (reinterpret_cast<const char *> (raw.data ()), raw.size ());
+        };
+        const auto fixture_bytes = [] (const nlohmann::json &vector) {
+            const auto raw = from_hex (vector.at ("jsonBytesHex").get<std::string> ());
+            std::vector<std::byte> bytes;
+            bytes.reserve (raw.size ());
+            for (const auto byte : raw)
+                bytes.push_back (static_cast<std::byte> (byte));
+            return bytes;
+        };
+        const auto &revision_vector = value_vector ("authorityIsolationRevision");
+        const auto &ack_vector = value_vector ("authorityIsolationAck");
+        for (const auto marker_name :
+             {"authorityIsolationMarker-pending", "authorityIsolationMarker-confirmed"}) {
+            in_memory_location_store_t store;
+            provider_location_repository_t repository (store);
+            const store_key_t owner_counter{"zlink:v11:owner-counter"};
+            const auto counter_write =
+              store
+                .write ({{store_missing_condition_t{owner_counter}},
+                         {store_put_t{owner_counter, bytes ("5"), std::nullopt}}})
+                .result ()
+                .value ();
+            assert (std::holds_alternative<store_write_applied_t> (counter_write));
+            const auto claimed = repository.claim_owner_lease ("owner-a", std::chrono::seconds (30))
+                                   .result ()
+                                   .value ();
+            const auto *token = std::get_if<owner_lease_claimed_t> (&claimed);
+            assert (token != nullptr && token->token.lease_generation == 5);
+
+            const store_key_t revision_key{key_preimage ("authority-isolation-revision")};
+            const store_key_t marker_key{key_preimage ("authority-isolation")};
+            const auto marker_write =
+              store
+                .write (
+                  {{store_missing_condition_t{revision_key}, store_missing_condition_t{marker_key}},
+                   {store_put_t{revision_key, fixture_bytes (revision_vector), std::nullopt},
+                    store_put_t{marker_key, fixture_bytes (value_vector (marker_name)),
+                                std::nullopt}}})
+                .result ()
+                .value ();
+            assert (std::holds_alternative<store_write_applied_t> (marker_write));
+
+            const auto isolation_scan =
+              provider_location_repository_test_access_t::scan_isolation (repository)
+                .result ()
+                .value ();
+            const auto *revision_condition =
+              std::get_if<store_version_condition_t> (&isolation_scan.first);
+            assert (revision_condition != nullptr
+                    && revision_condition->key.value == revision_key.value);
+            assert (isolation_scan.second.size () == 1
+                    && isolation_scan.second.front ().key.value == marker_key.value
+                    && isolation_scan.second.front ().value.bytes
+                         == fixture_bytes (value_vector (marker_name)));
+
+            const auto renewed =
+              repository.renew_owner_lease (token->token, std::chrono::seconds (30))
+                .result ()
+                .value ();
+            assert (std::holds_alternative<owner_lease_renewed_t> (renewed));
+            const store_key_t ack_key{key_preimage ("authority-isolation-ack")};
+            const auto ack = store.read (ack_key).result ().value ();
+            const auto *found = std::get_if<store_found_t> (&ack);
+            assert (found != nullptr);
+            assert (found->value.bytes == fixture_bytes (ack_vector));
+            provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
+        }
     }
 
     // Checklist C-4d: extend the finding-3 pattern above to the mesh
