@@ -62,7 +62,7 @@ class PerfMultiStreamTest {
 
     @ParameterizedTest
     @ValueSource(ints = {1, 2, 4})
-    void fifoStopsAtTargetAndResumesAfterRealWritableWithoutLossOrDuplicates(int target)
+    void firstBlockedPacketStopsReadsAndResumesWithoutLossOrDuplicates(int extraRecords)
             throws Exception {
         try (var context = Zlink.createContext();
              var server = context.createStreamSocket();
@@ -87,55 +87,53 @@ class PerfMultiStreamTest {
 
                 // Synthetic ingress provides enough records to exercise HWM
                 // even with the TCP peer withholding reads.
-                int recordCount = PRESSURE_RECORDS;
+                int recordCount = PRESSURE_RECORDS + extraRecords;
                 int bodySize = PRESSURE_BODY_SIZE;
                 int[] pulled = {0};
                 int[] firstPressure = {-1};
                 int[] submissions = {0};
-                try (var dispatcher = new PerfMultiStream.EchoDispatcher(target,
+                var dispatcher = new PerfMultiStream.EchoDispatcher(
                         new AtomicBoolean(), () -> {
                             if (pulled[0] == recordCount) {
                                 return null;
                             }
                             byte[] body = ByteBuffer.allocate(bodySize).putInt(pulled[0]++).array();
-                            return new PerfMultiStream.PendingEcho(route,
-                                Message.from(frame(new byte[0], body)));
-                        }, echo -> {
-                            int sequence = submissions[0]++;
-                            var submission = server.send(echo.routingId()).message(echo.frame()).submit();
-                            if (submission.result() == SubmitResult.BACKPRESSURED
-                                    && firstPressure[0] < 0) {
-                                firstPressure[0] = sequence;
+                            try (var packet = Message.from(frame(new byte[0], body))) {
+                                int sequence = submissions[0]++;
+                                var submission = server.send(route).message(packet).submit();
+                                if (submission.result() == SubmitResult.BACKPRESSURED
+                                        && firstPressure[0] < 0) {
+                                    firstPressure[0] = sequence;
+                                }
+                                return submission;
                             }
-                            return submission;
-                        })) {
-                    dispatcher.drainReady();
-                    assertTrue(firstPressure[0] >= 0, "native STREAM never backpressured");
-                    assertFalse(dispatcher.hasRoom());
-                    assertEquals(firstPressure[0] + target, pulled[0]);
-                    dispatcher.drainReady();
-                    assertEquals(firstPressure[0] + target, pulled[0]);
-                    assertEquals(firstPressure[0] + 1, submissions[0]);
+                        });
+                dispatcher.drainReady();
+                assertTrue(firstPressure[0] >= 0, "native STREAM never backpressured");
+                assertFalse(dispatcher.hasRoom());
+                assertEquals(firstPressure[0] + 1, pulled[0]);
+                dispatcher.drainReady();
+                assertEquals(firstPressure[0] + 1, pulled[0]);
+                assertEquals(firstPressure[0] + 1, submissions[0]);
 
-                    CompletableFuture<Void> wire = CompletableFuture.runAsync(() ->
-                        verifySequence(peer, recordCount, bodySize));
-                    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS);
-                    while (!wire.isDone()) {
-                        assertTrue(System.nanoTime() < deadline, "FIFO did not resume");
-                        poller.poll(NO_DATA_MS);
-                        dispatcher.submitQueued();
-                        dispatcher.drainReady();
-                    }
-                    assertEquals(recordCount, pulled[0]);
-                    assertEquals(recordCount, submissions[0]);
-                    wire.get(TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                CompletableFuture<Void> wire = CompletableFuture.runAsync(() ->
+                    verifySequence(peer, recordCount, bodySize));
+                long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS);
+                while (!wire.isDone()) {
+                    assertTrue(System.nanoTime() < deadline, "echo did not resume");
+                    poller.poll(NO_DATA_MS);
+                    dispatcher.finishAdmission();
+                    dispatcher.drainReady();
                 }
+                assertEquals(recordCount, pulled[0]);
+                assertEquals(recordCount, submissions[0]);
+                wire.get(TIMEOUT_MS, TimeUnit.MILLISECONDS);
             }
         }
     }
 
     @Test
-    void disconnectedPendingRouteReleasesFifoAndOtherRouteKeepsEchoing() throws Exception {
+    void disconnectedPendingRouteReleasesAdmissionAndOtherRouteKeepsEchoing() throws Exception {
         try (var context = Zlink.createContext();
              var server = context.createStreamSocket();
              var blocked = new Socket();
@@ -164,13 +162,18 @@ class PerfMultiStreamTest {
 
                 byte[] pressureFrame = frame(new byte[0], new byte[PRESSURE_BODY_SIZE]);
                 byte[] healthyFrame = frame(new byte[] {2}, new byte[] {3, 4});
-                var ingress = new ArrayDeque<PerfMultiStream.PendingEcho>();
+                record Ingress(systems.zlink.contracts.core.RoutingId routingId, Message frame) {}
+                var ingress = new ArrayDeque<Ingress>();
                 var pending = new ArrayList<CompletableFuture<Void>>();
                 var immediateFailures = new ArrayList<ZlinkSubmitException>();
-                try (var dispatcher = new PerfMultiStream.EchoDispatcher(CLIENTS,
-                        new AtomicBoolean(), ingress::pollFirst, echo -> {
-                            try {
-                                var submission = server.send(echo.routingId()).message(echo.frame()).submit();
+                var dispatcher = new PerfMultiStream.EchoDispatcher(
+                        new AtomicBoolean(), () -> {
+                            var echo = ingress.pollFirst();
+                            if (echo == null) {
+                                return null;
+                            }
+                            try (var packet = echo.frame()) {
+                                var submission = server.send(echo.routingId()).message(packet).submit();
                                 if (submission.result() == SubmitResult.BACKPRESSURED) {
                                     pending.add(submission.admitted().toCompletableFuture());
                                 }
@@ -179,55 +182,55 @@ class PerfMultiStreamTest {
                                 immediateFailures.add(failure);
                                 throw failure;
                             }
-                        })) {
-                    for (int sent = 0; sent < PRESSURE_RECORDS && pending.isEmpty(); sent++) {
-                        ingress.addLast(new PerfMultiStream.PendingEcho(staleRoute,
-                            Message.from(pressureFrame)));
-                        dispatcher.drainReady();
-                    }
-                    assertEquals(1, pending.size(), "native STREAM never backpressured");
-                    var admission = pending.getFirst();
-                    assertFalse(admission.isDone());
-                    ingress.addLast(new PerfMultiStream.PendingEcho(staleRoute,
+                        });
+                for (int sent = 0; sent < PRESSURE_RECORDS && pending.isEmpty(); sent++) {
+                    ingress.addLast(new Ingress(staleRoute,
                         Message.from(pressureFrame)));
                     dispatcher.drainReady();
-                    assertFalse(dispatcher.hasRoom());
-                    assertFalse(admission.isDone());
-
-                    // Wait for the server to observe the disconnect before driving admission.
-                    blocked.setSoLinger(true, 0);
-                    blocked.close();
-                    assertEquals(1, monitorPoller.wait(new PollEvents(1),
-                        Duration.ofMillis(TIMEOUT_MS)));
-                    assertEquals(MonitorEventType.DISCONNECTED,
-                        monitor.recv(RecvFlags.DONT_WAIT).event());
-                    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS);
-                    while (!admission.isDone()) {
-                        long remaining = deadline - System.nanoTime();
-                        assertTrue(remaining > 0, "disconnect did not settle admission");
-                        poller.poll((int) Math.max(1, TimeUnit.NANOSECONDS.toMillis(remaining)));
-                    }
-                    var terminal = assertThrows(CompletionException.class, admission::join);
-                    var error = assertInstanceOf(ZlinkSubmitException.class, terminal.getCause());
-                    assertDisconnected(error);
-
-                    // The second queued packet hits the same route after it has closed.
-                    dispatcher.submitQueued();
-                    assertEquals(1, immediateFailures.size());
-                    assertDisconnected(immediateFailures.getFirst());
-                    assertTrue(dispatcher.hasRoom());
-
-                    poller.setEvents(0, PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION);
-                    healthy.getOutputStream().write(healthyFrame);
-                    assertEquals(1, poller.poll(TIMEOUT_MS));
-                    assertTrue(poller.readyHasEventAt(0, PollEventFlags.POLLIN));
-                    assertTrue(server.recvPacket(received, RecvFlags.DONT_WAIT));
-                    var healthyRoute = received.routingId().orElseThrow();
-                    ingress.addLast(new PerfMultiStream.PendingEcho(healthyRoute,
-                        Message.from(healthyFrame)));
-                    dispatcher.drainReady();
-                    assertEcho(healthy, healthyFrame);
                 }
+                assertEquals(1, pending.size(), "native STREAM never backpressured");
+                var admission = pending.getFirst();
+                assertFalse(admission.isDone());
+                ingress.addLast(new Ingress(staleRoute,
+                    Message.from(pressureFrame)));
+                dispatcher.drainReady();
+                assertFalse(dispatcher.hasRoom());
+                assertFalse(admission.isDone());
+
+                // Wait for the server to observe the disconnect before driving admission.
+                blocked.setSoLinger(true, 0);
+                blocked.close();
+                assertEquals(1, monitorPoller.wait(new PollEvents(1),
+                    Duration.ofMillis(TIMEOUT_MS)));
+                assertEquals(MonitorEventType.DISCONNECTED,
+                    monitor.recv(RecvFlags.DONT_WAIT).event());
+                long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS);
+                while (!admission.isDone()) {
+                    long remaining = deadline - System.nanoTime();
+                    assertTrue(remaining > 0, "disconnect did not settle admission");
+                    poller.poll((int) Math.max(1, TimeUnit.NANOSECONDS.toMillis(remaining)));
+                }
+                var terminal = assertThrows(CompletionException.class, admission::join);
+                var error = assertInstanceOf(ZlinkSubmitException.class, terminal.getCause());
+                assertDisconnected(error);
+
+                // The second queued packet hits the same route after it has closed.
+                dispatcher.finishAdmission();
+                dispatcher.drainReady();
+                assertEquals(1, immediateFailures.size());
+                assertDisconnected(immediateFailures.getFirst());
+                assertTrue(dispatcher.hasRoom());
+
+                poller.setEvents(0, PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION);
+                healthy.getOutputStream().write(healthyFrame);
+                assertEquals(1, poller.poll(TIMEOUT_MS));
+                assertTrue(poller.readyHasEventAt(0, PollEventFlags.POLLIN));
+                assertTrue(server.recvPacket(received, RecvFlags.DONT_WAIT));
+                var healthyRoute = received.routingId().orElseThrow();
+                ingress.addLast(new Ingress(healthyRoute,
+                    Message.from(healthyFrame)));
+                dispatcher.drainReady();
+                assertEcho(healthy, healthyFrame);
             }
         }
     }

@@ -51,10 +51,11 @@ fi
 source "${REPO_DIR}/bindings/tools/local_core_runtime.sh"
 source "${ROOT_DIR}/require_java25.sh"
 JAVA_BINDINGS_DIR="$(cd "${ROOT_DIR}/.." && pwd)"
-STREAM_CLIENT="${REPO_DIR}/bindings/c/build/perf/perf_stream_client"
-STREAM_CLIENT_DIR="${REPO_DIR}/bindings/c/perf/common/streamclient"
-STREAM_CLIENT_FALLBACK="${STREAM_CLIENT_DIR}/build/perf_stream_client"
 CORE_BUILD_DIR="${REPO_DIR}/bindings/c/build"
+if [[ "${ZLINK_CORE_RELEASE_MODE}" -eq 1 ]]; then
+  CORE_BUILD_DIR+="-release-${ZLINK_CORE_VERSION}"
+fi
+STREAM_CLIENT="${CORE_BUILD_DIR}/perf/perf_stream_client"
 VERSION_FILE="${REPO_DIR}/VERSION"
 CORE_VERSION="$(awk -F= '/^LIBZLINK_VERSION=/{print $2}' "${VERSION_FILE}")"
 CORE_RUNTIME="${ZLINK_LOCAL_CORE_RUNTIME}"
@@ -118,7 +119,7 @@ DISABLE_RESOURCE_METRICS="${PERF_DISABLE_RESOURCE_METRICS:-0}"
 TIMEOUT_SECONDS="${PERF_MULTI_TIMEOUT_SECONDS:-${PERF_TIMEOUT_SECONDS:-${TIMEOUT:-auto}}}"
 SERVICE_CLIENTS="${PERF_MULTI_SERVICE_CLIENTS:-${PERF_SERVICE_CLIENTS:-auto}}"
 LAT_TIMEOUT_MS="${PERF_MULTI_LAT_TIMEOUT_MS:-5000}"
-STREAM_NON_TCP_CLIENTS_MAX="${PERF_STREAM_NON_TCP_CLIENTS_MAX:-${PERF_MULTI_STREAM_NON_TCP_CLIENTS_MAX:-10000}}"
+
 
 usage() {
   cat <<'USAGE'
@@ -359,20 +360,6 @@ default_clients_for_pattern() {
   fi
 }
 
-effective_clients_for_transport() {
-  local pattern="${1:-}"
-  local transport="${2:-}"
-  local requested="${3:-}"
-  if [[ "${pattern}" == "STREAM" && "${transport}" != "tcp" \
-        && "${requested}" =~ ^[0-9]+$ \
-        && "${STREAM_NON_TCP_CLIENTS_MAX}" =~ ^[0-9]+$ \
-        && "${requested}" -gt "${STREAM_NON_TCP_CLIENTS_MAX}" ]]; then
-    printf '%s' "${STREAM_NON_TCP_CLIENTS_MAX}"
-  else
-    printf '%s' "${requested}"
-  fi
-}
-
 pick_endpoint() {
   local transport="$1"
   local token="$2"
@@ -574,41 +561,19 @@ ensure_multi_runner() {
 }
 
 ensure_core_stream_client() {
-  if [[ "${REUSE_BUILD}" -eq 1 ]]; then
-    if [[ -x "${STREAM_CLIENT}" ]]; then
-      return
+  if [[ "${REUSE_BUILD}" -eq 0 ]]; then
+    local core_dir="${REPO_DIR}/core/build"
+    if [[ "${ZLINK_CORE_RELEASE_MODE}" -eq 1 ]]; then
+      core_dir="${ZLINK_CORE_PACKAGE_PREFIX}"
     fi
-    if [[ -x "${STREAM_CLIENT_FALLBACK}" ]]; then
-      STREAM_CLIENT="${STREAM_CLIENT_FALLBACK}"
-      return
-    fi
-    if [[ ! -x "${STREAM_CLIENT}" ]]; then
-      echo "shared stream client not found for --reuse-build: ${STREAM_CLIENT}" >&2
-      exit 1
-    fi
-    return
+    cmake -S "${REPO_DIR}/bindings/c" -B "${CORE_BUILD_DIR}" \
+      -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=OFF -DZLINK_C_BUILD_BENCHMARKS=ON \
+      -DZLINK_C_CORE_BUILD_DIR="${core_dir}" >/dev/null
+    cmake --build "${CORE_BUILD_DIR}" --target perf_stream_client >/dev/null
   fi
-
-  if [[ -x "${STREAM_CLIENT}" ]]; then
-    return
-  fi
-  if [[ -x "${STREAM_CLIENT_FALLBACK}" ]]; then
-    STREAM_CLIENT="${STREAM_CLIENT_FALLBACK}"
-    return
-  fi
-  if bash "${STREAM_CLIENT_DIR}/build.sh" >/dev/null 2>&1 \
-    && [[ -x "${STREAM_CLIENT_FALLBACK}" ]]; then
-    STREAM_CLIENT="${STREAM_CLIENT_FALLBACK}"
-    return
-  fi
-
-  cmake -S "${REPO_DIR}/bindings/c/perf" -B "${CORE_BUILD_DIR}" \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DENABLE_LTO=OFF \
-    -DZLINK_CXX_STANDARD=17 >/dev/null
-  cmake --build "${CORE_BUILD_DIR}" --target perf_stream_client >/dev/null
-  if [[ ! -x "${STREAM_CLIENT}" && -x "${CORE_BUILD_DIR}/perf_stream_client" ]]; then
-    STREAM_CLIENT="${CORE_BUILD_DIR}/perf_stream_client"
+  if [[ ! -x "${STREAM_CLIENT}" ]]; then
+    echo "shared stream client not found: ${STREAM_CLIENT}" >&2
+    exit 1
   fi
 }
 
@@ -1077,11 +1042,10 @@ run_stream_case() {
   fi
 
   local stream_clients="${pattern_clients}"
-  local stream_completion_wait_ms="${PERF_MULTI_STREAM_COMPLETION_WAIT_MS:-${PERF_STREAM_COMPLETION_WAIT_MS:-${SERVER_SHUTDOWN_TIMEOUT_MS}}}"
   "${stream_client_prefix[@]}" "${STREAM_CLIENT}" --transport "${transport}" --pattern STREAM \
     --sizes "${size}" --runs 1 --duration "${DURATION}" \
     --ccu "${stream_clients}" --io-threads "${pattern_client_io_threads}" \
-    --completion-wait-ms "${stream_completion_wait_ms}" \
+    --completion-wait-ms 500 \
     --send-stop-token 0 --start-gate 1 --endpoint "${endpoint}" \
     <"${client_fifo}" >"${client_log}" 2>&1 &
   local client_pid=$!
@@ -1479,12 +1443,17 @@ for pattern_index in "${!patterns[@]}"; do
   fi
   pattern="${patterns[pattern_index]}"
   bare_pattern="${pattern}"
-  requested_pattern_clients="$(default_clients_for_pattern "${pattern}")"
-  pattern_clients="${requested_pattern_clients}"
+  pattern_clients="$(default_clients_for_pattern "${pattern}")"
   pattern_msg_sizes="$(default_msg_sizes_for_pattern "${pattern}")"
   pattern_default_io_threads="${PERF_MULTI_DEFAULT_IO_THREADS:-${PERF_DEFAULT_IO_THREADS:-4}}"
-  pattern_server_io_threads="${SERVER_IO_THREADS:-${COMMON_IO_THREADS:-${pattern_default_io_threads}}}"
-  pattern_client_io_threads="${CLIENT_IO_THREADS:-${COMMON_IO_THREADS:-${pattern_default_io_threads}}}"
+  pattern_server_io_threads="${SERVER_IO_THREADS:-${PERF_SERVER_IO_THREADS:-}}"
+  pattern_client_io_threads="${CLIENT_IO_THREADS:-${PERF_CLIENT_IO_THREADS:-}}"
+  if [[ "${pattern}" == "STREAM" ]]; then
+    pattern_server_io_threads="${pattern_server_io_threads:-${PERF_MULTI_STREAM_SERVER_IO_THREADS:-${PERF_STREAM_SERVER_IO_THREADS:-}}}"
+    pattern_client_io_threads="${pattern_client_io_threads:-${PERF_MULTI_STREAM_CLIENT_IO_THREADS:-${PERF_STREAM_CLIENT_IO_THREADS:-}}}"
+  fi
+  pattern_server_io_threads="${pattern_server_io_threads:-${COMMON_IO_THREADS:-${pattern_default_io_threads}}}"
+  pattern_client_io_threads="${pattern_client_io_threads:-${COMMON_IO_THREADS:-${pattern_default_io_threads}}}"
   IFS=',' read -r -a msg_sizes <<< "$(trim_csv "${pattern_msg_sizes}")"
   printf '%s\t%s\t%s\n' "${pattern}" \
     "$(IFS=,; echo "${transports[*]}")" "${pattern_msg_sizes}" >> "${tmp_plan}"
@@ -1494,11 +1463,6 @@ for pattern_index in "${!patterns[@]}"; do
       break
     fi
     transport="${transports[transport_index]}"
-    # Resolve the cap once for both roles. --clients is the Java server's
-    # exact CONNECTION_READY target and --ccu is the shared STREAM client's
-    # connection count.
-    pattern_clients="$(effective_clients_for_transport \
-      "${pattern}" "${transport}" "${requested_pattern_clients}")"
     echo "    Testing ${transport} | ${pattern_msg_sizes}:"
     printf '    Testing %s | %s:\n' "${transport}" "${pattern_msg_sizes}" >> "${tmp_progress}"
     print_table_header "      "
@@ -1598,7 +1562,7 @@ ZLINK_PERF_REPO_DIR="${REPO_DIR}" python3 - "${ROOT_DIR}/report_common.py" "${tm
   "${SERVER_READY_TIMEOUT_MS}" "${SERVER_SHUTDOWN_TIMEOUT_MS}" "${STREAM_DRAIN_TIMEOUT_MS}" \
   "${SERVER_BIND_PORT}" \
   "${TRANSPORT_TRANSITION_MS}" "${PATTERN_TRANSITION_MS}" "${LAT_TIMEOUT_MS}" \
-  "${STREAM_NON_TCP_CLIENTS_MAX}" "${DISABLE_RESOURCE_METRICS}" "${TIMEOUT_SECONDS}" \
+  "${DISABLE_RESOURCE_METRICS}" "${TIMEOUT_SECONDS}" \
   "${DEFAULT_CLIENTS}" "${STREAM_DEFAULT_CLIENTS}" "${RESULTS_TAG}" \
   "${expected_result_lines}" "${actual_result_lines}" \
   "${PERF_FAIL_FAST:-0}" "${ZLINK_CORE_SOURCE}" "${CORE_VERSION}" \
@@ -1621,7 +1585,7 @@ from pathlib import Path
     rcvtimeo_ms, connect_concurrency, connect_ready_timeout_ms, monitor_hwm,
     server_ready_timeout_ms, server_shutdown_timeout_ms, stream_drain_timeout_ms, server_bind_port,
     transport_transition_ms, pattern_transition_ms, lat_timeout_ms,
-    stream_non_tcp_clients_max, disable_resource_metrics, timeout_seconds,
+    disable_resource_metrics, timeout_seconds,
     default_clients, default_stream_clients, results_tag,
     expected_result_lines, actual_result_lines, fail_fast,
     core_source, core_version, core_runtime,
@@ -1956,7 +1920,7 @@ def emit_options(label):
     emit(f"- transport_transition_ms: {transport_transition_ms}")
     emit(f"- pattern_transition_ms: {pattern_transition_ms}")
     emit(f"- lat_timeout_ms: {lat_timeout_ms}")
-    emit(f"- stream_non_tcp_clients_max: {stream_non_tcp_clients_max}")
+
     emit(f"- disable_resource_metrics: {disable_resource_metrics}")
     emit(f"- timeout_seconds: {timeout_seconds}")
 
