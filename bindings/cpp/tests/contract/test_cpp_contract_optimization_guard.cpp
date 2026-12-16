@@ -160,7 +160,7 @@ int main ()
     const std::size_t blocking_terminal = request_reply.find (
       "request_submit_operation_t::submit ()");
     const std::size_t provisional = request_reply.find (
-      "register_blocking_entry (entry)", blocking_terminal);
+      "registration (*runtime->completion)", blocking_terminal);
     const std::size_t native_submit = request_reply.find (
       "submit_raw_request_state (", provisional);
     assert (blocking_terminal != std::string::npos
@@ -176,8 +176,8 @@ int main ()
       cpp_root / "src" / "Runtime" / "Messaging" / "completion_owner.hpp");
     assert (completion_owner.find ("ZLINK_RECV_NO_DATA") != std::string::npos);
     assert (completion_owner.find ("completion_guard_t guard") != std::string::npos);
-    assert (completion_owner.find ("settle_if_joined") != std::string::npos);
-    assert (completion_owner.find ("_early_send_completions.emplace")
+    assert (completion_owner.find ("slot->join ()") != std::string::npos);
+    assert (completion_owner.find ("registration_t::publish")
             != std::string::npos);
     assert (completion_owner.find ("std::thread") == std::string::npos);
     assert (completion_owner.find ("runtime_loop") == std::string::npos);
@@ -189,7 +189,7 @@ int main ()
     assert (request_reply.find ("drain_inline (entry)", blocking_terminal)
             != std::string::npos);
     const std::size_t request_attempt = completion_owner.find (
-      "submit_request_attempt (bool initial_,");
+      "submit_request_attempt (bool initial_)");
     const std::size_t request_refused = completion_owner.find (
       "if (!admitted)", request_attempt);
     const std::size_t request_snapshot = completion_owner.find (
@@ -209,7 +209,7 @@ int main ()
     const std::size_t send_bundle = send_operations.find (
       "std::make_shared<send_completion_bundle_t> (", send_submit);
     const std::size_t send_registration = send_operations.find (
-      "register_send_entry (entry)", send_bundle);
+      "registration->publish (entry)", send_bundle);
     const std::size_t send_admitted_result = send_operations.find (
       "std::make_shared<detail::immediate_send_result_t> ()");
     assert (send_submit != std::string::npos

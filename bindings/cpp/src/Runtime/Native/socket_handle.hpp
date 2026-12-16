@@ -50,11 +50,6 @@ class socket_handle_t
     // Bound once before the socket is published; never changed during use.
     std::weak_ptr<socket_runtime_state_t> runtime;
 
-    bool close_in_progress () const noexcept
-    {
-        return (_state.load (std::memory_order_acquire) & closing) != 0;
-    }
-
     bool reserve () noexcept
     {
         auto state = _state.load (std::memory_order_acquire);
@@ -64,6 +59,11 @@ class socket_handle_t
             if (state & closing) {
                 // Acquire observes close's release-published outcome before retry;
                 // only closed is terminal, because a rejected close leaves it open.
+                if (!(state & awaiting_close)) {
+                    if (!_state.compare_exchange_strong (state, closing | awaiting_close))
+                        continue;
+                    state = closing | awaiting_close;
+                }
                 _state.wait (state, std::memory_order_acquire);
                 state = _state.load (std::memory_order_acquire);
                 continue;
@@ -87,8 +87,9 @@ class socket_handle_t
         }
 
         const int rc = _own ? zlink_close (_socket) : 0;
-        _state.store (rc == 0 || rc == ZLINK_CLOSE_SHUTDOWN ? closed : 0, std::memory_order_release);
-        _state.notify_all ();
+        const auto prior = _state.exchange (rc == 0 || rc == ZLINK_CLOSE_SHUTDOWN ? closed : 0);
+        if (prior & awaiting_close)
+            _state.notify_all ();
         return rc;
     }
 
@@ -97,6 +98,7 @@ class socket_handle_t
     friend const void *native_handle (const socket_handle_t &socket_) noexcept;
 
     static constexpr uint64_t closing = uint64_t{1} << 63;
+    static constexpr uint64_t awaiting_close = uint64_t{1} << 61;
     static constexpr uint64_t closed = uint64_t{1} << 62;
     void *const _socket;
     // The low bits count native calls; close can claim only an idle owner.

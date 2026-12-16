@@ -45,8 +45,7 @@ void test_late_record (bool request_, bool writable_, bool next_registered_)
         drain_late_record ();
     auto next = start_next ();
     assert (next.result == ZLINK_SUBMIT_BACKPRESSURED);
-    if (!request_)
-        assert (fixture.attempts[0].context == fixture.attempts[1].context);
+    assert (fixture.attempts[0].context != fixture.attempts[1].context);
     auto admitted = std::move (next.admitted).operator co_await ();
     if (next_registered_)
         drain_late_record ();

@@ -90,7 +90,7 @@ bool socket_t::valid () const noexcept
 
 int socket_t::close_native () noexcept
 {
-    return _runtime ? _runtime->completion->close_native_socket () : _socket->close ();
+    return _socket->close ();
 }
 
 void socket_t::close ()

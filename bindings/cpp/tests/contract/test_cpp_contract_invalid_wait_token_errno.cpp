@@ -6,12 +6,7 @@ namespace
 {
 void assert_unregistered (completion_test::fixture_t &fixture, void *context)
 {
-    // The sentinel occupies the inline slot. Registration fails if the
-    // original context still has an entry in the map.
-    auto probe = std::make_shared<zlink::detail::completion_entry_t> (
-      nullptr, nullptr, context, 0);
-    fixture.owner->register_blocking_entry (probe);
-    fixture.owner->unregister_entry (context);
+    assert (!fixture.owner->find (context));
 }
 
 template <typename Submit>
@@ -40,9 +35,6 @@ int main ()
           &releases);
         completion_test::fixture_t fixture;
         completion_test::active = &fixture;
-        auto sentinel = std::make_shared<zlink::detail::completion_entry_t> (
-          nullptr, nullptr);
-        fixture.owner->register_blocking_entry (sentinel);
         const auto target = zlink::routing_id_t::from ("submit-target");
 
         fixture.backpressure_errno = EINVAL;

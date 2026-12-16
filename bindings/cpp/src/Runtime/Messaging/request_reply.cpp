@@ -21,6 +21,13 @@ struct request_completion_bundle_t
     {
     }
 
+    void detach_stage () noexcept
+    {
+        if (detached.exchange (true))
+            entry.abandon ();
+    }
+
+    std::atomic<bool> detached{};
     detail::async_operation_state_t<void> admitted;
     detail::async_operation_state_t<std::vector<message_t>> reply;
     detail::completion_entry_t entry;
@@ -80,19 +87,13 @@ std::vector<message_t> request_submit_operation_t::submit () &&
     const auto runtime = detail::share_runtime_state (operation.raw);
 
     auto entry = std::make_shared<detail::completion_entry_t> (nullptr);
-    runtime->completion->register_blocking_entry (entry);
-    try {
-        operation.flags = send_flags_t::none;
-        zlink_completion_id_t completion_id = 0;
-        (void) detail::submit_raw_request_state (
-          operation, entry.get (), &completion_id);
-        entry->publish (completion_id);
-    }
-    catch (...) {
-        entry->fail_submit ();
-        runtime->completion->unregister_entry (entry->context ());
-        throw;
-    }
+    detail::completion_owner_t::registration_t registration (*runtime->completion);
+    operation.flags = send_flags_t::none;
+    zlink_completion_id_t completion_id = 0;
+    (void) detail::submit_raw_request_state (
+      operation, registration.context (), &completion_id);
+    entry->publish (registration.context (), completion_id);
+    registration.publish (entry);
     runtime->completion->drain_inline (entry);
     return entry->wait_request ();
 }
@@ -113,6 +114,9 @@ request_submission_t request_submit_operation_t::async () &&
           std::move (operation_state));
         bundle->admitted.bind_lifetime (bundle);
         bundle->reply.bind_lifetime (bundle);
+        const auto detach = [state = bundle.get ()] { state->detach_stage (); };
+        bundle->admitted.set_detach_handler (detach);
+        bundle->reply.set_detach_handler (detach);
         entry = std::shared_ptr<detail::completion_entry_t> (
           bundle, &bundle->entry);
     }
@@ -123,25 +127,18 @@ request_submission_t request_submit_operation_t::async () &&
         }
         throw;
     }
-    try {
-        const bool admitted = runtime->completion->start_async_request (entry);
-        detail::async_result_state_t<void> *const admitted_result =
-          &bundle->admitted;
-        detail::async_result_state_t<std::vector<message_t>> *const reply_result =
-          &bundle->reply;
-        return {admitted ? ZLINK_SUBMIT_OK : ZLINK_SUBMIT_BACKPRESSURED,
-                detail::async_result_access_t::make<void> (
-                  std::shared_ptr<detail::async_result_state_t<void>> (
-                    bundle, admitted_result)),
-                detail::async_result_access_t::make<std::vector<message_t>> (
-                  std::shared_ptr<detail::async_result_state_t<std::vector<message_t>>> (
-                    std::move (bundle), reply_result))};
-    }
-    catch (...) {
-        entry->fail_submit ();
-        runtime->completion->unregister_entry (entry->context ());
-        throw;
-    }
+    const bool admitted = runtime->completion->start_async_request (entry);
+    detail::async_result_state_t<void> *const admitted_result =
+      &bundle->admitted;
+    detail::async_result_state_t<std::vector<message_t>> *const reply_result =
+      &bundle->reply;
+    return {admitted ? ZLINK_SUBMIT_OK : ZLINK_SUBMIT_BACKPRESSURED,
+            detail::async_result_access_t::make<void> (
+              std::shared_ptr<detail::async_result_state_t<void>> (
+                bundle, admitted_result)),
+            detail::async_result_access_t::make<std::vector<message_t>> (
+              std::shared_ptr<detail::async_result_state_t<std::vector<message_t>>> (
+                std::move (bundle), reply_result))};
 }
 
 } // namespace zlink

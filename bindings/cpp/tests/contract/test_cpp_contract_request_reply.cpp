@@ -2,6 +2,7 @@
 
 #include "support.hpp"
 #include <Runtime/Messaging/completion_owner.hpp>
+#include <Runtime/Messaging/operation_state.hpp>
 
 #include <atomic>
 #include <cassert>
@@ -190,14 +191,14 @@ void test_request_completion_publish_and_capture_join_once ()
 {
     auto result = std::make_shared<
       zlink::detail::async_operation_state_t<std::vector<zlink::message_t>>> ();
-    zlink::detail::completion_entry_t entry (result);
+    zlink::detail::completion_entry_t entry (result.get ());
     zlink_completion_t completion{};
     completion.struct_size = sizeof (completion);
     completion.kind = ZLINK_COMPLETION_REQUEST;
     completion.completion_id = 41;
     completion.user_context = &entry;
     completion.request_result = ZLINK_REQUEST_OK;
-    entry.publish (41);
+    entry.publish (&entry, 41);
     entry.capture (completion);
     assert (result->ready ());
     assert (result->take ().empty ());

@@ -34,8 +34,7 @@ void test_writable_before_send_registration ()
 {
     completion_test::fixture_t fixture;
     completion_test::active = &fixture;
-    std::promise<void> received;
-    auto received_future = received.get_future ();
+    std::latch received (1);
     std::promise<void> at_no_data;
     auto at_no_data_future = at_no_data.get_future ();
     std::promise<void> allow_no_data;
@@ -48,13 +47,14 @@ void test_writable_before_send_registration ()
                     == std::future_status::ready);
         }
     };
-    fixture.after_recv = [&] { received.set_value (); };
+    fixture.after_recv = [&] { received.count_down (); };
     std::thread drain;
     fixture.first_submit = [&] {
         fixture.writable (0, "peer");
         drain = std::thread ([&] { assert (fixture.owner->drain () == 1); });
-        assert (received_future.wait_for (std::chrono::seconds (5))
-                == std::future_status::ready);
+        received.wait ();
+        assert (at_no_data_future.wait_for (std::chrono::milliseconds (50))
+                == std::future_status::timeout);
     };
     auto send = fixture.socket.send (zlink::routing_id_t::from ("peer"))
                   .message (zlink::message_t::from ("early-send")).async ();
