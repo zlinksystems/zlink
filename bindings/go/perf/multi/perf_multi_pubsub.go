@@ -34,6 +34,8 @@ func runMultiPubSubServer(cfg multiConfig) {
 	perfcommon.Must(perfcommon.ConfigureTLSServer(publisher, cfg.transport))
 	perfcommon.ApplyMultiHWM(publisher, cfg.pattern)
 	perfcommon.ApplyMultiBenchmarkSocketOptions(publisher, cfg.transport)
+	nodrop := perfcommon.EnvEnabled("PERF_MULTI_PUBSUB_XPUB_NODROP", perfcommon.EnvEnabled("PERF_PUBSUB_XPUB_NODROP", false))
+	perfcommon.Must(publisher.SetNoDrop(nodrop))
 	endpoint := perfcommon.BindAndResolveEndpoint(publisher, cfg.transport, "perf-multi-pubsub")
 	flushControlLine("READY,%s", endpoint)
 	if !waitForStartToken(cfg.msgSize) {
@@ -44,14 +46,35 @@ func runMultiPubSubServer(cfg multiConfig) {
 	// (bindings/c/perf/multi/src/perf_multi_pubsub_server.cpp:316).
 	perfcommon.Must(ctx.RecalculateAutoHwm())
 
+	perfcommon.PrintMultiSocketAutoHWMDetail(
+		publisher, nil, cfg.pattern, cfg.transport, "server", "endpoint", zlink.SocketTypePub, cfg.msgSize,
+	)
 	payload := perfcommon.PrepareMeasurementPayload(cfg.msgSize)
-	publish := func(phase uint8) bool {
-		perfcommon.StampPayloadPhase(payload, phase)
-		sent, err := perfcommon.MeasurementParts(publisher.Publish("bench"), payload).Submit(context.Background())
-		if err != nil && !perfcommon.IsTransient(err) {
-			perfcommon.Must(fmt.Errorf("multi pubsub publish: %w", err))
+	var sequence uint64
+	writable := perfcommon.NewSocketPoller(publisher, zlink.PollOut)
+	defer writable.Close()
+	events := make([]zlink.PollEvent, 1)
+	publish := func(phase uint8) {
+		sequence++
+		perfcommon.StampPayloadPhaseAtSequence(payload, phase, perfcommon.MonotonicNowNs(), sequence)
+		for {
+			sent, err := perfcommon.MeasurementParts(publisher.Publish("bench"), payload).Flags(zlink.SendFlagsDontWait).Submit(context.Background())
+			if sent && err == nil {
+				return
+			}
+			if err != nil && !submitBlocked(err) {
+				perfcommon.Must(err)
+			}
+			for {
+				event, err := perfcommon.WaitPollerOne(writable, events, 100*time.Millisecond)
+				if err != nil && !perfcommon.IsTransient(err) {
+					perfcommon.Must(err)
+				}
+				if event != nil && event.Revents&zlink.PollOut != 0 {
+					break
+				}
+			}
 		}
-		return sent && err == nil
 	}
 	done := func(phase uint8) {
 		options := publisher.CommonOptions()
@@ -70,13 +93,11 @@ func runMultiPubSubServer(cfg multiConfig) {
 	end := time.Now().Add(cfg.duration)
 	var activeSends uint64
 	for time.Now().Before(end) {
-		if publish(perfcommon.PhaseActive) && time.Now().Before(end) {
+		publish(perfcommon.PhaseActive)
+		if time.Now().Before(end) {
 			activeSends++
 		}
 	}
-	perfcommon.PrintMultiSocketAutoHWMDetail(
-		publisher, nil, cfg.pattern, cfg.transport, "server", "endpoint", zlink.SocketTypePub, cfg.msgSize,
-	)
 	done(perfcommon.PhaseActive)
 	received := readPhaseCount("PHASE_PACED", cfg.msgSize)
 	control := pubSubPhaseControl()
@@ -105,15 +126,14 @@ func runMultiPubSubServer(cfg multiConfig) {
 			if caughtUp {
 				phase = perfcommon.PhaseLatency
 			}
-			if publish(phase) {
-				schedule.admit(time.Now())
-			}
+			publish(phase)
+			schedule.admit(time.Now())
 		} else {
 			until := schedule.next()
 			if end.Before(until) {
 				until = end
 			}
-			time.Sleep(multiWait(now, until))
+			perfcommon.PollIdle(multiWait(now, until))
 		}
 	}
 	done(perfcommon.PhaseLatency)
@@ -195,7 +215,7 @@ func runMultiPubSubClient(cfg multiConfig, endpoint string) perfcommon.Result {
 		perfcommon.ApplyMultiHWM(sub, cfg.pattern)
 		perfcommon.ApplyMultiBenchmarkSocketOptions(sub, cfg.transport)
 		subMon := perfcommon.OpenMonitor(sub)
-		if err := sub.SetSubscription("bench"); err != nil {
+		if err := sub.SetSubscription(""); err != nil {
 			perfcommon.Must(fmt.Errorf("multi pubsub subscribe[%d]: %w", i, err))
 		}
 		if err := sub.Connect(endpoint); err != nil {
@@ -277,13 +297,17 @@ func runMultiPubSubClient(cfg multiConfig, endpoint string) perfcommon.Result {
 				drainedBy = limit
 			}
 			if !done.IsZero() && done.Before(limit) &&
-				(stopCount == len(subs) || (drainedBy.Sub(done) >= 50*time.Millisecond && drainedBy.Sub(lastPayload) >= 50*time.Millisecond)) {
+				(stopCount == len(subs) || (!now.Before(window.StopAt) && drainedBy.Sub(done) >= 50*time.Millisecond && drainedBy.Sub(lastPayload) >= 50*time.Millisecond)) {
 				return true
 			}
 			if !now.Before(limit) {
 				return false
 			}
-			n, err := poller.Wait(events, 10*time.Millisecond)
+			until := limit
+			if now.Before(window.StopAt) {
+				until = window.StopAt
+			}
+			n, err := poller.Wait(events, min(100*time.Millisecond, until.Sub(now)))
 			if err != nil && !perfcommon.IsTransient(err) {
 				flushCatchUpDiagnostics()
 				perfcommon.Must(err)
@@ -308,6 +332,9 @@ func runMultiPubSubClient(cfg multiConfig, endpoint string) perfcommon.Result {
 					}
 					lastPayload = receivedAt
 					nowNs := perfcommon.MonotonicNowNs()
+					if received[index].HasRoutingID() || len(received[index].Topic()) != len("bench") {
+						continue
+					}
 					parts := received[index].Parts()
 					part, err := perfcommon.MeasurementPayload(parts)
 					if err != nil {
@@ -336,18 +363,14 @@ func runMultiPubSubClient(cfg multiConfig, endpoint string) perfcommon.Result {
 					if header.Phase != perfcommon.PhaseWarmup && header.Phase != perfcommon.PhaseLatency {
 						continue
 					}
-					sent, ok := perfcommon.SentTimestampNsFromBytesPhase(payload, cfg.msgSize, header.Phase)
-					if !ok {
-						continue
-					}
+					sent := header.SentTsNs
 					pacedCounts[index]++
-					if epochNs == 0 {
+					if epochNs == 0 && sent > 0 {
 						epochNs = sent
 					}
 					if sent > 0 && nowNs >= sent {
-						if !caughtUp {
-							reference.AddLatencyNs(float64(nowNs - sent))
-						} else if header.Phase == perfcommon.PhaseLatency {
+						reference.AddLatencyNs(float64(nowNs - sent))
+						if caughtUp && header.Phase == perfcommon.PhaseLatency {
 							sampleCounts[index]++
 							stats.AddLatencyNs(float64(nowNs - sent))
 						}

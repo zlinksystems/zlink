@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
-	"sync/atomic"
 
 	zlink "zlink.systems/zlink"
 )
@@ -19,8 +18,6 @@ const (
 	PhaseCooldown    uint8  = 2
 	PhaseLatency     uint8  = 3
 )
-
-var metricSequence uint64
 
 // Read once because this helper is on every measured-message path.
 var measurementParts = func() int {
@@ -63,26 +60,6 @@ func MeasurementPayload(parts []*zlink.Message) (*zlink.Message, error) {
 		return nil, fmt.Errorf("benchmark trailing part must be empty")
 	}
 	return parts[0], nil
-}
-
-func StampPayload(payload []byte) {
-	StampPayloadPhase(payload, PhaseActive)
-}
-
-func StampCooldownPayload(payload []byte) {
-	StampPayloadPhase(payload, PhaseCooldown)
-}
-
-func StampPayloadPhase(payload []byte, phase uint8) {
-	StampPayloadPhaseAt(payload, phase, MonotonicNowNs())
-}
-
-func StampPayloadPhaseAt(payload []byte, phase uint8, nowNs int64) {
-	StampPayloadPhaseAtSequence(payload, phase, nowNs, NextMetricSequence())
-}
-
-func NextMetricSequence() uint64 {
-	return atomic.AddUint64(&metricSequence, 1)
 }
 
 func StampPayloadPhaseAtSequence(payload []byte, phase uint8, nowNs int64, sequence uint64) {

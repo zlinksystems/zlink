@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"strconv"
-	"syscall"
 	"time"
 
 	zlink "zlink.systems/zlink"
@@ -112,7 +111,7 @@ func runMultiSocketReqRepServer(cfg multiConfig, hasRoutingID bool) {
 					_ = received.Close()
 					continue
 				}
-				if !replyBlocked(err) {
+				if !submitBlocked(err) {
 					select {
 					case <-stop:
 						return
@@ -130,7 +129,7 @@ func runMultiSocketReqRepServer(cfg multiConfig, hasRoutingID bool) {
 			err := perfcommon.ReplyMeasurement(head)
 			pending[0] = nil
 			pending = pending[1:]
-			if replyBlocked(err) {
+			if submitBlocked(err) {
 				pending = append(pending, head)
 				continue
 			}
@@ -150,12 +149,6 @@ func runMultiSocketReqRepServer(cfg multiConfig, hasRoutingID bool) {
 			}
 		}
 	}
-}
-
-func replyBlocked(err error) bool {
-	var e *zlink.SubmitError
-	return errors.As(err, &e) && e.Result == zlink.SubmitBackpressured &&
-		(e.InternalErrno() == int(syscall.EAGAIN) || e.InternalErrno() == int(syscall.EWOULDBLOCK))
 }
 
 func runMultiDealerRouterReqRepClient(cfg multiConfig, endpoint string) {

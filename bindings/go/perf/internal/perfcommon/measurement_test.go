@@ -20,7 +20,7 @@ func TestRecordBytesRTTLatencySeparatesCountFromClockSample(t *testing.T) {
 	stats := newStats(8)
 	payload := make([]byte, MetricHeaderSize)
 	nowNs := MonotonicNowNs()
-	StampPayloadPhaseAt(payload, PhaseActive, MonotonicNowNs()+int64(time.Hour))
+	StampPayloadPhaseAtSequence(payload, PhaseActive, MonotonicNowNs()+int64(time.Hour), 1)
 
 	RecordBytesRTTLatency(
 		stats, nowNs-int64(time.Second), nowNs+int64(2*time.Hour), len(payload), payload)
@@ -40,7 +40,7 @@ func TestRecordBytesRTTLatencyExcludesPostDeadlineMessage(t *testing.T) {
 	stats := newStats(8)
 	payload := make([]byte, MetricHeaderSize)
 	nowNs := MonotonicNowNs()
-	StampPayloadPhaseAt(payload, PhaseActive, MonotonicNowNs()-int64(time.Second))
+	StampPayloadPhaseAtSequence(payload, PhaseActive, MonotonicNowNs()-int64(time.Second), 1)
 
 	RecordBytesRTTLatency(
 		stats, nowNs-int64(2*time.Second), nowNs-int64(time.Second), len(payload), payload)

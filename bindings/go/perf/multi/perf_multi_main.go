@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"syscall"
 	"time"
 
 	zlink "zlink.systems/zlink"
@@ -19,6 +20,12 @@ type multiConfig struct {
 	msgSize   int
 	duration  time.Duration
 	clients   int
+}
+
+func submitBlocked(err error) bool {
+	var e *zlink.SubmitError
+	return errors.As(err, &e) && e.Result == zlink.SubmitBackpressured &&
+		(e.InternalErrno() == int(syscall.EAGAIN) || e.InternalErrno() == int(syscall.EWOULDBLOCK))
 }
 
 func multiSendDrainTimeout() time.Duration {
