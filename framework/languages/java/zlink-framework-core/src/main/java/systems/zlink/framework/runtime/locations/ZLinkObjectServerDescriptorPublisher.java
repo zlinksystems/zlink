@@ -210,10 +210,12 @@ public final class ZLinkObjectServerDescriptorPublisher {
     }
 
     public CompletionStage<Void> remove() {
-        return remove(Instant.MAX);
+        return remove(() -> false);
     }
 
-    public CompletionStage<Void> remove(Instant deadline) {
+    public CompletionStage<Void> remove(
+            systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation
+                    cancellation) {
         var admitted = runtime.admittedOwnerToken();
         if (admitted.isEmpty()) {
             return CompletableFuture.completedFuture(null);
@@ -228,7 +230,7 @@ public final class ZLinkObjectServerDescriptorPublisher {
                                 new ZLinkMeshNodeDescriptorKey(
                                         configured.meshName(), node.status().routingId()),
                                 owner,
-                                () -> !Instant.now().isBefore(deadline)));
+                                cancellation));
             }
         }
         return all(removals);

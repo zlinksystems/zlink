@@ -15,6 +15,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /** Owns the resources for independent Framework submissions and deferred work. */
 public final class ZLinkExecutionSubmission {
@@ -38,26 +39,22 @@ public final class ZLinkExecutionSubmission {
         return DEADLINES.schedule(() -> INFRASTRUCTURE_EXECUTOR.execute(work), delay, unit);
     }
 
-    public static void scheduleAt(Instant deadline, Runnable work) {
-        scheduleAt(
-                deadline,
-                InstantSource.system(),
-                ZLinkExecutionSubmission::scheduleDeadlineTurn,
-                work);
-    }
-
     public static void scheduleAt(
             Instant deadline,
             InstantSource clock,
             BiConsumer<Duration, Runnable> scheduler,
             Runnable work) {
-        Duration remaining = Duration.between(clock.instant(), deadline);
+        scheduleAt(() -> Duration.between(clock.instant(), deadline), scheduler, work);
+    }
+
+    public static void scheduleAt(
+            Supplier<Duration> remaining, BiConsumer<Duration, Runnable> scheduler, Runnable work) {
+        Duration delay = remaining.get();
         scheduler.accept(
-                remaining.isNegative() ? Duration.ZERO : remaining,
+                delay.isNegative() ? Duration.ZERO : delay,
                 () -> {
-                    // A relative timer can wake before the wall-clock deadline.
-                    if (clock.instant().isBefore(deadline)) {
-                        scheduleAt(deadline, clock, scheduler, work);
+                    if (remaining.get().isPositive()) {
+                        scheduleAt(remaining, scheduler, work);
                     } else {
                         work.run();
                     }
@@ -68,7 +65,11 @@ public final class ZLinkExecutionSubmission {
         scheduleAt(
                 deadline,
                 InstantSource.system(),
-                ZLinkExecutionSubmission::scheduleDeadlineTurn,
+                (remaining, wake) ->
+                        scheduleAfter(
+                                wake,
+                                TimeUnit.NANOSECONDS.convert(remaining),
+                                TimeUnit.NANOSECONDS),
                 owner,
                 work);
     }
@@ -89,10 +90,6 @@ public final class ZLinkExecutionSubmission {
                     }
                 },
                 work);
-    }
-
-    private static ScheduledFuture<?> scheduleDeadlineTurn(Duration delay, Runnable wake) {
-        return scheduleAfter(wake, TimeUnit.NANOSECONDS.convert(delay), TimeUnit.NANOSECONDS);
     }
 
     public static Executor delayedExecutor(long delay, TimeUnit unit) {

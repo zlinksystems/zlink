@@ -170,7 +170,7 @@ final class ZLinkChannelShutdownInFlightTest {
         try {
             assertTrue(entered.await(WAIT_SECONDS, TimeUnit.SECONDS));
             closing =
-                    runtime.closeAsync(Instant.now().plusSeconds(WAIT_SECONDS))
+                    runtime.closeAsync(System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS))
                             .toCompletableFuture();
             CompletableFuture.anyOf(waiting, closing).get(WAIT_SECONDS, TimeUnit.SECONDS);
             assertFalse(closing.isDone(), "close completed before the binding returned");
@@ -291,7 +291,7 @@ final class ZLinkChannelShutdownInFlightTest {
         try {
             assertTrue(entered.await(WAIT_SECONDS, TimeUnit.SECONDS));
             closing =
-                    runtime.closeAsync(Instant.now().plusSeconds(WAIT_SECONDS))
+                    runtime.closeAsync(System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS))
                             .toCompletableFuture();
             CompletableFuture.anyOf(waiting, closing).get(WAIT_SECONDS, TimeUnit.SECONDS);
             assertFalse(

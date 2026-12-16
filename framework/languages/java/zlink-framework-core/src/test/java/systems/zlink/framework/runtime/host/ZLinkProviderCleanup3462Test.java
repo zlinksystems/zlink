@@ -57,7 +57,7 @@ final class ZLinkProviderCleanup3462Test {
                 .get();
         Instant deadline = Instant.now().plusMillis(expire ? 20 : 30000);
         provider.armed = true;
-        var shutdown = new ZLinkFrameworkShutdown(deadline);
+        var shutdown = new ZLinkFrameworkShutdown(() -> !Instant.now().isBefore(deadline));
         shutdown.deferStage(
                 "descriptor_remove",
                 () ->

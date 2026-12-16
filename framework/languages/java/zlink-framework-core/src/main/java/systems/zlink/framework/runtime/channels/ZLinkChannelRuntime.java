@@ -1607,8 +1607,7 @@ public final class ZLinkChannelRuntime
     }
 
     /** Completes the channel teardown using the host's absolute shutdown deadline. */
-    public CompletionStage<Void> closeAsync(Instant deadline) {
-        Objects.requireNonNull(deadline, "deadline");
+    public CompletionStage<Void> closeAsync(long deadline) {
 
         CompletableFuture<Void> completion = new CompletableFuture<>();
         Thread.ofVirtual()
@@ -1625,7 +1624,7 @@ public final class ZLinkChannelRuntime
         return completion;
     }
 
-    private void closeCore(Instant deadline)
+    private void closeCore(Long deadline)
             throws InterruptedException, TimeoutException, ExecutionException {
         beginClose();
         // Location stop removes native connections, so settle their liveness callers first.
@@ -1664,7 +1663,7 @@ public final class ZLinkChannelRuntime
     }
 
     private static void awaitInfrastructureSettlement(
-            String owner, CompletionStage<Void> settlement, Instant deadline)
+            String owner, CompletionStage<Void> settlement, Long deadline)
             throws InterruptedException, TimeoutException {
         try {
             awaitWithinDeadline(settlement, deadline);
@@ -1676,13 +1675,13 @@ public final class ZLinkChannelRuntime
         }
     }
 
-    private static void awaitWithinDeadline(CompletionStage<Void> stage, Instant deadline)
+    private static void awaitWithinDeadline(CompletionStage<Void> stage, Long deadline)
             throws InterruptedException, TimeoutException, ExecutionException {
         if (deadline == null) {
             stage.toCompletableFuture().get();
             return;
         }
-        long remaining = Duration.between(Instant.now(), deadline).toNanos();
+        long remaining = deadline - System.nanoTime();
         if (remaining <= 0L) {
             throw new TimeoutException("host shutdown deadline expired");
         }
@@ -1730,11 +1729,11 @@ public final class ZLinkChannelRuntime
         }
     }
 
-    private static boolean awaitTerminated(ExecutorService executor, Instant deadline)
+    private static boolean awaitTerminated(ExecutorService executor, Long deadline)
             throws InterruptedException {
         boolean withinDeadline = deadline == null || executor.isTerminated();
         if (!withinDeadline) {
-            long remaining = Math.max(0L, Duration.between(Instant.now(), deadline).toNanos());
+            long remaining = Math.max(0L, deadline - System.nanoTime());
             withinDeadline = executor.awaitTermination(remaining, TimeUnit.NANOSECONDS);
         }
         // Expiry determines the host result, but cannot let a later teardown stage destroy

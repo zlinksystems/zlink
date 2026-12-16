@@ -1319,7 +1319,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                     duplicateNotice = link.submitMissingNotice(notice, senderGeneration);
                 }
                 if (notice == MissingNotice.STOP) {
-                    sourceMachine.stopAt(Instant.now());
+                    sourceMachine.stopAt(() -> 0);
                 }
                 if (missingDeadline != null) {
                     missingDeadline.expire(sourceCleanup);

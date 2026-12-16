@@ -893,21 +893,9 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         return startWithStopDeadline(nodeRid, null, null);
     }
 
-    public CompletionStage<Void> start(RoutingId nodeRid, Supplier<Instant> cleanupDeadline) {
-        return start(nodeRid, cleanupDeadline, null);
-    }
-
-    public CompletionStage<Void> start(
+    public CompletionStage<Void> startWithStopDeadline(
             RoutingId nodeRid,
-            Supplier<Instant> cleanupDeadline,
-            ZLinkTelemetryOwner.Host telemetryHost) {
-        return startWithStopDeadline(
-                nodeRid, Objects.requireNonNull(cleanupDeadline, "cleanupDeadline"), telemetryHost);
-    }
-
-    private CompletionStage<Void> startWithStopDeadline(
-            RoutingId nodeRid,
-            Supplier<Instant> hostStopDeadline,
+            Supplier<Long> hostStopDeadline,
             ZLinkTelemetryOwner.Host telemetryHost) {
         Objects.requireNonNull(nodeRid, "nodeRid");
         StartState state =
@@ -957,11 +945,12 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     public CompletionStage<Void> stop() {
-        return stop(Instant.now().plus(ZLinkFrameworkRuntime.DEFAULT_TERMINATION_DEADLINE));
+        return stopAt(
+                monotonicNow.getAsLong()
+                        + ZLinkFrameworkRuntime.DEFAULT_TERMINATION_DEADLINE.toNanos());
     }
 
-    public CompletionStage<Void> stop(Instant deadline) {
-        Objects.requireNonNull(deadline, "deadline");
+    public CompletionStage<Void> stopAt(long deadlineNanos) {
         StopState state =
                 inStateLane(
                         () -> {
@@ -1000,10 +989,9 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         cancel(state.heartbeat());
         cancel(state.recovery() == null ? null : state.recovery().completion());
         if (state.lifecycle() == null) return CompletableFuture.completedFuture(null);
-        if (state.shouldStop()) state.lifecycle().stopDeadline().complete(deadline);
+        if (state.shouldStop()) state.lifecycle().stopDeadline().complete(deadlineNanos);
         cancel(state.lifecycle().completion());
         if (!state.shouldStop()) return state.completion();
-        long deadlineNanos = deadlineNanos(deadline);
         ZLinkLocationOwnerToken token = state.token();
         ZLinkStoreCancellation cleanupCancellation =
                 () -> deadlineNanos - monotonicNow.getAsLong() <= 0L;
@@ -1081,11 +1069,6 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     private CompletableFuture<Void> startupCompletion() {
         return startupLifecycle == null ? null : startupLifecycle.completion();
-    }
-
-    private long deadlineNanos(Instant deadline) {
-        Duration remaining = Duration.between(Instant.now(), deadline);
-        return saturatingAdd(monotonicNow.getAsLong(), Math.max(0L, remaining.toNanos()));
     }
 
     public CompletionStage<Boolean> renewOwnerLeaseOnce() {
@@ -2373,7 +2356,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                                 if (!(cause
                                                                         instanceof
                                                                         UnconfirmedPublicationException)) {
-                                                                    Supplier<Instant> cleanup =
+                                                                    Supplier<Long> cleanup =
                                                                             inStateLane(
                                                                                     () ->
                                                                                             started
@@ -2427,11 +2410,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                 return terminalClaim.thenApply(token -> (Void) null);
                             }
                             if (!lifecycle.stopDeadline().isDone()) {
-                                Supplier<Instant> hostStopDeadline = lifecycle.hostStopDeadline();
+                                Supplier<Long> hostStopDeadline = lifecycle.hostStopDeadline();
                                 if (hostStopDeadline == null) {
                                     stop();
                                 } else {
-                                    Instant deadline = hostStopDeadline.get();
+                                    Long deadline = hostStopDeadline.get();
                                     if (deadline != null)
                                         lifecycle.stopDeadline().complete(deadline);
                                 }
@@ -2439,9 +2422,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                             return lifecycle
                                     .stopDeadline()
                                     .thenCompose(
-                                            deadline -> {
+                                            cleanupDeadlineNanos -> {
                                                 cancelStartupClaim(completion);
-                                                long cleanupDeadlineNanos = deadlineNanos(deadline);
                                                 return withinDeadline(
                                                                 terminalClaim, cleanupDeadlineNanos)
                                                         .thenCompose(
@@ -2722,8 +2704,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private record StartupLifecycle(
             CompletableFuture<Void> completion,
             CompletableFuture<Void> cleanup,
-            Supplier<Instant> hostStopDeadline,
-            CompletableFuture<Instant> stopDeadline) {}
+            Supplier<Long> hostStopDeadline,
+            CompletableFuture<Long> stopDeadline) {}
 
     private static final class OwnerLeaseDeadlineExceeded extends TimeoutException {
         OwnerLeaseDeadlineExceeded() {

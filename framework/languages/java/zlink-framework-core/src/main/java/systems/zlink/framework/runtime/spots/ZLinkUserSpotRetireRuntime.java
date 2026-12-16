@@ -402,7 +402,7 @@ public final class ZLinkUserSpotRetireRuntime {
     }
 
     /** Host stop deadline: units still unsettled then end with Unavailable, no Store retry. */
-    public void onStopDeadline(java.time.Instant deadline) {
+    public void onStopDeadline(java.util.function.LongSupplier deadline) {
         stateMachines.forEach(machine -> machine.stopAt(deadline));
     }
 

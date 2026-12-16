@@ -257,7 +257,9 @@ final class ZLinkChannelRuntimeTest {
                     assertThrows(
                             ExecutionException.class,
                             () ->
-                                    runtime.closeAsync(Instant.now().plusMillis(150))
+                                    runtime.closeAsync(
+                                                    System.nanoTime()
+                                                            + TimeUnit.MILLISECONDS.toNanos(150))
                                             .toCompletableFuture()
                                             .get(2, TimeUnit.SECONDS));
             assertInstanceOf(java.util.concurrent.TimeoutException.class, failure.getCause());

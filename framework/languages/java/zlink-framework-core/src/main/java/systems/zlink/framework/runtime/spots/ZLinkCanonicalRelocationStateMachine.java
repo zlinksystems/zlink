@@ -112,7 +112,7 @@ final class ZLinkCanonicalRelocationStateMachine
     private final Set<SettleRun> settleRuns = new HashSet<>();
     // Host relocation flow §14: after the stop deadline target settlement starts no new Store work.
     private final ZLinkStoreCancellation targetStoreSignal = this::stopDeadlineReached;
-    private volatile Instant stopDeadline;
+    private volatile java.util.function.LongSupplier stopDeadline;
     private boolean sourceSettlementClosed;
 
     record AttemptCounts(int sources, int targets, int terminalTargets) {}
@@ -596,7 +596,7 @@ final class ZLinkCanonicalRelocationStateMachine
             return failed(sourceSettlementClosed());
         }
         settleSource(attempt, run);
-        Instant deadline = stopDeadline;
+        var deadline = stopDeadline;
         if (deadline != null) armStop(run, deadline);
         return run.terminal.whenComplete(
                 (settlement, failure) -> {
@@ -645,17 +645,16 @@ final class ZLinkCanonicalRelocationStateMachine
      * relocation flow §14, stop deadline paragraph). The Store signal remains cooperative for calls
      * admitted before the deadline.
      */
-    void stopAt(Instant deadline) {
+    void stopAt(java.util.function.LongSupplier deadline) {
         stopDeadline = Objects.requireNonNull(deadline, "deadline");
         var active = inStateLane(() -> List.copyOf(settleRuns));
         active.forEach(run -> armStop(run, deadline));
     }
 
-    private void armStop(SettleRun run, Instant deadline) {
+    private void armStop(SettleRun run, java.util.function.LongSupplier deadline) {
         if (run.result.isDone() || !run.stopArmed.compareAndSet(false, true)) return;
         ZLinkExecutionSubmission.scheduleAt(
-                deadline,
-                sourceClock,
+                () -> Duration.ofNanos(deadline.getAsLong()),
                 delayScheduler::schedule,
                 () -> run.stop(new ZLinkAuthorityUnsettledAtStopException()));
     }
@@ -691,8 +690,8 @@ final class ZLinkCanonicalRelocationStateMachine
     }
 
     private boolean stopDeadlineReached() {
-        Instant deadline = stopDeadline;
-        return deadline != null && !sourceClock.instant().isBefore(deadline);
+        var deadline = stopDeadline;
+        return deadline != null && deadline.getAsLong() <= 0;
     }
 
     private boolean settlementStopped(SettleRun run) {
