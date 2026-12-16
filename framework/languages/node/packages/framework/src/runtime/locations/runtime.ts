@@ -1,3 +1,4 @@
+import { StoreHandoffError } from './store-provider-lifetime';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '../../contracts';
 import { ZLinkConfigurationException } from '../../contracts/Configuration/ConfigurationException';
@@ -82,12 +83,7 @@ import type { ZLinkDomainLocationStore } from './domain-store-contract';
 import { zlinkLocationAutoConnectTypeName, zlinkLocationRoleName } from './canonical-codec';
 import { ZLinkLocationKeyCodec } from './key-codec';
 import { ZLinkLiveRowFilter, ZLinkOwnerLeaseTracker } from './lease-tracker';
-import {
-  createAbortError,
-  createDeadlineExceededError,
-  isAbortError,
-  isDeadlineExceededError
-} from '../abort';
+import { createDeadlineExceededError, isAbortError, isDeadlineExceededError } from '../abort';
 import { DEFAULT_HOST_CONTROL_TIMEOUT_MS } from '../../contracts/Configuration/InternalDefaults';
 import type { ZLinkExecutionRecovery, ZLinkOwnershipLostEvent } from './lifecycle-runtime';
 
@@ -844,9 +840,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       this.ownerToken = undefined;
       this.lastOwnerToken = undefined;
     } catch (error) {
-      if (signal.aborted && (isAbortError(error) || error === signal.reason)) {
-        throw createAbortError();
-      }
+      if (error instanceof StoreHandoffError) throw error;
       this.recordFailure(errorMessage(error));
       throw new ZLinkOwnerCleanupError(error);
     }

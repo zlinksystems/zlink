@@ -1,4 +1,4 @@
-import type { StoreProviderLifetime } from './store-provider-lifetime';
+import { StoreHandoffError, type StoreProviderLifetime } from './store-provider-lifetime';
 import {
   canonicalAuthorityCapacity,
   encodeAuthorityRecord,
@@ -20,7 +20,7 @@ import { requireDisabledCreationPolicy } from './ended-authority-creation-policy
 import { cleanupDiscardedAuthority } from './discarded-authority-cleanup';
 import { sameAuthorityIncarnation, type ZLinkDiscardedAuthorityFence } from './lifecycle-runtime';
 import { validateAuthorityMutation } from './in-memory-authority-store';
-import { isAbortError, macrotaskBoundary } from '../abort';
+import { macrotaskBoundary } from '../abort';
 import type { ZLinkRuntimeMetrics } from '../diagnostics/runtime-metrics';
 import { routingIdsEqual, toBackendRoutingId } from '../routing-id';
 import {
@@ -5537,7 +5537,7 @@ function throwIfOperationExpired(signal?: AbortSignal, deadlineUnixMs?: bigint):
 // Store SPI §6: preserve caller failures and classify provider failures once.
 function locationStoreProviderFailure(error: unknown, signal?: AbortSignal): unknown {
   if (
-    isAbortError(error) ||
+    error instanceof StoreHandoffError ||
     error instanceof ZLinkFrameworkException ||
     error instanceof TypeError ||
     error instanceof RangeError ||

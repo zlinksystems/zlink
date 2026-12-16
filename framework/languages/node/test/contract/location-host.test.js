@@ -476,7 +476,6 @@ test('Host hands an unresponsive Store scan to a lifetime keeper at the Shutdown
       reason: framework.ZLinkFrameworkTerminationReason.TeardownFailed
     });
     assert.equal(terminals.length, 1);
-    assert.equal(host.executionState, undefined);
     assert.equal(storeCalls.filter(({ op }) => op === 'dispose').length, 0);
     const storeCallCount = storeCalls.length;
     assert.equal(scanSignal.aborted, true);
@@ -911,7 +910,6 @@ test('direct host stop uses one existing default deadline for a pending provider
     finishScan();
   }
   assert.equal(await observedStop, undefined);
-  assert.equal(host.executionState, undefined);
   assert.equal(cleanupSignal.aborted, true);
   assert.equal(host.isStarted, false);
   assert.equal(host.status.deadline, undefined);

@@ -50,8 +50,8 @@ async function putNewRelocationBlobCore(
     try {
       result = await awaitWithAbort(store.put(reference, payload, retentionMs, signal), signal);
     } catch (error) {
-      if (!isRelocationProviderFailure(error)) throw error;
       signal?.throwIfAborted();
+      if (!isRelocationProviderFailure(error)) throw error;
       const read = await awaitWithAbort(store.read(reference, signal), signal);
       if (read.kind === 'found' && Buffer.compare(read.bytes, payload) === 0) {
         return { reference, expiresAt: read.expiresAt, storeNow: read.storeNow };

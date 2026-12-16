@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { awaitWithAbort, createAbortError, isAbortError } from '../abort';
+import { createAbortError, ZLinkAbortError } from '../abort';
 import { RuntimeDisposal } from '../disposal';
 
 type Store = { dispose?(): void | Promise<void> };
@@ -7,15 +7,23 @@ type Store = { dispose?(): void | Promise<void> };
 // A raw provider promise must not inherit the caller's execution or tracing context.
 const outsideRuntime = AsyncLocalStorage.snapshot();
 
+export class StoreHandoffError extends ZLinkAbortError {}
+
 interface PendingProviderCall {
-  readonly terminal: Promise<void>;
   detach(reason: unknown): void;
+}
+
+interface CloseObserver {
+  readonly result: Promise<void>;
+  resolve(): void;
+  reject(error: unknown): void;
 }
 
 export class StoreProviderLifetime {
   private readonly pending = new Set<PendingProviderCall>();
   private readonly disposal = new RuntimeDisposal();
   private deadline?: { readonly handedOff: boolean };
+  private closeRequest?: { observer?: CloseObserver };
 
   constructor(private readonly provider: Store) {}
 
@@ -28,8 +36,9 @@ export class StoreProviderLifetime {
     args: Args,
     signal?: AbortSignal
   ): Promise<Result> {
-    if (this.deadline !== undefined || signal?.aborted) return Promise.reject(createAbortError());
-    const call = new ProviderCall<Result>(this.provider, this.pending, args);
+    if (this.deadline !== undefined) return Promise.reject(new StoreHandoffError());
+    if (signal?.aborted === true) return Promise.reject(createAbortError());
+    const call = new ProviderCall<Result>(this.provider, this, args);
     this.pending.add(call);
     return call.start(method, args, signal);
   }
@@ -37,21 +46,38 @@ export class StoreProviderLifetime {
   expire(reason: unknown): void {
     this.deadline = { handedOff: this.pending.size !== 0 };
     for (const call of this.pending) call.detach(reason);
+    const close = this.closeRequest;
+    if (close !== undefined && this.handedOff) {
+      const observer = close.observer;
+      close.observer = undefined;
+      observer?.resolve();
+    }
   }
 
-  async dispose(signal?: AbortSignal): Promise<void> {
-    const pending = [...this.pending];
-    if (pending.length === 0) return this.disposeProvider();
-    // The provider terminals below carry no runtime continuations. Their final
-    // receiver owns disposal even when Shutdown has already returned.
-    const disposal = outsideRuntime(() =>
-      Promise.all(pending.map((call) => call.terminal)).then(() => this.disposeProvider())
-    );
-    try {
-      await awaitWithAbort(disposal, signal);
-    } catch (error) {
-      if (!this.handedOff || !isAbortError(error)) throw error;
+  dispose(): Promise<void> {
+    if (this.pending.size === 0) return this.disposeProvider();
+    if (this.closeRequest === undefined) {
+      this.closeRequest = {};
+      if (!this.handedOff) {
+        let finish!: Omit<CloseObserver, 'result'>;
+        const result = new Promise<void>((resolve, reject) => {
+          finish = { resolve, reject };
+        });
+        this.closeRequest.observer = { result, ...finish };
+      }
     }
+    return this.closeRequest.observer?.result ?? Promise.resolve();
+  }
+
+  providerCompleted(call: PendingProviderCall): void {
+    this.pending.delete(call);
+    if (this.pending.size !== 0 || this.closeRequest === undefined) return;
+    const observer = this.closeRequest.observer;
+    this.closeRequest = undefined;
+    void this.disposeProvider().then(
+      () => observer?.resolve(),
+      (error: unknown) => observer?.reject(error)
+    );
   }
 
   private disposeProvider(): Promise<void> {
@@ -64,21 +90,11 @@ class ProviderCall<T> {
   private receive?: (
     deliver: (resolve: (value: T) => void, reject: (error: unknown) => void) => void
   ) => void;
-  readonly terminal: Promise<void>;
-  private terminalReceived!: () => void;
-
   constructor(
     private readonly provider: Store,
-    private readonly pending: Set<PendingProviderCall>,
+    private readonly lifetime: StoreProviderLifetime,
     private readonly inputs: unknown[]
-  ) {
-    this.terminal = outsideRuntime(
-      () =>
-        new Promise<void>((resolve) => {
-          this.terminalReceived = resolve;
-        })
-    );
-  }
+  ) {}
 
   start<Args extends unknown[]>(
     method: (...args: [...Args, AbortSignal]) => Promise<T>,
@@ -99,7 +115,7 @@ class ProviderCall<T> {
   }
 
   detach(reason: unknown): void {
-    this.receive?.((_resolve, reject) => reject(createAbortError()));
+    this.receive?.((_resolve, reject) => reject(new StoreHandoffError()));
     outsideRuntime(() => this.controller.abort(reason));
   }
 
@@ -118,9 +134,8 @@ class ProviderCall<T> {
   }
 
   private complete(deliver: Parameters<NonNullable<ProviderCall<T>['receive']>>[0]): void {
-    this.pending.delete(this);
     this.receive?.(deliver);
     this.inputs.length = 0;
-    this.terminalReceived();
+    this.lifetime.providerCompleted(this);
   }
 }
