@@ -201,6 +201,7 @@ int zlink_token_encrypt(unsigned char *c, unsigned long long *clen_p,
     if (clen_p) *clen_p = (unsigned long long)out_len + (unsigned long long)final_len + 16;
     result = 0;
 done:
+    if (ctx) EVP_CIPHER_CTX_reset(ctx);
     OPENSSL_cleanse(subkey, sizeof subkey);
     OPENSSL_cleanse(nonce, sizeof nonce);
     return result;
@@ -254,6 +255,7 @@ int zlink_token_decrypt(unsigned char *m, unsigned long long *mlen_p,
 
     result = 0;
 done:
+    if (ctx) EVP_CIPHER_CTX_reset(ctx);
     if (auth_failed && m && mlen != 0) OPENSSL_cleanse(m, (size_t)mlen);
     if (allocated_plaintext) {
         OPENSSL_cleanse(plaintext, (size_t)mlen);
