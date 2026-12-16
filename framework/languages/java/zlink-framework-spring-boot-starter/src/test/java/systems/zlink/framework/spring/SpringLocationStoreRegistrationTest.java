@@ -10,18 +10,29 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.ClassPathBeanDefinitionScanner;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.type.filter.AssignableTypeFilter;
+import org.springframework.stereotype.Component;
 
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
+import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
+import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.locationprovider.ZLinkStoreReadResult;
+import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
+import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.testkit.FakeZLinkBackendAdapterFactory;
 
-import java.lang.reflect.Proxy;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 class SpringLocationStoreRegistrationTest {
     @ParameterizedTest
@@ -37,7 +48,7 @@ class SpringLocationStoreRegistrationTest {
                         DefaultZLinkFrameworkOptions.class,
                         () -> {
                             var options = new DefaultZLinkFrameworkOptions();
-                            options.addLocationStore(context.getBean(CloseableStore.class));
+                            options.addLocationStore(context.getBean(CountingStore.class));
                             return options;
                         });
             }
@@ -47,6 +58,60 @@ class SpringLocationStoreRegistrationTest {
             assertEquals(0, closes.get());
         }
         assertEquals(1, closes.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"explicit", "component", "registerBean", "unregistered"})
+    void springRegistrationClosesStoreOnce(String registration) {
+        AtomicInteger closes;
+        try (var context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(
+                    ZLinkBackendAdapterProvider.class, FakeZLinkBackendAdapterFactory::new);
+            switch (registration) {
+                case "explicit" -> context.register(ExplicitStoreConfig.class);
+                case "component" -> {
+                    var scanner = new ClassPathBeanDefinitionScanner(context, false);
+                    scanner.addIncludeFilter(new AssignableTypeFilter(CountingStore.class));
+                    scanner.scan(CountingStore.class.getPackageName());
+                }
+                default -> context.registerBean(CountingStore.class);
+            }
+            if (!registration.equals("unregistered")) {
+                context.registerBean(
+                        ZLinkFrameworkConfigurer.class,
+                        () ->
+                                options ->
+                                        options.addLocationStore(
+                                                context.getBean(CountingStore.class)));
+            }
+            context.register(EnabledConfig.class, ZLinkFrameworkAutoConfiguration.class);
+            context.refresh();
+            closes = context.getBean(CountingStore.class).closes;
+            assertEquals(0, closes.get());
+        }
+        assertEquals(1, closes.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"zlinkFrameworkLifecycle", "zlinkFrameworkRuntime"})
+    void refreshFailureBeforeFrameworkStartClosesStoreOnce(String dependency) {
+        var store = new AtomicReference<CountingStore>();
+        try (var context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(
+                    ZLinkBackendAdapterProvider.class, FakeZLinkBackendAdapterFactory::new);
+            context.register(OwnedStoreConfig.class, ZLinkFrameworkAutoConfiguration.class);
+            context.registerBean(
+                    "failBeforeStart",
+                    Object.class,
+                    () -> {
+                        store.set(context.getBean(CountingStore.class));
+                        throw new IllegalStateException("refresh fails before Framework start");
+                    },
+                    definition -> definition.setDependsOn(dependency));
+            var failure = assertThrows(RuntimeException.class, context::refresh);
+            assertEquals("refresh fails before Framework start", failure.getCause().getMessage());
+        }
+        assertEquals(1, store.get().closes.get());
     }
 
     @Test
@@ -108,7 +173,50 @@ class SpringLocationStoreRegistrationTest {
     @EnableZLinkFramework
     static class EnabledConfig {}
 
-    interface CloseableStore extends ZLinkLocationStore, AutoCloseable {}
+    @Component
+    static class CountingStore implements ZLinkLocationStore, AutoCloseable {
+        private final AtomicInteger closes;
+        private final ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+
+        CountingStore() {
+            this(new AtomicInteger());
+        }
+
+        CountingStore(AtomicInteger closes) {
+            this.closes = closes;
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreReadResult> read(
+                ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+            return store.read(key, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreWriteResult> write(
+                ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
+            return store.write(request, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreScanResult> scan(
+                ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
+            return store.scan(request, cancellation);
+        }
+
+        @Override
+        public void close() {
+            closes.incrementAndGet();
+        }
+    }
+
+    @Configuration
+    static class ExplicitStoreConfig {
+        @Bean(destroyMethod = "close")
+        CountingStore explicitStore() {
+            return new CountingStore();
+        }
+    }
 
     @Configuration
     @EnableZLinkFramework
@@ -119,23 +227,12 @@ class SpringLocationStoreRegistrationTest {
         }
 
         @Bean
-        CloseableStore registeredStore(AtomicInteger closes) {
-            var store = new ZLinkInMemoryLocationStore();
-            return (CloseableStore)
-                    Proxy.newProxyInstance(
-                            CloseableStore.class.getClassLoader(),
-                            new Class<?>[] {CloseableStore.class},
-                            (proxy, method, args) -> {
-                                if (method.getName().equals("close")) {
-                                    closes.incrementAndGet();
-                                    return null;
-                                }
-                                return method.invoke(store, args);
-                            });
+        CountingStore registeredStore(AtomicInteger closes) {
+            return new CountingStore(closes);
         }
 
         @Bean
-        ZLinkFrameworkConfigurer storeConfigurer(CloseableStore store) {
+        ZLinkFrameworkConfigurer storeConfigurer(CountingStore store) {
             return options -> options.addLocationStore(store);
         }
     }

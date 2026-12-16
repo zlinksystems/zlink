@@ -77,7 +77,7 @@ public class ZLinkFrameworkAutoConfiguration {
         return new ZLinkSpringHandlerFactory(beanFactory);
     }
 
-    @Bean(destroyMethod = "")
+    @Bean(destroyMethod = "destroy")
     @ConditionalOnBean(DefaultZLinkFrameworkOptions.class)
     @ConditionalOnMissingBean
     public ZLinkFrameworkLifecycle zlinkFrameworkLifecycle(
@@ -103,7 +103,10 @@ public class ZLinkFrameworkAutoConfiguration {
                 continue;
             }
             var definition = (RootBeanDefinition) beanFactory.getMergedBeanDefinition(name);
-            if (AbstractBeanDefinition.INFER_METHOD.equals(definition.getDestroyMethodName())) {
+            String destroyMethod = definition.getDestroyMethodName();
+            if (destroyMethod == null
+                    || AbstractBeanDefinition.INFER_METHOD.equals(destroyMethod)
+                    || "close".equals(destroyMethod)) {
                 definition.registerExternallyManagedDestroyMethod("close");
                 // The Store was already instantiated for the configurer. Rebuild Spring's
                 // destruction callback from the updated definition, preserving other callbacks.
@@ -113,7 +116,7 @@ public class ZLinkFrameworkAutoConfiguration {
         }
     }
 
-    @Bean
+    @Bean(destroyMethod = "")
     @ConditionalOnBean(ZLinkFrameworkLifecycle.class)
     @ConditionalOnMissingBean
     public ZLinkFrameworkRuntime zlinkFrameworkRuntime(ZLinkFrameworkLifecycle lifecycle) {
