@@ -1,6 +1,7 @@
 //! Shared multi-socket request/reply benchmark implementation.
 
 use crate::common;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::io::{self, BufRead, Write};
 use std::pin::Pin;
@@ -13,8 +14,8 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
 use std::time::{Duration, Instant};
 use zlink::{
-    DealerSocket, Message, POLLCOMPLETION, POLLIN, PollEvent, Poller, RecvFlags, RecvResult,
-    RequestSubmission, RouterSocket, RoutingId, SubmitError, SubmitResult, ZlinkError,
+    DealerSocket, Message, POLLCOMPLETION, POLLIN, POLLOUT, PollEvent, Poller, RecvFlags,
+    RecvResult, RequestSubmission, RouterSocket, RoutingId, SubmitError, SubmitResult, ZlinkError,
 };
 
 const SERVER_ROUTING_ID: &[u8] = b"SERVER";
@@ -242,61 +243,98 @@ pub fn run_server(config: ReqRepConfig) {
 
     let poller = Poller::new().expect("poller");
     poller.add_socket(&router, POLLIN, 0).expect("poller add");
-    let mut events = vec![PollEvent::default(); 1];
-    let mut received = zlink::Received::empty();
-    while !stop.load(Ordering::Acquire) {
-        let event_count = poller.wait(&mut events, 100).expect("poller wait");
-        if stop.load(Ordering::Acquire) {
+    let mut events = [PollEvent::default()];
+    let mut pending = VecDeque::new();
+    let mut by_route = HashMap::<RoutingId, usize>::new();
+    let mut interest = POLLIN;
+    let mut deadline = None;
+    loop {
+        let stopping = stop.load(Ordering::Acquire);
+        if stopping && pending.is_empty() {
             break;
         }
-        if events[..event_count]
-            .iter()
-            .all(|event| event.slot != 0 || event.revents & POLLIN == 0)
-        {
+        let wait = if stopping {
+            let end = *deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(10));
+            assert!(Instant::now() < end, "reply drain timed out");
+            common::poll_timeout_until(end).min(100)
+        } else {
+            100
+        };
+        let wanted =
+            if stopping { 0 } else { POLLIN } | if pending.is_empty() { 0 } else { POLLOUT };
+        if wanted != interest {
+            poller
+                .modify_socket(&router, wanted)
+                .expect("reply interest");
+            interest = wanted;
+        }
+        if poller.wait(&mut events, wait).expect("reply poll") == 0 {
             continue;
         }
-
-        while !stop.load(Ordering::Acquire) {
-            match router.recv(&mut received, RecvFlags::DONT_WAIT) {
-                Ok(true) => reply_request(std::mem::take(&mut received)),
-                Ok(false) => break,
-                Err(error) if error.code() == RecvResult::NoData => break,
-                Err(error) => panic!("request receive failed: {error}"),
+        if events[0].revents & POLLIN != 0 {
+            while !stop.load(Ordering::Acquire) {
+                let mut request = zlink::Received::empty();
+                match router.recv(&mut request, RecvFlags::DONT_WAIT) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(error) if error.code() == RecvResult::NoData => break,
+                    Err(error) => panic!("request receive failed: {error}"),
+                }
+                let route = *request.routing_id().expect("request route");
+                assert!(
+                    !route.is_empty()
+                        && request.reply_token().is_some()
+                        && !common::message_payload(request.parts()).is_empty(),
+                    "invalid request"
+                );
+                if !by_route.is_empty() && by_route.contains_key(&route)
+                    || !reply_request(&request, &stop)
+                {
+                    *by_route.entry(route).or_default() += 1;
+                    pending.push_back(request);
+                }
+            }
+        }
+        if events[0].revents & POLLOUT != 0 {
+            let request = pending.pop_front().expect("pending reply");
+            if reply_request(&request, &stop) {
+                let route = request.routing_id().expect("request route");
+                let remaining = by_route.get_mut(route).expect("pending route");
+                *remaining -= 1;
+                if *remaining == 0 {
+                    by_route.remove(route);
+                }
+            } else {
+                pending.push_back(request);
             }
         }
     }
 }
 
-fn reply_request(received: zlink::Received) {
-    if received.routing_id().is_none() || received.reply_token().is_none() {
-        panic!("request is missing its reply route");
+fn reply_request(request: &zlink::Received, stop: &AtomicBool) -> bool {
+    // submit consumes the attempt, including on backpressure.
+    let mut parts = request
+        .parts()
+        .iter()
+        .map(|part| part.try_clone().expect("share reply part"));
+    let mut reply = request.reply().message(parts.next().expect("request body"));
+    for part in parts {
+        reply = reply.message(part);
     }
-    let payload = common::message_payload(received.parts());
-    if payload.is_empty() {
-        panic!("request has an invalid measurement envelope");
-    }
-
-    let reply = received.reply();
-    let reply_payload = received
-        .into_parts()
-        .into_iter()
-        .next()
-        .expect("received reply payload");
-    let reply = reply.message(reply_payload);
-    let result = if common::measurement_part_count() == 2 {
-        reply
-            .message(Message::try_from(&[] as &[u8]).expect("empty reply tail"))
-            .submit()
-    } else {
-        reply.submit()
-    };
-    match result {
-        Ok(()) => {}
+    match reply.submit() {
+        Ok(()) => true,
         Err(error)
-            if matches!(
-                error.code(),
-                SubmitResult::NotConnected | SubmitResult::NotFound
-            ) => {}
+            if error.code() == SubmitResult::Backpressured
+                && error.internal_errno() == libc::EAGAIN =>
+        {
+            false
+        }
+        Err(error)
+            if stop.load(Ordering::Acquire)
+                && matches!(error.internal_errno(), libc::ENOTCONN | 0) =>
+        {
+            true
+        }
         Err(error) => panic!("request reply failed: {error}"),
     }
 }
@@ -310,7 +348,7 @@ pub fn run_client(config: ReqRepConfig) {
     let mut monitors = Vec::with_capacity(settings.clients);
 
     for index in 0..settings.clients {
-        let routing_id = RoutingId::from(format!("CLIENT-{index}").as_bytes());
+        let routing_id = RoutingId::from(format!("client_{index}").as_bytes());
         if config.router_clients {
             let socket = ctx.create_router_socket().expect("router client");
             common::apply_multi_hwm(&socket, &settings);
@@ -380,12 +418,12 @@ pub fn run_client(config: ReqRepConfig) {
     let mut payload = vec![0u8; payload_size];
     let result = loop {
         let paced = active_received > 0;
-        let end = common::now_ns()
-            + if paced {
-                common::SETTLE_NS + latency_seconds * common::SECOND_NS
-            } else {
-                active_seconds * common::SECOND_NS
-            };
+        let duration = if paced {
+            common::SETTLE_NS + latency_seconds * common::SECOND_NS
+        } else {
+            active_seconds * common::SECOND_NS
+        };
+        let end = common::now_ns() + duration;
         if paced {
             schedule = Some(common::Schedule::new(
                 end - common::SETTLE_NS - latency_seconds * common::SECOND_NS,
@@ -407,11 +445,13 @@ pub fn run_client(config: ReqRepConfig) {
 
         // Submit once per socket per turn, then progress both admission and reply
         // completions. This preserves continuous load without starving the poller.
-        while common::now_ns() < end {
+        let submit_end = common::now_ns() + duration;
+        while common::now_ns() < submit_end {
             let mut progressed = false;
             for _ in 0..sockets.len() {
                 let now = common::now_ns();
-                if now >= end || schedule.as_ref().is_some_and(|schedule| !schedule.due(now)) {
+                if now >= submit_end || schedule.as_ref().is_some_and(|schedule| !schedule.due(now))
+                {
                     break;
                 }
                 let socket_index = sender;
@@ -424,13 +464,7 @@ pub fn run_client(config: ReqRepConfig) {
                 sequences[socket_index] = sequence.wrapping_add(1);
                 common::encode_header(
                     &mut payload,
-                    match &schedule {
-                        Some(schedule) if now < schedule.epoch + common::SETTLE_NS => {
-                            common::PHASE_WARMUP
-                        }
-                        Some(_) => common::PHASE_LATENCY,
-                        None => common::PHASE_ACTIVE,
-                    },
+                    if paced { common::PHASE_LATENCY } else { common::PHASE_ACTIVE },
                     args.msg_size as u32,
                     sequence,
                 );
@@ -439,7 +473,6 @@ pub fn run_client(config: ReqRepConfig) {
                     .submit_request(message, request_timeout)
                     .unwrap_or_else(|error| panic!("request submit failed: {error}"));
                 let result = submission.result;
-                requests.push(socket_index, submission.reply, &mut complete_reply);
                 progressed |= result == SubmitResult::Ok;
                 if result == SubmitResult::Backpressured {
                     admissions.insert(socket_index, submission.admitted);
@@ -448,21 +481,25 @@ pub fn run_client(config: ReqRepConfig) {
                 } else if common::now_ns() < end {
                     active_sends += 1;
                 }
+                requests.push(socket_index, submission.reply, &mut complete_reply);
             }
 
-            let admission_ready = admissions.poll_ready();
-            for (_, result) in admission_ready {
-                result.unwrap_or_else(|error| panic!("request admission failed: {error}"));
-                let now = common::now_ns();
-                if let Some(schedule) = &mut schedule {
-                    schedule.admit(now);
-                } else if now < end {
-                    active_sends += 1;
-                }
-                progressed = true;
+            if admissions.any_pending() && schedule.as_ref().is_none_or(|s| s.due(common::now_ns()))
+            {
+                admissions.poll_ready_while(|_, result| {
+                    result.unwrap_or_else(|error| panic!("request admission failed: {error}"));
+                    let now = common::now_ns();
+                    if let Some(schedule) = &mut schedule {
+                        schedule.admit(now);
+                    } else if now < end {
+                        active_sends += 1;
+                    }
+                    progressed = true;
+                    schedule.as_ref().is_none_or(|s| s.due(common::now_ns()))
+                });
             }
             requests.poll_ready(&mut complete_reply);
-            if common::now_ns() < end {
+            if common::now_ns() < submit_end {
                 let wait_ms = if progressed {
                     0
                 } else {
@@ -470,7 +507,7 @@ pub fn run_client(config: ReqRepConfig) {
                     let until = schedule
                         .as_ref()
                         .filter(|schedule| !schedule.due(now))
-                        .map_or(end, |schedule| end.min(schedule.next()));
+                        .map_or(submit_end, |schedule| submit_end.min(schedule.next()));
                     common::wait_ms(now, until)
                 };
                 completion_poller
@@ -498,7 +535,7 @@ pub fn run_client(config: ReqRepConfig) {
                 let wait_ms = if progressed {
                     0
                 } else {
-                    common::poll_timeout_until(drain_deadline)
+                    common::poll_timeout_until(drain_deadline).min(50)
                 };
                 completion_poller
                     .wait(&mut completion_events, wait_ms)
@@ -525,7 +562,7 @@ pub fn run_client(config: ReqRepConfig) {
             break result;
         }
         active_received = result.count;
-        assert!(active_received > 0, "no active replies");
+        assert!(active_sends > 0 && active_received > 0, "no active replies");
     };
     if let Some(socket) = sockets.first() {
         match socket {
@@ -624,6 +661,10 @@ fn process_completion(
         Ok(parts) => {
             let observed = common::now_ns();
             let payload = common::message_payload(&parts);
+            let sent = common::decode_sent_ts_ns(payload);
+            if sent <= 0 || sent as u64 > observed {
+                return 0;
+            }
             u64::from(common::record_measurement_receive(
                 payload,
                 message_size,
@@ -634,8 +675,11 @@ fn process_completion(
                 latency,
             ))
         }
-        // Request-domain failures are terminal outcomes.
-        Err(ZlinkError::Request(_)) => 0,
+        Err(ZlinkError::Request(error))
+            if error.code() == zlink::RequestResult::TimedOut || common::now_ns() >= end =>
+        {
+            0
+        }
         Err(error) => panic!("request failed: {error}"),
     }
 }
@@ -643,6 +687,34 @@ fn process_completion(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_timeout_is_excluded() {
+        let timeout = zlink::RequestError::new(zlink::RequestResult::TimedOut, libc::ETIMEDOUT);
+        assert_eq!(
+            process_completion(
+                Err(timeout.into()),
+                64,
+                u64::MAX,
+                None,
+                &mut common::LatencyStats::new()
+            ),
+            0
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "request failed")]
+    fn active_request_rejection_fails_the_case() {
+        let error = zlink::RequestError::new(zlink::RequestResult::Rejected, 0);
+        process_completion(
+            Err(error.into()),
+            64,
+            u64::MAX,
+            None,
+            &mut common::LatencyStats::new(),
+        );
+    }
 
     #[test]
     fn socket_completion_wakes_reply_task() {

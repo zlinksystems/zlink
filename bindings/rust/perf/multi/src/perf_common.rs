@@ -791,7 +791,7 @@ pub fn record_measurement_receive(
     if let Some(start) = sample_start {
         if phase == PHASE_LATENCY {
             let sent = decode_sent_ts_ns(data);
-            if sent > 0 && now >= sent as u64 {
+            if sent > 0 && now >= sent as u64 && (divisor == 1.0 || (start..end).contains(&(sent as u64))) {
                 stats.record_ns((now - sent as u64) as f64 / divisor);
             }
         }
@@ -1410,14 +1410,7 @@ pub fn resolve_multi_reqrep_timeout() -> Duration {
 }
 
 pub fn resolve_multi_reqrep_drain_timeout(request_timeout: Duration) -> Duration {
-    let fallback_ms = request_timeout.as_millis().saturating_mul(4).max(1_000);
-    Duration::from_millis(
-        env_or_u64(
-            "PERF_MULTI_REQREP_DRAIN_TIMEOUT_MS",
-            fallback_ms.min(u64::MAX as u128) as u64,
-        )
-        .max(1),
-    )
+    resolve_multi_send_drain_timeout().max(request_timeout * 4)
 }
 
 pub fn resolve_multi_send_drain_timeout() -> Duration {
