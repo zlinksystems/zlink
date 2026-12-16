@@ -3056,13 +3056,16 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_di_singleton.cpp
     framework/src/runtime/configuration/services.cpp
     framework/src/runtime/execution/state_lane.cpp
-    framework/src/runtime/dispatch/offload_executor.cpp)
+    framework/src/runtime/dispatch/offload_executor.cpp
+    framework/src/runtime/diagnostics/logging.cpp
+    framework/src/runtime/diagnostics/process_telemetry_delivery.cpp)
   target_compile_features(test_cpp_framework_DI_singleton PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_DI_singleton PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
-    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include)
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_link_libraries(test_cpp_framework_DI_singleton PRIVATE
-    zlink::framework zlink::framework_provider_abstractions Threads::Threads)
+    zlink::framework_provider_abstractions zlink::cpp Threads::Threads opentelemetry-cpp::api)
   zlink_enable_coverage(test_cpp_framework_DI_singleton)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(test_cpp_framework_DI_singleton PRIVATE
