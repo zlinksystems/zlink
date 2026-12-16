@@ -597,6 +597,32 @@ Error:
     return Status;
 }
 
+static
+CXPLAT_POOL_HEADER*
+CxPlatRecvPoolAlloc(
+    _In_ uint32_t Size,
+    _In_ uint32_t Tag,
+    _Inout_ CXPLAT_POOL* Pool
+    )
+{
+    CXPLAT_DATAPATH_PARTITION* Partition =
+        CXPLAT_CONTAINING_RECORD(Pool, CXPLAT_DATAPATH_PARTITION, RecvDatagramPool.Base);
+    return (CXPLAT_POOL_HEADER*)CxPlatHeapAlloc(Partition->RecvHeap, Size, Tag);
+}
+
+static
+void
+CxPlatRecvPoolFree(
+    _In_ CXPLAT_POOL_HEADER* Entry,
+    _In_ uint32_t Tag,
+    _Inout_ CXPLAT_POOL* Pool
+    )
+{
+    CXPLAT_DATAPATH_PARTITION* Partition =
+        CXPLAT_CONTAINING_RECORD(Pool, CXPLAT_DATAPATH_PARTITION, RecvDatagramPool.Base);
+    CxPlatHeapFree(Partition->RecvHeap, Entry, Tag);
+}
+
 _IRQL_requires_max_(PASSIVE_LEVEL)
 QUIC_STATUS
 DataPathInitialize(
@@ -612,6 +638,7 @@ DataPathInitialize(
     QUIC_STATUS Status;
     WSADATA WsaData;
     uint32_t DatapathLength;
+    uint16_t RecvHeapsInitialized = 0;
     CXPLAT_DATAPATH* Datapath = NULL;
 
     if (NewDatapath == NULL) {
@@ -719,6 +746,16 @@ DataPathInitialize(
             ((Datapath->Features & CXPLAT_DATAPATH_FEATURE_RECV_COALESCING) ?
                 MAX_URO_PAYLOAD_LENGTH : MAX_RECV_PAYLOAD_LENGTH);
 
+    // Receive buffers can be returned by a different thread. Keep each heap serialized.
+    for (; RecvHeapsInitialized < Datapath->PartitionCount; ++RecvHeapsInitialized) {
+        HANDLE Heap = HeapCreate(0, 0, 0);
+        if (Heap == NULL) {
+            Status = HRESULT_FROM_WIN32(GetLastError());
+            goto Error;
+        }
+        Datapath->Partitions[RecvHeapsInitialized].RecvHeap = Heap;
+    }
+
     for (uint16_t i = 0; i < Datapath->PartitionCount; i++) {
 
         Datapath->Partitions[i].Datapath = Datapath;
@@ -744,10 +781,13 @@ DataPathInitialize(
             QUIC_POOL_DATA,
             &Datapath->Partitions[i].LargeSendBufferPool);
 
-        CxPlatPoolInitialize(
+        CxPlatPoolInitializeEx(
             FALSE,
             RecvDatagramLength,
             QUIC_POOL_DATA,
+            0,
+            CxPlatRecvPoolAlloc,
+            CxPlatRecvPoolFree,
             &Datapath->Partitions[i].RecvDatagramPool.Base);
         CxPlatAddDynamicPoolAllocator(
             Datapath->WorkerPool,
@@ -763,6 +803,9 @@ Error:
 
     if (QUIC_FAILED(Status)) {
         if (Datapath != NULL) {
+            while (RecvHeapsInitialized != 0) {
+                (void)HeapDestroy(Datapath->Partitions[--RecvHeapsInitialized].RecvHeap);
+            }
             CXPLAT_FREE(Datapath, QUIC_POOL_DATAPATH);
         }
         (void)WSACleanup();
@@ -809,6 +852,7 @@ CxPlatProcessorContextRelease(
         CxPlatPoolUninitialize(&DatapathProc->LargeSendBufferPool);
         CxPlatRemoveDynamicPoolAllocator(&DatapathProc->RecvDatagramPool);
         CxPlatPoolUninitialize(&DatapathProc->RecvDatagramPool.Base);
+        (void)HeapDestroy(DatapathProc->RecvHeap);
         CxPlatDataPathRelease(DatapathProc->Datapath);
     }
 }

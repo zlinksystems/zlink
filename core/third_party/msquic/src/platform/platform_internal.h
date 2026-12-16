@@ -301,6 +301,22 @@ typedef struct CXPLAT_DATAPATH {
 
 #elif _WIN32
 
+_Post_writable_byte_size_(ByteCount)
+DECLSPEC_ALLOCATOR
+void*
+CxPlatHeapAlloc(
+    _In_ HANDLE Heap,
+    _In_ size_t ByteCount,
+    _In_ uint32_t Tag
+    );
+
+void
+CxPlatHeapFree(
+    _In_ HANDLE Heap,
+    __drv_freesMem(Mem) _Frees_ptr_ void* Mem,
+    _In_ uint32_t Tag
+    );
+
 #pragma warning(push)
 #pragma warning(disable:6385) // Invalid data: accessing [buffer-name], the readable size is size1 bytes but size2 bytes may be read
 #pragma warning(disable:6101) // Returning uninitialized memory
@@ -395,6 +411,7 @@ typedef struct QUIC_CACHEALIGN CXPLAT_DATAPATH_PROC {
     // on this core.
     //
     CXPLAT_POOL_EX RecvDatagramPool;
+    HANDLE RecvHeap;
 
 } CXPLAT_DATAPATH_PARTITION;
 
