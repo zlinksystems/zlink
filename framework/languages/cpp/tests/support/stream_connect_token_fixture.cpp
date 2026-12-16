@@ -168,7 +168,6 @@ host_fixture_t::make_runtime (connect_token_verification_options_t verification,
     if (tls)
         node.set_tls_server (ZLINK_FRAMEWORK_STREAM_TEST_CERT, ZLINK_FRAMEWORK_STREAM_TEST_KEY,
                              false);
-    framework.configure_stream_compression ().use_default ();
     framework.apply ();
     detail::bind_stream_serializers (builder, _serializers);
     return detail::stream_runtime_t::from (builder);

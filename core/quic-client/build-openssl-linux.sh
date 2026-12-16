@@ -6,13 +6,21 @@ QUIC_OPENSSL_VERSION=${QUIC_OPENSSL_VERSION:-3.5.10}
 QUIC_OPENSSL_SHA256=${QUIC_OPENSSL_SHA256:-809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03}
 QUIC_OPENSSL_WINDOWS_FLAGS="VC-WIN64A no-shared no-tests no-asm -MD --libdir=lib"
 QUIC_OPENSSL_LINUX_DIR=/etc/ssl
+QUIC_OPENSSL_LINUX_MODULES_DIR=/etc/ssl/ossl-modules
+QUIC_OPENSSL_LINUX_ENGINES_DIR=/etc/ssl/engines-3
 QUIC_OPENSSL_WINDOWS_DIR="C:/Program Files/Common Files/SSL"
+QUIC_OPENSSL_WINDOWS_MODULES_DIR="C:/Program Files/Common Files/SSL/ossl-modules"
+QUIC_OPENSSL_WINDOWS_ENGINES_DIR="C:/Program Files/Common Files/SSL/engines-3"
 QUIC_OPENSSL_URL=${QUIC_OPENSSL_URL:-https://github.com/openssl/openssl/releases/download/}
 if [[ $# == 1 && $1 == --print-inputs ]]; then
   printf 'QUIC_OPENSSL_VERSION=%s\nQUIC_OPENSSL_SHA256=%s\nQUIC_OPENSSL_URL=%s\nQUIC_OPENSSL_WINDOWS_FLAGS=%s\n' \
     "$QUIC_OPENSSL_VERSION" "$QUIC_OPENSSL_SHA256" "$QUIC_OPENSSL_URL" "$QUIC_OPENSSL_WINDOWS_FLAGS"
   printf 'QUIC_OPENSSL_LINUX_DIR=%s\nQUIC_OPENSSL_WINDOWS_DIR=%s\n' \
     "$QUIC_OPENSSL_LINUX_DIR" "$QUIC_OPENSSL_WINDOWS_DIR"
+  printf 'QUIC_OPENSSL_LINUX_MODULES_DIR=%s\nQUIC_OPENSSL_LINUX_ENGINES_DIR=%s\n' \
+    "$QUIC_OPENSSL_LINUX_MODULES_DIR" "$QUIC_OPENSSL_LINUX_ENGINES_DIR"
+  printf 'QUIC_OPENSSL_WINDOWS_MODULES_DIR=%s\nQUIC_OPENSSL_WINDOWS_ENGINES_DIR=%s\n' \
+    "$QUIC_OPENSSL_WINDOWS_MODULES_DIR" "$QUIC_OPENSSL_WINDOWS_ENGINES_DIR"
   exit
 fi
 
@@ -49,6 +57,8 @@ cd "$source_dir"
 tar -xzf "$archive" --strip-components=1
 target=()
 openssldir=$QUIC_OPENSSL_LINUX_DIR
+modulesdir=$QUIC_OPENSSL_LINUX_MODULES_DIR
+enginesdir=$QUIC_OPENSSL_LINUX_ENGINES_DIR
 if [[ $# -ne 0 ]]; then
   if [[ $# -ne 2 || ! $1 =~ ^android-(arm64|x86_64)$ || ! $2 =~ ^[0-9]+$ ]]; then
     echo "usage: $0 [--print-inputs | --download <archive> | <android-arm64|android-x86_64> <api>]" >&2
@@ -57,8 +67,10 @@ if [[ $# -ne 0 ]]; then
   export PATH="${ANDROID_NDK_ROOT:?}/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
   target=("$1" "-D__ANDROID_API__=$2")
   openssldir="$QUIC_OPENSSL_PREFIX/ssl"
+  modulesdir="$QUIC_OPENSSL_PREFIX/lib/ossl-modules"
+  enginesdir="$QUIC_OPENSSL_PREFIX/lib/engines-3"
 fi
 ./Configure "${target[@]}" no-shared no-tests -fPIC --prefix="$QUIC_OPENSSL_PREFIX" \
   --openssldir="$openssldir" --libdir=lib
-make -j4
-make install_sw
+make -j4 "MODULESDIR=$modulesdir" "ENGINESDIR=$enginesdir"
+make install_sw "MODULESDIR=$modulesdir" "ENGINESDIR=$enginesdir"

@@ -17,6 +17,7 @@ dotnet pack bindings/dotnet/src/Zlink/Zlink.csproj \
   "-p:ZLinkCoreSource=local" \
   "-p:ZLinkLinuxX64NativeRoot=${core_prefix}/lib" \
   "-p:ZLinkCoreProvenancePath=${core_prefix}/share/zlink/core-package-provenance.json"
+test -s "${package_root}/Zlink.${binding_version}.nupkg" || { echo "::error::binding package was not created" >&2; exit 1; }
 # The QUIC native check (scripts/ci/verify-dotnet-binding-native.sh) runs in
 # release-dotnet.yml against the Core release being packaged. Framework CI packs
 # against the published Core named in VERSION, which may predate the QUIC server.

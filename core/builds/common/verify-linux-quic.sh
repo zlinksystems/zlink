@@ -21,6 +21,16 @@ if [[ "$openssl_dir" != 'OPENSSLDIR: "/etc/ssl"' ]]; then
     exit 1
 fi
 echo "$openssl_dir"
+modules_dir=$(LC_ALL=C strings "$shared_library" | sed -n '/^MODULESDIR: /p' | sort -u)
+if [[ "$modules_dir" != 'MODULESDIR: "/etc/ssl/ossl-modules"' ]]; then
+    printf 'Unexpected OpenSSL modules directory in %s: %s\n' "$shared_library" "$modules_dir" >&2
+    exit 1
+fi
+engines_dir=$(LC_ALL=C strings "$shared_library" | sed -n '/^ENGINESDIR: /p' | sort -u)
+if [[ "$engines_dir" != 'ENGINESDIR: "/etc/ssl/engines-3"' ]]; then
+    printf 'Unexpected OpenSSL engines directory in %s: %s\n' "$shared_library" "$engines_dir" >&2
+    exit 1
+fi
 
 for library in "$@"; do
     symbols=$(LC_ALL=C nm --defined-only "$library")

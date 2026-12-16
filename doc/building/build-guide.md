@@ -13,12 +13,14 @@
 ### 2.1 Linux
 
 ```bash
-./core/builds/linux/build.sh x64 ON
+QUIC_OPENSSL_PREFIX=<path> bash core/quic-client/build-openssl-linux.sh
+QUIC_OPENSSL_PREFIX=<path> ./core/builds/linux/build.sh x64 ON
 ```
 
 ARM64:
 ```bash
-./core/builds/linux/build.sh arm64 ON
+QUIC_OPENSSL_PREFIX=<path> bash core/quic-client/build-openssl-linux.sh
+QUIC_OPENSSL_PREFIX=<path> ./core/builds/linux/build.sh arm64 ON
 ```
 
 ### 2.2 macOS

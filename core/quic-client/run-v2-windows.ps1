@@ -189,8 +189,8 @@ try {
                 tar.exe -xzf $archive --strip-components=1
                 $prefix = $WindowsOpenSSL.Replace('\', '/')
                 perl Configure @flags "--prefix=$prefix" "--openssldir=$env:QUIC_OPENSSL_WINDOWS_DIR"
-                nmake.exe /nologo
-                nmake.exe /nologo install_sw
+                nmake.exe /nologo "MODULESDIR=$env:QUIC_OPENSSL_WINDOWS_MODULES_DIR" "ENGINESDIR=$env:QUIC_OPENSSL_WINDOWS_ENGINES_DIR"
+                nmake.exe /nologo install_sw "MODULESDIR=$env:QUIC_OPENSSL_WINDOWS_MODULES_DIR" "ENGINESDIR=$env:QUIC_OPENSSL_WINDOWS_ENGINES_DIR"
             } finally {
                 Pop-Location
                 if ($source.Parent.FullName -eq (Get-Item -LiteralPath $env:RUNNER_TEMP).FullName) {

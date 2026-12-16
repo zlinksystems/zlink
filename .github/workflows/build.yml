@@ -142,7 +142,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ env.QUIC_OPENSSL_PREFIX }}
-          key: quic-client-windows-${{ runner.arch }}-${{ steps.openssl-inputs.outputs.image }}-${{ env.QUIC_OPENSSL_VERSION }}-${{ env.QUIC_OPENSSL_SHA256 }}-${{ env.QUIC_OPENSSL_WINDOWS_FLAGS }}-${{ env.QUIC_OPENSSL_WINDOWS_DIR }}
+          key: quic-client-windows-${{ runner.arch }}-${{ steps.openssl-inputs.outputs.image }}-${{ env.QUIC_OPENSSL_VERSION }}-${{ env.QUIC_OPENSSL_SHA256 }}-${{ env.QUIC_OPENSSL_WINDOWS_FLAGS }}-${{ env.QUIC_OPENSSL_WINDOWS_DIR }}-${{ env.QUIC_OPENSSL_WINDOWS_MODULES_DIR }}-${{ env.QUIC_OPENSSL_WINDOWS_ENGINES_DIR }}
       - name: Build Windows static OpenSSL
         if: steps.quic-openssl.outputs.cache-hit != 'true'
         run: ./core/quic-client/run-v2-windows.ps1 -Step OpenSSL

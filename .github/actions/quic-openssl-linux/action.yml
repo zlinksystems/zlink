@@ -17,7 +17,7 @@ runs:
       uses: actions/cache@v5
       with:
         path: ${{ env.QUIC_OPENSSL_PREFIX }}
-        key: zlink-quic-openssl-v1-${{ steps.prefix.outputs.image }}-${{ runner.os }}-${{ runner.arch }}-${{ env.QUIC_OPENSSL_VERSION }}-${{ env.QUIC_OPENSSL_SHA256 }}-${{ env.QUIC_OPENSSL_LINUX_DIR }}
+        key: zlink-quic-openssl-v1-${{ steps.prefix.outputs.image }}-${{ runner.os }}-${{ runner.arch }}-${{ env.QUIC_OPENSSL_VERSION }}-${{ env.QUIC_OPENSSL_SHA256 }}-${{ env.QUIC_OPENSSL_LINUX_DIR }}-${{ env.QUIC_OPENSSL_LINUX_MODULES_DIR }}-${{ env.QUIC_OPENSSL_LINUX_ENGINES_DIR }}
     - name: Build static OpenSSL for msquic
       if: steps.quic-openssl.outputs.cache-hit != 'true'
       shell: bash
