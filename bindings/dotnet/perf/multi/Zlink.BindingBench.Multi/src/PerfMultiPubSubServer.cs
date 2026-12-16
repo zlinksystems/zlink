@@ -40,10 +40,11 @@ internal static class PerfMultiPubSubServer
 
         const uint runId = 1;
         ulong seq = 1;
-        int payloadSize = Math.Max(size, PerfMetricHeaderSize);
+        var payload = new byte[Math.Max(size, PerfMetricHeaderSize)];
+        Array.Fill(payload, (byte)'s');
         long activeSends = 0;
 
-        if (!RunPublishPhase(server, payloadSize,
+        if (!RunPublishPhase(server, payload,
                 runId, size, ref seq, PerfPhase.Active, durationSeconds,
                 controlState, ref activeSends)
             || !PublishStopToken(server, size, runId,
@@ -90,12 +91,11 @@ internal static class PerfMultiPubSubServer
                     schedule.Sleep(waitMs);
                 continue;
             }
-            using Message message = Message.Allocate(payloadSize);
-            StampMetricHeader(message.AsSpan(), runId,
+            StampMetricHeader(payload, runId,
                 caughtUpNs != 0 && nowNs >= caughtUpNs
                     ? PerfPhase.Latency : PerfPhase.Warmup,
                 size, seq++, nowNs);
-            if (!TryPublish(server, message))
+            if (!PublishMeasurement(server, payload, controlState))
                 return 2;
             schedule.Accepted(EpochNs());
         }
@@ -117,14 +117,32 @@ internal static class PerfMultiPubSubServer
         return 0;
     }
 
-    private static bool TryPublish(IPubSocket server, Message message)
+    private static bool PublishMeasurement(IPubSocket server, byte[] payload,
+        RunnerControlState control)
     {
-        using Message? tail = PerfSocketIo.MeasurementPartCount == 2
-            ? Message.Allocate(0) : null;
-        var submit = server.TryPublish(Topic).Message(message);
-        if (tail != null)
-            submit = submit.Message(tail);
-        return submit.Submit();
+        while (!control.StopRequested)
+        {
+            using Message message = Message.From(payload);
+            using Message? tail = PerfSocketIo.MeasurementPartCount == 2
+                ? Message.Allocate(0) : null;
+            var submit = server.TryPublish(Topic).Message(message);
+            if (tail != null)
+                submit = submit.Message(tail);
+            if (submit.Submit())
+                return true;
+
+            // Retry the same stamped record only after writable readiness.
+            using var poller = Zlink.CreatePoller();
+            poller.Add(server, PollEventFlags.PollOut, 0);
+            var events = new PollEvent[1];
+            while (!control.StopRequested)
+            {
+                if (poller.Wait(events, TimeSpan.FromMilliseconds(200)) > 0
+                    && (events[0].Revents & PollEventFlags.PollOut) != 0)
+                    break;
+            }
+        }
+        return false;
     }
 
     private static bool PublishStopToken(IPubSocket server, int size,
@@ -158,7 +176,7 @@ internal static class PerfMultiPubSubServer
         return false;
     }
 
-    private static bool RunPublishPhase(IPubSocket server, int payloadSize,
+    private static bool RunPublishPhase(IPubSocket server, byte[] payload,
         uint runId, int size,
         ref ulong seq, PerfPhase phase, int durationSeconds,
         RunnerControlState controlState, ref long sendCount)
@@ -168,10 +186,9 @@ internal static class PerfMultiPubSubServer
         while (!controlState.StopRequested
                && Stopwatch.GetTimestamp() < deadlineTicks)
         {
-            using Message message = Message.Allocate(payloadSize);
-            StampMetricHeader(message.AsSpan(), runId, phase, size, seq++,
+            StampMetricHeader(payload, runId, phase, size, seq++,
                 EpochNs());
-            if (!TryPublish(server, message))
+            if (!PublishMeasurement(server, payload, controlState))
                 return false;
             if (Stopwatch.GetTimestamp() < deadlineTicks)
                 sendCount++;
