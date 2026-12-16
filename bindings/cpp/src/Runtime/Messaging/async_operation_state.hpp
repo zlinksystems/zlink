@@ -20,11 +20,6 @@ class async_resume_slot_t
   public:
     async_resume_slot_t () noexcept : _continuation (nullptr) {}
 
-    explicit async_resume_slot_t (std::coroutine_handle<> continuation_) :
-        _continuation (continuation_.address ())
-    {
-    }
-
     void bind (std::coroutine_handle<> continuation_) noexcept
     {
         _continuation.store (continuation_.address (), std::memory_order_release);

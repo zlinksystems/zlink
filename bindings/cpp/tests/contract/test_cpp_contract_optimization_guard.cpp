@@ -90,7 +90,12 @@ int main ()
     // may wait for their result. A coroutine promise selects the scheduler.
     collect_files (cpp_root / "include" / "zlink" / "Contracts" / "Messaging", files);
     const std::regex forbidden (
-      R"(mutex|lock_guard|unique_lock|scoped_lock|condition_variable|\b(future|promise|latch|barrier|semaphore)\b|atomic_wait|atomic<\s*std::shared_ptr|\.wait\s*\()");
+      R"(mutex|lock_guard|unique_lock|scoped_lock|condition_variable|(future|promise|latch|barrier|semaphore)\b|atomic_wait|atomic\s*<\s*std::shared_ptr|\.wait(_for|_until)?\s*\()");
+    for (auto sample : {"std::mutex", "std::unique_lock", "std::lock_guard", "std::scoped_lock",
+                        "std::condition_variable", "std::future<int>", "std::promise<void>",
+                        "std::latch", "std::barrier", "std::binary_semaphore", "turn.wait (0)",
+                        "std::atomic_wait (&turn, 0)", "std::atomic<std::shared_ptr<int>>"})
+        assert (std::regex_search (sample, forbidden));
     for (const auto &file : files) {
         const auto path = file.generic_string ();
         if (path.find ("/Messaging/") == std::string::npos
@@ -102,11 +107,15 @@ int main ()
         std::string line;
         while (std::getline (lines, line)) {
             line = line.substr (0, line.find ("//"));
-            if (line.find ("continuation_.promise ()") != std::string::npos
-                || line.find ("_state.wait (state,") != std::string::npos
-                || line.find ("_phase.wait (") != std::string::npos
-                || line.find ("_result.wait (") != std::string::npos)
-                continue;
+            const auto allow = [&] (const char *name, const std::string &expression) {
+                const auto pos = line.find (expression);
+                if (file.filename () == name && pos != std::string::npos)
+                    line.erase (pos, expression.size ());
+            };
+            allow ("operation_contracts.hpp", "continuation_.promise ()");
+            allow ("socket_handle.hpp", "_state.wait (state, std::memory_order_acquire)");
+            allow ("completion_owner.cpp", "_phase.wait (joining)");
+            allow ("completion_owner.cpp", "_result.wait (sleeping)");
             assert (!std::regex_search (line, forbidden));
         }
     }

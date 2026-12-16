@@ -39,6 +39,7 @@ struct fixture_t
     int backpressure_errno = EAGAIN;
     std::function<void ()> before_recv;
     std::function<void ()> after_recv;
+    std::function<void ()> after_no_data;
 
     fixture_t () { owner->transfer_to_public (this); }
     ~fixture_t ()
@@ -139,6 +140,8 @@ extern "C" zlink_recv_result_t __wrap_zlink_completion_recv (
         fixture.before_recv ();
     if (fixture.completions.empty ()) {
         fixture.events.push_back ("NO_DATA");
+        if (fixture.after_no_data)
+            fixture.after_no_data ();
         errno = EAGAIN;
         return ZLINK_RECV_NO_DATA;
     }

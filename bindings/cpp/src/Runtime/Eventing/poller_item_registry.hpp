@@ -4,6 +4,7 @@
 
 #include <Runtime/Eventing/poller_socket_cache.hpp>
 
+#include <algorithm>
 #include <atomic>
 
 namespace zlink

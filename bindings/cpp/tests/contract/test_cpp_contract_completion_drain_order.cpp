@@ -110,7 +110,7 @@ void test_single_consumer_handoff ()
     completion_test::active = &fixture;
     std::latch entered (1), release (1);
     std::atomic_int calls{};
-    fixture.before_recv = [&] {
+    fixture.after_no_data = [&] {
         if (++calls == 1) {
             entered.count_down ();
             release.wait ();
@@ -127,13 +127,39 @@ void test_single_consumer_handoff ()
     assert (submit.wait_for (std::chrono::seconds (2)) == std::future_status::ready);
     assert (calls == 1 && "only the current consumer may receive");
     auto send = submit.get ();
+    // The current consumer has observed NO_DATA but has not yet returned.
+    fixture.writable (0, "peer");
     release.count_down ();
     consumer.join ();
-    fixture.writable (0, "peer");
     assert (fixture.owner->drain () == 1);
     auto wait = std::move (send.admitted).operator co_await ();
     assert (wait.await_ready ());
     wait.await_resume ();
+}
+
+void test_early_request_waits_for_admission ()
+{
+    completion_test::fixture_t fixture;
+    completion_test::active = &fixture;
+    std::latch received (1);
+    std::future<size_t> drain;
+    fixture.after_recv = [&] { received.count_down (); };
+    fixture.first_submit = [&] {
+        fixture.writable (0, "peer");
+        drain = std::async (std::launch::async, [&] { return fixture.owner->drain (); });
+        received.wait ();
+        assert (drain.wait_for (std::chrono::milliseconds (50)) == std::future_status::timeout);
+    };
+    auto request = fixture.socket.request (zlink::routing_id_t::from ("peer"))
+                     .message (zlink::message_t::from ("early-request")).async ();
+    assert (request.result == ZLINK_SUBMIT_BACKPRESSURED);
+    assert (drain.get () == 1);
+    auto admitted = std::move (request.admitted).operator co_await ();
+    auto reply = std::move (request.reply).operator co_await ();
+    assert (admitted.await_ready () && !reply.await_ready ());
+    admitted.await_resume ();
+    assert (fixture.owner->drain () == 1);
+    assert (reply.await_ready () && reply.await_resume ().empty ());
 }
 
 void test_close_before_publication ()
@@ -169,8 +195,32 @@ void test_close_before_publication ()
     terminated (reply);
 }
 
+void test_colliding_registrations ()
+{
+    completion_test::fixture_t fixture;
+    completion_test::active = &fixture;
+    const auto target = zlink::routing_id_t::from ("peer");
+    std::vector<zlink::send_submission_t> sends;
+    for (size_t i = 0; i < 130; ++i)
+        sends.push_back (fixture.socket.send (target)
+                           .message (zlink::message_t::from ("collision")).async ());
+    for (size_t i = sends.size (); i > 0; --i)
+        fixture.writable (i - 1, "peer");
+    assert (fixture.owner->drain () == sends.size ());
+    for (auto &send : sends) {
+        auto wait = std::move (send.admitted).operator co_await ();
+        assert (wait.await_ready ());
+        wait.await_resume ();
+    }
+    assert (fixture.attempts.size () == sends.size () * 2);
+    for (const auto &attempt : fixture.attempts)
+        assert (!fixture.owner->find (attempt.context));
+}
+
 int main ()
 {
+    test_colliding_registrations ();
+    test_early_request_waits_for_admission ();
     test_close_before_publication ();
     test_single_consumer_handoff ();
     test_queued_send_and_request ();

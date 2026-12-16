@@ -291,7 +291,7 @@ void completion_entry_t::wait_for_result () noexcept
     _result.wait (sleeping);
 }
 
-std::vector<message_t> completion_entry_t::wait_request ()
+std::vector<message_t> completion_entry_t::take_request ()
 {
     if (_failure)
         std::rethrow_exception (_failure);
@@ -494,8 +494,7 @@ void completion_owner_t::drain_inline (const std::shared_ptr<completion_entry_t>
 {
     // Every blocking caller waits on its own result. While no public
     // poller is registered a wake may also let it progress that result.
-    ++_blocking;
-    while (entry_->arm ()) {
+    while (!entry_->settled ()) {
         if (!_public_owner.load () && !_draining.exchange (true)) {
             try {
                 if (!_public_owner.load () && !entry_->settled ())
@@ -504,20 +503,28 @@ void completion_owner_t::drain_inline (const std::shared_ptr<completion_entry_t>
             catch (const binding_error_t &failure_) {
                 shutdown (failure_.internal_errno ());
                 release_consumer ();
-                --_blocking;
                 throw;
             }
             catch (...) {
                 shutdown (EIO);
                 release_consumer ();
-                --_blocking;
                 throw;
             }
             release_consumer ();
+            continue;
         }
-        entry_->wait_for_result ();
+
+        ++_blocking;
+        if (entry_->arm ()) {
+            // Check again after publishing the waiter so a simultaneous
+            // return to idle cannot leave this result without a consumer.
+            if (_public_owner.load () || _draining.load ())
+                entry_->wait_for_result ();
+            else
+                entry_->wake_caller ();
+        }
+        --_blocking;
     }
-    --_blocking;
 }
 
 size_t completion_owner_t::drain_impl (completion_entry_t *inline_target_)
@@ -528,7 +535,10 @@ size_t completion_owner_t::drain_impl (completion_entry_t *inline_target_)
     while (!_shutdown.load ()) {
         std::optional<socket_call_t> call;
         try {
-            call.emplace (*_socket);
+            // A public drain can leave unread readiness to Core during
+            // close. A consumed WRITABLE still belongs to this batch until
+            // NO_DATA, including when Core rejects the concurrent close.
+            call.emplace (*_socket, inline_target_ || !retries.empty ());
         }
         catch (const submit_error_t &) {
             break;

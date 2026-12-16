@@ -5,6 +5,15 @@
 
 #include <atomic>
 #include <latch>
+#include <cerrno>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+#include <stdexcept>
+#include <algorithm>
+#include <unistd.h>
 
 extern "C" zlink_config_result_t __real_zlink_poller_add_fd (void *, zlink_fd_t, void *, short);
 extern "C" zlink_close_result_t __real_zlink_poller_destroy (void **);
@@ -28,15 +37,6 @@ extern "C" zlink_close_result_t __wrap_zlink_poller_destroy (void **handle)
     ++destroys;
     return __real_zlink_poller_destroy (handle);
 }
-#include <cerrno>
-#include <chrono>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <thread>
-#include <stdexcept>
-#include <algorithm>
-#include <unistd.h>
 
 extern "C" void *__real_zlink_ctx_new ();
 

@@ -95,7 +95,7 @@ std::vector<message_t> request_submit_operation_t::submit () &&
     entry->publish (registration.context (), completion_id);
     registration.publish (entry);
     runtime->completion->drain_inline (entry);
-    return entry->wait_request ();
+    return entry->take_request ();
 }
 
 request_submission_t request_submit_operation_t::async () &&

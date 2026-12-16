@@ -44,7 +44,7 @@ class completion_entry_t
     bool retry () noexcept;
     void terminate (int error_) noexcept;
     bool settled () const noexcept { return _result.load () == complete; }
-    std::vector<message_t> wait_request ();
+    std::vector<message_t> take_request ();
     void wake_caller () noexcept;
     void wait_for_result () noexcept;
     bool arm () noexcept

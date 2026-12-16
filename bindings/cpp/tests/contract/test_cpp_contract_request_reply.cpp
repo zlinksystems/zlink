@@ -71,7 +71,9 @@ close_task_t close_from_poller_continuation (
   zlink::dealer_socket_t &dealer_,
   zlink::async_result_t<std::vector<zlink::message_t>> result_)
 {
+    const auto caller = std::this_thread::get_id ();
     auto reply = co_await std::move (result_);
+    assert (std::this_thread::get_id () == caller);
     assert (!reply.empty ());
     dealer_.close ();
 }

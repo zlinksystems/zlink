@@ -50,15 +50,17 @@ class socket_handle_t
     // Bound once before the socket is published; never changed during use.
     std::weak_ptr<socket_runtime_state_t> runtime;
 
-    bool reserve () noexcept
+    bool reserve (bool wait_for_close_ = true) noexcept
     {
         auto state = _state.load (std::memory_order_acquire);
         for (;;) {
             if (state & closed)
                 return false;
             if (state & closing) {
-                // Acquire observes close's release-published outcome before retry;
-                // only closed is terminal, because a rejected close leaves it open.
+                if (!wait_for_close_)
+                    return false;
+                // A rejected close leaves the handle valid. Only its native
+                // result tells a submitting caller whether to return ESHUTDOWN.
                 if (!(state & awaiting_close)) {
                     if (!_state.compare_exchange_strong (state, closing | awaiting_close))
                         continue;
@@ -128,10 +130,10 @@ inline socket_handle_t &submit_handle (const std::shared_ptr<socket_handle_t> &s
 class socket_call_t
 {
   public:
-    explicit socket_call_t (socket_handle_t &socket_) :
+    explicit socket_call_t (socket_handle_t &socket_, bool wait_for_close_ = true) :
         _socket (&socket_)
     {
-        require_submit_open (_socket->reserve ());
+        require_submit_open (_socket->reserve (wait_for_close_));
     }
     socket_call_t (socket_handle_t *socket_, recv_result_t &result_) noexcept :
         _socket (socket_ && socket_->reserve () ? socket_ : nullptr)
