@@ -5,6 +5,7 @@ fn completion_path_has_no_exclusion_or_turn_waits() {
     macro_rules! sources {
         ($($path:literal),*) => { [$(($path, include_str!(concat!("../src/", $path)))),*] };
     }
+    let mut result_parks = 0;
     let mut violations = Vec::new();
     for (path, source) in sources!(
         "internal/completion_state.rs",
@@ -15,6 +16,11 @@ fn completion_path_has_no_exclusion_or_turn_waits() {
         "contracts/sockets/router_socket.rs",
         "contracts/sockets/stream_socket.rs",
         "runtime/sockets/socket/router.rs",
+        "runtime/sockets/socket/dealer.rs",
+        "runtime/sockets/socket/pair.rs",
+        "runtime/sockets/socket/stream.rs",
+        "runtime/sockets/socket/mod.rs",
+        "runtime/errors/native_errors.rs",
         "internal/handle_storage.rs",
         "internal/routed_handle.rs",
         "contracts/eventing/poller.rs",
@@ -36,7 +42,8 @@ fn completion_path_has_no_exclusion_or_turn_waits() {
                 result_wait = path == "runtime/messaging/completion_owner.rs"
                     && line.starts_with("    fn wait_for_result(");
             }
-            if result_wait && code == "atomic_wait::wait(&signal, 0);" {
+            if result_wait && code == "thread::park();" {
+                result_parks += 1;
                 continue;
             }
             if path == "internal/handle_storage.rs"
@@ -48,7 +55,11 @@ fn completion_path_has_no_exclusion_or_turn_waits() {
             {
                 continue;
             }
+            let code = code.replace(".unpark()", "");
             for token in [
+                "arc_swap",
+                "atomic_take",
+                "atomic_wait",
                 "Mutex",
                 "RwLock",
                 "Condvar",
@@ -63,7 +74,6 @@ fn completion_path_has_no_exclusion_or_turn_waits() {
                 "block_on(",
                 ".wait_timeout(",
                 "Semaphore",
-                "atomic_wait::wait",
                 ".join(",
                 "spin_loop",
                 "yield_now",
@@ -78,4 +88,5 @@ fn completion_path_has_no_exclusion_or_turn_waits() {
         }
     }
     assert!(violations.is_empty(), "{}", violations.join("\n"));
+    assert_eq!(result_parks, 1);
 }

@@ -10,8 +10,7 @@ mod message_storage;
 mod routed_handle;
 
 pub(crate) use completion_state::{
-    Bucket, CompletionEntry, CompletionEntryKind, CompletionOutcome, CompletionOwner, EntryState,
-    Phase,
+    Bucket, CompletionEntry, CompletionEntryKind, CompletionOutcome, CompletionOwner, Slot,
 };
 pub(crate) use handle_storage::{
     AtomicCounterStorage, ContextStorage, CoreUtilities, MonitorStorage, PollerStorage,

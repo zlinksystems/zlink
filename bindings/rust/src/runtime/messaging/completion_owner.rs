@@ -1,28 +1,29 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Submitters and the single drain consumer join on the operation's snapshot.
-//! Only the winning transition delivers notifications. No native call or
-//! user wake runs inside a retried update.
+//! A submission and a record meet at one phase transition. The drainer
+//! writes the payload before publishing its phase. Only the reply consumer
+//! moves the message parts out of the entry.
 
-use crate::internal::Bucket;
-use arc_swap::ArcSwap;
-use atomic_take::AtomicTake;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::atomic::{AtomicPtr, Ordering::SeqCst};
+use std::sync::atomic::{
+    AtomicBool, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering, Ordering::SeqCst,
+};
 use std::task::{Poll, Waker};
+use std::thread;
 
 use crate::contracts::errors::errors::{
     ConfigError, RecvError, RequestError, RequestResult, SubmitError, SubmitResult, ZlinkError,
 };
 use crate::contracts::messaging::message::Message;
 use crate::internal::{
-    CompletionEntry, CompletionEntryKind, CompletionOutcome, CompletionOwner, EntryState, Phase,
+    Bucket, CompletionEntry, CompletionEntryKind, CompletionOutcome, CompletionOwner, Slot,
 };
 use crate::native::ffi;
-use crate::runtime::errors::native_errors::{check_recv_rc, request_error_from_result};
+use crate::runtime::errors::native_errors::{
+    check_recv_rc, request_error_from_result, submit_error_from_rc,
+};
 
 type Wakers = [Option<Waker>; 2];
 
@@ -32,55 +33,19 @@ struct Capture {
     detached: bool,
 }
 
-impl CompletionOutcome {
-    fn request(result: Result<Vec<Message>, RequestError>) -> Self {
-        Self::Request(Arc::new(AtomicTake::new(result)))
-    }
-
-    fn matches_token(&self, id: u64) -> bool {
-        !matches!(self, Self::Writable {completion_id, ..} if *completion_id != id)
-    }
-
-    fn terminated(writable: bool) -> Self {
-        if writable {
-            Self::Writable {
-                completion_id: 0,
-                result: Err(SubmitError::new(SubmitResult::Terminated, libc::ESHUTDOWN)),
-            }
-        } else {
-            Self::request(Err(RequestError::new(
-                RequestResult::Terminated,
-                libc::ESHUTDOWN,
-            )))
-        }
-    }
-}
-
-impl EntryState {
-    fn settle(&mut self, outcome: CompletionOutcome) -> Wakers {
-        let wakers = match &outcome {
-            CompletionOutcome::Writable { result, .. } => [
-                self.writable_waker.take(),
-                if result.is_err() {
-                    self.request_waker.take()
-                } else {
-                    None
-                },
-            ],
-            CompletionOutcome::Request(_) => [self.request_waker.take(), None],
-        };
-        self.phase = Phase::Ready(outcome);
-        wakers
-    }
-
-    fn detach(&mut self) -> bool {
-        let removable = !matches!(self.phase, Phase::Waiting { .. });
-        self.phase = Phase::Detached;
-        self.writable_waker = None;
-        self.request_waker = None;
-        removable
-    }
-}
+const SUBMITTING: u8 = 0;
+const WAIT_WRITABLE: u8 = 1;
+const WAIT_REPLY: u8 = 2;
+const WRITABLE: u8 = 3;
+const WRITABLE_ERROR: u8 = 4;
+const REPLY: u8 = 5;
+const CLOSING: u8 = 6;
+const CLOSED_WRITABLE: u8 = 7;
+const CLOSED_REPLY: u8 = 8;
+const DETACHED: u8 = 9;
+const FAILED: u8 = 10;
+// An early record carries the eventual result phase until submit publishes.
+const EARLY: u8 = 0x80;
 
 impl CompletionEntry {
     pub(crate) fn new(kind: CompletionEntryKind) -> Arc<Self> {
@@ -89,52 +54,73 @@ impl CompletionEntry {
             key: AtomicUsize::new(0),
             next: AtomicPtr::default(),
             retired_next: AtomicPtr::default(),
-            state: ArcSwap::from_pointee(EntryState::default()),
+            phase: AtomicU8::new(SUBMITTING),
+            token: AtomicU64::default(),
+            captured_token: AtomicU64::default(),
+            reply: Slot::default(),
+            writable_failure: AtomicU64::default(),
+            admission_failure: Slot::default(),
+            reply_detached: AtomicBool::default(),
+            writable_waker: Slot::default(),
+            request_waker: Slot::default(),
+            waiter: Slot::default(),
+            waiting: AtomicBool::default(),
         })
     }
 
-    fn update<T>(&self, change: impl Fn(&mut EntryState) -> T) -> T {
-        let mut current = self.state.load();
-        loop {
-            let mut next = EntryState::clone(&current);
-            let result = change(&mut next);
-            let previous = self.state.compare_and_swap(&current, Arc::new(next));
-            if Arc::ptr_eq(&current, &previous) {
-                return result;
+    fn transition(&self, from: u8, to: u8) -> bool {
+        self.phase
+            .compare_exchange(from, to, SeqCst, SeqCst)
+            .is_ok()
+    }
+
+    fn notifications(&self, phase: u8) -> Wakers {
+        self.notify();
+        match phase {
+            WRITABLE => [self.writable_waker.take(), None],
+            WRITABLE_ERROR | CLOSED_WRITABLE => {
+                [self.writable_waker.take(), self.request_waker.take()]
             }
-            current = previous;
+            REPLY | CLOSED_REPLY | FAILED => [self.request_waker.take(), None],
+            _ => [None, None],
         }
     }
 
-    fn publish(&self, id: u64, writable: bool) {
-        let (wakers, waiter) = self.update(|s| {
-            let wakers = match &s.phase {
-                Phase::Detached => [None, None],
-                _ if !writable && s.reply_detached => {
-                    s.detach();
-                    [None, None]
+    fn publish(&self, id: u64, waiting: u8) {
+        self.token.store(id, Ordering::Relaxed);
+        loop {
+            let phase = self.phase.load(SeqCst);
+            let next = match phase {
+                DETACHED | FAILED => return,
+                CLOSING if waiting == WAIT_REPLY => CLOSED_REPLY,
+                CLOSING => CLOSED_WRITABLE,
+                p if p & EARLY != 0
+                    && (p == (EARLY | REPLY)
+                        || self.captured_token.load(Ordering::Relaxed) == id) =>
+                {
+                    p & !EARLY
                 }
-                Phase::Closing => s.settle(CompletionOutcome::terminated(writable)),
-                Phase::Early(record) if record.matches_token(id) => s.settle(record.clone()),
-                _ => {
-                    s.phase = Phase::Waiting { id, writable };
-                    [None, None]
-                }
+                _ => waiting,
             };
-            (wakers, s.waiter.take())
-        });
-        Self::notify(waiter);
-        for waker in wakers.into_iter().flatten() {
-            waker.wake();
+            if self.transition(phase, next) {
+                if waiting == WAIT_REPLY && self.reply_detached.load(SeqCst) {
+                    self.detach();
+                } else if phase != SUBMITTING {
+                    for waker in self.notifications(next).into_iter().flatten() {
+                        waker.wake();
+                    }
+                }
+                return;
+            }
         }
     }
 
     pub(crate) fn publish_writable(&self, completion_id: u64) {
-        self.publish(completion_id, true);
+        self.publish(completion_id, WAIT_WRITABLE);
     }
 
     pub(crate) fn publish_request(&self, completion_id: u64) {
-        self.publish(completion_id, false);
+        self.publish(completion_id, WAIT_REPLY);
     }
 
     fn capture(&self, completion: &mut ffi::zlink_completion_t) -> Capture {
@@ -142,212 +128,237 @@ impl CompletionEntry {
     }
 
     fn capture_outcome(&self, outcome: CompletionOutcome) -> Capture {
-        let (captured, waiter) = self.update(|s| {
-            let (wakers, waiter) = match s.phase {
-                Phase::Submitting => {
-                    s.phase = Phase::Early(outcome.clone());
-                    ([None, None], None)
+        let mut capture = Capture {
+            wakers: [None, None],
+            early: false,
+            detached: false,
+        };
+        let phase = self.phase.load(SeqCst);
+        if !matches!(phase, SUBMITTING | WAIT_REPLY | WAIT_WRITABLE) {
+            capture.detached = matches!(phase, DETACHED | FAILED);
+            return capture;
+        }
+        // Only the socket's single consumer writes record data. A terminal
+        // WRITABLE error is immutable and is observed by both futures.
+        let ready = match outcome {
+            CompletionOutcome::Request(reply) => {
+                assert!(self.reply.put(reply));
+                REPLY
+            }
+            CompletionOutcome::Writable {
+                completion_id,
+                result,
+            } => {
+                self.captured_token.store(completion_id, Ordering::Relaxed);
+                if let Err(error) = result {
+                    let bits = ((error.code() as u64) << 32) | error.internal_errno() as u32 as u64;
+                    self.writable_failure.store(bits, Ordering::Relaxed);
+                    WRITABLE_ERROR
+                } else {
+                    WRITABLE
                 }
-                Phase::Waiting { id, .. } if outcome.matches_token(id) => {
-                    (s.settle(outcome.clone()), s.waiter.take())
+            }
+        };
+        loop {
+            let phase = self.phase.load(SeqCst);
+            let next = match phase {
+                SUBMITTING => EARLY | ready,
+                WAIT_WRITABLE | WAIT_REPLY
+                    if ready == REPLY
+                        || self.token.load(Ordering::Relaxed)
+                            == self.captured_token.load(Ordering::Relaxed) =>
+                {
+                    ready
                 }
-                _ => ([None, None], None),
+                _ => {
+                    capture.detached = matches!(phase, DETACHED | FAILED);
+                    return capture;
+                }
             };
-            // The Future may already be submitting a new token as soon as
-            // this snapshot is visible. Retire only the captured attempt.
-            (
-                Capture {
-                    wakers,
-                    early: matches!(s.phase, Phase::Early(_)),
-                    detached: matches!(s.phase, Phase::Detached),
-                },
-                waiter,
-            )
-        });
-        Self::notify(waiter);
-        captured
+            if self.transition(phase, next) {
+                capture.early = next & EARLY != 0;
+                if !capture.early {
+                    capture.wakers = self.notifications(next);
+                }
+                return capture;
+            }
+        }
+    }
+
+    fn writable_error(&self, phase: u8) -> SubmitError {
+        if phase == CLOSED_WRITABLE {
+            return SubmitError::new(SubmitResult::Terminated, libc::ESHUTDOWN);
+        }
+        let bits = self.writable_failure.load(Ordering::Relaxed);
+        submit_error_from_rc((bits >> 32) as i32, bits as i32)
+    }
+
+    // Each slot has one registering Future. A notification racing the move
+    // either takes its Waker or is observed by the second phase check.
+    fn poll<T>(
+        &self,
+        slot: &Slot<Waker>,
+        waker: &Waker,
+        ready: impl Fn(u8) -> Option<T>,
+    ) -> Poll<T> {
+        if let Some(result) = ready(self.phase.load(SeqCst)) {
+            return Poll::Ready(result);
+        }
+        let saved = slot
+            .take()
+            .filter(|old| old.will_wake(waker))
+            .unwrap_or_else(|| waker.clone());
+        let registered = slot.put(saved);
+        if let Some(result) = ready(self.phase.load(SeqCst)) {
+            slot.take();
+            return Poll::Ready(result);
+        }
+        if !registered {
+            // An earlier notification is still taking the previous Waker.
+            waker.wake_by_ref();
+        }
+        Poll::Pending
     }
 
     pub(crate) fn poll_writable(&self, waker: &Waker) -> Poll<Result<(), SubmitError>> {
-        if self
-            .state
-            .load()
-            .writable_waker
-            .as_ref()
-            .is_some_and(|old| old.will_wake(waker))
-        {
-            return Poll::Pending;
-        }
-        self.update(|s| {
-            if let Phase::Ready(CompletionOutcome::Writable { result, .. }) = s.phase {
-                if result.is_ok() {
-                    s.phase = Phase::Submitting;
-                }
-                return Poll::Ready(result);
-            }
-            s.writable_waker = Some(waker.clone());
-            Poll::Pending
+        self.poll(&self.writable_waker, waker, |phase| match phase {
+            WRITABLE if self.transition(WRITABLE, SUBMITTING) => Some(Ok(())),
+            WRITABLE_ERROR | CLOSED_WRITABLE => Some(Err(self.writable_error(phase))),
+            _ => None,
         })
+    }
+
+    fn reply_result(&self, phase: u8) -> Option<Result<Vec<Message>, RequestError>> {
+        match phase {
+            REPLY => Some(self.reply.take().expect("one reply consumer")),
+            CLOSED_REPLY => Some(Err(RequestError::new(
+                RequestResult::Terminated,
+                libc::ESHUTDOWN,
+            ))),
+            _ => None,
+        }
     }
 
     pub(crate) fn poll_request(&self, waker: &Waker) -> Poll<Result<Vec<Message>, ZlinkError>> {
-        // Ready replies and repeated polls do not publish a new snapshot.
-        // If a completion wins the CAS, read its result instead of sleeping.
-        let mut state = self.state.load();
-        loop {
-            if let Some(error) = state.admission_failure {
-                return Poll::Ready(Err(error.into()));
-            }
-            match &state.phase {
-                Phase::Ready(CompletionOutcome::Request(reply)) => {
-                    return Poll::Ready(
-                        reply
-                            .take()
-                            .expect("live request outcome")
-                            .map_err(Into::into),
-                    );
-                }
-                Phase::Ready(CompletionOutcome::Writable {
-                    result: Err(error), ..
-                }) => {
-                    return Poll::Ready(Err((*error).into()));
-                }
-                _ => {}
-            }
-            if state
-                .request_waker
-                .as_ref()
-                .is_some_and(|old| old.will_wake(waker))
-            {
-                return Poll::Pending;
-            }
-            let mut next = EntryState::clone(&state);
-            next.request_waker = Some(waker.clone());
-            let previous = self.state.compare_and_swap(&state, Arc::new(next));
-            if Arc::ptr_eq(&state, &previous) {
-                return Poll::Pending;
-            }
-            state = previous;
-        }
-    }
-
-    pub(crate) fn fail_admission(&self, error: SubmitError) -> bool {
-        let (waker, removable, waiter) = self.update(|s| {
-            let error = match s.phase {
-                Phase::Ready(CompletionOutcome::Writable {
-                    result: Err(cause), ..
-                }) => cause,
-                _ => error,
-            };
-            s.admission_failure.get_or_insert(error);
-            (s.request_waker.take(), s.detach(), s.waiter.take())
-        });
-        Self::notify(waiter);
-        if let Some(waker) = waker {
-            waker.wake();
-        }
-        removable
-    }
-
-    pub(crate) fn detach_reply(&self) -> bool {
-        self.update(|s| {
-            s.reply_detached = true;
-            s.request_waker = None;
-            // A WRITABLE (including the interval inside the next submit)
-            // still belongs to the admission future.
-            match s.phase {
-                Phase::Waiting {
-                    writable: false, ..
-                }
-                | Phase::Ready(CompletionOutcome::Request(_)) => s.detach(),
-                _ => false,
-            }
+        self.poll(&self.request_waker, waker, |phase| match phase {
+            FAILED => Some(Err(self
+                .admission_failure
+                .take()
+                .expect("one reply consumer")
+                .into())),
+            WRITABLE_ERROR | CLOSED_WRITABLE => Some(Err(self.writable_error(phase).into())),
+            _ => self
+                .reply_result(phase)
+                .map(|reply| reply.map_err(Into::into)),
         })
     }
 
-    pub(crate) fn detach(&self) -> bool {
-        let (removable, waiter) = self.update(|s| (s.detach(), s.waiter.take()));
-        Self::notify(waiter);
-        removable
-    }
-
-    fn shutdown(&self) {
-        let (wakers, waiter) = self.update(|s| {
-            let writable = match s.phase {
-                Phase::Waiting { writable, .. } => writable,
-                Phase::Submitting => {
-                    s.phase = Phase::Closing;
-                    return ([None, None], None);
+    pub(crate) fn fail_admission(&self, error: SubmitError) -> bool {
+        // Only the admission Future can fail or cancel this stage.
+        assert!(self.admission_failure.put(error));
+        loop {
+            let phase = self.phase.load(SeqCst);
+            if matches!(phase, WRITABLE_ERROR | CLOSED_WRITABLE) {
+                return true;
+            }
+            if self.transition(phase, FAILED) {
+                self.writable_waker.take();
+                for waker in self.notifications(FAILED).into_iter().flatten() {
+                    waker.wake();
                 }
-                // A delivered record retains its result across close.
-                _ => return ([None, None], None),
-            };
-            (
-                s.settle(CompletionOutcome::terminated(writable)),
-                s.waiter.take(),
-            )
-        });
-        Self::notify(waiter);
-        for waker in wakers.into_iter().flatten() {
-            waker.wake();
+                return !matches!(phase, WAIT_WRITABLE | WAIT_REPLY);
+            }
         }
     }
 
-    fn notify(waiter: Option<Arc<AtomicU32>>) {
-        if let Some(waiter) = waiter {
+    pub(crate) fn detach_reply(&self) -> bool {
+        self.reply_detached.store(true, SeqCst);
+        self.request_waker.take();
+        // Admission still owns WRITABLE and the interval inside the next submit.
+        matches!(self.phase.load(SeqCst), WAIT_REPLY | REPLY) && self.detach()
+    }
+
+    pub(crate) fn detach(&self) -> bool {
+        let previous = self.phase.swap(DETACHED, SeqCst);
+        self.notify();
+        self.writable_waker.take();
+        self.request_waker.take();
+        !matches!(previous, WAIT_WRITABLE | WAIT_REPLY)
+    }
+
+    fn shutdown(&self) {
+        loop {
+            let phase = self.phase.load(SeqCst);
+            let next = match phase {
+                SUBMITTING => CLOSING,
+                WAIT_WRITABLE => CLOSED_WRITABLE,
+                WAIT_REPLY => CLOSED_REPLY,
+                // A delivered record retains its result across close.
+                _ => return,
+            };
+            if self.transition(phase, next) {
+                for waker in self.notifications(next).into_iter().flatten() {
+                    waker.wake();
+                }
+                return;
+            }
+        }
+    }
+
+    fn notify(&self) {
+        if let Some(waiter) = self.waiter.take() {
             #[cfg(test)]
             BEFORE_ENTRY_NOTIFY.with(|hook| {
                 if let Some(hook) = hook.take() {
                     hook();
                 }
             });
-            waiter.store(1, Ordering::Release);
-            atomic_wait::wake_one(&*waiter);
+            waiter.unpark();
         }
     }
 
-    // Only the blocking request caller and the drainer of an early record
-    // wait for a result (§4, §5). The signal belongs to this result, not the thread.
-    fn wait_for_result(&self, pending: impl Fn(&Phase) -> bool) {
-        loop {
-            let signal = Arc::new(AtomicU32::new(0));
-            if !self.update(|s| {
-                if !pending(&s.phase) {
-                    s.waiter = None;
-                    return false;
-                }
-                s.waiter = Some(signal.clone());
-                true
-            }) {
-                return;
-            }
+    // Only a blocking caller or the public consumer joining an early record
+    // can wait. The submitter publishes before its blocking caller can wait.
+    fn wait_for_result(&self, pending: impl Fn(u8) -> bool) {
+        if !pending(self.phase.load(SeqCst)) {
+            return;
+        }
+        assert!(
+            self.waiting
+                .compare_exchange(false, true, SeqCst, SeqCst)
+                .is_ok(),
+            "one waiter per result"
+        );
+        while pending(self.phase.load(SeqCst)) {
+            // A failed put means the previous notification is moving this
+            // caller's handle out and will unpark it. The same blocking
+            // caller owns all its waits. An early join ends before the
+            // submitting Future can issue the next token.
+            let _ = self.waiter.put(thread::current());
             #[cfg(test)]
             BEFORE_ENTRY_WAIT.with(|hook| {
                 if let Some(hook) = hook.take() {
                     hook();
                 }
             });
-            // A public owner can leave between the predicate and waiter CAS.
-            if pending(&self.state.load().phase) {
-                atomic_wait::wait(&signal, 0);
+            // Do not invoke any other code between this check and park. A
+            // spurious wake (or an unrelated unpark) only rechecks the result.
+            if pending(self.phase.load(SeqCst)) {
+                thread::park();
             }
+            self.waiter.take();
         }
+        self.waiting.store(false, SeqCst);
     }
 
     fn wait_request(&self) -> Result<Vec<Message>, RequestError> {
-        if !self.is_settled() {
-            self.wait_for_result(|phase| !matches!(phase, Phase::Ready(_)));
-        }
-        match &self.state.load().phase {
-            Phase::Ready(CompletionOutcome::Request(outcome)) => {
-                outcome.take().expect("blocking request outcome")
-            }
-            _ => unreachable!("expected request completion"),
-        }
+        self.wait_for_result(|phase| !matches!(phase, REPLY | CLOSED_REPLY));
+        self.reply_result(self.phase.load(SeqCst))
+            .expect("expected request completion")
     }
 
     fn is_settled(&self) -> bool {
-        matches!(self.state.load().phase, Phase::Ready(_))
+        matches!(self.phase.load(SeqCst), REPLY | CLOSED_REPLY)
     }
 }
 
@@ -709,7 +720,7 @@ impl CompletionOwner {
         while !entry.is_settled() {
             let Some(_drain) = self.try_drain(0) else {
                 entry.wait_for_result(|phase| {
-                    !matches!(phase, Phase::Ready(_))
+                    !matches!(phase, REPLY | CLOSED_REPLY)
                         && (self.public_owner.load(Ordering::SeqCst) != 0
                             || self.draining.load(Ordering::SeqCst))
                 });
@@ -762,11 +773,11 @@ impl CompletionOwner {
             // Only a public wait reports progress for this record (§5).
             // An inline caller can keep pulling until its own reply arrives.
             if captured.early && matches!(kind, DrainKind::Public) {
-                entry.wait_for_result(|phase| matches!(phase, Phase::Early(_)));
+                entry.wait_for_result(|phase| phase & EARLY != 0);
             }
             if request_completion
                 || captured.detached
-                || (captured.early && matches!(entry.state.load().phase, Phase::Detached))
+                || (captured.early && matches!(entry.phase.load(SeqCst), DETACHED | FAILED))
             {
                 self.unregister(context as *mut c_void);
             }
@@ -812,15 +823,8 @@ impl CompletionOwner {
     fn wake_blocking_requests(&self) {
         for bucket in &self.buckets {
             bucket.visit(|entry, _| {
-                let state = entry.state.load();
-                if matches!(
-                    state.phase,
-                    Phase::Waiting {
-                        writable: false,
-                        ..
-                    }
-                ) {
-                    CompletionEntry::notify(state.waiter.clone());
+                if entry.waiting.load(SeqCst) && entry.phase.load(SeqCst) == WAIT_REPLY {
+                    entry.notify();
                 }
                 None::<()>
             });
@@ -929,7 +933,7 @@ fn completion_outcome(
             } else {
                 take_completion_parts(completion.reply_parts, completion.reply_part_count)
             };
-            CompletionOutcome::request(outcome)
+            CompletionOutcome::Request(outcome)
         }
     }
 }
@@ -1015,7 +1019,7 @@ mod tests {
         for capture_first in [true, false] {
             let entry = CompletionEntry::new(CompletionEntryKind::Request);
             if capture_first {
-                entry.capture_outcome(CompletionOutcome::request(Ok(Vec::new())));
+                entry.capture_outcome(CompletionOutcome::Request(Ok(Vec::new())));
             } else {
                 entry.publish_request(41);
             }
@@ -1038,7 +1042,7 @@ mod tests {
             if capture_first {
                 entry.publish_request(41);
             } else {
-                entry.capture_outcome(CompletionOutcome::request(Ok(Vec::new())));
+                entry.capture_outcome(CompletionOutcome::Request(Ok(Vec::new())));
             }
             assert!(done_rx.recv_timeout(Duration::from_secs(5)).unwrap());
             waiter.join().unwrap();
@@ -1199,7 +1203,7 @@ mod tests {
         }
 
         let entry = CompletionEntry::new(CompletionEntryKind::Request);
-        entry.capture_outcome(CompletionOutcome::request(Ok(Vec::new())));
+        entry.capture_outcome(CompletionOutcome::Request(Ok(Vec::new())));
         entry.shutdown();
         entry.publish_request(72);
         assert!(matches!(entry.poll_request(waker), Poll::Ready(Ok(parts)) if parts.is_empty()));
@@ -1338,7 +1342,7 @@ mod tests {
         entry.capture(&mut completion);
         entry.publish_request(52);
 
-        assert!(matches!(entry.state.load().phase, Phase::Detached));
+        assert_eq!(entry.phase.load(SeqCst), DETACHED);
     }
 
     #[test]
@@ -1398,7 +1402,7 @@ mod tests {
             // reached the entry. Detach must release that drain as well.
             joining_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             // The drain waits on the entry with the record captured and not yet published.
-            assert!(matches!(entry.state.load().phase, Phase::Early(_)));
+            assert!(entry.phase.load(SeqCst) & EARLY != 0);
             assert!(entry.detach());
         }
         let progressed = done_rx.recv_timeout(Duration::from_millis(500)).is_ok();

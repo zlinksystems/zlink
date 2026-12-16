@@ -92,7 +92,7 @@ fn close_before_publication_preserves_captured_reply() {
     let (captured, ready) = mpsc::channel();
     let (resume, latch) = mpsc::channel();
     let submitter = thread::spawn(move || {
-        entry.capture_outcome(CompletionOutcome::request(Ok(Vec::new())));
+        entry.capture_outcome(CompletionOutcome::Request(Ok(Vec::new())));
         captured.send(()).unwrap();
         latch.recv().unwrap();
         entry.publish_request(52);
@@ -293,4 +293,34 @@ fn concurrent_removals_leave_no_live_or_retired_entries() {
         .flat_map(|caller| caller.join().unwrap())
         .collect();
     assert!(entries.iter().all(|weak| weak.upgrade().is_none()));
+}
+
+// An observer whose condition is already satisfied must not clear the
+// registered caller's notification, even before that caller parks.
+#[test]
+fn satisfied_observer_preserves_the_registered_waiter() {
+    let entry = CompletionEntry::new(CompletionEntryKind::Request);
+    entry.publish_request(31);
+    let caller = entry.clone();
+    let (entered, ready) = mpsc::channel();
+    let (resume, latch) = mpsc::channel();
+    let waiter = thread::spawn(move || {
+        BEFORE_ENTRY_WAIT.with(|hook| {
+            hook.set(Some(Box::new(move || {
+                entered.send(()).unwrap();
+                latch.recv_timeout(LIMIT).unwrap();
+            })));
+        });
+        caller.wait_request().unwrap()
+    });
+    ready.recv_timeout(LIMIT).unwrap();
+    entry.wait_for_result(|_| false);
+    let (notified, signal) = mpsc::channel();
+    BEFORE_ENTRY_NOTIFY.with(|hook| {
+        hook.set(Some(Box::new(move || notified.send(()).unwrap())));
+    });
+    entry.capture_outcome(CompletionOutcome::Request(Ok(Vec::new())));
+    resume.send(()).unwrap();
+    assert!(waiter.join().unwrap().is_empty());
+    assert_eq!(signal.try_recv(), Ok(()));
 }
