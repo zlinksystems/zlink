@@ -25,6 +25,7 @@ const {
 const { ReceiveKind } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
 const flowContext = require('../../packages/framework/dist/runtime/diagnostics/flow-context');
 const { BoundedReplayMap } = require('../../packages/framework/dist/runtime/host/bounded-replay-map');
+const { StoreHandoffError } = require('../../packages/framework/dist/runtime/locations/store-provider-lifetime');
 const detachedTaskRunner = new ZLinkRuntimeTaskRunner(
   new ZLinkRuntimeTaskErrorSink(),
   new AbortController().signal
@@ -909,7 +910,9 @@ test('direct host stop uses one existing default deadline for a pending provider
   } finally {
     finishScan();
   }
-  assert.equal(await observedStop, undefined);
+  const error = await observedStop;
+  assert.equal(error?.name, 'ZLinkOwnerCleanupError');
+  assert.ok(error.cause instanceof StoreHandoffError);
   assert.equal(cleanupSignal.aborted, true);
   assert.equal(host.isStarted, false);
   assert.equal(host.status.deadline, undefined);

@@ -1,4 +1,3 @@
-import { StoreHandoffError } from './store-provider-lifetime';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '../../contracts';
 import { ZLinkConfigurationException } from '../../contracts/Configuration/ConfigurationException';
@@ -840,7 +839,6 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       this.ownerToken = undefined;
       this.lastOwnerToken = undefined;
     } catch (error) {
-      if (error instanceof StoreHandoffError) throw error;
       this.recordFailure(errorMessage(error));
       throw new ZLinkOwnerCleanupError(error);
     }
