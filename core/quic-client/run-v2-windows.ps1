@@ -189,16 +189,24 @@ try {
                 tar.exe -xzf $archive --strip-components=1
                 $prefix = $WindowsOpenSSL.Replace('\', '/')
                 perl Configure @flags "--prefix=$prefix" "--openssldir=$env:QUIC_OPENSSL_WINDOWS_DIR"
-                $makefile = Get-Content -LiteralPath 'Makefile' -Raw
-                $prefixPath = [IO.Path]::GetFullPath($WindowsOpenSSL)
-                $moduleBuildPath = Join-Path $prefixPath 'lib/ossl-modules'
-                $engineBuildPath = Join-Path $prefixPath 'lib/engines-3'
-                if (!$makefile.Contains($moduleBuildPath) -or !$makefile.Contains($engineBuildPath)) {
-                    throw 'OpenSSL Makefile does not contain the expected prefix module paths'
+                $makefilePath = (Get-Item -LiteralPath 'Makefile').FullName
+                $makefile = Get-Content -LiteralPath $makefilePath -Raw
+                # LIB_CPPFLAGS embeds C string literals with doubled backslashes.
+                $makePrefix = [IO.Path]::GetFullPath($prefix).Replace('\', '\\')
+                $runtimePaths = @{
+                    MODULESDIR = @('ossl-modules', $env:QUIC_OPENSSL_WINDOWS_MODULES_DIR)
+                    ENGINESDIR = @('engines-3', $env:QUIC_OPENSSL_WINDOWS_ENGINES_DIR)
                 }
-                $makefile = $makefile.Replace($moduleBuildPath, $env:QUIC_OPENSSL_WINDOWS_MODULES_DIR)
-                $makefile = $makefile.Replace($engineBuildPath, $env:QUIC_OPENSSL_WINDOWS_ENGINES_DIR)
-                [IO.File]::WriteAllText('Makefile', $makefile, [Text.Encoding]::ASCII)
+                foreach ($name in $runtimePaths.Keys) {
+                    $directory, $runtimePath = $runtimePaths[$name]
+                    $definition = '-D"{0}=\"{1}\""'
+                    $original = $definition -f $name, "$makePrefix\\lib\\$directory"
+                    if (!$makefile.Contains($original)) {
+                        throw "OpenSSL Makefile does not contain the expected $name compiler definition"
+                    }
+                    $makefile = $makefile.Replace($original, ($definition -f $name, $runtimePath))
+                }
+                [IO.File]::WriteAllText($makefilePath, $makefile, [Text.Encoding]::ASCII)
                 nmake.exe /nologo "MODULESDIR=$env:QUIC_OPENSSL_WINDOWS_MODULES_DIR" "ENGINESDIR=$env:QUIC_OPENSSL_WINDOWS_ENGINES_DIR"
                 nmake.exe /nologo install_dev "MODULESDIR=$env:QUIC_OPENSSL_WINDOWS_MODULES_DIR" "ENGINESDIR=$env:QUIC_OPENSSL_WINDOWS_ENGINES_DIR"
             } finally {
