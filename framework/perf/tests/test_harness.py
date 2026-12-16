@@ -33,7 +33,7 @@ from runner import (
     role_executables,
     run_exit_code,
 )
-from scenarios import BY_NAME, ROLE_KINDS, SCENARIOS, expand, owner_files
+from scenarios import BY_NAME, ROLE_KINDS, SCENARIOS, expand, owner_files, values
 from store import RunStore
 
 
@@ -422,6 +422,20 @@ class HarnessTests(unittest.TestCase):
         for argv in bad:
             with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 options(argv + COMMON)
+
+    def test_actor_preparation_stays_within_one_object_server_activation_limit(self):
+        # §5 and MeshNode §5.1: a source role preparing Actors on one Object Server defaults to 128 at once,
+        # every other scenario keeps 256, and an explicit value always wins.
+        def concurrency(scenario, extra=()):
+            return values(BY_NAME[scenario], options(["single", "--scenario", scenario, *extra, *COMMON]))["connect_concurrency"]
+
+        for scenario in ("actor-no-bind-request-echo", "actor-no-bind-send-send-echo"):
+            with self.subTest(scenario=scenario):
+                self.assertEqual(128, concurrency(scenario))
+        for scenario in ("session-echo-only", "cs-remote-session-actor-echo", "channel-echo-only"):
+            with self.subTest(scenario=scenario):
+                self.assertEqual(256, concurrency(scenario))
+        self.assertEqual(4, concurrency("actor-no-bind-request-echo", ["--connect-concurrency", "4"]))
 
     def test_options_are_judged_by_the_scenario_table_in_both_directions(self):
         # (scenario, option arguments): every consumed option is accepted, every option a scenario does not consume is rejected.

@@ -194,7 +194,7 @@ Shell runner의 옵션 이름과 consumer는 다음과 같다. 미적용 옵션�
 | `--warmup-seconds` | 5, finite > 0 | 같은 owner의 warmup loop |
 | `--payload-size` | scenario 대표값; 1024 또는 4096 | `run_single.sh`와 payload factory가 소비 |
 | `--payload-sizes` | `1024,4096` | `run_perf.sh` matrix 확장; 단일값 옵션과 함께 받지 않음 |
-| `--connect-concurrency` | 256, 양의 int32 | §4 connect/setup의 동시 수. CS는 client process당 connector connect/setup, server-driven은 source role의 객체 준비와 준비된 대상별 probe echo(§16.1) |
+| `--connect-concurrency` | 256(Actor를 준비하는 server-driven 셀은 128), 양의 int32 | §4 connect/setup의 동시 수. CS는 client process당 connector connect/setup, server-driven은 source role의 객체 준비와 준비된 대상별 probe echo(§16.1). Actor 셀(§10.9·§10.10)의 기본값 128은 Actor Object Server 하나가 동시에 받는 activation 수의 기본 한도([MeshNode §5.1][mesh-node-capacity])다 — 넘게 제출하면 배치가 거절되어 측정 전에 준비가 실패한다 |
 | `--spot-count` | 16, 양의 int32 | Spot Object Server의 User Spot 준비와 stream→Spot mapping; §10.5 표준 matrix는 1/16 |
 | `--subscriber-count` | 8, 양의 int32 | PS 셀에서 공통 runner가 띄우는 독립 Subscriber process 수 |
 | `--worker-task-millis` | 5, 양의 int32 | Worker callback의 CPU 작업 시간 목표(§10.8) |
@@ -1918,6 +1918,7 @@ counter를 함께 보존한다. 내부 permit leak·source handoff 검증을 per
 [spot-address]: ../../../../../framework/doc/framework/common/spec/server/03-spot-actor/06-spot-address-messaging.ko.md
 [mesh]: ../../../../../framework/doc/framework/common/spec/server/03-spot-actor/03-mesh-node.ko.md
 [actor]: ../../../../../framework/doc/framework/common/spec/server/03-spot-actor/04-actor-model.ko.md
+[mesh-node-capacity]: ../../../../../framework/doc/framework/common/spec/server/03-spot-actor/03-mesh-node.ko.md#51-weight와-capacity
 [relocation]: ../../../../../framework/doc/framework/common/spec/server/05-location-relocation/05-host-relocation-flow.ko.md
 [fanout]: ../../../../../framework/doc/framework/common/e2e/config-3-pubsub.ko.md
 [sample-isolation]: ../../../../../framework/doc/framework/common/sample/README.ko.md
