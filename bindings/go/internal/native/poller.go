@@ -167,21 +167,8 @@ type Poller struct {
 	scratch atomic.Pointer[pollerScratch]
 }
 
-// Core identifies a poller by address. Calls arriving during native destroy
-// must still reach Core. Prevent a new poller from reusing that address until
-// these calls have returned. Only creation and destruction participate.
-var pollerLifetimes atomic.Int64
-
 func NewPoller() (*Poller, error) {
-	for {
-		n := pollerLifetimes.Load()
-		if n >= 0 && pollerLifetimes.CompareAndSwap(n, n+1) {
-			break
-		}
-		runtime.Gosched()
-	}
 	h, cerr := C.zlink_poller_new()
-	pollerLifetimes.Add(-1)
 	if h == nil {
 		return nil, configErrorFromErrno(cgoErrno(cerr))
 	}
@@ -190,30 +177,41 @@ func NewPoller() (*Poller, error) {
 	return p, nil
 }
 
-// The low word counts short calls, including a nonblocking Wait. Only a
-// potentially blocking Wait needs a Core probe during shutdown.
+// Short calls include nonblocking Wait. Only a potentially blocking Wait
+// needs a Core probe. The top two bits belong to the single Close attempt.
 const (
 	shortCall    uint64 = 1
 	blockingWait uint64 = 1 << 32
+	probing      uint64 = 1 << 62
+	destroying   uint64 = 1 << 63
 )
 
-func (p *Poller) enter(kind uint64) (unsafe.Pointer, pollerSnapshot) {
+func (p *Poller) enter(kind uint64) (pollerSnapshot, error) {
 	if p == nil || p.handle == nil {
-		return nil, nil
+		return nil, newConfigError(ConfigInvalidHandle, int(C.EFAULT))
 	}
-	p.users.Add(kind)
+	for {
+		users := p.users.Load()
+		if users&destroying != 0 {
+			runtime.Gosched()
+			continue
+		}
+		// A new Wait could replace the probed Wait with the same count.
+		// Invalidate the probe on admission without blocking the caller.
+		if p.users.CompareAndSwap(users, (users&^probing)+kind) {
+			break
+		}
+	}
 	entries := p.entries.Load()
 	if entries == &closedRegistrations {
-		p.users.Add(-kind)
-		return nil, nil
+		p.leave(kind)
+		return nil, newConfigError(ConfigInvalidHandle, int(C.EFAULT))
 	}
-	return p.handle, *entries
+	return *entries, nil
 }
 
-func (p *Poller) leave(handle unsafe.Pointer, kind uint64) {
-	if handle != nil {
-		p.users.Add(-kind)
-	}
+func (p *Poller) leave(kind uint64) {
+	p.users.Add(-kind)
 }
 
 func (p *Poller) Close() error {
@@ -224,40 +222,33 @@ func (p *Poller) Close() error {
 }
 
 func (p *Poller) destroy() error {
-	for {
-		users := p.users.Load()
-		ready := users == 0
-		if users == blockingWait {
+	for !p.users.CompareAndSwap(0, destroying) {
+		if p.users.CompareAndSwap(blockingWait, blockingWait|probing) {
 			var result C.zlink_config_result_t
 			C.zlink_poller_size(p.handle, &result)
-			ready = result == C.ZLINK_CONFIG_BUSY
-		}
-		n := pollerLifetimes.Load()
-		if ready && n <= 0 && pollerLifetimes.CompareAndSwap(n, n-1) {
-			if p.users.Load() == users {
+			if result == C.ZLINK_CONFIG_BUSY && p.users.CompareAndSwap(blockingWait|probing, blockingWait|destroying) {
 				break
 			}
-			pollerLifetimes.Add(1)
+			p.users.And(^probing)
 		}
 		runtime.Gosched()
 	}
-	defer pollerLifetimes.Add(1)
 	h := p.handle
 	rc, cerr := C.zlink_poller_destroy(&h)
 	if err := closeErrorFromCall(rc, cerr); err != nil {
+		p.users.And(^destroying)
 		return err
 	}
-	for _, e := range *p.entries.Swap(&closedRegistrations) {
+	entries := p.entries.Swap(&closedRegistrations)
+	p.users.And(^destroying)
+	for _, e := range *entries {
 		e.detach()
-	}
-	for p.users.Load() != 0 {
-		runtime.Gosched()
 	}
 	return nil
 }
 
 func (p *Poller) update(e *pollerEntry, add bool) {
-	if p == nil || p.handle == nil || e == nil {
+	if e == nil {
 		return
 	}
 	if !add {
@@ -265,10 +256,6 @@ func (p *Poller) update(e *pollerEntry, add bool) {
 	}
 	for {
 		old := p.entries.Load()
-		if old == &closedRegistrations {
-			e.detach()
-			return
-		}
 		var next pollerSnapshot
 		if add {
 			next = append(slices.Clip(*old), e)
@@ -286,10 +273,12 @@ func (p *Poller) update(e *pollerEntry, add bool) {
 }
 
 func (p *Poller) Size() (int, error) {
-	handle, _ := p.enter(shortCall)
-	defer p.leave(handle, shortCall)
+	if _, err := p.enter(shortCall); err != nil {
+		return 0, err
+	}
+	defer p.leave(shortCall)
 	var result C.zlink_config_result_t
-	size, cerr := C.zlink_poller_size(handle, &result)
+	size, cerr := C.zlink_poller_size(p.handle, &result)
 	if size < 0 {
 		return 0, configErrorFromCall(result, cerr)
 	}
@@ -320,12 +309,14 @@ func (p *Poller) AddSocket(socket SocketTarget, events PollEventFlag, slot uintp
 	if err != nil {
 		return err
 	}
-	handle, _ := p.enter(shortCall)
-	defer p.leave(handle, shortCall)
+	if _, err := p.enter(shortCall); err != nil {
+		return err
+	}
+	defer p.leave(shortCall)
 	e := &pollerEntry{raw: raw, socket: socket, owner: completionOwnerOf(socket)}
 	ticket := e.issued.Add(2)
 	p.update(e, true)
-	rc, cerr := C.zlink_go_poller_add_slot(handle, raw, C.uintptr_t(slot), C.short(events))
+	rc, cerr := C.zlink_go_poller_add_slot(p.handle, raw, C.uintptr_t(slot), C.short(events))
 	if err = configErrorFromCall(rc, cerr); err != nil {
 		p.update(e, false)
 		return err
@@ -339,14 +330,17 @@ func (p *Poller) ModifySocket(socket SocketTarget, events PollEventFlag) error {
 	if err != nil {
 		return err
 	}
-	handle, snapshot := p.enter(shortCall)
-	defer p.leave(handle, shortCall)
+	snapshot, err := p.enter(shortCall)
+	if err != nil {
+		return err
+	}
+	defer p.leave(shortCall)
 	e := snapshot.find(raw, false)
 	var ticket uint64
 	if e != nil {
 		ticket = e.issued.Add(2)
 	}
-	rc, cerr := C.zlink_poller_modify(handle, raw, C.short(events))
+	rc, cerr := C.zlink_poller_modify(p.handle, raw, C.short(events))
 	if err = configErrorFromCall(rc, cerr); err != nil {
 		return err
 	}
@@ -359,10 +353,13 @@ func (p *Poller) RemoveSocket(socket SocketTarget) error {
 	if err != nil {
 		return err
 	}
-	handle, snapshot := p.enter(shortCall)
-	defer p.leave(handle, shortCall)
+	snapshot, err := p.enter(shortCall)
+	if err != nil {
+		return err
+	}
+	defer p.leave(shortCall)
 	e := snapshot.find(raw, false)
-	rc, cerr := C.zlink_poller_remove(handle, raw)
+	rc, cerr := C.zlink_poller_remove(p.handle, raw)
 	if err = configErrorFromCall(rc, cerr); err != nil {
 		return err
 	}
@@ -371,33 +368,41 @@ func (p *Poller) RemoveSocket(socket SocketTarget) error {
 }
 
 func (p *Poller) AddFd(fd int, events PollEventFlag, slot uintptr) error {
-	handle, _ := p.enter(shortCall)
-	defer p.leave(handle, shortCall)
-	rc, cerr := C.zlink_go_poller_add_fd_slot(handle, C.zlink_fd_t(fd), C.uintptr_t(slot), C.short(events))
+	if _, err := p.enter(shortCall); err != nil {
+		return err
+	}
+	defer p.leave(shortCall)
+	rc, cerr := C.zlink_go_poller_add_fd_slot(p.handle, C.zlink_fd_t(fd), C.uintptr_t(slot), C.short(events))
 	return configErrorFromCall(rc, cerr)
 }
 func (p *Poller) ModifyFd(fd int, events PollEventFlag) error {
-	handle, _ := p.enter(shortCall)
-	defer p.leave(handle, shortCall)
-	rc, cerr := C.zlink_poller_modify_fd(handle, C.zlink_fd_t(fd), C.short(events))
+	if _, err := p.enter(shortCall); err != nil {
+		return err
+	}
+	defer p.leave(shortCall)
+	rc, cerr := C.zlink_poller_modify_fd(p.handle, C.zlink_fd_t(fd), C.short(events))
 	return configErrorFromCall(rc, cerr)
 }
 func (p *Poller) RemoveFd(fd int) error {
-	handle, _ := p.enter(shortCall)
-	defer p.leave(handle, shortCall)
-	rc, cerr := C.zlink_poller_remove_fd(handle, C.zlink_fd_t(fd))
+	if _, err := p.enter(shortCall); err != nil {
+		return err
+	}
+	defer p.leave(shortCall)
+	rc, cerr := C.zlink_poller_remove_fd(p.handle, C.zlink_fd_t(fd))
 	return configErrorFromCall(rc, cerr)
 }
 
 func (p *Poller) AddTimer(timer *Timer, slot uintptr) error {
-	handle, _ := p.enter(shortCall)
-	defer p.leave(handle, shortCall)
+	if _, err := p.enter(shortCall); err != nil {
+		return err
+	}
+	defer p.leave(shortCall)
 	if timer == nil || timer.closed || timer.handle == nil {
 		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
 	}
 	e := &pollerEntry{timer: timer, raw: timer.handle}
 	p.update(e, true)
-	rc, cerr := C.zlink_go_poller_add_timer_slot(handle, timer.handle, C.uintptr_t(slot))
+	rc, cerr := C.zlink_go_poller_add_timer_slot(p.handle, timer.handle, C.uintptr_t(slot))
 	if err := configErrorFromCall(rc, cerr); err != nil {
 		p.update(e, false)
 		return err
@@ -405,13 +410,16 @@ func (p *Poller) AddTimer(timer *Timer, slot uintptr) error {
 	return nil
 }
 func (p *Poller) RemoveTimer(timer *Timer) error {
-	handle, snapshot := p.enter(shortCall)
-	defer p.leave(handle, shortCall)
+	snapshot, err := p.enter(shortCall)
+	if err != nil {
+		return err
+	}
+	defer p.leave(shortCall)
 	if timer == nil || timer.handle == nil {
 		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
 	}
 	e := snapshot.find(timer.handle, true)
-	rc, cerr := C.zlink_poller_remove_timer(handle, timer.handle)
+	rc, cerr := C.zlink_poller_remove_timer(p.handle, timer.handle)
 	if err := configErrorFromCall(rc, cerr); err != nil {
 		return err
 	}
@@ -428,10 +436,9 @@ func (p *Poller) Wait(events []PollEvent, timeout time.Duration) (int, error) {
 	if ms != 0 {
 		kind = blockingWait
 	}
-	handle, snapshot := p.enter(kind)
-	if handle == nil {
-		_, code, errno := nativePollerWait(nil, nil, len(events), int64(ms))
-		return 0, newConfigError(code, errno)
+	snapshot, err := p.enter(kind)
+	if err != nil {
+		return 0, err
 	}
 	scratch := p.scratch.Swap(nil)
 	if scratch == nil || cap(scratch.events) < len(events) {
@@ -439,8 +446,8 @@ func (p *Poller) Wait(events []PollEvent, timeout time.Duration) (int, error) {
 	}
 	defer p.scratch.CompareAndSwap(nil, scratch)
 	nativeEvents := scratch.events[:len(events)]
-	count, code, errno := nativePollerWait(handle, unsafe.SliceData(nativeEvents), len(events), int64(ms))
-	p.leave(handle, kind)
+	count, code, errno := nativePollerWait(p.handle, unsafe.SliceData(nativeEvents), len(events), int64(ms))
+	p.leave(kind)
 	if count < 0 {
 		return 0, newConfigError(code, errno)
 	}

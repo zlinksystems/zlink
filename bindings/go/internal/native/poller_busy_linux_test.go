@@ -81,7 +81,7 @@ func TestPollerCloseDuringWaitReportsBusyAndCanRetry(t *testing.T) {
 		return nil
 	})
 	before = completiontest.Destroys()
-	closing := pendingClose(t, poller.Close)
+	closing := pendingCall(t, poller.Close)
 	if completiontest.Destroys() != before {
 		t.Fatal("destroy while Size still holds the handle")
 	}
@@ -102,18 +102,22 @@ func TestPollerCloseDuringWaitReportsBusyAndCanRetry(t *testing.T) {
 
 	before = completiontest.Destroys()
 	first := pausedCall(t, completiontest.BeforeDestroy, poller.Close)
-	second := pendingClose(t, poller.Close)
-	checkCall(t, concurrentCall(func() error {
-		_, err := poller.Size()
-		var during *ConfigError
-		if !errors.As(err, &during) || during.Result != ConfigBusy || !errors.Is(err, syscall.EBUSY) {
-			return errors.New("Size during native destroy must reach the active Core wait")
-		}
-		return nil
-	}))
+	defer completiontest.Release()
+	second := pendingCall(t, poller.Close)
+	calls := completiontest.PollerCalls()
+	add := pendingCall(t, func() error { return poller.AddFd(int(probe.Fd()), PollIn, 2) })
+	sizeDuring := pendingCall(t, func() error { _, err := poller.Size(); return err })
+	if completiontest.PollerCalls() != calls {
+		t.Fatal("native call during destroy")
+	}
 	completiontest.Release()
 	requireCloseBusy(t, first)
 	requireCloseBusy(t, second)
+	requirePollerError(t, <-add, ConfigBusy, syscall.EBUSY)
+	requirePollerError(t, <-sizeDuring, ConfigBusy, syscall.EBUSY)
+	if got := completiontest.PollerCalls() - calls; got != 2 {
+		t.Fatalf("native AddFd and Size calls after Busy = %d, want 2", got)
+	}
 	if completiontest.Destroys() != before+1 {
 		t.Fatal("overlapping closes must share one native destroy")
 	}
@@ -130,6 +134,74 @@ func TestPollerCloseDuringWaitReportsBusyAndCanRetry(t *testing.T) {
 	if err := poller.Close(); err != nil {
 		t.Fatalf("Close after Wait = %v", err)
 	}
+}
+
+func requirePollerError(t *testing.T, err error, result ConfigResult, errno syscall.Errno) {
+	t.Helper()
+	var config *ConfigError
+	if !errors.As(err, &config) || config.Result != result || !errors.Is(err, errno) {
+		t.Fatalf("poller error = %v, want %v/%v", err, result, errno)
+	}
+}
+
+func TestPollerCallsDuringSuccessfulDestroy(t *testing.T) {
+	p, s := pollerFixture(t)
+	before := completiontest.Destroys()
+	first := pausedCall(t, completiontest.AfterDestroy, p.Close)
+	second := pendingCall(t, p.Close)
+	calls := completiontest.PollerCalls()
+	add := pendingCall(t, func() error { return p.AddSocket(s, PollIn, 1) })
+	size := pendingCall(t, func() error { _, err := p.Size(); return err })
+	completiontest.Release()
+	checkCall(t, first)
+	checkCall(t, second)
+	requirePollerError(t, <-add, ConfigInvalidHandle, syscall.EFAULT)
+	requirePollerError(t, <-size, ConfigInvalidHandle, syscall.EFAULT)
+	if completiontest.PollerCalls() != calls || completiontest.Destroys() != before+1 {
+		t.Fatalf("after destroy: %d native calls, %d destroys", completiontest.PollerCalls()-calls, completiontest.Destroys()-before)
+	}
+}
+
+func TestPollerClosedDoesNotCallCore(t *testing.T) {
+	p, s := pollerFixture(t)
+	timer, err := NewTimer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer timer.Close()
+	before := completiontest.Destroys()
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	calls := completiontest.PollerCalls()
+	_, sizeErr := p.Size()
+	_, waitErr := p.Wait(make([]PollEvent, 1), 0)
+	for _, err := range []error{
+		sizeErr, waitErr, p.AddSocket(s, PollIn, 1), p.ModifySocket(s, PollIn), p.RemoveSocket(s),
+		p.AddFd(0, PollIn, 1), p.ModifyFd(0, PollIn), p.RemoveFd(0), p.AddTimer(timer, 1), p.RemoveTimer(timer),
+	} {
+		requirePollerError(t, err, ConfigInvalidHandle, syscall.EFAULT)
+	}
+	if err := p.Close(); err != nil || completiontest.Destroys() != before+1 {
+		t.Fatalf("repeated Close = %v, destroys = %d", err, completiontest.Destroys()-before)
+	}
+	if got := completiontest.PollerCalls() - calls; got != 0 {
+		t.Fatalf("native calls after successful close = %d, want 0", got)
+	}
+}
+
+func TestNewPollerIndependentOfDestroy(t *testing.T) {
+	p, _ := pollerFixture(t)
+	closing := pausedCall(t, completiontest.BeforeDestroy, p.Close)
+	checkCall(t, concurrentCall(func() error {
+		other, err := NewPoller()
+		if err != nil {
+			return err
+		}
+		return other.Close()
+	}))
+	completiontest.Release()
+	checkCall(t, closing)
 }
 
 func TestPollerWaitEmptyBufferPreservesNativeResult(t *testing.T) {
@@ -182,9 +254,9 @@ func TestPollPreservesNativeErrorOutWithoutErrnoClassification(t *testing.T) {
 	}
 }
 
-// The fixture holds the first call at a native boundary. A concurrent Close
-// cannot report success or failure until the native result is known.
-func pendingClose(t *testing.T, fn func() error) <-chan error {
+// The fixture holds the first call at a native boundary. A concurrent caller
+// must wait until the native result is known.
+func pendingCall(t *testing.T, fn func() error) <-chan error {
 	t.Helper()
 	started := make(chan struct{})
 	done := concurrentCall(func() error {
@@ -195,7 +267,7 @@ func pendingClose(t *testing.T, fn func() error) <-chan error {
 	select {
 	case err := <-done:
 		completiontest.Release()
-		t.Fatalf("Close returned before native call was released: %v", err)
+		t.Fatalf("call returned before native release: %v", err)
 	case <-time.After(20 * time.Millisecond):
 	}
 	return done
@@ -203,7 +275,7 @@ func pendingClose(t *testing.T, fn func() error) <-chan error {
 
 func closeAfterBorrow(t *testing.T, p *Poller, call <-chan error, before int) {
 	t.Helper()
-	closing := pendingClose(t, p.Close)
+	closing := pendingCall(t, p.Close)
 	if completiontest.Destroys() != before {
 		t.Fatal("destroy while handle is borrowed")
 	}
@@ -233,7 +305,7 @@ func TestOverlappingSocketCloseSharesBusy(t *testing.T) {
 	_, s := pollerFixture(t)
 	completiontest.OverrideCloseBusyOnce()
 	first := pausedCall(t, completiontest.BeforeCloseBusy, s.Close)
-	second := pendingClose(t, s.Close)
+	second := pendingCall(t, s.Close)
 	completiontest.Release()
 	requireCloseBusy(t, first)
 	requireCloseBusy(t, second)
@@ -251,7 +323,7 @@ func TestOverlappingContextCloseWaitsForTerm(t *testing.T) {
 	defer completiontest.Stop()
 	completiontest.WatchContext(ctx.raw())
 	first := pausedCall(t, completiontest.BeforeTerm, ctx.Close)
-	second := pendingClose(t, ctx.Close)
+	second := pendingCall(t, ctx.Close)
 	completiontest.Release()
 	checkCall(t, first)
 	checkCall(t, second)
@@ -284,10 +356,11 @@ func TestPollerCloseBeforeBlockingWaitEntersCore(t *testing.T) {
 		return err
 	})
 	defer completiontest.Release()
-	closing := pendingClose(t, p.Close)
+	closing := pendingCall(t, p.Close)
 	if completiontest.Destroys() != before {
 		t.Fatal("premature destroy before blocking wait entered Core")
 	}
+	checkCall(t, concurrentCall(func() error { _, err := p.Size(); return err }))
 	completiontest.Release()
 	requireCloseBusy(t, closing)
 	if completiontest.Destroys() != before+1 {
@@ -299,5 +372,51 @@ func TestPollerCloseBeforeBlockingWaitEntersCore(t *testing.T) {
 	checkCall(t, wait)
 	if err := p.Close(); err != nil || completiontest.Destroys() != before+2 {
 		t.Fatalf("close after blocking wait: %v, destroys %d", err, completiontest.Destroys()-before)
+	}
+}
+
+func TestPollerCloseRechecksReplacedWait(t *testing.T) {
+	p, _ := pollerFixture(t)
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	if err := p.AddFd(int(reader.Fd()), PollIn, 1); err != nil {
+		t.Fatal(err)
+	}
+	wait := concurrentCall(func() error {
+		_, err := p.Wait(make([]PollEvent, 1), 5*time.Second)
+		return err
+	})
+	waitUntilEarlyJoin(t, func() bool {
+		_, err := p.Size()
+		return errors.Is(err, syscall.EBUSY)
+	})
+	before := completiontest.Destroys()
+	closing := pausedCall(t, completiontest.AfterSize, p.Close)
+	if _, err := writer.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	checkCall(t, wait)
+
+	// Hold a replacement Wait between borrowing the handle and entering Core.
+	// The count is identical, but the paused Busy result belongs to the old Wait.
+	early := func() int {
+		if _, err := p.enter(blockingWait); err != nil {
+			t.Fatal(err)
+		}
+		defer p.leave(blockingWait)
+		calls := completiontest.PollerCalls()
+		completiontest.Release()
+		waitUntilEarlyJoin(t, func() bool {
+			return completiontest.PollerCalls() != calls || completiontest.Destroys() != before
+		})
+		return completiontest.Destroys() - before
+	}()
+	checkCall(t, closing)
+	if early != 0 || completiontest.Destroys() != before+1 {
+		t.Fatalf("destroys before replacement entered Core = %d, total = %d", early, completiontest.Destroys()-before)
 	}
 }

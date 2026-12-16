@@ -27,7 +27,8 @@ func TestLockFreeSources(t *testing.T) {
 			source, _, _ = strings.Cut(source, "type Thread struct")
 		}
 		var function string
-		for i, line := range strings.Split(source, "\n") {
+		lines := strings.Split(source, "\n")
+		for i, line := range lines {
 			if strings.HasPrefix(line, "func ") {
 				function = line
 			}
@@ -35,9 +36,15 @@ func TestLockFreeSources(t *testing.T) {
 				if !strings.Contains(line, word) {
 					continue
 				}
-				// Only lifecycle calls may wait for native retirement or a Close result.
-				if name == "poller.go" && (function == "func NewPoller() (*Poller, error) {" || function == "func (p *Poller) destroy() error {") && strings.TrimSpace(line) == "runtime.Gosched()" {
-					continue
+				// A caller may yield only while its own native destroy is in progress.
+				if name == "poller.go" && strings.TrimSpace(line) == "runtime.Gosched()" {
+					if function == "func (p *Poller) destroy() error {" {
+						continue
+					}
+					if function == "func (p *Poller) enter(kind uint64) (pollerSnapshot, error) {" &&
+						strings.TrimSpace(lines[i-1]) == "if users&destroying != 0 {" {
+						continue
+					}
 				}
 				if name == "context.go" && function == "func (g *closeGroup) run(closeNative func() error) error {" && strings.TrimSpace(line) == "<-active.done" {
 					continue
