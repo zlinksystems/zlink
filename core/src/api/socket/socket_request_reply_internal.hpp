@@ -603,11 +603,12 @@ zlink::pipe_t *retain_reply_transport_pipe (
 zlink::pipe_t *retain_reply_completion_pipe (
   zlink::socket_base_t *socket_, zlink::pipe_t *application_pipe_,
   const zlink_routing_id_t *peer_rid_);
-int send_completion_staged_frames_on_pipe (
-  zlink::pipe_t *completion_pipe_, zlink_msg_t *staged_parts_,
-  size_t staged_part_count_, zlink_msg_t *final_part_,
-  bool preserve_initial_failure_,
-  zlink::pipe_message_admission_t *first_admission_out_ = NULL);
+int send_completion_staged_frames_on_pipe (zlink::pipe_t *completion_pipe_,
+                                           zlink_msg_t *staged_parts_,
+                                           size_t staged_part_count_,
+                                           zlink_msg_t *final_part_,
+                                           bool preserve_admission_failure_,
+                                           zlink::pipe_message_admission_t *admission_out_ = NULL);
 std::shared_ptr<socket_request_reply_state_t>
 find_or_create_request_reply_state (const socket_handle_t &handle_);
 std::shared_ptr<socket_request_reply_state_t>
