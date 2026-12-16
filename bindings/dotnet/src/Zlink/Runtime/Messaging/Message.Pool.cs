@@ -10,82 +10,58 @@ namespace Systems.Zlink;
 public sealed partial class Message : IDisposable, IAsyncDisposable
 {
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static Message RentForNativeReceive()
-    {
-        // HOT PATH: TopicMessage owns a received native frame until disposal.
-        // A returned wrapper has no live native handle, so the thread-local
-        // pool can reuse its managed identity without weakening that ownership.
-        return RentFromPool(PoolState.Held);
-    }
+    internal static Message RentForNativeReceive() => RentFromPool(PoolState.Held);
 
-    // The receiving envelope owns the wrapper until its cleanup drops the
-    // reference and returns it through DisposeNativeOwned.
     internal static Message AdoptNativeFromPool(ref ZlinkMsg source)
     {
-        var result = RentFromPool(PoolState.Held);
+        var result = RentForNativeReceive();
         result.NativeMsg = source;
         result.IsValid = true;
-        result._knownSize = -1;
         source = default;
         return result;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Message RentFromPool(PoolState state)
     {
-        var pool = t_pool;
-        var count = t_poolCount;
-        if (pool != null && count > 0)
-        {
-            count--;
-            var result = pool[count];
-            pool[count] = null!;
-            t_poolCount = count;
-            result.Invalidate();
-            result._poolState = state;
-            return result;
-        }
-
-        return new Message(false) { _poolState = state };
+        var message = t_receivePool?.TryPop(out var rented) == true
+            ? rented
+            : new Message(false);
+        message._poolState = state;
+        return message;
     }
 
-    // Deterministic cleanup ends here. A released pooled wrapper keeps its
-    // native block for the next rent; every other wrapper releases the block
-    // now, so the finalizer has nothing left to do.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static NativeStorage RentStorage() =>
+        t_storagePool?.TryPop(out var storage) == true ? storage : new NativeStorage();
+
     private void ReturnToPoolOrRelease()
     {
-        // Defensive: a wrapper with a live native handle is neither pooled nor
-        // released here; its owner closes it first.
-        // The pool holds a strong reference until rent or thread teardown.
-        // Repeated disposal must leave that entry and its native block intact;
-        // an unreachable pool still lets the finalizer reclaim its wrappers.
-        if (IsValid || _poolState == PoolState.Returned)
+        if (_poolState == PoolState.Returned)
             return;
-        // Rented and Held wrappers are pool-eligible here; public Dispose
-        // never reaches this point for a Held wrapper (DisposeCore returns).
-        if (_poolState != PoolState.Owned)
+
+        var storage = _storage;
+        if (storage == null)
+            return;
+
+        if (_poolState != PoolState.Owned && TryReturn(ref t_receivePool, this))
         {
-            var pool = t_pool;
-            if (pool == null)
-            {
-                pool = new Message[PoolCapacity];
-                t_pool = pool;
-            }
-
-            var count = t_poolCount;
-            if (count < PoolCapacity)
-            {
-                _poolState = PoolState.Returned;
-                pool[count] = this;
-                t_poolCount = count + 1;
-                return;
-            }
-
-            _poolState = PoolState.Owned;
+            _poolState = PoolState.Returned;
+            return;
         }
 
-        ReleaseNativeStorage();
-        GC.SuppressFinalize(this);
+        _storage = null;
+        if (_poolState == PoolState.Owned && TryReturn(ref t_storagePool, storage))
+            return;
+
+        storage.Release();
+        GC.SuppressFinalize(storage);
+    }
+
+    private static bool TryReturn<T>(ref Stack<T>? pool, T entry)
+    {
+        pool ??= new Stack<T>(PoolCapacity);
+        if (pool.Count == PoolCapacity)
+            return false;
+        pool.Push(entry);
+        return true;
     }
 }

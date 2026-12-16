@@ -5,8 +5,15 @@ namespace Zlink.Framework.UnitTests;
 
 internal sealed class MessageFinalizerProbe : EventListener
 {
-    // FinalizeObject reports every Message in this process. Callers run in
-    // IsolatedTestProcess so other tests' thread-local pools cannot enter the count.
+    private static readonly ulong StorageTypeId = unchecked(
+        (ulong)
+            typeof(Message)
+                .Assembly.GetType("Systems.Zlink.Message+NativeStorage", throwOnError: true)!
+                .TypeHandle.Value.ToInt64()
+    );
+
+    // FinalizeObject reports storage owners across the process. Run callers in
+    // IsolatedTestProcess to exclude other tests' thread-local pools.
     private long _finalizers;
 
     protected override void OnEventSourceCreated(EventSource source)
@@ -20,7 +27,7 @@ internal sealed class MessageFinalizerProbe : EventListener
         if (
             data.EventName == "FinalizeObject"
             && ulong.TryParse(data.Payload![0]?.ToString(), out var typeId)
-            && typeId == unchecked((ulong)typeof(Message).TypeHandle.Value.ToInt64())
+            && typeId == StorageTypeId
         )
             Interlocked.Increment(ref _finalizers);
     }
@@ -29,9 +36,19 @@ internal sealed class MessageFinalizerProbe : EventListener
     {
         await CollectAsync();
         Interlocked.Exchange(ref _finalizers, 0);
-        await operation();
-        await CollectAsync();
-        return Interlocked.Read(ref _finalizers);
+        // Keep the operation thread and its storage pool alive through the
+        // collection. Its pool is reclaimed separately when the thread exits.
+        return await Task.Factory.StartNew(
+            () =>
+            {
+                operation().GetAwaiter().GetResult();
+                CollectAsync().GetAwaiter().GetResult();
+                return Interlocked.Read(ref _finalizers);
+            },
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default
+        );
     }
 
     private static async Task CollectAsync()
