@@ -37,7 +37,7 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
 {
     private readonly Xunit.Abstractions.ITestOutputHelper _output;
-    private readonly Stack<IAsyncDisposable> _locationResources = new();
+    private readonly ConcurrentStack<IAsyncDisposable> _locationResources = new();
 
     public EntrySpotActorDispatchTests(Xunit.Abstractions.ITestOutputHelper output) =>
         _output = output;
