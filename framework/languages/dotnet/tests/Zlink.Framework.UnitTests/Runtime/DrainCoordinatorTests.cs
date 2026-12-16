@@ -1935,6 +1935,28 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         Assert.Same(storeFailure, failure.InnerException);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Host_Disposal_Closes_Registered_Provider_Once(bool starts)
+    {
+        var provider = new UnresponsiveCleanupProvider();
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddZLinkFramework(options => options.AddLocationStore(provider));
+        using (var host = builder.Build())
+        {
+            if (starts)
+            {
+                await host.StartAsync();
+                var runtime = host.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+                var result = await runtime.ShutdownAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, result.Outcome);
+                Assert.Equal(1, provider.Disposals);
+            }
+        }
+        Assert.Equal(1, provider.Disposals);
+    }
+
     [Fact]
     public async Task Shutdown_Hands_Off_Unresponsive_Provider_And_Disposes_After_Late_Terminal()
     {
@@ -1952,6 +1974,8 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
             var result = await shutdown.WaitAsync(TimeSpan.FromSeconds(3));
             Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, result.Outcome);
             Assert.Equal(ZLinkFrameworkTerminationReason.TeardownFailed, result.Reason);
+            Assert.Equal(result, await runtime.ShutdownAsync(TimeSpan.FromMilliseconds(500)));
+            host.Dispose();
             Assert.Equal(0, provider.Disposals);
             var calls = provider.Calls;
             provider.Release.TrySetResult(
@@ -1960,7 +1984,6 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
             await provider.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(2));
             Assert.Equal(calls, provider.Calls);
             Assert.Equal(1, provider.Disposals);
-            Assert.Equal(result, await runtime.ShutdownAsync(TimeSpan.FromMilliseconds(500)));
         }
         finally
         {

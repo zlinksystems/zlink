@@ -3,8 +3,10 @@ namespace Zlink.Framework.Runtime.Locations;
 /// <summary>
 /// Raw location store registration collected by the options builder.
 /// </summary>
-internal sealed class ZLinkLocationRegistration(Func<TimeProvider>? timeProvider = null)
+internal sealed class ZLinkLocationRegistration
 {
+    private readonly Func<TimeProvider>? _timeProvider;
+    private readonly Lazy<Task> _closeStores;
     private ZLinkInMemoryProviderLocationStore? _inMemoryStore;
     private readonly Dictionary<object, ZLinkStoreLifetime> _lifetimes = new(
         ReferenceEqualityComparer.Instance
@@ -21,9 +23,22 @@ internal sealed class ZLinkLocationRegistration(Func<TimeProvider>? timeProvider
             lifetime.BindDeadline(deadline);
     }
 
-    internal async ValueTask CloseStoresAsync() =>
-        await Task.WhenAll(_lifetimes.Values.Select(static lifetime => lifetime.CloseAsync()))
-            .ConfigureAwait(false);
+    internal ZLinkLocationRegistration(Func<TimeProvider>? timeProvider = null)
+    {
+        _timeProvider = timeProvider;
+        _closeStores = new(CloseRegisteredStoresAsync);
+    }
+
+    internal ValueTask CloseStoresAsync() => new(_closeStores.Value);
+
+    private Task CloseRegisteredStoresAsync()
+    {
+        if (StoreInstance is { } store)
+            GetLifetime(store);
+        if (RelocationStoreInstance is { } relocationStore)
+            GetLifetime(relocationStore);
+        return Task.WhenAll(_lifetimes.Values.Select(static lifetime => lifetime.CloseAsync()));
+    }
 
     private ZLinkStoreLifetime GetLifetime(object provider)
     {
@@ -68,7 +83,7 @@ internal sealed class ZLinkLocationRegistration(Func<TimeProvider>? timeProvider
         if (StoreInstance is not null)
             return _repository ??= new ZLinkProviderLocationRepository(
                 StoreInstance,
-                timeProvider?.Invoke(),
+                _timeProvider?.Invoke(),
                 Options.OwnerLeaseFencingMargin,
                 GetLifetime(StoreInstance)
             );
@@ -77,7 +92,7 @@ internal sealed class ZLinkLocationRegistration(Func<TimeProvider>? timeProvider
         _inMemoryStore ??= new ZLinkInMemoryProviderLocationStore();
         return _repository ??= new ZLinkProviderLocationRepository(
             _inMemoryStore,
-            timeProvider?.Invoke(),
+            _timeProvider?.Invoke(),
             Options.OwnerLeaseFencingMargin
         );
     }
