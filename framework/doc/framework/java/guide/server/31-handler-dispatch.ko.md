@@ -178,6 +178,8 @@ Fanout은 이벤트 하나가 아니라 **일치한 구독 handler마다** dispa
 Framework는 Protobuf 생성 메시지 타입에 내장 Protobuf codec을 사용한다.
 MessagePack과 사용자 serializer는 host의 구성에서 등록한다.
 
+Protobuf codec은 `com.google.protobuf.MessageLite`를 구현한 생성 타입에 적용한다.
+
 선택된 serializer가 인코딩하고 디코딩할 수 있는 DTO를 사용한다.
 
 ### 3.2 다른 포맷의 serializer 등록
