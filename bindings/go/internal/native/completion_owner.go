@@ -99,22 +99,16 @@ func (o *completionOwner) lookup(key uintptr) *completionEntry {
 	return nil
 }
 
-type attemptPhase uint8
-
 const (
-	waitingWritable attemptPhase = iota
+	unpublished uint32 = iota
+	waitingWritable
 	queuedRetry
 	submittingRetry
+	cancelingRetry
+	terminatingRetry
 	waitingReply
 	finished
 )
-
-type attemptState struct {
-	phase       attemptPhase
-	id          uint64
-	cause       error
-	terminating bool
-}
 
 type completionEntry struct {
 	kind               completionOperationKind
@@ -123,7 +117,9 @@ type completionEntry struct {
 	owner              *completionOwner
 	slot               *completionSlot
 	handleKey          uintptr
-	state              atomic.Pointer[attemptState]
+	state              atomic.Uint32
+	token              atomic.Uint64
+	stopCause          atomic.Pointer[error]
 	done, admittedDone chan struct{}
 	err, admittedErr   error
 	parts              []*Message
@@ -156,8 +152,9 @@ func (o *completionOwner) register(e *completionEntry) error {
 	return nil
 }
 
-func (e *completionEntry) publishState(phase attemptPhase, id uint64) {
-	e.state.Store(&attemptState{phase: phase, id: id})
+func (e *completionEntry) publishState(phase uint32, id uint64) {
+	e.token.Store(id)
+	e.state.Store(phase)
 	e.slot.entry.Store(e)
 	if e.owner.shutdown.Load() {
 		e.shutdown()
@@ -197,18 +194,21 @@ func (e *completionEntry) payload() *sendRetryPayload {
 
 // The winning transition owns the staging and the public results. A detached
 // token retains only its identity until its matching record or shutdown.
-func (e *completionEntry) finish(old *attemptState, parts []*Message, err error, retain uint64) bool {
-	if !e.state.CompareAndSwap(old, &attemptState{phase: finished, id: retain}) {
+func (e *completionEntry) finish(old uint32, parts []*Message, err error, retain bool) bool {
+	if !e.state.CompareAndSwap(old, finished) {
 		return false
 	}
 	e.payload().close()
-	if old.phase != waitingReply {
+	if !retain {
+		e.token.Store(0)
+	}
+	if old != waitingReply {
 		e.admittedErr = err
 		close(e.admittedDone)
 	}
 	e.parts, e.err = parts, err
 	close(e.done)
-	if retain == 0 || e.owner.shutdown.Load() {
+	if !retain || e.owner.shutdown.Load() {
 		e.retire()
 	}
 	return true
@@ -225,27 +225,27 @@ func (e *completionEntry) shutdown() {
 func (e *completionEntry) stop(err error, shutdown bool) {
 	for {
 		old := e.state.Load()
-		switch old.phase {
+		switch old {
 		case finished:
 			if shutdown {
 				e.retire()
 			}
 			return
-		case submittingRetry:
-			next := *old
-			if next.cause == nil {
-				next.cause = err
+		case submittingRetry, cancelingRetry, terminatingRetry:
+			// The drain still owns the payload. Publish the first cause
+			// before it observes cancellation or shutdown.
+			e.stopCause.CompareAndSwap(nil, &err)
+			next := cancelingRetry
+			if shutdown || old == terminatingRetry {
+				next = terminatingRetry
 			}
-			next.terminating = old.terminating || shutdown
-			if e.state.CompareAndSwap(old, &next) {
+			if e.state.CompareAndSwap(old, next) {
 				return
 			}
 		default:
-			var retain uint64
-			if !shutdown {
-				retain = old.id
-			}
-			if e.finish(old, nil, err, retain) {
+			// A queued retry has consumed its token. For a writable wait
+			// retain the current token even if a retry replaced it.
+			if e.finish(old, nil, err, !shutdown && old != queuedRetry) {
 				return
 			}
 		}
@@ -355,19 +355,20 @@ func (o *completionOwner) consume(c *C.zlink_completion_t, key uintptr) *complet
 		return nil
 	}
 	old := e.state.Load()
-	if old.phase == finished {
+	token := e.token.Load()
+	if old == finished {
 		MultipartClose(parts)
-		if old.id == id {
+		if token == id {
 			e.retire()
 		}
 		return nil
 	}
-	var retain uint64
+	var retain bool
 	switch {
-	case old.id == id && old.phase == waitingReply && kind == C.ZLINK_COMPLETION_REQUEST:
-	case old.id == id && old.phase == waitingWritable && kind == C.ZLINK_COMPLETION_WRITABLE:
+	case token == id && old == waitingReply && kind == C.ZLINK_COMPLETION_REQUEST:
+	case token == id && old == waitingWritable && kind == C.ZLINK_COMPLETION_WRITABLE:
 		if result == C.ZLINK_SEND_ADMITTED && errno == 0 {
-			if e.state.CompareAndSwap(old, &attemptState{phase: queuedRetry}) {
+			if e.state.CompareAndSwap(old, queuedRetry) {
 				return e
 			}
 			e.retire()
@@ -377,9 +378,7 @@ func (o *completionOwner) consume(c *C.zlink_completion_t, key uintptr) *complet
 	default:
 		MultipartClose(parts)
 		parts = nil
-		if old.id != id {
-			retain = old.id
-		}
+		retain = token != id
 		if e.kind == completionRequest {
 			err = newRequestError(RequestInternalError, int(C.EPROTO))
 		} else {
@@ -388,7 +387,7 @@ func (o *completionOwner) consume(c *C.zlink_completion_t, key uintptr) *complet
 	}
 	if !e.finish(old, parts, err, retain) {
 		MultipartClose(parts)
-		if retain == 0 {
+		if !retain {
 			e.retire()
 		}
 	}
@@ -396,8 +395,7 @@ func (o *completionOwner) consume(c *C.zlink_completion_t, key uintptr) *complet
 }
 
 func (e *completionEntry) retry() {
-	old := e.state.Load()
-	if old.phase != queuedRetry || !e.state.CompareAndSwap(old, &attemptState{phase: submittingRetry}) {
+	if !e.state.CompareAndSwap(queuedRetry, submittingRetry) {
 		return
 	}
 	var id uint64
@@ -416,35 +414,34 @@ func (e *completionEntry) retry() {
 	if waiting && e.owner.publicOwner.Load() == nil {
 		err = newSubmitError(SubmitInvalidState, int(C.EBUSY))
 	}
+	// Only the drain replaces a consumed token. Publish the new id
+	// before exposing the next wait to a concurrent stop.
+	e.token.Store(id)
 	for {
 		active := e.state.Load()
+		terminating := active == terminatingRetry
 		failure := err
-		if failure == nil && (!active.terminating || waiting) {
-			failure = active.cause
+		if failure == nil && (active == cancelingRetry || terminating && waiting) {
+			failure = *e.stopCause.Load()
 		}
 		if failure != nil || (!waiting && e.kind == completionSendRetry) {
-			var retain uint64
-			if !active.terminating && (waiting || err == nil && e.kind == completionRequest) {
-				retain = id
-			}
+			retain := !terminating && (waiting || err == nil && e.kind == completionRequest)
 			if e.finish(active, nil, failure, retain) {
 				return
 			}
 			continue
 		}
 		if waiting {
-			if e.state.CompareAndSwap(active, &attemptState{phase: waitingWritable, id: id}) {
+			if e.state.CompareAndSwap(active, waitingWritable) {
 				return
 			}
 			continue
 		}
-		// Only the drain can publish a reply. Publish admission before making
-		// the reply state visible to shutdown.
+		// Publish admission before shutdown can finish the reply.
 		e.payload().close()
 		close(e.admittedDone)
-		prior := e.state.Swap(&attemptState{phase: waitingReply, id: id})
-		if prior.cause != nil {
-			e.stop(prior.cause, prior.terminating)
+		if prior := e.state.Swap(waitingReply); prior != submittingRetry {
+			e.stop(*e.stopCause.Load(), prior == terminatingRetry)
 		}
 		return
 	}

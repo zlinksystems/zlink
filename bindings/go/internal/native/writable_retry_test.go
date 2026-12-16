@@ -134,7 +134,7 @@ func TestManagedSendRetriesExactPacketAfterWritable(t *testing.T) {
 	awaitCompletion(t, entry)
 
 	settledErr := entry.err
-	settledToken := entry.state.Load().id
+	settledToken := entry.token.Load()
 
 	if settledErr != nil || settledToken != 0 {
 		t.Fatalf("retry settlement = (token %d, error %v), want (0, nil); initial token was %d", settledToken, settledErr, waitToken)
@@ -165,15 +165,15 @@ func waitForManagedSendToken(t testing.TB, owner *completionOwner) (*completionE
 		var waiting *completionEntry
 
 		for _, entry := range owner.pending() {
-			if entry.kind == completionSendRetry && entry.state.Load().phase == waitingWritable {
+			if entry.kind == completionSendRetry && entry.state.Load() == waitingWritable {
 				waiting = entry
 				break
 			}
 		}
 		if waiting != nil {
 
-			published := waiting.state.Load().phase == waitingWritable
-			token := waiting.state.Load().id
+			published := waiting.state.Load() == waitingWritable
+			token := waiting.token.Load()
 
 			if published && token != 0 {
 				return waiting, token

@@ -159,7 +159,7 @@ func testPublicRequestRetriesExactPacketAfterWritable(t *testing.T, run int) {
 		t.Fatal("request HWM did not produce backpressure within 32 submissions")
 	}
 
-	waitToken := entry.state.Load().id
+	waitToken := entry.token.Load()
 
 	if waitToken == 0 || entry.request == nil || entry.request.payload == nil {
 		t.Fatalf("backpressured request state = (token %d, retry %v)", waitToken, entry.request)
@@ -366,15 +366,15 @@ func waitForManagedRequestToken(t testing.TB, owner *completionOwner) (*completi
 		var waiting *completionEntry
 
 		for _, entry := range owner.pending() {
-			if entry.kind == completionRequest && entry.state.Load().phase == waitingWritable && entry.request != nil {
+			if entry.kind == completionRequest && entry.state.Load() == waitingWritable && entry.request != nil {
 				waiting = entry
 				break
 			}
 		}
 		if waiting != nil {
 
-			published := waiting.state.Load().phase == waitingWritable
-			token := waiting.state.Load().id
+			published := waiting.state.Load() == waitingWritable
+			token := waiting.token.Load()
 
 			if published && token != 0 {
 				return waiting, token

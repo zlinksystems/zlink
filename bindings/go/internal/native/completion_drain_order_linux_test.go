@@ -70,7 +70,7 @@ func TestWritableRetryCancellationDuringDrain(t *testing.T) {
 			// Hold the second completion at its submit/capture join, so caller
 			// cancellation occurs after WRITABLE capture and before NO_DATA.
 			defer func() {
-				if second.state.Load() == nil {
+				if second.state.Load() == unpublished {
 					second.publish(42)
 				}
 			}()

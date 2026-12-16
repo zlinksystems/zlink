@@ -44,7 +44,7 @@ func startEarlyReply(t *testing.T, entry *completionEntry, parts []*Message) {
 	entry.slot = owner.reserve(entry.handleKey)
 	go func() {
 		e := owner.lookup(entry.handleKey)
-		e.finish(e.state.Load(), parts, nil, 0)
+		e.finish(e.state.Load(), parts, nil, false)
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for entry.slot.waiter.Load() == nil {
