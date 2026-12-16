@@ -148,7 +148,7 @@ public sealed class test_binding_core_parity
         CompletionOwnerTestAccess.SetField(record, "CompletionId", 73UL);
         CompletionOwnerTestAccess.SetField(record, "UserContext",
             CompletionOwnerTestAccess.Property(entry, "Context"));
-        CompletionOwnerTestAccess.Invoke(entry, "Capture", record);
+        CompletionOwnerTestAccess.Invoke(entry, "Capture", record, null);
 
         cancellation.Cancel();
         CompletionOwnerTestAccess.Invoke(entry, "Retry");

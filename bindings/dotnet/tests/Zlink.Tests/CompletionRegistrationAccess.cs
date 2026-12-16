@@ -7,7 +7,7 @@ namespace Systems.Zlink.Tests;
 internal static class CompletionRegistrationAccess
 {
     internal static object Drain(object owner, IPoller poller) =>
-        Invoke(owner, "Drain", Field(poller, "_state"))!;
+        Invoke(owner, "Drain", Field(poller, "_state"), null)!;
 
     internal static int Width(object owner) => ((Array)Field(owner, "_buckets")).Length;
 

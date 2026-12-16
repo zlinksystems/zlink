@@ -316,7 +316,7 @@ public sealed class InvalidWaitTokenErrnoTests
             CompletionOwnerTestAccess.SetField(completion, "CompletionId", 71UL);
             CompletionOwnerTestAccess.SetField(completion, "UserContext",
                 CompletionOwnerTestAccess.Property(entry, "Context"));
-            CompletionOwnerTestAccess.Invoke(entry, "Capture", completion);
+            CompletionOwnerTestAccess.Invoke(entry, "Capture", completion, null);
             CompletionRegistrationAccess.Drain(owner, poller);
 
             Assert.True(admitted.IsCompleted, "An invalid token must not wait for WRITABLE.");

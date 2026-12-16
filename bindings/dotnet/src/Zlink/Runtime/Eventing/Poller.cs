@@ -139,22 +139,23 @@ internal sealed class Poller : IPoller
         var items = state.Items;
         // A second native call may start while the previous one is mapping
         // its events. Only the current reader can use this buffer.
-        var events = Interlocked.Exchange(ref state.Scratch, null);
-        if (events is null || events.Length < destination.Length)
-            events = new ZlinkPollerEvent[destination.Length];
+        var buffer = Interlocked.Exchange(ref state.Scratch, null);
+        if (buffer is null || buffer.Events.Length < destination.Length)
+            buffer = new WaitBuffer(destination.Length);
         try
         {
-            return WaitCore(state, items, events, destination, timeout);
+            return WaitCore(state, items, buffer, destination, timeout);
         }
         finally
         {
-            Interlocked.CompareExchange(ref state.Scratch, events, null);
+            Interlocked.CompareExchange(ref state.Scratch, buffer, null);
         }
     }
 
     private static unsafe int WaitCore(State state, PollItem[] items,
-        ZlinkPollerEvent[] events, Span<PollEvent> destination, TimeSpan timeout)
+        WaitBuffer scratch, Span<PollEvent> destination, TimeSpan timeout)
     {
+        var events = scratch.Events;
         var timeoutMs = ToTimeoutMilliseconds(timeout);
         var deadline = timeoutMs > 0 ? Environment.TickCount64 + timeoutMs : 0;
         while (true)
@@ -174,6 +175,7 @@ internal sealed class Poller : IPoller
             if (ready == 0)
                 return 0;
 
+            using var replies = new CompletionOwner.ReplyBatch(scratch.Replies, ready);
             var written = 0;
             for (var i = 0; i < ready; i++)
             {
@@ -186,7 +188,7 @@ internal sealed class Poller : IPoller
                     {
                         if (item.Handle != nativeEvent.Socket || item.Completion is null)
                             continue;
-                        if (item.Completion.Drain(state).TotalCount == 0)
+                        if (item.Completion.Drain(state, replies).TotalCount == 0)
                             nativeEvent.Events &= unchecked((short)~(short)PollEventFlags.PollCompletion);
                         break;
                     }
@@ -268,10 +270,18 @@ internal sealed class Poller : IPoller
     // the source wrappers and identify the completion queue for each event.
     private sealed record PollItem(object Source, IntPtr Handle, CompletionOwner? Completion);
 
+    // The same reader owns the native events and all successful async
+    // replies until publication, including when a later drain fails.
+    private sealed class WaitBuffer(int capacity)
+    {
+        internal readonly ZlinkPollerEvent[] Events = new ZlinkPollerEvent[capacity];
+        internal readonly List<CompletionOwner.ReplyResult> Replies = new();
+    }
+
     private sealed class State(IntPtr handle)
     {
         internal readonly IntPtr Handle = handle;
-        internal ZlinkPollerEvent[]? Scratch;
+        internal WaitBuffer? Scratch;
         private PollItem[] _items = Array.Empty<PollItem>();
         internal PollItem[] Items => Volatile.Read(ref _items);
 

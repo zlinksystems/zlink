@@ -184,8 +184,7 @@ internal sealed class CompletionOwner
     {
         RequestReplySupport.EnsureParts(parts, nameof(parts));
         _handle.EnsureSubmitOpen();
-        var entry = new RequestCompletionEntry(this, target, timeoutMs,
-            CancellationToken.None);
+        var entry = new RequestCompletionEntry(this, target, timeoutMs);
         try
         {
             Register(entry);
@@ -209,8 +208,6 @@ internal sealed class CompletionOwner
         }
         catch
         {
-            // No submission was returned; its private completion faults have no caller.
-            _ = entry.Admitted.Exception;
             _ = entry.Task.Exception;
             throw;
         }
@@ -384,7 +381,53 @@ internal sealed class CompletionOwner
                     request.WakePublicWaiter();
     }
 
-    internal CompletionDrainResult Drain(object owner)
+    internal readonly struct ReplyResult(
+        TaskCompletionSource<IReadOnlyList<Message>> source, IReadOnlyList<Message> parts)
+    {
+        internal void Publish()
+        {
+            if (!source.TrySetResult(parts))
+                RequestReplySupport.DisposeParts(parts);
+        }
+    }
+
+    // One native ready set owns these publications until Wait leaves the
+    // event loop, even on failure. The default value publishes inline drains
+    // immediately. Blocking callers never wait for unrelated sockets.
+    internal readonly struct ReplyBatch(List<ReplyResult> storage, int ready) : IDisposable
+    {
+        private readonly List<ReplyResult>? _results = ready > 1 ? storage : null;
+
+        internal void Reserve() => _results?.EnsureCapacity(_results.Count + 1);
+
+        internal void Complete(ReplyResult result, bool asynchronous)
+        {
+            if (asynchronous && _results is not null)
+                _results.Add(result);
+            else
+                result.Publish();
+        }
+
+        public void Dispose()
+        {
+            if (_results is not { Count: > 0 })
+                return;
+
+            // Each result has already left its socket registry. A publishing
+            // failure must not strand the remaining tasks or their parts.
+            List<Exception>? failures = null;
+            foreach (var reply in _results)
+            {
+                try { reply.Publish(); }
+                catch (Exception error) { (failures ??= new()).Add(error); }
+            }
+            _results.Clear();
+            if (failures is not null)
+                throw new AggregateException(failures);
+        }
+    }
+
+    internal CompletionDrainResult Drain(object owner, ReplyBatch replies)
     {
         if (Volatile.Read(ref _buckets[0]) == Sealed ||
             Volatile.Read(ref _consumer) is not PublicRegistration registration ||
@@ -393,7 +436,7 @@ internal sealed class CompletionOwner
             return default;
         try
         {
-            return DrainCore();
+            return DrainCore(replies);
         }
         finally
         {
@@ -403,7 +446,7 @@ internal sealed class CompletionOwner
 
     internal void FailPublicWaitTerminated() => _handle.OnContextTermination(this);
 
-    private CompletionDrainResult DrainCore()
+    private CompletionDrainResult DrainCore(ReplyBatch replies = default)
     {
         var processed = 0;
         while (true)
@@ -440,7 +483,7 @@ internal sealed class CompletionOwner
                 throw ZlinkException.CreateRecvException((RecvResult)rc);
             }
 
-            Capture(ref completion);
+            Capture(ref completion, replies);
             processed++;
         }
     }
@@ -462,13 +505,13 @@ internal sealed class CompletionOwner
         }
     }
 
-    private void Capture(ref ZlinkCompletion completion)
+    private void Capture(ref ZlinkCompletion completion, ReplyBatch replies = default)
     {
         var entry = Find(completion.UserContext);
         if (entry is null)
             NativeMethods.zlink_completion_close(ref completion);
         else
-            entry.Capture(ref completion);
+            entry.Capture(ref completion, replies);
     }
 
     private void ValidateSend(IReadOnlyList<Message> parts)
@@ -792,7 +835,7 @@ internal sealed class CompletionOwner
         public IntPtr Context { get; set; }
         protected CancellationToken Cancellation => cancellation;
         protected abstract void Settle(Exception? failure, bool cancelled,
-            IReadOnlyList<Message>? parts);
+            IReadOnlyList<Message>? parts, ReplyBatch replies);
         protected virtual void Admit() { }
         protected abstract SubmitAttempt Submit(CompletionOwner socket,
             RoutingId? destination, Message[] parts);
@@ -826,13 +869,14 @@ internal sealed class CompletionOwner
         }
 
         private void Finish(Exception? failure, bool cancelled = false,
-            IReadOnlyList<Message>? parts = null, bool detached = false)
+            IReadOnlyList<Message>? parts = null, bool detached = false,
+            ReplyBatch replies = default)
         {
             _registration.Unregister();
             ReleaseStaging();
             if (!detached)
                 owner.Remove(this);
-            Settle(failure, cancelled, parts);
+            Settle(failure, cancelled, parts, replies);
         }
 
         // The initial submitter observes private faults in its catch block.
@@ -951,7 +995,7 @@ internal sealed class CompletionOwner
             ? new ZlinkRequestException(RequestResult.InternalError)
             : CreateProtocolFailure();
 
-        internal void Capture(ref ZlinkCompletion completion)
+        internal void Capture(ref ZlinkCompletion completion, ReplyBatch replies)
         {
             long state;
             long phase;
@@ -974,7 +1018,13 @@ internal sealed class CompletionOwner
                             failure = new ZlinkRequestException(completion.RequestResult);
                         else
                         {
-                            try { parts = MoveReply(ref completion); }
+                            try
+                            {
+                                // Reserve storage before moving parts or claiming Terminal.
+                                // A failed allocation still follows normal record cleanup.
+                                replies.Reserve();
+                                parts = MoveReply(ref completion);
+                            }
                             catch (Exception exception) { failure = exception; }
                         }
                     }
@@ -997,7 +1047,7 @@ internal sealed class CompletionOwner
                     if (retry)
                         (owner._retries ??= new List<CompletionEntry>()).Add(this);
                     else
-                        Finish(failure, parts: parts, detached: !match);
+                        Finish(failure, parts: parts, detached: !match, replies: replies);
                     return;
                 }
                 if (parts is not null)
@@ -1063,7 +1113,7 @@ internal sealed class CompletionOwner
             socket.SubmitSend(destination, parts, DontWait, Context);
 
         protected override void Settle(Exception? failure, bool cancelled,
-            IReadOnlyList<Message>? parts)
+            IReadOnlyList<Message>? parts, ReplyBatch replies)
         {
             if (cancelled)
                 _completion.TrySetCanceled(Cancellation);
@@ -1074,19 +1124,31 @@ internal sealed class CompletionOwner
         }
     }
 
-    private sealed class RequestCompletionEntry(CompletionOwner owner, RoutingId? target,
-        uint timeoutMs, CancellationToken cancellation) : CompletionEntry(owner, target, cancellation)
+    private sealed class RequestCompletionEntry : CompletionEntry
     {
-        private readonly TaskCompletionSource _admitted = new(
-            TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly uint _timeoutMs;
+        private readonly TaskCompletionSource? _admitted;
         private readonly TaskCompletionSource<IReadOnlyList<Message>> _reply = new(
             TaskCreationOptions.RunContinuationsAsynchronously);
-        internal Task Admitted => _admitted.Task;
+
+        // Only async submissions expose an admission task. A blocking request
+        // must wake its caller even when the public poller drains its reply.
+        internal RequestCompletionEntry(CompletionOwner owner, RoutingId? target,
+            uint timeoutMs) : base(owner, target, CancellationToken.None) => _timeoutMs = timeoutMs;
+
+        internal RequestCompletionEntry(CompletionOwner owner, RoutingId? target,
+            uint timeoutMs, CancellationToken cancellation) : base(owner, target, cancellation)
+        {
+            _timeoutMs = timeoutMs;
+            _admitted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        internal Task Admitted => _admitted!.Task;
         internal Task<IReadOnlyList<Message>> Task => _reply.Task;
 
         protected override SubmitAttempt Submit(CompletionOwner socket,
             RoutingId? destination, Message[] parts) =>
-            socket.SubmitRequest(destination, parts, timeoutMs, DontWait, Context);
+            socket.SubmitRequest(destination, parts, _timeoutMs, DontWait, Context);
 
         private Turn? _blocking;
 
@@ -1104,27 +1166,28 @@ internal sealed class CompletionOwner
                 turn.Wake(false);
         }
 
-        protected override void Admit() => _admitted.TrySetResult();
+        protected override void Admit() => _admitted?.TrySetResult();
 
         protected override void Settle(Exception? failure, bool cancelled,
-            IReadOnlyList<Message>? parts)
+            IReadOnlyList<Message>? parts, ReplyBatch replies)
         {
             if (cancelled)
             {
-                if (!Admitted.IsCompleted)
+                if (_admitted is { Task.IsCompleted: false })
                     _admitted.TrySetCanceled(Cancellation);
                 _reply.TrySetCanceled(Cancellation);
             }
             else if (failure is not null)
             {
                 // Reply exposes the same failure to callers that skip Admitted.
-                if (!Admitted.IsCompleted && _admitted.TrySetException(failure))
+                if (_admitted is { Task.IsCompleted: false } && _admitted.TrySetException(failure))
                     _ = Admitted.Exception;
                 _reply.TrySetException(failure);
             }
-            else if (!_reply.TrySetResult(parts!))
-                RequestReplySupport.DisposeParts(parts!);
-            Interlocked.Exchange(ref _blocking, null)?.Wake(false);
+            else
+                replies.Complete(new ReplyResult(_reply, parts!), _admitted is not null);
+            if (_admitted is null)
+                Interlocked.Exchange(ref _blocking, null)?.Wake(false);
         }
     }
 }

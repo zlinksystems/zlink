@@ -95,6 +95,7 @@ public sealed class CompletionRaceTests
         zlink_recv_result_t zlink_completion_recv(void *s, zlink_completion_t *c,
                                                   zlink_recv_flags_t flags) {
             if (mode("inline-turn") && !flags) boundary();
+            if (mode("batch-fault") && closed == 2) return ZLINK_RECV_INTERNAL_ERROR;
             if (!mode("retry")) {
                 int rc = ((__typeof__(&zlink_completion_recv))dlsym(RTLD_NEXT, "zlink_completion_recv"))
                     (s, c, flags);
@@ -112,7 +113,7 @@ public sealed class CompletionRaceTests
             return ZLINK_RECV_OK;
         }
         void zlink_completion_close(zlink_completion_t *c) {
-            if (mode("record")) boundary();
+            if (mode("record") || (mode("batch-") && closed == 1)) boundary();
             ((__typeof__(&zlink_completion_close))dlsym(RTLD_NEXT, "zlink_completion_close"))(c);
             ++closed;
         }
@@ -165,6 +166,10 @@ public sealed class CompletionRaceTests
     private delegate int Count();
 
     [Theory]
+    [InlineData("batch-publish")]
+    [InlineData("batch-close")]
+    [InlineData("batch-cancel")]
+    [InlineData("batch-fault")]
     [InlineData("parallel-add")]
     [InlineData("socket-close")]
     [InlineData("retry-request-nine-ok")]
@@ -241,6 +246,13 @@ public sealed class CompletionRaceTests
                 return;
             }
             poller.Add(dealer, PollEventFlags.PollCompletion, 19);
+            if (scenario.StartsWith("batch-"))
+            {
+                using var other = context.CreateDealerSocket();
+                poller.Add(other, PollEventFlags.PollCompletion, 20);
+                await VerifyBatch(scenario, poller, router, dealer, other, entered, resume, closed);
+                return;
+            }
             if (scenario == "socket-close")
             {
                 var closing = Task.Run(dealer.Close);
@@ -499,6 +511,126 @@ public sealed class CompletionRaceTests
             GC.KeepAlive(pause);
             NativeLibrary.Free(shim);
         }
+    }
+
+    private static Task<IReadOnlyList<Message>> Echo(IDealerSocket socket, IRouterSocket router,
+        string text, CancellationToken cancellation = default)
+    {
+        using var request = Message.From(text);
+        var submission = socket.Request().Message(request).Timeout(Deadline).Async(cancellation);
+        Assert.True(submission.Admitted.IsCompletedSuccessfully);
+        using var received = Received.Create();
+        Assert.True(router.Recv(received));
+        using var tail = Message.Allocate(0);
+        received.Reply().Message(received.FirstPart()).Message(tail).Submit();
+        return submission.Reply;
+    }
+
+    [Fact]
+    public async Task Wait_publishes_every_reply_without_running_continuations_inline()
+    {
+        using var context = Zlink.CreateContext();
+        using var router = context.CreateRouterSocket();
+        using var first = context.CreateDealerSocket();
+        using var second = context.CreateDealerSocket();
+        using var poller = Zlink.CreatePoller();
+        string endpoint = CoreTestSupport.NewEndpoint("inproc", "multiple-replies");
+        router.Bind(endpoint);
+        first.Connect(endpoint);
+        second.Connect(endpoint);
+        poller.Add(first, PollEventFlags.PollCompletion, 1);
+        poller.Add(second, PollEventFlags.PollCompletion, 2);
+        var replies = Enumerable.Range(0, 6)
+            .Select(i => Echo(i % 2 == 0 ? first : second, router, i.ToString())).ToArray();
+        var callbacks = replies.Select(reply => reply.ContinueWith(
+            _ => Environment.CurrentManagedThreadId, CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default)).ToArray();
+        // A dedicated caller cannot be reused by the pool after Wait returns.
+        int pollerThread = await Task.Factory.StartNew(() =>
+        {
+            var events = new PollEvent[2];
+            Assert.Equal(2, poller.Wait(events, Deadline));
+            Assert.NotEqual(events[0].Slot, events[1].Slot);
+            Assert.All(replies, reply => Assert.True(reply.IsCompletedSuccessfully));
+            Assert.Equal(0, poller.Wait(events, TimeSpan.Zero));
+            return Environment.CurrentManagedThreadId;
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var threads = await Task.WhenAll(callbacks).WaitAsync(Deadline);
+        Assert.All(threads, thread => Assert.NotEqual(pollerThread, thread));
+        for (int i = 0; i < replies.Length; ++i)
+        {
+            var parts = await replies[i];
+            try { Assert.Equal(i.ToString(), parts[0].GetString()); }
+            finally { Zlink.MultipartClose(parts); }
+        }
+    }
+
+    private static async Task VerifyBatch(string scenario, IPoller poller, IRouterSocket router,
+        IDealerSocket dealer, IDealerSocket other, ManualResetEvent entered, ManualResetEvent resume,
+        Count closed)
+    {
+        using var cancel = new CancellationTokenSource();
+        string endpoint = CoreTestSupport.NewEndpoint("inproc", scenario);
+        router.Bind(endpoint);
+        dealer.Connect(endpoint);
+        other.Connect(endpoint);
+        var replies = new[] { Echo(dealer, router, "19", cancel.Token), Echo(other, router, "20", cancel.Token) };
+        var events = new PollEvent[2];
+        var drain = Task.Run(() =>
+        {
+            if (scenario == "batch-fault")
+                Assert.Throws<ZlinkRecvException>(() => poller.Wait(events, Deadline));
+            else
+                Assert.Equal(2, poller.Wait(events, Deadline));
+            Assert.All(replies, reply => Assert.True(reply.IsCompleted));
+        });
+
+        // The first record has settled. The second still belongs to Capture.
+        bool published;
+        try
+        {
+            Assert.True(entered.WaitOne(Deadline));
+            Assert.Equal(1, closed());
+            published = replies.Any(reply => reply.IsCompleted);
+            if (scenario == "batch-cancel")
+                cancel.Cancel();
+            if (scenario == "batch-close")
+            {
+                dealer.Close();
+                other.Close();
+            }
+        }
+        finally
+        {
+            resume.Set();
+        }
+
+        await drain.WaitAsync(Deadline);
+        Assert.Equal(2, closed());
+        Assert.Empty(Entries(Owner(dealer)));
+        Assert.Empty(Entries(Owner(other)));
+        for (int i = 0; i < replies.Length; ++i)
+        {
+            var reply = replies[i];
+            if (events[0].Slot != (nuint)(19 + i) && scenario == "batch-cancel")
+                Assert.True(reply.IsCanceled);
+            else if (events[0].Slot != (nuint)(19 + i) && scenario == "batch-close")
+                Assert.Equal(ZlinkRequestException.ErrorCode.Terminated,
+                    (await Assert.ThrowsAsync<ZlinkRequestException>(() => reply)).Result);
+            else
+            {
+                var parts = await reply;
+                try
+                {
+                    Assert.Equal(2, parts.Count);
+                    Assert.Equal((19 + i).ToString(), parts[0].GetString());
+                    Assert.Equal(0, parts[1].Size);
+                }
+                finally { Zlink.MultipartClose(parts); }
+            }
+        }
+        if (scenario == "batch-publish")
+            Assert.False(published, "A reply was published before the last socket drained");
     }
 
     private static void Handshake(IDealerSocket dealer, IRouterSocket router)

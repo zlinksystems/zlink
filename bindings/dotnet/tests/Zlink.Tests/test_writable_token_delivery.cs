@@ -145,7 +145,7 @@ public sealed class test_writable_token_delivery
 
         // A nonconforming RID is deliberately injected to prove the binding
         // does not replace the Core terminal result after token/context lookup.
-        CompletionOwnerTestAccess.Invoke(entry, "Capture", completion);
+        CompletionOwnerTestAccess.Invoke(entry, "Capture", completion, null);
 
         ZlinkSubmitException error = await Assert.ThrowsAsync<ZlinkSubmitException>(
             () => pending);
