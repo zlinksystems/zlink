@@ -383,3 +383,61 @@ fn duration_to_timeout_ms(duration: Duration) -> Result<u32, SubmitError> {
         .and_then(|ms| u32::try_from(ms).ok())
         .ok_or_else(|| SubmitError::new(SubmitResult::InvalidArgument, libc::EINVAL))
 }
+
+// Two blocking requests on one socket. Hold publication of the first
+// result until the second caller has drained both replies.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Context as ZlinkContext, Received, RecvFlags};
+    use std::{sync::mpsc, thread};
+
+    #[test]
+    fn inline_request_does_not_wait_for_another_callers_publication() {
+        let limit = Duration::from_secs(5);
+        let ctx = ZlinkContext::new().unwrap();
+        let router = ctx.create_router_socket().unwrap();
+        let dealer = ctx.create_dealer_socket().unwrap();
+        router
+            .common_options()
+            .set_receive_timeout(Some(limit))
+            .unwrap();
+        let endpoint = "inproc://rust-inline-early-request";
+        router.bind(endpoint).unwrap();
+        dealer.connect(endpoint).unwrap();
+        let request = |body: &[u8]| {
+            dealer
+                .request()
+                .message(Message::try_from(body).unwrap())
+                .timeout(limit)
+        };
+        let echo = |body: &[u8]| {
+            let mut received = Received::empty();
+            assert!(router.recv(&mut received, RecvFlags::NONE).unwrap());
+            assert_eq!(received.parts()[0].as_bytes(), body);
+            received
+                .reply()
+                .message(Message::try_from(body).unwrap())
+                .submit()
+                .unwrap();
+        };
+        let mut first = request(b"first").inner;
+        let owner = first.completion_owner.clone();
+        let (entry, context) = owner.register_request().unwrap();
+        let id = submit_request_parts(&mut first, 0, context).unwrap();
+        echo(b"first");
+
+        let second = request(b"second");
+        let (reply, done) = mpsc::channel();
+        let caller = thread::spawn(move || reply.send(second.submit_sync()).unwrap());
+        echo(b"second");
+        let result = done.recv_timeout(limit);
+        entry.publish_request(id);
+        caller.join().unwrap();
+        assert_eq!(result.unwrap().unwrap()[0].as_bytes(), b"second");
+        assert_eq!(
+            owner.wait_request_inline(&entry).unwrap()[0].as_bytes(),
+            b"first"
+        );
+    }
+}
