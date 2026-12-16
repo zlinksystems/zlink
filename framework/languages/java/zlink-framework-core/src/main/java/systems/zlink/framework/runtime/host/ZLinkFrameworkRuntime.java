@@ -2411,6 +2411,10 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
     }
 
     CompletionStage<Void> closeAsync() {
+        return closeAsync(DEFAULT_TERMINATION_DEADLINE);
+    }
+
+    CompletionStage<Void> closeAsync(Duration directCloseBudget) {
         return closeGate.close(
                 () -> {
                     CompletionStage<Void> settlements =
@@ -2418,7 +2422,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                     ? CompletableFuture.completedFuture(null)
                                     : spotRetire.closeSourceSettlements();
                     return settlements
-                            .thenCompose(ignored -> closeCoreAsync())
+                            .thenCompose(ignored -> closeCoreAsync(directCloseBudget))
                             .whenComplete((ignored, failure) -> telemetryHost.close());
                 });
     }
@@ -2447,11 +2451,11 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         return closeGate.closing();
     }
 
-    private CompletionStage<Void> closeCoreAsync() {
+    private CompletionStage<Void> closeCoreAsync(Duration directCloseBudget) {
         boolean directClose = activeTermination.get() == null;
         long startedNanos = System.nanoTime();
         if (directClose) {
-            terminationDeadline.set(Instant.now().plus(DEFAULT_TERMINATION_DEADLINE));
+            terminationDeadline.set(Instant.now().plus(directCloseBudget));
             scheduleShutdownDeadline(() -> {});
         }
         if (locationAutoConnectHost != null) locationAutoConnectHost.sealDiscovery();
@@ -2568,25 +2572,29 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                 channels().clearListenerRecords();
                             }
                             if (directClose && registration.locations().handedOffStoreCalls()) {
-                                publishShutdownTerminal(
+                                var terminal =
                                         new ZLinkTerminationResult(
                                                 ZLinkTerminationIntent.SHUTDOWN,
                                                 ZLinkTerminationOutcome.FORCE_STOPPED,
-                                                ZLinkTerminationReason.TEARDOWN_FAILED),
-                                        startedNanos,
-                                        failure);
-                                return null;
-                            }
-                            if (!drainStarted.get() && failure == null) {
-                                drained.complete(new InternalDrained());
-                            }
-                            if (failure != null) {
-                                if (!drainStarted.get()) {
-                                    publishRuntimeState(ZLinkFrameworkRuntimeState.ERROR);
+                                                ZLinkTerminationReason.TEARDOWN_FAILED);
+                                var completion = new CompletableFuture<ZLinkTerminationResult>();
+                                boolean ownsTerminal =
+                                        activeTermination.compareAndSet(null, completion);
+                                completeForcedStop(
+                                        InternalDrainForceReason.TEARDOWN_FAILED, failure);
+                                if (ownsTerminal) {
+                                    publishShutdownTerminal(terminal, startedNanos, failure);
+                                    completion.complete(terminal);
                                 }
                             } else if (!drainStarted.get()) {
-                                publishRuntimeState(ZLinkFrameworkRuntimeState.STOPPED);
-                            } else if (activeTermination.get() == null) {
+                                if (failure == null) {
+                                    drained.complete(new InternalDrained());
+                                }
+                                publishRuntimeState(
+                                        failure == null
+                                                ? ZLinkFrameworkRuntimeState.STOPPED
+                                                : ZLinkFrameworkRuntimeState.ERROR);
+                            } else if (failure == null && activeTermination.get() == null) {
                                 publishRuntimeState(ZLinkFrameworkRuntimeState.STOPPED);
                             }
                             if (failure != null) {

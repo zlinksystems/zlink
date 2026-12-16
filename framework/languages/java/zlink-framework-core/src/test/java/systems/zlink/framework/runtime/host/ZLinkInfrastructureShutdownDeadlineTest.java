@@ -48,27 +48,48 @@ final class ZLinkInfrastructureShutdownDeadlineTest {
     }
 
     @Test
-    void closeHandsOffUnresponsiveOwnerCleanupAtDefaultDeadline() throws Exception {
+    void closeHandsOffUnresponsiveOwnerCleanupAndPreservesTeardownFailure() throws Exception {
         var store = new UnresponsiveCleanupStore();
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
+        var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
         var runtime =
                 ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
                         options,
                         new ZLinkJavaBackendAdapterFactory(),
                         ZLinkHandlerActivator.reflection(),
                         null,
-                        new ZLinkFrameworkRuntimeTestAccess.Construction());
+                        new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                .channelInfrastructureExecutor(failChannelCleanup(executor)));
         runtime.startupCompletion().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
         store.holdCleanup = true;
-        var closing = CompletableFuture.runAsync(runtime::close);
+        var closing = runtime.closeAsync(Duration.ofMillis(500)).toCompletableFuture();
         try {
             store.entered.get(2, TimeUnit.SECONDS);
-            closing.get(WAIT_SECONDS + 5, TimeUnit.SECONDS);
+            var failure =
+                    assertThrows(
+                            java.util.concurrent.ExecutionException.class,
+                            () -> closing.get(3, TimeUnit.SECONDS));
+            assertTrue(
+                    java.util.stream.Stream.concat(
+                                    java.util.stream.Stream.of(failure.getCause()),
+                                    java.util.Arrays.stream(failure.getCause().getSuppressed()))
+                            .anyMatch(
+                                    error ->
+                                            error.getCause() != null
+                                                    && "injected executor cleanup failure"
+                                                            .equals(
+                                                                    error.getCause()
+                                                                            .getMessage())));
             var terminal = runtime.status().terminationResult().orElseThrow();
             assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, terminal.outcome());
             assertEquals(ZLinkFrameworkTerminationReason.TEARDOWN_FAILED, terminal.reason());
             assertEquals(0, store.disposals.get());
+            assertEquals(
+                    terminal,
+                    runtime.shutdown(Duration.ofMillis(500))
+                            .toCompletableFuture()
+                            .get(2, TimeUnit.SECONDS));
         } finally {
             store.release.complete(
                     new ZLinkStoreScanPageResult(
