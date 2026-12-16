@@ -103,9 +103,9 @@ internal static class PerfMultiDealerDealerServer
         double durationSeconds, int expectedStopCount,
         RunnerControlState controlState)
     {
+        using var drainTimer = Zlink.CreateTimer();
         using var poller = Zlink.CreatePoller();
         poller.Add(server, PollEventFlags.PollIn, 0);
-        using var drainTimer = Zlink.CreateTimer();
         poller.Add(drainTimer, 1);
         var events = new PollEvent[2];
         long start = Stopwatch.GetTimestamp();
