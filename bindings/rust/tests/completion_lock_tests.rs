@@ -19,11 +19,19 @@ fn completion_path_has_no_exclusion_or_turn_waits() {
         "runtime/messaging/operations/routed_async.rs",
         "runtime/messaging/completion_owner.rs"
     ) {
+        let mut result_wait = false;
         for (index, line) in source.lines().enumerate() {
             if line == "mod tests {" || line == "mod writable_wait_tests {" {
                 break;
             }
             let code = line.split("//").next().unwrap().trim();
+            if line.starts_with("    fn ") || line.starts_with("    pub") {
+                result_wait = path == "runtime/messaging/completion_owner.rs"
+                    && line.starts_with("    fn wait_for_result(");
+            }
+            if result_wait && code == "atomic_wait::wait(&signal, 0);" {
+                continue;
+            }
             if path == "internal/handle_storage.rs"
                 && matches!(
                     code,
@@ -39,9 +47,11 @@ fn completion_path_has_no_exclusion_or_turn_waits() {
                 "Condvar",
                 "parking_lot",
                 "mpsc",
+                ".recv(",
                 ".lock(",
                 "Barrier",
                 "thread::park",
+                "atomic_wait::wait",
                 ".join(",
                 "spin_loop",
                 "yield_now",

@@ -11,7 +11,7 @@ mod routed_handle;
 
 pub(crate) use completion_state::{
     CompletionEntry, CompletionEntryKind, CompletionOutcome, CompletionOwner, EntryState,
-    OwnerState,
+    OwnerState, Phase,
 };
 pub(crate) use handle_storage::{
     AtomicCounterStorage, ContextStorage, CoreUtilities, MonitorStorage, PollerSocketRegistration,

@@ -92,7 +92,7 @@ fn close_before_publication_preserves_captured_reply() {
     let (captured, ready) = mpsc::channel();
     let (resume, latch) = mpsc::channel();
     let submitter = thread::spawn(move || {
-        entry.capture_outcome(CompletionOutcome::Request(Ok(Vec::new())));
+        entry.capture_outcome(CompletionOutcome::request(Ok(Vec::new())));
         captured.send(()).unwrap();
         latch.recv().unwrap();
         entry.publish_request(52);

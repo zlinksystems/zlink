@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Completion registry state. The native calls that drive it live in
-//! `runtime::messaging::completion_owner`.
+//! Per-operation snapshots and the socket's completion registry.
 
+use arc_swap::ArcSwap;
+use atomic_take::AtomicTake;
 use std::collections::HashMap;
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::task::Waker;
 
 use crate::contracts::errors::errors::{RequestError, SubmitError};
@@ -17,35 +19,44 @@ pub(crate) enum CompletionEntryKind {
     Request,
 }
 
+#[derive(Clone)]
 pub(crate) enum CompletionOutcome {
     Writable {
         completion_id: u64,
         result: Result<(), SubmitError>,
     },
-    Request(Result<Vec<Message>, RequestError>),
+    // Old snapshots may still exist when the reply future takes the parts.
+    Request(Arc<AtomicTake<Result<Vec<Message>, RequestError>>>),
 }
 
+#[derive(Clone, Default)]
+pub(crate) enum Phase {
+    #[default]
+    Submitting,
+    Waiting {
+        id: u64,
+        writable: bool,
+    },
+    Early(CompletionOutcome),
+    Ready(CompletionOutcome),
+    // Close won before Core returned the kind of the outstanding operation.
+    Closing,
+    Detached,
+}
+
+#[derive(Clone, Default)]
 pub(crate) struct EntryState {
-    pub(crate) completion_id: u64,
-    pub(crate) waiters: usize,
-    pub(crate) published: bool,
-    pub(crate) captured: bool,
-    pub(crate) settled: bool,
-    pub(crate) detached: bool,
-    pub(crate) owner_shutdown: bool,
-    pub(crate) awaiting_writable: bool,
+    pub(crate) phase: Phase,
     pub(crate) admission_failure: Option<SubmitError>,
     pub(crate) reply_detached: bool,
-    pub(crate) outcome: Option<CompletionOutcome>,
     pub(crate) writable_waker: Option<Waker>,
     pub(crate) request_waker: Option<Waker>,
+    pub(crate) waiter: Option<Arc<AtomicU32>>,
 }
 
-/// One provisional send or request operation.
 pub(crate) struct CompletionEntry {
     pub(crate) kind: CompletionEntryKind,
-    pub(crate) state: Mutex<EntryState>,
-    pub(crate) changed: Condvar,
+    pub(crate) state: ArcSwap<EntryState>,
 }
 
 pub(crate) struct OwnerState {

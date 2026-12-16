@@ -70,7 +70,6 @@ impl RequestOpStorage {
         let (entry, context) = owner.register_request()?;
         match submit_request_attempt(&mut operation, &entry, context) {
             Ok(RequestAttempt::Admitted) => {
-                entry.admission_succeeded();
                 Ok(RequestSubmission {
                     result: SubmitResult::Ok,
                     admitted: Box::pin(std::future::ready(Ok(()))),
@@ -172,7 +171,6 @@ impl Future for RequestAdmissionFuture {
             match attempt {
                 Ok(RequestAttempt::Admitted) => {
                     self.operation.take();
-                    self.entry.admission_succeeded();
                     self.finished = true;
                     return Poll::Ready(Ok(()));
                 }

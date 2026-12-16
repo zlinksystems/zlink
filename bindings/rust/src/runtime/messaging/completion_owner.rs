@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Socket-local ownership of the Core completion queue.
-//!
-//! A public poller with a `POLLCOMPLETION` registration is the only asynchronous
-//! drain owner. REQUEST and SEND entries are registered before the native call
-//! and may move from WRITABLE waits to the final REQUEST completion. A record
-//! the drain pulls before the submit returns is joined inside the entry, so no
-//! lock spans the native call. Blocking requests may drain their own
-//! completion in-line when no public owner exists.
+//! Submitters and the single drain consumer join on the operation's snapshot.
+//! Only the winning transition delivers notifications. No native call or
+//! user wake runs inside a retried update.
 
+use arc_swap::ArcSwap;
+use atomic_take::AtomicTake;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::task::{Poll, Waker};
 
 use crate::contracts::errors::errors::{
@@ -22,65 +20,103 @@ use crate::contracts::errors::errors::{
 use crate::contracts::messaging::message::Message;
 use crate::internal::{
     CompletionEntry, CompletionEntryKind, CompletionOutcome, CompletionOwner, EntryState,
-    OwnerState,
+    OwnerState, Phase,
 };
 use crate::native::ffi;
 use crate::runtime::errors::native_errors::{check_recv_rc, request_error_from_result};
 
-struct CaptureResult {
-    detached: bool,
-    awaiting_publish: bool,
-    wakers: [Option<Waker>; 2],
+type Wakers = [Option<Waker>; 2];
+
+impl CompletionOutcome {
+    fn request(result: Result<Vec<Message>, RequestError>) -> Self {
+        Self::Request(Arc::new(AtomicTake::new(result)))
+    }
+
+    fn matches_token(&self, id: u64) -> bool {
+        !matches!(self, Self::Writable {completion_id, ..} if *completion_id != id)
+    }
+
+    fn terminated(writable: bool) -> Self {
+        if writable {
+            Self::Writable {
+                completion_id: 0,
+                result: Err(SubmitError::new(SubmitResult::Terminated, libc::ESHUTDOWN)),
+            }
+        } else {
+            Self::request(Err(RequestError::new(
+                RequestResult::Terminated,
+                libc::ESHUTDOWN,
+            )))
+        }
+    }
+}
+
+impl EntryState {
+    fn settle(&mut self, outcome: CompletionOutcome) -> Wakers {
+        let wakers = match &outcome {
+            CompletionOutcome::Writable { result, .. } => [
+                self.writable_waker.take(),
+                if result.is_err() {
+                    self.request_waker.take()
+                } else {
+                    None
+                },
+            ],
+            CompletionOutcome::Request(_) => [self.request_waker.take(), None],
+        };
+        self.phase = Phase::Ready(outcome);
+        wakers
+    }
+
+    fn detach(&mut self) -> bool {
+        let removable = !matches!(self.phase, Phase::Waiting { .. });
+        self.phase = Phase::Detached;
+        self.writable_waker = None;
+        self.request_waker = None;
+        removable
+    }
 }
 
 impl CompletionEntry {
     pub(crate) fn new(kind: CompletionEntryKind) -> Arc<Self> {
         Arc::new(Self {
             kind,
-            state: Mutex::new(EntryState {
-                completion_id: 0,
-                waiters: 0,
-                published: false,
-                captured: false,
-                settled: false,
-                detached: false,
-                owner_shutdown: false,
-                awaiting_writable: kind == CompletionEntryKind::SendRetry,
-                admission_failure: None,
-                reply_detached: false,
-                outcome: None,
-                writable_waker: None,
-                request_waker: None,
-            }),
-            changed: Condvar::new(),
+            state: ArcSwap::from_pointee(EntryState::default()),
         })
     }
 
-    fn publish(&self, completion_id: u64, awaiting_writable: bool) {
-        let waker = {
-            let mut state = self.state.lock().expect("completion entry");
-            state.completion_id = completion_id;
-            state.published = true;
-            state.awaiting_writable = awaiting_writable;
-            if !state.owner_shutdown
-                && matches!(
-                    state.outcome.as_ref(),
-                    Some(CompletionOutcome::Writable {
-                        completion_id: captured_id,
-                        ..
-                    }) if *captured_id != completion_id
-                )
-            {
-                // A record for another token must never resume this packet.
-                // Keep the stable context registered for the expected record.
-                state.captured = false;
-                state.outcome = None;
+    fn update<T>(&self, change: impl Fn(&mut EntryState) -> T) -> T {
+        let mut current = self.state.load();
+        loop {
+            let mut next = EntryState::clone(&current);
+            let result = change(&mut next);
+            let previous = self.state.compare_and_swap(&current, Arc::new(next));
+            if Arc::ptr_eq(&current, &previous) {
+                return result;
             }
-            let waker = Self::settle_if_joined(&mut state);
-            self.notify_changed(&state);
-            waker
-        };
-        for waker in waker.into_iter().flatten() {
+            current = previous;
+        }
+    }
+
+    fn publish(&self, id: u64, writable: bool) {
+        let (wakers, waiter) = self.update(|s| {
+            let wakers = match &s.phase {
+                Phase::Detached => [None, None],
+                _ if !writable && s.reply_detached => {
+                    s.detach();
+                    [None, None]
+                }
+                Phase::Closing => s.settle(CompletionOutcome::terminated(writable)),
+                Phase::Early(record) if record.matches_token(id) => s.settle(record.clone()),
+                _ => {
+                    s.phase = Phase::Waiting { id, writable };
+                    [None, None]
+                }
+            };
+            (wakers, s.waiter.take())
+        });
+        Self::notify(waiter);
+        for waker in wakers.into_iter().flatten() {
             waker.wake();
         }
     }
@@ -93,273 +129,171 @@ impl CompletionEntry {
         self.publish(completion_id, false);
     }
 
-    fn capture(&self, completion: &mut ffi::zlink_completion_t) -> CaptureResult {
-        let outcome = completion_outcome(self.kind, completion);
-        self.capture_outcome(outcome)
+    fn capture(&self, completion: &mut ffi::zlink_completion_t) -> Wakers {
+        self.capture_outcome(completion_outcome(self.kind, completion))
     }
 
-    fn capture_outcome(&self, outcome: CompletionOutcome) -> CaptureResult {
-        let mut state = self.state.lock().expect("completion entry");
-        if state.captured {
-            return CaptureResult {
-                detached: state.detached,
-                awaiting_publish: false,
-                wakers: [None, None],
-            };
-        }
-        if matches!(
-            &outcome,
-            CompletionOutcome::Writable {
-                completion_id: captured_id,
-                ..
-            } if state.published && *captured_id != state.completion_id
-        ) {
-            // Ignore a mismatched token while retaining the sink for the
-            // one Core promised. The opaque context must not be reused
-            // until that expected token is retired.
-            return CaptureResult {
-                detached: false,
-                awaiting_publish: false,
-                wakers: [None, None],
-            };
-        }
-        state.captured = true;
-        if !state.detached {
-            state.outcome = Some(outcome);
-        }
-        let captured = CaptureResult {
-            detached: state.detached,
-            awaiting_publish: !state.published && !state.detached,
-            wakers: Self::settle_if_joined(&mut state),
-        };
-        self.notify_changed(&state);
-        captured
-    }
-
-    fn settle_if_joined(state: &mut EntryState) -> [Option<Waker>; 2] {
-        if !state.published || !state.captured || state.settled {
-            return [None, None];
-        }
-        state.settled = true;
-        let mut wakers = [None, None];
-        if state.awaiting_writable {
-            wakers[0] = state.writable_waker.take();
-            if matches!(
-                state.outcome.as_ref(),
-                Some(CompletionOutcome::Writable { result: Err(_), .. })
-            ) {
-                wakers[1] = state.request_waker.take();
+    fn capture_outcome(&self, outcome: CompletionOutcome) -> Wakers {
+        let (wakers, waiter) = self.update(|s| match s.phase {
+            Phase::Submitting => {
+                s.phase = Phase::Early(outcome.clone());
+                ([None, None], None)
             }
-        } else {
-            wakers[0] = state.request_waker.take();
-        }
+            Phase::Waiting { id, .. } if outcome.matches_token(id) => {
+                (s.settle(outcome.clone()), s.waiter.take())
+            }
+            _ => ([None, None], None),
+        });
+        Self::notify(waiter);
         wakers
     }
 
     pub(crate) fn poll_writable(&self, waker: &Waker) -> Poll<Result<(), SubmitError>> {
-        let mut state = self.state.lock().expect("completion entry");
-        if state.settled {
-            let outcome = match state.outcome.take().expect("live writable outcome") {
-                CompletionOutcome::Writable { result, .. } => result,
-                CompletionOutcome::Request(_) => unreachable!("request outcome in send entry"),
-            };
-            state.completion_id = 0;
-            state.published = false;
-            state.captured = false;
-            state.settled = false;
-            state.awaiting_writable = false;
-            return Poll::Ready(outcome);
-        }
-        if state
-            .writable_waker
-            .as_ref()
-            .is_none_or(|old| !old.will_wake(waker))
-        {
-            state.writable_waker = Some(waker.clone());
-        }
-        Poll::Pending
+        self.update(|s| {
+            if let Phase::Ready(CompletionOutcome::Writable { result, .. }) = s.phase {
+                if result.is_ok() {
+                    s.phase = Phase::Submitting;
+                }
+                return Poll::Ready(result);
+            }
+            s.writable_waker = Some(waker.clone());
+            Poll::Pending
+        })
     }
 
     pub(crate) fn poll_request(&self, waker: &Waker) -> Poll<Result<Vec<Message>, ZlinkError>> {
-        let mut state = self.state.lock().expect("completion entry");
-        if let Some(error) = state.admission_failure {
-            return Poll::Ready(Err(error.into()));
-        }
-        if state.settled {
-            match state.outcome.as_ref().expect("live request outcome") {
-                CompletionOutcome::Request(_) => {
-                    return match state.outcome.take().expect("live request outcome") {
-                        CompletionOutcome::Request(outcome) => {
-                            Poll::Ready(outcome.map_err(Into::into))
-                        }
-                        CompletionOutcome::Writable { .. } => unreachable!(),
-                    };
-                }
-                CompletionOutcome::Writable {
-                    result: Err(error), ..
-                } => return Poll::Ready(Err((*error).into())),
-                CompletionOutcome::Writable { result: Ok(()), .. } => {}
+        // Taking the payload is irreversible and must stay outside the CAS loop.
+        let result = self.update(|s| {
+            if let Some(error) = s.admission_failure {
+                return Poll::Ready(Err(error));
             }
-        }
-        if state
-            .request_waker
-            .as_ref()
-            .is_none_or(|old| !old.will_wake(waker))
-        {
-            state.request_waker = Some(waker.clone());
-        }
-        Poll::Pending
+            match &s.phase {
+                Phase::Ready(CompletionOutcome::Request(reply)) => Poll::Ready(Ok(reply.clone())),
+                Phase::Ready(CompletionOutcome::Writable {
+                    result: Err(error), ..
+                }) => Poll::Ready(Err(*error)),
+                _ => {
+                    s.request_waker = Some(waker.clone());
+                    Poll::Pending
+                }
+            }
+        });
+        result.map(|reply| Ok(reply?.take().expect("live request outcome")?))
     }
 
     pub(crate) fn fail_admission(&self, error: SubmitError) -> bool {
-        let (waker, removable) = {
-            let mut state = self.state.lock().expect("completion entry");
-            state.admission_failure.get_or_insert(error);
-            state.detached = true;
-            state.outcome = None;
-            self.notify_changed(&state);
-            (
-                state.request_waker.take(),
-                state.captured || !state.published,
-            )
-        };
+        let (waker, removable, waiter) = self.update(|s| {
+            let error = match s.phase {
+                Phase::Ready(CompletionOutcome::Writable {
+                    result: Err(cause), ..
+                }) => cause,
+                _ => error,
+            };
+            s.admission_failure.get_or_insert(error);
+            (s.request_waker.take(), s.detach(), s.waiter.take())
+        });
+        Self::notify(waiter);
         if let Some(waker) = waker {
             waker.wake();
         }
         removable
     }
 
-    pub(crate) fn admission_succeeded(&self) {
-        let mut state = self.state.lock().expect("completion entry");
-        if state.reply_detached {
-            state.detached = true;
-            state.outcome = None;
-        }
-    }
-
     pub(crate) fn detach_reply(&self) -> bool {
-        let mut state = self.state.lock().expect("completion entry");
-        state.reply_detached = true;
-        state.request_waker = None;
-        if state.admission_failure.is_some() || !state.awaiting_writable {
-            state.detached = true;
-            state.outcome = None;
-        }
-        state.captured || !state.published
+        self.update(|s| {
+            s.reply_detached = true;
+            s.request_waker = None;
+            // A WRITABLE (including the interval inside the next submit)
+            // still belongs to the admission future.
+            match s.phase {
+                Phase::Waiting {
+                    writable: false, ..
+                }
+                | Phase::Ready(CompletionOutcome::Request(_)) => s.detach(),
+                _ => false,
+            }
+        })
     }
 
-    /// Blocks the calling thread until the REQUEST settles.
-    pub(crate) fn wait_request(&self) -> Result<Vec<Message>, RequestError> {
-        let mut state = self.wait_while(|state| !state.settled);
-        match state.outcome.take().expect("blocking request outcome") {
-            CompletionOutcome::Request(outcome) => outcome,
-            CompletionOutcome::Writable { .. } => {
-                unreachable!("writable outcome in request entry")
+    pub(crate) fn detach(&self) -> bool {
+        let (removable, waiter) = self.update(|s| (s.detach(), s.waiter.take()));
+        Self::notify(waiter);
+        removable
+    }
+
+    fn shutdown(&self) {
+        let (wakers, waiter) = self.update(|s| {
+            let writable = match s.phase {
+                Phase::Waiting { writable, .. } => writable,
+                Phase::Submitting => {
+                    s.phase = Phase::Closing;
+                    return ([None, None], None);
+                }
+                // A delivered record retains its result across close.
+                _ => return ([None, None], None),
+            };
+            (
+                s.settle(CompletionOutcome::terminated(writable)),
+                s.waiter.take(),
+            )
+        });
+        Self::notify(waiter);
+        for waker in wakers.into_iter().flatten() {
+            waker.wake();
+        }
+    }
+
+    fn notify(waiter: Option<Arc<AtomicU32>>) {
+        if let Some(waiter) = waiter {
+            #[cfg(test)]
+            BEFORE_ENTRY_NOTIFY.with(|hook| {
+                if let Some(hook) = hook.take() {
+                    hook();
+                }
+            });
+            waiter.store(1, Ordering::Release);
+            atomic_wait::wake_one(&*waiter);
+        }
+    }
+
+    // Only the blocking request caller and the drainer of an early record
+    // wait for a result (§4, §5). The signal belongs to this result, not the thread.
+    fn wait_for_result(&self, pending: impl Fn(&Phase) -> bool) {
+        loop {
+            let signal = Arc::new(AtomicU32::new(0));
+            if !self.update(|s| {
+                if !pending(&s.phase) {
+                    return false;
+                }
+                s.waiter = Some(signal.clone());
+                true
+            }) {
+                return;
             }
+            #[cfg(test)]
+            BEFORE_ENTRY_WAIT.with(|hook| {
+                if let Some(hook) = hook.take() {
+                    hook();
+                }
+            });
+            atomic_wait::wait(&signal, 0);
+        }
+    }
+
+    fn wait_request(&self) -> Result<Vec<Message>, RequestError> {
+        if !self.is_settled() {
+            self.wait_for_result(|phase| !matches!(phase, Phase::Ready(_)));
+        }
+        match &self.state.load().phase {
+            Phase::Ready(CompletionOutcome::Request(outcome)) => {
+                outcome.take().expect("blocking request outcome")
+            }
+            _ => unreachable!("expected request completion"),
         }
     }
 
     fn is_settled(&self) -> bool {
-        self.state.lock().expect("completion entry").settled
-    }
-
-    fn wait_settled(&self) {
-        drop(self.wait_while(|state| !state.settled));
-    }
-
-    fn wait_send_join(&self) -> bool {
-        // Consuming a settled WRITABLE clears captured, even when the next
-        // submit starts before this drain reacquires the entry lock.
-        self.wait_while(|state| state.captured && !state.settled && !state.detached)
-            .detached
-    }
-
-    fn wait_while(&self, pending: impl Fn(&EntryState) -> bool) -> MutexGuard<'_, EntryState> {
-        let mut state = self.state.lock().expect("completion entry");
-        state.waiters += 1;
-        let mut state = self
-            .changed
-            .wait_while(state, |state| {
-                let pending = pending(state);
-                #[cfg(test)]
-                if pending {
-                    BEFORE_ENTRY_WAIT.with(|hook| {
-                        if let Some(hook) = hook.take() {
-                            hook();
-                        }
-                    });
-                }
-                pending
-            })
-            .expect("completion entry");
-        state.waiters -= 1;
-        state
-    }
-
-    fn notify_changed(&self, state: &MutexGuard<'_, EntryState>) {
-        // The entry mutex serializes waiter registration and predicate changes, preventing lost wakeups.
-        if state.waiters == 0 {
-            return;
-        }
-        #[cfg(test)]
-        BEFORE_ENTRY_NOTIFY.with(|hook| {
-            if let Some(hook) = hook.take() {
-                hook();
-            }
-        });
-        self.changed.notify_all();
-    }
-
-    /// Detaches only the Rust waiter. Core keeps a live token/request until its
-    /// completion or socket lifecycle cleanup. Returns true when no published
-    /// completion is outstanding and the registry entry can be removed.
-    pub(crate) fn detach(&self) -> bool {
-        let mut state = self.state.lock().expect("completion entry");
-        state.detached = true;
-        state.outcome = None;
-        state.writable_waker = None;
-        state.request_waker = None;
-        self.notify_changed(&state);
-        state.captured || !state.published
-    }
-
-    fn shutdown(&self) {
-        let waker = {
-            let mut state = self.state.lock().expect("completion entry");
-            if state.captured {
-                // Core already delivered this record. The submit result joins
-                // it when published; the close must not replace it.
-                return;
-            }
-            state.published = true;
-            state.captured = true;
-            state.owner_shutdown = true;
-            if !state.detached {
-                state.outcome = Some(
-                    if self.kind == CompletionEntryKind::SendRetry || state.awaiting_writable {
-                        CompletionOutcome::Writable {
-                            completion_id: state.completion_id,
-                            result: Err(SubmitError::new(
-                                SubmitResult::Terminated,
-                                libc::ESHUTDOWN,
-                            )),
-                        }
-                    } else {
-                        CompletionOutcome::Request(Err(RequestError::new(
-                            RequestResult::Terminated,
-                            libc::ESHUTDOWN,
-                        )))
-                    },
-                );
-            }
-            state.settled = false;
-            let waker = Self::settle_if_joined(&mut state);
-            self.notify_changed(&state);
-            waker
-        };
-        for waker in waker.into_iter().flatten() {
-            waker.wake();
-        }
+        matches!(self.state.load().phase, Phase::Ready(_))
     }
 }
 
@@ -578,21 +512,14 @@ impl CompletionOwner {
         if let Some(entry) = entry {
             let request_completion =
                 completion.kind == ffi::zlink_completion_kind_t::ZLINK_COMPLETION_REQUEST;
-            let captured = entry.capture(completion);
-            let detached = match entry.kind {
-                CompletionEntryKind::Request => {
-                    entry.wait_settled();
-                    captured.detached
-                }
-                CompletionEntryKind::SendRetry if captured.awaiting_publish => {
-                    entry.wait_send_join()
-                }
-                CompletionEntryKind::SendRetry => captured.detached,
-            };
-            if request_completion || detached {
+            let wakers = entry.capture(completion);
+            if matches!(entry.state.load().phase, Phase::Early(_)) {
+                entry.wait_for_result(|phase| matches!(phase, Phase::Early(_)));
+            }
+            if request_completion || matches!(entry.state.load().phase, Phase::Detached) {
                 self.unregister(context as *mut c_void);
             }
-            captured.wakers
+            wakers
         } else {
             // SEND contexts are registered before Core sees them and never
             // reused. An absent context has no submit left to join.
@@ -758,7 +685,7 @@ fn completion_outcome(
             } else {
                 take_completion_parts(completion.reply_parts, completion.reply_part_count)
             };
-            CompletionOutcome::Request(outcome)
+            CompletionOutcome::request(outcome)
         }
     }
 }
@@ -844,7 +771,7 @@ mod tests {
         for capture_first in [true, false] {
             let entry = CompletionEntry::new(CompletionEntryKind::Request);
             if capture_first {
-                entry.capture_outcome(CompletionOutcome::Request(Ok(Vec::new())));
+                entry.capture_outcome(CompletionOutcome::request(Ok(Vec::new())));
             } else {
                 entry.publish_request(41);
             }
@@ -862,12 +789,12 @@ mod tests {
                 })
             };
 
-            // The hook runs with the entry locked, before the condvar releases it.
+            // The waiter is visible before it parks.
             waiting_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             if capture_first {
                 entry.publish_request(41);
             } else {
-                entry.capture_outcome(CompletionOutcome::Request(Ok(Vec::new())));
+                entry.capture_outcome(CompletionOutcome::request(Ok(Vec::new())));
             }
             assert!(done_rx.recv_timeout(Duration::from_secs(5)).unwrap());
             waiter.join().unwrap();
@@ -1028,7 +955,7 @@ mod tests {
         }
 
         let entry = CompletionEntry::new(CompletionEntryKind::Request);
-        entry.capture_outcome(CompletionOutcome::Request(Ok(Vec::new())));
+        entry.capture_outcome(CompletionOutcome::request(Ok(Vec::new())));
         entry.shutdown();
         entry.publish_request(72);
         assert!(matches!(entry.poll_request(waker), Poll::Ready(Ok(parts)) if parts.is_empty()));
@@ -1167,9 +1094,7 @@ mod tests {
         entry.capture(&mut completion);
         entry.publish_request(52);
 
-        let state = entry.state.lock().expect("completion state");
-        assert!(state.settled);
-        assert!(state.outcome.is_none());
+        assert!(matches!(entry.state.load().phase, Phase::Detached));
     }
 
     #[test]
@@ -1229,9 +1154,7 @@ mod tests {
             // reached the entry. Detach must release that drain as well.
             joining_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             // The drain waits on the entry with the record captured and not yet published.
-            let state = entry.state.lock().unwrap();
-            assert!(state.captured && !state.published);
-            drop(state);
+            assert!(matches!(entry.state.load().phase, Phase::Early(_)));
             assert!(entry.detach());
         }
         let progressed = done_rx.recv_timeout(Duration::from_millis(500)).is_ok();

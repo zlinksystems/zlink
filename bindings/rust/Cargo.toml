@@ -24,6 +24,9 @@ resolver = "3"
 members = []
 
 [dependencies]
+arc-swap = "1.9.5"
+atomic-take = "1.1"
+atomic-wait = "1.1"
 libc = "0.2"
 # Inline-storage string for short topics; values <=22 bytes live in the
 # stack-allocated payload and skip the heap, matching the typical pubsub
