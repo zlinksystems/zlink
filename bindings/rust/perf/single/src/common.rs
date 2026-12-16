@@ -824,7 +824,7 @@ fn run_batches(
 ) -> StatsResult {
     let mut stats = LatencyStats::new();
     let mut sequence = 1;
-    let mut payload = vec![0; config.size];
+    let mut payload = vec![b'a'; config.size];
     let warmup_ms = SINGLE_WARMUP_MS
         .trim()
         .parse()

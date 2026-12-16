@@ -26,7 +26,6 @@ fn main() {
         return;
     }
 
-    let mut received = zlink::Received::empty();
     let mut batch_receiver = common::BatchReceiver::new(&receiver, false);
     let stats = common::run_one_way(
         &config,
@@ -40,9 +39,17 @@ fn main() {
             .expect("submit measurement")
         },
         |first, metrics| {
+            let mut received = zlink::Received::empty();
             batch_receiver.receive(first, metrics.active_deadline(), |flags| {
                 receiver.recv(&mut received, flags)
             });
+            assert!(
+                received
+                    .routing_id()
+                    .is_some_and(|id| id.as_bytes() == common::SENDER_ID)
+                    && received.reply_token().is_none(),
+                "invalid ROUTER metadata"
+            );
             metrics.record(received.parts());
         },
     );
