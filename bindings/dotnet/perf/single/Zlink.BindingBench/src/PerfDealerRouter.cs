@@ -13,6 +13,7 @@ internal static class PerfDealerRouter
         using var received = Received.Create();
         return new SingleBatch(options).RunOneWay(sender, receiver,
             payload => PerfSocketIo.SendMeasurement(sender, payload),
-            flags => receiver.Recv(received, flags) ? received.Parts : null);
+            flags => receiver.Recv(received, flags)
+                ? SingleBatch.CheckEnvelope(received, SingleBatch.SenderId) : null);
     }
 }
