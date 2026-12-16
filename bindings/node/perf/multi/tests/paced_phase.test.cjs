@@ -57,25 +57,21 @@ test('routed echo samples latency only from the paced phase', () => {
     sampleStartNs, sampleStopNs), null);
 });
 
-test('paced drain timeout preserves throughput and bandwidth and invalidates latency', () => {
-  const pattern = 'DEALER_ROUTER_REQREP';
+test('only PUBSUB preserves active metrics after a paced drain timeout', () => {
   const options = { transport: 'tcp', msgSize: 64, duration: 2 };
   const result = { latenciesNs: [1_000_000, 2_000_000], latencyMeanNs: 1_500_000 };
-  const activeReceived = 800;
-  const completed = summarizePacedMetrics(pattern, options, result, activeReceived, true);
-  const timedOut = summarizePacedMetrics(pattern, options, result, activeReceived, false);
-  const prefix = `RESULT,current,${pattern},tcp,64`;
-
-  assert.deepEqual(completed.slice(0, 2), [
-    `${prefix},throughput,400.000`,
-    `${prefix},bandwidth,0.051`
-  ]);
-  assert.deepEqual(timedOut, [
-    ...completed.slice(0, 2),
-    `${prefix},latency,invalid:paced_drain_timeout`,
-    `${prefix},latency_p95,invalid:paced_drain_timeout`,
-    `${prefix},latency_p99,invalid:paced_drain_timeout`
-  ]);
+  for (const pattern of ['DEALER_DEALER', 'DEALER_ROUTER_REQREP', 'ROUTER_ROUTER_REQREP',
+    'DEALER_ROUTER_SENDSEND', 'ROUTER_ROUTER_SENDSEND']) {
+    const completed = summarizePacedMetrics(pattern, options, result, 800, true);
+    assert.equal(completed[0], `RESULT,current,${pattern},tcp,64,throughput,400.000`);
+    assert.throws(() => summarizePacedMetrics(pattern, options, result, 800, false),
+      /paced drain timed out/);
+  }
+  const completed = summarizePacedMetrics('PUBSUB', options, result, 800, true);
+  const timedOut = summarizePacedMetrics('PUBSUB', options, result, 800, false);
+  assert.deepEqual(timedOut.slice(0, 2), completed.slice(0, 2));
+  assert.equal(timedOut.length, 5);
+  assert.ok(timedOut.slice(2).every(line => line.endsWith(',invalid:paced_drain_timeout')));
 });
 
 test('DEALER_DEALER keeps its sender open through PHASE_COMPLETE', { timeout: 2_000 }, async () => {
@@ -488,7 +484,7 @@ async function checkReqRepTurns(transport, msgSize, turnLimit) {
 test('DEALER_DEALER shares its receive window across phases and samples only paced frames',
   { timeout: 2_000 }, () => checkDealerDealerReceiveWindow(false));
 
-test('DEALER_DEALER marks latency invalid when the paced drain times out',
+test('DEALER_DEALER fails the case when the paced drain times out',
   { timeout: 2_000 }, () => checkDealerDealerReceiveWindow(true));
 
 async function checkDealerDealerReceiveWindow(drainTimeout) {
@@ -564,7 +560,7 @@ async function checkDealerDealerReceiveWindow(drainTimeout) {
       }
     };
     phase = PHASE_ACTIVE;
-    loadRunner('../../../dist-tools/perf/multi/perf_multi_dealer_dealer_server', mock, 'undefined', {
+    const task = loadRunner('../../../dist-tools/perf/multi/perf_multi_dealer_dealer_server', mock, 'main()', {
       error(error) { throw error; },
       log(line) {
         output.push(line);
@@ -577,21 +573,16 @@ async function checkDealerDealerReceiveWindow(drainTimeout) {
         }
       }
     });
+    if (drainTimeout) await assert.rejects(task, /paced drain timed out/);
+    else await task;
     await closed;
     assert.ok(output.includes('PHASE_DRAINED,64,2'));
     assert.deepEqual(samples, [9, 500_000_000], 'sample the paced phase even with sequence zero');
-    assert.ok(output.includes('PHASE_COMPLETE,64,2'));
     if (drainTimeout) {
       assert.ok(pacedDrainPolls > 0);
-      const prefix = 'RESULT,current,DEALER_DEALER,tcp,64';
-      assert.deepEqual(output.filter((line) => line.startsWith(`${prefix},`)), [
-        `${prefix},throughput,2.000`,
-        `${prefix},bandwidth,0.000`,
-        `${prefix},latency,invalid:paced_drain_timeout`,
-        `${prefix},latency_p95,invalid:paced_drain_timeout`,
-        `${prefix},latency_p99,invalid:paced_drain_timeout`
-      ]);
+      assert.ok(!output.some(line => /^(RESULT|PHASE_COMPLETE),/.test(line)));
     } else {
+      assert.ok(output.includes('PHASE_COMPLETE,64,2'));
       assert.equal(frames.length, 1, 'both sender stop tokens end the window');
     }
     for (const windowPhase of [PHASE_ACTIVE, PHASE_LATENCY]) {

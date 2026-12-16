@@ -213,6 +213,9 @@ function pacedLatencySeconds(activeSeconds, configured = process.env.PERF_MULTI_
 
 function summarizePacedMetrics(pattern, options, result, activeReceived, drained,
   invalidReason = drained ? null : 'paced_drain_timeout') {
+  if (!drained && pattern !== 'PUBSUB') {
+    throw new Error(`${pattern} paced drain timed out`);
+  }
   const { transport, msgSize, duration } = options;
   const lines = summarizeMetrics(
     pattern, transport, msgSize, invalidReason === null ? result.latenciesNs : [], duration, 'current',
