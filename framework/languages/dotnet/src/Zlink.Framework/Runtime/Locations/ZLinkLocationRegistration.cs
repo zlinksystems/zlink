@@ -6,6 +6,35 @@ namespace Zlink.Framework.Runtime.Locations;
 internal sealed class ZLinkLocationRegistration(Func<TimeProvider>? timeProvider = null)
 {
     private ZLinkInMemoryProviderLocationStore? _inMemoryStore;
+    private readonly Dictionary<object, ZLinkStoreLifetime> _lifetimes = new(
+        ReferenceEqualityComparer.Instance
+    );
+    private CancellationToken _shutdownDeadline;
+
+    internal bool HandedOffStoreCalls =>
+        _lifetimes.Values.Any(static lifetime => lifetime.HandedOff);
+
+    internal void BindStoreDeadline(CancellationToken deadline)
+    {
+        _shutdownDeadline = deadline;
+        foreach (var lifetime in _lifetimes.Values)
+            lifetime.BindDeadline(deadline);
+    }
+
+    internal async ValueTask CloseStoresAsync() =>
+        await Task.WhenAll(_lifetimes.Values.Select(static lifetime => lifetime.CloseAsync()))
+            .ConfigureAwait(false);
+
+    private ZLinkStoreLifetime GetLifetime(object provider)
+    {
+        if (_lifetimes.TryGetValue(provider, out var existing))
+            return existing;
+        var lifetime = new ZLinkStoreLifetime(provider);
+        lifetime.BindDeadline(_shutdownDeadline);
+        _lifetimes.Add(provider, lifetime);
+        return lifetime;
+    }
+
     internal IZLinkLocationRepository? _repository;
     private IZLinkRelocationRepository? _relocationRepository;
     private TimeSpan? _sessionRelocationSealTimeoutAtStartup;
@@ -40,7 +69,8 @@ internal sealed class ZLinkLocationRegistration(Func<TimeProvider>? timeProvider
             return _repository ??= new ZLinkProviderLocationRepository(
                 StoreInstance,
                 timeProvider?.Invoke(),
-                Options.OwnerLeaseFencingMargin
+                Options.OwnerLeaseFencingMargin,
+                GetLifetime(StoreInstance)
             );
         if (!UseInMemoryStores)
             return null;
@@ -59,7 +89,8 @@ internal sealed class ZLinkLocationRegistration(Func<TimeProvider>? timeProvider
         if (RelocationStoreInstance is null)
             return null;
         return _relocationRepository ??= new ZLinkProviderRelocationRepository(
-            RelocationStoreInstance
+            RelocationStoreInstance,
+            GetLifetime(RelocationStoreInstance)
         );
     }
 }

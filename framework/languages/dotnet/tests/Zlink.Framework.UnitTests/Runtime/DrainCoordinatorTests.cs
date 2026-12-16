@@ -8,6 +8,7 @@ using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Execution;
@@ -1932,6 +1933,94 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         var failure = Assert.IsType<ZLinkDrainForceException>(Assert.Single(logger.Failures));
         Assert.Equal(ZLinkDrainForceReason.OwnerCleanupFailed, failure.Reason);
         Assert.Same(storeFailure, failure.InnerException);
+    }
+
+    [Fact]
+    public async Task Shutdown_Hands_Off_Unresponsive_Provider_And_Disposes_After_Late_Terminal()
+    {
+        var provider = new UnresponsiveCleanupProvider();
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddZLinkFramework(options => options.AddLocationStore(provider));
+        using var host = builder.Build();
+        await host.StartAsync();
+        var runtime = host.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+        provider.HoldCleanup = true;
+        var shutdown = runtime.ShutdownAsync(TimeSpan.FromMilliseconds(500)).AsTask();
+        try
+        {
+            await provider.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            var result = await shutdown.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, result.Outcome);
+            Assert.Equal(ZLinkFrameworkTerminationReason.TeardownFailed, result.Reason);
+            Assert.Equal(0, provider.Disposals);
+            var calls = provider.Calls;
+            provider.Release.TrySetResult(
+                new ZLinkStoreScanResult.Page(new([], new("late"), DateTimeOffset.UtcNow))
+            );
+            await provider.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(calls, provider.Calls);
+            Assert.Equal(1, provider.Disposals);
+            Assert.Equal(result, await runtime.ShutdownAsync(TimeSpan.FromMilliseconds(500)));
+        }
+        finally
+        {
+            provider.Release.TrySetResult(
+                new ZLinkStoreScanResult.Page(new([], null, DateTimeOffset.UtcNow))
+            );
+            await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    private sealed class UnresponsiveCleanupProvider : IZLinkLocationStore, IDisposable
+    {
+        private readonly ZLinkInMemoryProviderLocationStore _inner = new();
+        internal bool HoldCleanup;
+        internal int Calls;
+        internal int Disposals;
+        internal TaskCompletionSource Entered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Disposed { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource<ZLinkStoreScanResult> Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ValueTask<ZLinkStoreReadResult> ReadAsync(
+            ZLinkStoreKey key,
+            CancellationToken cancellationToken
+        )
+        {
+            Interlocked.Increment(ref Calls);
+            return _inner.ReadAsync(key, cancellationToken);
+        }
+
+        public ValueTask<ZLinkStoreWriteResult> WriteAsync(
+            ZLinkStoreWriteRequest request,
+            CancellationToken cancellationToken
+        )
+        {
+            Interlocked.Increment(ref Calls);
+            return _inner.WriteAsync(request, cancellationToken);
+        }
+
+        public ValueTask<ZLinkStoreScanResult> ScanAsync(
+            ZLinkStoreScanRequest request,
+            CancellationToken cancellationToken
+        )
+        {
+            Interlocked.Increment(ref Calls);
+            if (HoldCleanup && request.Prefix.StartsWith("authority", StringComparison.Ordinal))
+            {
+                Entered.TrySetResult();
+                return new(Release.Task);
+            }
+            return _inner.ScanAsync(request, cancellationToken);
+        }
+
+        public void Dispose()
+        {
+            Interlocked.Increment(ref Disposals);
+            Disposed.TrySetResult();
+        }
     }
 
     [Fact]

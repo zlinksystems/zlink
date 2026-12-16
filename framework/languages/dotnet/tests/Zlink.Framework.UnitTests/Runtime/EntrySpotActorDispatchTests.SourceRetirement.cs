@@ -1090,7 +1090,7 @@ public sealed partial class EntrySpotActorDispatchTests
     ) : IZLinkLocationStore
     {
         private int _conflictReads;
-        private CancellationToken? _conflictToken;
+        private bool _conflictObserved;
 
         public async ValueTask<ZLinkStoreReadResult> ReadAsync(
             ZLinkStoreKey key,
@@ -1098,11 +1098,11 @@ public sealed partial class EntrySpotActorDispatchTests
         )
         {
             var result = await inner.ReadAsync(key, cancellationToken).ConfigureAwait(false);
-            // After the conflict, Reserve checks the failed condition and rereads the
-            // winner's row. The next read is the manager observing Creating again.
+            // The winning create remains blocked in retirement. The contender checks
+            // the failed condition, rereads the winner's row, then observes Creating.
             if (
                 key == authorityKey
-                && cancellationToken == _conflictToken
+                && Volatile.Read(ref _conflictObserved)
                 && result is ZLinkStoreReadResult.Found found
                 && ++_conflictReads == 3
             )
@@ -1123,7 +1123,7 @@ public sealed partial class EntrySpotActorDispatchTests
             await write.Release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             var result = await inner.WriteAsync(request, cancellationToken).ConfigureAwait(false);
             if (result is ZLinkStoreWriteResult.Conflict)
-                _conflictToken = cancellationToken;
+                Volatile.Write(ref _conflictObserved, true);
             write.Result.SetResult(result);
             return result;
         }

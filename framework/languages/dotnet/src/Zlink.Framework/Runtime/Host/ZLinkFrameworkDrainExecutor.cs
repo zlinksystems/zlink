@@ -10,6 +10,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
     private readonly ZLinkDrainExecutionOperations _operations;
     private readonly ZLinkLocationOptions _locationOptions;
     private readonly TimeProvider _timeProvider;
+    private readonly ZLinkLocationRegistration? _storeRegistration;
     private readonly ILogger<ZLinkFrameworkDrainExecutor>? _logger;
     private readonly ZLinkTelemetrySubmission _telemetrySubmission;
     private readonly Func<Task> _stopMeshMonitoring;
@@ -35,6 +36,8 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
             runtime.Registration.TimeProvider
         )
     {
+        _storeRegistration = runtime.Registration.Locations;
+        _storeRegistration.BindStoreDeadline(ShutdownCancellationToken);
         runtime.BindShutdownDeadline(ShutdownCancellationToken);
     }
 
@@ -347,6 +350,8 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
             deadlineToken.ThrowIfCancellationRequested();
             if (_operations.HasLocationRuntime)
                 await _operations.StopLocation(deadlineToken).ConfigureAwait(false);
+            if (intent == ZLinkFrameworkLifecycleIntent.Shutdown)
+                await CloseRegisteredStoresAsync().ConfigureAwait(false);
             return Result(null);
         }
         catch (ZLinkDrainForceException failure)
@@ -598,12 +603,29 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
                 )
                 .ConfigureAwait(false);
         }
+        await CloseRegisteredStoresAsync(failures).ConfigureAwait(false);
         if (ownerCleanupFailed)
             throw new ZLinkDrainForceException(ZLinkDrainForceReason.OwnerCleanupFailed, failures);
         if (failures.Count == 1)
             throw failures[0];
         if (failures.Count > 1)
             throw new AggregateException(failures);
+    }
+
+    private async ValueTask CloseRegisteredStoresAsync(List<Exception>? failures = null)
+    {
+        if (_storeRegistration is null)
+            return;
+        if (failures is null)
+            await _storeRegistration.CloseStoresAsync().ConfigureAwait(false);
+        else
+            await CaptureAsync("close_stores", _storeRegistration.CloseStoresAsync, failures)
+                .ConfigureAwait(false);
+        if (_storeRegistration.HandedOffStoreCalls)
+            throw new ZLinkDrainForceException(
+                ZLinkDrainForceReason.TeardownFailed,
+                failures ?? []
+            );
     }
 
     private async ValueTask PublishDrainingMarkerAsync(CancellationToken cancellationToken)
