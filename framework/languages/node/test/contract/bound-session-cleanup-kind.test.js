@@ -378,10 +378,16 @@ for (const [operation, invoke] of Object.entries(operations)) {
       bindingGeneration: 2n
     });
 
-    assert.equal(await publicKind(invoke(actor.context.boundSession)), 'Submitted');
-    const submissions = operation === 'disconnect'
-      ? ['native close']
-      : ['local submit', 'routed submit'];
+    const unreliable = operation === 'unreliable';
+    assert.equal(
+      await publicKind(invoke(actor.context.boundSession)),
+      unreliable ? 'InvalidOperation' : 'Submitted'
+    );
+    const submissions = unreliable
+      ? []
+      : operation === 'disconnect'
+        ? ['native close']
+        : ['local submit', 'routed submit'];
     assert.deepEqual(attempts, submissions);
 
     await discard();

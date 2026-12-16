@@ -135,23 +135,37 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
           actorRef?.nodeRid !== undefined &&
           routingIdsEqual(remoteTarget.sessionNodeRid, actorRef.nodeRid)));
     if (this.unreliableChannel !== undefined) {
-      if (!sameNodeBinding && remoteTarget !== undefined) {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.InvalidOperation,
-          `Unreliable bound session send for actor '${this.options.actorId}' has no native route.`,
-          true
+      if (sameNodeBinding) {
+        const result = await this.options.runtime.sendBoundSession(
+          this.options.actorId,
+          this.message,
+          packetName,
+          this.selectedMetadata,
+          undefined,
+          this.unreliableChannel
         );
+        this.traceSubmitted(result, packetName);
+        return result;
       }
-      const result = await this.options.runtime.sendBoundSession(
-        this.options.actorId,
-        this.message,
-        packetName,
-        this.selectedMetadata,
-        undefined,
-        this.unreliableChannel
+      if (remoteTarget === undefined) {
+        const result = await this.options.runtime.submitLocalBoundSession(
+          this.options.actorId,
+          this.message,
+          packetName,
+          this.selectedMetadata,
+          undefined,
+          this.unreliableChannel
+        );
+        if (result.status !== ZLinkSubmitStatus.TargetNotFound) {
+          this.traceSubmitted(result, packetName);
+          return result;
+        }
+      }
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.InvalidOperation,
+        `Unreliable bound session send for actor '${this.options.actorId}' has no native route.`,
+        true
       );
-      this.traceSubmitted(result, packetName);
-      return result;
     }
     if (!sameNodeBinding && (localActor || remoteTarget === undefined)) {
       const localResult = await this.options.runtime.submitLocalBoundSession(
