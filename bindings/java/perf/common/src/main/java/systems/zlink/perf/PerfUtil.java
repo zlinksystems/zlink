@@ -239,6 +239,10 @@ public final class PerfUtil {
             expectedSize, halfRoundTrip, receivedNanoTime);
     }
 
+    public static boolean isPubSubMarker(Message message, int size, int phase) {
+        return PerfMetricHeader.isPubSubMarker(message, size, phase);
+    }
+
     public static int headerPhase(Message message, int expectedSize) {
         return PerfMetricHeader.phase(message, expectedSize);
     }

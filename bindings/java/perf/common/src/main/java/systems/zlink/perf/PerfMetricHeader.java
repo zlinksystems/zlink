@@ -120,9 +120,18 @@ final class PerfMetricHeader {
         // These primitive reads avoid allocating a ByteBuffer view for every
         // received frame while retaining the public range checks and wire
         // header validation.
-        if (message == null
-            || message.size() != Math.max(expectedSize, HEADER_SIZE)
-            || message.readIntLe(MAGIC_OFFSET) != MAGIC
+        return message != null && message.size() == Math.max(expectedSize, HEADER_SIZE)
+            && matchesHeader(message, expectedSize);
+    }
+
+    static boolean isPubSubMarker(Message message, int size, int phase) {
+        return message.size() == HEADER_SIZE && matchesHeader(message, size)
+            && message.readByte(PHASE_OFFSET) == phase
+            && message.readLongLe(SENT_TIMESTAMP_OFFSET) == 0;
+    }
+
+    private static boolean matchesHeader(Message message, int expectedSize) {
+        if (message.readIntLe(MAGIC_OFFSET) != MAGIC
             || message.readIntLe(RUN_ID_OFFSET) != PerfMeasurement.runId()
             || message.readIntLe(MESSAGE_SIZE_OFFSET) != expectedSize) {
             return false;
