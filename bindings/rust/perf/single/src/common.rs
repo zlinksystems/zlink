@@ -1,6 +1,8 @@
 //! Shared setup, batch progression, and metrics for single socket benchmarks.
 use std::path::Path;
-use std::task::{Context as TaskContext, Poll, Waker};
+#[path = "../../reply_tasks.rs"]
+mod reply_tasks;
+use reply_tasks::ReplyTasks;
 use std::time::Duration;
 
 use zlink::{
@@ -507,24 +509,19 @@ fn wait_for_batch(poller: &Poller, events: &mut [PollEvent], timeout_ms: i64) {
     assert!(ready > 0, "batch finish receive timed out");
 }
 
-fn finish_request(
+fn drain_replies(
+    requests: &mut ReplyTasks,
     poller: &Poller,
     events: &mut [PollEvent],
     active_deadline: Option<u64>,
     timeout_ms: i64,
-    mut poll_reply: impl FnMut() -> Poll<Result<Vec<Message>, ZlinkError>>,
-) -> Vec<Message> {
-    let mut last_wait_ms = -1;
-    loop {
-        match poll_reply() {
-            Poll::Ready(outcome) => return outcome.expect("request completion"),
-            Poll::Pending => {
-                assert!(last_wait_ms != 0, "batch finish receive timed out");
-                last_wait_ms = batch_wait_ms(active_deadline, timeout_ms);
-                // A zero-time poll drains Core completions into the request futures.
-                wait_for_batch(poller, events, last_wait_ms);
-            }
-        }
+    mut record: impl FnMut(&[Message]),
+) {
+    while requests.any_pending() {
+        // Even after the budget expires, pull completions already queued at Core.
+        let wait = batch_wait_ms(active_deadline, timeout_ms);
+        wait_for_batch(poller, events, wait);
+        requests.poll_ready(&mut |result| record(&result.expect("request completion")));
     }
 }
 
@@ -657,6 +654,41 @@ fn expired_batch_budget_still_drains_queued_first_and_remaining_messages() {
 }
 
 #[test]
+fn batch_replies_follow_completion_order() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    use std::task::Poll;
+    let mut requests = ReplyTasks::new(2);
+    let (tx, rx) = mpsc::channel();
+    let ready = Arc::new(AtomicBool::new(false));
+    for index in 0..2 {
+        let tx = tx.clone();
+        let ready = Arc::clone(&ready);
+        let future = std::future::poll_fn(move |cx| {
+            if ready.load(Ordering::Acquire) {
+                Poll::Ready(Ok(vec![Message::try_from(&[index as u8][..]).unwrap()]))
+            } else {
+                tx.send(cx.waker().clone()).unwrap();
+                Poll::Pending
+            }
+        });
+        requests.push(index, Box::pin(future), &mut |_| panic!("early completion"));
+    }
+    let first = rx.recv().unwrap();
+    let second = rx.recv().unwrap();
+    ready.store(true, Ordering::Release);
+    second.wake();
+    first.wake();
+    let mut order = Vec::new();
+    requests.poll_ready(&mut |result| order.push(result.unwrap()[0].as_bytes()[0]));
+    assert_eq!(order, [1, 0]);
+    assert!(!requests.any_pending());
+}
+
+#[test]
 fn expired_batch_budget_still_drains_queued_core_completion() {
     let ctx = Context::new().expect("context");
     let replier = ctx.create_router_socket().expect("replier");
@@ -669,7 +701,6 @@ fn expired_batch_budget_still_drains_queued_core_completion() {
         .add_socket(&requester, POLLCOMPLETION, 0)
         .expect("poll request completions");
     let mut events = [PollEvent::default()];
-    let mut task_context = TaskContext::from_waker(Waker::noop());
 
     let submission = requester
         .request()
@@ -677,7 +708,10 @@ fn expired_batch_budget_still_drains_queued_core_completion() {
         .submit()
         .expect("submit request");
     assert_eq!(submission.result, SubmitResult::Ok);
-    let mut reply = submission.reply;
+    let mut replies = ReplyTasks::new(1);
+    replies.push(0, submission.reply, &mut |_| {
+        panic!("unexpected early reply")
+    });
     let mut request = Received::empty();
     assert!(
         replier
@@ -689,13 +723,22 @@ fn expired_batch_budget_still_drains_queued_core_completion() {
         .message(Message::try_from(b"queued").expect("payload"))
         .submit()
         .expect("submit reply");
-    assert!(reply.as_mut().poll(&mut task_context).is_pending());
+    assert!(replies.any_pending());
 
     let expired_deadline = now_ns().saturating_sub(1_000_000_000);
-    let parts = finish_request(&poller, &mut events, Some(expired_deadline), 1, || {
-        reply.as_mut().poll(&mut task_context)
-    });
-    assert_eq!(parts[0].as_bytes(), b"queued");
+    let mut count = 0;
+    drain_replies(
+        &mut replies,
+        &poller,
+        &mut events,
+        Some(expired_deadline),
+        1,
+        |parts| {
+            assert_eq!(parts[0].as_bytes(), b"queued");
+            count += 1;
+        },
+    );
+    assert_eq!(count, 1);
 }
 
 pub fn run_one_way(
@@ -725,9 +768,7 @@ pub fn run_reqrep(
         .add_socket(requester, POLLCOMPLETION, 0)
         .expect("poll request completions");
     let mut events = [PollEvent::default()];
-    let mut task_context = TaskContext::from_waker(Waker::noop());
-    let mut requests = Vec::with_capacity(config.batch);
-    let mut request = Received::empty();
+    let mut requests = ReplyTasks::new(config.batch);
     run_batches(config, |batch| {
         for index in 0..config.batch {
             let submission = submit(batch.message()).expect("submit request");
@@ -738,37 +779,40 @@ pub fn run_reqrep(
                 index + 1,
                 config.batch,
             );
-            requests.push(submission.reply);
+            requests.push(index, submission.reply, &mut |result| {
+                result.expect("request completion");
+                panic!("reply before batch replier ran");
+            });
         }
         let active_deadline = batch.active_deadline();
         for index in 0..config.batch {
+            let mut request = Received::empty();
             receiver.receive(index == 0, active_deadline, |flags| {
                 replier.recv(&mut request, flags)
             });
-            // The reply builder takes owned parts. Retain the receive envelope and its
-            // scratch buffers by sharing each part's native storage with the reply.
-            let mut parts = request.parts().iter();
-            let first = parts
-                .next()
-                .expect("received request has at least one part");
-            let mut reply = request
-                .reply()
-                .message(first.try_clone().expect("share reply part"));
+            assert!(
+                request
+                    .routing_id()
+                    .is_some_and(|id| id.as_bytes() == SENDER_ID)
+                    && request.reply_token().is_some(),
+                "invalid request route"
+            );
+            let reply = request.reply();
+            let mut parts = request.into_parts().into_iter();
+            let mut reply = reply.message(parts.next().expect("request body"));
             for part in parts {
-                reply = reply.message(part.try_clone().expect("share reply part"));
+                reply = reply.message(part);
             }
             reply.submit().expect("submit reply");
         }
-        for mut reply in requests.drain(..) {
-            let parts = finish_request(
-                &poller,
-                &mut events,
-                active_deadline,
-                receiver.timeout_ms,
-                || reply.as_mut().poll(&mut task_context),
-            );
-            batch.record(&parts);
-        }
+        drain_replies(
+            &mut requests,
+            &poller,
+            &mut events,
+            active_deadline,
+            receiver.timeout_ms,
+            |parts| batch.record(parts),
+        );
     })
 }
 
