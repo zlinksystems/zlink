@@ -4,6 +4,30 @@
 #include <zlink.h>
 
 #include <atomic>
+#include <latch>
+
+extern "C" zlink_config_result_t __real_zlink_poller_add_fd (void *, zlink_fd_t, void *, short);
+extern "C" zlink_close_result_t __real_zlink_poller_destroy (void **);
+static std::atomic_int paused_fd{-1}, destroys{};
+static std::latch added (1), publish (1), converted (1), resume_wait (1);
+static std::atomic_bool pause_wait{};
+
+extern "C" zlink_config_result_t __wrap_zlink_poller_add_fd (
+  void *poller, zlink_fd_t fd, void *data, short events)
+{
+    const auto rc = __real_zlink_poller_add_fd (poller, fd, data, events);
+    if (fd == paused_fd) {
+        added.count_down ();
+        publish.wait ();
+    }
+    return rc;
+}
+
+extern "C" zlink_close_result_t __wrap_zlink_poller_destroy (void **handle)
+{
+    ++destroys;
+    return __real_zlink_poller_destroy (handle);
+}
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -80,6 +104,40 @@ void test_duplicate_source_uses_core_conflict ()
     CHECK (poller.remove (timer));
 }
 
+void test_concurrent_registration_and_close ()
+{
+    zlink::poller_t poller;
+    int a[2], b[2];
+    CHECK (pipe (a) == 0 && pipe (b) == 0);
+    paused_fd = a[0];
+    std::thread first ([&] { poller.add_fd (a[0], zlink::poll_event_flag_t::pollin, 1); });
+    added.wait ();
+    auto second = std::async (std::launch::async, [&] {
+        poller.add_fd (b[0], zlink::poll_event_flag_t::pollin, 2);
+    });
+    CHECK (second.wait_for (std::chrono::seconds (2)) == std::future_status::ready);
+    second.get ();
+    publish.count_down ();
+    first.join ();
+    paused_fd = -1;
+    CHECK (poller.size () == 2);
+    CHECK (write (a[1], "a", 1) == 1 && write (b[1], "b", 1) == 1);
+    pause_wait = true;
+    std::thread waiter ([&] {
+        zlink::poll_event_t events[2];
+        CHECK (poller.wait (events, 2, std::chrono::seconds (1)) == 2);
+        CHECK ((events[0].slot | events[1].slot) == 3);
+    });
+    converted.wait ();
+    const int before = destroys;
+    poller.close ();
+    CHECK (!poller.valid () && destroys == before + 1);
+    resume_wait.count_down ();
+    waiter.join ();
+    for (int fd : {a[0], a[1], b[0], b[1]})
+        close (fd);
+}
+
 void test_active_wait_uses_core_busy ()
 {
     zlink::poller_t poller;
@@ -106,6 +164,15 @@ void test_active_wait_uses_core_busy ()
     bool remove_busy = false;
     bool wait_busy = false;
     if (core_busy) {
+        const int before = destroys;
+        try {
+            poller.close ();
+            CHECK (false);
+        }
+        catch (const zlink::close_error_t &error) {
+            CHECK (error.result () == zlink::close_result_t::busy);
+        }
+        CHECK (destroys == before + 1 && poller.valid ());
         add_busy =
           has_config_result ([&] { poller.add_fd (other[0], zlink::poll_event_flag_t::pollin, 0); },
                              zlink::config_result_t::busy);
@@ -442,6 +509,10 @@ extern "C" int __wrap_zlink_poller_wait (void *poller_,
         return -1;
     }
     const int rc = __real_zlink_poller_wait (poller_, events_, capacity_, timeout_, error_);
+    if (pause_wait.exchange (false)) {
+        converted.count_down ();
+        resume_wait.wait ();
+    }
     if (inject_readiness_bits && rc > 0)
         events_[0].events |= ZLINK_POLLIN | ZLINK_POLLROUTE | ZLINK_POLLCOMPLETION;
     return rc;
@@ -531,7 +602,10 @@ int main (int argc_, char **argv_)
     if (argc_ == 1 || std::strcmp (argv_[1], "duplicate") == 0)
         test_duplicate_source_uses_core_conflict ();
     if (argc_ == 1 || std::strcmp (argv_[1], "concurrency") == 0)
+    {
+        test_concurrent_registration_and_close ();
         test_active_wait_uses_core_busy ();
+    }
     if (argc_ == 1 || std::strcmp (argv_[1], "projection") == 0)
         test_wait_uses_error_out ();
 }

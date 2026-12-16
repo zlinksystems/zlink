@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "completion_native_fixture.hpp"
+#include <latch>
 
 void test_queued_send_and_request ()
 {
@@ -103,8 +104,75 @@ void test_late_writable_after_send_registration_failure ()
     assert (fixture.events == expected);
 }
 
+void test_single_consumer_handoff ()
+{
+    completion_test::fixture_t fixture;
+    completion_test::active = &fixture;
+    std::latch entered (1), release (1);
+    std::atomic_int calls{};
+    fixture.before_recv = [&] {
+        if (++calls == 1) {
+            entered.count_down ();
+            release.wait ();
+        }
+    };
+    std::thread consumer ([&] { assert (fixture.owner->drain () == 0); });
+    entered.wait ();
+    auto submit = std::async (std::launch::async, [&] {
+        auto send = fixture.socket.send (zlink::routing_id_t::from ("peer"))
+                      .message (zlink::message_t::from ("handoff")).async ();
+        assert (fixture.owner->drain () == 0);
+        return send;
+    });
+    assert (submit.wait_for (std::chrono::seconds (2)) == std::future_status::ready);
+    assert (calls == 1 && "only the current consumer may receive");
+    auto send = submit.get ();
+    release.count_down ();
+    consumer.join ();
+    fixture.writable (0, "peer");
+    assert (fixture.owner->drain () == 1);
+    auto wait = std::move (send.admitted).operator co_await ();
+    assert (wait.await_ready ());
+    wait.await_resume ();
+}
+
+void test_close_before_publication ()
+{
+    completion_test::fixture_t fixture;
+    completion_test::active = &fixture;
+    std::latch entered (1), release (1);
+    fixture.first_submit = [&] {
+        entered.count_down ();
+        release.wait ();
+    };
+    auto request = std::async (std::launch::async, [&] {
+        return fixture.socket.request (zlink::routing_id_t::from ("peer"))
+          .message (zlink::message_t::from ("closing")).async ();
+    });
+    entered.wait ();
+    fixture.owner->shutdown ();
+    release.count_down ();
+    auto result = request.get ();
+    auto admitted = std::move (result.admitted).operator co_await ();
+    auto reply = std::move (result.reply).operator co_await ();
+    const auto terminated = [] (auto &wait) {
+        assert (wait.await_ready ());
+        try {
+            wait.await_resume ();
+            assert (false);
+        }
+        catch (const zlink::submit_error_t &error) {
+            assert (error.result () == zlink::submit_result_t::terminated);
+        }
+    };
+    terminated (admitted);
+    terminated (reply);
+}
+
 int main ()
 {
+    test_close_before_publication ();
+    test_single_consumer_handoff ();
     test_queued_send_and_request ();
     test_writable_before_send_registration ();
     test_late_writable_after_send_registration_failure ();

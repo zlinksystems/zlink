@@ -1,4 +1,5 @@
 #include <cassert>
+#include <regex>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -85,6 +86,30 @@ int main ()
     std::vector<std::filesystem::path> files;
     collect_files (cpp_root / "src" / "Runtime", files);
 
+    // Only the blocking caller, an early record and a racing native close
+    // may wait for their result. A coroutine promise selects the scheduler.
+    collect_files (cpp_root / "include" / "zlink" / "Contracts" / "Messaging", files);
+    const std::regex forbidden (
+      R"(mutex|lock_guard|unique_lock|scoped_lock|condition_variable|\b(future|promise|latch|barrier|semaphore)\b|atomic_wait|atomic<\s*std::shared_ptr|\.wait\s*\()");
+    for (const auto &file : files) {
+        const auto path = file.generic_string ();
+        if (path.find ("/Messaging/") == std::string::npos
+            && path.find ("/Native/") == std::string::npos
+            && path.find ("/Sockets/") == std::string::npos
+            && path.find ("/poller") == std::string::npos)
+            continue;
+        std::istringstream lines (read_file (file));
+        std::string line;
+        while (std::getline (lines, line)) {
+            line = line.substr (0, line.find ("//"));
+            if (line.find ("continuation_.promise ()") != std::string::npos
+                || line.find ("_state.wait (state,") != std::string::npos
+                || line.find ("_phase.wait (") != std::string::npos
+                || line.find ("_result.wait (") != std::string::npos)
+                continue;
+            assert (!std::regex_search (line, forbidden));
+        }
+    }
     std::string all;
     for (const auto &file : files)
         all += read_file (file) + "\n";
