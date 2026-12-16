@@ -417,9 +417,9 @@ hot path의 비용 모델을 숨기거나 악화시키면 안 된다. 공개 API
 - 불필요한 복사를 만들지 않는다. core에서 받은 메시지 part는 가능한 한 바로
   언어별 `Message` 소유 객체로 옮기고, decode나 사용자 요청 없이 byte buffer를
   다시 복사하지 않는다.
-- hot path에 전역 lock, coarse lock, 불필요한 mutex 경합, shared executor
-  직렬화 지점을 두지 않는다. 필요한 동기화는 subject별 상태를 보호하는 최소
-  범위로 제한한다.
+- hot path에 상호 배제 잠금(mutex, monitor, `ReentrantLock` 등)이나 shared executor
+  직렬화 지점을 두지 않는다. 상태는 소유자 하나가 바꾸고 다른 thread는 원자 상태
+  전이나 잠금 없는 큐로 전달한다([비동기 실행 모델 §4](async-execution-model.ko.md#4-poller와-completion-drain)).
 - callback, dispatch, poller, timer, request completion 진행 경로에서 숨은
   blocking wait, sleep, busy wait, thread join을 수행하지 않는다. 명시적으로
   blocking API로 문서화된 호출만 대기할 수 있다.
