@@ -414,6 +414,9 @@ func TestRunReqRepCompletesMalformedRequestsAndCountsValidReplies(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer router.Close()
+	if err := dealer.SetRoutingID(senderID); err != nil {
+		t.Fatal(err)
+	}
 	connectSockets(cfg, router, dealer, "receiver", router)
 
 	malformed := true
