@@ -106,11 +106,15 @@ final class ZLinkRelocationPublicationFailureTest {
                 } else if (fault == Fault.EXTERNAL_SHUTDOWN_WINS) {
                     // Later descriptor writes belong to Shutdown, not the held rollback.
                     store.armed.set(false);
-                    var shutdown = runtime.shutdown(WAIT).toCompletableFuture();
+                    var shutdown = runtime.shutdown(Duration.ofMillis(250)).toCompletableFuture();
                     var shutdownResult = shutdown.get(WAIT.toSeconds(), TimeUnit.SECONDS);
                     assertEquals(
-                            ZLinkFrameworkTerminationOutcome.STOPPED, shutdownResult.outcome());
-                    assertEquals(ZLinkFrameworkTerminationReason.NONE, shutdownResult.reason());
+                            ZLinkFrameworkTerminationOutcome.FORCE_STOPPED,
+                            shutdownResult.outcome());
+                    assertEquals(
+                            ZLinkFrameworkTerminationReason.TEARDOWN_FAILED,
+                            shutdownResult.reason());
+                    assertFalse(store.rollbackReply.isDone());
                     store.rollbackReply.completeExceptionally(
                             new IOException("rollback failed after Shutdown took admission"));
                     var result = relocation.get(WAIT.toSeconds(), TimeUnit.SECONDS);

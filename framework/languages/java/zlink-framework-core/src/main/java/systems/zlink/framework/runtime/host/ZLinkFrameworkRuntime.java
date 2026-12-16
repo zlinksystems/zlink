@@ -2462,6 +2462,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             channels().beginClose();
         }
         ZLinkFrameworkShutdown shutdown = new ZLinkFrameworkShutdown(terminationDeadline.get());
+        shutdown.deferCloseStage("store_close", registration.locations()::closeStores);
         // Close completion admission after accepted runtime components have
         // finished their teardown, so graceful drain can still publish the
         // replies it already accepted.
@@ -2610,7 +2611,10 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 runDrain(meshBarrier, acceptedTargetRelocations);
                 ZLinkExecutionSubmission.scheduleAt(
                         terminationDeadline.get(),
-                        () -> forceStop(InternalDrainForceReason.DEADLINE_EXCEEDED));
+                        () -> {
+                            registration.locations().expireStores();
+                            forceStop(InternalDrainForceReason.DEADLINE_EXCEEDED);
+                        });
             } catch (RuntimeException | Error failure) {
                 forceStop(InternalDrainForceReason.TEARDOWN_FAILED, failure);
             }
@@ -2922,9 +2926,11 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         }
         drained.complete(
                 new InternalForceStopped(
-                        cause instanceof TimeoutException
-                                ? InternalDrainForceReason.DEADLINE_EXCEEDED
-                                : reason,
+                        registration.locations().handedOffStoreCalls()
+                                ? InternalDrainForceReason.TEARDOWN_FAILED
+                                : cause instanceof TimeoutException
+                                        ? InternalDrainForceReason.DEADLINE_EXCEEDED
+                                        : reason,
                         failure));
     }
 
