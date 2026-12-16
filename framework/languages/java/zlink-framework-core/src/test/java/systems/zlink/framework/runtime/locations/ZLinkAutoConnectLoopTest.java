@@ -73,8 +73,11 @@ final class ZLinkAutoConnectLoopTest {
             assertTrue(observed.get().isCancellationRequested());
             if (completeBeforeStop) first.complete(List.of(peer()));
             var stopping = loop.stop();
-            if (!completeBeforeStop) first.complete(List.of(peer()));
             stopping.toCompletableFuture().get(2, TimeUnit.SECONDS);
+            if (!completeBeforeStop) {
+                assertFalse(first.isDone());
+                first.complete(List.of(peer()));
+            }
             loop.reconcileNow();
             assertEquals(1, scans.get());
             assertEquals(List.of(), executor.operations);
