@@ -118,8 +118,9 @@ def metric_header(data, size, run_id, *, marker=False):
     return phase, seq, sent_ts_ns
 
 
-def record_receive(data, size, run_id, observed, deadline, sampler, divisor=1, *, sample_start=None, window_time=None):
-    header = metric_header(data, size, run_id)
+def record_receive(data, size, run_id, observed, deadline, sampler, divisor=1, *, sample_start=None, window_time=None, header=None):
+    if header is None:
+        header = metric_header(data, size, run_id)
     if header is None:
         return False
     phase, _seq, sent_ts_ns = header

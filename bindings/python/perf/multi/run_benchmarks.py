@@ -429,6 +429,10 @@ def _selected_configs(patterns, transports, requested_msg_sizes):
     return configs
 
 
+def _options_clients_display(patterns, cli_value):
+    return _clients_for_pattern(patterns[0] if patterns else None, cli_value)
+
+
 def _clients_for_pattern(pattern, cli_value, transport=None):
     explicit = cli_value or os.getenv("PERF_MULTI_CLIENTS") or os.getenv("PERF_CLIENTS")
     if explicit:
@@ -1357,7 +1361,7 @@ def main(argv=None):
     )
     transports = _parse_transports(args.transports)
     requested_msg_sizes = _requested_msg_sizes(args)
-    clients = _clients_for_pattern(patterns[0], args.clients)
+    clients = _options_clients_display(patterns, args.clients)
     runs = int(args.runs)
     if runs <= 0:
         raise SystemExit("--runs must be > 0")

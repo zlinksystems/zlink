@@ -624,83 +624,70 @@ class MultiSendTurnCoordinator:
 
 
 class RoutedReplySender:
-    """Submit received routed parts in FIFO admission order."""
-
-    __slots__ = (
-        "_available",
-        "_completion_events",
-        "_completion_poller",
-        "_ignored_results",
-        "_pending",
-        "_task",
-    )
+    """Submit each route immediately. The binding retains backpressured parts."""
 
     def __init__(self, completion_poller, completion_events):
-        zlink_mod = _require_zlink()
         self._completion_poller = completion_poller
         self._completion_events = completion_events
-        self._ignored_results = {
-            zlink_mod.SubmitResult.NOT_CONNECTED,
-            zlink_mod.SubmitResult.NOT_FOUND,
-        }
         self._available = deque()
-        self._pending = deque()
-        self._task = None
+        self._pending = set()
+        self._errors = []
+        self._done = make_relay_send_done_callback(self._pending, self._errors)
 
     def enqueue(self, received):
-        self.raise_if_failed()
-        self._pending.append(received)
-        if self._task is None:
-            self._task = asyncio.create_task(self._send_pending())
-
-    def acquire_storage(self):
-        self.raise_if_failed()
-        if self._available:
-            return self._available.popleft()
-        return _require_zlink().create_received()
-
-    def raise_if_failed(self):
-        if self._task is None or not self._task.done():
-            return
-        task = self._task
-        self._task = None
-        task.result()
-
-    async def drain(self):
-        task = self._task
-        if task is not None:
-            try:
-                await asyncio.sleep(0)
-                while not task.done():
-                    safe_poll(
-                        self._completion_poller,
-                        self._completion_events,
-                        0,
-                    )
-                    await asyncio.sleep(0)
-                await task
-            finally:
-                self._task = None
-
-    async def _send_pending(self):
         zlink_mod = _require_zlink()
         try:
-            while self._pending:
-                received = self._pending.popleft()
-                try:
-                    try:
-                        submission = received.send().messages(*received.parts).submit()
-                        if submission.result == zlink_mod.SubmitResult.BACKPRESSURED:
-                            await submission.admitted
-                    except zlink_mod.SubmitError as exc:
-                        if exc.result not in self._ignored_results:
-                            raise
-                finally:
-                    received.close()
-                self._available.append(received)
+            submission = received.send().messages(*received.parts).submit()
+            if submission.result == zlink_mod.SubmitResult.BACKPRESSURED:
+                track_relay_send_task(submission.admitted, self._pending, self._done)
+        except zlink_mod.SubmitError as exc:
+            if exc.result not in (zlink_mod.SubmitResult.NOT_CONNECTED, zlink_mod.SubmitResult.NOT_FOUND):
+                raise
+        received.close()
+        self._available.append(received)
+
+    def acquire_storage(self):
+        return self._available.popleft()
+
+    def raise_if_failed(self):
+        if self._errors:
+            raise self._errors[0]
+
+    async def drain(self):
+        deadline = time.monotonic() + resolve_multi_send_drain_timeout_ms() / 1000
+        while self._pending:
+            now = time.monotonic()
+            if now >= deadline:
+                raise TimeoutError("relay reply admission drain timed out")
+            safe_poll(self._completion_poller, self._completion_events, wait_ms(now, deadline))
+            await asyncio.sleep(0)
+            self.raise_if_failed()
+        self.raise_if_failed()
+
+
+async def relay_until_stop(router, stop):
+    zlink_mod = _require_zlink()
+    flags = zlink_mod.PollEventFlag
+    with zlink_mod.create_poller() as poller:
+        poller.add_socket(router, flags.POLLIN | flags.POLLCOMPLETION, 0)
+        events = zlink_mod.create_poll_events(1)
+        replies = RoutedReplySender(poller, events)
+        storage = zlink_mod.create_received()
+        try:
+            while not stop.is_set():
+                ready = safe_poll(poller, events, PERF_MULTI_AUX_POLL_WAIT_MS)
+                if ready and events.has_event(0, flags.POLLIN):
+                    while not stop.is_set():
+                        received = recv_nonblocking(router, storage=storage)
+                        if received is None:
+                            break
+                        storage = enqueue_received_reply(replies, received)
+                await asyncio.sleep(0)
+                replies.raise_if_failed()
+            poller.modify_socket(router, flags.POLLCOMPLETION)
+            await replies.drain()
         finally:
-            while self._pending:
-                self._pending.popleft().close()
+            storage.close()
 
 
 def enqueue_received_reply(sender, received):
