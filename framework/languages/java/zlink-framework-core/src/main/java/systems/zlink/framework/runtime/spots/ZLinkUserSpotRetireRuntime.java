@@ -18,6 +18,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocatableActorFactory;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocatableSpotFactory;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocationPolicy;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
@@ -402,7 +403,7 @@ public final class ZLinkUserSpotRetireRuntime {
     }
 
     /** Host stop deadline: units still unsettled then end with Unavailable, no Store retry. */
-    public void onStopDeadline(java.time.Instant deadline) {
+    public void onStopDeadline(ZLinkDrainDeadline deadline) {
         stateMachines.forEach(machine -> machine.stopAt(deadline));
     }
 
@@ -479,7 +480,8 @@ public final class ZLinkUserSpotRetireRuntime {
                                                 throw new RelocationBlockedException(
                                                         ZLinkFrameworkRelocationReason
                                                                 .OPERATION_IN_PROGRESS,
-                                                        "Relocation workload changed during host preflight");
+                                                        "Relocation workload changed during host"
+                                                                + " preflight");
                                             }
                                             return onPreflightPassed.get();
                                         },

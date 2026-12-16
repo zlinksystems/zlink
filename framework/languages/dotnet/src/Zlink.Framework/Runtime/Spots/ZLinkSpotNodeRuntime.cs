@@ -945,7 +945,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         _entrySpotActivation?.CancelActiveOperations();
     }
 
-    private async ValueTask CloseLifecycleAsync(DateTimeOffset deadline)
+    private async ValueTask CloseLifecycleAsync(ZLinkSpotClosingDeadline deadline)
     {
         var failures = new ZLinkFailureCollector();
         await failures
@@ -953,7 +953,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             .ConfigureAwait(false);
         if (_entrySpotActivation is { } activation)
             await failures
-                .CaptureAsync(() => activation.CloseAsync(deadline, CancellationToken.None))
+                .CaptureAsync(() => activation.CloseAsync(deadline))
                 .ConfigureAwait(false);
         failures.ThrowIfAny();
     }
@@ -965,12 +965,17 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
 
     private ValueTask DisposeWithDefaultDeadlineAsync(CancellationToken forceStopToken) =>
         DisposeAsync(
-            _frameworkRegistration.TimeProvider.GetUtcNow()
-                + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline,
+            ZLinkSpotClosingDeadline.After(
+                ZLinkFrameworkMaintenanceRuntime.DefaultDeadline,
+                _frameworkRegistration.TimeProvider
+            ),
             forceStopToken
         );
 
-    internal ValueTask DisposeAsync(DateTimeOffset deadline, CancellationToken forceStopToken) =>
+    internal ValueTask DisposeAsync(
+        ZLinkSpotClosingDeadline deadline,
+        CancellationToken forceStopToken
+    ) =>
         new(
             ZLinkRuntimeTaskRunner.RunDisposal(
                 ref _disposeTask,
@@ -978,7 +983,10 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             )
         );
 
-    private async Task DisposeCoreAsync(DateTimeOffset deadline, CancellationToken forceStopToken)
+    private async Task DisposeCoreAsync(
+        ZLinkSpotClosingDeadline deadline,
+        CancellationToken forceStopToken
+    )
     {
         var failures = new ZLinkFailureCollector();
         failures.Capture(DetachManualConnections);

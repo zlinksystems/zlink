@@ -19,6 +19,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorRe
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchFailure;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
@@ -120,7 +121,7 @@ final class ZLinkCanonicalRelocationStateMachine
     private final Set<SettleRun> settleRuns = new HashSet<>();
     // Host relocation flow §14: after the stop deadline target settlement starts no new Store work.
     private final ZLinkStoreCancellation targetStoreSignal = this::stopDeadlineReached;
-    private volatile Instant stopDeadline;
+    private volatile ZLinkDrainDeadline stopDeadline;
     private boolean sourceSettlementClosed;
 
     record AttemptCounts(int sources, int targets, int terminalTargets) {}
@@ -602,7 +603,7 @@ final class ZLinkCanonicalRelocationStateMachine
             return failed(sourceSettlementClosed());
         }
         settleSource(attempt, run);
-        Instant deadline = stopDeadline;
+        var deadline = stopDeadline;
         if (deadline != null) armStop(run, deadline);
         return run.terminal.whenComplete(
                 (settlement, failure) -> {
@@ -651,17 +652,16 @@ final class ZLinkCanonicalRelocationStateMachine
      * relocation flow §14, stop deadline paragraph). The Store signal remains cooperative for calls
      * admitted before the deadline.
      */
-    void stopAt(Instant deadline) {
+    void stopAt(ZLinkDrainDeadline deadline) {
         stopDeadline = Objects.requireNonNull(deadline, "deadline");
         var active = inStateLane(() -> List.copyOf(settleRuns));
         active.forEach(run -> armStop(run, deadline));
     }
 
-    private void armStop(SettleRun run, Instant deadline) {
+    private void armStop(SettleRun run, ZLinkDrainDeadline deadline) {
         if (run.result.isDone() || !run.stopArmed.compareAndSet(false, true)) return;
         ZLinkExecutionSubmission.scheduleAt(
-                deadline,
-                sourceClock,
+                () -> Duration.ofNanos(deadline.remainingNanos()),
                 delayScheduler::schedule,
                 () -> run.stop(new ZLinkAuthorityUnsettledAtStopException()));
     }
@@ -697,8 +697,8 @@ final class ZLinkCanonicalRelocationStateMachine
     }
 
     private boolean stopDeadlineReached() {
-        Instant deadline = stopDeadline;
-        return deadline != null && !sourceClock.instant().isBefore(deadline);
+        var deadline = stopDeadline;
+        return deadline != null && deadline.expired();
     }
 
     private boolean settlementStopped(SettleRun run) {
@@ -2447,7 +2447,8 @@ final class ZLinkCanonicalRelocationStateMachine
                                             != localNodeGeneration) {
                                 return failed(
                                         new IllegalStateException(
-                                                "Actor relocation target does not own the PerActor Spot shell"));
+                                                "Actor relocation target does not own the PerActor"
+                                                        + " Spot shell"));
                             }
                             var committed = ZLinkAuthorityRelocation.publication(shell, 0);
                             if (committed == null) {
@@ -2676,7 +2677,8 @@ final class ZLinkCanonicalRelocationStateMachine
                                                     || binding.getParticipantId()
                                                             > participants.size())
                                                 throw new IllegalArgumentException(
-                                                        "Session binding participant is outside inventory");
+                                                        "Session binding participant is outside"
+                                                                + " inventory");
                                             var participant =
                                                     participants.get(
                                                             Math.toIntExact(
@@ -2685,7 +2687,8 @@ final class ZLinkCanonicalRelocationStateMachine
                                             if (participant.objectKind()
                                                     != ZLinkPlacementObjectKind.ACTOR.value())
                                                 throw new IllegalArgumentException(
-                                                        "Session binding participant is not an Actor");
+                                                        "Session binding participant is not an"
+                                                                + " Actor");
                                             return new ZLinkSpotRetireControl.SessionRouteFence(
                                                     participant.objectId(),
                                                     participant.objectGeneration(),
@@ -3282,8 +3285,9 @@ final class ZLinkCanonicalRelocationStateMachine
                                         LOGGER,
                                         Level.SEVERE,
                                         () ->
-                                                "Canonical CUTOVER boundary record count or checksum"
-                                                        + " differs from the received relay section: "
+                                                "Canonical CUTOVER boundary record count or"
+                                                        + " checksum differs from the received relay"
+                                                        + " section: "
                                                         + prepare.id(),
                                         null);
                                 throw new IllegalStateException(

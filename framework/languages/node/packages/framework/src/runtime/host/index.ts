@@ -1,10 +1,6 @@
 import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants';
 import { creationPreparationError } from '../creation-preparation-error';
-import {
-  isWallClockDeadlineExpired,
-  scheduleDeadline,
-  scheduleWallClockDeadline
-} from '../execution/deadline-timer';
+import { scheduleDeadline, scheduleDeadlineAt } from '../execution/deadline-timer';
 import { startActorTeardown } from '../actors/actor-runtime-state';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import { ZLinkFrameworkException, ZLinkFrameworkErrorKind } from '../../contracts';
@@ -295,7 +291,11 @@ export class ZLinkFrameworkRuntimeHost
   private runtimeStatus?: ZLinkFrameworkRuntimeStatus;
   private readonly runtimeObservationSource = Symbol('zlink.framework-runtime');
   private runtimeDeadline?: Date;
-  private shutdownDeadline?: AbortController;
+  private shutdownDeadline?: {
+    readonly controller: AbortController;
+    readonly at: number;
+    readonly timer: ReturnType<typeof scheduleDeadlineAt>;
+  };
   private runtimeRelocationResult?: ZLinkFrameworkRelocationResult;
   private runtimeTerminationResult?: ZLinkFrameworkTerminationResult;
   private relocationOperation?: Promise<ZLinkFrameworkRelocationResult>;
@@ -890,7 +890,7 @@ export class ZLinkFrameworkRuntimeHost
       messageFlow: () => this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink).flow,
       registration: options.registration,
       shutdownRequested: () => this.shutdownRequested.signal,
-      shutdownDeadline: () => this.shutdownDeadline?.signal,
+      shutdownDeadline: () => this.shutdownDeadline?.controller.signal,
       ensureEntryActivation: (meshName) => {
         const runtime = this.spotNodeRuntime;
         if (runtime === undefined) throw new Error('Relocation target runtime is not started.');
@@ -1252,10 +1252,9 @@ export class ZLinkFrameworkRuntimeHost
     deadlineMs: number,
     teardown?: Promise<void>
   ): Promise<ZLinkFrameworkTerminationResult> {
-    return await this.runWithShutdownDeadline(deadlineMs, async () => {
+    const operation = async (deadlineAtMs: number) => {
       const deadline = this.runtimeDeadline!;
-      const deadlineAtMs = deadline.getTime();
-      const shutdownSignal = this.shutdownDeadline!.signal;
+      const shutdownSignal = this.shutdownDeadline!.controller.signal;
       this.shutdownRequested.abort(new Error('Shutdown requested.'));
       return traceHostShutdown(deadlineAtMs, shutdownSignal, this.telemetryLease, async (step) => {
         let reason: ZLinkFrameworkTerminationReason;
@@ -1325,7 +1324,7 @@ export class ZLinkFrameworkRuntimeHost
             ? ZLinkFrameworkTerminationReason.DeadlineExceeded
             : ZLinkFrameworkTerminationReason.TeardownFailed;
         }
-        if (shutdownSignal.aborted || isWallClockDeadlineExpired(deadlineAtMs)) {
+        if (shutdownSignal.aborted || performance.now() >= deadlineAtMs) {
           reason = ZLinkFrameworkTerminationReason.DeadlineExceeded;
         }
         return this.completeTermination({
@@ -1336,27 +1335,44 @@ export class ZLinkFrameworkRuntimeHost
           reason
         });
       });
-    });
+    };
+    return await this.runWithShutdownDeadline(
+      deadlineMs,
+      operation,
+      this.shutdownOperationStartedAt
+    );
   }
 
   private async runWithShutdownDeadline<T>(
     deadlineMs: number,
-    operation: () => Promise<T>
+    operation: (deadlineAtMs: number) => Promise<T>,
+    shutdownStartedAt?: number
   ): Promise<T> {
-    if (this.shutdownDeadline !== undefined) return await operation();
-    const deadline = new AbortController();
-    this.shutdownDeadline = deadline;
+    const current = this.shutdownDeadline;
+    if (current !== undefined && shutdownStartedAt === undefined) {
+      return await operation(current.at);
+    }
+    // An explicit shutdown can join teardown already started by stop(). Keep its
+    // signal for the work in flight, and give the shutdown admission the timer.
+    const deadline = current?.controller ?? new AbortController();
+    current?.timer.cancel();
+    const at = (shutdownStartedAt ?? performance.now()) + deadlineMs;
     const ownsRuntimeDeadline = this.runtimeDeadline === undefined;
     this.runtimeDeadline ??= new Date(Date.now() + deadlineMs);
-    const timer = scheduleWallClockDeadline(this.runtimeDeadline.getTime(), () =>
-      deadline.abort(createDeadlineExceededError('Shutdown deadline exceeded.'))
+    const timer = scheduleDeadlineAt(
+      () => deadline.abort(createDeadlineExceededError('Shutdown deadline exceeded.')),
+      at
     );
+    const owned = { controller: deadline, at, timer };
+    this.shutdownDeadline = owned;
     try {
-      return await operation();
+      return await operation(at);
     } finally {
       timer.cancel();
-      this.shutdownDeadline = undefined;
-      if (ownsRuntimeDeadline) this.runtimeDeadline = undefined;
+      if (this.shutdownDeadline === owned) {
+        this.shutdownDeadline = undefined;
+        if (ownsRuntimeDeadline) this.runtimeDeadline = undefined;
+      }
     }
   }
 
@@ -1642,7 +1658,7 @@ export class ZLinkFrameworkRuntimeHost
       channelRuntime.prepareMeshDispatch(this.executionState.taskRunner);
       spotNodeRuntime = new ZLinkSpotNodeRuntimeManager({
         diagnosticLease: this.telemetryLease,
-        shutdownSignal: () => this.shutdownDeadline?.signal,
+        shutdownSignal: () => this.shutdownDeadline?.controller.signal,
         requests: this.requests,
         ...this.createSpotNodeRuntimeOptions(context, dispatchErrors),
         listenerRecords
@@ -1661,7 +1677,7 @@ export class ZLinkFrameworkRuntimeHost
         spotNodeRuntime,
         channelRuntime,
         this.executionState.abortController.signal,
-        () => this.shutdownDeadline!.signal
+        () => this.shutdownDeadline!.controller.signal
       );
       startedLocationRuntime = locationRuntime;
       const locationStore = this.locationOwner.currentStores?.locationStore;
@@ -1753,7 +1769,7 @@ export class ZLinkFrameworkRuntimeHost
           rollbackRuntimeStart({
             context: this.executionState ?? context,
             startedLocationRuntime: startedLocationRuntime ?? this.locationOwner.currentRuntime,
-            shutdownSignal: this.shutdownDeadline!.signal,
+            shutdownSignal: this.shutdownDeadline!.controller.signal,
             streamRuntime,
             spotNodeRuntime,
             channelRuntime,
@@ -1873,8 +1889,11 @@ export class ZLinkFrameworkRuntimeHost
     await stopRuntimeParts({
       state,
       locationSnapshot,
-      cleanupDeadline: this.runtimeDeadline,
-      shutdownSignal: this.shutdownDeadline!.signal,
+      cleanupDeadline: {
+        wallTime: this.runtimeDeadline!,
+        signal: this.shutdownDeadline!.controller.signal
+      },
+      shutdownSignal: this.shutdownDeadline!.controller.signal,
       streamRuntime,
       spotNodeRuntime,
       channelRuntime,
@@ -2212,7 +2231,11 @@ export class ZLinkFrameworkRuntimeHost
     }
     await traceShutdownStep(
       'owner_cleanup.spots',
-      () => this.spotManager?.drainForShutdown(meshName, signal, this.runtimeDeadline),
+      () =>
+        this.spotManager?.drainForShutdown(meshName, signal, {
+          wallTime: this.runtimeDeadline!,
+          signal: this.shutdownDeadline!.controller.signal
+        }),
       meshName
     );
     await traceShutdownStep(

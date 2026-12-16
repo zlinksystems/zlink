@@ -99,6 +99,12 @@ internal sealed class ControllableTimeProvider : TimeProvider
         return timer;
     }
 
+    internal void AdjustUtc(TimeSpan delta)
+    {
+        lock (_gate)
+            _utcNow = _utcNow.Add(delta);
+    }
+
     internal void Advance(TimeSpan delta) => Advance(delta, advanceUtc: true);
 
     internal void AdvanceMonotonic(TimeSpan delta) => Advance(delta, advanceUtc: false);

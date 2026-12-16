@@ -1,3 +1,4 @@
+import { withLocalSpotClosingDeadline, type SpotClosingDeadline } from './spot-closing';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { currentZLinkActorExecution } from '../actors/actor-execution-context';
@@ -1246,7 +1247,11 @@ export class DefaultZLinkSpotManager {
     disposal.then(forget, forget);
   }
 
-  async drainForShutdown(meshName: string, signal?: AbortSignal, deadline?: Date): Promise<void> {
+  async drainForShutdown(
+    meshName: string,
+    signal?: AbortSignal,
+    deadline?: SpotClosingDeadline
+  ): Promise<void> {
     // The host bounds observation of the whole Close, including lifecycle admission.
     // The owned operation keeps the gate and scopes until its running turns settle.
     const results = await awaitWithAbort(
@@ -1299,8 +1304,10 @@ export class DefaultZLinkSpotManager {
       spotId,
       signal,
       ZLinkSpotCloseReason.ExplicitClose,
-      deadline,
-      beginAuthority
+      undefined,
+      beginAuthority,
+      undefined,
+      deadline
     );
   }
 
@@ -1392,19 +1399,15 @@ export class DefaultZLinkSpotManager {
     spotId: RoutingId,
     signal?: AbortSignal,
     reason = ZLinkSpotCloseReason.ExplicitClose,
-    deadline?: Date,
+    deadline?: SpotClosingDeadline,
     beginUserAuthority?: (
       onCommitted: () => void
     ) => Promise<
       import('../locations/spot-location-claims').ZLinkInstanceClosingAuthority | undefined
     >,
-    contextActivation?: ZLinkSpotActivation
+    contextActivation?: ZLinkSpotActivation,
+    explicitDeadline?: Date
   ): Promise<boolean> {
-    if (reason === ZLinkSpotCloseReason.ExplicitClose) {
-      deadline ??= new Date(
-        Date.now() + (this.options.defaultRequestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS)
-      );
-    }
     requireMeshName(meshName);
     const key = `${meshName}\0${String(spotId)}`;
     let operation = this.closeOperations.get(key);
@@ -1459,12 +1462,21 @@ export class DefaultZLinkSpotManager {
     }
     if (operation.ready === undefined) {
       const active = operation;
-      const run = active.activation.serial.executeControlLifecycleOperation(
-        () => this.runCloseOperation(meshName, spotId, active, signal, deadline),
-        active.canExecuteApplication === undefined
-          ? undefined
-          : (active as import('../execution/serial-execution-queue').ZLinkSerialLifecycleContext)
-      );
+      const execute = (closingDeadline?: SpotClosingDeadline) =>
+        active.activation.serial.executeControlLifecycleOperation(
+          () => this.runCloseOperation(meshName, spotId, active, signal, closingDeadline),
+          active.canExecuteApplication === undefined
+            ? undefined
+            : (active as import('../execution/serial-execution-queue').ZLinkSerialLifecycleContext)
+        );
+      const run =
+        reason === ZLinkSpotCloseReason.ExplicitClose
+          ? withLocalSpotClosingDeadline(
+              execute,
+              this.options.defaultRequestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+              explicitDeadline
+            )
+          : execute(deadline);
       active.ready = run;
       // Joiners wait on run itself. Its outcome settles before registration cleanup.
       const release = () => this.releaseCloseOperation(key, active);
@@ -1479,7 +1491,7 @@ export class DefaultZLinkSpotManager {
     spotId: RoutingId,
     operation: ZLinkTargetSpotCloseOperation,
     signal?: AbortSignal,
-    deadline?: Date
+    deadline?: SpotClosingDeadline
   ): Promise<boolean> {
     if (this.activations.resolve(meshName, spotId) !== operation.activation) return false;
     const seal = await this.beginCloseAuthority(meshName, spotId, operation, signal);

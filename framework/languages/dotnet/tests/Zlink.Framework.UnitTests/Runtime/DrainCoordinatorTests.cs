@@ -20,6 +20,36 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed class DrainCoordinatorTests : RegistrationValidationSupport
 {
+    [Fact]
+    public async Task Expired_host_deadline_does_not_start_the_spot_closing_callback()
+    {
+        var clock = new ControllableTimeProvider();
+        var budget = TimeSpan.FromSeconds(5);
+        var wallDeadline = clock.GetUtcNow() + budget;
+        using var deadline = new ZLinkDeadlineDelay.Cancellation(budget, clock);
+        clock.AdjustUtc(-budget);
+        clock.AdvanceMonotonic(budget);
+        var called = false;
+
+        var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ZLinkSpotClosingInvocation
+                .InvokeAsync(
+                    (_, _) =>
+                    {
+                        called = true;
+                        return ValueTask.CompletedTask;
+                    },
+                    ZLinkSpotCloseReason.HostShutdown,
+                    wallDeadline,
+                    deadline.Token
+                )
+                .AsTask()
+        );
+
+        Assert.True(ZLinkSpotClosingInvocation.IsDeadlineExceeded(failure));
+        Assert.False(called);
+    }
+
     [Theory]
     [InlineData("ZLink host lifecycle changed. state=Draining", false)]
     [InlineData("ZLink host lifecycle changed. state=Drained", false)]
@@ -767,7 +797,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     }
 
     [Fact]
-    public void Shutdown_timer_rechecks_the_published_wall_clock_deadline()
+    public void Shutdown_timer_keeps_the_caller_deadline_when_utc_moves_back()
     {
         var clock = new ControllableTimeProvider();
         var probe = new DrainExecutionProbe();
@@ -787,16 +817,13 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
 
         Assert.True(clock.HasTimerDueIn(timeout));
         clock.Advance(beforeDeadline);
-        // Advance the timer independently of UTC, as after a backwards clock adjustment.
-        clock.AdvanceMonotonic(remaining);
-
+        clock.AdjustUtc(-timeout);
         Assert.False(executor.ShutdownCancellationToken.IsCancellationRequested);
-        Assert.True(clock.HasTimerDueIn(remaining));
-        Assert.Equal(0, stopSignals);
 
         clock.Advance(remaining);
 
-        Assert.Equal(absoluteDeadline, clock.GetUtcNow());
+        Assert.Equal(absoluteDeadline, executor.ShutdownDeadline);
+        Assert.True(clock.GetUtcNow() < absoluteDeadline);
         Assert.True(executor.ShutdownCancellationToken.IsCancellationRequested);
         Assert.Equal(1, stopSignals);
     }
@@ -1503,7 +1530,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         var probe = new DrainExecutionProbe();
         var operations = probe.Operations with
         {
-            StopRuntime = (_, token) =>
+            StopRuntime = (_, _, token) =>
             {
                 token.ThrowIfCancellationRequested();
                 return ValueTask.CompletedTask;
@@ -3011,7 +3038,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
                     return ValueTask.CompletedTask;
                 },
                 GetRemainderCounts: static () => new ZLinkDrainRemainderCounts(0, 0, 0, 0),
-                StopRuntime: (_, _) =>
+                StopRuntime: (_, _, _) =>
                 {
                     Events.Add("stop-runtime");
                     return ValueTask.CompletedTask;

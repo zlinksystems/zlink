@@ -1418,13 +1418,18 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     internal CancellationToken ForceStopToken =>
         _state?.ForceStopTokenSource.Token ?? new CancellationToken(canceled: true);
 
-    private CancellationToken _shutdownDeadlineToken;
+    private CancellationToken? _shutdownDeadlineToken;
+
+    internal CancellationToken? ShutdownDeadlineToken => _shutdownDeadlineToken;
 
     internal void BindShutdownDeadline(CancellationToken deadline) =>
         _shutdownDeadlineToken = deadline;
 
     internal CancellationTokenSource CreateSourceStopDeadline() =>
-        CancellationTokenSource.CreateLinkedTokenSource(_shutdownDeadlineToken, ForceStopToken);
+        CancellationTokenSource.CreateLinkedTokenSource(
+            _shutdownDeadlineToken ?? default,
+            ForceStopToken
+        );
 
     internal void RunDetached(string name, Func<CancellationToken, ValueTask> callback)
     {
@@ -1512,7 +1517,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 var failures = await CleanupRuntimeGenerationAsync(
                         _state,
                         Registration.TimeProvider.GetUtcNow()
-                            + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
+                            + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline,
+                        MonotonicNow + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
                     )
                     .ConfigureAwait(false);
                 _state = null;
@@ -1534,16 +1540,22 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         StopAsync(
             Registration.TimeProvider.GetUtcNow()
                 + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline,
+            MonotonicNow + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline,
             cancellationToken,
             deferTelemetryRetirement
         );
+
+    private TimeSpan MonotonicNow =>
+        Registration.TimeProvider.GetElapsedTime(0, Registration.TimeProvider.GetTimestamp());
 
     // The deadline bounds the replies the ClientServer listeners still send after they
     // close (client-server channel section 6, step 4).
     internal async ValueTask StopAsync(
         DateTimeOffset deadline,
+        TimeSpan monotonicDeadline,
         CancellationToken cancellationToken,
-        bool deferTelemetryRetirement = false
+        bool deferTelemetryRetirement = false,
+        CancellationToken? spotCloseSignal = null
     )
     {
         ThrowIfStopRequestedFromOwnedWork();
@@ -1568,7 +1580,12 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 var operationsDrained = await StopAcceptingOperationsAsync().ConfigureAwait(false);
                 stateToDispose?.CancelActiveSpotOperations();
                 await operationsDrained.ConfigureAwait(false);
-                var failures = await CleanupRuntimeGenerationAsync(stateToDispose, deadline)
+                var failures = await CleanupRuntimeGenerationAsync(
+                        stateToDispose,
+                        deadline,
+                        monotonicDeadline,
+                        spotCloseSignal: spotCloseSignal
+                    )
                     .ConfigureAwait(false);
                 ThrowCleanupFailures(failures);
             }
@@ -1636,6 +1653,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 var failures = await CleanupRuntimeGenerationAsync(
                         stateToDispose,
                         Registration.TimeProvider.GetUtcNow(),
+                        MonotonicNow,
                         forceStop.Token
                     )
                     .ConfigureAwait(false);
@@ -1702,7 +1720,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     private async ValueTask<List<Exception>> CleanupRuntimeGenerationAsync(
         ZLinkFrameworkComponentState? state,
         DateTimeOffset deadline,
-        CancellationToken forceStopToken = default
+        TimeSpan monotonicDeadline,
+        CancellationToken forceStopToken = default,
+        CancellationToken? spotCloseSignal = null
     )
     {
         var failures = new List<Exception>();
@@ -1756,8 +1776,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         if (state is not null)
             await CaptureAsync(
                     forceStopToken.CanBeCanceled
-                        ? () => state.ForceStopAsync(forceStopToken, deadline)
-                        : () => state.DisposeAsync(deadline)
+                        ? () => state.ForceStopAsync(forceStopToken, monotonicDeadline)
+                        : () => state.DisposeAsync(deadline, monotonicDeadline, spotCloseSignal)
                 )
                 .ConfigureAwait(false);
         if (forceStopToken.CanBeCanceled)
@@ -1783,8 +1803,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         async ValueTask JoinActorsUntilShutdownAsync(Task terminal)
         {
             using var deadlineCancellation = new CancellationTokenSource();
-            using var timer = ZLinkDeadlineDelay.ScheduleUtcCancellation(
-                deadline,
+            using var timer = ZLinkDeadlineDelay.ScheduleCancellation(
+                monotonicDeadline,
                 Registration.TimeProvider,
                 deadlineCancellation
             );

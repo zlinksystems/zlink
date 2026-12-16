@@ -359,7 +359,13 @@ public sealed partial class EntrySpotActorDispatchTests
             await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
             var startedAt = Stopwatch.GetTimestamp();
             var deadline = DateTimeOffset.UtcNow + shutdownBudget;
-            var stop = runtime.StopAsync(deadline, CancellationToken.None).AsTask();
+            var stop = runtime
+                .StopAsync(
+                    deadline,
+                    Stopwatch.GetElapsedTime(0) + shutdownBudget,
+                    CancellationToken.None
+                )
+                .AsTask();
             Exception? stopError;
             try
             {

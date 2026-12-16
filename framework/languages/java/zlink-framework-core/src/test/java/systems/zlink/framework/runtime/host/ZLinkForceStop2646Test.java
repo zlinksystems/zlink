@@ -4,14 +4,16 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
 
-import java.time.Instant;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
+
+import java.time.Duration;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 final class ZLinkForceStop2646Test {
     @Test
     void expiredStoreStageDoesNotStartButLocalCleanupRuns() {
-        var shutdown = new ZLinkFrameworkShutdown(Instant.now().minusSeconds(1));
+        var shutdown = new ZLinkFrameworkShutdown(() -> true);
         var storeStarted = new AtomicBoolean();
         var localClosed = new AtomicBoolean();
         shutdown.deferCloseStage(
@@ -37,7 +39,9 @@ final class ZLinkForceStop2646Test {
     void inFlightStoreStageSettlesBeforeLocalCleanupAndTerminal() throws Exception {
         var pending = new CompletableFuture<Void>();
         var localClosed = new AtomicBoolean();
-        var shutdown = new ZLinkFrameworkShutdown(Instant.now().plusMillis(20));
+        var shutdown =
+                new ZLinkFrameworkShutdown(
+                        ZLinkDrainDeadline.after(Duration.ofMillis(20))::expired);
         shutdown.deferCloseStage(
                 "local",
                 () -> {

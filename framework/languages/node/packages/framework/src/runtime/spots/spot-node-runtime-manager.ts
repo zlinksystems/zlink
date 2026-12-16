@@ -1,3 +1,4 @@
+import type { SpotClosingDeadline } from './spot-closing';
 import { creationPreparationError } from '../creation-preparation-error';
 import { resolveSpotNodeObjectRole } from '../../contracts/Configuration/RegistrationNormalizers';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
@@ -950,11 +951,11 @@ export class ZLinkSpotNodeRuntimeManager {
     ).filter(([, channel]) => channel.server === true);
   }
 
-  dispose(signal?: AbortSignal, deadline?: Date): Promise<void> {
+  dispose(signal?: AbortSignal, deadline?: SpotClosingDeadline): Promise<void> {
     return this.disposal.run(() => this.disposeCore(signal, deadline));
   }
 
-  private async disposeCore(signal?: AbortSignal, deadline?: Date): Promise<void> {
+  private async disposeCore(signal?: AbortSignal, deadline?: SpotClosingDeadline): Promise<void> {
     const autoConnectLoops = [...this.autoConnectLoops];
     const entryActivations = [...this.entryActivations.values()];
     const meshPumps = [...this.meshPumps.values()];

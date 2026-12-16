@@ -773,13 +773,14 @@ final class ZLinkLocationRuntimeRecoveryTest {
                                 Duration.ZERO,
                                 clock::get,
                                 scheduler)) {
-            Instant stopDeadline = Instant.now().plusSeconds(10);
+            long stopDeadline = runtime.monotonicNow.getAsLong() + TimeUnit.SECONDS.toNanos(10);
             var startup =
-                    runtime.start(RoutingId.from("node-a"), () -> stopDeadline)
+                    runtime.startWithStopDeadline(
+                                    RoutingId.from("node-a"), () -> stopDeadline, null)
                             .toCompletableFuture();
             var expiry = scheduler.nextTask();
             assertTrue(startup.cancel(true));
-            var stopping = runtime.stop(stopDeadline).toCompletableFuture();
+            var stopping = runtime.stopAt(stopDeadline).toCompletableFuture();
             assertFalse(stopping.isDone());
             var timer = expiry.get(5, TimeUnit.SECONDS);
             clock.addAndGet(timer.getDelay(TimeUnit.NANOSECONDS));
@@ -937,7 +938,9 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         clock::get,
                         scheduler)) {
             var startup = runtime.start(RoutingId.from("node-a")).toCompletableFuture();
-            var stopping = runtime.stop(Instant.now().plusSeconds(10)).toCompletableFuture();
+            var stopping =
+                    runtime.stopAt(runtime.monotonicNow.getAsLong() + TimeUnit.SECONDS.toNanos(10))
+                            .toCompletableFuture();
             var releaseTimeout = scheduler.nextTask();
             store.completeClaim();
             var timer = releaseTimeout.get(5, TimeUnit.SECONDS);
@@ -1056,12 +1059,12 @@ final class ZLinkLocationRuntimeRecoveryTest {
                             Duration.ofSeconds(1),
                             Duration.ofMillis(100),
                             Duration.ofMillis(100))) {
-                Instant deadline =
-                        Instant.now()
-                                .plus(
-                                        systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime
-                                                .DEFAULT_TERMINATION_DEADLINE);
-                runtime.start(RoutingId.from("node-a"), () -> deadline)
+                long deadline =
+                        runtime.monotonicNow.getAsLong()
+                                + systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime
+                                        .DEFAULT_TERMINATION_DEADLINE
+                                        .toNanos();
+                runtime.startWithStopDeadline(RoutingId.from("node-a"), () -> deadline, null)
                         .toCompletableFuture()
                         .get(1, TimeUnit.SECONDS);
                 assertTrue(
@@ -1070,7 +1073,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
                                 .get(1, TimeUnit.SECONDS));
                 int readsBeforeStop = store.reads.get();
                 store.failRead = failConfirmation;
-                var stopping = runtime.stop(deadline).toCompletableFuture();
+                var stopping = runtime.stopAt(deadline).toCompletableFuture();
                 store.firstClaim.completeExceptionally(
                         new IllegalStateException("initial provider failed"));
                 stopping.get(1, TimeUnit.SECONDS);
@@ -1119,12 +1122,12 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         Duration.ofSeconds(1),
                         Duration.ofMillis(100),
                         Duration.ofMillis(100))) {
-            Instant deadline =
-                    Instant.now()
-                            .plus(
-                                    systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime
-                                            .DEFAULT_TERMINATION_DEADLINE);
-            runtime.start(RoutingId.from("node-a"), () -> deadline)
+            long deadline =
+                    runtime.monotonicNow.getAsLong()
+                            + systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime
+                                    .DEFAULT_TERMINATION_DEADLINE
+                                    .toNanos();
+            runtime.startWithStopDeadline(RoutingId.from("node-a"), () -> deadline, null)
                     .toCompletableFuture()
                     .get(1, TimeUnit.SECONDS);
             assertTrue(
@@ -1133,7 +1136,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
             store.failRead = true;
             store.releaseResult =
                     CompletableFuture.failedFuture(new IllegalStateException("release failed"));
-            var stopping = runtime.stop(deadline).toCompletableFuture();
+            var stopping = runtime.stopAt(deadline).toCompletableFuture();
             store.firstClaim.completeExceptionally(
                     new IllegalStateException("initial provider failed"));
             var failure =
