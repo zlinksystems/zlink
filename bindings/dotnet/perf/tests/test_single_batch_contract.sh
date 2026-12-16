@@ -55,8 +55,8 @@ PERF_SINGLE_BATCH=7 PERF_SINGLE_PUBSUB_RCVTIMEO_MS=450 run_case override \
   --msg-sizes 64 --batch 3
 require_rejection reqrep-unsupported-size 'REQREP requires a message size in doc/perf/PERF_SINGLE_TEST_POLICY.md' \
   --reuse-build --pattern ROUTER_ROUTER_REQREP --msg-sizes 128 --duration 3
-grep -Fxq -- '- timeout_seconds: 33' "${run_dir}/reqrep-unsupported-size.log"
-echo "PASS single report uses the duration-based case timeout"
+grep -Fxq -- '- timeout_seconds: 60' "${run_dir}/reqrep-unsupported-size.log"
+echo "PASS single report uses the C case timeout floor"
 require_rejection reqrep-backpressure 'Request submit 2/2 returned Backpressured' \
   --reuse-build --pattern ROUTER_ROUTER_REQREP --msg-sizes 65536 --batch 2
 
@@ -84,7 +84,7 @@ for name, expected in (
     lines = (root / f"{name}.log").read_text().splitlines()
     assert any(re.fullmatch(r"META,core_revision,[0-9a-f]{40}(-dirty)?", line)
                for line in lines), name
-    assert lines.count("- timeout_seconds: 30") == 2, name
+    assert lines.count("- timeout_seconds: 60") == 2, name
     if name == "one-way-default":
         assert lines.count("- pubsub_rcvtimeo_ms: 1000") == 2, name
     if name == "override":
