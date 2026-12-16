@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MPL-2.0
+# SPDX-License-Identifier: Elastic-2.0
 """Import and validate a same-language binding comparison observation."""
 import importlib.util
 import json
