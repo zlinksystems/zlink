@@ -38,6 +38,19 @@ pub fn timeout_ms(ms: i32) -> Option<std::time::Duration> {
 }
 
 pub const STOP_TOKEN: &[u8] = b"__zlink_perf_stop__";
+pub const STOP_TIMEOUT: Duration = Duration::from_secs(2);
+
+pub fn send_stop_bounded(mut submit: impl FnMut() -> Result<(), SubmitError>) {
+    for _ in 0..5 {
+        match submit() {
+            Ok(()) => return,
+            Err(err) if matches!(err.internal_errno(), libc::EINTR | libc::EAGAIN | libc::ETIMEDOUT) => {}
+            Err(err) => panic!("stop submit failed: {err}"),
+        }
+    }
+    panic!("stop submit timed out");
+}
+
 pub const HEADER_SIZE: usize = 29;
 pub const PHASE_WARMUP: u8 = 0;
 pub const PHASE_ACTIVE: u8 = 1;
