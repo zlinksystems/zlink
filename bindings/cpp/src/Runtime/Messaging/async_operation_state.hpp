@@ -108,16 +108,16 @@ class async_operation_state_t final : public async_result_state_t<T>
     bool suspend (std::coroutine_handle<> continuation_,
                   async_continuation_scheduler_t scheduler_) override
     {
-        if (ready ())
-            return false;
+        auto expected = open;
+        if (!_state.compare_exchange_strong (expected, binding)) {
+            if (expected == terminal)
+                return false;
+            throw std::logic_error ("async result already has a consumer");
+        }
         _slot.bind (continuation_);
         _scheduler = std::move (scheduler_);
-        auto expected = open;
-        if (_state.compare_exchange_strong (expected, waiting))
-            return true;
-        if (expected != terminal)
-            throw std::logic_error ("async result already has a consumer");
-        return false;
+        expected = binding;
+        return _state.compare_exchange_strong (expected, waiting);
     }
 
     T take () override
@@ -176,13 +176,15 @@ class async_operation_state_t final : public async_result_state_t<T>
             _failure = std::current_exception ();
         }
         if (_state.exchange (terminal) == waiting) {
-            auto slot = std::shared_ptr<async_resume_slot_t> (_lifetime.lock (), &_slot);
-            resume_async_slot (std::move (slot), std::move (_scheduler));
+            if (auto lifetime = _lifetime.lock ()) {
+                std::shared_ptr<async_resume_slot_t> slot (std::move (lifetime), &_slot);
+                resume_async_slot (std::move (slot), std::move (_scheduler));
+            }
         }
         return true;
     }
 
-    enum state_t { open, waiting, detached, terminal };
+    enum state_t { open, binding, waiting, detached, terminal };
     std::atomic<state_t> _state{open};
     std::atomic_flag _claimed{};
     bool _consumed = false;

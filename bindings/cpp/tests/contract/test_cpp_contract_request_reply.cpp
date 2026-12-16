@@ -323,8 +323,41 @@ void test_router_multipart_receive_preserves_request_record_and_reply_owner ()
 
 } // namespace
 
+void test_resume_lifetime ()
+{
+    zlink::detail::async_operation_state_t<void> state;
+    auto lifetime = std::make_shared<int> (0);
+    state.bind_lifetime (lifetime);
+    bool scheduled = false;
+    assert (state.suspend (std::noop_coroutine (), [&] (auto) { scheduled = true; }));
+    lifetime.reset ();
+    assert (state.complete ());
+    assert (!scheduled);
+}
+
+void test_second_consumer ()
+{
+    auto state = std::make_shared<zlink::detail::async_operation_state_t<void>> ();
+    state->bind_lifetime (state);
+    int scheduled = 0;
+    assert (state->suspend (std::noop_coroutine (), [&] (auto resume) {
+        ++scheduled;
+        resume ();
+    }));
+    try {
+        state->suspend (std::noop_coroutine (), [&] (auto) { scheduled = -1; });
+        assert (false && "second consumer accepted");
+    }
+    catch (const std::logic_error &) {
+    }
+    assert (state->complete ());
+    assert (scheduled == 1);
+}
+
 int main ()
 {
+    test_resume_lifetime ();
+    test_second_consumer ();
     test_async_request_public_poller_progress_and_owner_transfer ();
     test_blocking_request_progresses_with_public_poller_wait_thread ();
     test_dropped_async_result_late_completion_cleanup ();
