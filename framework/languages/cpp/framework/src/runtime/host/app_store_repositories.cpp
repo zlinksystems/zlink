@@ -16,7 +16,8 @@ void configure_app_store_repositories (app_state_t *_state)
     if (_state->services.contains (std::type_index (typeid (relocation_store_t)))
         && !_state->services.contains (std::type_index (typeid (relocation_repository_t)))) {
         _state->services.add_factory<relocation_repository_t> (
-          [monitoring = _state->monitoring, shutdown = _state->delays.relocation_stop_token (),
+          [monitoring = _state->monitoring,
+           shutdown = _state->termination_operation.cleanup_cancellation.get_token (),
            handed_off =
              _state->termination_operation.store_calls_handed_off] (service_provider_t &provider) {
               return std::static_pointer_cast<relocation_repository_t> (
@@ -31,7 +32,8 @@ void configure_app_store_repositories (app_state_t *_state)
     if (_state->services.contains (std::type_index (typeid (location_store_t)))
         && !_state->services.contains (std::type_index (typeid (location_repository_t)))) {
         _state->services.add_factory<location_repository_t> (
-          [monitoring = _state->monitoring, shutdown = _state->delays.relocation_stop_token (),
+          [monitoring = _state->monitoring,
+           shutdown = _state->termination_operation.cleanup_cancellation.get_token (),
            handed_off =
              _state->termination_operation.store_calls_handed_off] (service_provider_t &provider) {
               return std::static_pointer_cast<location_repository_t> (

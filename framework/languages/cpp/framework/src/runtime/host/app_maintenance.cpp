@@ -903,7 +903,8 @@ task_t<termination_result_t> app_t::shutdown (std::chrono::milliseconds deadline
         }
         if (!operation.started) {
             operation.metric_started = std::chrono::steady_clock::now ();
-            _state->delays.request_stop (std::chrono::steady_clock::now () + deadline);
+            _state->delays.request_stop (std::chrono::steady_clock::now () + deadline,
+                                         operation.cleanup_cancellation);
             operation.started = true;
             operation.deadline = deadline;
             operation.deadline_at = std::chrono::system_clock::now () + deadline;
@@ -1145,6 +1146,7 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
         state.termination_teardown_changed.wait (lock, [&] { return state.teardown_complete; });
     }
 
+    state.delays.finish_shutdown_deadline ();
     auto services = state.services.build_provider ();
     detail::service_scope_access_t::release_store_instances (services);
 
