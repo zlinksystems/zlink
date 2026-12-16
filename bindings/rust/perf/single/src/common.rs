@@ -269,7 +269,12 @@ pub fn connect_pair(
         .expect("connect");
 
     wait_monitor_ready(&binder_monitor, binder, routing_activity, "binder");
-    wait_monitor_ready(&connector_monitor, connector, pattern.starts_with("ROUTER_ROUTER"), "connector");
+    wait_monitor_ready(
+        &connector_monitor,
+        connector,
+        pattern.starts_with("ROUTER_ROUTER"),
+        "connector",
+    );
     binder_monitor.close().expect("close binder monitor");
     connector_monitor.close().expect("close connector monitor");
 
@@ -422,27 +427,21 @@ pub fn pubsub_no_drop() -> bool {
 
 pub const SENDER_ID: &[u8] = b"SENDER";
 
-pub struct BatchReceiver {
-    poller: Poller,
-    events: [PollEvent; 1],
+pub struct BatchReceiver<'a> {
+    options: zlink::CommonSocketOptions<'a>,
     timeout_ms: i64,
 }
 
-impl BatchReceiver {
-    pub fn new(socket: &dyn zlink::Pollable, publish: bool) -> Self {
+impl<'a> BatchReceiver<'a> {
+    pub fn new(socket: &'a dyn RawSocket, publish: bool) -> Self {
         let timeout_ms = socket_timeout_ms("PERF_SINGLE_RCVTIMEO_MS", None);
         let timeout_ms = if publish {
             socket_timeout_ms("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", Some(timeout_ms))
         } else {
             timeout_ms
         };
-        let poller = Poller::new().expect("batch receive poller");
-        poller
-            .add_socket(socket, POLLIN, 0)
-            .expect("poll batch receives");
         Self {
-            poller,
-            events: [PollEvent::default()],
+            options: socket.options(),
             timeout_ms: timeout_ms
                 .try_into()
                 .expect("receive timeout in milliseconds"),
@@ -468,8 +467,17 @@ impl BatchReceiver {
             assert!(receive(RecvFlags::NONE).expect("blocking batch receive"));
         } else {
             assert!(wait_ms != 0, "batch finish receive timed out");
-            wait_for_batch(&self.poller, &mut self.events, wait_ms);
-            assert!(receive(RecvFlags::DONT_WAIT).expect("receive after batch readiness"));
+            self.options
+                .set_receive_timeout(Some(Duration::from_millis(wait_ms as u64)))
+                .expect("configure batch finish timeout");
+            let result = receive(RecvFlags::NONE);
+            self.options
+                .set_receive_timeout(None)
+                .expect("restore blocking receive");
+            assert!(
+                result.expect("batch finish receive"),
+                "batch finish receive timed out"
+            );
         }
     }
 }
@@ -485,7 +493,13 @@ fn batch_wait_ms(active_deadline: Option<u64>, timeout_ms: i64) -> i64 {
     }
     let budget_ns = (timeout_ms as u64).saturating_mul(1_000_000);
     let remaining_ns = budget_ns.saturating_sub(now - deadline);
-    remaining_ns.div_ceil(1_000_000) as i64
+    (remaining_ns / 1_000_000) as i64
+}
+
+#[test]
+fn remaining_submillisecond_budget_must_not_block() {
+    let deadline = now_ns() - 500_000;
+    assert_eq!(batch_wait_ms(Some(deadline), 1), 0);
 }
 
 fn wait_for_batch(poller: &Poller, events: &mut [PollEvent], timeout_ms: i64) {
@@ -570,8 +584,16 @@ fn first_receive_after_deadline_is_bounded() {
     let mut receiver = BatchReceiver::new(&socket, false);
     receiver.timeout_ms = 100;
     let mut received = Received::empty();
+    let mut calls = 0;
     receiver.receive(true, Some(now_ns()), |flags| {
-        assert_eq!(flags, RecvFlags::DONT_WAIT);
+        calls += 1;
+        if calls == 1 {
+            assert_eq!(flags, RecvFlags::DONT_WAIT);
+        } else {
+            assert_eq!(flags, RecvFlags::NONE);
+            let timeout = socket.common_options().receive_timeout().unwrap().unwrap();
+            assert!(timeout <= Duration::from_millis(100));
+        }
         socket.recv(&mut received, flags)
     });
 }
