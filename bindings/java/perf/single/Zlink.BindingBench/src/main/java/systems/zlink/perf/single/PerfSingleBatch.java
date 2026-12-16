@@ -2,6 +2,7 @@
 
 package systems.zlink.perf.single;
 
+import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.errors.ZlinkRecvException;
 import systems.zlink.contracts.eventing.MonitorEventType;
@@ -9,6 +10,7 @@ import systems.zlink.contracts.eventing.PollEventFlags;
 import systems.zlink.contracts.eventing.PollEvents;
 import systems.zlink.contracts.eventing.SocketMonitor;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.messaging.SendOperation;
 import systems.zlink.contracts.sockets.RecvFlags;
 import systems.zlink.contracts.sockets.RecvResult;
@@ -21,6 +23,9 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 final class PerfSingleBatch {
+    static final RoutingId SENDER = RoutingId.from("SENDER");
+    static final RoutingId RECEIVER = RoutingId.from("RECEIVER");
+
     // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 (fixed warmup).
     static final long SINGLE_WARMUP_MS = 1_000;
     static final Duration WAIT_FOREVER = Duration.ofMillis(-1);
@@ -140,6 +145,13 @@ final class PerfSingleBatch {
             config.size(), start, receivedAt);
     }
 
+    static void validateSource(Received received, RoutingId expected, boolean request) {
+        if (!java.util.Objects.equals(expected, received.getRoutingId().orElse(null))
+            || received.replyToken().isPresent() != request) {
+            throw new IllegalStateException("invalid single receive metadata");
+        }
+    }
+
     @FunctionalInterface
     interface Receive {
         boolean receive(RecvFlags flags);
@@ -196,6 +208,17 @@ final class PerfSingleBatch {
             }
             send.submit_sync();
         }
+    }
+
+    PerfUtil.Result runOneWay(Socket receiver, Consumer<Message> send, Receive receive,
+                             Received received, RoutingId expected) {
+        return runOneWay(receiver, send, flags -> {
+            if (!receive.receive(flags)) {
+                return false;
+            }
+            validateSource(received, expected, false);
+            return true;
+        }, received::parts, received::close);
     }
 
     PerfUtil.Result runOneWay(Socket receiver, Consumer<Message> send, Receive receive,

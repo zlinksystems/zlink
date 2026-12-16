@@ -17,9 +17,10 @@ final class PerfDealerRouter {
              RouterSocket receiver = ctx.createRouterSocket();
              DealerSocket sender = ctx.createDealerSocket();
              var received = new Received()) {
+            sender.setRoutingId(PerfSingleBatch.SENDER);
             batch.connect(receiver, sender, receiver::bind, sender::connect);
             return batch.runOneWay(receiver, payload -> PerfSingleBatch.send(sender.send(), payload),
-                flags -> receiver.recv(received, flags), received::parts, received::close);
+                flags -> receiver.recv(received, flags), received, PerfSingleBatch.SENDER);
         }
     }
 }
