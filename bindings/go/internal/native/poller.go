@@ -68,27 +68,59 @@ type PollEvent struct {
 // The registration identity survives interest changes. A delayed remove
 // retires only this item, even when the same handle has been added again.
 type pollerEntry struct {
-	socket  SocketTarget
-	raw     unsafe.Pointer
-	timer   *Timer
-	owner   *completionOwner
-	slot    uintptr
-	removed atomic.Bool
+	socket   SocketTarget
+	raw      unsafe.Pointer
+	timer    *Timer
+	owner    *completionOwner
+	interest atomic.Uint32
 }
 
-func (e *pollerEntry) interest(enabled bool) {
+const (
+	pendingRegistration uint32 = iota
+	watchingCompletion
+	ignoringCompletion
+	removedRegistration
+)
+
+// Core decides whether an operation succeeds. The Add return can initialize
+// only an untouched registration. A later Modify or Remove may already have
+// published its result while Add was returning to Go.
+func (e *pollerEntry) setInterest(events PollEventFlag, initial bool) {
 	if e == nil || e.owner == nil {
 		return
 	}
-	if !enabled {
-		e.owner.publicOwner.CompareAndSwap(e, nil)
-		return
+	state := uint32(ignoringCompletion)
+	if events&PollCompletion != 0 {
+		state = watchingCompletion
 	}
-	if !e.removed.Load() {
-		e.owner.publicOwner.Store(e)
-		if e.removed.Load() {
-			e.owner.publicOwner.CompareAndSwap(e, nil)
+	for {
+		old := e.interest.Load()
+		if old == removedRegistration || initial && old != pendingRegistration {
+			return
 		}
+		if e.interest.CompareAndSwap(old, state) {
+			break
+		}
+	}
+	for {
+		prior := e.owner.publicOwner.Load()
+		if e.interest.Load() != watchingCompletion {
+			if prior != e {
+				return
+			}
+			if e.owner.publicOwner.CompareAndSwap(e, nil) {
+				return
+			}
+		} else if e.owner.publicOwner.CompareAndSwap(prior, e) {
+			return
+		}
+	}
+}
+
+func (e *pollerEntry) detach() {
+	if e.owner != nil {
+		e.interest.Store(removedRegistration)
+		e.owner.publicOwner.CompareAndSwap(e, nil)
 	}
 }
 
@@ -103,13 +135,21 @@ func completionOwnerOf(socket SocketTarget) *completionOwner {
 
 type pollerSnapshot []*pollerEntry
 
+var closedRegistrations pollerSnapshot
+
 func (s pollerSnapshot) find(raw unsafe.Pointer, timer bool) *pollerEntry {
-	for _, e := range s {
-		if e.raw == raw && (e.timer != nil) == timer {
+	var pending *pollerEntry
+	for i := len(s) - 1; i >= 0; i-- {
+		e := s[i]
+		if e.raw != raw || (e.timer != nil) != timer {
+			continue
+		}
+		if e.interest.Load() != pendingRegistration {
 			return e
 		}
+		pending = e
 	}
-	return nil
+	return pending
 }
 
 type pollerScratch struct {
@@ -166,11 +206,14 @@ func (p *Poller) destroy() error {
 		return err
 	}
 	p.users.Or(destroyedPoller)
-	for _, e := range *p.entries.Swap(&pollerSnapshot{}) {
-		e.removed.Store(true)
-		e.interest(false)
-	}
+	p.releaseRegistrations()
 	return nil
+}
+
+func (p *Poller) releaseRegistrations() {
+	for _, e := range *p.entries.Swap(&closedRegistrations) {
+		e.detach()
+	}
 }
 
 func (p *Poller) Close() error {
@@ -190,7 +233,7 @@ func (p *Poller) Close() error {
 	}
 	if refs := p.users.Load(); refs != closingPoller+1 {
 		var result C.zlink_config_result_t
-		C.zlink_poller_size(p.handle, &result)
+		_, cerr := C.zlink_poller_size(p.handle, &result)
 		if result == C.ZLINK_CONFIG_BUSY {
 			// A single remaining borrow is already inside Core wait. Its handle
 			// is protected by Core's API reference until it returns.
@@ -201,12 +244,17 @@ func (p *Poller) Close() error {
 			}
 			p.users.And(^closingPoller)
 			p.leave()
-			return newCloseError(CloseBusy, int(C.EBUSY))
+			// Other borrowers can still be about to enter Core. Project
+			// Core's active-wait result without freeing their handle.
+			return closeErrorFromCall(C.ZLINK_CLOSE_BUSY, cerr)
 		}
 	}
 	if p.users.Add(^uint64(0)) == closingPoller {
 		return p.destroy()
 	}
+	// Closing is accepted. Only native destruction depends on the last
+	// borrower. No new submission may use a retained wait snapshot.
+	p.releaseRegistrations()
 	return nil
 }
 
@@ -215,11 +263,14 @@ func (p *Poller) update(e *pollerEntry, add bool) {
 		return
 	}
 	if !add {
-		e.removed.Store(true)
-		e.interest(false)
+		e.detach()
 	}
 	for {
 		old := p.entries.Load()
+		if old == &closedRegistrations {
+			e.detach()
+			return
+		}
 		var next pollerSnapshot
 		if add {
 			next = append(slices.Clip(*old), e)
@@ -277,14 +328,14 @@ func (p *Poller) AddSocket(socket SocketTarget, events PollEventFlag, slot uintp
 		return err
 	}
 	defer p.leave()
-	e := &pollerEntry{raw: raw, socket: socket, slot: slot, owner: completionOwnerOf(socket)}
+	e := &pollerEntry{raw: raw, socket: socket, owner: completionOwnerOf(socket)}
 	p.update(e, true)
 	rc, cerr := C.zlink_go_poller_add_slot(p.handle, raw, C.uintptr_t(slot), C.short(events))
 	if err = configErrorFromCall(rc, cerr); err != nil {
 		p.update(e, false)
 		return err
 	}
-	e.interest(events&PollCompletion != 0)
+	e.setInterest(events, true)
 	return nil
 }
 
@@ -302,7 +353,7 @@ func (p *Poller) ModifySocket(socket SocketTarget, events PollEventFlag) error {
 	if err = configErrorFromCall(rc, cerr); err != nil {
 		return err
 	}
-	e.interest(events&PollCompletion != 0)
+	e.setInterest(events, false)
 	return nil
 }
 

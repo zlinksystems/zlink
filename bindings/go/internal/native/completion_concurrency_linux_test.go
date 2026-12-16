@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+
 	"zlink.systems/zlink/internal/native/completiontest"
 )
 
@@ -311,5 +312,76 @@ func TestLockFreeEarlyRequestSingleConsumer(t *testing.T) {
 	}
 	if len(o.pending()) != 0 {
 		t.Fatal("entry retained after reply")
+	}
+}
+
+func TestLockFreeCloseReleasesOwnerBeforeLastBorrow(t *testing.T) {
+	p, s := pollerFixture(t)
+	if err := p.AddSocket(s, PollCompletion, 1); err != nil {
+		t.Fatal(err)
+	}
+	done := pausedCall(t, completiontest.AfterSize, func() error { _, err := p.Size(); return err })
+	defer func() { completiontest.Release(); checkCall(t, done) }()
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var submitErr *SubmitError
+	_, err := s.Request(NewRoutingIDString("target")).Bytes([]byte("orphan")).Submit(context.Background())
+	if !errors.As(err, &submitErr) || submitErr.Result != SubmitInvalidState {
+		t.Fatalf("submit with closed poller: %v", err)
+	}
+}
+
+func TestLockFreeConcurrentAddsAndRollback(t *testing.T) {
+	p, s := pollerFixture(t)
+	other, err := s.socketCore.context.PairSocket()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	first := pausedCall(t, completiontest.AfterAdd, func() error { return p.AddSocket(s, PollCompletion, 1) })
+	checkCall(t, concurrentCall(func() error { return p.AddSocket(other, PollIn, 2) }))
+	completiontest.Release()
+	checkCall(t, first)
+	if n, err := p.Size(); err != nil || n != 2 {
+		t.Fatalf("size = %d %v", n, err)
+	}
+	if err := p.AddSocket(s, PollCompletion, 3); err == nil {
+		t.Fatal("duplicate registration succeeded")
+	}
+	if _, err := s.Request(NewRoutingIDString("target")).Bytes([]byte("request")).Submit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	completiontest.Wake(1)
+	out := make([]PollEvent, 1)
+	if n, err := p.Wait(out, 0); err != nil || n != 1 || out[0].Slot != 1 || out[0].Revents != PollCompletion {
+		t.Fatalf("wait after rollback: %d %v %v", n, out, err)
+	}
+}
+
+func TestLockFreeSocketCloseDuringDrain(t *testing.T) {
+	p, s := pollerFixture(t)
+	if err := p.AddSocket(s, PollCompletion, 1); err != nil {
+		t.Fatal(err)
+	}
+	completiontest.Wake(1)
+	done := pausedCall(t, completiontest.BeforeNoData, func() error { _, err := p.Wait(make([]PollEvent, 1), 0); return err })
+	defer func() { completiontest.Release(); checkCall(t, done) }()
+	checkCall(t, concurrentCall(s.Close))
+}
+
+func TestLockFreeModifyWhileAddReturns(t *testing.T) {
+	p, s := pollerFixture(t)
+	add := pausedCall(t, completiontest.AfterAdd, func() error { return p.AddSocket(s, PollCompletion, 1) })
+	err := p.ModifySocket(s, PollIn)
+	completiontest.Release()
+	checkCall(t, add)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var submitErr *SubmitError
+	_, err = s.Request(NewRoutingIDString("target")).Bytes([]byte("orphan")).Submit(context.Background())
+	if !errors.As(err, &submitErr) || submitErr.Result != SubmitInvalidState {
+		t.Fatalf("disabled owner: %v", err)
 	}
 }
