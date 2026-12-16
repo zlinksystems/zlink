@@ -119,7 +119,8 @@ int main ()
         assert (std::regex_search (sample, forbidden));
 
     const auto poller_file = cpp_root / "src" / "Runtime" / "Eventing" / "poller.cpp";
-    // Permit one yield in poller_t::impl::close, where native calls retire.
+    // Permit the one yield in poller_t::impl::yield_for_close. Only close and callers
+    // awaiting that close's native destroy result may call it (busy-decision 12-17 01:45).
     const std::string close_signature = "    static void yield_for_close ()";
     const std::string close_yield = "std::this_thread::yield ()";
     for (const auto &file : files) {
