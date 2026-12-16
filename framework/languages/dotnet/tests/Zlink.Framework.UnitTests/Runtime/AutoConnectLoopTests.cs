@@ -515,6 +515,98 @@ public sealed class AutoConnectLoopTests
     }
 
     [Fact]
+    public async Task Shutdown_seal_skips_discovery_after_pending_initial_publication()
+    {
+        var sealedForShutdown = false;
+        using var deadline = new CancellationTokenSource();
+        await using var fixture = await PublicationFixture.CreateAsync(
+            TimeSpan.FromSeconds(2),
+            () => sealedForShutdown,
+            deadline.Token
+        );
+        fixture.Store.HoldWrites = true;
+        var starting = fixture.Loop.StartAsync().AsTask();
+        var pending = await fixture.Store.NextWriteAsync();
+
+        sealedForShutdown = true;
+        fixture.Loop.Wake();
+        Assert.False(pending.Token.IsCancellationRequested);
+        pending.Complete();
+        await starting;
+
+        Assert.Equal(0, fixture.Peers.ListCalls);
+        await fixture.Loop.TickAsync();
+        Assert.Equal(0, fixture.Peers.ListCalls);
+    }
+
+    [Fact]
+    public async Task Shutdown_seal_leaves_active_discovery_on_the_host_deadline()
+    {
+        var sealedForShutdown = false;
+        using var deadline = new CancellationTokenSource();
+        await using var fixture = await PublicationFixture.CreateAsync(
+            TimeSpan.FromSeconds(2),
+            () => Volatile.Read(ref sealedForShutdown),
+            deadline.Token
+        );
+        await fixture.Loop.StartAsync();
+        var reading = new TaskCompletionSource<CancellationToken>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        fixture.Peers.Read = async token =>
+        {
+            reading.SetResult(token);
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return [];
+        };
+        fixture.Loop.Wake();
+        var scanToken = await reading.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Volatile.Write(ref sealedForShutdown, true);
+        var stopped = fixture.Loop.StopAsync().AsTask();
+        Assert.False(scanToken.IsCancellationRequested);
+        Assert.False(stopped.IsCompleted);
+        deadline.Cancel();
+        await stopped.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.True(scanToken.IsCancellationRequested);
+        await fixture.Loop.TickAsync();
+        Assert.Equal(2, fixture.Peers.ListCalls);
+    }
+
+    [Fact]
+    public async Task Cancelled_mesh_snapshot_does_not_submit_its_continuation()
+    {
+        var store = new PendingMeshSnapshotStore();
+        using var deadline = new CancellationTokenSource();
+        var listing = store.ListAllMeshNodesAsync("play", deadline.Token).AsTask();
+        Assert.Equal(1, store.Calls);
+
+        deadline.Cancel();
+        store.FirstPage.SetResult(new ZLinkLocationPage<ZLinkMeshNodeDescriptor>([], "late-page"));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => listing);
+        Assert.Equal(1, store.Calls);
+    }
+
+    private sealed class PendingMeshSnapshotStore : ZLinkLocationStoreTestDouble
+    {
+        internal int Calls { get; private set; }
+        internal TaskCompletionSource<
+            ZLinkLocationPage<ZLinkMeshNodeDescriptor>
+        > FirstPage { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ValueTask<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> ListMeshNodesAsync(
+            string meshName,
+            ZLinkPageRequest page,
+            CancellationToken cancellationToken = default
+        ) =>
+            ++Calls == 1
+                ? new(FirstPage.Task)
+                : ValueTask.FromResult(new ZLinkLocationPage<ZLinkMeshNodeDescriptor>([], null));
+    }
+
+    [Fact]
     public async Task Publication_rejects_result_when_Store_completes_synchronously_after_cancellation()
     {
         using var stop = new CancellationTokenSource();
@@ -545,7 +637,11 @@ public sealed class AutoConnectLoopTests
         internal ZLinkAutoConnectReconciler Reconciler { get; }
         internal ZLinkAutoConnectLoop Loop { get; }
 
-        private PublicationFixture(TimeSpan timeout)
+        private PublicationFixture(
+            TimeSpan timeout,
+            Func<bool>? discoverySealed,
+            CancellationToken discoveryDeadline
+        )
         {
             Store = new ControlledPublicationStore(Time);
             Options = new ZLinkLocationOptions
@@ -576,13 +672,19 @@ public sealed class AutoConnectLoopTests
                 local,
                 Options,
                 Store,
-                timeProvider: Time
+                timeProvider: Time,
+                discoverySealed: discoverySealed,
+                discoveryDeadline: discoveryDeadline
             );
         }
 
-        internal static async Task<PublicationFixture> CreateAsync(TimeSpan timeout)
+        internal static async Task<PublicationFixture> CreateAsync(
+            TimeSpan timeout,
+            Func<bool>? discoverySealed = null,
+            CancellationToken discoveryDeadline = default
+        )
         {
-            var fixture = new PublicationFixture(timeout);
+            var fixture = new PublicationFixture(timeout, discoverySealed, discoveryDeadline);
             Assert.True(await fixture.Runtime.RenewOwnerLeaseOnceAsync());
             return fixture;
         }
@@ -599,6 +701,10 @@ public sealed class AutoConnectLoopTests
     private sealed class OrderedPeerResolver : IZLinkMeshNodeLocationResolver
     {
         internal int ListCalls { get; private set; }
+        internal Func<
+            CancellationToken,
+            ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>>
+        >? Read { get; set; }
 
         public ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>> ListLiveMeshNodesAsync(
             string meshName,
@@ -606,6 +712,8 @@ public sealed class AutoConnectLoopTests
         )
         {
             var index = ++ListCalls;
+            if (Read is { } read)
+                return read(cancellationToken);
             return ValueTask.FromResult<IReadOnlyList<ZLinkMeshNodeDescriptor>>([
                 InMemoryLocationStoreTests.MeshNode("peer", $"tcp://r:{index}", $"r{index}"),
             ]);

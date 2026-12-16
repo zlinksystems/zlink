@@ -54,6 +54,20 @@ internal sealed class ZLinkLocationAutoConnectHost
     private DeferredStart? _deferredStart;
     private int _disposed;
     private Task? _disposeTask;
+    private Func<bool>? _discoverySealed;
+    private CancellationToken _discoveryDeadline;
+
+    internal void BindDiscoveryShutdown(Func<bool> sealedForShutdown, CancellationToken deadline)
+    {
+        _discoverySealed = sealedForShutdown;
+        _discoveryDeadline = deadline;
+    }
+
+    internal void WakeDiscoveryForShutdown()
+    {
+        foreach (var loop in _localLoops.Values)
+            loop.Wake();
+    }
 
     internal ZLinkLocationAutoConnectHost(
         ZLinkLocationRuntime runtime,
@@ -638,7 +652,9 @@ internal sealed class ZLinkLocationAutoConnectHost
             _store,
             _watchStore,
             _time,
-            _leaseTracker
+            _leaseTracker,
+            _discoverySealed,
+            _discoveryDeadline
         );
         _loops.Add(loop);
         _localLoops[(type, meshName, role)] = loop;
@@ -656,16 +672,23 @@ internal sealed class ZLinkLocationAutoConnectHost
             : null;
     }
 
-    internal ValueTask ReconcilePeerAsync(
+    internal async ValueTask ReconcilePeerAsync(
         string meshName,
         RoutingId peer,
         CancellationToken cancellationToken
     )
     {
         var meshKey = ZLinkMeshName.FromBoundary(meshName, nameof(meshName));
-        return _routeMeshReconcilers.TryGetValue(meshKey, out var reconciler)
-            ? reconciler.ReconcilePeerAsync(peer, cancellationToken)
-            : ValueTask.CompletedTask;
+        if (_routeMeshReconcilers.TryGetValue(meshKey, out var reconciler))
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                _discoveryDeadline
+            );
+            await reconciler
+                .ReconcilePeerAsync(peer, deadline.Token, _discoverySealed)
+                .ConfigureAwait(false);
+        }
     }
 
     public ZLinkRouteMeshTargetClassification ClassifyRouteMeshTarget(

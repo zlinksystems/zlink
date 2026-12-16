@@ -344,6 +344,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
         var items = new ZLinkMeshNodeDescriptor[result.Items.Count];
         for (var index = 0; index < items.Length; index++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var descriptor = result.Items[index];
             var scope = CapacityScope(new(descriptor.MeshName, descriptor.Rid));
             var counts = await _provider
