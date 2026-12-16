@@ -1433,3 +1433,6 @@ thread_local! {
 
 #[cfg(test)]
 mod races;
+
+#[cfg(test)]
+mod allocation_tests;
