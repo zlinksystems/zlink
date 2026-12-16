@@ -7,7 +7,7 @@ import type { ZLinkSpotNodeRuntimeManager } from '../spots';
 import type { ZLinkStreamRuntimeManager } from '../streams';
 import type { ZLinkLocationRuntimeStopSnapshot } from './location-runtime-owner';
 import { awaitWithAbort, isAbortError } from '../abort';
-import type { RuntimeDisposal } from '../disposal';
+import type { StoreProviderLifetime } from '../locations/store-provider-lifetime';
 
 interface ZLinkRuntimeOwnedStore {
   dispose?(): void | Promise<void>;
@@ -19,7 +19,7 @@ export interface ZLinkRuntimeStartRollbackParts {
   readonly streamRuntime?: ZLinkStreamRuntimeManager;
   readonly spotNodeRuntime?: ZLinkSpotNodeRuntimeManager;
   readonly channelRuntime?: ZLinkChannelRuntimeManager;
-  readonly ownedStores?: ReadonlyMap<ZLinkRuntimeOwnedStore, RuntimeDisposal>;
+  readonly ownedStores?: ReadonlyMap<ZLinkRuntimeOwnedStore, StoreProviderLifetime>;
   readonly shutdownSignal?: AbortSignal;
 }
 
@@ -35,7 +35,7 @@ export interface ZLinkRuntimeStopParts {
     drainActorJoinSources?(): Promise<void>;
     dispose(): Promise<void>;
   };
-  readonly ownedStores?: ReadonlyMap<ZLinkRuntimeOwnedStore, RuntimeDisposal>;
+  readonly ownedStores?: ReadonlyMap<ZLinkRuntimeOwnedStore, StoreProviderLifetime>;
 }
 
 export async function rollbackRuntimeStart(parts: ZLinkRuntimeStartRollbackParts): Promise<void> {
@@ -45,7 +45,7 @@ export async function rollbackRuntimeStart(parts: ZLinkRuntimeStartRollbackParts
   await runShutdownStep(errors, () => parts.channelRuntime?.dispose());
   await runShutdownStep(errors, () => parts.startedLocationRuntime?.stop(parts.shutdownSignal));
   if (errors.length === 0) await runShutdownStep(errors, () => parts.context.dispose());
-  await disposeOwnedStores(parts.ownedStores, errors);
+  await disposeOwnedStores(parts.ownedStores, errors, parts.shutdownSignal);
   if (errors.length === 1) throw errors[0];
   if (errors.length > 1) throw new AggregateError(errors, 'Framework start rollback failed.');
 }
@@ -99,7 +99,7 @@ export async function stopRuntimeParts(parts: ZLinkRuntimeStopParts): Promise<vo
   );
   if (errors.every(isShutdownAbort))
     await runShutdownStep(errors, () => state.dispose(), 'transport_cleanup.execution_state');
-  await disposeOwnedStores(parts.ownedStores, errors, 'owner_cleanup.store');
+  await disposeOwnedStores(parts.ownedStores, errors, parts.shutdownSignal, 'owner_cleanup.store');
   const failures = errors.filter((error) => !isShutdownAbort(error));
   for (const failure of failures) {
     state.errorSink.reportRuntimeTaskException('framework shutdown', failure);
@@ -111,12 +111,13 @@ export async function stopRuntimeParts(parts: ZLinkRuntimeStopParts): Promise<vo
 }
 
 async function disposeOwnedStores(
-  stores: ReadonlyMap<ZLinkRuntimeOwnedStore, RuntimeDisposal> | undefined,
+  stores: ReadonlyMap<ZLinkRuntimeOwnedStore, StoreProviderLifetime> | undefined,
   errors: unknown[],
+  signal?: AbortSignal,
   stage?: string
 ): Promise<void> {
-  for (const [store, disposal] of stores ?? []) {
-    await runShutdownStep(errors, () => disposal.run(async () => store.dispose?.()), stage);
+  for (const lifetime of stores?.values() ?? []) {
+    await runShutdownStep(errors, () => lifetime.dispose(signal), stage);
   }
 }
 

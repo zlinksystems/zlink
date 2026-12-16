@@ -1,3 +1,4 @@
+import type { StoreProviderLifetime } from './store-provider-lifetime';
 import {
   canonicalAuthorityCapacity,
   encodeAuthorityRecord,
@@ -19,7 +20,7 @@ import { requireDisabledCreationPolicy } from './ended-authority-creation-policy
 import { cleanupDiscardedAuthority } from './discarded-authority-cleanup';
 import { sameAuthorityIncarnation, type ZLinkDiscardedAuthorityFence } from './lifecycle-runtime';
 import { validateAuthorityMutation } from './in-memory-authority-store';
-import { macrotaskBoundary } from '../abort';
+import { isAbortError, macrotaskBoundary } from '../abort';
 import type { ZLinkRuntimeMetrics } from '../diagnostics/runtime-metrics';
 import { routingIdsEqual, toBackendRoutingId } from '../routing-id';
 import {
@@ -250,7 +251,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     private readonly nowProvider: () => Date = () => new Date(),
     private readonly metrics?: ZLinkRuntimeMetrics,
     monotonicNowMs: () => number = () => performance.now(),
-    ownerLeaseFencingMarginMs = zlinkRuntimeDefaultLocationOptions.ownerLeaseFencingMarginMs
+    ownerLeaseFencingMarginMs = zlinkRuntimeDefaultLocationOptions.ownerLeaseFencingMarginMs,
+    lifetime?: StoreProviderLifetime
   ) {
     super(nowProvider, monotonicNowMs, ownerLeaseFencingMarginMs);
     // Classify only failures of the opaque SPI, before interpreting its records.
@@ -258,7 +260,9 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       async read(key, signal) {
         let result: ZLinkStoreReadResult;
         try {
-          result = await provider.read(key, signal);
+          result = await (lifetime === undefined
+            ? provider.read(key, signal)
+            : lifetime.invoke(provider.read, [key], signal));
         } catch (error) {
           throw locationStoreProviderFailure(error, signal);
         }
@@ -267,7 +271,9 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       async write(request, signal) {
         let result;
         try {
-          result = await provider.write(request, signal);
+          result = await (lifetime === undefined
+            ? provider.write(request, signal)
+            : lifetime.invoke(provider.write, [request], signal));
         } catch (error) {
           throw locationStoreProviderFailure(error, signal);
         }
@@ -281,7 +287,9 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       },
       async scan(request, signal) {
         try {
-          return await provider.scan(request, signal);
+          return await (lifetime === undefined
+            ? provider.scan(request, signal)
+            : lifetime.invoke(provider.scan, [request], signal));
         } catch (error) {
           throw locationStoreProviderFailure(error, signal);
         }
@@ -5529,6 +5537,7 @@ function throwIfOperationExpired(signal?: AbortSignal, deadlineUnixMs?: bigint):
 // Store SPI §6: preserve caller failures and classify provider failures once.
 function locationStoreProviderFailure(error: unknown, signal?: AbortSignal): unknown {
   if (
+    isAbortError(error) ||
     error instanceof ZLinkFrameworkException ||
     error instanceof TypeError ||
     error instanceof RangeError ||
