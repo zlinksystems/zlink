@@ -755,6 +755,121 @@ void test_router_reply_whole_record_runtime_failure_retains_token ()
     test_context_socket_close_zero_linger (router);
 }
 
+void check_multipart_reply_final_hwm (bool recover_credit_)
+{
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_ctx_set (get_test_context (), ZLINK_CTX_OPT_AUTO_HWM_ENABLE, 0));
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    const uint64_t hwm = 1024;
+    const int sndtimeo = recover_credit_ ? kWaitMilliseconds : 100;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK, zlink_set_option (router, ZLINK_OPT_SNDTIMEO, &sndtimeo, sizeof (sndtimeo)));
+    contract_socket_pair_t pair (dealer, router, 1, 1, true, hwm);
+    TEST_ASSERT_TRUE (pair.cores[0]->acquire_completion_poller (&pair));
+
+    const zlink_completion_id_t request_id =
+      send_public_request (dealer, "multipart-credit-request");
+    const router_part_t request = receive_router_part_now (router);
+    TEST_ASSERT_NOT_EQUAL (0, request.reply_token);
+
+    const std::string payload (512, 'b');
+    zlink_msg_t filler;
+    init_part (&filler, payload.c_str ());
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, zlink_send_rid (router, &request.source_rid, &filler, 1,
+                                                            ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+    assert_part_consumed (&filler);
+
+    zlink_msg_t reply[2];
+    init_part (&reply[0], "prefix");
+    init_part (&reply[1], payload.c_str ());
+    uint64_t in_flight_bytes = 0;
+    pair.application[1]->test_flow_probe (NULL, NULL, NULL, NULL, &in_flight_bytes);
+    const uint64_t prefix_bytes = zlink::pipe_t::test_frame_accounted_bytes (
+      reinterpret_cast<const zlink::msg_t *> (&reply[0]));
+    const uint64_t final_bytes = zlink::pipe_t::test_frame_accounted_bytes (
+      reinterpret_cast<const zlink::msg_t *> (&reply[1]));
+    TEST_ASSERT_TRUE (in_flight_bytes > 0);
+    TEST_ASSERT_TRUE (in_flight_bytes + prefix_bytes <= hwm);
+    TEST_ASSERT_TRUE (in_flight_bytes + prefix_bytes + final_bytes > hwm);
+
+    zlink_submit_result_t result = ZLINK_SUBMIT_INTERNAL_ERROR;
+    int submit_errno = 0;
+    std::chrono::steady_clock::duration elapsed;
+    const auto submit = [&] {
+        const auto started = std::chrono::steady_clock::now ();
+        result = zlink_reply (router, &request.source_rid, request.reply_token, reply, 2);
+        submit_errno = zlink_errno ();
+        elapsed = std::chrono::steady_clock::now () - started;
+    };
+    if (recover_credit_) {
+        std::atomic<bool> finished (false);
+        std::thread sender ([&] {
+            submit ();
+            finished.store (true, std::memory_order_release);
+        });
+        bool waiting = false;
+        while (!finished.load (std::memory_order_acquire)) {
+            pair.application[1]->test_flow_probe (NULL, NULL, NULL, &waiting);
+            if (waiting)
+                break;
+            std::this_thread::yield ();
+        }
+        zlink_msg_t data;
+        size_t count = 0;
+        const zlink_recv_result_t received =
+          zlink_recv (dealer, NULL, &data, 1, &count, ZLINK_RECV_FLAGS_DONTWAIT);
+        const bool filler_received =
+          received == ZLINK_RECV_OK && count == 1 && part_string (&data) == payload;
+        if (received == ZLINK_RECV_OK)
+            zlink_msg_close (&data);
+        sender.join ();
+        TEST_ASSERT_EQUAL_INT (0, submit_errno);
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, result);
+        TEST_ASSERT_TRUE (waiting);
+        TEST_ASSERT_TRUE (filler_received);
+    } else {
+        submit ();
+        TEST_ASSERT_EQUAL_INT (EAGAIN, submit_errno);
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, result);
+        // The wait passes a whole-millisecond budget to the mailbox.
+        TEST_ASSERT_TRUE (elapsed >= std::chrono::milliseconds (sndtimeo - 1));
+        receive_dealer_data_now (dealer, payload.c_str ());
+    }
+    assert_part_consumed (&reply[0]);
+    assert_part_consumed (&reply[1]);
+
+    if (recover_credit_) {
+        zlink_completion_t completion = receive_completion_now (dealer);
+        TEST_ASSERT_EQUAL_UINT64 (request_id, completion.completion_id);
+        TEST_ASSERT_EQUAL_INT (ZLINK_REQUEST_OK, completion.request_result);
+        TEST_ASSERT_EQUAL_UINT64 (2, completion.reply_part_count);
+        TEST_ASSERT_EQUAL_STRING ("prefix", part_string (&completion.reply_parts[0]).c_str ());
+        TEST_ASSERT_EQUAL_STRING (payload.c_str (),
+                                  part_string (&completion.reply_parts[1]).c_str ());
+        zlink_completion_close (&completion);
+    }
+    zlink_completion_t extra;
+    init_empty_completion (&extra);
+    TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA,
+                           zlink_completion_recv (dealer, &extra, ZLINK_RECV_FLAGS_DONTWAIT));
+    zlink_completion_close (&extra);
+
+    pair.cores[0]->release_completion_poller (&pair);
+    test_context_socket_close_zero_linger (dealer);
+    test_context_socket_close_zero_linger (router);
+}
+
+void test_multipart_reply_waits_for_final_part_credit ()
+{
+    check_multipart_reply_final_hwm (true);
+}
+
+void test_multipart_reply_final_part_credit_times_out ()
+{
+    check_multipart_reply_final_hwm (false);
+}
+
 void test_router_request_receive_survives_source_disconnect ()
 {
     void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
@@ -2805,6 +2920,10 @@ int main ()
         RUN_TEST (test_logical_rid_revoke_returns_checked_out_reply_capacity_once);
     if (should_run_phase3_request_test ("test_router_reply_whole_record_runtime_failure_retains_token"))
         RUN_TEST (test_router_reply_whole_record_runtime_failure_retains_token);
+    if (should_run_phase3_request_test ("test_multipart_reply_waits_for_final_part_credit"))
+        RUN_TEST (test_multipart_reply_waits_for_final_part_credit);
+    if (should_run_phase3_request_test ("test_multipart_reply_final_part_credit_times_out"))
+        RUN_TEST (test_multipart_reply_final_part_credit_times_out);
     if (should_run_phase3_request_test ("test_router_request_receive_survives_source_disconnect"))
         RUN_TEST (test_router_request_receive_survives_source_disconnect);
     if (should_run_phase3_request_test ("test_blocking_request_success_releases_source_after_physical_scope"))
