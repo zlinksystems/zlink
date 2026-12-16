@@ -6,7 +6,6 @@ from contextlib import ExitStack
 import zlink
 
 from perf_multi_common import (
-    STOP_TOKEN,
     apply_multi_socket_options,
     benchmark_run_id,
     configure_multi_tls_client,
@@ -18,7 +17,7 @@ from perf_multi_common import (
     resolve_multi_monitor_hwm_bytes,
     resolve_multi_connect_ready_timeout_ms,
     resolve_multi_send_drain_timeout_ms,
-    send_routed,
+    send_phase_stop,
     stamp_payload,
     submit_routed,
     wait_monitor_event,
@@ -27,16 +26,6 @@ from perf_multi_common import (
 from perf_multi_measurement import (
     PHASE_ACTIVE, SETTLE_SECONDS, Schedule, latency_duration, read_phase_count,
 )
-
-
-async def _send_stop_token(sock, completion_poller, completion_events):
-    await send_routed(
-        sock,
-        STOP_TOKEN,
-        completion_poller=completion_poller,
-        completion_events=completion_events,
-        measurement=False,
-    )
 
 
 async def main(argv=None):
@@ -105,7 +94,7 @@ async def main(argv=None):
                             drain_timeout_ms=resolve_multi_send_drain_timeout_ms(),
                         )
                         for sock in sockets:
-                            await _send_stop_token(sock, completion_poller, completion_events)
+                            send_phase_stop(sock)
                         return active_sends
 
                     active_deadline = time.monotonic() + args.duration

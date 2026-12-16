@@ -5,7 +5,7 @@ from contextlib import ExitStack
 
 import zlink
 from perf_multi_common import (
-    HEADER_SIZE,
+    received_has_stop_token,
     TOPIC,
     LatencySampler,
     apply_multi_socket_options,
@@ -116,12 +116,13 @@ def main(argv=None):
                         now = time.monotonic_ns()
                         if done_at is not None and done_at < drain_end / NS_PER_SECOND and (
                             len(stopped) == len(sockets)
-                            or min(now, drain_end) / NS_PER_SECOND - max(last_payload, done_at) >= 0.05
+                            or (now >= deadline and min(now, drain_end) / NS_PER_SECOND - max(last_payload, done_at) >= 0.05)
                         ):
                             return True
                         if now >= drain_end:
                             return False
-                        ready = safe_poll(poller, events, 10)
+                        until = deadline if now < deadline else drain_end
+                        ready = safe_poll(poller, events, min(100, (until - now) // 1_000_000))
                         for offset in range(ready):
                             index = events.slot(offset)
                             if index >= len(sockets) or not events.revents(offset) & int(zlink.PollEventFlag.POLLIN):
@@ -132,11 +133,16 @@ def main(argv=None):
                                 )
                                 if received is None:
                                     break
-                                observed = time.monotonic_ns()
                                 with received:
+                                    observed = time.monotonic_ns()
                                     if observed >= drain_end:
                                         break
                                     last_payload = observed / NS_PER_SECOND
+                                    if len(received.topic) != len(TOPIC) or received.routing_id is not None:
+                                        continue
+                                    if received_has_stop_token(received):
+                                        stopped.add(index)
+                                        continue
                                     parts = received.parts
                                     if len(parts) != measurement_part_count() or (
                                         len(parts) == 2 and len(parts[1]) != 0
@@ -145,22 +151,15 @@ def main(argv=None):
                                             "invalid measured multipart pubsub payload"
                                         )
                                     data = parts[0].data
-                                    wire_size = len(data)
                                     header = metric_header(
                                         data,
                                         args.msg_size,
                                         run_id,
-                                        marker=wire_size == HEADER_SIZE,
                                     )
                                 if header is None:
                                     continue
-                                header_phase, header_seq, sent_ts_ns = header
-                                if header_seq == 0 and sent_ts_ns == 0:
-                                    if header_phase == phase:
-                                        stopped.add(index)
-                                    continue
-                                if wire_size != args.msg_size:
-                                    continue
+                                header_phase, _, sent_ts_ns = header
+                                observed = time.monotonic_ns()
                                 if schedule is None:
                                     if header_phase == PHASE_ACTIVE and active_receive(
                                         observed, deadline
@@ -175,16 +174,15 @@ def main(argv=None):
                                     continue
                                 if epoch is None:
                                     epoch = sent
-                                if not caught_up:
-                                    reference.add(observed - sent)
-                                elif header_phase == PHASE_LATENCY:
+                                reference.add(observed - sent)
+                                if caught_up and header_phase == PHASE_LATENCY:
                                     samples[index] += 1
                                     latency_sampler.add(observed - sent)
 
                         if schedule is not None and epoch is not None and not caught_up:
                             elapsed = (time.monotonic_ns() - epoch) / NS_PER_SECOND
                             scheduled = schedule.scheduled(elapsed)
-                            caught_up = elapsed <= duration and tracker.observe(
+                            caught_up = tracker.observe(
                                 elapsed, paced, scheduled, schedule.rate
                             )
                             if elapsed >= next_progress:

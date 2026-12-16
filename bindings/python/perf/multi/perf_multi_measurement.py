@@ -106,8 +106,8 @@ class CatchUp:
         return False
 
 
-def metric_header(data, size, run_id, *, marker=False):
-    if len(data) != (HEADER_SIZE if marker else max(size, HEADER_SIZE)):
+def metric_header(data, size, run_id):
+    if len(data) != max(size, HEADER_SIZE):
         return None
     fields = _decode_header_fields(data)
     if fields is None:

@@ -1,3 +1,4 @@
+import errno
 import argparse
 import asyncio
 import os
@@ -708,17 +709,21 @@ def enqueue_received_reply(sender, received):
 
 
 
-def publish_sync(sock, topic, payload, *, measurement=True):
-    op = sock.publish(topic)
-    if measurement and not isinstance(payload, (list, tuple)):
-        op.messages(*measurement_parts(payload))
-    elif isinstance(payload, (list, tuple)):
-        op.messages(*payload)
-    else:
-        op.message(payload)
-    op.submit()
-
-
+def send_phase_stop(sock, topic=None):
+    """Use the C one-way STOP budget for the blocking control message."""
+    zlink_mod = _require_zlink()
+    sock.options.send_timeout_ms = 2000
+    for _ in range(5):
+        try:
+            if topic is None:
+                sock.send().message(STOP_TOKEN).submit_sync()
+            else:
+                sock.publish(topic).message(STOP_TOKEN).submit()
+            return
+        except zlink_mod.SubmitError as exc:
+            if exc.internal_errno not in (errno.EINTR, errno.EAGAIN, errno.EWOULDBLOCK, errno.ETIMEDOUT):
+                raise
+    raise TimeoutError("phase stop submission timed out")
 
 
 def benchmark_endpoint(transport, prefix):
