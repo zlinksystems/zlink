@@ -1409,7 +1409,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     // The state lane schedules at most one cleanup. Only the worker may touch the Store here.
     private void cleanupIsolationInBackground(
-            Set<String> observed, CompletableFuture<Instant> stopDeadline) {
+            Set<String> observed, CompletableFuture<Long> stopDeadline) {
         var keys = List.copyOf(observed);
         // Deleting a marker advances the revision. Re-read each marker after the preceding CAS.
         var work = new ArrayList<Supplier<CompletionStage<Void>>>();
