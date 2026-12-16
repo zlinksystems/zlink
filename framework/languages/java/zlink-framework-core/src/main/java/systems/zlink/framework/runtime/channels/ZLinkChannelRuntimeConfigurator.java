@@ -1,7 +1,6 @@
 package systems.zlink.framework.runtime.channels;
 
 import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.contracts.errors.ZlinkBindException;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendContext;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendDealerSocket;
@@ -13,9 +12,6 @@ import systems.zlink.framework.runtime.internal.transport.ZLinkListenerIdentity;
 
 import java.util.UUID;
 import java.util.function.BiConsumer;
-import java.util.function.Consumer;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 
 final class ZLinkChannelRuntimeConfigurator {
     private final ZLinkChannelBackendAdapter backend;
@@ -80,7 +76,7 @@ final class ZLinkChannelRuntimeConfigurator {
         // bound and therefore visible to ClientServer peers.
         sockets.registerServer(channel.name(), serverRoutingId, router);
         for (String endpoint : channel.serverBinds()) {
-            bindListener(channel.name(), endpoint, router::bind);
+            backend.bindListener(channel.name(), endpoint, router::bind);
         }
         sockets.recordListener(
                 ZLinkListenerKind.CLIENT_SERVER,
@@ -105,7 +101,7 @@ final class ZLinkChannelRuntimeConfigurator {
             applyFanoutPublisherSocketOptions(channel, publisher);
             sockets.registerPublisher(channel.name(), publisherRoutingId, publisher);
             for (String endpoint : channel.publisherBinds()) {
-                bindListener(channel.name(), endpoint, publisher::bind);
+                backend.bindListener(channel.name(), endpoint, publisher::bind);
             }
             if (!channel.publisherBinds().isEmpty()) {
                 sockets.recordListener(
@@ -140,7 +136,7 @@ final class ZLinkChannelRuntimeConfigurator {
         channel.routeConnections().attach(router);
         String channelName = channel.name();
         for (String endpoint : channel.routeBinds()) {
-            bindListener(
+            backend.bindListener(
                     channelName,
                     endpoint,
                     address -> sockets.bindRouteRouter(channelName, address));
@@ -150,27 +146,6 @@ final class ZLinkChannelRuntimeConfigurator {
                 handlers.routeSendHandlers(channel),
                 handlers.routeRequestHandlers(channel));
         startRouteLoop.accept(channel.name(), router);
-    }
-
-    private static void bindListener(String channelName, String endpoint, Consumer<String> bind) {
-        try {
-            bind.accept(endpoint);
-        } catch (ZlinkBindException failure) {
-            Logger.getLogger(ZLinkChannelRuntimeConfigurator.class.getName())
-                    .log(
-                            Level.SEVERE,
-                            "Channel "
-                                    + channelName
-                                    + " could not bind "
-                                    + endpoint
-                                    + " ("
-                                    + failure.getResult()
-                                    + ", native errno="
-                                    + failure.getNativeErrno()
-                                    + ")",
-                            failure);
-            throw failure;
-        }
     }
 
     private static void applyFanoutPublisherSocketOptions(
