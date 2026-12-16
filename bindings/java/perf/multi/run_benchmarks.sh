@@ -264,7 +264,6 @@ if ! [[ "${CLIENTS}" =~ ^[0-9]+$ ]] || [[ "${CLIENTS}" -lt 1 ]]; then
   exit 1
 fi
 
-STREAM_DRAIN_OVERRIDE_MS="${SERVER_SHUTDOWN_TIMEOUT_MS}"
 SERVER_SHUTDOWN_TIMEOUT_MS="${SERVER_SHUTDOWN_TIMEOUT_MS:-5000}"
 
 for numeric_opt in COMMON_IO_THREADS SERVER_IO_THREADS CLIENT_IO_THREADS SEND_HWM RECV_HWM CONNECT_CONCURRENCY; do
@@ -1410,15 +1409,7 @@ patterns=("${run_patterns[@]}")
 
 STREAM_DRAIN_TIMEOUT_MS=""
 if printf '%s\n' "${patterns[@]}" | grep -qx 'STREAM'; then
-  default_stream_drain_ms="$(<"${SCRIPT_DIR}/Zlink.BindingBench.Multi/src/main/resources/stream_drain_timeout_ms.txt")"
-  STREAM_DRAIN_TIMEOUT_MS="${default_stream_drain_ms}"
-  stream_drain_decimal="^0*([0-9]{1,${#default_stream_drain_ms}})$"
-  if [[ "${STREAM_DRAIN_OVERRIDE_MS}" =~ ${stream_drain_decimal} ]]; then
-    stream_drain_override_ms=$(( 10#${BASH_REMATCH[1]} ))
-    if (( stream_drain_override_ms < default_stream_drain_ms )); then
-      STREAM_DRAIN_TIMEOUT_MS="${stream_drain_override_ms}"
-    fi
-  fi
+  STREAM_DRAIN_TIMEOUT_MS="$(<"${SCRIPT_DIR}/Zlink.BindingBench.Multi/src/main/resources/stream_drain_timeout_ms.txt")"
   # Give the server time to observe STOP and exit after its drain deadline.
   STREAM_SERVER_GRACE_MS=$(( STREAM_DRAIN_TIMEOUT_MS + 1000 ))
   if (( 10#${SERVER_SHUTDOWN_TIMEOUT_MS} > STREAM_SERVER_GRACE_MS )); then
