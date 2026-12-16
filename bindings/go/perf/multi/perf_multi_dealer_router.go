@@ -31,16 +31,7 @@ func runMultiDealerRouterServer(cfg multiConfig) {
 	perfcommon.Must(serverCtx.RecalculateAutoHwm())
 	flushControlLine("READY,%s", endpoint)
 
-	serverDone := make(chan struct{})
-	stopSignal := waitForStopAsync()
-	go startMultiRouterRouterEchoServer(router, stopSignal, serverDone)
-	select {
-	case <-serverDone:
-	case <-stopSignal:
-		// The echo loop observes the same control signal and leaves its poller
-		// before the deferred socket/context close runs.
-		<-serverDone
-	}
+	perfcommon.Must(runMultiRelay(router, waitForStopAsync()))
 }
 
 // runMultiDealerRouterClient continuously submits until socket HWM applies

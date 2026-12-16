@@ -127,6 +127,10 @@ func recordMultiReceive(stats *perfcommon.Stats, payload []byte, size int, obser
 		header.MsgSize != uint32(size) || (header.Phase != perfcommon.PhaseWarmup && header.Phase != perfcommon.PhaseLatency) {
 		return false
 	}
+	return recordLatency(stats, header, observed, window, divisor)
+}
+
+func recordLatency(stats *perfcommon.Stats, header perfcommon.MetricHeader, observed int64, window perfcommon.BenchmarkWindow, divisor float64) bool {
 	if header.Phase == perfcommon.PhaseLatency && header.SentTsNs > 0 && observed >= header.SentTsNs &&
 		(divisor == 1 || (header.SentTsNs >= window.ActiveAtNs+settle.Nanoseconds() && header.SentTsNs < window.StopAtNs)) {
 		stats.AddLatencyNs(float64(observed-header.SentTsNs) / divisor)

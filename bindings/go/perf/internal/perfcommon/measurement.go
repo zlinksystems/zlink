@@ -69,10 +69,6 @@ func StampPayload(payload []byte) {
 	StampPayloadPhase(payload, PhaseActive)
 }
 
-func StampProbePayload(payload []byte) {
-	StampPayloadPhase(payload, PhaseWarmup)
-}
-
 func StampCooldownPayload(payload []byte) {
 	StampPayloadPhase(payload, PhaseCooldown)
 }

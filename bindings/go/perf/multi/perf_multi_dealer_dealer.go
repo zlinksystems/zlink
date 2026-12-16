@@ -167,7 +167,7 @@ func runMultiDealerDealerClient(cfg multiConfig, endpoint string) {
 			}
 			return err
 		}
-		sent, err := runMultiSendTurns(len(clients), window, schedule, cfg.pattern, submit, progress, nil, nil)
+		sent, err := runMultiSendTurns(len(clients), window, schedule, cfg.pattern, submit, progress, nil)
 		perfcommon.Must(err)
 		return sent
 	}

@@ -665,27 +665,6 @@ func IsTransient(err error) bool {
 	}
 }
 
-// IsReadyProbeTransient is the ready-probe-only transient set:
-// the ready-probe path allows
-// ENOTCONN/EHOSTUNREACH/ENETUNREACH on the DONTWAIT ready-probe path
-// (in addition to the data-path transients) while the peer is still
-// connecting. It must NOT be used on the data path.
-func IsReadyProbeTransient(err error) bool {
-	if IsTransient(err) {
-		return true
-	}
-	var zerr zlink.ZlinkError
-	if !errors.As(err, &zerr) {
-		return false
-	}
-	switch zerr.InternalErrno() {
-	case int(syscall.ENOTCONN), int(syscall.EHOSTUNREACH), int(syscall.ENETUNREACH):
-		return true
-	default:
-		return false
-	}
-}
-
 // IsStaleRoute identifies a routed destination that disappeared after a
 // receive was admitted. Relay servers drop these replies; retrying them as
 // backpressure would pin the head of the work queue forever.

@@ -167,7 +167,6 @@ func runMultiSendTurns(
 	label string,
 	submit func(int) (zlink.SendSubmission, error),
 	progress func(time.Duration, func() error) error,
-	onSubmitted func(int),
 	hasDrainWork func() bool,
 ) (uint64, error) {
 	coordinator := newMultiSendTurnCoordinator(socketCount)
@@ -179,9 +178,6 @@ func runMultiSendTurns(
 		}
 		blocked := coordinator.count
 		n, err := coordinator.submitRound(window.StopAt, submit)
-		if onSubmitted != nil {
-			onSubmitted(n)
-		}
 		return n > coordinator.count-blocked, err
 	}
 	interleave := func() error {
