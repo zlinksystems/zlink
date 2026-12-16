@@ -131,18 +131,17 @@ struct poller_t::impl
     void add (const std::shared_ptr<poller_item_t> &item_, Add native_add_,
               bool completion_ = false)
     {
+        poller_registration_t entry{item_, {}};
+        if (completion_) {
+            poller_item_registry_t::reader_t reader (registry);
+            entry.completion = claim (*item_, reader.snapshot->socket (item_->socket_handle));
+        }
+        // A failed CAS repeats only publication, never ownership transfer.
         bool replacing = false;
         registry.update ([&] (poller_snapshot_t &next) {
-            poller_registration_t entry{item_, {}};
-            if (item_->source_kind == poll_source_kind_t::socket) {
-                const auto *prior = next.socket (item_->socket_handle);
-                if (completion_)
-                    entry.completion = claim (*item_, prior);
-                replacing = prior != nullptr;
-                if (!replacing)
-                    next.sockets.emplace (item_->socket_handle, item_.get ());
-            }
-            next.entries.emplace (item_.get (), std::move (entry));
+            if (item_->source_kind == poll_source_kind_t::socket)
+                replacing = !next.sockets.emplace (item_->socket_handle, item_.get ()).second;
+            next.entries.emplace (item_.get (), entry);
         });
         const auto result = native_add_ ();
         if (result != ZLINK_CONFIG_OK) {

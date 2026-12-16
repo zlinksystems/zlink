@@ -7,12 +7,15 @@
 
 namespace
 {
+thread_local void (*on_allocation) (std::size_t) = nullptr;
 std::atomic_bool count_allocations{false};
 std::atomic_size_t allocation_count{0};
 }
 
 void *operator new (std::size_t size_)
 {
+    if (on_allocation)
+        on_allocation (size_);
     if (count_allocations.load (std::memory_order_relaxed))
         allocation_count.fetch_add (1, std::memory_order_relaxed);
     if (void *memory = std::malloc (size_ ? size_ : 1))

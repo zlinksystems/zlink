@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "support.hpp"
+#include "allocation_counter.hpp"
+#include <Runtime/Eventing/poller_socket_cache.hpp>
 
 #include <zlink.h>
 
@@ -25,6 +27,24 @@ static std::atomic_bool pause_wait{};
 static std::function<void ()> before_add, after_add, before_destroy, before_wait, after_remove;
 static std::function<void ()> after_size;
 static bool skip_receive = false;
+
+static thread_local int transfers, releases;
+extern "C" void __real__ZN5zlink6detail18completion_owner_t18transfer_to_publicEPKv (
+  zlink::detail::completion_owner_t *, const void *);
+extern "C" void __wrap__ZN5zlink6detail18completion_owner_t18transfer_to_publicEPKv (
+  zlink::detail::completion_owner_t *owner, const void *key)
+{
+    ++transfers;
+    __real__ZN5zlink6detail18completion_owner_t18transfer_to_publicEPKv (owner, key);
+}
+extern "C" void __real__ZN5zlink6detail18completion_owner_t14release_publicEPKv (
+  zlink::detail::completion_owner_t *, const void *) noexcept;
+extern "C" void __wrap__ZN5zlink6detail18completion_owner_t14release_publicEPKv (
+  zlink::detail::completion_owner_t *owner, const void *key) noexcept
+{
+    ++releases;
+    __real__ZN5zlink6detail18completion_owner_t14release_publicEPKv (owner, key);
+}
 
 extern "C" zlink_config_result_t __real_zlink_poller_remove (void *, void *);
 extern "C" zlink_config_result_t __wrap_zlink_poller_remove (void *poller, void *socket)
@@ -190,6 +210,52 @@ void test_double_close ()
     poller.close ();
     before_destroy = {};
     CHECK (!poller.valid () && destroys == before + 1);
+}
+
+void test_claim_on_registry_retry (bool modify)
+{
+    zlink::context_t context;
+    zlink::dealer_socket_t socket (context);
+    zlink::poller_t poller, other;
+    int fd[2];
+    CHECK (pipe (fd) == 0);
+    if (modify)
+        poller.add (socket, zlink::poll_event_flag_t::pollin, 1);
+
+    // update has loaded the expected pointer when it allocates its copy.
+    // Publish another registration now to force the first CAS to fail.
+    static thread_local std::function<void ()> interfere;
+    int copies = 0;
+    interfere = [&] {
+        if (++copies == 1)
+            poller.add_fd (fd[0], zlink::poll_event_flag_t::pollin, 2);
+    };
+    transfers = releases = 0;
+    on_allocation = [] (std::size_t bytes) {
+        if (bytes == sizeof (zlink::poller_snapshot_t))
+            interfere ();
+    };
+    const auto completion = zlink::poll_event_flag_t::pollcompletion;
+    if (modify)
+        poller.modify (socket, completion);
+    else
+        poller.add (socket, completion, 1);
+    std::printf ("%s copies=%d transfers=%d releases=%d\n", modify ? "modify" : "add",
+                 copies, transfers, releases);
+    CHECK (copies == 3 && poller.size () == 2);
+    CHECK (transfers == 1 && releases == 0);
+    CHECK (has_config_result ([&] { other.add (socket, completion, 3); },
+                              zlink::config_result_t::invalid_state));
+    // The rejected claim must not even start a registry update.
+    on_allocation = nullptr;
+    interfere = {};
+    CHECK (copies == 3 && other.size () == 0);
+    CHECK (poller.remove (socket));
+    other.add (socket, completion, 3);
+    CHECK (other.remove (socket));
+    CHECK (poller.remove_fd (fd[0]));
+    close (fd[0]);
+    close (fd[1]);
 }
 
 void test_replaced_registration ()
@@ -843,6 +909,10 @@ int main (int argc_, char **argv_)
         test_close_before_native_call (true);
     if (argc_ == 1 || std::strcmp (argv_[1], "close") == 0)
         test_double_close ();
+    if (argc_ == 1 || std::strcmp (argv_[1], "retry-add") == 0)
+        test_claim_on_registry_retry (false);
+    if (argc_ == 1 || std::strcmp (argv_[1], "retry-modify") == 0)
+        test_claim_on_registry_retry (true);
     if (argc_ == 1 || std::strcmp (argv_[1], "replace") == 0)
         test_replaced_registration ();
     if (argc_ == 1 || std::strcmp (argv_[1], "publish") == 0)

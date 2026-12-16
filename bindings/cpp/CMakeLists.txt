@@ -608,7 +608,11 @@ if(ZLINK_CPP_BUILD_TESTS)
       "LINKER:--wrap=zlink_ctx_term")
     add_cpp_contract_test(test_cpp_contract_poller_core_results
       "tests/contract/test_cpp_contract_poller_core_results.cpp")
+    target_include_directories(test_cpp_contract_poller_core_results PRIVATE
+      ${CMAKE_CURRENT_LIST_DIR}/src)
     target_link_options(test_cpp_contract_poller_core_results PRIVATE
+      "LINKER:--wrap=_ZN5zlink6detail18completion_owner_t18transfer_to_publicEPKv"
+      "LINKER:--wrap=_ZN5zlink6detail18completion_owner_t14release_publicEPKv"
       "LINKER:--wrap=zlink_poller_remove"
       "LINKER:--wrap=zlink_poller_size"
       "LINKER:--wrap=zlink_poller_add_fd"
