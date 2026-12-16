@@ -327,7 +327,7 @@ function createMetricCollector(config) {
     if (acceptDrainCompletions) {
       return sentTsNs >= activeStartNs && sentTsNs <= activeStopNs;
     }
-    return recvTsNs >= activeStartNs && recvTsNs < activeStopNs;
+    return sentTsNs > 0n && sentTsNs >= activeStartNs && recvTsNs < activeStopNs;
   }
 
   return {

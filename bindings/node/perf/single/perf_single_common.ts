@@ -11,7 +11,7 @@ const { MonitorEventType, PollEventFlag, RecvFlags, RecvResult } = zlink;
 const {
   createMetricCollector, createPayload, createRunId,
   integerEnv, MIN_MSG_SIZE, parseSingleBatch, SINGLE_WARMUP_MS, singleSocketTimeoutMs,
-  summarizeMetrics, writeMetricHeaderFields, writeMetricHeaderTiming
+  summarizeMetrics, stampPayload
 } = require('../common/perf_metrics');
 const currentEpochNs: () => bigint = require('../common/perf_metrics').currentEpochNs;
 const { benchmarkEndpoint } = require('../common/perf_endpoint');
@@ -116,33 +116,33 @@ async function connectSockets(
   binder.bind(endpoint);
   const monitors: ReturnType<MeasurementSocket['monitorOpen']>[] = [];
   const poller = zlink.createPoller();
-  const events = zlink.createPollEvents(2 + routingSockets.length);
+  const events = zlink.createPollEvents(2);
   try {
-    for (const [slot, socket] of [binder, connector].entries()) {
-      const monitor = socket.monitorOpen([MonitorEventType.ConnectionReady]);
-      monitors.push(monitor);
-      poller.add(monitor, [PollEventFlag.PollIn], slot);
-    }
-    // As in the C monitor helper, polling the ROUTER sockets also services
-    // their commands while the ready decision still comes from the monitors.
-    for (const [index, socket] of routingSockets.entries()) {
-      poller.add(socket, [PollEventFlag.PollIn], monitors.length + index);
+    const endpoints = [binder, connector];
+    for (const socket of endpoints) {
+      monitors.push(socket.monitorOpen([MonitorEventType.ConnectionReady]));
     }
     connector.connect(binder.options.lastEndpoint);
     const timeoutMs = integerEnv('PERF_CONNECT_READY_TIMEOUT_MS', 1000);
-    const deadline = currentEpochNs() + BigInt(timeoutMs) * NS_PER_MS;
-    let pending = monitors.length;
-    while (pending > 0) {
-      const remaining = deadline - currentEpochNs();
-      if (remaining <= 0n) throw new Error(`connection ready timeout after ${timeoutMs}ms`);
-      const count = poller.wait(events, Number((remaining + NS_PER_MS - 1n) / NS_PER_MS));
-      for (let i = 0; i < count; i += 1) {
-        const monitor = monitors[events.slot(i)];
-        if (monitor?.recv(RecvFlags.DontWait)?.event === MonitorEventType.ConnectionReady) {
-          poller.remove(monitor);
-          pending -= 1;
+    for (const [slot, monitor] of monitors.entries()) {
+      const socket = endpoints[slot];
+      const activity = routingSockets.includes(socket);
+      poller.add(monitor, [PollEventFlag.PollIn], 0);
+      if (activity) poller.add(socket, [PollEventFlag.PollIn], 1);
+      const deadline = currentEpochNs() + BigInt(timeoutMs) * NS_PER_MS;
+      let ready = false;
+      while (!ready) {
+        const remaining = deadline - currentEpochNs();
+        if (remaining <= 0n) throw new Error(`connection ready timeout after ${timeoutMs}ms`);
+        const count = poller.wait(events, Math.max(1, Number(remaining / NS_PER_MS)));
+        for (let i = 0; i < count; i += 1) {
+          if (events.slot(i) === 0) {
+            ready = monitor.recv(RecvFlags.DontWait)?.event === MonitorEventType.ConnectionReady;
+          }
         }
       }
+      poller.remove(monitor);
+      if (activity) poller.remove(socket);
     }
   } finally {
     poller.close();
@@ -176,24 +176,21 @@ async function withBatchReceiver<T>(
   const finishTimeout = pubsub
     ? singleSocketTimeoutMs('PERF_SINGLE_PUBSUB_RCVTIMEO_MS', recvTimeout) : recvTimeout;
   const finishBudgetNs = BigInt(finishTimeout) * NS_PER_MS;
-  const poller = zlink.createPoller();
-  const events = zlink.createPollEvents(1);
-
   function receiveTimeout(activeDeadline?: bigint): number {
     if (activeDeadline === undefined) return -1;
-    const now = currentEpochNs();
-    if (now < activeDeadline) return -1;
-    const remaining = activeDeadline + finishBudgetNs - now;
-    return remaining <= 0n ? 0 : Number((remaining + NS_PER_MS - 1n) / NS_PER_MS);
+    const remaining = activeDeadline + finishBudgetNs - currentEpochNs();
+    return remaining <= 0n ? 0 : Number(remaining / NS_PER_MS);
   }
 
   function receiveBlocking(index: number, timeout: number): void {
     if (timeout !== 0) {
-      if (timeout !== -1) receiver.options.recvTimeout = timeout;
+      if (timeout > 0) receiver.options.recvTimeout = timeout;
       try {
         if (receive(RecvFlags.None)) return;
       } catch (error) {
         if (!(error instanceof zlink.RecvError && error.result === RecvResult.NoData)) throw error;
+      } finally {
+        if (timeout > 0) receiver.options.recvTimeout = -1;
       }
     }
     throw new Error(`receive timed out at batch message ${index + 1}`);
@@ -205,22 +202,15 @@ async function withBatchReceiver<T>(
   }
 
   function receiveBatchFirst(activeDeadline?: bigint): void {
-    do {
-      if (activeDeadline !== undefined && currentEpochNs() >= activeDeadline) {
-        drainThenReceive(0, activeDeadline);
-        return;
-      }
-      poller.wait(events, -1);
-    } while (!receive(RecvFlags.DontWait));
+    // A wait started during active can span the entire finish budget.
+    if (activeDeadline !== undefined && currentEpochNs() >= activeDeadline) {
+      drainThenReceive(0, activeDeadline);
+    } else {
+      receiveBlocking(0, receiveTimeout(activeDeadline));
+    }
   }
 
-  try {
-    poller.add(receiver, [PollEventFlag.PollIn], 0);
-    return await run(receiveBatchFirst, drainThenReceive, receiveTimeout);
-  } finally {
-    poller.close();
-    events.close();
-  }
+  return run(receiveBatchFirst, drainThenReceive, receiveTimeout);
 }
 
 async function runBatchPhases(
@@ -231,14 +221,13 @@ async function runBatchPhases(
 ) {
   const runId = createRunId();
   const payload = createPayload(msgSize);
-  writeMetricHeaderFields(payload, { runId, msgSize, phase: 0 });
+  let phase = 0;
   let seq = 0n;
   let collector: ReturnType<typeof createMetricCollector> | undefined;
   const batch: Batch = {
     size,
     nextPayload() {
-      seq += 1n;
-      writeMetricHeaderTiming(payload, seq, currentEpochNs());
+      stampPayload(payload, { runId, msgSize, phase, seq: ++seq });
       return payload;
     },
     record(parts) {
@@ -257,7 +246,7 @@ async function runBatchPhases(
     }
   }
   await runUntil(currentEpochNs() + BigInt(SINGLE_WARMUP_MS) * NS_PER_MS);
-  writeMetricHeaderFields(payload, { runId, msgSize, phase: 1 });
+  phase = 1;
   const activeStartNs = currentEpochNs();
   const activeStopNs = activeStartNs + BigInt(Math.round(options.duration * 1_000_000_000));
   collector = createMetricCollector({ runId, msgSize, activeStartNs, activeStopNs });
