@@ -913,6 +913,10 @@ test('direct host stop uses one existing default deadline for a pending provider
   const error = await observedStop;
   assert.equal(error?.name, 'ZLinkOwnerCleanupError');
   assert.ok(error.cause instanceof StoreHandoffError);
+  assert.deepEqual(host.status.terminationResult, {
+    outcome: framework.ZLinkFrameworkTerminationOutcome.ForceStopped,
+    reason: framework.ZLinkFrameworkTerminationReason.TeardownFailed
+  });
   assert.equal(cleanupSignal.aborted, true);
   assert.equal(host.isStarted, false);
   assert.equal(host.status.deadline, undefined);

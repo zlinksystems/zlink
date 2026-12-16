@@ -1345,7 +1345,7 @@ export class ZLinkFrameworkRuntimeHost
             ? ZLinkFrameworkTerminationReason.DeadlineExceeded
             : ZLinkFrameworkTerminationReason.TeardownFailed;
         }
-        if ([...this.ownedStores.values()].some((store) => store.handedOff)) {
+        if (this.hasStoreHandoff()) {
           reason = ZLinkFrameworkTerminationReason.TeardownFailed;
         } else if (shutdownSignal.aborted || isWallClockDeadlineExpired(deadlineAtMs)) {
           reason = ZLinkFrameworkTerminationReason.DeadlineExceeded;
@@ -1808,12 +1808,12 @@ export class ZLinkFrameworkRuntimeHost
       await this.shutdownOperation;
     } else {
       this.setRuntimeState(ZLinkFrameworkRuntimeState.Draining);
-      await this.teardownRuntime();
+      await this.teardownRuntime(true);
     }
     this.setRuntimeState(ZLinkFrameworkRuntimeState.Stopped);
   }
 
-  private teardownRuntime(): Promise<void> {
+  private teardownRuntime(directStop = false): Promise<void> {
     return this.teardown.run(async () => {
       this.requests.close(
         new ZLinkFrameworkException(ZLinkFrameworkErrorKind.ShuttingDown, 'Host stopped.')
@@ -1823,9 +1823,19 @@ export class ZLinkFrameworkRuntimeHost
           this.runLifecycle(() => this.stopCore())
         );
       } finally {
+        if (directStop && this.shutdownOperation === undefined && this.hasStoreHandoff()) {
+          this.completeTermination({
+            outcome: ZLinkFrameworkTerminationOutcome.ForceStopped,
+            reason: ZLinkFrameworkTerminationReason.TeardownFailed
+          });
+        }
         retireTelemetryLease(this.telemetryLease);
       }
     });
+  }
+
+  private hasStoreHandoff(): boolean {
+    return [...this.ownedStores.values()].some((store) => store.handedOff);
   }
 
   runtimeMetricMeshSnapshots(): readonly ZLinkRuntimeMetricMeshSnapshot[] {
