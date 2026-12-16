@@ -68,18 +68,15 @@ mesh_node_host_service_t::create_actor (bool exclusive,
     std::set<unavailable_target_t> unavailable_targets;
     const auto complete_existing =
       [&] (const authority_snapshot_t &current) -> std::optional<result_t<actor_create_result_t>> {
+        const auto payload = read_actor_authority_payload (current.payload, actor_id.value ());
         if (current.allocation.stable_type != stable_type)
             return result_t<actor_create_result_t>::failure (framework_error_kind_t::type_mismatch,
                                                              "Actor stable type does not match");
+        if (payload.state != actor_authority_state_t::ready)
+            return std::nullopt;
         if (exclusive)
             return result_t<actor_create_result_t>::failure (framework_error_kind_t::already_exists,
                                                              "Actor already exists");
-        const auto payload = decode_direct_actor_authority_payload (current.payload);
-        if (!payload)
-            return result_t<actor_create_result_t>::failure (framework_error_kind_t::unavailable,
-                                                             "Actor authority is unavailable");
-        if (payload->state != actor_authority_state_t::ready)
-            return std::nullopt;
         return result_t<actor_create_result_t>::success (
           actor_create_existing_t{::zlink::framework::detail::actor_ref_access_t::make (
             current.allocation.target.node_rid, current.allocation.stable_type,
@@ -151,7 +148,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
     std::string request_content_type;
     if (request) {
         request_body = detail::message_to_raw (*request, *_serializers).to_bytes ();
-        if (!request->_packet_name.empty ())
+        if (request->typed ())
             request_content_type = _serializers->content_type (request->_type);
     }
     auto request_bytes = encode_creation_intent (request_content_type, std::move (request_body));

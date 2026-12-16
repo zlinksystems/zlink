@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { AsyncLocalStorage } = require('node:async_hooks');
 const test = require('node:test');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
@@ -11,18 +12,19 @@ const {
 const telemetry = require('./helpers/telemetry-log-capture');
 const deferred = require('./helpers/deferred.cjs');
 const { setTimeout: delay } = require('node:timers/promises');
-const {
-  SERVICE_WIRE_COMMAND_OFFSET
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-binary-primitives');
+const { decodeHeader } = require('./helpers/route-mesh-wire');
 const {
   decodeActorAuthorityPayload
 } = require('../../packages/framework/dist/runtime/actors/actor-authority-payload-codec');
+const {
+  encodeAuthorityKey
+} = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 
 const mesh = 'remote-destroy';
 const actorId = 'remote-player';
 const authorityKey = { value: 'authority\0actor\0' + actorId };
 
-async function startActors(t) {
+async function startActors(t, beforeCreate) {
   const store = new ZLinkInMemoryProviderLocationStore();
   class Entry {
     constructor(context) {
@@ -32,6 +34,7 @@ async function startActors(t) {
   }
   class Factory {
     async create(context) {
+      if (beforeCreate !== undefined) await beforeCreate(context.actorId);
       return { context };
     }
   }
@@ -106,9 +109,132 @@ async function startActors(t) {
     raw,
     ownerStateful,
     ownerHost: owner.get(nest.ZLINK_FRAMEWORK_RUNTIME),
+    callerStore: caller.get(nest.ZLINK_FRAMEWORK_RUNTIME).locationOwner.locationStore(),
     store
   };
 }
+
+function createWhileAuthorityHeld(t, actors, store, id) {
+  // Destroy also reads authority while its delete is pending.
+  const scope = new AsyncLocalStorage();
+  const reread = deferred();
+  const key = encodeAuthorityKey('actor', id);
+  let reads = 0;
+  const read = store.readAuthority.bind(store);
+  t.mock.method(store, 'readAuthority', async (requested, signal) => {
+    const result = await read(requested, signal);
+    if (requested.value === key.value && scope.getStore() && ++reads === 2) {
+      reread.resolve(result);
+    }
+    return result;
+  });
+  const result = scope.run(true, () => actors.create(id, 'player').inMesh(mesh).submit());
+  const pending = Promise.race([
+    reread.promise,
+    result.then(
+      ({ status }) => assert.fail(`Exclusive Create returned ${status} before rereading authority`),
+      (error) =>
+        assert.fail(
+          `Exclusive Create returned ${ZLinkFrameworkErrorKind[error.kind] ?? error.message} before rereading authority`
+        )
+    )
+  ]);
+  return { result, pending };
+}
+
+test(
+  'Exclusive Create waits for Closing and creates a newer generation',
+  { timeout: 15000 },
+  async (t) => {
+    const { actors, ref, callerStore, store } = await startActors(t);
+    await assert.rejects(actors.create(actorId, 'player').inMesh(mesh).submit(), {
+      kind: ZLinkFrameworkErrorKind.AlreadyExists
+    });
+    const deletion = deferred();
+    const release = deferred();
+    const write = store.write.bind(store);
+    t.mock.method(store, 'write', async (request, signal) => {
+      if (
+        request.mutations.some(
+          ({ kind, key }) => kind === 'delete' && key.value === authorityKey.value
+        )
+      ) {
+        deletion.resolve();
+        await release.promise;
+      }
+      return write(request, signal);
+    });
+    const destroy = actors.destroy(ref, AbortSignal.timeout(5000));
+    let exclusive;
+    try {
+      await Promise.race([
+        deletion.promise,
+        destroy.then(() => assert.fail('Destroy completed before the authority delete gate'))
+      ]);
+      const authority = await store.read(authorityKey);
+      assert.equal(authority.kind, 'found');
+      const record = JSON.parse(Buffer.from(authority.value.bytes).toString('utf8'));
+      assert.equal(record.objectGeneration, String(ref.objectGeneration));
+      assert.equal(
+        decodeActorAuthorityPayload(Buffer.from(record.payload, 'base64')).state,
+        'closing'
+      );
+      exclusive = createWhileAuthorityHeld(t, actors, callerStore, actorId);
+      const observed = await exclusive.pending;
+      assert.equal(observed.objectGeneration, ref.objectGeneration);
+      assert.equal(decodeActorAuthorityPayload(observed.payload).state, 'closing');
+      release.resolve();
+      assert.equal(await destroy, true);
+      const replacement = await exclusive.result;
+      assert.equal(replacement.status, 'created');
+      assert.ok(replacement.actor.objectGeneration > ref.objectGeneration);
+      assert.equal(
+        (await actors.find(actorId))?.objectGeneration,
+        replacement.actor.objectGeneration
+      );
+    } finally {
+      release.resolve();
+      await Promise.allSettled([destroy, exclusive?.result]);
+    }
+  }
+);
+
+test(
+  'Exclusive Create waits for Creating and reports AlreadyExists after Ready',
+  { timeout: 15000 },
+  async (t) => {
+    const id = 'creating-player';
+    const enteredFactory = deferred();
+    const release = deferred();
+    let factoryCalls = 0;
+    const { actors, callerStore } = await startActors(t, async (requestedId) => {
+      if (requestedId !== id) return;
+      factoryCalls++;
+      enteredFactory.resolve();
+      await release.promise;
+    });
+    const winner = actors.create(id, 'player').inMesh(mesh).submit();
+    let exclusive;
+    try {
+      await Promise.race([
+        enteredFactory.promise,
+        winner.then(() => assert.fail('Create completed before the factory gate'))
+      ]);
+      exclusive = createWhileAuthorityHeld(t, actors, callerStore, id);
+      const observed = await exclusive.pending;
+      assert.equal(decodeActorAuthorityPayload(observed.payload).state, 'creating');
+      release.resolve();
+      const created = await winner;
+      assert.equal(created.status, 'created');
+      await assert.rejects(exclusive.result, { kind: ZLinkFrameworkErrorKind.AlreadyExists });
+      assert.equal(factoryCalls, 1);
+      assert.equal((await actors.find(id))?.objectGeneration, created.actor.objectGeneration);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([winner, exclusive?.result]);
+    }
+  }
+);
 
 test('remote destroy without admitted owner is Unavailable', { timeout: 15000 }, async (t) => {
   const { actors, ref, raw, ownerStateful, store } = await startActors(t);
@@ -131,7 +257,7 @@ test('remote destroy without admitted owner is Unavailable', { timeout: 15000 },
   assert.equal(
     submit.mock.calls.filter(
       ({ arguments: [, parts] }) =>
-        parts[0][SERVICE_WIRE_COMMAND_OFFSET] === M6bServiceWireCommand.actorDestroy
+        decodeHeader(parts[0]).command === M6bServiceWireCommand.actorDestroy
     ).length,
     0
   );

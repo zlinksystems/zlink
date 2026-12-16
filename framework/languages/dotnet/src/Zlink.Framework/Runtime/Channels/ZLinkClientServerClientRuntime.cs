@@ -3,6 +3,7 @@ using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Channels;
 
@@ -24,7 +25,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     private readonly List<(Task Task, Connection? Connection)> _retired = [];
     private ZLinkWeightedSelectionPlan<ReadyTarget, string>? _readySelectionPlan;
     private long _readySelectionPlanBuildCount;
-    private int _pendingRequests;
     private bool IsDisposing => Volatile.Read(ref _disposeTask) is not null;
     private IDisposable? _manualConnectionAttachment;
     private Task? _disposeTask;
@@ -244,8 +244,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         ZLinkRequestAdmission? requestAdmission = null
     )
     {
-        Interlocked.Increment(ref _pendingRequests);
-        SignalStateChanged();
         try
         {
             return await _requestDeadlines
@@ -272,11 +270,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 $"ClientServer channel '{_channelName}' request timed out.",
                 innerException: error
             );
-        }
-        finally
-        {
-            Interlocked.Decrement(ref _pendingRequests);
-            SignalStateChanged();
         }
     }
 
@@ -366,8 +359,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             );
         }
     }
-
-    internal int PendingRequestCount => Volatile.Read(ref _pendingRequests);
 
     internal long ReadySelectionPlanBuildCount => RunState(() => _readySelectionPlanBuildCount);
 
@@ -1385,16 +1376,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 )
                     return false;
                 if (
-                    ZLinkClientServerControlProtocol.TryDecodeReject(reply, out _)
-                    || !ZLinkClientServerControlProtocol.TryDecodeAdmission(
-                        reply,
-                        out var admission
-                    )
-                    || admission is null
+                    !ZLinkClientServerControlProtocol.TryDecodeRecord(reply, out var record)
+                    || ZLinkClientServerControlProtocol.ReadAdmission(record?.Admit?.Admission)
+                        is not { } admission
                     || !StringComparer.Ordinal.Equals(admission.ChannelName, _channelName)
-                    || admission.LifecycleGeneration == 0
-                    || admission.Weight is < 0 or > ZLinkSocketConfig.MaximumPeerWeight
-                    || admission.NormalizedEffectiveMaxMessageBytes == 0
                     || admission.NormalizedEffectiveMaxMessageBytes
                         > _normalizedEffectiveMaxMessageBytes
                     || expected is not null
@@ -1527,43 +1512,41 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                         );
                         _liveness?.RecordReceived(_time.GetTimestamp());
                         if (
-                            ZLinkClientServerControlProtocol.TryDecodeLivenessProbe(
+                            ZLinkClientServerControlProtocol.TryDecodeRecord(
                                 received.Parts,
-                                out var probeId
+                                out var control
                             )
                         )
                         {
-                            Interlocked.Increment(ref _receivedLivenessProbeCount);
-                            var ack = ZLinkClientServerControlProtocol.EncodeLivenessAck(probeId);
-                            if (received.ReplyToken is not null)
-                                ReplyOwned(received, ack);
-                            else
-                                StartControlAck(ack);
-                            continue;
+                            switch (control!.CommandCase)
+                            {
+                                case Pb.ServiceRecord.CommandOneofCase.LivenessProbe:
+                                    Interlocked.Increment(ref _receivedLivenessProbeCount);
+                                    var ack = ZLinkClientServerControlProtocol.EncodeLivenessAck(
+                                        control.LivenessProbe.ProbeId
+                                    );
+                                    if (received.ReplyToken is not null)
+                                        ReplyOwned(received, ack);
+                                    else
+                                        StartControlAck(ack);
+                                    continue;
+                                case Pb.ServiceRecord.CommandOneofCase.Update:
+                                    if (
+                                        ZLinkClientServerControlProtocol.ReadAdmission(
+                                            control.Update.Admission
+                                        )
+                                        is not { } update
+                                    )
+                                        break;
+                                    ApplyUpdate(update);
+                                    continue;
+                                case Pb.ServiceRecord.CommandOneofCase.LivenessAck:
+                                    AcceptLivenessAck(control.LivenessAck.ProbeId);
+                                    continue;
+                            }
                         }
-                        if (
-                            ZLinkClientServerControlProtocol.TryDecodeUpdate(
-                                received.Parts,
-                                out var update
-                            ) && update is not null
-                        )
-                        {
-                            ApplyUpdate(update);
-                            continue;
-                        }
-                        if (
-                            ZLinkClientServerControlProtocol.TryDecodeLivenessAck(
-                                received.Parts,
-                                out var ackId
-                            )
-                        )
-                        {
-                            AcceptLivenessAck(ackId);
-                            continue;
-                        }
-                        var restartReason = ZLinkClientServerControlProtocol.IsControl(
-                            received.Parts
-                        )
+                        var restartReason = control
+                            is { CommandCase: not Pb.ServiceRecord.CommandOneofCase.None }
                             ? "protocol:pushed-control"
                             : "protocol:unsolicited-application";
                         // Release the native receive parts before restarting the
@@ -1679,8 +1662,11 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             }
             try
             {
-                if (ZLinkClientServerControlProtocol.TryDecodeLivenessAck(reply, out var ackId))
-                    AcceptLivenessAck(ackId, physicalGeneration);
+                if (
+                    ZLinkClientServerControlProtocol.TryDecodeRecord(reply, out var record)
+                    && record?.LivenessAck is { } ack
+                )
+                    AcceptLivenessAck(ack.ProbeId, physicalGeneration);
             }
             finally
             {

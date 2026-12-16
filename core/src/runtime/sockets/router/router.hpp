@@ -140,7 +140,7 @@ class router_t : public routing_socket_base_t
   protected:
     //  Rollback any message parts that were sent but not yet flushed.
     int xrollback () ZLINK_OVERRIDE;
-    bool xsend_writable_target_ready (
+    uint64_t xsend_writable_target_room (
       const zlink_routing_id_t *target_rid_or_null_) ZLINK_OVERRIDE;
     bool xsend_writable_target_known (
       const zlink_routing_id_t *target_rid_or_null_) ZLINK_OVERRIDE;

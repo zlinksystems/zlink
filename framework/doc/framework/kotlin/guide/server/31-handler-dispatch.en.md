@@ -191,6 +191,9 @@ grow.
 The Framework uses its built-in Protobuf codec for generated Protobuf message types.
 Register MessagePack and custom serializers in the host configuration.
 
+The Protobuf codec matches generated types that implement `com.google.protobuf.MessageLite`.
+The Kotlin Framework uses the Java Framework's built-in Protobuf codec as is.
+
 Use DTOs that the selected serializer can encode and decode.
 
 ### 3.2 When You Need Another Format

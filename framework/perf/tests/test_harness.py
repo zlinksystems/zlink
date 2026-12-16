@@ -33,7 +33,7 @@ from runner import (
     role_executables,
     run_exit_code,
 )
-from scenarios import BY_NAME, ROLE_KINDS, SCENARIOS, expand
+from scenarios import BY_NAME, ROLE_KINDS, SCENARIOS, expand, owner_files, values
 from store import RunStore
 
 
@@ -240,10 +240,15 @@ def histogram(samples, overflow=0):
 
 class HarnessTests(unittest.TestCase):
     def test_binding_comparison_requires_matching_conditions_and_records_both_rates(self):
-        binding = {"transport": "STREAM", "language": "node", "mode": "request", "payloadSize": 1024,
+        binding = {"transport": "DEALER-ROUTER", "language": "node", "mode": "request", "payloadSize": 1024,
                    "concurrency": 8, "warmupSeconds": 2.0, "durationSeconds": 5.0,
                    "completionBoundary": "typed-echo", "unit": "operations/s", "operationsPerSecond": 1000.0,
-                   "provenance": {"command": "binding benchmark", "sourceFile": "binding.log", "artifactSha256": "a" * 64}}
+                   "sourceSendHwmBytes": 65536, "targetSendHwmBytes": 65536,
+                   "sourceAppliedHwmBytes": 1048576, "targetAppliedHwmBytes": 1048576,
+                   "provenance": {"command": "binding benchmark", **{
+                       role: {"sourceFile": f"{role}.json", "artifactSha256": "a" * 64,
+                              "loadedCoreSha256": "b" * 64, "loadedBindingSha256": "c" * 64}
+                       for role in ("source", "target")}}}
         workload = {"payloadSize": 1024, "logicalStreams": 8, "warmupSeconds": 2.0, "durationSeconds": 5.0}
         with tempfile.TemporaryDirectory() as folder:
             cell = Path(folder)
@@ -271,10 +276,12 @@ class HarnessTests(unittest.TestCase):
         config = {"language": "node", "runId": "r", "cellId": "c", "configHash": "h",
                   "scenario": "stream-clientserver-comparison", "workload": {"payloadSize": 1024},
                   "topology": "clientserver"}
-        binding = {"observation": {"transport": "STREAM", "language": "node", "mode": "send",
+        binding = {"observation": {"transport": "DEALER-ROUTER", "language": "node", "mode": "send",
                                    "payloadSize": 1024, "concurrency": 8, "warmupSeconds": 2,
                                    "durationSeconds": 5, "completionBoundary": "send-admission",
                                    "unit": "operations/s", "operationsPerSecond": 1000,
+                                   "sourceSendHwmBytes": 65536, "targetSendHwmBytes": 65536,
+                                   "sourceAppliedHwmBytes": 1048576, "targetAppliedHwmBytes": 1048576,
                                    "provenance": {"command": "binding benchmark", "sourceFile": "binding.log",
                                                   "artifactSha256": "a" * 64}}, "inputSha256": "b" * 64}
 
@@ -283,6 +290,8 @@ class HarnessTests(unittest.TestCase):
                        "messages.timeout": "0", "messages.cancelled": "0", "messages.inflightAtEnd": "0",
                        "errors.byKind": {}, "errors.harness": {}, "errors.language": {},
                        "throughput.messagesPerSec": 0.2, "throughput.megabytesPerSec": 0.2 * 1024 / 1048576}
+            inflight = {"load.inflight.max": "8", "load.inflight.mean": 7.5}
+            metrics.update(inflight)
             for direction in ("request", "send", "reply", "event"):
                 metrics["applicationMessages." + direction] = "1" if direction == "send" else "0"
                 metrics["applicationPayloadBytes." + direction] = "1024" if direction == "send" else "0"
@@ -297,8 +306,10 @@ class HarnessTests(unittest.TestCase):
                                    ["server-channel-0.json"], binding=imported)
             self.assertEqual([call.args[0].name for call in writes.call_args_list],
                              ["result.json", "summary.json"])
-            self.assertEqual(json.loads((root / "result.json").read_text())["bindingComparison"],
-                             result["bindingComparison"])
+            written = json.loads((root / "result.json").read_text())
+            self.assertEqual(written["bindingComparison"], result["bindingComparison"])
+            for key, value in inflight.items():
+                self.assertEqual(written["metrics"][key], value)
             self.assertEqual(json.loads((root / "summary.json").read_text())["bindingComparison"],
                              result["bindingComparison"])
             self.assertEqual((root / "summary.txt").read_text().count("bindingRatio="), 1)
@@ -418,6 +429,20 @@ class HarnessTests(unittest.TestCase):
         for argv in bad:
             with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 options(argv + COMMON)
+
+    def test_actor_preparation_stays_within_one_object_server_activation_limit(self):
+        # §5 and MeshNode §5.1: a source role preparing Actors on one Object Server defaults to 128 at once,
+        # every other scenario keeps 256, and an explicit value always wins.
+        def concurrency(scenario, extra=()):
+            return values(BY_NAME[scenario], options(["single", "--scenario", scenario, *extra, *COMMON]))["connect_concurrency"]
+
+        for scenario in ("actor-no-bind-request-echo", "actor-no-bind-send-send-echo"):
+            with self.subTest(scenario=scenario):
+                self.assertEqual(128, concurrency(scenario))
+        for scenario in ("session-echo-only", "cs-remote-session-actor-echo", "channel-echo-only"):
+            with self.subTest(scenario=scenario):
+                self.assertEqual(256, concurrency(scenario))
+        self.assertEqual(4, concurrency("actor-no-bind-request-echo", ["--connect-concurrency", "4"]))
 
     def test_options_are_judged_by_the_scenario_table_in_both_directions(self):
         # (scenario, option arguments): every consumed option is accepted, every option a scenario does not consume is rejected.
@@ -767,6 +792,7 @@ class HarnessTests(unittest.TestCase):
                 "timeout": 0, "cancelled": 0, "inflightAtEnd": inflight}.items()}
             metrics.update({"connections.requested": "1", "connections.connected": "1", "connections.failed": "0",
                             "errors.byKind": {}, "errors.harness": {}, "errors.language": {},
+                            "load.inflight.max": "2", "load.inflight.mean": 1.5,
                             "throughput.messagesPerSec": (request_count + reply_count) / seconds,
                             "throughput.megabytesPerSec": (request_count + reply_count) * 1024 / seconds / 1048576})
             for direction, count in (("request", request_count), ("reply", reply_count), ("send", 0), ("event", 0)):
@@ -800,6 +826,9 @@ class HarnessTests(unittest.TestCase):
                     self.assertEqual(result["metrics"]["applicationMessages.request"], "100")
                     self.assertEqual(result["metrics"]["applicationMessages.reply"], "100")
                     self.assertEqual(result["histograms"]["latencyMs"]["count"], "100")
+                    self.assertIsNone(result["metrics"]["load.inflight.max"])
+                    self.assertIsNone(result["metrics"]["load.inflight.mean"])
+                    self.assertEqual(result["nullReasons"]["/metrics/load.inflight.mean"]["code"], "MULTIPLE_OWNERS")
                     self.assertIsNone(result["measuredSeconds"])
                     self.assertEqual(result["nullReasons"]["/measuredSeconds"]["code"], "MULTIPLE_OWNERS")
                     self.assertEqual(result["nullReasons"]["/metrics/sourceProbe"]["owner"], "test/source")
@@ -812,6 +841,67 @@ class HarnessTests(unittest.TestCase):
                     saved = json.loads(output.read_text())
                     self.assertTrue(all("lowerBoundMs" in reason for reason in saved["nullReasons"].values()))
 
+    def test_all_scenario_results_keep_source_inflight_metrics(self):
+        for scenario in SCENARIOS:
+            with self.subTest(scenario=scenario.name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                config = {"language": "dotnet", "runId": "r", "cellId": "c", "configHash": "h",
+                          "scenario": scenario.name, "workload": {"payloadSize": 1024},
+                          "topology": None, "subscriberCount": 1}
+                metrics = {"messages." + outcome: "0" for outcome in
+                           ("failed", "timeout", "cancelled", "inflightAtEnd")}
+                metrics.update({"messages.sent": "1", "messages.completed": "1",
+                                "messages.publishedInWindow": "1"})
+                inflight = {"load.inflight.max": "1", "load.inflight.mean": 0.25}
+                metrics.update(inflight)
+                metrics.update({"errors.byKind": {}, "errors.harness": {}, "errors.language": {},
+                                "throughput.messagesPerSec": 0, "throughput.megabytesPerSec": 0,
+                                "connections.requested": "1", "connections.connected": "1",
+                                "connections.failed": "0"})
+                for direction in ("request", "send", "reply", "event"):
+                    metrics["applicationMessages." + direction] = "0"
+                    metrics["applicationPayloadBytes." + direction] = "0"
+                original = {"schemaVersion": 2, **{key: config[key] for key in ("runId", "cellId", "configHash")},
+                            "roleInstance": 0, "resetSeq": "1", "phase": "complete",
+                            "window": {"startTicks": "0", "endTicks": "1000000000", "measuredSeconds": 1},
+                            "metrics": metrics, "histograms": {"latencyMs": histogram({0: 1})},
+                            "nullReasons": {}, "provenance": {"pid": 1}, "clock": {}}
+                clients, servers = [], []
+                if scenario.aggregation == "fanout-sequences":
+                    servers = ["server-publisher-0.json", "server-subscriber-0.json"]
+                    write_json(root / servers[0], {**original, "role": "publisher"})
+                    delivery_latency = ["fanout.deliveryLatency." + suffix for suffix in
+                                        ("meanMs", "p50Ms", "p95Ms", "p99Ms", "maxMs")]
+                    subscriber = {**original, "role": "subscriber",
+                                  "metrics": {**metrics, "fanout.duplicateEvents": "0",
+                                              **dict.fromkeys((*inflight, *delivery_latency))},
+                                  "histograms": {"fanoutDeliveryLatencyMs": None},
+                                  "nullReasons": {}}
+                    for pointer in [*(f"/metrics/{key}" for key in (*inflight, *delivery_latency)),
+                                    "/histograms/fanoutDeliveryLatencyMs"]:
+                        subscriber["nullReasons"][pointer] = {
+                            "code": "NOT_APPLICABLE", "reason": "Test fixture", "lowerBoundMs": None}
+                    write_json(root / servers[1], subscriber)
+                    epoch = {"runId": "r", "cellId": "c", "resetSeq": "1", "phase": "measured"}
+                    ranges = [{"first": "1", "last": "1"}]
+                    write_json(root / "publisher-sequences.json",
+                               {**epoch, "attemptedRanges": ranges, "windowSuccessRanges": ranges})
+                    write_json(root / "subscriber-0-sequences.json",
+                               {**epoch, "subscriberId": 0, "windowRanges": ranges, "duplicateEvents": "0"})
+                elif scenario.driver == "clients":
+                    clients = ["client-0.json"]
+                    write_json(root / clients[0], {**original, "role": "client"})
+                else:
+                    role = next(role for role in scenario.roles if role.source)
+                    servers = [f"server-{role.kind}-{role.instance}.json"]
+                    write_json(root / servers[0], {**original, "role": role.kind, "roleInstance": role.instance})
+                owners = owner_files(scenario, clients, config["subscriberCount"])
+                result = aggregate(root, config, clients, servers, [], owners, scenario.aggregation)
+                self.assertEqual(result["status"], "valid", result["reasons"])
+                written = json.loads((root / "result.json").read_text())
+                for key, value in inflight.items():
+                    self.assertEqual(written["metrics"][key], value)
+
     def test_inflight_at_end_reconciles_without_an_echo_failure(self):
         config = {"language": "dotnet", "runId": "r", "cellId": "c", "configHash": "h", "scenario": "session-echo-only",
                   "workload": {"payloadSize": 1024}, "topology": None}
@@ -819,7 +909,8 @@ class HarnessTests(unittest.TestCase):
             "sent": 5, "completed": 3, "failed": 0, "timeout": 0, "cancelled": 0, "inflightAtEnd": 2}.items()}
         metrics.update({"errors.byKind": {}, "errors.harness": {}, "errors.language": {},
                         "throughput.messagesPerSec": 3, "throughput.megabytesPerSec": 0,
-                        "connections.requested": "1", "connections.connected": "1", "connections.failed": "0"})
+                        "connections.requested": "1", "connections.connected": "1", "connections.failed": "0",
+                        "load.inflight.max": "2", "load.inflight.mean": 1.5})
         for direction in ("request", "send", "reply", "event"):
             metrics["applicationMessages." + direction] = "0"
             metrics["applicationPayloadBytes." + direction] = "0"
@@ -843,7 +934,8 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(result["metrics"]["messages.completed"], "3")
         self.assertEqual(result["metrics"]["messages.inflightAtEnd"], "2")
         self.assertFalse(any(issue["code"] == "EchoOutcomeFailure" for issue in result["reasons"]))
-
+        self.assertEqual(result["metrics"]["load.inflight.max"], "2")
+        self.assertEqual(result["metrics"]["load.inflight.mean"], 1.5)
 
 
 class CoreVersionAgreementTest(unittest.TestCase):
@@ -882,10 +974,10 @@ class FrameworkVersionAgreementTest(unittest.TestCase):
     def test_packages_json_declares_all_supported_framework_versions(self):
         packages = json.loads((Path(__file__).resolve().parents[1] / "schema/packages.json").read_text())
         self.assertEqual(set(packages), {"dotnet", "cpp", "java", "kotlin", "node"})
-        declared = {declared_framework_version(language) for language in packages}
-        self.assertEqual(len(declared), 1)
-        version = declared.pop()
-        self.assertEqual(agreed_framework_version(version, declared_framework_version("dotnet")), version)
+        # README §6.5: one Framework version per language; languages may release patches separately.
+        for language in packages:
+            with self.subTest(language=language):
+                self.assertRegex(declared_framework_version(language), r"^\d+\.\d+\.\d+$")
 
     def test_observed_package_version_mismatch_fails(self):
         with self.assertRaises(RuntimeError):

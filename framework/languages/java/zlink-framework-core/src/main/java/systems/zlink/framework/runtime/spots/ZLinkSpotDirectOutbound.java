@@ -20,6 +20,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationReg
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -114,7 +116,7 @@ final class ZLinkSpotDirectOutbound {
                             spotId,
                             spotGeneration,
                             targetNodeGeneration,
-                            metadata.encode(),
+                            MetadataFrame.getDefaultInstance(),
                             parts);
         } catch (RuntimeException | Error failure) {
             ZLinkFrameworkMultipartView.closeAll(parts);
@@ -193,7 +195,7 @@ final class ZLinkSpotDirectOutbound {
                             spotId,
                             spotGeneration,
                             targetNodeGeneration,
-                            metadata.encode(),
+                            MetadataFrame.getDefaultInstance(),
                             requestParts,
                             operations,
                             operation,
@@ -255,8 +257,7 @@ final class ZLinkSpotDirectOutbound {
                         metadata.values(),
                         captureOutboundFlow());
         CompletionStage<Void> result =
-                spot.publishAsync(
-                        channelName, topic, metadata.encode(), parts, SendFlags.DONT_WAIT);
+                spot.publishAsync(channelName, topic, metadata.frame(), parts, SendFlags.DONT_WAIT);
         result.whenComplete((ignored, failure) -> parts.forEach(Message::close));
         return ZLinkOneWayCalls.adaptOneWay(result);
     }
@@ -318,7 +319,7 @@ final class ZLinkSpotDirectPublishCall implements ZLinkPublishCall, Runnable {
     private final Message payload;
     private final Optional<String> packetName;
     private final String contentType;
-    private final ZLinkApplicationMetadata metadata;
+    private ZLinkApplicationMetadata metadata;
 
     ZLinkSpotDirectPublishCall(
             ZLinkSpotDirectOutbound outbound,
@@ -399,45 +400,16 @@ final class ZLinkSpotDirectPublishCall implements ZLinkPublishCall, Runnable {
         this.metadata = metadata;
     }
 
-    public ZLinkPublishCall packetName(String packetName) {
-        return new ZLinkSpotDirectPublishCall(
-                outbound,
-                spot,
-                channelName,
-                topic,
-                payload,
-                Optional.of(packetName),
-                contentType,
-                metadata,
-                submitGate);
-    }
-
     @Override
     public ZLinkPublishCall metadata(String key, String value) {
-        return new ZLinkSpotDirectPublishCall(
-                outbound,
-                spot,
-                channelName,
-                topic,
-                payload,
-                packetName,
-                contentType,
-                metadata.with(key, value),
-                submitGate);
+        metadata = metadata.with(key, value);
+        return this;
     }
 
     @Override
     public ZLinkPublishCall metadata(Map<String, String> values) {
-        return new ZLinkSpotDirectPublishCall(
-                outbound,
-                spot,
-                channelName,
-                topic,
-                payload,
-                packetName,
-                contentType,
-                metadata.withAll(values),
-                submitGate);
+        metadata = metadata.withAll(values);
+        return this;
     }
 
     @Override

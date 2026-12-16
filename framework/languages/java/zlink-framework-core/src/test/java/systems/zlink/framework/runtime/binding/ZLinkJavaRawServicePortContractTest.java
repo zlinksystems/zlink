@@ -24,6 +24,8 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
+import zlink.framework.service.v1.ServiceWireV1;
+
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -767,7 +769,7 @@ final class ZLinkJavaRawServicePortContractTest {
     })
     void startedLocalCanonicalProducerSurvivesLogicalCancellation(
             boolean cancel, boolean invalidReply) throws Exception {
-        var physical = new java.util.concurrent.CompletableFuture<byte[]>();
+        var physical = new java.util.concurrent.CompletableFuture<ServiceWireV1.ServiceRecord>();
         var calls = new java.util.concurrent.atomic.AtomicInteger();
         var local = RoutingId.from("registry-local-canonical");
         var port = new ZLinkJavaRawServicePort();
@@ -782,14 +784,20 @@ final class ZLinkJavaRawServicePortContractTest {
                         Runnable::run)) {
             node.setRoutingId(local);
             node.setCanonicalRelocationControlHandler(
-                    (source, sequence, command) -> {
-                        calls.incrementAndGet();
-                        return physical;
-                    });
+                    ZLinkJavaRawMeshNodeTesting.prepareHandler(
+                            (source, sequence, command) -> {
+                                calls.incrementAndGet();
+                                return physical;
+                            }));
             var admitted = new java.util.concurrent.CompletableFuture<Void>();
             var caller =
                     node.requestCanonicalRelocationPrepare(
-                                    local, canonicalCommand(40), Duration.ofSeconds(5), admitted, 0)
+                                    local,
+                                    ZLinkJavaRawMeshNodeTesting.record(canonicalCommand(40))
+                                            .getRelocationPrepare(),
+                                    Duration.ofSeconds(5),
+                                    admitted,
+                                    0)
                             .toCompletableFuture();
             admitted.get(2, TimeUnit.SECONDS);
             assertEquals(1, calls.get());
@@ -804,7 +812,8 @@ final class ZLinkJavaRawServicePortContractTest {
                 assertFalse(physical.isDone());
             }
             byte[] reply = invalidReply ? canonicalCommand(40) : canonicalCommand(30);
-            assertTrue(physical.complete(reply));
+            var terminal = ZLinkJavaRawMeshNodeTesting.record(reply);
+            assertTrue(physical.complete(terminal));
             if (cancel) {
                 assertSame(cancellation, caller.handle((value, failure) -> failure).join());
                 assertTrue(caller.isCancelled());
@@ -817,9 +826,9 @@ final class ZLinkJavaRawServicePortContractTest {
                         "canonical relocation prepare reply must be READY or FAILED",
                         failure.getCause().getMessage());
             } else {
-                byte[] decoded = caller.get(2, TimeUnit.SECONDS);
-                assertArrayEquals(reply, decoded);
-                org.junit.jupiter.api.Assertions.assertNotSame(reply, decoded);
+                var decoded = caller.get(2, TimeUnit.SECONDS);
+                assertArrayEquals(reply, decoded.toByteArray());
+                assertSame(terminal, decoded);
             }
             assertFalse(physical.isCancelled());
             assertEquals(1, calls.get());
@@ -828,13 +837,15 @@ final class ZLinkJavaRawServicePortContractTest {
     }
 
     private static byte[] canonicalCommand(int command) throws Exception {
-        var file = ZLinkWireFiles.golden("relocation-control-v1.json");
+        var file = ZLinkWireFiles.golden("relocation-control-v2.json");
         for (var entry :
                 new com.fasterxml.jackson.databind.ObjectMapper()
                         .readTree(java.nio.file.Files.readString(file))
                         .path("canonical")) {
-            if (entry.path("command").asInt() == command)
-                return java.util.HexFormat.of().parseHex(entry.path("hex").asText());
+            byte[] head =
+                    java.util.HexFormat.of().parseHex(entry.path("framesHex").get(0).asText());
+            if (ServiceWireV1.ServiceRecord.parseFrom(head).getCommandCase().getNumber() == command)
+                return head;
         }
         throw new IllegalStateException("canonical relocation command was not found: " + command);
     }

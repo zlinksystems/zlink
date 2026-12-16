@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/stateful_ingress_fixture.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/stream_session_registry.hpp"
 #include <zlink/framework.hpp>
@@ -96,15 +98,24 @@ int close_follows_session_delivery_submission ()
                                                            binding.binding_generation};
         const stream_header_t header (stream_message_kind_t::send, stream_codec_t::raw,
                                       stream_header_flags_t::none, std::nullopt, "push");
-        const auto application = runtime::protocol::encode_application_frame (
-          stream_runtime_t::encode_frame_message (header, zlink::message_t::from ("{}")).value ());
-        auto push = runtime::mesh::service_mailbox_record_t::from_parts (
+        const auto frame =
+          stream_runtime_t::encode_frame_message (header, zlink::message_t::from ("{}"));
+        if (!frame)
+            return 2;
+        const auto application =
+          runtime::protocol::application_payload_t::from_parts ({frame.value ().copy ()});
+        auto queued = runtime::mesh::service_mailbox_record_t::from_parts (
           "bound-session:" + actor.key, runtime::mesh::service_mailbox_domain_t::application,
-          backend::materialize_binding_parts (
-            {runtime::protocol::encode_bound_session_send (send), application.to_bytes ()}),
-          actor_rid.to_bytes (), std::nullopt, 17);
-        if (!push.decode_bound_session_push (push.source_node_generation, false)
-            || !owner->transport ().mailbox ().try_enqueue (std::move (push)))
+          zlink::framework::test::stateful_route_frames (send, application), actor_rid.to_bytes (),
+          std::nullopt, 17);
+        runtime::protocol::service_control_record_t control;
+        if (!runtime::protocol::parse_service_record_head (
+              runtime::protocol::message_bytes (queued.parts ().front ()), control.record)
+            || !control.record.has_bound_session_send ())
+            return 2;
+        queued.service_control =
+          std::make_shared<const runtime::protocol::service_control_record_t> (std::move (control));
+        if (!owner->transport ().mailbox ().try_enqueue (std::move (queued)))
             return 2;
         const auto dispatched =
           owner

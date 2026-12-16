@@ -32,7 +32,7 @@ test('completion table growth rebuilds buckets only when they double', async (t)
     table.complete({
       operationId: { high: 1n, low },
       terminalResult: 0,
-      failureErrno: 0,
+      failureCode: 0,
       operationKind: 1,
       kindData: null,
       parts: []

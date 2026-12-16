@@ -1,5 +1,6 @@
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Locations;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -78,7 +79,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         ZLinkAuthorityRelocation Relocation(ulong attempt) =>
             new(
                 request.AggregateId,
-                Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RelocationPhase.Prepared,
+                Pb.RelocationPhase.Prepared,
                 sourceFence,
                 new(
                     target.Rid.ToHex(),

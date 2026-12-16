@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "utils/precompiled.hpp"
+#include "sockets/stream/stream_unreliable_outbox.hpp"
 #include <stdio.h>
 #include <new>
 #include <stddef.h>
@@ -208,6 +209,12 @@ void zlink::pipe_t::transition_to_inactive_state_unlocked (
   lifecycle_state_t state_)
 {
     zlink_assert (state_ != active);
+    // Either INPROC endpoint closes the shared queue before it can drain any
+    // further slots. Reliable records still follow the normal pipe teardown.
+    if (!_session_pipe) {
+        if (stream_unreliable_outbox_t *outbox = stream_unreliable_outbox ())
+            outbox->close ();
+    }
     _state.store (state_, std::memory_order_release);
 }
 

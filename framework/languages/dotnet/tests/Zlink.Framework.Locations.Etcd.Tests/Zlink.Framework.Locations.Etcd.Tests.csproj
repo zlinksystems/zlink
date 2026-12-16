@@ -24,5 +24,6 @@
     <ItemGroup>
         <Compile Include="../Common/LocationStoreCounterContract.cs" Link="Common/LocationStoreCounterContract.cs"/>
         <Compile Include="../Common/ProviderSpiContract.cs" Link="Common/ProviderSpiContract.cs"/>
+        <Compile Include="../Common/EtcdTestNamespace.cs" Link="Common/EtcdTestNamespace.cs"/>
     </ItemGroup>
 </Project>

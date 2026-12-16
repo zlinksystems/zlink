@@ -13,6 +13,13 @@ const framework = require('../../packages/framework/dist');
 const {
   ReceiveKind
 } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
+const {
+  decodeServiceWireRecord
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const {
+  decodeStatefulHeader
+} = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+const { decodeStreamHeader } = require('../../packages/framework/dist/runtime/streams/protocol');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 function deferred() {
   let resolve;
@@ -361,7 +368,18 @@ test(
         }
         return result;
       });
-      const entry = nodes.entryActivations.get(mesh).spotSerialExecutor;
+      const entryActivation = nodes.entryActivations.get(mesh);
+      const dispatchEntry = entryActivation.dispatchActorPacket.bind(entryActivation);
+      let disconnectQueued = false;
+      t.mock.method(entryActivation, 'dispatchActorPacket', (delivery, ...args) => {
+        const isDisconnect = delivery.actorId === actorId &&
+          decodeStreamHeader(delivery.parts[0].data()).name ===
+            'zlink.framework.actor.session_disconnected';
+        const result = dispatchEntry(delivery, ...args);
+        disconnectQueued ||= isDisconnect;
+        return result;
+      });
+      const entry = entryActivation.spotSerialExecutor;
       const executeEntry = entry.executeActor.bind(entry);
       t.mock.method(entry, 'executeActor', (id, ...args) => {
         const result = executeEntry(id, ...args);
@@ -384,7 +402,7 @@ test(
       );
       await client.close();
       await until(
-        () => directQueued >= 2 && (queued >= 1 || entryQueued >= 1),
+        () => directQueued >= 2 && (queued >= 1 || entryQueued >= 1) && disconnectQueued,
         'send, request and physical disconnect did not enter the previous owner FIFO'
       );
       release.resolve();
@@ -467,10 +485,16 @@ test(
       assert.equal(String(ref.nodeRid), targetRid);
       // Hold the real transport after public route resolution, without replacing
       // the captured message, fence, operation or reply route.
-      const submit = runtime.routeTransport.sendToSpot.bind(runtime.routeTransport);
-      t.mock.method(runtime.routeTransport, 'sendToSpot', async (...args) => {
-        sendEntered.resolve();
-        await releaseSend.promise;
+      const submit = native.runtime.sendApplication.bind(native.runtime);
+      t.mock.method(native.runtime, 'sendApplication', async (...args) => {
+        const { value } = decodeServiceWireRecord(args[1]);
+        if (value.command === 'actorSend') {
+          const record = decodeStatefulHeader(value);
+          if (record.target.actor.actorId === actorId) {
+            sendEntered.resolve();
+            await releaseSend.promise;
+          }
+        }
         return submit(...args);
       });
       const absent = sourceClient.sendToActor(actorId, new Notice('absent')).submit();

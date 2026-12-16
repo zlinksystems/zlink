@@ -1,6 +1,5 @@
 import {
   ZLINK_REMOTE_ACTOR_JOIN_PACKET,
-  ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
   ZLINK_REMOTE_BOUND_SESSION_ERROR_PACKET,
   ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET,
   ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET
@@ -100,17 +99,6 @@ export class ZLinkChannelRuntimeOptionsFactory {
             );
           }
         }
-      ],
-      [
-        ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
-        {
-          handle: async (payload, routeContext) => {
-            await this.options.boundSessionRelay.actorPackets.receiveRemoteActorPacketRelay(
-              payload,
-              routeContext
-            );
-          }
-        }
       ]
     ]);
   }
@@ -121,16 +109,6 @@ export class ZLinkChannelRuntimeOptionsFactory {
         ZLINK_REMOTE_ACTOR_JOIN_PACKET,
         {
           handle: (payload) => this.options.boundSessionRelay.actorJoins.receive(payload)
-        }
-      ],
-      [
-        ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
-        {
-          handle: (payload, routeContext) =>
-            this.options.boundSessionRelay.actorPackets.receiveRemoteActorPacketRelay(
-              payload,
-              routeContext
-            )
         }
       ]
     ]);

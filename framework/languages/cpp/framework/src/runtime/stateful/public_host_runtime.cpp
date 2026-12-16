@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
+#include "runtime/mesh/mesh_record_dispatcher.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/stateful/public_host_runtime_internal.hpp"
 
@@ -11,9 +13,9 @@
 #include "runtime/execution/serial_application_record.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/execution/task_result.hpp"
-#include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/spots/activation_admission.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
@@ -24,9 +26,6 @@
 #include <exception>
 #include <functional>
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_codec_application.hpp>
-#include <service_wire_constants.hpp>
-#include <service_wire_pilot_codec.hpp>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -48,44 +47,51 @@ std::pair<std::uint32_t, std::uint32_t> stateful_failure_pair (stateful::statefu
 {
     switch (failure) {
         case stateful::stateful_error_t::not_found:
-            return {static_cast<std::uint32_t> (protocol::request_terminal_result::notFound),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::none)};
+            return {static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_NOT_FOUND),
+                    static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)};
         case stateful::stateful_error_t::type_mismatch:
-            return {static_cast<std::uint32_t> (protocol::request_terminal_result::conflict),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::actorTypeMismatch)};
+            return {
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_TYPE_MISMATCH)};
         case stateful::stateful_error_t::already_exists:
             return {
-              static_cast<std::uint32_t> (protocol::request_terminal_result::conflict),
-              static_cast<std::uint32_t> (protocol::framework_error_code::actorAlreadyExists)};
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS)};
         case stateful::stateful_error_t::generation_stale:
-            return {
-              static_cast<std::uint32_t> (protocol::request_terminal_result::conflict),
-              static_cast<std::uint32_t> (protocol::framework_error_code::spotGenerationStale)};
+            return {static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT),
+                    static_cast<std::uint32_t> (
+                      protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE)};
         case stateful::stateful_error_t::moving:
-            return {static_cast<std::uint32_t> (protocol::request_terminal_result::conflict),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving)};
+            return {static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT),
+                    static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING)};
         case stateful::stateful_error_t::none:
-            return {static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed)};
+            return {
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED)};
         case stateful::stateful_error_t::unavailable:
             // Unavailable's representative code (error model §5); schema pins it to internalError.
-            return {static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::routeNotConnected)};
+            return {
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)};
         case stateful::stateful_error_t::conflict:
             // Source-local conflicts are InvalidOperation (error model §2, §5).
             // A remote owner's unavailable result is classified at its boundary.
-            return {static_cast<std::uint32_t> (protocol::request_terminal_result::invalidState),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::none)};
+            return {
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INVALID_STATE),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)};
         case stateful::stateful_error_t::backpressured:
-            return {static_cast<std::uint32_t> (protocol::request_terminal_result::backpressured),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::none)};
+            return {
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_BACKPRESSURED),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)};
         case stateful::stateful_error_t::invalid:
         case stateful::stateful_error_t::instance_manager_create_forbidden:
-            return {static_cast<std::uint32_t> (protocol::request_terminal_result::invalidState),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::none)};
+            return {
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INVALID_STATE),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)};
         default:
-            return {static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::none)};
+            return {
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)};
     }
 }
 
@@ -759,7 +765,7 @@ std::size_t public_host_runtime_t::pending_operation_count () const noexcept
 void public_host_runtime_t::set_channel_weight (const std::string &channel_name,
                                                 std::uint32_t weight)
 {
-    if (weight > 10000) {
+    if (weight > static_cast<int> (protocol::service_wire::BOUNDS.weightMax)) {
         throw std::invalid_argument ("channel weight exceeds 10000");
     }
     auto descriptor = _transport->topology ().local_descriptor ();
@@ -794,22 +800,33 @@ public_host_runtime_t::dispatch_bound_session_send (mesh::service_mailbox_record
                            mailbox_record.application_permit
                              ? std::move (*mailbox_record.application_permit)
                              : application_job_queue_t::permit_t{});
-    auto *push = mailbox_record.application.bound_session_push ();
-    if (!push)
+    if (!mailbox_record.service_control)
         co_return false;
-    const auto &record = push->head;
+    const auto &wire = mailbox_record.service_control->record.bound_session_send ();
+    // Direct mailbox records bypass RouteMesh ingress.
+    if (!mailbox_record.application.bound_session_push ()
+        && !mailbox_record.decode_bound_session_push (
+          wire, detail::message_flow_tracer_t (_options.mesh.dispatch).flow_tracing ()))
+        co_return false;
+    const auto record = protocol::read_bound_session_send (wire);
+    if (mailbox_record.source_routing_id != record.actor.target_node_routing_id
+        || mailbox_record.source_node_generation == 0
+        || mailbox_record.source_node_generation != record.actor.target_node_generation)
+        co_return false;
     auto operations =
       _lifecycle_configuration_lane.run_sync ([&] { return _bound_session_operations; });
     const auto submitted = co_await _sessions.submit_outbound (
       record.actor.actor_id, record.actor.object_generation, record.expected_binding_generation,
-      _options.mesh.dispatch, [&] (const stateful::stream_binding_t &binding, auto *reason) {
+      _options.mesh.dispatch,
+      [&] (const stateful::stream_binding_t &binding, auto *reason) {
           entry ();
           if (operations)
               return operations->send (record, binding, mailbox_record.take_bound_session_frame (),
                                        reason);
           return task_t<void> (detail::boundary_failure<void> (
             detail::boundary_error_t::disconnected, "Session writer is not configured"));
-      });
+      },
+      mailbox_record.source_routing_id);
     co_return static_cast<bool> (submitted);
 }
 
@@ -1101,6 +1118,7 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
         record.domain = ready_domain_t::application;
         record.before_application_handler = std::move (before_application_handler);
         record.source_node_rid = zlink::routing_id_t::from (frozen.source.node_routing_id);
+        record.message_follow_hop_count = frozen.message_follow_hop_count;
         record.operation_id = call_id_t{frozen.operation.high, frozen.operation.low};
         record.reply_route_id = frozen.reply_route_id.value_or (0);
         if (frozen.source_kind == protocol::frozen_source_kind_t::bound_session
@@ -1187,9 +1205,8 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
             return parts;
         };
         auto parts = with_accepted_application (
-          delivery->turn,
-          [&] (protocol::frozen_record_kind_t kind,
-               const protocol::application_payload_t &application) {
+          delivery->turn, [&] (protocol::frozen_record_kind_t kind,
+                               const protocol::application_payload_t &application) {
               if (kind != protocol::frozen_record_kind_t::instance_spot_activation)
                   return adopt ([&] { return protocol::decode_application_parts (application); },
                                 [&] (auto &accepted, const auto &) {
@@ -1210,16 +1227,15 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
                       .take_items ();
                 },
                 [&] (auto &accepted, const auto &parts) {
-                    auto original_header =
-                      application.packet_name () == protocol::framework_multipart_packet_name
-                        ? protocol::decode_application_header (application)
-                        : parts.front ().copy ();
+                    auto original_header = application.packet_name ()
+                                               == protocol::framework_multipart_packet_name_text ()
+                                             ? protocol::decode_application_header (application)
+                                             : parts.front ().copy ();
                     accepted.set_frozen_invocation (std::move (delivery->turn),
                                                     std::move (original_header),
                                                     {parts.back ().copy (), {}});
                 });
-          },
-          capture_flow ());
+          });
         delivery->turn = {};
         delivery->turn.sequence = sequence;
         delivery->application_record.reset ();
@@ -1352,10 +1368,9 @@ task_t<bool> public_host_runtime_t::dispatch_native_spot (
     } else {
         if (query.error)
             std::rethrow_exception (query.error);
-        if (!query.header)
-            throw protocol::service_wire_error_t ("Spot ingress requires a header");
-        const auto bytes = protocol::message_bytes (*query.header);
-        header = protocol::decode_spot_message_header (bytes, protocol::decode_header (bytes).kind);
+        if (!query.application_route)
+            throw protocol::service_wire_error_t ("Spot ingress requires a service route");
+        header = std::get<protocol::spot_message_header_t> (query.application_route->route);
     }
     auto [error, authority] = co_await _stateful_dispatch->accepted_spot_authority (
       object, header, std::move (query.source_routing_id), query.source_node_generation,
@@ -1367,9 +1382,8 @@ task_t<bool> public_host_runtime_t::dispatch_native_spot (
     // while the host is running or closing.
     std::vector<zlink::message_t> parts;
     try {
-        if (!application) {
-            parts = protocol::decode_application_parts (std::move (*query.body), capture_flow ());
-        }
+        if (!application)
+            parts = protocol::decode_service_multipart (std::move (*query.body));
         if (application ? application->parts.empty () : parts.empty ())
             throw protocol::service_wire_error_t ("Spot application envelope is empty");
     }
@@ -1414,7 +1428,7 @@ task_t<bool> public_host_runtime_t::dispatch_native_spot (
             record.source_node_rid = original->source_rid ();
             record.operation_id = {header.operation.high, header.operation.low};
             record.reply_route_id = header.correlation.value_or (0);
-            original->replace_parts ({});
+            (void) original->take_parts ();
             if (header.correlation)
                 record.reply_token = {
                   weak_from_this (),
@@ -1440,8 +1454,10 @@ task_t<bool> public_host_runtime_t::dispatch_native_spot (
                 if (token.request)
                     return host->_transport->reply_failure (
                       *token.request,
-                      static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-                      static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed));
+                      static_cast<std::uint32_t> (
+                        protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+                      static_cast<std::uint32_t> (
+                        protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED));
                 return host->_transport->fail_local_operation (
                   {host->_options.mesh.descriptor.lifecycle_generation, correlation},
                   foundation::operation_terminal_t::transport_failed);
@@ -1498,10 +1514,6 @@ protocol::frozen_application_record_t public_host_runtime_t::freeze_ready_instan
 {
     const auto &activation = command.activation;
     const auto &route = activation.target;
-    std::map<std::string, std::string> metadata;
-    if (command.metadata && !detail::mesh_metadata_codec_t::decode (*command.metadata, metadata))
-        throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                     "Invalid Instance Spot metadata");
     // Validate the application before accepting its original. The same frozen
     // record is used for native dispatch, relocation relay and source Preserve.
     messaging::decode_instance_spot_application (
@@ -1519,12 +1531,12 @@ protocol::frozen_application_record_t public_host_runtime_t::freeze_ready_instan
     frozen.operation = activation.operation;
     frozen.message_follow_hop_count = activation.message_follow_hop_count;
     if (activation.request) {
-        frozen.operation_kind = static_cast<std::uint32_t> (
-          protocol::generated::detail::mesh_operation_kind_t::instanceSpotRequest);
+        frozen.operation_kind = service::v1::MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST;
         frozen.reply_route_id = activation.reply_route_id;
     }
-    for (auto &[name, value] : metadata)
-        frozen.metadata.push_back ({name, std::move (value)});
+    if (command.metadata)
+        for (const auto &[name, value] : *command.metadata)
+            frozen.metadata.push_back ({name, value});
     // The Ready wire variant projects only the address fence. Factory fields
     // used by authority validation are absent from its canonical record.
     protocol::instance_spot_activation_target_t frozen_route{
@@ -1589,8 +1601,10 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instanc
                                    : messaging::request_failure_mapper_t{}.target_failure_reply (
                                        framework_error_kind_t::internal_failure);
         return transport->reply_instance_spot_activation (
-          *reply_target, failure ? failure->terminal_result : 0,
-          failure ? failure->failure_code : 0, failure ? std::nullopt : reply);
+          *reply_target,
+          failure ? failure->terminal_result : protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+          failure ? failure->failure_code : protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+          failure ? std::nullopt : reply);
     };
     bool published = false;
     const auto publish = [&] {
@@ -1860,28 +1874,17 @@ public_host_runtime_t::dispatch_application_claim (
                 throw protocol::service_wire_error_t (
                   "application wire requires a header and payload");
             const auto wire = mailbox_record.service_header ();
-            if (wire.kind == protocol::command::logicalMulticast) {
-                namespace generated = protocol::generated::detail;
-                generated::logicalMulticast_23_t multicast;
-                generated::reader_t reader (
-                  protocol::message_bytes (mailbox_record.parts ().front ()));
-                if (generated::decode_head_logicalMulticast_23 (reader, multicast)
-                    != generated::error_code::ok)
-                    throw protocol::service_wire_error_t ("invalid logical multicast frame");
-                auto targets = _objects.multicast_local_targets (multicast.channelName.value,
-                                                                 multicast.topic.value);
-                auto metadata =
-                  (multicast.flags & static_cast<std::uint8_t> (protocol::flag::metadata)) == 0
-                    ? std::shared_ptr<const std::vector<std::uint8_t>>{}
-                    : std::make_shared<const std::vector<std::uint8_t>> (
-                        mailbox_record.parts ()[1].to_bytes ());
-                auto parts = protocol::decode_application_parts (
-                  std::move (mailbox_record.body_parts ().back ()));
+            if (wire.kind == protocol::service_command_t::kLogicalMulticast) {
+                auto targets = _objects.multicast_local_targets (mailbox_record.service_channel,
+                                                                 mailbox_record.multicast_topic);
+                auto parts = protocol::decode_service_multipart (
+                  std::move (mailbox_record.body_parts ().front ()));
                 auto before = std::move (mailbox_record.before_application_handler);
                 auto pending = std::make_shared<task_t<void>> (enqueue_local_multicast (
-                  std::move (targets), std::move (multicast.channelName.value),
-                  std::move (multicast.topic.value), std::move (parts), std::move (metadata),
-                  mailbox_record.source_rid (), std::move (before),
+                  std::move (targets), std::move (mailbox_record.service_channel),
+                  std::move (mailbox_record.multicast_topic), std::move (parts),
+                  std::move (mailbox_record.service_metadata), mailbox_record.source_rid (),
+                  std::move (before),
                   mailbox_record.application_permit ? std::move (*mailbox_record.application_permit)
                                                     : application_job_queue_t::permit_t{}));
                 detail::observe_task_completion (
@@ -1893,7 +1896,10 @@ public_host_runtime_t::dispatch_application_claim (
             }
             if (mailbox_record.parts ().size () != 2)
                 throw protocol::service_wire_error_t ("application wire requires two parts");
-            if (wire.kind == protocol::command::boundSessionSend) {
+            if (wire.kind == protocol::service_command_t::kBoundSessionSend) {
+                // The outbound stream delivery is a transport handoff, not an application handler.
+                mailbox_record.before_application_handler = {};
+                mailbox_record.application_permit.reset ();
                 const auto deliver =
                   [] (std::shared_ptr<public_host_runtime_t> self,
                       std::shared_ptr<application_claim_batch_t> batch, task_t<bool> delivery,
@@ -1945,24 +1951,18 @@ public_host_runtime_t::dispatch_application_claim (
             }
             if (kind == record_kind_t::channel_send || kind == record_kind_t::channel_request) {
                 owner.owner_kind = owner_kind_t::channel;
-                owner.channel_name =
-                  kind == record_kind_t::channel_send
-                    ? protocol::decode_channel_send_header (
-                        protocol::message_bytes (mailbox_record.parts ().front ()))
-                    : protocol::decode_channel_request_header (
-                        protocol::message_bytes (mailbox_record.parts ().front ()))
-                        .channel_name;
+                owner.channel_name = mailbox_record.service_channel;
                 record.channel_name = owner.channel_name;
             } else if (kind == record_kind_t::spot_send || kind == record_kind_t::spot_request) {
                 owner.owner_kind = owner_kind_t::spot;
-                const auto spot = protocol::decode_spot_message_header (
-                  protocol::message_bytes (mailbox_record.parts ().front ()), wire.kind);
+                const auto &spot = std::get<protocol::spot_message_header_t> (
+                  mailbox_record.application_route->route);
                 owner.spot_id = spot.target.spot_id;
                 record.spot_route = spot.target;
             } else if (kind == record_kind_t::actor_send || kind == record_kind_t::actor_request) {
                 owner.owner_kind = owner_kind_t::actor;
-                const auto actor = protocol::decode_actor_message_header (
-                  protocol::message_bytes (mailbox_record.parts ().front ()), wire.kind);
+                const auto &actor = std::get<protocol::actor_message_header_t> (
+                  mailbox_record.application_route->route);
                 record.actor_route = actor.target;
                 record.message_follow_hop_count = actor.message_follow_hop_count;
                 record.reply_route_id = actor.correlation.value_or (0);
@@ -1988,8 +1988,18 @@ public_host_runtime_t::dispatch_application_claim (
             } else {
                 owner.owner_kind = owner_kind_t::node;
             }
-            auto parts = protocol::decode_application_parts (
-              std::move (mailbox_record.body_parts ()[0]), capture_flow ());
+            record.metadata = std::move (mailbox_record.service_metadata);
+            auto parts =
+              protocol::decode_service_multipart (std::move (mailbox_record.body_parts ()[0]));
+            if (mailbox_record.envelope_header.flow_id && !parts.empty ()) {
+                auto codec = messaging::envelope_codec_t{};
+                auto header = codec.decode_header (parts.front (), true);
+                if (header) {
+                    header.value ().flow_id = std::move (mailbox_record.envelope_header.flow_id);
+                    header.value ().flow_origin = mailbox_record.envelope_header.flow_origin;
+                    parts.front () = codec.encode_header (header.value ());
+                }
+            }
             trace_mesh_host (
               "dispatch",
               std::string ("kind=") + std::to_string (static_cast<int> (kind)) + " source="
@@ -2030,8 +2040,8 @@ void public_host_runtime_t::fail_application_claim (
     }
     catch (const protocol::service_wire_error_t &) {
         rejection = messaging::request_wire_failure_t{
-          static_cast<std::uint32_t> (protocol::request_terminal_result::protocolError),
-          static_cast<std::uint32_t> (protocol::framework_error_code::requestProtocolError)};
+          static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR),
+          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR)};
     }
     catch (const framework_exception_t &error) {
         if (!entry.original)
@@ -2339,8 +2349,8 @@ task_t<std::optional<stateful::object_ref_t>> public_host_runtime_t::accept_loca
             request.correlation = correlation;
             return host->_transport->reply_failure (
               request,
-              static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-              static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed));
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED));
         };
     }
     if (original) {
@@ -2363,7 +2373,7 @@ task_t<void> public_host_runtime_t::enqueue_local_multicast (
   std::string channel_name,
   std::string topic,
   std::vector<zlink::message_t> parts,
-  std::shared_ptr<const std::vector<std::uint8_t>> metadata,
+  std::shared_ptr<const std::map<std::string, std::string>> metadata,
   zlink::routing_id_t source_node,
   std::function<void ()> before_application_handler,
   application_job_queue_t::permit_t application_permit)

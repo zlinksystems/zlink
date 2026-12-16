@@ -25,7 +25,6 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.completion.ZLinkTerminalWinner;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
-import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAction;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
@@ -42,13 +41,12 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationAdapter;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
-import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRuntimeRules;
 import systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntime;
 import systems.zlink.framework.streams.ZLinkDisconnectReason;
 import systems.zlink.framework.streams.ZLinkSession;
@@ -59,6 +57,8 @@ import systems.zlink.framework.streams.ZLinkStreamCompressionCodec;
 import systems.zlink.framework.streams.ZLinkStreamError;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 import systems.zlink.framework.streams.ZLinkStreamSessionError;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -119,7 +119,6 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             ZLinkStreamHeader.control(ZLinkSessionClosingControl.NAME);
     private static final String SESSION_CREATION_FAILED = "STREAM session creation failed";
 
-    private static final Duration BOUND_SESSION_REPLACEMENT_CLOSE_DELAY = Duration.ofMillis(100);
     private final ZLinkBackendContext context;
     private final boolean ownsContext;
     private final ZLinkFrameworkRegistration registration;
@@ -836,9 +835,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     }
 
     public CompletionStage<Void> handleSessionRelocationRoute(
-            RoutingId transportSource, byte[] command44) {
-        var codec = new systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec();
-        var command = codec.decodeSessionRelocationRoute(command44);
+            RoutingId transportSource, ZLinkServiceM6BWireCodec.SessionRelocationRoute command) {
         RoutingId expectedSource =
                 command.action()
                                 == systems.zlink.framework.runtime.internal.service
@@ -862,11 +859,13 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             if (absentSealRecords.containsKey(absentKey)) {
                                 return null;
                             }
-                            return sessionStates()
-                                    .filter(
-                                            state ->
-                                                    state.routingId()
-                                                            .equals(command.session().sessionRid()))
+                            return sessions.values().stream()
+                                    .map(
+                                            streamSessions ->
+                                                    streamSessions.get(
+                                                            command.session().sessionRid()))
+                                    .filter(Objects::nonNull)
+                                    .filter(state -> !state.serials().admissionSealed())
                                     .toList();
                         });
         if (matches == null) {
@@ -898,26 +897,12 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
      * <p>The stage completes with the encoded command 43, with {@code null} when the command
      * duplicates a closed record and is not answered, or exceptionally for a mismatch.
      */
-    public CompletionStage<byte[]> handleSessionRelocationSeal(
-            RoutingId transportSource, byte[] command42) {
+    public CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed>
+            handleSessionRelocationSeal(
+                    RoutingId transportSource,
+                    ZLinkServiceM6BWireCodec.SessionRelocationSeal command) {
         var traceEnabled = flow.begin(ZLinkMessageFlowOutcome.DROPPED) != null;
-        var codec = new systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec();
-        systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
-                        .SessionRelocationSeal
-                command;
-        try {
-            command = codec.decodeSessionRelocationSeal(command42);
-        } catch (RuntimeException failure) {
-            flow.reportFailure(
-                    ZLinkDispatchErrorSurface.STREAM_SESSION,
-                    ZLinkDispatchMessageKind.CONTROL,
-                    ZLinkDispatchErrorReason.INVALID_FRAME,
-                    ZLinkDispatchErrorAction.DROP,
-                    null,
-                    failure);
-            throw failure;
-        }
-        var received = receiveSessionRelocationSeal(transportSource, command, codec);
+        var received = receiveSessionRelocationSeal(transportSource, command);
         if (!traceEnabled) return received;
         return received.whenComplete(
                 (reply, failure) -> {
@@ -945,12 +930,10 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 cause);
     }
 
-    private CompletionStage<byte[]> receiveSessionRelocationSeal(
-            RoutingId transportSource,
-            systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
-                            .SessionRelocationSeal
-                    command,
-            systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec codec) {
+    private CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed>
+            receiveSessionRelocationSeal(
+                    RoutingId transportSource,
+                    ZLinkServiceM6BWireCodec.SessionRelocationSeal command) {
         RoutingId expectedSource =
                 command.senderRole()
                                 == systems.zlink.framework.runtime.internal.service
@@ -987,18 +970,14 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         .<CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed>>
                                 runAsync(() -> decideSessionRelocationSeal(key, command))
                         .thenCompose(Function.identity());
-        return decided.thenCompose(
+        return decided.thenApply(
                 reply -> {
-                    if (reply == null) {
-                        return CompletableFuture.completedFuture(null);
-                    }
-                    if (reply.sealed()) {
+                    if (reply != null && reply.sealed()) {
                         ZLinkInternalMeshNode node = meshNodes.get(resolveActorDispatchMeshName());
                         node.requestPeerReconcile(
                                 command.targetNodeRid(), command.targetNodeGeneration());
                     }
-                    return CompletableFuture.completedFuture(
-                            codec.encodeSessionRelocationSealed(reply));
+                    return reply;
                 });
     }
 
@@ -1048,7 +1027,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             nanoTime.getAsLong() + sessionRelocationSealTimeout.toNanos()));
         }
         return ZLinkServiceM6BWireCodec.SessionRelocationSealed.replyTo(
-                command, ServiceWirePilotCodec.SessionSealResult.BINDING_ABSENT);
+                command, ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT);
     }
 
     private record SealRecordKey(
@@ -1067,7 +1046,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     public CompletionStage<Boolean> handleBoundSessionSend(
             RoutingId sourceNodeRid,
             long sourceNodeGeneration,
-            ZLinkBoundSessionPushCodec.Header command,
+            ZLinkServiceM6BWireCodec.BoundSessionSend command,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload,
             boolean remoteIngress) {
         if (stateLane.isOnLane()) {
@@ -1278,7 +1257,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                                     scheduleReplacementClose(
                                                             state,
                                                             identity,
-                                                            BOUND_SESSION_REPLACEMENT_CLOSE_DELAY);
+                                                            ZLinkServiceRuntimeRules
+                                                                    .BOUND_SESSION_REPLACEMENT_CLOSE_DELAY);
                                                     return null;
                                                 });
                                     });
@@ -1286,11 +1266,16 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                     (ignored, failure) -> {
                         if (failure != null) {
                             scheduleReplacementClose(
-                                    state, identity, BOUND_SESSION_REPLACEMENT_CLOSE_DELAY);
+                                    state,
+                                    identity,
+                                    ZLinkServiceRuntimeRules.BOUND_SESSION_REPLACEMENT_CLOSE_DELAY);
                         }
                     });
         } catch (RuntimeException rejected) {
-            scheduleReplacementClose(state, identity, BOUND_SESSION_REPLACEMENT_CLOSE_DELAY);
+            scheduleReplacementClose(
+                    state,
+                    identity,
+                    ZLinkServiceRuntimeRules.BOUND_SESSION_REPLACEMENT_CLOSE_DELAY);
         }
     }
 

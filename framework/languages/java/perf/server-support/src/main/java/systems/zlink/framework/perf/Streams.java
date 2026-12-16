@@ -46,16 +46,14 @@ public final class Streams {
                 (stream, done) -> CompletionLoop.run(done, () -> next.apply(stream)));
     }
 
-    /**
-     * Request calls advance on submission, not on reply; the completion loop drains all submitted
-     * replies.
-     */
+    /** The comparison request cell reuses each slot after reply validation (§11.4). */
     public static <T> CompletionStage<Void> launchRequests(
             RoleConfig config,
             Measurement measurement,
             IntFunction<Optional<CompletionLoop.Iteration<T>>> next) {
         CompletableFuture<Void> done = new CompletableFuture<>();
-        CompletionLoop.runRequests(done, config.workload().logicalStreams(), next);
+        CompletionLoop.runRequests(
+                done, config.workload().logicalStreams(), next, config.useComparisonSlots());
         return done.thenCompose(ignored -> measurement.operationsDrained());
     }
 }

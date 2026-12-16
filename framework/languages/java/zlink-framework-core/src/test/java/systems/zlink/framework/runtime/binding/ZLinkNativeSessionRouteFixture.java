@@ -4,8 +4,8 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
-import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec.Header;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.ApplicationPayload;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.BoundSessionSend;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
@@ -23,6 +23,9 @@ public final class ZLinkNativeSessionRouteFixture implements AutoCloseable {
     private final ZLinkJavaRawMeshNode sessionOwner;
     private final CompletableFuture<Push> received = new CompletableFuture<>();
     private final CompletableFuture<RoutingId> requested = new CompletableFuture<>();
+    private final java.util.concurrent.BlockingQueue<Push> deferredPushes =
+            new java.util.concurrent.LinkedBlockingQueue<>();
+    private volatile CompletableFuture<Boolean> deferredSettlement;
 
     public ZLinkNativeSessionRouteFixture() {
         context = Zlink.createContext();
@@ -34,7 +37,17 @@ public final class ZLinkNativeSessionRouteFixture implements AutoCloseable {
         sessionOwner.setBind("tcp://127.0.0.1:0");
         sessionOwner.setBoundSessionSendHandler(
                 (source, generation, header, payload, traceDrops) -> {
-                    received.complete(new Push(source, generation, header, payload));
+                    var pending = deferredSettlement;
+                    if (pending != null) {
+                        // Deferred consumer: it keeps the receive frame view until its stage ends.
+                        deferredPushes.add(new Push(source, generation, header, payload));
+                        return pending;
+                    }
+                    // The receive frame owns the payload view until this callback returns.
+                    var retainedPayload =
+                            new ApplicationPayload(
+                                    payload.packetName(), payload.contentType(), payload.payload());
+                    received.complete(new Push(source, generation, header, retainedPayload));
                     return CompletableFuture.completedFuture(true);
                 });
         target.start();
@@ -59,13 +72,28 @@ public final class ZLinkNativeSessionRouteFixture implements AutoCloseable {
     }
 
     record Push(
-            RoutingId source, long sourceGeneration, Header header, ApplicationPayload payload) {}
+            RoutingId source,
+            long sourceGeneration,
+            BoundSessionSend header,
+            ApplicationPayload payload) {}
 
     public Push firstPush() throws Exception {
         return firstPush(-1);
     }
 
     Push firstPush(int channel) throws Exception {
+        sendPush("first-push", channel);
+        return received.get(5, TimeUnit.SECONDS);
+    }
+
+    /** Sends a push whose consumer holds the borrowed payload until the settlement completes. */
+    public Push deferredPush(String text, CompletableFuture<Boolean> settlement) throws Exception {
+        deferredSettlement = settlement;
+        sendPush(text, -1);
+        return deferredPushes.poll(5, TimeUnit.SECONDS);
+    }
+
+    private void sendPush(String text, int channel) throws Exception {
         var binding =
                 new ZLinkJavaRawSpotNode.ActorSessionBinding(
                         sessionOwner.routingId(),
@@ -86,11 +114,10 @@ public final class ZLinkNativeSessionRouteFixture implements AutoCloseable {
                                 ZLinkStreamCodec.RAW,
                                 Optional.empty(),
                                 "Push",
-                                "first-push".getBytes(StandardCharsets.UTF_8)))) {
+                                text.getBytes(StandardCharsets.UTF_8)))) {
             target.sendBoundSession(binding, List.of(message), channel)
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
-            return received.get(5, TimeUnit.SECONDS);
         }
     }
 

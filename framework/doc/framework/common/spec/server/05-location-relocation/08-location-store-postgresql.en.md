@@ -4,7 +4,7 @@ title: "Official PostgreSQL Location and Relocation Store provider"
 
 # Official PostgreSQL Location and Relocation Store provider
 
-[Location and relocation topic index](README.en.md) · [Spec index](../README.en.md) · [Previous: 07. Location Store (etcd)](07-location-store-etcd.en.md)
+[Location and relocation topic index](README.en.md) · [Spec index](../README.en.md) · [Previous: 07. Location Store (etcd)](07-location-store-etcd.en.md) · [Next: 09. JSON Storage Formats](09-json-storage-formats.en.md)
 
 > Defines the deployment requirements, the table and byte formats that providers in different languages must read
 > from each other, the Store time, and the implementation rules for each SPI operation of the official provider that
@@ -429,4 +429,4 @@ the Redis, etcd and PostgreSQL providers run the same test.
 
 ---
 
-[Location and relocation topic index](README.en.md) · [Spec index](../README.en.md) · [Previous: 07. Location Store (etcd)](07-location-store-etcd.en.md)
+[Location and relocation topic index](README.en.md) · [Spec index](../README.en.md) · [Previous: 07. Location Store (etcd)](07-location-store-etcd.en.md) · [Next: 09. JSON Storage Formats](09-json-storage-formats.en.md)

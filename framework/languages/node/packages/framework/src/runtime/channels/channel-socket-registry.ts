@@ -51,7 +51,10 @@ import {
   DEFAULT_SERVICE_PROBE_INTERVAL_MS
 } from '../foundation/service-liveness-registry';
 import { routingIdWireHex } from '../routing-id';
-import { ServiceWireProtocolError } from '../foundation/service-wire-m6a-codec';
+import {
+  ServiceWireParseError,
+  ServiceWireValidationError
+} from '../foundation/service-wire-protobuf';
 import {
   createInternalFrameworkException,
   ZLinkFrameworkInternalErrorKind
@@ -60,15 +63,16 @@ import type { ApplicationJobQueue } from '../host/application-job-queue';
 import type { ZLinkChannelEnvelopeHeader } from './channel-envelope';
 import {
   ClientServerRejectReason,
+  clientServerFrameViews,
   decodeClientServerControl,
   encodeClientServerAdmit,
-  encodeClientServerHello,
   encodeClientServerLivenessAck,
   encodeClientServerLivenessProbe,
   encodeClientServerReject,
   encodeClientServerUpdate,
-  isClientServerControlFrame,
   normalizeClientServerMessageLimit,
+  requestClientServerAdmission,
+  ZLinkClientServerServiceWireError,
   type ZLinkClientServerAdmission
 } from './client-server-service-wire';
 import {
@@ -915,71 +919,94 @@ export class ZLinkChannelSocketRegistry {
       readonly routingId: unknown;
     },
     router: ZLinkBackendRouterSocket,
-    peers = this.clientServerServerPeersForChannel(channelName)
+    peers = this.clientServerServerPeersForChannel(channelName),
+    applicationHeader?: ZLinkChannelEnvelopeHeader
   ): boolean {
     const routingId = String(received.routingId) as RoutingId;
     const peer = peers.get(routingId);
     peer?.liveness.recordReceived();
-    if (received.parts.length === 0) return false;
-    const first = received.parts[0];
-    if (!isClientServerControlFrame(first.data())) return false;
-    let reply: Buffer;
+    if (applicationHeader !== undefined) return false;
+
+    const replyToken = received.replyToken;
+    let reply: Buffer | undefined;
+    let record: ReturnType<typeof decodeClientServerControl> | undefined;
     try {
-      const record = decodeClientServerControl(first.data());
-      if (
-        record.kind === 'livenessProbe' &&
-        received.parts.length === 1 &&
-        received.replyToken !== null
-      ) {
-        reply = encodeClientServerLivenessAck(record.probeId);
-      } else if (
-        record.kind === 'livenessAck' &&
-        received.parts.length === 1 &&
-        received.replyToken === null
-      ) {
-        if (!this.acceptClientServerServerLivenessAck(peer, record.probeId)) {
-          this.reportStaleClientServerLivenessAck(channelName, routingId, record.probeId);
-        }
-        return true;
-      } else if (
-        record.kind !== 'hello' ||
-        received.parts.length !== 1 ||
-        received.replyToken === null
-      ) {
-        reply = encodeClientServerReject(ClientServerRejectReason.ProtocolVersionUnsupported);
-      } else {
-        const descriptor = this.clientServerServerDescriptors.get(channelName);
+      record = decodeClientServerControl(clientServerFrameViews(received.parts));
+    } catch (error) {
+      if (error instanceof ServiceWireParseError) {
+        // The application dispatcher owns malformed multipart ChannelHeader records.
+        if (received.parts.length >= 2) return false;
+      } else if (error instanceof ServiceWireValidationError) {
+        if (error.record?.command === undefined && received.parts.length >= 2) return false;
         if (
-          descriptor === undefined ||
-          record.hello.channelName !== channelName ||
-          record.hello.securityIdentity !== descriptor.securityIdentity
+          error.rule === 'wire-major' &&
+          error.record?.command === 'hello' &&
+          replyToken !== null
         ) {
-          reply = encodeClientServerReject(ClientServerRejectReason.AdmissionMismatch);
-        } else {
-          const normalizedEffectiveMaxMessageBytes = Math.min(
-            normalizeClientServerMessageLimit(router.maxMessageSize),
-            record.hello.normalizedEffectiveMaxMessageBytes
-          );
-          reply = encodeClientServerAdmit(descriptor, normalizedEffectiveMaxMessageBytes);
-          this.admitClientServerServerPeer(
-            channelName,
-            routingId,
-            normalizedEffectiveMaxMessageBytes
-          );
+          reply = encodeClientServerReject(ClientServerRejectReason.ProtocolVersionUnsupported);
         }
+      } else if (error instanceof ZLinkClientServerServiceWireError) {
+        if (error.helloRejectReason !== undefined && replyToken !== null) {
+          reply = encodeClientServerReject(error.helloRejectReason);
+        }
+      } else {
+        throw error;
       }
-    } catch {
-      reply = encodeClientServerReject(1);
+      this.reportClientServerProtocolError(channelName, error);
     }
-    if (received.replyToken !== null) {
+
+    if (record?.kind === 'livenessProbe' && replyToken !== null) {
+      reply = encodeClientServerLivenessAck(record.probeId);
+    } else if (record?.kind === 'livenessAck' && replyToken === null) {
+      if (!this.acceptClientServerServerLivenessAck(peer, record.probeId)) {
+        this.reportStaleClientServerLivenessAck(channelName, routingId, record.probeId);
+      }
+    } else if (record?.kind === 'hello' && replyToken !== null) {
+      const descriptor = this.clientServerServerDescriptors.get(channelName);
+      if (descriptor === undefined || record.hello.channelName !== channelName) {
+        reply = encodeClientServerReject(ClientServerRejectReason.IdentityMismatch);
+      } else if (record.hello.securityIdentity !== descriptor.securityIdentity) {
+        reply = encodeClientServerReject(ClientServerRejectReason.SecurityIdentityMismatch);
+      } else {
+        const normalizedEffectiveMaxMessageBytes = Math.min(
+          normalizeClientServerMessageLimit(router.maxMessageSize),
+          record.hello.normalizedEffectiveMaxMessageBytes
+        );
+        reply = encodeClientServerAdmit(descriptor, normalizedEffectiveMaxMessageBytes);
+        this.admitClientServerServerPeer(
+          channelName,
+          routingId,
+          normalizedEffectiveMaxMessageBytes
+        );
+      }
+    } else if (record !== undefined) {
+      this.reportClientServerProtocolError(
+        channelName,
+        new ZLinkClientServerServiceWireError(
+          `Unexpected ${record.kind} for the received operation.`
+        )
+      );
+    }
+
+    if (reply !== undefined && replyToken !== null) {
       const message = RuntimeMessage.from(reply);
       try {
-        router.reply(routingId, received.replyToken, message);
+        router.reply(routingId, replyToken, message);
       } finally {
         message.close();
       }
     }
     return true;
+  }
+
+  private reportClientServerProtocolError(channelName: string, error: Error): void {
+    this.oneWayFailureSink?.(
+      createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RequestProtocolError,
+        `ClientServer '${channelName}' received an invalid service wire record.`,
+        error
+      )
+    );
   }
 
   tickClientServerLiveness(nowMs = performance.now()): void {
@@ -1387,12 +1414,7 @@ export class ZLinkChannelSocketRegistry {
       }
       admission?.recordReceived();
       try {
-        if (received.parts.length !== 1 || !isClientServerControlFrame(received.parts[0]!.data())) {
-          throw new ZLinkConfigurationException(
-            `ClientServer '${connection.channelName}' received an unsolicited application frame.`
-          );
-        }
-        const record = decodeClientServerControl(received.parts[0]!.data());
+        const record = decodeClientServerControl(clientServerFrameViews(received.parts));
         if (record.kind === 'livenessProbe') {
           const ack = RuntimeMessage.from(encodeClientServerLivenessAck(record.probeId));
           void connection.dealer
@@ -1486,19 +1508,25 @@ export class ZLinkChannelSocketRegistry {
       );
     }
     if (candidate.effectiveMaxMessageBytes !== current.effectiveMaxMessageBytes) {
-      throw new ServiceWireProtocolError(
-        `ClientServer '${connection.channelName}' descriptor update changed the admitted message bound.`
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RequestProtocolError,
+        `ClientServer '${connection.channelName}' descriptor update changed the admitted message bound.`,
+        false
       );
     }
     if (candidate.descriptorRevision < current.descriptorRevision) {
-      throw new ServiceWireProtocolError(
-        `ClientServer '${connection.channelName}' descriptor revision is stale.`
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RequestProtocolError,
+        `ClientServer '${connection.channelName}' descriptor revision is stale.`,
+        false
       );
     }
     if (candidate.descriptorRevision === current.descriptorRevision) {
       if (!sameClientServerDiscoveryDescriptor(candidate, current)) {
-        throw new ServiceWireProtocolError(
-          `ClientServer '${connection.channelName}' descriptor revision conflicts.`
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.RequestProtocolError,
+          `ClientServer '${connection.channelName}' descriptor revision conflicts.`,
+          false
         );
       }
       return;
@@ -1558,11 +1586,10 @@ export class ZLinkChannelSocketRegistry {
           if (
             current === undefined ||
             current.physicalConnectionId !== connection.physicalConnectionId ||
-            current.liveness !== admission ||
-            parts.length !== 1
+            current.liveness !== admission
           )
             return;
-          const record = decodeClientServerControl(parts[0]!.data());
+          const record = decodeClientServerControl(clientServerFrameViews(parts));
           if (record.kind !== 'livenessAck') return;
           if (
             admission === undefined ||
@@ -1833,47 +1860,6 @@ function localClientServerConnectionId(channelName: string): string {
 
 function clientServerServerPeerKey(channelName: string, routingId: RoutingId): string {
   return `${channelName.length}:${channelName}:${String(routingId)}`;
-}
-
-async function requestClientServerAdmission(
-  dealer: ZLinkBackendDealerSocket,
-  channelName: string,
-  securityIdentity: string,
-  timeoutMs: number
-): Promise<ZLinkClientServerAdmission> {
-  const message = RuntimeMessage.from(
-    encodeClientServerHello({
-      channelName,
-      securityIdentity,
-      normalizedEffectiveMaxMessageBytes: normalizeClientServerMessageLimit(dealer.maxMessageSize)
-    })
-  );
-  try {
-    const parts = await dealer.request(message, timeoutMs);
-    try {
-      if (parts.length !== 1) {
-        throw new ZLinkConfigurationException(
-          `ClientServer '${channelName}' admission request returned an invalid reply.`
-        );
-      }
-      const record = decodeClientServerControl(parts[0]!.data());
-      if (record.kind === 'reject') {
-        throw new ZLinkConfigurationException(
-          `ClientServer '${channelName}' admission was rejected (${record.reason}).`
-        );
-      }
-      if (record.kind !== 'admit') {
-        throw new ZLinkConfigurationException(
-          `ClientServer '${channelName}' admission reply has an invalid command.`
-        );
-      }
-      return record.admission;
-    } finally {
-      closeMessages(parts);
-    }
-  } finally {
-    message.close();
-  }
 }
 
 /**

@@ -112,33 +112,44 @@ configure_perf_target(cpp_comp_src_stream_server "multi")
 
 if(UNIX AND NOT APPLE)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
-  find_package(nlohmann_json 3.11.3 CONFIG QUIET)
-  if(NOT nlohmann_json_FOUND)
+  # The comparison runner encodes and checks its wire JSON with yyjson, the engine the
+  # C++ Framework codec uses, so the binding baseline does not pay a slower JSON library.
+  find_package(yyjson 0.12.0 CONFIG QUIET)
+  if(NOT yyjson_FOUND)
     include(FetchContent)
-    FetchContent_Declare(nlohmann_json
-      URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
-    FetchContent_MakeAvailable(nlohmann_json)
+    FetchContent_Declare(yyjson
+      URL https://github.com/ibireme/yyjson/archive/refs/tags/0.12.0.tar.gz
+      URL_HASH SHA256=b16246f617b2a136c78d73e5e2647c6f1de1313e46678062985bdcf1f40bb75d
+      DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    # Compile the pinned source directly, as the C++ Framework does; do not execute
+    # downloaded build scripts.
+    FetchContent_GetProperties(yyjson)
+    if(NOT yyjson_POPULATED)
+      FetchContent_Populate(yyjson)
+    endif()
+    enable_language(C)
+    add_library(yyjson STATIC "${yyjson_SOURCE_DIR}/src/yyjson.c")
+    target_include_directories(yyjson PUBLIC "${yyjson_SOURCE_DIR}/src")
+    add_library(yyjson::yyjson ALIAS yyjson)
   endif()
-  add_executable(cpp_binding_raw_peer
-    "${PERF_ROOT_DIR}/comparison/raw_peer.cpp")
-  configure_perf_target(cpp_binding_raw_peer "comparison")
-  target_link_libraries(cpp_binding_raw_peer PRIVATE nlohmann_json::nlohmann_json)
-  set_target_properties(cpp_binding_raw_peer PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_custom_command(TARGET cpp_binding_raw_peer POST_BUILD
-    COMMAND "${Python3_EXECUTABLE}"
-      "${PERF_ROOT_DIR}/comparison/write_build_provenance.py"
-      "$<TARGET_FILE:cpp_binding_raw_peer>" --peer)
   add_executable(cpp_binding_stream_comparison
-    "${PERF_ROOT_DIR}/comparison/stream_comparison.cpp")
+    "${PERF_ROOT_DIR}/comparison/stream_comparison.cpp"
+    "${PERF_ROOT_DIR}/comparison/router_peer.cpp")
   configure_perf_target(cpp_binding_stream_comparison "comparison")
-  target_link_libraries(cpp_binding_stream_comparison PRIVATE nlohmann_json::nlohmann_json)
+  target_link_libraries(cpp_binding_stream_comparison PRIVATE yyjson::yyjson)
   set_target_properties(cpp_binding_stream_comparison PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   add_custom_command(TARGET cpp_binding_stream_comparison POST_BUILD
     COMMAND "${Python3_EXECUTABLE}"
       "${PERF_ROOT_DIR}/comparison/write_build_provenance.py"
       "$<TARGET_FILE:cpp_binding_stream_comparison>")
+  if(ZLINK_CPP_REGISTER_CTEST)
+    add_test(NAME perf_cpp_binding_comparison_wire
+      COMMAND "${Python3_EXECUTABLE}" "${PERF_ROOT_DIR}/comparison/test_wire.py"
+        --runner $<TARGET_FILE:cpp_binding_stream_comparison>)
+    set_tests_properties(perf_cpp_binding_comparison_wire PROPERTIES
+      LABELS "perf-regression" TIMEOUT 45)
+  endif()
 endif()
 
 # Multi client suite

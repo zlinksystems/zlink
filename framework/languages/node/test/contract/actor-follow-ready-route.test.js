@@ -1,8 +1,13 @@
 const { relocationInventoryStore } = require('./fixtures/relocation-authority-store');
+const { actorAuthorityPayload, userSpotAuthorityPayload } = require('./helpers/location-aggregate-fixture');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const framework = require('../../packages/framework/dist/internal');
 const { ZLinkHostServiceRelocationRuntime } = require('../../packages/framework/dist/internal');
+const {
+  ZLinkActorPacketRelay
+} = require('../../packages/framework/dist/runtime/host/actor-packet-relay');
+const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
@@ -13,7 +18,7 @@ const {
 const stream = require('../../packages/framework/dist/runtime/streams/protocol');
 
 for (const operation of ['join', 'user_spot']) {
-  test(`${operation} retains the Ready Spot route for a late Actor Message Follow send`, async () => {
+  test(`${operation} commits the Ready Spot and follows a late send to the committed Actor fence`, async () => {
     const target = {
       routerChannelId: 'mesh',
       targetNodeRid: 'target',
@@ -49,30 +54,23 @@ for (const operation of ['join', 'user_spot']) {
       }
     };
     const submissions = [];
+    const commitRoutes = [];
     const node = {
       status: () => ({ routingId: 'source', lifecycleGeneration: 3n }),
       sealSpotMessageFollowIngress: () => ({}),
       abortSpotMessageFollowIngress: () => true,
       commitSpotMessageFollowIngress: async () => true,
-      entrySpot: () => ({
-        async sendToSpot(nodeRid, spotId, generation, _parts, options) {
-          submissions.push({
-            nodeRid: String(nodeRid),
-            spotId: String(spotId),
-            generation,
-            fence: options.routeFence
-          });
-          return 0;
-        }
-      })
+      async sendToActor(actor, parts, options) {
+        submissions.push({ actor, parts, ...options });
+        return SubmitResult.Ok;
+      }
     };
-    const transport = new framework.ZLinkRuntimeRouteTransport(
-      () => undefined,
-      undefined,
-      () => ({ meshNode: () => node })
-    );
+    const relay = new ZLinkActorPacketRelay({
+      meshRouters: {},
+      spotNodeRuntime: () => ({ meshNode: () => node })
+    });
     const handoff = new framework.ZLinkActorHandoffCoordinator({
-      routedTransport: transport,
+      relayMessageFollow: (...args) => relay.relayMessageFollow(...args),
       requestSource: () => source,
       validateReplySource: () => true
     });
@@ -96,6 +94,12 @@ for (const operation of ['join', 'user_spot']) {
       }
     };
     const authorityRows = new Map();
+    const sourceAuthorityTarget = {
+      meshName: source.meshName,
+      nodeRid: source.nodeRid,
+      nodeLifecycleGeneration: source.nodeGeneration,
+      owner: { ownerId: source.ownerId, leaseGeneration: source.ownerLeaseGeneration }
+    };
     const runtime = new ZLinkHostServiceRelocationRuntime({
       registration: {
         spotNodes: new Map([
@@ -128,7 +132,9 @@ for (const operation of ['join', 'user_spot']) {
             ...row,
             storeVersion: { value: `source:${key.value}` },
             kind: 'snapshot',
-            payload: Buffer.alloc(0),
+            payload: row === committed
+              ? actorAuthorityPayload('alice', sourceAuthorityTarget, 'ready', 'Player')
+              : userSpotAuthorityPayload(target.spotId, sourceAuthorityTarget, 'ready', 'Matchmaking'),
             authorityOwnerGeneration: source.authorityOwnerGeneration,
             ownerId: source.ownerId,
             ownerLeaseGeneration: source.ownerLeaseGeneration,
@@ -163,6 +169,7 @@ for (const operation of ['join', 'user_spot']) {
           return {
             handoffBacklog: handoff.snapshot('alice'),
             async commit(route, actorRef, owner) {
+              commitRoutes.push(route);
               handoff.complete('alice', route, actorRef, [], owner);
             }
           };
@@ -245,21 +252,23 @@ for (const operation of ['join', 'user_spot']) {
     );
     try {
       await handoff.capture('remote', 'alice', parts, false, undefined, ref);
-      assert.deepEqual(submissions, [
-        {
-          nodeRid: 'target',
-          spotId: 'matchmaking',
-          generation: 7n,
-          fence: {
-            spot: { spotId: 'matchmaking', generation: 7n },
-            targetNodeRid: 'target',
-            targetNodeGeneration: 11n,
-            authorityOwnerGeneration: 13n,
-            ownerLeaseGeneration: 17n,
-            storeVersion: 'spot-ready-version'
-          }
-        }
-      ]);
+      assert.equal(commitRoutes.length, 1);
+      assert.equal(String(commitRoutes[0].spotId), 'matchmaking');
+      assert.equal(commitRoutes[0].targetSpotGeneration, target.targetSpotGeneration);
+      assert.equal(commitRoutes[0].authorityOwnerGeneration, target.authorityOwnerGeneration);
+      assert.equal(commitRoutes[0].authorityStoreVersion, target.authorityStoreVersion);
+      assert.equal(submissions.length, 1);
+      const [submitted] = submissions;
+      assert.deepEqual(submitted.actor, { actorId: 'alice', generation: 19n, nodeRid: 'target' });
+      assert.deepEqual(submitted.routeFence, {
+        actor: submitted.actor,
+        targetNodeGeneration: 11n,
+        authorityOwnerGeneration: 29n,
+        ownerLeaseGeneration: 17n
+      });
+      assert.equal(submitted.relay.kind, 'actorSend');
+      assert.equal(submitted.relay.hopCount, 1);
+      assert.deepEqual(submitted.parts, parts.map((part) => Buffer.from(part.data())));
     } finally {
       parts.forEach((part) => part.close());
     }

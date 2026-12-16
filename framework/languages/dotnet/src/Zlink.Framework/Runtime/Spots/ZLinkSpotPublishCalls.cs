@@ -11,7 +11,7 @@ internal sealed class ZLinkCurrentSpotPublishCall<TEvent>(
 ) : IZLinkPublishCall
 {
     private ZLinkCallMetadata? _metadata;
-    private ZLinkOneWayCallGate _submission = new("Spot publish");
+    private ZLinkCallSubmissionGate _submission = new("Spot publish");
     private readonly string _messageName = ZLinkMessageNameResolver.ResolveFromMessage(message);
 
     public IZLinkPublishCall Metadata(string key, string value)
@@ -34,6 +34,7 @@ internal sealed class ZLinkCurrentSpotPublishCall<TEvent>(
             activation.Flow.CaptureEnabled
         );
         cancellationToken.ThrowIfCancellationRequested();
+        var metadata = ZLinkCallMetadata.Encode(_metadata);
         var parts = ZLinkSpotPublishEnvelope.EncodeParts(
             channelName,
             _messageName,
@@ -47,7 +48,7 @@ internal sealed class ZLinkCurrentSpotPublishCall<TEvent>(
                 topic,
                 parts,
                 cancellationToken,
-                ZLinkCallMetadata.Encode(_metadata),
+                metadata,
                 () => ZLinkMessageParts.DisposeAll(parts),
                 activation.ErrorSink
             )
@@ -73,7 +74,7 @@ internal sealed class ZLinkExternalSpotPublishCall<TEvent>(
 ) : IZLinkPublishCall
 {
     private ZLinkCallMetadata? _metadata;
-    private ZLinkOneWayCallGate _submission = new("Logical Multicast publish");
+    private ZLinkCallSubmissionGate _submission = new("Logical Multicast publish");
     private readonly string _messageName = ZLinkMessageNameResolver.ResolveFromMessage(message);
 
     public IZLinkPublishCall Metadata(string key, string value)

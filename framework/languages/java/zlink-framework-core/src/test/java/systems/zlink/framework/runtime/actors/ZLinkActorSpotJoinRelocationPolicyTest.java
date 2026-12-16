@@ -97,9 +97,9 @@ final class ZLinkActorSpotJoinRelocationPolicyTest {
                                         (ZLinkInternalMeshNode.CanonicalActorJoinHandler)
                                                 arguments[0];
                                 node.setCanonicalActorJoinHandler(
-                                        (sourceRid, request) -> {
+                                        (sourceRid, request, payload) -> {
                                             requests.incrementAndGet();
-                                            return handler.admit(sourceRid, request);
+                                            return handler.admit(sourceRid, request, payload);
                                         });
                                 return null;
                             }

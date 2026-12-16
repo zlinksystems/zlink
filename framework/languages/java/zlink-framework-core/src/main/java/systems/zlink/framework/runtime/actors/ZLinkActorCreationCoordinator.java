@@ -2,6 +2,11 @@ package systems.zlink.framework.runtime.actors;
 
 import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.ZLinkEncodedPayload;
@@ -25,12 +30,12 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRuntimeRules;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.spots.ZLinkSpotKind;
 
 import java.time.Duration;
@@ -175,12 +180,8 @@ public final class ZLinkActorCreationCoordinator
                                                 if (current
                                                         instanceof
                                                         ZLinkAuthoritySnapshot snapshot) {
-                                                    var authority =
-                                                            authorities
-                                                                    .decode(snapshot.payload())
-                                                                    .orElse(null);
-                                                    if (authority != null
-                                                            && authority.actorId().equals(actorId)
+                                                    var authority = snapshot.requireActor(actorId);
+                                                    if (authority.actorId().equals(actorId)
                                                             && authority
                                                                     .stableType()
                                                                     .equals(actorType)
@@ -308,7 +309,7 @@ public final class ZLinkActorCreationCoordinator
                                                         actorId,
                                                         actorType,
                                                         requestEnvelope,
-                                                        true,
+                                                        getOrCreate,
                                                         deadline,
                                                         excludedTargets,
                                                         terminal));
@@ -434,18 +435,7 @@ public final class ZLinkActorCreationCoordinator
             byte[] envelope,
             ZLinkMeshNodeDescriptor target,
             Supplier<CompletionStage<ZLinkActorCreateResult>> retry) {
-        try {
-            var terminal =
-                    wire.decodeCreationOperationTerminal(envelope, target.meshName(), target.rid());
-            if (terminal.terminalResult() == RequestResult.INTERNAL_ERROR.value()
-                    && terminal.failureCode()
-                            == ServiceWireConstants.FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED) {
-                return retry.get();
-            }
-        } catch (RuntimeException undecodable) {
-            //  completedResult reports the undecodable terminal as ProtocolError.
-        }
-        return completedResult(envelope, target.meshName(), target.rid());
+        return completedResult(envelope, target.meshName(), target.rid(), retry);
     }
 
     private static Duration remainingTimeout(long deadlineUnixMs) {
@@ -473,27 +463,21 @@ public final class ZLinkActorCreationCoordinator
             String actorType,
             boolean getOrCreate,
             Supplier<CompletionStage<ZLinkActorCreateResult>> observe) {
-        if (!getOrCreate) {
-            return CompletableFuture.failedFuture(
-                    frameworkFailure(
-                            ZLinkFrameworkErrorKind.ALREADY_EXISTS, "Actor already exists"));
-        }
-        var authority =
-                authorities
-                        .decode(snapshot.payload())
-                        .orElseThrow(
-                                () ->
-                                        frameworkFailure(
-                                                ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
-                                                "Actor authority payload is invalid"));
+        var authority = snapshot.requireActor(actorId);
         if (!authority.actorId().equals(actorId) || !authority.stableType().equals(actorType)) {
             return failed("Actor authority identity does not match");
         }
         if (authority.state() == ZLinkActorAuthorityPayloadCodec.State.CLOSING) {
             return awaitConflict().thenCompose(ignored -> observe.get());
         }
-        if (authority.state() != ZLinkActorAuthorityPayloadCodec.State.READY) {
+        if (authority.state() != ZLinkActorAuthorityPayloadCodec.State.READY
+                || snapshot.allocation().state() != ZLinkPlacementAllocationState.ACTIVE) {
             return failed("Actor authority is not Ready");
+        }
+        if (!getOrCreate) {
+            return CompletableFuture.failedFuture(
+                    frameworkFailure(
+                            ZLinkFrameworkErrorKind.ALREADY_EXISTS, "Actor already exists"));
         }
         return CompletableFuture.completedFuture(
                 new ZLinkActorCreateResult.Existing(
@@ -659,7 +643,7 @@ public final class ZLinkActorCreationCoordinator
         return ZLinkRequestFailureMapping.receivedFailure(
                 ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
                 "Actor creation failed",
-                (int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_CREATE_FAILED,
+                FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE,
                 Map.of(),
                 failure);
     }
@@ -677,7 +661,7 @@ public final class ZLinkActorCreationCoordinator
                                     ZLinkServiceM6BWireCodec.ActorCreateResult.REJECTED, null),
                             rejected.reply(),
                             0,
-                            0);
+                            FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
             ZLinkCreationOperationTerminal terminal =
                     terminal(
                             operation,
@@ -717,7 +701,7 @@ public final class ZLinkActorCreationCoordinator
                                 ZLinkServiceM6BWireCodec.ActorCreateResult.CREATED, published),
                         reply,
                         0,
-                        0);
+                        FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
         ZLinkCreationOperationTerminal terminal =
                 terminal(
                         operation,
@@ -725,10 +709,7 @@ public final class ZLinkActorCreationCoordinator
                         ZLinkCreationTerminalState.CREATED,
                         envelope,
                         request.intent().deadlineUnixMs());
-        var current =
-                authorities
-                        .decode(snapshot.payload())
-                        .orElseThrow(() -> stale("invalid Actor authority"));
+        var current = snapshot.requireActor(request.intent().actorId());
         byte[] ready =
                 authorities.encode(
                         ZLinkActorAuthorityPayloadCodec.State.READY,
@@ -781,10 +762,7 @@ public final class ZLinkActorCreationCoordinator
         if (!pending.reservationId().equals(fence.reservationId())) {
             throw unavailable("stale Actor create reservation");
         }
-        var authority =
-                authorities
-                        .decode(snapshot.payload())
-                        .orElseThrow(() -> stale("invalid Actor authority"));
+        var authority = snapshot.requireActor(request.intent().actorId());
         boolean current =
                 authority.state() == ZLinkActorAuthorityPayloadCodec.State.CREATING
                         && authority.actorId().equals(request.intent().actorId())
@@ -893,18 +871,17 @@ public final class ZLinkActorCreationCoordinator
             ZLinkMessage reply,
             int terminalResult,
             int failureCode) {
-        byte[] applicationFrame =
+        var application =
                 reply == null
                         ? null
-                        : payloads.encodeApplicationPayload(
-                                new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                        "zlink.actor-create-reply",
-                                        LEGACY_JSON_CONTENT_TYPE,
-                                        ZLinkEncodedPayloadAccess.borrow(
-                                                reply.toEncodedPayload(serializer))));
+                        : new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                                "zlink.actor-create-reply",
+                                LEGACY_JSON_CONTENT_TYPE,
+                                ZLinkEncodedPayloadAccess.borrow(
+                                        reply.toEncodedPayload(serializer)));
         return wire.encodeCreationOperationTerminal(
                 new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
-                        terminalResult, failureCode, creation, applicationFrame));
+                        terminalResult, failureCode, creation, application));
     }
 
     private ZLinkCreationOperationTerminal terminal(
@@ -921,7 +898,7 @@ public final class ZLinkActorCreationCoordinator
                 Instant.ofEpochMilli(
                         Math.addExact(
                                 deadlineUnixMs,
-                                ZLinkCreationOperationTerminal.RETENTION.toMillis())));
+                                ZLinkServiceRuntimeRules.CREATION_TERMINAL_RETENTION.toMillis())));
     }
 
     private CompletionStage<ZLinkActorCreateResult> completedResult(
@@ -941,27 +918,47 @@ public final class ZLinkActorCreationCoordinator
 
     private CompletionStage<ZLinkActorCreateResult> completedResult(
             byte[] envelope, String targetMeshName, RoutingId targetNodeRid) {
+        return completedResult(envelope, targetMeshName, targetNodeRid, null);
+    }
+
+    private CompletionStage<ZLinkActorCreateResult> completedResult(
+            byte[] envelope,
+            String targetMeshName,
+            RoutingId targetNodeRid,
+            Supplier<CompletionStage<ZLinkActorCreateResult>> retry) {
         try {
             var terminal =
                     wire.decodeCreationOperationTerminal(envelope, targetMeshName, targetNodeRid);
-            if (terminal.terminalResult() != 0 || terminal.creation() == null) {
+            if (retry != null
+                    && terminal.terminalResult() == RequestResult.INTERNAL_ERROR.value()
+                    && terminal.failureCode() == FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE) {
+                return retry.get();
+            }
+            if (terminal.terminalResult() != RequestResult.OK.value()
+                    || terminal.creation() == null) {
                 //  Classify the create terminal + fine failure code via the
                 //  shared translator instead of collapsing to InternalFailure
                 //  (spec 32:81-118).
-                ZLinkFrameworkErrorKind kind =
-                        ZLinkBackendRequestResult.fromWireTerminal(terminal.terminalResult())
-                                .toFrameworkErrorKind(terminal.failureCode());
+                ZLinkBackendRequestResult result =
+                        ZLinkBackendRequestResult.fromWireTerminal(terminal.terminalResult());
+                ZLinkFrameworkErrorKind kind = result.toFrameworkErrorKind(terminal.failureCode());
                 return CompletableFuture.failedFuture(
                         ZLinkRequestFailureMapping.receivedFailure(
                                 kind,
                                 "Actor create failed with terminal result "
-                                        + terminal.terminalResult()
+                                        + result
                                         + " and failure code "
-                                        + terminal.failureCode(),
+                                        + ZLinkRequestFailureMapping.failureName(
+                                                terminal.failureCode()),
                                 terminal.failureCode(),
                                 Map.of()));
             }
-            ZLinkMessage reply = decodeReply(terminal.applicationPayloadFrame());
+            var application = terminal.applicationPayload();
+            ZLinkMessage reply =
+                    application == null
+                            ? null
+                            : ZLinkMessage.fromEncoded(
+                                    ZLinkEncodedPayload.from(application.payload()), serializer);
             return CompletableFuture.completedFuture(
                     switch (terminal.creation().result()) {
                         case EXISTING ->
@@ -974,9 +971,6 @@ public final class ZLinkActorCreationCoordinator
         } catch (ZLinkFrameworkException framework) {
             return CompletableFuture.failedFuture(framework);
         } catch (IllegalArgumentException decode) {
-            //  Spec 32-framework-error-model:40,91 — a malformed create terminal
-            //  or reply that fails decoding is a ProtocolError, not an
-            //  InternalFailure.
             return CompletableFuture.failedFuture(
                     new ZLinkFrameworkException(
                             ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
@@ -985,14 +979,6 @@ public final class ZLinkActorCreationCoordinator
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
         }
-    }
-
-    private ZLinkMessage decodeReply(byte[] frame) {
-        if (frame == null) {
-            return null;
-        }
-        var payload = payloads.decodeApplicationPayload(frame);
-        return ZLinkMessage.fromEncoded(ZLinkEncodedPayload.from(payload.payload()), serializer);
     }
 
     CompletionStage<ZLinkMeshNodeDescriptor> selectTarget(
@@ -1101,6 +1087,8 @@ public final class ZLinkActorCreationCoordinator
         try {
             wire.decodeCreationOperationTerminal(envelope, meshName, node.status().routingId());
             return response(envelope);
+        } catch (ZLinkFrameworkException failure) {
+            return CompletableFuture.failedFuture(failure);
         } catch (IllegalArgumentException invalid) {
             return CompletableFuture.failedFuture(
                     new ZLinkFrameworkException(
@@ -1140,7 +1128,7 @@ public final class ZLinkActorCreationCoordinator
         return ZLinkRequestFailureMapping.receivedFailure(
                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                 message,
-                (int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_LOCATION_STALE,
+                FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE,
                 Map.of());
     }
 

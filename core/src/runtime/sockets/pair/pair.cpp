@@ -211,6 +211,14 @@ bool zlink::pair_t::xhas_in ()
     return _pipe->check_read ();
 }
 
+uint64_t zlink::pair_t::xsend_writable_target_room (
+  const zlink_routing_id_t *target_rid_or_null_)
+{
+    if (target_rid_or_null_ || !_pipe)
+        return 0;
+    return _pipe->check_write_room ();
+}
+
 bool zlink::pair_t::xhas_out ()
 {
     if (!_pipe)

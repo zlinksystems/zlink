@@ -34,7 +34,7 @@
 #include <utility>
 #include <vector>
 
-#include "../support/opaque_store_record_fixture.hpp"
+#include "../support/opaque_store_creation_fixture.hpp"
 
 namespace
 {
@@ -91,7 +91,10 @@ void expect_cleanup3462_capacity_returned (bool active)
         if (active) {
             const auto &reservation = std::get<object_reserved_t> (result);
             ASSERT_TRUE (std::holds_alternative<object_committed_t> (
-              repository.commit ({request.key, reservation.fence, {std::byte{2}}})
+              repository
+                .commit ({request.key, reservation.fence,
+                          ready_actor_record (request.key.global_id, request.intent.stable_type,
+                                              descriptor.entry_spot_id.value (), request.target)})
                 .result ()
                 .value ()));
         }
@@ -160,7 +163,7 @@ void expect_cleanup3462_descriptor_deadline (bool expire)
     opaque.armed = true;
     auto removing =
       repository.remove_mesh_node ({descriptor.mesh_name, descriptor.rid}, owner, deadline);
-    ASSERT_TRUE (opaque.held);
+    ASSERT_TRUE (opaque.held.task ().await_ready ());
     EXPECT_FALSE (removing.await_ready ());
     if (expire) {
         EXPECT_FALSE (removing.result_for (std::chrono::ceil<std::chrono::milliseconds> (

@@ -32,6 +32,29 @@ const {
   ApplicationJobReceiveFlowController
 } = require('../../packages/framework/dist/runtime/application-jobs/receive-flow-controller');
 const clientServerWire = require('../../packages/framework/dist/runtime/channels/client-server-service-wire');
+const protobufServiceWire = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const {
+  CONSTANTS: serviceWireConstants
+} = require('../../packages/framework/dist/runtime/protocol/generated/service_wire_validator.generated');
+
+function decodeClientServerFrame(frame) {
+  return clientServerWire.decodeClientServerControl([frame]);
+}
+
+function truncatedClientServerProbe() {
+  const probe = clientServerWire.encodeClientServerLivenessProbe(1n);
+  // Preserve both message lengths and leave the probeId varint unterminated.
+  probe[probe.length - 1] |= 0x80;
+  return probe;
+}
+
+function assertTruncatedProbeError(error) {
+  assert.ok(error instanceof protobufServiceWire.ServiceWireParseError);
+  assert.equal(error.message, 'Could not parse service wire ServiceRecord.');
+  assert.ok(error.cause instanceof RangeError);
+  assert.match(error.cause.message, /^index out of range: \d+ \+ 1 > \d+$/);
+}
+
 const submissionResult = require('../../packages/framework/dist/runtime/messaging/submission-result');
 const routingIds = require('../../packages/framework/dist/runtime/routing-id');
 const {
@@ -70,7 +93,7 @@ function stores(store) {
 test('ClientServer service wire preserves opaque server RID bytes and rejects malformed UTF-8 text', () => {
   const owner = { token: { ownerId: 'owner', leaseGeneration: 1n } };
   const opaqueRid = routingIds.decodeRoutingId('opaque-server', 'ff00fe');
-  const admitted = clientServerWire.decodeClientServerControl(
+  const admitted = decodeClientServerFrame(
     clientServerWire.encodeClientServerAdmit(descriptor(owner, { serverRid: opaqueRid }), 4096)
   );
   assert.equal(admitted.kind, 'admit');
@@ -88,31 +111,28 @@ test('ClientServer service wire preserves opaque server RID bytes and rejects ma
   assert.ok(channelOffset > 0);
   malformed[channelOffset] = 0xff;
   assert.throws(
-    () => clientServerWire.decodeClientServerControl(malformed),
+    () => decodeClientServerFrame(malformed),
     (error) =>
-      error.name === 'ZLinkClientServerServiceWireError' && /channelName/.test(error.message)
+      error instanceof protobufServiceWire.ServiceWireParseError &&
+      error.cause instanceof TypeError &&
+      error.cause.code === 'ERR_ENCODING_INVALID_ENCODED_DATA'
   );
 
-  assert.throws(
-    () =>
-      clientServerWire.encodeClientServerHello({
-        channelName: 'nul\0channel',
+  const invalidChannelName = {
+    name: 'ServiceWireValidationError',
+    field: 'hello.admission.case_2.clientServer.case_1.channelName',
+    rule: 'text8'
+  };
+  for (const invalid of ['', 'nul\0channel', '\ud800']) {
+    assert.throws(
+      () => clientServerWire.encodeClientServerHello({
+        channelName: invalid,
         securityIdentity: 'cluster-a',
         normalizedEffectiveMaxMessageBytes: 4096
       }),
-    (error) =>
-      error.name === 'ZLinkClientServerServiceWireError' && /channelName/.test(error.message)
-  );
-  assert.throws(
-    () =>
-      clientServerWire.encodeClientServerHello({
-        channelName: '\ud800',
-        securityIdentity: 'cluster-a',
-        normalizedEffectiveMaxMessageBytes: 4096
-      }),
-    (error) =>
-      error.name === 'ZLinkClientServerServiceWireError' && /canonical UTF-8/.test(error.message)
-  );
+      invalidChannelName
+    );
+  }
 
   const nulText = Buffer.from(
     clientServerWire.encodeClientServerHello({
@@ -124,11 +144,7 @@ test('ClientServer service wire preserves opaque server RID bytes and rejects ma
   const nulOffset = nulText.indexOf(Buffer.from('nul-channel', 'utf8'));
   assert.ok(nulOffset > 0);
   nulText[nulOffset] = 0;
-  assert.throws(
-    () => clientServerWire.decodeClientServerControl(nulText),
-    (error) =>
-      error.name === 'ZLinkClientServerServiceWireError' && /channelName/.test(error.message)
-  );
+  assert.throws(() => decodeClientServerFrame(nulText), invalidChannelName);
 
   assert.throws(
     () =>
@@ -136,8 +152,77 @@ test('ClientServer service wire preserves opaque server RID bytes and rejects ma
         descriptor(owner, { serverRid: { toHex: () => 'aa'.repeat(256) } }),
         4096
       ),
-    (error) => error.name === 'ZLinkClientServerServiceWireError' && /serverRid/.test(error.message)
+    {
+      name: 'ServiceWireValidationError',
+      field: 'admit.admission.case_2.clientServer.case_2.serverRid',
+      rule: 'rid'
+    }
   );
+});
+
+test('ClientServer v2 accepts HELLO and observes invalid records without guessing a reply', () => {
+  const server = descriptor({ token: { ownerId: 'owner', leaseGeneration: 1n } });
+  const replies = [];
+  const diagnostics = [];
+  const sockets = Object.assign(Object.create(ZLinkChannelSocketRegistry.prototype), {
+    clientServerServerPeers: new Map(),
+    clientServerServerDescriptors: new Map([['orders', server]]),
+    ensureClientServerLivenessTimer() {},
+    oneWayFailureSink: (error) => diagnostics.push(error)
+  });
+  const router = {
+    maxMessageSize: 8192,
+    reply(_rid, token, message) {
+      replies.push({ token, control: decodeClientServerFrame(message.data()) });
+    }
+  };
+  const token = {};
+  const hello = clientServerWire.encodeClientServerHello({
+    channelName: 'orders',
+    securityIdentity: 'cluster-a',
+    normalizedEffectiveMaxMessageBytes: 4096
+  });
+  const value = protobufServiceWire.parseServiceWireMessage('ServiceRecord', hello);
+  assert.equal(value.command, 'hello');
+  assert.equal(value.hello.wireMajor, serviceWireConstants.wireMajor);
+  const wrongVersion = protobufServiceWire.encodeServiceWireMessage('ServiceRecord', {
+    hello: { ...value.hello, wireMajor: serviceWireConstants.wireMajor - 1 }
+  });
+  function receive(frames, replyToken = token) {
+    const parts = frames.map((bytes) => zlink.Message.from(bytes));
+    try {
+      assert.equal(sockets.tryHandleClientServerControl('orders', {
+        parts, replyToken, routingId: 'client'
+      }, router), true);
+    } finally {
+      for (const part of parts) part.close();
+    }
+  }
+
+  receive([hello, Buffer.from('unexpected payload')]);
+  receive([Buffer.from([0x0a, 0x7f])]);
+  receive([hello], null);
+  assert.equal(replies.length, 0);
+  assert.equal(sockets.clientServerServerPeersForChannel('orders').has('client'), false);
+  assert.equal(diagnostics.length, 3);
+  assert.equal(diagnostics[0].cause.rule, 'payload-descriptor-frame');
+  assert.equal(diagnostics[1].cause.name, 'ServiceWireParseError');
+  assert.match(diagnostics[2].cause.message, /Unexpected hello/);
+
+  receive([wrongVersion]);
+  assert.deepEqual(replies[0], {
+    token,
+    control: {
+      kind: 'reject',
+      reason: clientServerWire.ClientServerRejectReason.ProtocolVersionUnsupported
+    }
+  });
+  assert.equal(diagnostics[3].cause.rule, 'wire-major');
+  receive([hello]);
+  assert.equal(replies.length, 2);
+  assert.equal(replies[1].token, token);
+  assert.equal(replies[1].control.kind, 'admit');
+  assert.equal(replies[1].control.admission.normalizedEffectiveMaxMessageBytes, 4096);
 });
 
 test('dedicated ClientServer descriptor store fences immutable identity and mutable revision', async () => {
@@ -616,7 +701,7 @@ test('same-process ClientServer uses local bound endpoint without a Location Sto
       remoteAddr: identity.endpoint
     });
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(clientServerWire.decodeClientServerControl(local.requests[0].frame).kind, 'hello');
+    assert.equal(decodeClientServerFrame(local.requests[0].frame).kind, 'hello');
     local.requests[0].resolve([
       zlink.Message.from(
         clientServerWire.encodeClientServerAdmit(
@@ -918,7 +1003,7 @@ test('manual ClientServer endpoints use dedicated monitored admission and reconn
   });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(
-    clientServerWire.decodeClientServerControl(dealers[0].requests[0].frame).kind,
+    decodeClientServerFrame(dealers[0].requests[0].frame).kind,
     'hello'
   );
   dealers[0].requests[0].resolve([
@@ -1081,7 +1166,7 @@ test('manual ClientServer admission timeout retries hello on the same physical c
     requests[0].reject(new ZLinkBackendResultError('request', RequestResult.TimedOut));
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(requests.length, 2);
-    assert.equal(clientServerWire.decodeClientServerControl(requests[1].frame).kind, 'hello');
+    assert.equal(decodeClientServerFrame(requests[1].frame).kind, 'hello');
     assert.deepEqual(connects, [endpoint]);
 
     requests[1].resolve([
@@ -1160,7 +1245,7 @@ for (const cause of ['malformed control', 'invalid pushed control', 'liveness de
       });
     const events = internal.ZLinkSocketNativeEventType;
     const admit = async (index) => {
-      assert.equal(clientServerWire.decodeClientServerControl(requests[index].frame).kind, 'hello');
+      assert.equal(decodeClientServerFrame(requests[index].frame).kind, 'hello');
       requests[index].resolve([
         zlink.Message.from(
           clientServerWire.encodeClientServerAdmit(
@@ -1182,16 +1267,32 @@ for (const cause of ['malformed control', 'invalid pushed control', 'liveness de
       await admit(0);
       assert.equal(sockets.clientDealerForOutbound('orders'), dealer);
       if (cause !== 'liveness deadline') {
+        if (cause === 'malformed control') {
+          assert.throws(
+            () => decodeClientServerFrame(clientServerWire.encodeClientServerLivenessProbe(1n).subarray(0, -1)),
+            (error) =>
+              error instanceof protobufServiceWire.ServiceWireParseError &&
+              error.cause instanceof RangeError &&
+              error.cause.message === 'index out of range'
+          );
+        }
         inbound.push(
           receivedControl(
             cause === 'malformed control'
-              ? clientServerWire.encodeClientServerLivenessProbe(1n).subarray(0, 5)
-              : clientServerWire.encodeClientServerReject(1)
+              ? truncatedClientServerProbe()
+              : clientServerWire.encodeClientServerReject(
+                  clientServerWire.ClientServerRejectReason.ProtocolVersionUnsupported
+                )
           )
         );
         sockets.tickClientServerLiveness();
         assert.equal(diagnostics.length, 1);
-        assert.match(diagnostics[0].message, /probeId is truncated|invalid pushed control record/);
+        if (cause === 'malformed control') {
+          assertTruncatedProbeError(diagnostics[0]);
+        } else {
+          assert.equal(diagnostics[0].name, 'ZLinkConfigurationException');
+          assert.match(diagnostics[0].message, /invalid pushed control record/);
+        }
       } else {
         sockets.tickClientServerLiveness(performance.now() + 15_001);
       }
@@ -1279,7 +1380,7 @@ for (const transport of ['inproc', 'tcp']) {
         if (received !== undefined) {
           try {
             assert.equal(received.parts.length, 1);
-            const control = clientServerWire.decodeClientServerControl(received.parts[0].data());
+            const control = clientServerWire.decodeClientServerControl(received.parts.map((part) => part.data()));
             // Transport liveness §3: admission makes the first probe due immediately.
             // This raw Server must answer probes as well as the Hello exchange.
             if (control.kind === 'livenessProbe') {
@@ -1329,9 +1430,7 @@ for (const transport of ['inproc', 'tcp']) {
     try {
       sockets.startManualClientServerConnections();
       await readmit(1);
-      const malformed = zlink.Message.from(
-        clientServerWire.encodeClientServerLivenessProbe(1n).subarray(0, 5)
-      );
+      const malformed = zlink.Message.from(truncatedClientServerProbe());
       try {
         await router.send(clientRid, malformed);
       } finally {
@@ -1341,7 +1440,7 @@ for (const transport of ['inproc', 'tcp']) {
       assert.equal(dealerCount, 1);
       assert.equal(helloCount, 2);
       assert.equal(diagnostics.length, 1);
-      assert.match(diagnostics[0].message, /probeId is truncated/);
+      assertTruncatedProbeError(diagnostics[0]);
       // Core owns the endpoint reconnect (transport liveness §6): the
       // Framework re-admitted on the same connect intent without a
       // disconnect/connect of its own.
@@ -1493,14 +1592,14 @@ test('ClientServer liveness ACK is fenced to the current probe and application t
   const base = performance.now();
   inbound.push(receivedControl(clientServerWire.encodeClientServerLivenessProbe(91n)));
   await sockets.tickClientServerLiveness(base);
-  const serverProbeAck = clientServerWire.decodeClientServerControl(sent[0]);
+  const serverProbeAck = decodeClientServerFrame(sent[0]);
   assert.equal(serverProbeAck.kind, 'livenessAck');
   assert.equal(serverProbeAck.probeId, 91n);
   await sockets.tickClientServerLiveness(base + 5_001);
-  const probe = clientServerWire.decodeClientServerControl(requests[0].frame);
+  const probe = decodeClientServerFrame(requests[0].frame);
   assert.equal(probe.kind, 'livenessProbe');
   await sockets.tickClientServerLiveness(base + 10_002);
-  const retransmit = clientServerWire.decodeClientServerControl(requests[1].frame);
+  const retransmit = decodeClientServerFrame(requests[1].frame);
   assert.equal(retransmit.kind, 'livenessProbe');
   assert.equal(retransmit.probeId, probe.probeId);
   requests[0].resolve([
@@ -1573,7 +1672,7 @@ test('ClientServer pushed descriptor updates reject stale and conflicting revisi
       sockets.applyClientServerDescriptorUpdate(
         'connection-a',
         connection,
-        clientServerWire.decodeClientServerControl(
+        decodeClientServerFrame(
           clientServerWire.encodeClientServerUpdate(
             {
               ...descriptor({ token: { ownerId: 'owner', leaseGeneration: 1n } }),
@@ -1585,7 +1684,8 @@ test('ClientServer pushed descriptor updates reject stale and conflicting revisi
           )
         ).admission
       ),
-    (error) => error.name === 'ServiceWireProtocolError' && /message bound/.test(error.message)
+    (error) => error.kind === framework.ZLinkFrameworkErrorKind.ProtocolError &&
+      /message bound/.test(error.message)
   );
   assert.equal(sockets.clientServerActiveTargets('orders')[0].weight, 25);
 
@@ -1594,7 +1694,7 @@ test('ClientServer pushed descriptor updates reject stale and conflicting revisi
       sockets.applyClientServerDescriptorUpdate(
         'connection-a',
         connection,
-        clientServerWire.decodeClientServerControl(
+        decodeClientServerFrame(
           clientServerWire.encodeClientServerUpdate(
             {
               ...descriptor({ token: { ownerId: 'owner', leaseGeneration: 1n } }),
@@ -1606,7 +1706,7 @@ test('ClientServer pushed descriptor updates reject stale and conflicting revisi
           )
         ).admission
       ),
-    (error) => error.name === 'ServiceWireProtocolError' && /stale/.test(error.message)
+    (error) => error.kind === framework.ZLinkFrameworkErrorKind.ProtocolError && /stale/.test(error.message)
   );
   assert.equal(sockets.clientServerActiveTargets('orders')[0].weight, 25);
 
@@ -1615,7 +1715,7 @@ test('ClientServer pushed descriptor updates reject stale and conflicting revisi
       sockets.applyClientServerDescriptorUpdate(
         'connection-a',
         connection,
-        clientServerWire.decodeClientServerControl(
+        decodeClientServerFrame(
           clientServerWire.encodeClientServerUpdate(
             {
               ...descriptor({ token: { ownerId: 'owner', leaseGeneration: 1n } }),
@@ -1627,13 +1727,13 @@ test('ClientServer pushed descriptor updates reject stale and conflicting revisi
           )
         ).admission
       ),
-    (error) => error.name === 'ServiceWireProtocolError' && /conflicts/.test(error.message)
+    (error) => error.kind === framework.ZLinkFrameworkErrorKind.ProtocolError && /conflicts/.test(error.message)
   );
   assert.equal(sockets.clientServerActiveTargets('orders')[0].weight, 25);
   await sockets.dispose();
 });
 
-test('ClientServer reserved hello is consumed before application dispatch and returns exact admit', async () => {
+test('ClientServer admits HELLO and dispatches the separate ChannelHeader record once', async () => {
   const registration = internal.createFrameworkRegistration({
     channels: {
       orders: {
@@ -1657,23 +1757,24 @@ test('ClientServer reserved hello is consumed before application dispatch and re
   );
   let reply;
   const pushedFrames = [];
-  let received = {
-    parts: [hello],
-    replyToken: {},
+  const application = channelEnvelope
+    .encodeChannelEnvelopeParts(3, 'orders', 'notice', { value: 'application' })
+    .map((part) => zlink.Message.from(part));
+  const received = [[hello], application].map((parts) => ({
+    parts,
+    replyToken: parts === application ? null : {},
     routingId: 'client-a',
     close() {
-      hello.close();
+      for (const part of parts) part.close();
     }
-  };
+  }));
   const router = {
     setChannelName() {},
     setRoutingId() {},
     bind() {},
     maxMessageSize: 4096,
     recv() {
-      const value = received;
-      received = undefined;
-      return value;
+      return received.shift();
     },
     reply(_routingId, _replyToken, message) {
       reply = Buffer.from(message.data());
@@ -1690,17 +1791,21 @@ test('ClientServer reserved hello is consumed before application dispatch and re
   );
   assert.equal(sockets.channelRouter('orders'), router);
   sockets.setClientServerServerDescriptor(server, 'orders');
-  let applicationDispatches = 0;
+  const applicationDispatches = [];
   const loop = new ZLinkChannelReceiveLoop(
     'orders',
     router,
     {
-      async dispatch() {
-        applicationDispatches++;
+      async dispatch(record, _router, _signal, decodedHeader) {
+        assert.equal(record.parts, application);
+        assert.equal(decodedHeader.channelName, 'orders');
+        applicationDispatches.push(decodedHeader.messageName);
       }
     },
     undefined,
-    (record, socket) => sockets.tryHandleClientServerControl('orders', record, socket),
+    (record, socket, applicationHeader) => sockets.tryHandleClientServerControl(
+      'orders', record, socket, undefined, applicationHeader
+    ),
     readyPoller(),
     new ApplicationJobQueue(resolveApplicationJobQueueConfiguration())
   );
@@ -1711,8 +1816,8 @@ test('ClientServer reserved hello is consumed before application dispatch and re
   await loop.stop();
   await running;
 
-  assert.equal(applicationDispatches, 0);
-  const decoded = clientServerWire.decodeClientServerControl(reply);
+  assert.deepEqual(applicationDispatches, ['notice']);
+  const decoded = decodeClientServerFrame(reply);
   assert.equal(decoded.kind, 'admit');
   assert.equal(decoded.admission.serverRid, String(server.serverRid));
   assert.equal(decoded.admission.lifecycleGeneration, server.lifecycleGeneration);
@@ -1728,7 +1833,7 @@ test('ClientServer reserved hello is consumed before application dispatch and re
   await new Promise((resolve) => setImmediate(resolve));
   //  The real-time liveness timer may push a probe before or after the update; select the update by kind.
   const updates = pushedFrames
-    .map((frame) => clientServerWire.decodeClientServerControl(frame))
+    .map((frame) => decodeClientServerFrame(frame))
     .filter((control) => control.kind === 'update');
   assert.equal(updates.length, 1);
   const update = updates[0];
@@ -1808,10 +1913,10 @@ test('ClientServer server probes each admitted client and fences ACK by routing 
 
   const base = performance.now();
   await sockets.tickClientServerLiveness(base + 5_001);
-  const probe = clientServerWire.decodeClientServerControl(sent.at(-1).frame);
+  const probe = decodeClientServerFrame(sent.at(-1).frame);
   assert.equal(probe.kind, 'livenessProbe');
   await sockets.tickClientServerLiveness(base + 10_002);
-  const retransmit = clientServerWire.decodeClientServerControl(sent.at(-1).frame);
+  const retransmit = decodeClientServerFrame(sent.at(-1).frame);
   assert.equal(retransmit.kind, 'livenessProbe');
   assert.equal(retransmit.probeId, probe.probeId);
   const wrongAck = zlink.Message.from(
@@ -2052,7 +2157,7 @@ test('automatic ClientServer admission timeout retries hello on the same physica
     connection.reject(new ZLinkBackendResultError('request', RequestResult.TimedOut));
     await new Promise((resolve) => setImmediate(resolve));
     assert.notEqual(connection.reply, firstReply);
-    assert.equal(clientServerWire.decodeClientServerControl(connection.hello).kind, 'hello');
+    assert.equal(decodeClientServerFrame(connection.hello).kind, 'hello');
     assert.deepEqual(sockets.calls, [`connect:${expected.endpoint}`]);
 
     connection.reply([

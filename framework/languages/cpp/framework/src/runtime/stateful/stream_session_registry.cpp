@@ -7,6 +7,8 @@
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/execution/task_result.hpp"
 
+#include <zlink/Contracts/Errors/errors.hpp>
+
 #include <iterator>
 #include <limits>
 #include <stdexcept>
@@ -661,7 +663,7 @@ stream_session_registry_t::seal_remote_route (const std::string &connection_id,
                     std::nullopt,
                     {},
                     0,
-                    protocol::session_relocation_seal_result_t::binding_absent};
+                    protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT};
         const auto connection = _connections.find (connection_id);
         if (connection == _connections.end ()
             || aggregate->binding.connection != connection->second.connection
@@ -761,14 +763,15 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
                                             const dispatch_options_t &dispatch,
                                             const void *context,
                                             outbound_submit_t submit,
-                                            bool report_drop)
+                                            stream_push_diagnostics_t push_diagnostics,
+                                            bool report_transport_drop)
 {
     detail::message_flow_tracer_t tracer (dispatch);
-    const bool trace_drop = report_drop && tracer.enabled_for (message_flow_outcome_t::dropped);
+    const bool trace_drop = tracer.enabled_for (message_flow_outcome_t::dropped);
+    const bool trace_transport_drop = trace_drop && report_transport_drop;
     std::shared_ptr<const std::string> matched_session;
     std::optional<message_flow_reason_t> reason = message_flow_reason_t::stale_target;
     std::optional<dispatch_error_reason_t> error_reason;
-    std::optional<message_flow_reason_t> submission_reason;
     auto terminal = result_t<void>::success ();
     try {
         auto submitted = _lane.run_sync ([&] () -> std::optional<task_t<void>> {
@@ -777,10 +780,10 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
                 || aggregate->binding.binding_generation != binding_generation
                 || aggregate->binding.actor.object_generation != object_generation)
                 return std::nullopt;
-            if (trace_drop)
+            if (trace_transport_drop)
                 matched_session =
                   _connections.at (aggregate->binding.connection.connection_id).diagnostic_id;
-            return submit (context, aggregate->binding, &submission_reason);
+            return submit (context, aggregate->binding, &push_diagnostics);
         });
         if (submitted) {
             co_await *submitted;
@@ -789,9 +792,16 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
         terminal = result_t<void>::failure (framework_error_kind_t::unavailable,
                                             "Actor bound Session fence is no longer current");
     }
+    catch (const zlink::submit_error_t &error) {
+        if (error.result () != zlink::submit_result_t::not_supported)
+            throw;
+        // The Core writer only propagates this refusal for local unreliable pushes (§5).
+        co_return result_t<void>::failure (framework_error_kind_t::invalid_operation,
+                                           "Bound STREAM Session has no unreliable push route");
+    }
     catch (const framework_exception_t &error) {
-        if (submission_reason)
-            reason = submission_reason;
+        if (push_diagnostics.drop_reason)
+            reason = push_diagnostics.drop_reason;
         else if (error.kind () == framework_error_kind_t::shutting_down)
             reason = message_flow_reason_t::shutdown;
         else if (error.kind () == framework_error_kind_t::unavailable)
@@ -802,15 +812,23 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
         } else
             throw;
         terminal = detail::current_exception_result<void> ();
+        if (!trace_transport_drop)
+            co_return terminal;
     }
     if (!trace_drop)
         co_return terminal;
     const flow_context_t::scope_t no_ambient_flow (std::nullopt);
     tracer.trace (message_flow_outcome_t::dropped, [&] {
+        const auto source_node_rid = push_diagnostics.source_node_rid;
         return message_flow_event_t{
           .outcome = message_flow_outcome_t::dropped,
           .surface = dispatch_error_surface_t::stream_session,
           .message_kind = dispatch_message_kind_t::send,
+          .source_rid = source_node_rid.empty ()
+                          ? std::nullopt
+                          : std::optional (zlink::routing_id_t::from (source_node_rid.data (),
+                                                                      source_node_rid.size ())
+                                             .to_string ()),
           .actor_id = actor_id,
           .error_reason = error_reason,
           .error_action = dispatch_error_action_t::drop,

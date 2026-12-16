@@ -16,18 +16,36 @@ export async function until(
   }
 }
 
-// Each request starts after the previous admission; replies are observed separately.
+// §11.4 comparison slots advance after validation. Other remote requests advance after admission (§4.3).
 export async function runRequestStreams(
   streams: number,
   canIssue: () => boolean,
-  issue: (stream: number) => Promise<void>,
-  onError: (error: unknown) => void
+  issue: (stream: number) => Promise<void> | { admitted: Promise<void>; completed: Promise<void> },
+  onError: (error: unknown) => void,
+  perStream = false
 ): Promise<void> {
+  if (perStream) {
+    return runTerminalStreams(streams, canIssue, async (stream) => {
+      try {
+        const operation = issue(stream);
+        if ('admitted' in operation) {
+          // The terminal owns the outcome when admission and reply both fail.
+          void operation.admitted.catch(() => undefined);
+          await operation.completed;
+        } else {
+          await operation;
+        }
+      } catch (error) {
+        onError(error);
+      }
+    });
+  }
   if (streams <= 0) return;
   let stream = 0;
   while (canIssue()) {
     try {
-      await issue(stream);
+      const operation = issue(stream);
+      await ('admitted' in operation ? operation.admitted : operation);
     } catch (error) {
       onError(error);
     }

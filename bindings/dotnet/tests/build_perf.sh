@@ -25,5 +25,11 @@ dotnet run --project "${SINGLE_CONTRACT_PROJECT}" -c "${CONFIGURATION}" --no-bui
 echo "[dotnet-tests] run test_single_batch_contract.sh"
 PERF_CONFIGURATION="${CONFIGURATION}" bash "${PERF_DIR}/tests/test_single_batch_contract.sh" --reuse-build
 
+echo "[dotnet-tests] build and test comparison target"
+COMPARISON_PROJECT="${PERF_DIR}/comparison/Zlink.BindingComparison.csproj"
+dotnet build "${COMPARISON_PROJECT}" -c "${CONFIGURATION}" -m:1
+python3 "${PERF_DIR}/../../perf/comparison/test_target.py" \
+    "${PERF_DIR}/comparison/bin/${CONFIGURATION}/net8.0/Zlink.BindingComparison"
+
 echo "[dotnet-tests] run test_multi_stream_contract.py"
 python3 "${PERF_DIR}/tests/test_multi_stream_contract.py" --configuration "${CONFIGURATION}"

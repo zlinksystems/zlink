@@ -113,24 +113,24 @@ std::optional<channel_runtime_state_t::client_server_send_t>
 client_server_sender (const std::shared_ptr<channel_runtime_state_t> &state,
                       const std::string &channel_name)
 {
-    return state->lane.run_sync ([&] {
-        const auto found = state->client_server_senders.find (channel_name);
-        return found == state->client_server_senders.end ()
-                 ? std::nullopt
-                 : std::optional<channel_runtime_state_t::client_server_send_t> (found->second);
-    });
+    const auto index =
+      std::atomic_load_explicit (&state->channel_transports, std::memory_order_acquire);
+    const auto found = index->client_server_senders.find (channel_name);
+    return found == index->client_server_senders.end ()
+             ? std::nullopt
+             : std::optional<channel_runtime_state_t::client_server_send_t> (found->second);
 }
 
 std::optional<channel_runtime_state_t::client_server_request_t>
 client_server_requester (const std::shared_ptr<channel_runtime_state_t> &state,
                          const std::string &channel_name)
 {
-    return state->lane.run_sync ([&] {
-        const auto found = state->client_server_requesters.find (channel_name);
-        return found == state->client_server_requesters.end ()
-                 ? std::nullopt
-                 : std::optional<channel_runtime_state_t::client_server_request_t> (found->second);
-    });
+    const auto index =
+      std::atomic_load_explicit (&state->channel_transports, std::memory_order_acquire);
+    const auto found = index->client_server_requesters.find (channel_name);
+    return found == index->client_server_requesters.end ()
+             ? std::nullopt
+             : std::optional<channel_runtime_state_t::client_server_request_t> (found->second);
 }
 
 std::optional<channel_runtime_state_t::fanout_publish_t>

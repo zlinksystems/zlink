@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "service_wire_validator.generated.hpp"
 #include "location_store_limits.hpp"
 
 #include <zlink/framework/contracts/locations/stores.hpp>
@@ -90,7 +91,9 @@ void validate_location_write (
                                 [&] (const auto &key) { count_key (key, condition_key); });
         if (const auto *version = std::get_if<store_version_condition_t> (&condition)) {
             const auto &value = version->expected.value;
-            if (value.empty () || value.size () > 4096 || (valid_version && !valid_version (value)))
+            if (value.empty ()
+                || value.size () > protocol::service_wire::BOUNDS.authorityStoreVersionBytes
+                || (valid_version && !valid_version (value)))
                 throw std::invalid_argument ("Invalid location version condition");
         } else if (const auto *value = std::get_if<store_value_condition_t> (&condition)) {
             if (value->expected.size () > location_store_limits::value_bytes)

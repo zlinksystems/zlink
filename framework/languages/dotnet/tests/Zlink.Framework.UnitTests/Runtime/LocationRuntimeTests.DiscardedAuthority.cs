@@ -831,6 +831,85 @@ public sealed partial class LocationRuntimeTests
         Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(key));
     }
 
+    [Fact]
+    public async Task FailedIsolatedSpotRetryPreservesNonisolatedMemberSnapshot()
+    {
+        var time = new ControllableTimeProvider();
+        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var store = new ZLinkProviderLocationRepository(backing, time);
+        await using var host = await DiscardedAuthorityHost.Start(store, time);
+        var locations = host.Locations;
+        await host
+            .Provider.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate("retry-parent", "outage-execution")
+            .InMesh("discarded-authority")
+            .Async();
+        await host
+            .Provider.GetRequiredService<IZLinkActorManager>()
+            .GetOrCreate("retry-member", "outage-actor")
+            .InMesh("discarded-authority")
+            .Async();
+        var spot = Assert.Single(host.Runtime.GetSpotNodeRuntime("discarded-authority").Spots);
+        Assert.True(host.Runtime.TryGetActorState("retry-member", out var actor));
+        Assert.True(
+            (
+                await spot.JoinActorAsync(actor.Actor!, ZLinkMessage.Empty, CancellationToken.None)
+            ).Accepted
+        );
+
+        locations.CaptureExecutions = () => new HashSet<object> { spot, actor };
+        var memberSnapshots = 0;
+        locations.ReadPreservedAuthorityAsync = execution =>
+        {
+            if (ReferenceEquals(execution, actor))
+                Interlocked.Increment(ref memberSnapshots);
+            return ValueTask.FromResult<ZLinkAuthoritySnapshot?>(null);
+        };
+        var disposeCalls = 0;
+        locations.DiscardExecutionsAsync = _ =>
+            Interlocked.Increment(ref disposeCalls) == 1
+                ? ValueTask.FromException(new IOException("first local disposal fails"))
+                : ValueTask.CompletedTask;
+
+        var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey("retry-parent");
+        var rawKey = ZLinkProviderLocationRepository.AuthorityMetaKey(key);
+        var originalAuthority = Assert
+            .IsType<ZLinkStoreReadResult.Found>(await backing.ReadAsync(rawKey))
+            .Value;
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await backing.WriteAsync(
+                new([], [new ZLinkStoreMutation.Put(rawKey, "{"u8.ToArray(), null)])
+            )
+        );
+        var isolated = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            store.ReadTypedAuthorityAsync(key).AsTask()
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.DataLost, isolated.Kind);
+
+        Assert.False(await locations.RenewOwnerLeaseOnceAsync());
+        Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+        Assert.Equal(2, Volatile.Read(ref disposeCalls));
+        await locations.DrainDiscardedLocalExecutionsAsync(CancellationToken.None);
+        // Restore the parent so teardown cannot retry the same corrupt authority.
+        var corruptAuthority = Assert
+            .IsType<ZLinkStoreReadResult.Found>(await backing.ReadAsync(rawKey))
+            .Value;
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await backing.WriteAsync(
+                new(
+                    [new ZLinkStoreCondition.Version(rawKey, corruptAuthority.Version)],
+                    [
+                        new ZLinkStoreMutation.Put(rawKey, originalAuthority.Bytes, null),
+                        new ZLinkStoreMutation.Delete(
+                            new("authority-isolation\0spot\0retry-parent")
+                        ),
+                    ]
+                )
+            )
+        );
+        Assert.Equal(1, Volatile.Read(ref memberSnapshots));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

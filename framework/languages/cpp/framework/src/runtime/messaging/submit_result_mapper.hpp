@@ -54,7 +54,7 @@ inline zlink::request_result_t map_submit_request_result (zlink::submit_result_t
 inline framework_exception_t map_submit_result_exception (zlink::submit_result_t result,
                                                           std::string message)
 {
-    const auto terminal = static_cast<std::uint32_t> (map_submit_request_result (result, false));
+    const auto terminal = wire_terminal_result (map_submit_request_result (result, false));
     const request_failure_mapper_t mapper;
     return mapper.reply_header_exception (terminal, mapper.reply_failure_code (terminal), message);
 }
@@ -79,7 +79,7 @@ inline framework_exception_t map_node_request_submit_exception (zlink::submit_re
 inline framework_exception_t map_request_result_exception (zlink::request_result_t result,
                                                            std::string message)
 {
-    const auto terminal = static_cast<std::uint32_t> (result);
+    const auto terminal = wire_terminal_result (result);
     const request_failure_mapper_t mapper;
     return mapper.reply_header_exception (terminal, mapper.reply_failure_code (terminal), message);
 }

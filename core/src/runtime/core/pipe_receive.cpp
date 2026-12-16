@@ -13,6 +13,7 @@
 #include "core/flow_state_frame.hpp"
 #include "protocol/zmp_protocol.hpp"
 #include "protocol/zmp_peer_weight.hpp"
+#include "sockets/stream/stream_unreliable_outbox.hpp"
 #include "utils/err.hpp"
 #include "utils/debug_log.hpp"
 #include "utils/heap_owner.hpp"
@@ -120,6 +121,14 @@ void probe_normalized_head (const zlink::msg_t &msg_, void *userdata_)
 
 bool zlink::pipe_t::check_read ()
 {
+    if (check_reliable_read ())
+        return true;
+    stream_unreliable_outbox_t *const outbox = inproc_inbound_stream_outbox ();
+    return outbox && outbox->has_pending_or_park ();
+}
+
+bool zlink::pipe_t::check_reliable_read ()
+{
     // Hot path: PAIR/DEALER steady-state recv reaches this path for every
     // message. Any extra locking or bookkeeping here shows up directly in
     // small-message throughput.
@@ -176,6 +185,10 @@ zlink::pipe_t::probe_normalized_head_kind ()
 
 bool zlink::pipe_t::read (msg_t *msg_)
 {
+    if (stream_unreliable_outbox_t *outbox = inproc_inbound_stream_outbox ())
+        return outbox->pull (msg_, [this, msg_] {
+            return read_internal<false> (msg_, NULL, NULL, NULL, NULL);
+        });
     return read_internal<false> (msg_, NULL, NULL, NULL, NULL);
 }
 
@@ -699,6 +712,26 @@ bool zlink::pipe_t::try_reserve_request_correlation (
     _request_correlation_work += work_charge;
     ++_request_correlation_count;
     return true;
+}
+
+void zlink::pipe_t::take_request_correlation_room (uint64_t *count_room_,
+                                                   uint64_t *work_room_,
+                                                   bool *empty_out_)
+{
+    scoped_lock_t lock (_out_sync);
+    const uint64_t count_budget =
+      transport_pair_policy::request_correlation_count_budget;
+    const uint64_t work_budget =
+      transport_pair_policy::request_correlation_work_budget;
+    *count_room_ = _request_correlation_count < count_budget
+                     ? count_budget - _request_correlation_count
+                     : 0;
+    *work_room_ = _request_correlation_work < work_budget
+                    ? work_budget - _request_correlation_work
+                    : 0;
+    *empty_out_ =
+      _request_correlation_count == 0 && _request_correlation_work == 0;
+    _request_correlation_waiting = true;
 }
 
 uint64_t zlink::pipe_t::request_correlation_release_epoch () const

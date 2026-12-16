@@ -337,6 +337,7 @@ struct request_admission_failure_ctx_t
     zlink_completion_id_t *completion_id_out;
     zlink::socket_completion::request_writable_wait_t *request_wait;
     std::optional<zlink::socket_public_send_scope_t> *send_scope;
+    uint64_t record_bytes;
 };
 
 zlink_submit_result_t finish_dontwait_request_admission_failure (
@@ -349,16 +350,24 @@ zlink_submit_result_t finish_dontwait_request_admission_failure (
     const zlink_submit_result_t failure = finish_request_submit_failure (
       ctx_.state, ctx_.identity, ctx_.reserved_completion_id,
       ctx_.completion_id_out, normalized_errno);
-    // The pending entry is resolved under the request admission; the
-    // writable-wait registration below takes its own socket turn.
-    ctx_.send_scope->reset ();
-    if (failure == ZLINK_SUBMIT_OK || normalized_errno != EAGAIN)
+    // The pending entry is resolved under the request admission and, when
+    // the refused attempt kept it, its socket turn (lock order: sync, then
+    // the reply state mutex, as on the reply path). The writable-wait
+    // registration below reuses that turn, so a refusal takes the sync once.
+    if (failure == ZLINK_SUBMIT_OK || normalized_errno != EAGAIN) {
+        ctx_.send_scope->reset ();
         return failure;
+    }
 
-    if (ctx_.socket->register_send_writable_wait_after_failure (
-          normalized_errno, ctx_.peer_rid, ctx_.user_context,
-          ctx_.completion_id_out, ctx_.request_wait)
-        != 0)
+    const int register_rc =
+      ctx_.socket->register_send_writable_wait_after_failure (
+        normalized_errno, ctx_.peer_rid, ctx_.user_context,
+        ctx_.completion_id_out, *ctx_.send_scope, ctx_.request_wait,
+        ctx_.record_bytes);
+    const int register_errno = errno;
+    ctx_.send_scope->reset ();
+    errno = register_errno;
+    if (register_rc != 0)
         return zlink::submit_result_internal::from_errno (errno);
     return ZLINK_SUBMIT_BACKPRESSURED;
 }
@@ -592,6 +601,7 @@ zlink_submit_result_t public_router_reply_submit (
         return zlink::submit_result_internal::from_errno (errno);
     complete_scope.reset ();
     reply_context.commit ();
+    handle_.socket->recheck_send_writable_after_admission (peer_rid_);
     errno = 0;
     return ZLINK_SUBMIT_OK;
 }
@@ -664,6 +674,10 @@ zlink_submit_result_t submit_request_record (
     }
 
     zlink::socket_completion::request_writable_wait_t request_wait;
+    // Admission consumes the parts; their size sizes a refused token's share
+    // of the target's credit.
+    const uint64_t record_bytes =
+      zlink::socket_completion::record_bytes (parts_, part_count_);
     const int submit_rc = flags_ == ZLINK_SEND_FLAGS_DONTWAIT
       ? submit_pull_dontwait_request (
           handle_.socket, peer_rid_, parts_, part_count_, request_state,
@@ -673,9 +687,9 @@ zlink_submit_result_t submit_request_record (
           pending_token, request_scope);
     if (submit_rc != 0) {
         const int saved_errno = errno;
-        if (request_scope)
-            request_scope->unlock_sync ();
         if (flags_ == ZLINK_SEND_FLAGS_DONTWAIT) {
+            // A refusal keeps the attempt's socket turn through cleanup and
+            // wait registration (finish_dontwait_request_admission_failure).
             request_admission_failure_ctx_t failure_ctx;
             failure_ctx.socket = handle_.socket;
             failure_ctx.peer_rid = peer_rid_;
@@ -686,13 +700,18 @@ zlink_submit_result_t submit_request_record (
             failure_ctx.completion_id_out = completion_id_out_;
             failure_ctx.request_wait = &request_wait;
             failure_ctx.send_scope = &request_scope;
+            failure_ctx.record_bytes = record_bytes;
             return finish_dontwait_request_admission_failure (
               failure_ctx, saved_errno);
         }
+        if (request_scope)
+            request_scope->unlock_sync ();
         return finish_request_submit_failure (
           request_state, pending_token.identity, reserved_completion_id,
           completion_id_out_, saved_errno);
     }
+    request_scope.reset ();
+    handle_.socket->recheck_send_writable_after_admission (peer_rid_);
     if (completion_id_out_)
         *completion_id_out_ = reserved_completion_id;
     errno = 0;

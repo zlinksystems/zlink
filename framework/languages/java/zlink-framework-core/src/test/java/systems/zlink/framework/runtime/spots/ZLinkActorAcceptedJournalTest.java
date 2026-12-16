@@ -63,6 +63,9 @@ final class ZLinkActorAcceptedJournalTest {
                         ZLinkAcceptedJournalTestRecords.actorMultipart("actor-1", header, payload));
 
         assertEquals(header, record.header());
+        var decoded = record.payload();
+        assertArrayEquals(payload, decoded);
+        decoded[0] = 0;
         assertArrayEquals(payload, record.payload());
     }
 }

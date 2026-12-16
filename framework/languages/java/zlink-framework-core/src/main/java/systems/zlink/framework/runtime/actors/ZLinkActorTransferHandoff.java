@@ -6,6 +6,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
@@ -75,7 +76,7 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
             ZLinkStreamHeader header,
             Message payload,
             ZLinkActorReplyRoute replyRoute,
-            byte[] acceptedJournalRecord) {
+            WireRecord acceptedJournalRecord) {
         CaptureResult result =
                 inStateLane(
                         () -> {

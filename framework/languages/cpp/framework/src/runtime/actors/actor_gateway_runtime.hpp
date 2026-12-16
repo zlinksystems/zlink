@@ -36,6 +36,7 @@ namespace zlink::framework::runtime::stateful
 {
 struct stream_binding_t;
 class stream_session_registry_t;
+struct stream_push_diagnostics_t;
 }
 
 namespace zlink::framework::runtime::host
@@ -149,7 +150,7 @@ using bound_session_native_sink_t =
                               stream_codec_t,
                               const zlink::message_t &,
                               std::optional<std::uint8_t>,
-                              std::optional<message_flow_reason_t> *)>;
+                              runtime::stateful::stream_push_diagnostics_t *)>;
 
 class bound_session_sink_t
 {
@@ -163,7 +164,7 @@ class bound_session_sink_t
                              stream_codec_t codec,
                              const zlink::message_t &payload,
                              std::optional<std::uint8_t> channel,
-                             std::optional<message_flow_reason_t> *drop_reason) const
+                             runtime::stateful::stream_push_diagnostics_t *push_diagnostics) const
     {
         if (const auto *reliable = std::get_if<bound_session_reliable_sink_t> (&_sink)) {
             if (channel)
@@ -173,7 +174,7 @@ class bound_session_sink_t
             return (*reliable) (std::move (name), codec, payload);
         }
         return std::get<bound_session_native_sink_t> (_sink) (std::move (name), codec, payload,
-                                                              channel, drop_reason);
+                                                              channel, push_diagnostics);
     }
 
   private:
@@ -323,7 +324,7 @@ class actor_gateway_state_t
                                                 std::string,
                                                 std::chrono::milliseconds)>;
     using join_entry_spot_dispatcher_t = std::function<task_t<actor_join_reply_t> (
-      const actor_ref_t &, const zlink::message_t &, std::chrono::milliseconds)>;
+      const actor_ref_t &, const zlink::message_t &, std::chrono::milliseconds, bool)>;
     using relay_dispatcher_t = std::function<request_task_t<std::optional<zlink::message_t>> (
       const actor_ref_t &,
       actor_context_t,
@@ -584,20 +585,18 @@ class actor_gateway_runtime_t
     result_t<void> record_session_relay_source (const actor_ref_t &actor_ref,
                                                 zlink::routing_id_t session_rid,
                                                 std::uint64_t binding_generation);
-    result_t<void>
-    admit_session_relay (const actor_ref_t &actor_ref,
-                         const zlink::routing_id_t &source_node_rid,
-                         const zlink::routing_id_t &session_rid,
-                         std::uint64_t binding_generation,
-                         std::uint64_t session_sequence,
-                         const runtime::protocol::actor_route_fence_t *target_route = nullptr);
-    result_t<actor_context_t> admit_session_relay_context (
-      const actor_ref_t &actor_ref,
-      const zlink::routing_id_t &source_node_rid,
-      const zlink::routing_id_t &session_rid,
-      std::uint64_t binding_generation,
-      std::uint64_t session_sequence,
-      const runtime::protocol::actor_route_fence_t *target_route = nullptr);
+    result_t<void> admit_session_relay (const actor_ref_t &actor_ref,
+                                        const zlink::routing_id_t *direct_source_node_rid,
+                                        const zlink::routing_id_t &session_rid,
+                                        std::uint64_t binding_generation,
+                                        std::uint64_t session_sequence);
+    result_t<actor_context_t>
+    admit_session_relay_context (const actor_ref_t &actor_ref,
+                                 const zlink::routing_id_t *direct_source_node_rid,
+                                 const zlink::routing_id_t &session_rid,
+                                 std::uint64_t binding_generation,
+                                 std::uint64_t session_sequence,
+                                 const runtime::protocol::actor_route_fence_t *target = nullptr);
     result_t<void> retire_bound_session_route (const actor_ref_t &actor_ref,
                                                const zlink::routing_id_t &session_owner_node,
                                                const zlink::routing_id_t &session_rid,
@@ -619,17 +618,19 @@ class actor_gateway_runtime_t
                                  const std::string &session_id,
                                  std::uint64_t binding_token,
                                  actor_session_binding_snapshot_t snapshot);
-    result_t<void> dispatch_bound_session_send (const actor_ref_t &actor_ref,
-                                                std::string packet_name,
-                                                stream_codec_t codec,
-                                                const zlink::message_t &payload) const;
-    task_t<void>
-    submit_session_owner_push (const runtime::stateful::stream_binding_t &binding,
-                               std::string packet_name,
-                               stream_codec_t codec,
-                               const zlink::message_t &payload,
-                               std::optional<std::uint8_t> channel,
-                               std::optional<message_flow_reason_t> *drop_reason = nullptr) const;
+    result_t<void>
+    dispatch_bound_session_send (const actor_ref_t &actor_ref,
+                                 std::string packet_name,
+                                 stream_codec_t codec,
+                                 const zlink::message_t &payload,
+                                 std::optional<std::uint8_t> channel = std::nullopt) const;
+    task_t<void> submit_session_owner_push (
+      const runtime::stateful::stream_binding_t &binding,
+      std::string packet_name,
+      stream_codec_t codec,
+      const zlink::message_t &payload,
+      std::optional<std::uint8_t> channel,
+      runtime::stateful::stream_push_diagnostics_t *push_diagnostics = nullptr) const;
     std::shared_ptr<bound_session_replacement_handler_t>
     register_bound_session_replacement_handler (const zlink::routing_id_t &session_rid,
                                                 bound_session_replacement_handler_t handler);

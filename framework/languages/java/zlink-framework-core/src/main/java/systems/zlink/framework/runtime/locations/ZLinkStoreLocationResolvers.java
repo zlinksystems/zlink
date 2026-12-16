@@ -59,10 +59,6 @@ public final class ZLinkStoreLocationResolvers
     }
 
     private final Map<String, CachedRoute<ActorRoute>> actorRoutes = new ConcurrentHashMap<>();
-    private final ZLinkServiceAuthorityPayloadCodec spotAuthorityCodec =
-            new ZLinkServiceAuthorityPayloadCodec();
-    private final ZLinkActorAuthorityPayloadCodec actorAuthorityCodec =
-            new ZLinkActorAuthorityPayloadCodec();
     private final Map<String, PlacementObservation> placement = new HashMap<>();
     private boolean closed;
 
@@ -792,11 +788,10 @@ public final class ZLinkStoreLocationResolvers
             invalidateSpotRoute(spotId, pending);
             return CompletableFuture.completedFuture(null);
         }
-        var authority = spotAuthorityCodec.decode(snapshot.payload()).orElse(null);
+        var authority = snapshot.requireSpot(spotId);
         // Only Ready and Closing authorities route (spot address messaging §9: a direct call
         // without Instance intent to a Creating Spot is NotFound, as for Missing).
-        if (authority == null
-                || authority.state() == ZLinkServiceAuthorityPayloadCodec.State.CREATING
+        if (authority.state() == ZLinkServiceAuthorityPayloadCodec.State.CREATING
                 || (authority.state() == ZLinkServiceAuthorityPayloadCodec.State.READY
                         && snapshot.allocation().state() != ZLinkPlacementAllocationState.ACTIVE)
                 || !authority.spotId().equals(spotId)
@@ -841,13 +836,12 @@ public final class ZLinkStoreLocationResolvers
             forget(cache, actorId);
             return CompletableFuture.completedFuture(null);
         }
-        var authority = actorAuthorityCodec.decode(snapshot.payload()).orElse(null);
-        if (authority != null && authority.state() != ZLinkActorAuthorityPayloadCodec.State.READY) {
+        var authority = snapshot.requireActor(actorId);
+        if (authority.state() != ZLinkActorAuthorityPayloadCodec.State.READY) {
             forget(cache, actorId);
             return CompletableFuture.completedFuture(null);
         }
-        if (authority == null
-                || !authority.actorId().equals(actorId)
+        if (!authority.actorId().equals(actorId)
                 || !authority.ownerId().equals(snapshot.ownerId())
                 || authority.ownerLeaseGeneration() != snapshot.ownerLeaseGeneration()) {
             ActorRoute canonical = projectCanonicalActor(snapshot, actorId);

@@ -1,3 +1,5 @@
+const relocationControlIngress = require('./helpers/relocation-control-ingress');
+const { decodeServiceWireRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const { replyFixture } = require('./helpers/relocation-reply');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const routingIds = require('../../packages/framework/dist/runtime/routing-id');
@@ -22,15 +24,17 @@ const {
   SubmitResult
 } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 
+const readMaintenanceAck = (bytes) => wire.projectMaintenanceReplyRelayAck(decodeServiceWireRecord([bytes]).value);
+
 function deliver(runtime, sourceNodeRid, frames, sourceNodeGeneration) {
-  return runtime.tryHandleControl('mesh', {
+  return runtime.tryHandleControl('mesh', relocationControlIngress({
     sourceNodeRid,
     sourceNodeGeneration,
     parts: (Array.isArray(frames) ? frames : [frames]).map((frame) => ({
       data: () => Buffer.from(frame),
       close() {}
     }))
-  });
+  }));
 }
 
 async function fixture(targetRid = 'C', expired = false, sourceRid = 'A', flowEnabled = false) {
@@ -77,7 +81,7 @@ async function fixture(targetRid = 'C', expired = false, sourceRid = 'A', flowEn
     const { parts, reply } = submission;
     return {
       pending,
-      operation: wire.decodeStatefulHeader(parts[0]).operation,
+      operation: wire.decodeStatefulHeader(decodeServiceWireRecord(parts).value).operation,
       replyDirectly: () => reply([wire.encodeStatefulReply(pending.id, RequestResult.Ok, 0)])
     };
   }
@@ -173,7 +177,7 @@ async function fixture(targetRid = 'C', expired = false, sourceRid = 'A', flowEn
   };
   const sendAck = async (rid, bytes) => {
     assert.equal(rid, targetRid);
-    const ack = wire.decodeMaintenanceReplyRelayAck(bytes);
+    const ack = readMaintenanceAck(bytes);
     acks.push(ack);
     await deliver(target, sourceRid, bytes, source.nodeGeneration);
     return SubmitResult.Ok;
@@ -248,6 +252,32 @@ async function fixture(targetRid = 'C', expired = false, sourceRid = 'A', flowEn
     leaseReads
   };
 }
+
+test('unreadable stored terminal reply fails with DataLost without delivery', async () => {
+  const f = await fixture();
+  try {
+    const [accepted] = await f.replies.rows();
+    const corrupt = Buffer.from([0]).toString('base64');
+    await f.replies.store.complete(accepted, f.replies.writer, corrupt, () => corrupt);
+    const before = await f.replies.rows();
+    assert.equal(before[0].state, 'pending');
+    assert.equal(before[0].reply, corrupt);
+    await assert.rejects(
+      f.target.relayTerminalReply('mesh', f.stage, f.coordinator, 1n, f.packet, {
+        index: 0,
+        ok: false,
+        errorKind: ZLinkFrameworkInternalErrorKind.RouteNotConnected
+      }),
+      { kind: ZLinkFrameworkErrorKind.DataLost }
+    );
+    assert.deepEqual(f.relays, []);
+    assert.deepEqual(await f.replies.rows(), before);
+  } finally {
+    const closed = assert.rejects(f.pending.promise, { name: 'OperationCancelledError' });
+    f.requester.close();
+    await closed;
+  }
+});
 
 for (const mode of ['off', 'errors', 'normal', 'detailed']) {
   test(`relocated Actor reply respects current tracing mode ${mode}`, async () => {
@@ -663,15 +693,14 @@ for (const local of [false, true]) {
               91n,
               undefined,
               undefined,
-              { high: 7n, low: 15n }
+              { high: 7n, low: 15n },
+              0,
+              { packetName: 'Probe', contentType: 'application/json' }
             ),
-            multipart.encodeApplicationPayload({
-              packetName: 'Probe',
-              contentType: 'application/json',
-              payload: Buffer.from('{}')
-            })
+            Buffer.from('{}')
           ]
         };
+        ingress.wire = decodeServiceWireRecord(ingress.parts).value;
         assert.equal(await ingressHandler(ingress), 'application');
         assert.equal(reads, 0);
         assert.equal(

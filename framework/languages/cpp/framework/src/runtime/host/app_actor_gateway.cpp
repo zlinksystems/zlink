@@ -168,15 +168,17 @@ static void wire_bound_session_sender (
       });
 }
 
-task_t<void> submit_bound_session_frame (const actor_gateway_runtime_t &gateway,
-                                         const runtime::protocol::bound_session_send_t &send,
-                                         const runtime::stateful::stream_binding_t &binding,
-                                         std::pair<stream_header_t, zlink::message_t> frame,
-                                         std::optional<message_flow_reason_t> *drop_reason)
+task_t<void>
+submit_bound_session_frame (const actor_gateway_runtime_t &gateway,
+                            const runtime::protocol::bound_session_send_t &send,
+                            const runtime::stateful::stream_binding_t &binding,
+                            std::pair<stream_header_t, zlink::message_t> frame,
+                            runtime::stateful::stream_push_diagnostics_t *push_diagnostics)
 {
     auto &[header, payload] = frame;
     return gateway.submit_session_owner_push (binding, std::move (header).take_packet_name (),
-                                              header.codec (), payload, send.channel, drop_reason);
+                                              header.codec (), payload, send.channel,
+                                              push_diagnostics);
 }
 
 void configure_app_actor_gateway (
@@ -193,8 +195,8 @@ void configure_app_actor_gateway (
     actor_gateway_runtime.on_join_entry_spot (
       [weak_application_mesh = std::weak_ptr (application_mesh),
        weak_actor_gateway_runtime = actor_gateway_runtime.weak_state (), mesh_node_service] (
-        actor_ref_t actor, zlink::message_t request,
-        std::chrono::milliseconds timeout) -> task_t<detail::actor_join_reply_t> {
+        actor_ref_t actor, zlink::message_t request, std::chrono::milliseconds timeout,
+        bool completion_requested) -> task_t<detail::actor_join_reply_t> {
           const auto application_mesh = detail::lock_runtime_owner (weak_application_mesh);
           const auto gateway = detail::actor_gateway_runtime_t (
             detail::lock_runtime_owner (weak_actor_gateway_runtime));
@@ -212,7 +214,7 @@ void configure_app_actor_gateway (
                 framework_error_kind_t::deadline_exceeded,
                 "Entry Spot join deadline elapsed during selection");
           co_return co_await application_mesh->join_application_actor_to_entry_spot (
-            actor, target.value (), request, remaining,
+            actor, target.value (), request, remaining, completion_requested,
             bound_session ? std::make_optional (bound_session->node_rid) : std::nullopt,
             bound_session ? bound_session->session_rid : std::nullopt);
       });
@@ -588,15 +590,15 @@ void configure_app_actor_gateway (
             session_owner_generation, session_owner_token, std::move (submit_terminal_reply),
             *delays, callback_timeout);
       },
-      [weak_actor_gateway_runtime =
-         actor_gateway_runtime.weak_state ()] (const runtime::protocol::bound_session_send_t &send,
-                                               const runtime::stateful::stream_binding_t &binding,
-                                               std::pair<stream_header_t, zlink::message_t> frame,
-                                               std::optional<message_flow_reason_t> *drop_reason) {
+      [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state ()] (
+        const runtime::protocol::bound_session_send_t &send,
+        const runtime::stateful::stream_binding_t &binding,
+        std::pair<stream_header_t, zlink::message_t> frame,
+        runtime::stateful::stream_push_diagnostics_t *push_diagnostics) {
           auto actor_gateway = detail::actor_gateway_runtime_t (
             detail::lock_runtime_owner (weak_actor_gateway_runtime));
           return submit_bound_session_frame (actor_gateway, send, binding, std::move (frame),
-                                             drop_reason);
+                                             push_diagnostics);
       },
       [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state ()] (
         const runtime::protocol::bound_session_replaced_t &replacement) mutable {

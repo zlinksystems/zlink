@@ -1,6 +1,8 @@
 package systems.zlink.framework.runtime.internal.relocation;
 
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 
 import java.util.List;
 import java.util.Objects;
@@ -19,21 +21,21 @@ public final class ZLinkRetainedSerialQueueCommit {
     private ZLinkRetainedSerialQueueCommit() {}
 
     public static CompletionStage<Optional<Commit>> retain(
-            ZLinkSerialExecutionQueue queue, ZLinkSerialExecutionQueue.RelocationSeal seal) {
+            ZLinkSerialExecutionQueue queue, ZLinkQueuedWireRecord.Seal seal) {
         Objects.requireNonNull(queue, "queue");
         return queue.underSharedSpotGateAsync(() -> retainOnGate(queue, seal));
     }
 
     private static Optional<Commit> retainOnGate(
-            ZLinkSerialExecutionQueue queue, ZLinkSerialExecutionQueue.RelocationSeal seal) {
+            ZLinkSerialExecutionQueue queue, ZLinkQueuedWireRecord.Seal seal) {
         if (CURRENT.get() != null) {
             throw new IllegalStateException("nested retained serial queue commit is not supported");
         }
         Capture capture = new Capture();
         CURRENT.set(capture);
-        Optional<List<ZLinkSerialExecutionQueue.QueuedRecord>> records;
+        Optional<List<ZLinkQueuedWireRecord>> records;
         try {
-            records = queue.commitRelocationOnGate(seal);
+            records = ZLinkSpotCloseCallAccess.commitRelocationOnGate(queue, seal);
         } finally {
             CURRENT.remove();
         }
@@ -51,8 +53,7 @@ public final class ZLinkRetainedSerialQueueCommit {
     }
 
     /** Called only by {@link ZLinkSerialExecutionQueue#commitRelocation}. */
-    public static boolean capture(
-            List<ZLinkSerialExecutionQueue.QueuedRecord> records, Owner owner) {
+    public static boolean capture(List<ZLinkQueuedWireRecord> records, Owner owner) {
         Capture current = CURRENT.get();
         if (current == null) {
             return false;
@@ -89,10 +90,9 @@ public final class ZLinkRetainedSerialQueueCommit {
     public static final class Cut {
         private final Object owner;
         private final long epoch;
-        private final List<ZLinkSerialExecutionQueue.QueuedRecord> records;
+        private final List<ZLinkQueuedWireRecord> records;
 
-        private Cut(
-                Object owner, long epoch, List<ZLinkSerialExecutionQueue.QueuedRecord> records) {
+        private Cut(Object owner, long epoch, List<ZLinkQueuedWireRecord> records) {
             this.owner = Objects.requireNonNull(owner, "owner");
             if (epoch < 0) {
                 throw new IllegalArgumentException("retained queue cut epoch must be non-negative");
@@ -101,7 +101,7 @@ public final class ZLinkRetainedSerialQueueCommit {
             this.records = List.copyOf(records);
         }
 
-        public List<ZLinkSerialExecutionQueue.QueuedRecord> records() {
+        public List<ZLinkQueuedWireRecord> records() {
             return records;
         }
 
@@ -114,21 +114,20 @@ public final class ZLinkRetainedSerialQueueCommit {
         }
     }
 
-    public static Cut cut(
-            Object owner, long epoch, List<ZLinkSerialExecutionQueue.QueuedRecord> records) {
+    public static Cut cut(Object owner, long epoch, List<ZLinkQueuedWireRecord> records) {
         return new Cut(owner, epoch, records);
     }
 
     public static final class Commit {
-        private final List<ZLinkSerialExecutionQueue.QueuedRecord> records;
+        private final List<ZLinkQueuedWireRecord> records;
         private final Owner owner;
 
-        private Commit(List<ZLinkSerialExecutionQueue.QueuedRecord> records, Owner owner) {
+        private Commit(List<ZLinkQueuedWireRecord> records, Owner owner) {
             this.records = List.copyOf(records);
             this.owner = owner;
         }
 
-        public List<ZLinkSerialExecutionQueue.QueuedRecord> records() {
+        public List<ZLinkQueuedWireRecord> records() {
             return records;
         }
 
@@ -309,7 +308,7 @@ public final class ZLinkRetainedSerialQueueCommit {
     }
 
     private static final class Capture {
-        private List<ZLinkSerialExecutionQueue.QueuedRecord> records;
+        private List<ZLinkQueuedWireRecord> records;
         private Owner owner;
     }
 }

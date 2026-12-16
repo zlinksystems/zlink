@@ -10,11 +10,21 @@ const {
   encodeChannelEnvelopeParts
 } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
 const { fixture } = require('./fixtures/raw-mesh-close');
-const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const {
+  encodeRouteMeshAdmission,
+  serviceRecordCommand
+} = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+const {
+  decodeServiceWireRecord,
+  encodeServiceRecord
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const { encodeMultipartPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+
 const {
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
-  SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+  SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+  ServiceWireCommand
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const {
   ReadyDomain
 } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
@@ -22,7 +32,7 @@ const {
 const rid = 'peer';
 const first = 11n;
 const replacement = 12n;
-const command = wire.M6aServiceWireCommand;
+const command = ServiceWireCommand;
 
 function setup(t) {
   const f = fixture();
@@ -62,7 +72,7 @@ function setup(t) {
   const handshake = (kind, generation, peer = descriptor) =>
     receive(
       generation,
-      kind === command.reject ? wire.encodeReject(1) : wire.encodeRouteMeshAdmission(kind, peer)
+      kind === command.reject ? encodeServiceRecord('reject', { reason: 2 }) : encodeRouteMeshAdmission(kind, peer)
     );
   const send = (generation, value) => {
     const envelope = encodeChannelEnvelopeParts(
@@ -78,12 +88,14 @@ function setup(t) {
     );
     return receive(
       generation,
-      wire.encodeChannelSendHeader('alpha'),
-      wire.encodeMultipartApplicationPayload(
-        envelope.map((part) => Buffer.from(part)),
-        SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
-        SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-      )
+      encodeServiceRecord('channelSend', {
+        channelName: 'alpha',
+        payloadDescriptor: {
+          packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+          contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+        }
+      }),
+      encodeMultipartPayload(envelope.map((part) => Buffer.from(part)))
     );
   };
   const dispatch = async () => {
@@ -156,7 +168,7 @@ test('replacement HELLO cannot receive DATA or retire the ended admission before
   const sent = [];
   f.onSubmit = (target, parts) => {
     assert.equal(target, rid);
-    sent.push(wire.decodeHeader(parts[0]).command);
+    sent.push(serviceRecordCommand(decodeServiceWireRecord(parts).value));
   };
   f.select(replacement);
   assert.equal(await f.handshake(command.hello, replacement), 'infrastructure');

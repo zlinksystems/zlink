@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/spot_authority_fixture.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/location_runtime.hpp"
 #include "../support/runtime_failure_fixture.hpp"
@@ -217,6 +218,9 @@ TEST_P (JoinMembershipFailure, StorePreservesCommitFailureKind)
         request.creating_payload = bytes ("creating");
         request.intent.stable_type = kind == placement_object_kind_t::actor ? "player" : "room";
         request.target = {"join-mesh", node_rid_t::from_string (node), 1, owner};
+        if (kind != placement_object_kind_t::actor)
+            request.creating_payload =
+              zlink::framework::test::spot_authority_fixture (request, true);
         if (kind == placement_object_kind_t::actor)
             request.capacity_bundle.actor_slots = 1;
         else {
@@ -426,6 +430,28 @@ TEST_P (JoinMembershipFailure, StorePreservesCommitFailureKind)
               repository.read_authority (actor_authority_key ("join-actor")).result ().value ());
             EXPECT_EQ ("join-spot",
                        decode_direct_actor_authority_payload (current.payload)->current_spot_id);
+            if (provider_backend) {
+                const auto actor_key =
+                  std::string ("authority") + '\0' + "actor" + '\0' + "join-actor";
+                const store_key_t spot_isolation{std::string ("authority-isolation") + '\0' + "spot"
+                                                 + '\0' + "join-spot"};
+                const bool fenced_membership =
+                  std::ranges::any_of (provider.writes, [&] (const auto &request) {
+                      const bool writes_actor =
+                        std::ranges::any_of (request.mutations, [&] (const auto &mutation) {
+                            const auto *put = std::get_if<store_put_t> (&mutation);
+                            return put && put->key.value == actor_key;
+                        });
+                      const bool guards_spot =
+                        std::ranges::any_of (request.conditions, [&] (const auto &condition) {
+                            const auto *missing =
+                              std::get_if<store_missing_condition_t> (&condition);
+                            return missing && missing->key.value == spot_isolation.value;
+                        });
+                      return writes_actor && guards_spot;
+                  });
+                EXPECT_TRUE (fenced_membership);
+            }
             state->serial_queue->drain ();
             state->channel_runtime->serializers = nullptr;
         } else {

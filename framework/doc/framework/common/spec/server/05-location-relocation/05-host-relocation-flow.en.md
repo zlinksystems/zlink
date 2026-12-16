@@ -818,7 +818,9 @@ completes within a fixed time, in this order.
    a new peer admission (sends no Hello, answers no inbound Hello with Admit) and sends
    already-admitted peers only the `Draining` Update. A
    peer's transport loss, liveness expiry, or send failure after the seal does not move the
-   node state back before `Draining`.
+   node state back before `Draining`. Automatic discovery polling, which looks for new peers,
+   stops with the seal: no new discovery query starts after the seal, and a query in progress
+   is cancelled at the Shutdown deadline.
 2. Publishes a `Draining` descriptor, excluding it from new selection and placement. Only
    the publication's terminal (success or failure) is awaited; there is no timed wait for
    propagation after publishing.

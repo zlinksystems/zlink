@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.locations;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
+
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -176,7 +178,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                         failure::getMessage),
                         () ->
                                 assertEquals(
-                                        0,
+                                        FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                                         ZLinkRequestFailureMapping.causeCode(failure),
                                         failure::getMessage),
                         () -> assertEquals(1, f.observers.instanceCalls.get()));

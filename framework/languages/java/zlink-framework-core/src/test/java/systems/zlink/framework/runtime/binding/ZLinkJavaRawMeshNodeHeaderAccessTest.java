@@ -15,10 +15,13 @@ import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
+import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.util.AbstractList;
 import java.util.List;
@@ -35,7 +38,7 @@ final class ZLinkJavaRawMeshNodeHeaderAccessTest {
     void nonInfrastructureHeaderIsCopiedOnceBeforeUnadmittedSourceIsDropped() throws Exception {
         try (var context = Zlink.createContext();
                 var node = node(context);
-                var record = new Record(prefix(ServiceWireConstants.COMMAND_NODE_SEND))) {
+                var record = new Record(nodeSendHead(), new byte[] {0})) {
             dispatch(node, record);
             record.assertClosed();
             assertEquals(1, record.frames.headerReads);
@@ -57,7 +60,7 @@ final class ZLinkJavaRawMeshNodeHeaderAccessTest {
     void shortHeaderIsDroppedAfterOneRead() throws Exception {
         try (var context = Zlink.createContext();
                 var node = node(context);
-                var record = new Record(new byte[] {(byte) ServiceWireConstants.MAGIC_0})) {
+                var record = new Record(java.util.Arrays.copyOf(nodeSendHead(), 1))) {
             dispatch(node, record);
             record.assertClosed();
             assertEquals(1, record.frames.headerReads);
@@ -65,8 +68,8 @@ final class ZLinkJavaRawMeshNodeHeaderAccessTest {
     }
 
     @Test
-    void invalidMagicIsDroppedAndOwnedMessageIsClosed() throws Exception {
-        byte[] head = prefix(ServiceWireConstants.COMMAND_NODE_SEND);
+    void invalidProtobufTagIsDroppedAndOwnedMessageIsClosed() throws Exception {
+        byte[] head = nodeSendHead();
         head[0] = 0;
         try (var context = Zlink.createContext();
                 var node = node(context);
@@ -80,7 +83,11 @@ final class ZLinkJavaRawMeshNodeHeaderAccessTest {
     @ValueSource(booleans = {false, true})
     void infrastructureRejectKeepsItsShapeValidationAndClosesAllOwnedParts(boolean extraPart)
             throws Exception {
-        byte[] reject = new ZLinkServiceM6AWireCodec().encodeReject(1);
+        byte[] reject =
+                new ZLinkServiceM6AWireCodec()
+                        .encodeReject(
+                                zlink.framework.service.v1.ServiceWireV1.RejectReason
+                                        .REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED);
         try (var context = Zlink.createContext();
                 var node = node(context);
                 var record = extraPart ? new Record(reject, new byte[] {1}) : new Record(reject)) {
@@ -98,13 +105,10 @@ final class ZLinkJavaRawMeshNodeHeaderAccessTest {
         var local = descriptor(RoutingId.from("header-local"), 1);
         var topology = new ZLinkServiceTopologyRegistry(local);
         topology.admit(
-                descriptor(SOURCE, 1),
-                admittedRoute ? "0" : "1",
-                ServiceWireConstants.COMMAND_HELLO);
+                descriptor(SOURCE, 1), admittedRoute ? "0" : "1", ServiceRecord.HELLO_FIELD_NUMBER);
         byte[] update =
                 new ZLinkServiceM6AWireCodec()
-                        .encodeAdmission(
-                                ServiceWireConstants.COMMAND_UPDATE, descriptor(SOURCE, 2));
+                        .encodeAdmission(ServiceRecord.UPDATE_FIELD_NUMBER, descriptor(SOURCE, 2));
         try (var context = Zlink.createContext();
                 var node = node(context, local, topology);
                 var record = new Record(update)) {
@@ -139,7 +143,7 @@ final class ZLinkJavaRawMeshNodeHeaderAccessTest {
                     systems.zlink.framework.runtime.internal.service
                             .ZLinkServiceTopologyRegistryTesting.create(
                             local, port.stateLane(), readiness);
-            topology.admit(original, "0", ServiceWireConstants.COMMAND_ADMIT);
+            topology.admit(original, "0", ServiceRecord.ADMIT_FIELD_NUMBER);
             try (var node =
                             ZLinkJavaRawMeshNodeTesting.create(
                                     "header",
@@ -153,7 +157,7 @@ final class ZLinkJavaRawMeshNodeHeaderAccessTest {
                             new Record(
                                     new ZLinkServiceM6AWireCodec()
                                             .encodeAdmission(
-                                                    ServiceWireConstants.COMMAND_UPDATE,
+                                                    ServiceRecord.UPDATE_FIELD_NUMBER,
                                                     descriptor(SOURCE, 2)))) {
                 fault.set(true);
                 node.dispatch(record.inbound);
@@ -235,14 +239,9 @@ final class ZLinkJavaRawMeshNodeHeaderAccessTest {
         node.dispatch(record.inbound);
     }
 
-    private static byte[] prefix(int command) {
-        return new byte[] {
-            (byte) ServiceWireConstants.MAGIC_0,
-            (byte) ServiceWireConstants.MAGIC_1,
-            (byte) ServiceWireConstants.WIRE_MAJOR,
-            (byte) command,
-            0
-        };
+    private static byte[] nodeSendHead() {
+        return ZLinkRouteMeshApplicationWire.node(null, MetadataFrame.getDefaultInstance())
+                .toByteArray();
     }
 
     private static ZLinkServiceNodeDescriptor descriptor(RoutingId rid, long revision) {

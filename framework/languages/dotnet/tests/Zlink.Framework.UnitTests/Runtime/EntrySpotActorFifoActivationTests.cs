@@ -9,6 +9,7 @@ using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
+using LegacyPhase = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RelocationPhase;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -265,8 +266,8 @@ public sealed partial class EntrySpotActorDispatchTests
                     handoffId,
                     null,
                     null,
-                    "application/octet-stream",
-                    "",
+                    ZLinkRemoteActorJoinPackets.RecreateRelocationContentType,
+                    ZLinkStandaloneActorRelocationPrecommitCoordinator.DirectTransferReference,
                     0,
                     relocationId,
                     1,
@@ -278,10 +279,13 @@ public sealed partial class EntrySpotActorDispatchTests
                     node.RoutingId.ToBytes().ToArray(),
                     source.ObjectGeneration,
                     source.AuthorityOwnerGeneration,
+                    ReservationToken: handoffId,
+                    ReservedPayloadBytes: 1,
                     TargetNodeRid: node.RoutingId.ToBytes().ToArray(),
                     TargetNodeGeneration: descriptor.LifecycleGeneration,
                     TargetSpotGeneration: descriptor.LifecycleGeneration,
                     TargetAuthorityOwnerGeneration: source.AuthorityOwnerGeneration + 1,
+                    TargetSpotAuthorityOwnerGeneration: 1,
                     RelocationCoordinatorOwnerId: descriptor.OwnerId,
                     RelocationCoordinatorLeaseGeneration: checked(
                         (ulong)descriptor.LeaseGeneration
@@ -302,7 +306,8 @@ public sealed partial class EntrySpotActorDispatchTests
                     1,
                     2,
                     null,
-                    []
+                    [],
+                    CompletionRequested: true
                 );
                 identity = identity with
                 {
@@ -313,9 +318,10 @@ public sealed partial class EntrySpotActorDispatchTests
                             RecoveryPayload = ZLinkCanonicalParticipantRecoveryCodec.Encode(
                                 recovery with
                                 {
-                                    OperationRecovery = ZLinkActorRemoteJoinRecoveryCodec.Encode(
-                                        join
-                                    ),
+                                    OperationRecovery =
+                                        ActorRemoteJoinRecoveryCodecBoundaryTests.EncodeSavedWork(
+                                            join
+                                        ),
                                 }
                             ),
                         },
@@ -349,7 +355,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 checked((ulong)descriptor.LeaseGeneration),
                 node.RoutingId.ToHex(),
                 descriptor.LifecycleGeneration,
-                (byte)ZLinkStandaloneActorCanonicalPhase.Activated,
+                (byte)LegacyPhase.Activated,
                 stored.Root.Reference,
                 stored.Root.ChecksumCrc32c,
                 1
@@ -401,7 +407,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     ),
                     1,
                     coordinator,
-                    1,
+                    ZLinkRelocationRole.Source,
                     actor,
                     0,
                     0

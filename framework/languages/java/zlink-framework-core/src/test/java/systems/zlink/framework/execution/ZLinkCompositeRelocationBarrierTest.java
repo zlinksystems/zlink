@@ -6,8 +6,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import static systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess.fixtureRecord;
+
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkCompositeRelocationBarrier;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkCompositeRelocationBarrierTestAccess;
 
@@ -128,8 +131,9 @@ final class ZLinkCompositeRelocationBarrierTest {
         assertEquals(List.of("spot", "actor:a", "timer:t"), seal.laneIds());
 
         CompletableFuture<Void> spotHeld =
-                spot.enqueueRelocatable(
-                                new byte[] {1},
+                ZLinkSpotCloseCallAccess.enqueueRelocatable(
+                                spot,
+                                fixtureRecord(new byte[] {1}),
                                 () ->
                                         CompletableFuture.failedFuture(
                                                 new AssertionError("held Spot ingress ran")),
@@ -137,8 +141,9 @@ final class ZLinkCompositeRelocationBarrierTest {
                                 null)
                         .toCompletableFuture();
         CompletableFuture<Void> actorHeld =
-                actor.enqueueRelocatable(
-                                new byte[] {2},
+                ZLinkSpotCloseCallAccess.enqueueRelocatable(
+                                actor,
+                                fixtureRecord(new byte[] {2}),
                                 () ->
                                         CompletableFuture.failedFuture(
                                                 new AssertionError("held Actor ingress ran")),
@@ -146,8 +151,9 @@ final class ZLinkCompositeRelocationBarrierTest {
                                 null)
                         .toCompletableFuture();
         CompletableFuture<Void> timerHeld =
-                timer.enqueueRelocatable(
-                                new byte[] {3},
+                ZLinkSpotCloseCallAccess.enqueueRelocatable(
+                                timer,
+                                fixtureRecord(new byte[] {3}),
                                 () ->
                                         CompletableFuture.failedFuture(
                                                 new AssertionError("held timer ingress ran")),
@@ -259,8 +265,9 @@ final class ZLinkCompositeRelocationBarrierTest {
         started.get(3, TimeUnit.SECONDS);
         AtomicBoolean acceptedRan = new AtomicBoolean();
         CompletableFuture<Void> accepted =
-                actor.enqueueRelocatable(
-                                new byte[] {7},
+                ZLinkSpotCloseCallAccess.enqueueRelocatable(
+                                actor,
+                                fixtureRecord(new byte[] {7}),
                                 () -> {
                                     acceptedRan.set(true);
                                     return CompletableFuture.completedFuture(null);
@@ -308,8 +315,9 @@ final class ZLinkCompositeRelocationBarrierTest {
         actor.enqueue(() -> active, null);
         actorExecutor.take().run();
         CompletableFuture<Void> accepted =
-                actor.enqueueRelocatable(
-                                new byte[] {9},
+                ZLinkSpotCloseCallAccess.enqueueRelocatable(
+                                actor,
+                                fixtureRecord(new byte[] {9}),
                                 () -> CompletableFuture.completedFuture(null),
                                 () -> {},
                                 null)

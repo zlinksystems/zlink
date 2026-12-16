@@ -599,6 +599,40 @@ TEST (ZLinkFrameworkLocationRuntime,
     runtime.stop ();
 }
 
+// Issue #401, MeshNode §3.3: a fixed RID claim inside its release wait answers `waiting`; the
+// publication stays unconfirmed but the Location runtime stays healthy, so the monitoring log
+// (monitoring_runtime_t::publish_location_changes) writes no WARN. A write the Store does not
+// confirm marks the runtime unhealthy, which that log reports at WARN.
+TEST (ZLinkFrameworkLocationRuntime, ReleaseWaitKeepsLocationHealthyAndUnconfirmedWriteDegradesIt)
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::runtime;
+    in_memory_location_repository_t store;
+    location_options_t options;
+    options.owner_lease_renew_interval = std::chrono::hours (1);
+    options.owner_lease_ttl = std::chrono::hours (3);
+    location_runtime_t runtime (store, options);
+    runtime.start (zlink::routing_id_t::from ("release-wait-owner"));
+    ASSERT_TRUE (runtime.owner_lease_healthy ());
+
+    auto waiting = runtime.descriptor_write_confirmed ([] {
+        return task_t<location_write_result_t> (
+          result_t<location_write_result_t>::success ({location_write_status_t::waiting, 0, {}}));
+    });
+    EXPECT_FALSE (waiting.result ().value ());
+    EXPECT_TRUE (runtime.owner_lease_healthy ());
+    EXPECT_FALSE (runtime.last_error ().has_value ());
+
+    auto unconfirmed = runtime.descriptor_write_confirmed ([] {
+        return task_t<location_write_result_t> (result_t<location_write_result_t>::failure (
+          framework_error_kind_t::unavailable, "location store transport unavailable"));
+    });
+    EXPECT_FALSE (unconfirmed.result ().value ());
+    EXPECT_FALSE (runtime.owner_lease_healthy ());
+    EXPECT_TRUE (runtime.last_error ().has_value ());
+    runtime.stop ();
+}
+
 class held_domain_descriptor_store_t final : public in_memory_location_repository_t
 {
   public:

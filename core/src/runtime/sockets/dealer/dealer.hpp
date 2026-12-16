@@ -99,6 +99,8 @@ class dealer_t : public socket_base_t
     int xrecv_pipe (zlink::msg_t *msg_, zlink::pipe_t **pipe_out_) ZLINK_OVERRIDE;
     bool xhas_in () ZLINK_OVERRIDE;
     bool xhas_out () ZLINK_OVERRIDE;
+    uint64_t xsend_writable_target_room (
+      const zlink_routing_id_t *target_rid_or_null_) ZLINK_OVERRIDE;
     int xrollback () ZLINK_OVERRIDE;
     void xread_deactivated (zlink::pipe_t *pipe_) ZLINK_FINAL;
     void xread_activated (zlink::pipe_t *pipe_) ZLINK_FINAL;

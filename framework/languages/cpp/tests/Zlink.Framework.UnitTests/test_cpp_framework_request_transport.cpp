@@ -8,6 +8,8 @@
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime_failure_fixture.hpp"
 #include <optional>
+
+namespace wire_pb = ::zlink::framework::service::v1;
 namespace
 {
 namespace fw = zlink::framework;
@@ -36,7 +38,7 @@ TEST (RequestCallAllocations, PendingAdmissionOwnsTheOperationAndPrecedesSuccess
           }));
     }
     fw::runtime::host::operation_completion_t reply;
-    reply.record.terminal_result = static_cast<int> (zlink::request_result_t::ok);
+    reply.record.terminal_result = wire_pb::REQUEST_TERMINAL_RESULT_OK;
     completion->complete (
       fw::result_t<fw::runtime::host::operation_completion_t>::success (std::move (reply)));
     EXPECT_FALSE (pending->await_ready ());
@@ -137,7 +139,7 @@ TEST (RequestCallAllocations, PendingAdmissionRetainsTheExistingWaitOwnerCancell
     submission.complete (
       fw::result_t<zlink::submit_result_t>::success (zlink::submit_result_t::ok));
     fw::runtime::host::operation_completion_t reply;
-    reply.record.terminal_result = static_cast<int> (zlink::request_result_t::ok);
+    reply.record.terminal_result = wire_pb::REQUEST_TERMINAL_RESULT_OK;
     operation.completion->complete (
       fw::result_t<fw::runtime::host::operation_completion_t>::success (std::move (reply)));
     EXPECT_EQ (pending.result ().error_kind (), fw::framework_error_kind_t::shutting_down);

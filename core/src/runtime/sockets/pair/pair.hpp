@@ -33,6 +33,8 @@ class pair_t ZLINK_FINAL : public socket_base_t
                     zlink::pipe_t **pipe_out_) ZLINK_OVERRIDE;
     bool xhas_in ();
     bool xhas_out ();
+    uint64_t xsend_writable_target_room (
+      const zlink_routing_id_t *target_rid_or_null_);
     void xread_activated (zlink::pipe_t *pipe_);
     void xwrite_activated (zlink::pipe_t *pipe_);
     void xpipe_terminated (zlink::pipe_t *pipe_);

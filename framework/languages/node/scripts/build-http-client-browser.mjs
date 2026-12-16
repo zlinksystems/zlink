@@ -11,6 +11,9 @@ await build({
   format: 'esm',
   platform: 'browser',
   target: 'es2022',
+  alias: {
+    '@zlink-systems/framework': path.join(nodeRoot, 'packages/framework/src/contracts/Errors/index.ts'),
+  },
   outfile: path.join(nodeRoot, 'packages/http-client/dist/browser/index.mjs'),
   plugins: [{
     name: 'browser-http-runtime',

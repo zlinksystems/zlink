@@ -532,32 +532,6 @@ allocation_sample_t node_receiver_allocations (fw::serializer_registry_t &regist
     });
 }
 
-allocation_sample_t channel_selection_allocations (
-  const fw::detail::channel_runtime_state_t::mesh_channel_request_t &requester)
-{
-    fw::runtime::offload_executor_t executor (1, "request-allocation-reference");
-    fw::runtime::state_lane_t lane (executor);
-    const std::string channel_name = "c";
-    const std::map<std::string, fw::detail::channel_runtime_state_t::client_server_request_t>
-      client_server_transports;
-    const std::map<std::string, fw::detail::channel_runtime_state_t::mesh_channel_request_t>
-      route_mesh_transports{{channel_name, requester}};
-    return sample_allocations ([&] {
-        (void) lane
-          .run_checked ([&] () -> std::optional<channel_transport_t> {
-              const auto client_server_transport = client_server_transports.find (channel_name);
-              if (client_server_transport != client_server_transports.end ())
-                  return channel_transport_t (std::in_place_index<0>,
-                                              client_server_transport->second);
-              const auto route_mesh_transport = route_mesh_transports.find (channel_name);
-              if (route_mesh_transport != route_mesh_transports.end ())
-                  return channel_transport_t (std::in_place_index<1>, route_mesh_transport->second);
-              return std::nullopt;
-          })
-          .get ();
-    });
-}
-
 parts_t reply_parts (int value)
 {
     fw::runtime::messaging::client_call_codec_t codec;
@@ -616,7 +590,7 @@ TEST (RequestCallAllocations, NodeReplyConstructsOnlyFinalPublicAndPhysicalResul
     std::printf ("node request stage objects=%zu injected=%zu allocations=%zu\n",
                  created.shared_states, with_conversion.shared_states, sample.total);
     fw::runtime::host::operation_completion_t reply;
-    reply.record.terminal_result = static_cast<int> (zlink::request_result_t::ok);
+    reply.record.terminal_result = fw::service::v1::REQUEST_TERMINAL_RESULT_OK;
     reply.parts = std::move (reply_parts (41)).take_items ();
 #if defined(ZLINK_TEST_COUNT_REPLY_NOTIFICATIONS)
     std::size_t notifications = 0;
@@ -818,16 +792,13 @@ TEST (RequestCallAllocations, ChannelRequestAddsOneReplyPerReplyTypeAboveTheTran
     auto client = builder.route_client (serializers);
     (void) encode_allocations (serializers, "c");
     const auto encode = encode_allocations (serializers, "c");
-    const auto selection = channel_selection_allocations (requester);
     const auto internal_projection =
       channel_projection_allocations (channel_transport_t (std::in_place_index<1>, requester));
     const auto public_projection = public_projection_allocations (serializers);
     print_allocation_sizes ("channel encode reference", encode);
-    print_allocation_sizes ("channel selection reference", selection);
     print_allocation_sizes ("channel internal projection reference", internal_projection);
     print_allocation_sizes ("channel public projection reference", public_projection);
     SCOPED_TRACE ("channel encode reference\n" + encode.diagnostics);
-    SCOPED_TRACE ("channel selection reference\n" + selection.diagnostics);
     SCOPED_TRACE ("channel internal projection reference\n" + internal_projection.diagnostics);
     SCOPED_TRACE ("channel public projection reference\n" + public_projection.diagnostics);
     prepared.emplace (physical.task (), admitted);
@@ -836,8 +807,9 @@ TEST (RequestCallAllocations, ChannelRequestAddsOneReplyPerReplyTypeAboveTheTran
     const auto actual = sample_allocations ([&] { pending.emplace (call.async<payload_t> ()); });
     print_allocation_sizes ("channel request above transport", actual);
     SCOPED_TRACE ("channel request above transport\n" + actual.diagnostics);
-    EXPECT_EQ (actual.total, encode.total + selection.total + internal_projection.total
-                               + public_projection.total);
+    // Channel selection reads the published transport snapshot without a state-lane turn, so it
+    // adds no allocation: the request owns only its encoded envelope and the two projections.
+    EXPECT_EQ (actual.total, encode.total + internal_projection.total + public_projection.total);
 
     ASSERT_TRUE (pending.has_value ());
     EXPECT_EQ (fw::detail::request_task_access_t::admission_source (*pending), admitted);
@@ -1559,7 +1531,7 @@ TEST (RequestCallAllocations, CsitesRequestCompletionKeepsStorageUntilEveryTermi
                 capture_released.set_value ();
             });
             lifetime = marker;
-            auto wire = fw::runtime::protocol::encode_application_payload_message (
+            auto wire = fw::runtime::protocol::encode_service_payload_frame (
               fw::runtime::protocol::application_payload_t::from_parts (
                 std::vector<zlink::message_t>{zlink::message_t::from ("header"),
                                               zlink::message_t::from (std::string (1024, 'x'))}));
@@ -1574,9 +1546,8 @@ TEST (RequestCallAllocations, CsitesRequestCompletionKeepsStorageUntilEveryTermi
                                                : mode == 2 ? terminal_t::cancelled
                                                : mode == 3 ? terminal_t::shutdown
                                                            : terminal_t::completed);
-                          auto descriptors = fw::runtime::protocol::decode_application_part_views (
-                            fw::runtime::protocol::message_bytes (wire), false,
-                            complete.resource ());
+                          auto descriptors = fw::runtime::protocol::decode_service_multipart_views (
+                            fw::runtime::protocol::message_bytes (wire), complete.resource ());
                           EXPECT_EQ (descriptors.size (), 2u);
                           EXPECT_EQ (descriptors.at (1).size (), 1024u);
                           ++deliveries;
@@ -1631,12 +1602,12 @@ TEST (RequestCallAllocations, CsitesReplyDescriptorsUseRequestStorageUntilProjec
     std::vector<zlink::message_t> parts;
     parts.push_back (zlink::message_t::from ("header"));
     parts.push_back (zlink::message_t::from (std::string (1024, 'x')));
-    auto encoded = protocol::encode_application_payload_message (
+    auto encoded = protocol::encode_service_payload_frame (
       protocol::application_payload_t::from_parts (std::move (parts)));
     auto pending = fw::detail::request_task_access_t::receive_public<int> ([&] (auto receiver) {
         const auto before = sample_allocations ([&] {
-            auto descriptors = protocol::decode_application_part_views (
-              protocol::message_bytes (encoded), false, receiver.complete.resource ());
+            auto descriptors = protocol::decode_service_multipart_views (
+              protocol::message_bytes (encoded), receiver.complete.resource ());
             ASSERT_EQ (descriptors.size (), 2u);
             EXPECT_EQ (descriptors[1].size (), 1024u);
             EXPECT_EQ (static_cast<char> (descriptors[1].front ()), 'x');
@@ -1648,8 +1619,8 @@ TEST (RequestCallAllocations, CsitesReplyDescriptorsUseRequestStorageUntilProjec
         });
         EXPECT_EQ (before.total, 0u) << before.diagnostics;
         const auto ordinary = fw::tests::count_allocations ([&] {
-            auto descriptors =
-              protocol::decode_application_part_views (protocol::message_bytes (encoded), false);
+            auto descriptors = protocol::decode_service_multipart_views (
+              protocol::message_bytes (encoded), std::pmr::get_default_resource ());
             EXPECT_EQ (descriptors.size (), 2u);
         });
         EXPECT_EQ (ordinary, 1u);

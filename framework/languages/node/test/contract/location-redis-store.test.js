@@ -8,6 +8,8 @@ const test = require('node:test');
 const { testRedisUrl, connectTestRedis, startIsolatedRedis } = require('./helpers/test-redis');
 const {
   aggregateDescriptor,
+  actorAuthorityPayload,
+  userSpotAuthorityPayload,
   aggregateRequest,
   createReadyUserSpot,
   userSpotCapacity
@@ -1281,7 +1283,13 @@ test('redis-backed repository writes the golden canonical authority allocation e
       ]
     });
     assert.equal(seededCounters.kind, 'applied');
-    const authorityKey = encodeAuthorityKey('actor', 'user:42');
+    const actorId = 'user:42';
+    const stableType = vector.decoded.allocation.stableType;
+    const { freshLeaseReadyHex } = require('../fixtures/actor-authority-storage-java.json');
+    const readyPayload = Buffer.from(freshLeaseReadyHex, 'hex');
+    assert.equal(owner.token.leaseGeneration, 1n);
+    assert.deepEqual(actorAuthorityPayload(actorId, target, 'ready', stableType), readyPayload);
+    const authorityKey = encodeAuthorityKey('actor', actorId);
     const reserved = await repository.reserve({
       key: { kind: 'actor', globalId: 'user:42' },
       intent: {
@@ -1289,7 +1297,7 @@ test('redis-backed repository writes the golden canonical authority allocation e
         requestBytes: Buffer.alloc(16, 1)
       },
       target,
-      creatingPayload: Buffer.from(vector.decoded.payload, 'base64'),
+      creatingPayload: actorAuthorityPayload(actorId, target, 'creating', stableType),
       capacity: { actors: vector.decoded.allocation.capacity.actors, spots: 0 }
     });
     assert.equal(reserved.kind, 'reserved');
@@ -1313,7 +1321,7 @@ test('redis-backed repository writes the golden canonical authority allocation e
       reservationId: reserved.reservationId,
       expectedStoreVersion: reserved.creating.storeVersion.value,
       target,
-      readyPayload: Buffer.from(vector.decoded.payload, 'base64')
+      readyPayload
     });
     assert.equal(committed.kind, 'committed');
 
@@ -1329,6 +1337,7 @@ test('redis-backed repository writes the golden canonical authority allocation e
     );
     assert.deepEqual(canonicalStored, {
       ...vector.decoded,
+      payload: readyPayload.toString('base64'),
       objectGeneration: String(stored.objectGeneration),
       authorityOwnerGeneration: String(stored.authorityOwnerGeneration),
       ownerLeaseGeneration: String(stored.ownerLeaseGeneration)
@@ -1385,7 +1394,7 @@ test('redis-backed repository completes Actor creation from a canonical authorit
         requestBytes: Buffer.alloc(16, 1)
       },
       target,
-      creatingPayload: Buffer.from('creating'),
+      creatingPayload: actorAuthorityPayload('actor-canonical', target, 'creating'),
       capacity: { actors: 1, spots: 0 }
     });
     assert.equal(reserved.kind, 'reserved');
@@ -1409,10 +1418,10 @@ test('redis-backed repository completes Actor creation from a canonical authorit
     )?.version.value;
     assert.ok(expectedStoreVersion);
 
-    const terminalEnvelope = Buffer.from(fs.readFileSync(path.resolve(
-      __dirname,
-      'fixtures/creation-terminal-node.hex'
-    ), 'utf8').trim(), 'hex');
+    const terminalGolden = JSON.parse(
+      fs.readFileSync(goldenPath('creation-operation-terminal-v2.json'), 'utf8')
+    );
+    const terminalEnvelope = Buffer.from(terminalGolden.canonical[0].framesHex[0], 'hex');
     const operation = {
       sourceNodeRid: {
         toHex: () => '00ff10',
@@ -1434,7 +1443,7 @@ test('redis-backed repository completes Actor creation from a canonical authorit
       target,
       completion: {
         kind: 'created',
-        readyPayload: Buffer.from('ready'),
+        readyPayload: actorAuthorityPayload('actor-canonical', target, 'ready'),
         terminal: {
           operation,
           terminalEnvelope,
@@ -1534,7 +1543,7 @@ for (const liveMember of [false, true]) {
           requestBytes: Buffer.alloc(16, 1)
         },
         target,
-        creatingPayload: Buffer.from('creating'),
+        creatingPayload: userSpotAuthorityPayload(spotId, target, 'creating'),
         capacity: userSpotCapacity(1)
       });
       const reserved = await repository.reserve(spotRequest(old));
@@ -1564,7 +1573,7 @@ for (const liveMember of [false, true]) {
           requestBytes: Buffer.alloc(16, 2)
         },
         target: memberTarget,
-        creatingPayload: Buffer.from('creating'),
+        creatingPayload: actorAuthorityPayload('member', memberTarget, 'creating'),
         capacity: { actors: 1, spots: 0 }
       };
       const member = await repository.reserve(actorRequest);
@@ -1724,7 +1733,12 @@ test('redis-backed production repository rejects an authority envelope without r
     assert.equal(written.kind, 'applied');
     await assert.rejects(
       repository.readAuthority(authorityKey),
-      /unrecognized recordVersion/
+      (error) => {
+        assert.equal(error.kind, framework.ZLinkFrameworkErrorKind.DataLost);
+        assert.match(error.message, /legacy-record.*unreadable/);
+        assert.match(error.cause.message, /unrecognized recordVersion/);
+        return true;
+      }
     );
   } finally {
     await store.dispose();
@@ -1966,7 +1980,7 @@ test('immediately resolved capacity Conflict terminates at the original operatio
       requestBytes: Buffer.alloc(16, 1)
     },
     target,
-    creatingPayload: Buffer.from('creating'),
+    creatingPayload: userSpotAuthorityPayload(key.globalId, target, 'creating'),
     capacity: {
       actors: 0,
       spots: 1,
@@ -1985,7 +1999,7 @@ test('immediately resolved capacity Conflict terminates at the original operatio
         reservationId: reserved.reservationId,
         expectedStoreVersion: reserved.creating.storeVersion.value,
         target,
-        readyPayload: Buffer.from('ready')
+        readyPayload: userSpotAuthorityPayload(key.globalId, target, 'ready')
       },
       signal,
       deadlineUnixMs
@@ -2030,7 +2044,7 @@ test('immediately resolved reservation Abort Conflict terminates at the original
       requestBytes: Buffer.alloc(16, 1)
     },
     target,
-    creatingPayload: Buffer.from('creating'),
+    creatingPayload: userSpotAuthorityPayload(key.globalId, target, 'creating'),
     capacity: {
       actors: 0,
       spots: 1,

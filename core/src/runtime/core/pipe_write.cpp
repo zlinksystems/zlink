@@ -249,6 +249,19 @@ zlink::pipe_message_admission_t zlink::pipe_t::check_write_admission ()
     return admission;
 }
 
+uint64_t zlink::pipe_t::check_write_room ()
+{
+    if (check_write_admission () != pipe_message_admission_ready)
+        return 0;
+    const uint64_t hwm = _hwm.load (std::memory_order_acquire);
+    if (hwm == 0)
+        return UINT64_MAX;
+    const uint64_t written = _bytes_written.load (std::memory_order_acquire);
+    const uint64_t read = _peers_bytes_read.load (std::memory_order_acquire);
+    const uint64_t in_flight = written > read ? written - read : 0;
+    return in_flight < hwm ? hwm - in_flight : 1;
+}
+
 bool zlink::pipe_t::take_hwm_credit_recovery ()
 {
     scoped_lock_t lock (_out_sync);
@@ -1446,10 +1459,8 @@ void zlink::pipe_t::wake_peer_reader ()
     //  The peer does not exist anymore at this point.
     if (_state == term_ack_sent)
         return;
-    //  An engine parks only after its reliable read found the ypipe empty,
-    //  which leaves the session-side pipe inactive, so this command reaches
-    //  read_activated() and restart_output(). A reader that a reliable flush
-    //  already woke ignores it.
+    // The reader parks after its reliable pipe goes inactive. A reader
+    // already activated by a reliable flush can ignore the duplicate wake.
     pipe_t *const peer = get_peer ();
     if (peer)
         send_activate_read (peer);

@@ -39,7 +39,7 @@ internal sealed class ZLinkInstanceSpotSendCall<TMessage>(
 ) : IZLinkSendCall, IZLinkSpotSendCall
 {
     private ZLinkCallMetadata? _metadata;
-    private ZLinkOneWayCallGate _submission = new("Instance Spot send");
+    private ZLinkCallSubmissionGate _submission = new("Instance Spot send");
     private bool _instanceIntent = true;
     private bool _meshSelected;
 
@@ -154,6 +154,7 @@ internal sealed class ZLinkInstanceSpotSendCall<TMessage>(
                     target.MeshName,
                     ZLinkMessageNameResolver.ResolveFromMessage(message)
                 );
+                var metadata = ZLinkCallMetadata.Encode(_metadata);
                 var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
                     header,
                     message,
@@ -165,7 +166,7 @@ internal sealed class ZLinkInstanceSpotSendCall<TMessage>(
                         parts,
                         request: false,
                         activationTimeout,
-                        ZLinkCallMetadata.Encode(_metadata),
+                        metadata,
                         cancellationToken,
                         activationDeadlineUnixMs: activationDeadlineUnixMs
                     )
@@ -191,6 +192,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
         ZLinkApplicationExecutionContext.Current;
     private readonly ZLinkSerialTurn? _turn = ZLinkSerialTurn.Current;
     private TimeSpan? _timeout;
+    private ZLinkCallSubmissionGate _submission = new("Instance Spot request");
     private bool _instanceIntent = true;
     private bool _exactSpotIdCall;
     private bool _meshSelected;
@@ -281,13 +283,16 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
                 )
         );
 
-    public ValueTask<TReply> Yield<TReply>(CancellationToken cancellationToken = default) =>
-        ZLinkApplicationExecutionContext
+    public ValueTask<TReply> Yield<TReply>(CancellationToken cancellationToken = default)
+    {
+        _submission.ThrowIfSubmitted();
+        return ZLinkApplicationExecutionContext
             .RequireYieldTurn(_turn, "Instance Spot request")
             .YieldFrameworkCallAsync(
                 token => ExecuteAsync<TReply>(ZLinkNestedRequestTerminator.Yield, token),
                 cancellationToken
             );
+    }
 
     private async ValueTask<TReply> ExecuteAsync<TReply>(
         ZLinkNestedRequestTerminator terminator,
@@ -295,6 +300,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
         ZLinkRequestAdmission? requestAdmission = null
     )
     {
+        _submission.ThrowIfSubmitted();
         if (_exactSpotIdCall)
             ZLinkApplicationExecutionContext.ValidateSpotRequest(
                 target.SpotId,
@@ -304,6 +310,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
         using var operation = (
             await runtime.AdmitOperationAsync(boundExecution: true).ConfigureAwait(false)
         ).Enter();
+        _submission.Claim();
         if (_meshSelected && !_instanceIntent)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.InvalidOperation,
@@ -342,6 +349,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
                     ZLinkMessageNameResolver.ResolveFromMessage(request),
                     activationTimeout
                 );
+                var metadata = ZLinkCallMetadata.Encode(_metadata);
                 var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
                     header,
                     request,
@@ -353,7 +361,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
                         parts,
                         request: true,
                         activationTimeout,
-                        ZLinkCallMetadata.Encode(_metadata),
+                        metadata,
                         cancellationToken,
                         requestAdmission: requestAdmission
                     )
@@ -441,7 +449,7 @@ internal sealed class ZLinkCurrentSpotSendCall<TMessage>(
 ) : IZLinkSendCall
 {
     private ZLinkCallMetadata? _metadata;
-    private ZLinkOneWayCallGate _submission = new("Channel send");
+    private ZLinkCallSubmissionGate _submission = new("Channel send");
 
     public IZLinkSendCall Metadata(string key, string value)
     {
@@ -493,6 +501,7 @@ internal sealed class ZLinkCurrentSpotRequestCall<TMessage>(
     private ZLinkCallMetadata? _metadata;
     private readonly ZLinkSerialTurn? _turn = ZLinkSerialTurn.Current;
     private TimeSpan? _timeout;
+    private ZLinkCallSubmissionGate _submission = new("Channel request");
 
     public IZLinkRequestCall Timeout(TimeSpan timeout)
     {
@@ -523,6 +532,7 @@ internal sealed class ZLinkCurrentSpotRequestCall<TMessage>(
 
     public ValueTask<TReply> Yield<TReply>(CancellationToken cancellationToken = default)
     {
+        _submission.ThrowIfSubmitted();
         return ZLinkApplicationExecutionContext
             .RequireYieldTurn(_turn, "Channel request")
             .YieldFrameworkCallAsync(token => ExecuteAsync<TReply>(token), cancellationToken);
@@ -533,6 +543,7 @@ internal sealed class ZLinkCurrentSpotRequestCall<TMessage>(
         ZLinkRequestAdmission? requestAdmission = null
     )
     {
+        activation.OutboundEndpoint.ClaimRequestSubmission(ref _submission);
         var timeout = _timeout ?? activation.DefaultRequestTimeout;
         var packetName = ZLinkMessageNameResolver.ResolveFromMessage(request);
         //  Same spec 26 §2.2 terminal ownership as ZLinkChannelRequestCall: the

@@ -415,8 +415,7 @@ test('a bound push still waiting in the Session FIFO fails after binding replace
   try {
     const actor = mesh.createActor('actor').ref;
     const bind = async (rid) => {
-      const result = await mesh.bindSession(rid, actor, 1000, async (sessionRid, frame) => {
-        const packetName = decodeApplicationPayloadView(frame).packetName;
+      const result = await mesh.bindSession(rid, actor, 1000, async (sessionRid, { packetName }) => {
         calls.push([sessionRid, packetName]);
         if (packetName === 'first') {
           entered.resolve();

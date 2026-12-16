@@ -32,7 +32,6 @@
 
 namespace zlink::framework
 {
-namespace service = runtime::host;
 
 namespace
 {
@@ -114,7 +113,7 @@ spot_handler_registry_t &spot_handler_registry_t::add_handler_erased (spot_handl
     if (kind == spot_handler_kind_t::subscription) {
         const auto native =
           _state->node ? _state->node->lane.run ([&] { return _state->native_spot.lock (); }).get ()
-                       : std::shared_ptr<service::spot_t>{};
+                       : std::shared_ptr<runtime::host::spot_t>{};
         if (native) {
             native->set_subscription (channel_name, topic);
         }
@@ -419,11 +418,11 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
           post_serial;
         if (coordinator && !actor_execution_key.empty ()) {
             const auto current_turn = actor_queue_dispatch == actor_queue_dispatch_t::current_turn;
-            // Executor preparation may enter the node lane. Complete it before
-            // the transfer coordinator atomically retains or posts this packet.
+            // Retain the Actor queue before the transfer coordinator decides
+            // whether to retain or post the packet.
             const auto executor = current_turn
                                     ? detail::spot_serial_executor_t::actor_executor_ptr_t{}
-                                    : coordinator->prepare_actor_executor (actor_execution_key);
+                                    : coordinator->find_actor_executor (actor_execution_key);
             post_serial = [coordinator, executor, completion, current_turn] (
                             std::string name, runtime::serial_execution_queue_t::async_work_t work,
                             runtime::serial_work_options_t options) {
@@ -735,7 +734,7 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
                       framework_error_kind_t::unavailable,
                       "The Instance Spot incarnation released its authority."),
                     static_cast<std::uint32_t> (
-                      runtime::protocol::framework_error_code::spotMoving))));
+                      runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING))));
             /* Dispatch rejection is framework-generated (zlink.origin
              * marker on the resulting error reply). */
             return task_t<zlink::message_t> (detail::result_access_t::failure<zlink::message_t> (

@@ -18,9 +18,10 @@ INSTANTIATE_TEST_SUITE_P (InMemory, LocationSpiContract, testing::Values (&in_me
 INSTANTIATE_TEST_SUITE_P (InMemory,
                           LocationCursorPageBoundsContract,
                           testing::Values (&in_memory_location));
-// #28 spi.snapshot-clock: the base provider samples the clock for each page.
+INSTANTIATE_TEST_SUITE_P (InMemory,
+                          LocationSnapshotClockContract,
+                          testing::Values (&in_memory_location));
 // #28 spi.unknown-commit-reconstruction: an in-process store has no transport response.
-GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST (LocationSnapshotClockContract);
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST (LocationUnknownCommitContract);
 // #28 relocation.*: this adapter covers the Location Store SPI only.
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST (RelocationSpiContract);

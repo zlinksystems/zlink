@@ -23,15 +23,16 @@
 namespace zlink::framework::detail
 {
 
-zlink::message_t encode_bound_session_frame (const stream_header_t &header,
-                                             const zlink::message_t &payload)
+runtime::protocol::application_payload_t
+encode_bound_session_frame (const stream_header_t &header, const zlink::message_t &payload)
 {
     auto encoded_frame = stream_runtime_t::encode_frame_message (header, payload);
     if (!encoded_frame)
         throw framework_exception_t (encoded_frame.error_kind (),
                                      encoded_frame.error () ? encoded_frame.error ()->what ()
                                                             : "bound Session frame encode failed");
-    return runtime::protocol::encode_application_frame (encoded_frame.value ());
+    return runtime::protocol::application_payload_t::from_parts (
+      {std::move (encoded_frame.value ())});
 }
 
 zlink::framework::task_t<zlink::framework::runtime::host::bound_session_bind_operation_result_t>
@@ -90,7 +91,7 @@ apply_bound_session_bind_async (
                  staged_route = incoming_route] (
                   std::string packet_name, stream_codec_t codec, const zlink::message_t &payload,
                   std::optional<std::uint8_t> channel,
-                  std::optional<message_flow_reason_t> *) mutable -> task_t<void> {
+                  runtime::stateful::stream_push_diagnostics_t *) mutable -> task_t<void> {
         const auto owner = native_owner ();
         actor_gateway_runtime_t actor_gateway_runtime (
           lock_runtime_owner (weak_actor_gateway_runtime));
@@ -126,8 +127,9 @@ apply_bound_session_bind_async (
           actor, std::move (sink), incoming_route, stream_codec_t::message_pack,
           [submit_terminal_reply] (const actor_bound_session_route_t &accepted) {
               return submit_terminal_reply (
-                static_cast<std::uint32_t> (runtime::protocol::request_terminal_result::ok),
-                static_cast<std::uint32_t> (runtime::protocol::framework_error_code::none),
+                static_cast<std::uint32_t> (runtime::protocol::pb::REQUEST_TERMINAL_RESULT_OK),
+                static_cast<std::uint32_t> (
+                  runtime::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED),
                 runtime::protocol::stream_bind_reply_tail_t{accepted.binding_generation,
                                                             accepted.authority_owner_generation});
           });
@@ -240,12 +242,13 @@ apply_bound_session_bind_async (
                     elapsed.error () ? elapsed.error ()->what () : "Actor callback timer failed"));
                   return;
               }
-              completion->complete (
-                ::zlink::framework::result_t<bind_result_t>::success (bind_result_t{
-                  runtime::stateful::stateful_error_t::unavailable, std::nullopt,
-                  static_cast<std::uint32_t> (runtime::protocol::request_terminal_result::timedOut),
-                  static_cast<std::uint32_t> (runtime::protocol::framework_error_code::none),
-                  std::nullopt}));
+              completion->complete (::zlink::framework::result_t<bind_result_t>::success (
+                bind_result_t{runtime::stateful::stateful_error_t::unavailable, std::nullopt,
+                              static_cast<std::uint32_t> (
+                                runtime::protocol::pb::REQUEST_TERMINAL_RESULT_TIMED_OUT),
+                              static_cast<std::uint32_t> (
+                                runtime::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED),
+                              std::nullopt}));
           });
     };
     auto spot_runtime = spot_node_runtime_t (spot_state);
@@ -285,8 +288,9 @@ apply_bound_session_bind_async (
                       ::zlink::framework::result_t<bind_result_t>::success (bind_result_t{
                         runtime::stateful::stateful_error_t::conflict, std::nullopt,
                         static_cast<std::uint32_t> (
-                          runtime::protocol::request_terminal_result::rejected),
-                        static_cast<std::uint32_t> (runtime::protocol::framework_error_code::none),
+                          runtime::protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED),
+                        static_cast<std::uint32_t> (
+                          runtime::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED),
                         runtime::protocol::stream_bind_reply_tail_t{0, 0, *rejection}}));
                     co_return ::zlink::framework::result_t<bool>::success (false);
                 }

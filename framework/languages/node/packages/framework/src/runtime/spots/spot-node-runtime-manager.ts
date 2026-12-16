@@ -128,6 +128,7 @@ const EMPTY_SPOT_METADATA: ReadonlyMap<string, string> = new Map();
 
 export interface ZLinkSpotNodeRuntimeManagerOptions {
   readonly diagnosticLease?: ZLinkTelemetryLease;
+  readonly shutdownSignal?: () => AbortSignal | undefined;
   readonly requests?: RequestRuntime;
   readonly admission?: import('../admission').ZLinkRuntimeAdmissionGate;
   readonly errorSink: import('../diagnostics/dispatch-error-port').ZLinkDispatchErrorSink;
@@ -241,6 +242,7 @@ export class ZLinkSpotNodeRuntimeManager {
     }
     try {
       for (const [spotNodeName, spotNode] of this.options.registration.spotNodes.entries()) {
+        if (this.options.shutdownSignal?.() !== undefined) return;
         const node = this.meshNodes.get(spotNodeName);
         if (node === undefined) {
           continue;
@@ -272,10 +274,11 @@ export class ZLinkSpotNodeRuntimeManager {
           local: capability.local,
           options: location.options,
           changeStampStore: location.changeStampStore,
-          leaseTracker: location.leaseTracker
+          leaseTracker: location.leaseTracker,
+          shutdownSignal: this.options.shutdownSignal
         });
-        await loop.start(signal);
         this.autoConnectLoops.push(loop);
+        await loop.start(signal);
       }
     } catch (error) {
       await Promise.allSettled(this.autoConnectLoops.map((loop) => loop.stop(signal)));
@@ -284,23 +287,11 @@ export class ZLinkSpotNodeRuntimeManager {
     }
   }
 
-  /**
-   * Fences transport connections that were created under an owner token which
-   * is no longer valid. The loops are discarded so a later owner renewal can
-   * build them again with the current lifecycle descriptor.
-   */
-  async fenceLocationAutoConnect(): Promise<void> {
-    const loops = [...this.autoConnectLoops];
-    this.autoConnectLoops.length = 0;
-    await Promise.allSettled(loops.map((loop) => loop.prepareTransportShutdown()));
-    this.locationAutoConnect?.requestSources.clear();
-    for (const node of this.meshNodes.values()) {
-      for (const peer of node.peers()) {
-        if (peer.routingId !== null) {
-          node.disconnectPeer(peer.routingId, peer.lifecycleGeneration);
-        }
-      }
-    }
+  async quiesceLocationAutoConnect(): Promise<void> {
+    const shutdownSignal = this.options.shutdownSignal?.();
+    await Promise.all(
+      this.autoConnectLoops.map((loop) => loop.prepareTransportShutdown(shutdownSignal))
+    );
   }
 
   async start(): Promise<void> {
@@ -393,12 +384,9 @@ export class ZLinkSpotNodeRuntimeManager {
         if (spotNode.router?.advertiseHost !== undefined) {
           node.setAdvertiseHost(spotNode.router.advertiseHost);
         }
-        const stableTypes = [
-          ...Object.keys(spotNode.spotFactoryRegistrations ?? {}),
-          ...Object.keys(spotNode.instanceSpotFactoryRegistrations ?? {}),
-          ...Object.keys(spotNode.actorFactoryRegistrations ?? {})
-        ];
-        const instanceSpotTypes = Object.keys(spotNode.instanceSpotFactoryRegistrations ?? {});
+        const actors = effectiveActorRegistrations(spotNode);
+        const userSpots = effectiveUserSpotRegistrations(spotNode);
+        const instanceSpots = effectiveInstanceSpotRegistrations(spotNode);
         node.configureObjectPlacement({
           role: resolveSpotNodeObjectRole(spotNode),
           placementWeight: spotNode.placementWeight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT,
@@ -408,9 +396,17 @@ export class ZLinkSpotNodeRuntimeManager {
           ),
           pendingCapacityLimit:
             spotNode.activationConcurrencyLimit ?? DEFAULT_ACTIVATION_CONCURRENCY_LIMIT,
-          objectCapabilities: [
-            ...stableTypes.map((type) => `object-type:${type}`),
-            ...instanceSpotTypes.map((type) => `instance-spot-type:${type}`)
+          statefulCapabilities: [
+            ...actors.map(([type, factory]) => objectCapability('actor', type, factory)),
+            ...userSpots.map(([type, factory]) => objectCapability('user_spot', type, factory)),
+            ...instanceSpots.map(([type, factory]) =>
+              objectCapability('instance_spot', type, factory)
+            )
+          ],
+          spotTypes: [
+            ...userSpots.map(([type]) => type),
+            ...instanceSpots.map(([type]) => type),
+            ...(spotNode.entrySpotType === undefined ? [] : [spotNode.entrySpotType.name])
           ],
           ...(this.options.registration.maintenanceWave === undefined
             ? {}
@@ -975,7 +971,12 @@ export class ZLinkSpotNodeRuntimeManager {
       );
     };
     await settle(publishers.map(async (publisher) => publisher.close()));
-    await settle(autoConnectLoops.map((loop) => loop.prepareTransportShutdown()));
+    await settle(
+      autoConnectLoops.map(async (loop) => {
+        await loop.prepareTransportShutdown();
+        loop.disconnectPeers();
+      })
+    );
     this.locationAutoConnect?.requestSources.clear();
     await settle(
       entryActivations

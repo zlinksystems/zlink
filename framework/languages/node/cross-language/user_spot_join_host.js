@@ -16,14 +16,14 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { OutageStore, until, configureOutage } = require('./outage-control');
 const { decodeActorAuthorityPayload } = require('../packages/framework/dist/runtime/actors/actor-authority-payload-codec');
-const { decodeActorJoin28 } = require(
-  '../packages/framework/dist/runtime/protocol/service_wire_pilot_codec.generated.js'
+const { decodeRouteMeshIngress } = require(
+  '../packages/framework/dist/runtime/foundation/route-mesh-service-wire.js'
+);
+const { ServiceWireCommand } = require(
+  '../packages/framework/dist/runtime/foundation/service-wire-constants.js'
 );
 
 const CANONICAL_ACTOR_JOIN_PACKET = 'ZLinkFrameworkActorJoinRequest';
-// Service-wire command byte of the Actor Join header frame (offset 3, after
-// the ZM magic and the wire version).
-const ACTOR_JOIN_WIRE_COMMAND = 28;
 const RELOCATION_ACTOR_TYPE = 'cross-lang-relocation-actor-type';
 const mode = process.argv[2];
 const args = parseArgs(process.argv.slice(3));
@@ -171,30 +171,29 @@ function installCanonicalWireProbe(app, meshName) {
     timeoutMs,
     ...requestOptions
   ) {
-    if (parts[0]?.[3] === ACTOR_JOIN_WIRE_COMMAND) {
-      try {
-        const decoded = decodeActorJoin28(parts);
-        const packetName = decoded.payload?.packetName ?? '<none>';
+    try {
+      const received = decodeRouteMeshIngress(parts, true);
+      if (received.command === ServiceWireCommand.actorJoin) {
+        const decoded = received.wire.actorJoin;
+        const packetName = decoded.payloadDescriptor?.packetName ?? '<none>';
         const canonical = packetName === CANONICAL_ACTOR_JOIN_PACKET;
         appendFlow(
           `canonical actorJoin: wire_command=28 canonical=${canonical}`
           + ` packet=${packetName}`
           + ` correlation=${decoded.correlation}`
-          + ` actor=${decoded.actor.id}`
+          + ` actor=${decoded.actor.actorId}`
           + ` actor_node=${Buffer.from(decoded.actor.targetNodeRid).toString('utf8')}`
           + ` actor_node_generation=${decoded.actor.targetNodeGeneration}`
           + ` target=${targetNodeRid}`
           + ` target_node_generation=${decoded.targetSpot.targetNodeGeneration}`
         );
-      } catch (error) {
-        appendFlow(`canonical actorJoin: wire_command=decode-failed error=${String(error)}`);
+      } else if (received.command === ServiceWireCommand.spotRequest) {
+        appendEvent(`stateful-22-wire|target=${targetNodeRid}|bytes=${parts[0].length}`);
+      } else if (received.command === ServiceWireCommand.actorRequest) {
+        appendEvent(`stateful-25-wire|target=${targetNodeRid}|bytes=${parts[0].length}`);
       }
-    }
-    if (parts[0]?.[3] === 22) {
-      appendEvent(`stateful-22-wire|target=${targetNodeRid}|bytes=${parts[0].length}`);
-    }
-    if (parts[0]?.[3] === 25) {
-      appendEvent(`stateful-25-wire|target=${targetNodeRid}|bytes=${parts[0].length}`);
+    } catch (error) {
+      appendFlow(`canonical actorJoin: wire_command=decode-failed error=${String(error)}`);
     }
     return originalRequestService.call(this, targetNodeRid, parts, timeoutMs, ...requestOptions);
   };

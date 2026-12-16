@@ -37,6 +37,33 @@ func TestRequestUsesUnifiedCoreTargetContract(t *testing.T) {
 	}
 }
 
+// cgo inserts a runtime pointer check for every argument whose pointee type
+// may hold pointers, and a heap-object lookup for unsafe.Pointer arguments.
+// The per-message send and receive shims take only pointer-free arguments.
+func TestHotPathCgoArgumentsNeedNoPointerCheck(t *testing.T) {
+	read := func(name string) string {
+		body, err := os.ReadFile(filepath.Join(bindingRoot(t), name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	receive := read("socket_multipart_receive.go")
+	start := strings.Index(receive, "typedef struct {\n    zlink_msg_t msg;")
+	end := strings.Index(receive, "} go_received_slot_t;")
+	if start < 0 || end < start {
+		t.Fatal("go_received_slot_t definition not found")
+	}
+	if slot := receive[start:end]; strings.Contains(slot, "*") {
+		t.Fatalf("go_received_slot_t must stay pointer-free:\n%s", slot)
+	}
+	send := read("dealer_router_request.go")
+	if !strings.Contains(send, "const unsigned char *first, size_t first_size,") ||
+		!strings.Contains(send, "const unsigned char *second, size_t second_size,") {
+		t.Fatal("go_send_bytes must take byte pointers for its inline parts")
+	}
+}
+
 func TestCompletionCleanupHasOneNativeCloseSite(t *testing.T) {
 	path := filepath.Join(bindingRoot(t), "completion_owner.go")
 	bodyBytes, err := os.ReadFile(path)

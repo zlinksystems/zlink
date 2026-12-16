@@ -11,7 +11,6 @@ export * from './service-relocation-object-owner';
 export * from './service-runtime-contracts';
 export * from './service-relocation-runtime';
 export * from './service-topology-registry';
-export * from './service-wire-codec';
 export * from './service-wire-m6a-codec';
 export * from './service-stateful-registry';
 export * from './service-stateful-runtime';

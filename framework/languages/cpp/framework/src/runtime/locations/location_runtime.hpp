@@ -159,6 +159,7 @@ class location_runtime_t
         std::function<task_t<void> (execution_recovery_t, std::chrono::steady_clock::time_point)>
           recover;
         std::function<void ()> resume;
+        std::function<task_t<void> (isolated_authorities_t)> isolate;
     };
     struct lease_renew_outcome_t
     {
@@ -294,11 +295,12 @@ class location_runtime_t
       std::function<void (authority_key_t, authority_snapshot_t)> observe = {},
       std::function<task_t<void> (execution_recovery_t, std::chrono::steady_clock::time_point)>
         recover = {},
-      std::function<void ()> resume = {})
+      std::function<void ()> resume = {},
+      std::function<task_t<void> (isolated_authorities_t)> isolate = {})
     {
         return _lane->run_task ([this, request = std::move (request), observe = std::move (observe),
-                                 recover = std::move (recover),
-                                 resume = std::move (resume)] () mutable {
+                                 recover = std::move (recover), resume = std::move (resume),
+                                 isolate = std::move (isolate)] () mutable {
             _execution_discard_requests->push_back (
               {[request = std::move (request)] (auto policy) mutable -> task_t<void> {
                    if constexpr (std::is_void_v<
@@ -308,7 +310,7 @@ class location_runtime_t
                    } else
                        return request (std::move (policy));
                },
-               std::move (observe), std::move (recover), std::move (resume)});
+               std::move (observe), std::move (recover), std::move (resume), std::move (isolate)});
         });
     }
 

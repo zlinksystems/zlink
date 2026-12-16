@@ -194,6 +194,11 @@ def _copy_routing_id(routing_id):
 
 
 def _validated_routing_id_bytes(routing_id):
+    # A RoutingId validated its bytes when it was made (RoutingId.__init__ or a
+    # trusted receive); routed sends pass one per call. Subclasses take the
+    # generic path because they may override to_bytes().
+    if type(routing_id) is RoutingId:
+        return routing_id._raw
     raw = routing_id if isinstance(routing_id, bytes) else bytes(_as_bytes_view(routing_id))
     if not 0 < len(raw) <= 255:
         raise ValueError("routing_id length must be between 1 and 255")

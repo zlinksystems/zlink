@@ -34,6 +34,9 @@ TASKS=(
   ":kotlin-contract-test:test"
   ":perf-multi:test"
 )
+if [[ "$(uname -s)" == Linux ]]; then
+  TASKS+=(":comparison-java:testComparisonTarget" ":comparison-kotlin:testComparisonTarget")
+fi
 LOG_DIR="${ROOT_DIR}/build/test-runner-logs"
 
 cd "${ROOT_DIR}"
@@ -90,12 +93,16 @@ run_task() (
   set -o pipefail
   local task="$1"
   local log_file="$2"
+  local gradle_args=()
+  if [[ "$task" == :comparison-* ]]; then
+    gradle_args=(-p perf)
+  fi
   mkdir -p "$(dirname "${log_file}")"
   if command -v timeout >/dev/null 2>&1; then
-    timeout "${timeout_seconds}s" ./gradlew "${task}" --no-daemon 2>&1 | tee "${log_file}"
+    timeout "${timeout_seconds}s" ./gradlew "${gradle_args[@]}" "${task}" --no-daemon 2>&1 | tee "${log_file}"
     return $?
   fi
-  ./gradlew "${task}" --no-daemon 2>&1 | tee "${log_file}"
+  ./gradlew "${gradle_args[@]}" "${task}" --no-daemon 2>&1 | tee "${log_file}"
 )
 
 for task in "${TASKS[@]}"; do

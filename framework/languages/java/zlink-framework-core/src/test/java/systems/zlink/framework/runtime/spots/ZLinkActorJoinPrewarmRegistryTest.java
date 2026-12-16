@@ -1,11 +1,14 @@
 package systems.zlink.framework.runtime.spots;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import static systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationProtocolTest.opaqueJournal;
 
 import org.junit.jupiter.api.Test;
 
@@ -176,7 +179,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
                 () -> {
                     evaluations.incrementAndGet();
                     return new ZLinkActorJoinPrewarmRegistry.ParkedMessage(
-                            new byte[] {1}, null, null);
+                            opaqueJournal(new byte[] {1}), null, null);
                 };
         assertEquals(
                 ZLinkActorJoinPrewarmRegistry.IngressRoute.NOT_FOUND,
@@ -376,7 +379,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
                         OBJECT_GENERATION,
                         () ->
                                 new ZLinkActorJoinPrewarmRegistry.ParkedMessage(
-                                        new byte[] {1}, null, null));
+                                        opaqueJournal(new byte[] {1}), null, null));
         assertEquals(ZLinkActorJoinPrewarmRegistry.IngressRoute.PARKED, route);
     }
 
@@ -391,7 +394,9 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         registry.parkOrDeliver(
                 ACTOR_ID,
                 OBJECT_GENERATION,
-                () -> new ZLinkActorJoinPrewarmRegistry.ParkedMessage(new byte[] {1}, null, null));
+                () ->
+                        new ZLinkActorJoinPrewarmRegistry.ParkedMessage(
+                                opaqueJournal(new byte[] {1}), null, null));
 
         //  A retried admission round trip (or the PREPARE-time lookup)
         //  for the exact same RelocationId must observe the same
@@ -406,9 +411,12 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         //  migrated by the same completeMigration call below.
         List<byte[]> delivered = new ArrayList<>();
         registry.completeMigration(
-                relocationId, parked -> delivered.add(parked.record()), () -> {}, () -> {});
+                relocationId,
+                parked -> delivered.add(parked.record().payload()),
+                () -> {},
+                () -> {});
         assertEquals(1, delivered.size());
-        assertArrayRecord(new byte[] {1}, delivered.getFirst());
+        assertArrayEquals(new byte[] {1}, delivered.getFirst());
     }
 
     @Test
@@ -433,7 +441,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
                         OBJECT_GENERATION,
                         () ->
                                 new ZLinkActorJoinPrewarmRegistry.ParkedMessage(
-                                        new byte[] {1}, null, null)));
+                                        opaqueJournal(new byte[] {1}), null, null)));
     }
 
     @Test
@@ -447,7 +455,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
                 OBJECT_GENERATION,
                 () ->
                         new ZLinkActorJoinPrewarmRegistry.ParkedMessage(
-                                new byte[] {1}, null, failed::set));
+                                opaqueJournal(new byte[] {1}), null, failed::set));
 
         registry.releaseAsync(relocationId, null).toCompletableFuture().join();
 
@@ -469,7 +477,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
                 OBJECT_GENERATION,
                 () ->
                         new ZLinkActorJoinPrewarmRegistry.ParkedMessage(
-                                new byte[] {1}, null, failed::set));
+                                opaqueJournal(new byte[] {1}), null, failed::set));
 
         ZLinkActorJoinPrewarmRegistry.Attempt newAttempt =
                 registry.register(newRelocationId, ACTOR_ID, OBJECT_GENERATION, evictions::add);
@@ -539,16 +547,20 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         registry.parkOrDeliver(
                 ACTOR_ID,
                 OBJECT_GENERATION,
-                () -> new ZLinkActorJoinPrewarmRegistry.ParkedMessage(new byte[] {1}, null, null));
+                () ->
+                        new ZLinkActorJoinPrewarmRegistry.ParkedMessage(
+                                opaqueJournal(new byte[] {1}), null, null));
         registry.parkOrDeliver(
                 ACTOR_ID,
                 OBJECT_GENERATION,
-                () -> new ZLinkActorJoinPrewarmRegistry.ParkedMessage(new byte[] {2}, null, null));
+                () ->
+                        new ZLinkActorJoinPrewarmRegistry.ParkedMessage(
+                                opaqueJournal(new byte[] {2}), null, null));
 
         List<String> transitions = new ArrayList<>();
         registry.completeMigration(
                 relocationId,
-                parked -> transitions.add("deliver:" + parked.record()[0]),
+                parked -> transitions.add("deliver:" + parked.record().payload()[0]),
                 () -> transitions.add("actorStages:insert"),
                 () -> {});
 
@@ -566,7 +578,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
                         OBJECT_GENERATION,
                         () ->
                                 new ZLinkActorJoinPrewarmRegistry.ParkedMessage(
-                                        new byte[] {3}, null, null));
+                                        opaqueJournal(new byte[] {3}), null, null));
         assertEquals(
                 ZLinkActorJoinPrewarmRegistry.IngressRoute.DELIVERED,
                 route,
@@ -589,12 +601,5 @@ final class ZLinkActorJoinPrewarmRegistryTest {
                 () ->
                         registry.completeMigration(
                                 oldRelocationId, parked -> {}, () -> {}, () -> {}));
-    }
-
-    private static void assertArrayRecord(byte[] expected, byte[] actual) {
-        assertEquals(expected.length, actual.length);
-        for (int index = 0; index < expected.length; index++) {
-            assertEquals(expected[index], actual[index]);
-        }
     }
 }

@@ -18,7 +18,7 @@ python3 - "$repo_dir" "$perf_dir" "$source_state_json" <<'PY'
 import hashlib
 import json
 from pathlib import Path
-import subprocess
+import zipfile
 import sys
 sys.path.insert(0, str(Path(sys.argv[1]) / "bindings/perf/comparison"))
 from provenance import runtime_hashes
@@ -32,10 +32,15 @@ for name in ("java", "kotlin"):
     if len(own) != 1:
         raise RuntimeError(f"expected one {name} comparison jar: {jars}")
     jar = own[0]
+    binding = jar.with_name("zlink-java-perf.jar")
+    with zipfile.ZipFile(binding) as archive:
+        native = [f"{binding}!{name}" for name in archive.namelist()
+                  if name.startswith("native/linux-") and name.endswith("/libzlink.so.0")]
+    if not native:
+        raise RuntimeError(f"missing Core runtime in {binding}")
     jar.with_suffix(jar.suffix + ".source.json").write_text(json.dumps({
         **json.loads(sys.argv[3]),
         "jarSha256": hashlib.sha256(jar.read_bytes()).hexdigest(),
-        "runtimeSha256": runtime_hashes([jar, jar.with_name("zlink-java-perf.jar"),
-            str(jar.with_name("zlink-java-perf.jar")) + "!native/linux-x64/libzlink.so.0"]),
+        "runtimeSha256": runtime_hashes([*jars, *native]),
     }) + "\n")
 PY

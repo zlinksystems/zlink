@@ -207,6 +207,11 @@ export interface RoleConfig {
   provenance: Record<string, unknown>;
 }
 
+// Comparison request slots advance after validation, and send slots advance after admission (§11.4).
+export function useComparisonSlots(config: RoleConfig): boolean {
+  return config.scenario === 'stream-clientserver-comparison';
+}
+
 export interface EndpointRole {
   role: string;
   roleInstance: number;
