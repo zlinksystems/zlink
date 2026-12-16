@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Completion registry state. The native calls that drive it live in
-//! `runtime::messaging::completion_owner`.
+//! Storage for the socket registry and each independent completion.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
-use std::sync::{Arc, Condvar, Mutex};
+use std::cell::UnsafeCell;
+use std::sync::atomic::{
+    AtomicBool, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering::SeqCst,
+};
 use std::task::Waker;
+use std::thread::Thread;
 
 use crate::contracts::errors::errors::{RequestError, SubmitError};
 use crate::contracts::messaging::message::Message;
@@ -25,47 +26,95 @@ pub(crate) enum CompletionOutcome {
     Request(Result<Vec<Message>, RequestError>),
 }
 
-pub(crate) struct EntryState {
-    pub(crate) completion_id: u64,
-    pub(crate) waiters: usize,
-    pub(crate) published: bool,
-    pub(crate) captured: bool,
-    pub(crate) settled: bool,
-    pub(crate) detached: bool,
-    pub(crate) owner_shutdown: bool,
-    pub(crate) awaiting_writable: bool,
-    pub(crate) admission_failure: Option<SubmitError>,
-    pub(crate) reply_detached: bool,
-    pub(crate) outcome: Option<CompletionOutcome>,
-    pub(crate) writable_waker: Option<Waker>,
-    pub(crate) request_waker: Option<Waker>,
+// Only the successful transition from EMPTY or FULL accesses the value.
+// A concurrent peer returns immediately and checks the operation phase.
+pub(crate) struct Slot<T> {
+    state: AtomicU8,
+    value: UnsafeCell<Option<T>>,
 }
 
-/// One provisional send or request operation.
+// No references to T escape. Moving a value between threads requires Send.
+unsafe impl<T: Send> Sync for Slot<T> {}
+
+impl<T> Default for Slot<T> {
+    fn default() -> Self {
+        Self {
+            state: AtomicU8::new(Self::EMPTY),
+            value: UnsafeCell::new(None),
+        }
+    }
+}
+
+impl<T> Slot<T> {
+    const EMPTY: u8 = 0;
+    const MOVING: u8 = 1;
+    const FULL: u8 = 2;
+
+    pub(crate) fn put(&self, value: T) -> bool {
+        if self
+            .state
+            .compare_exchange(Self::EMPTY, Self::MOVING, SeqCst, SeqCst)
+            .is_err()
+        {
+            return false;
+        }
+        // EMPTY grants the producer exclusive access to an empty Option.
+        unsafe { *self.value.get() = Some(value) };
+        self.state.store(Self::FULL, SeqCst);
+        true
+    }
+
+    pub(crate) fn take(&self) -> Option<T> {
+        if self.state.load(SeqCst) != Self::FULL
+            || self
+                .state
+                .compare_exchange(Self::FULL, Self::MOVING, SeqCst, SeqCst)
+                .is_err()
+        {
+            return None;
+        }
+        // The successful consumer moves the value before allowing reuse.
+        let value = unsafe { (*self.value.get()).take() };
+        self.state.store(Self::EMPTY, SeqCst);
+        value
+    }
+}
+
 pub(crate) struct CompletionEntry {
     pub(crate) kind: CompletionEntryKind,
-    pub(crate) state: Mutex<EntryState>,
-    pub(crate) changed: Condvar,
+    pub(crate) key: AtomicUsize,
+    pub(crate) next: AtomicPtr<CompletionEntry>,
+    pub(crate) retired_next: AtomicPtr<CompletionEntry>,
+    pub(crate) phase: AtomicU8,
+    pub(crate) token: AtomicU64,
+    pub(crate) captured_token: AtomicU64,
+    pub(crate) reply: Slot<Result<Vec<Message>, RequestError>>,
+    pub(crate) writable_failure: AtomicU64,
+    pub(crate) admission_failure: Slot<SubmitError>,
+    pub(crate) reply_detached: AtomicBool,
+    pub(crate) writable_waker: Slot<Waker>,
+    pub(crate) request_waker: Slot<Waker>,
+    pub(crate) waiter: Slot<Thread>,
+    pub(crate) waiting: AtomicBool,
 }
 
-pub(crate) struct OwnerState {
-    pub(crate) entries: HashMap<usize, Arc<CompletionEntry>>,
-    pub(crate) public_owner: Option<usize>,
+// Context IDs are sequential. Sharding bounds contention without limiting
+// the number of outstanding requests.
+pub(crate) const BUCKET_COUNT: usize = 32;
+
+#[derive(Default)]
+pub(crate) struct Bucket {
+    pub(crate) head: AtomicPtr<CompletionEntry>,
+    pub(crate) retired: AtomicPtr<CompletionEntry>,
+    pub(crate) readers: AtomicUsize,
+    pub(crate) removals: AtomicUsize,
 }
 
-/// The single drain owner and provisional registry for one native socket.
 pub(crate) struct CompletionOwner {
     pub(crate) socket: usize,
-    pub(crate) state: Mutex<OwnerState>,
-    /// Serializes completion pulls (public drain and inline blocking request)
-    /// with owner changes. Submits never take it: an entry is registered before
-    /// the native call and a completion that arrives first joins the submit
-    /// result inside the entry.
-    pub(crate) completion_gate: Mutex<()>,
-    /// Set once Core accepted the close. Registration checks it under `state`.
+    pub(crate) buckets: [Bucket; BUCKET_COUNT],
     pub(crate) closed: AtomicBool,
     pub(crate) next_context: AtomicUsize,
+    pub(crate) public_owner: AtomicUsize,
+    pub(crate) draining: AtomicBool,
 }
-
-unsafe impl Send for CompletionOwner {}
-unsafe impl Sync for CompletionOwner {}

@@ -151,6 +151,8 @@ impl<Target: SendTarget> SendOpStorage<Target> {
         let entry = owner.register_send(context)?;
         match submit_send_attempt(&mut op, context) {
             Ok(SendAttempt::Admitted) => {
+                // core/doc/spec/core/socket/README.ko.md:1113-1119
+                // Immediate SEND admission returns ID zero and no record.
                 owner.unregister(context);
                 Ok(SendSubmission {
                     result: SubmitResult::Ok,
@@ -181,6 +183,8 @@ impl<Target: SendTarget> SendOpStorage<Target> {
                         let _ = owner.publish_send_token(&entry, completion_id);
                         entry.detach()
                     }
+                    // ID-zero failures have no completion to join
+                    // (core/doc/spec/core/socket/README.ko.md:1116-1119,1135-1142).
                     None => true,
                 };
                 if removable {
