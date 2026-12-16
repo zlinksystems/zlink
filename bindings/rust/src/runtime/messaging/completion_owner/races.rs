@@ -137,3 +137,102 @@ fn submission_and_registration_do_not_park_during_owner_release() {
     owner.ensure_public_owner().unwrap();
     progressed.expect("new owner blocked behind a completed native removal");
 }
+
+#[test]
+fn blocking_result_does_not_wait_for_consumer_release() {
+    let owner = CompletionOwner::new(std::ptr::null_mut());
+    let (entry, context) = owner.register_request().unwrap();
+    entry.publish_request(65);
+    let consumer = owner.try_drain(0).unwrap();
+    let (registered, ready) = mpsc::channel();
+    let (returned, done) = mpsc::channel();
+    let other = owner.clone();
+    let caller = thread::spawn(move || {
+        BEFORE_ENTRY_WAIT
+            .with(|hook| hook.set(Some(Box::new(move || registered.send(()).unwrap()))));
+        let parts = other.wait_request_inline(&entry).unwrap();
+        returned.send(parts.len()).unwrap();
+    });
+    ready.recv_timeout(LIMIT).unwrap();
+    let mut record = ffi::zlink_completion_t::empty();
+    record.user_context = context;
+    record.kind = ffi::zlink_completion_kind_t::ZLINK_COMPLETION_REQUEST;
+    record.completion_id = 65;
+    record.request_result = ffi::zlink_request_result_t::ZLINK_REQUEST_OK;
+    owner.capture_completion(&mut record);
+    let result = done.recv_timeout(LIMIT);
+    drop(consumer);
+    caller.join().unwrap();
+    assert_eq!(result, Ok(0));
+}
+
+#[test]
+fn paused_consumer_does_not_block_submit_cancel_drain_or_close() {
+    let owner = CompletionOwner::new(std::ptr::null_mut());
+    owner.acquire_public_with(1, || Ok(())).unwrap();
+    let consumer = owner.try_drain(1).unwrap();
+    let (returned, done) = mpsc::channel();
+    let other = owner.clone();
+    let producer = thread::spawn(move || {
+        let (entry, key) = other.register_request().unwrap();
+        entry.publish_writable(33);
+        assert!(!entry.detach_reply());
+        assert_eq!(other.drain(1).unwrap(), 0);
+        assert!(other.find(key as usize).is_some());
+        other.shutdown();
+        assert!(
+            matches!(entry.poll_writable(Waker::noop()), Poll::Ready(Err(error)) if error.code()==SubmitResult::Terminated)
+        );
+        assert!(other.find(key as usize).is_none());
+        returned.send(()).unwrap();
+    });
+    let result = done.recv_timeout(LIMIT);
+    drop(consumer);
+    producer.join().unwrap();
+    result.expect("producer waited for the active consumer");
+}
+
+#[test]
+fn bucket_collisions_keep_distinct_contexts_until_shutdown() {
+    let owner = CompletionOwner::new(std::ptr::null_mut());
+    let entries: Vec<_> = (0..3 * owner.buckets.len())
+        .map(|_| owner.register_request().unwrap())
+        .collect();
+    let mid = owner.buckets.len();
+    owner.unregister(entries[mid].1);
+    for (i, (entry, key)) in entries.iter().enumerate() {
+        if i == mid {
+            assert!(owner.find(*key as usize).is_none());
+        } else {
+            assert!(Arc::ptr_eq(entry, &owner.find(*key as usize).unwrap()));
+        }
+    }
+    owner.shutdown();
+    for (i, (entry, key)) in entries.iter().enumerate() {
+        assert!(owner.find(*key as usize).is_none());
+        if i != mid {
+            entry.publish_request(123);
+            assert!(
+                matches!(entry.poll_request(Waker::noop()), Poll::Ready(Err(ZlinkError::Request(error))) if error.code()==RequestResult::Terminated)
+            );
+        }
+    }
+    assert!(owner.register_request().is_err());
+}
+
+#[test]
+fn native_registration_failure_keeps_previous_consumer() {
+    let owner = CompletionOwner::new(std::ptr::null_mut());
+    owner.acquire_public_with(1, || Ok(())).unwrap();
+    let busy = || Err(ConfigError::new(crate::ConfigResult::Busy, libc::EBUSY));
+    assert_eq!(
+        owner.acquire_public_with(2, busy).unwrap_err().code(),
+        crate::ConfigResult::Busy
+    );
+    assert_eq!(
+        owner.release_public_with(1, busy).unwrap_err().code(),
+        crate::ConfigResult::Busy
+    );
+    assert!(owner.try_drain(2).is_none());
+    assert!(owner.try_drain(1).is_some());
+}

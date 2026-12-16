@@ -2,12 +2,10 @@
 
 //! Per-operation snapshots and the socket's completion registry.
 
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use atomic_take::AtomicTake;
-use std::collections::HashMap;
-use std::sync::atomic::AtomicU32;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize};
 use std::task::Waker;
 
 use crate::contracts::errors::errors::{RequestError, SubmitError};
@@ -59,24 +57,13 @@ pub(crate) struct CompletionEntry {
     pub(crate) state: ArcSwap<EntryState>,
 }
 
-pub(crate) struct OwnerState {
-    pub(crate) entries: HashMap<usize, Arc<CompletionEntry>>,
-    pub(crate) public_owner: Option<usize>,
-}
+pub(crate) type Bucket = ArcSwapOption<Vec<(usize, Arc<CompletionEntry>)>>;
 
-/// The single drain owner and provisional registry for one native socket.
 pub(crate) struct CompletionOwner {
     pub(crate) socket: usize,
-    pub(crate) state: Mutex<OwnerState>,
-    /// Serializes completion pulls (public drain and inline blocking request)
-    /// with owner changes. Submits never take it: an entry is registered before
-    /// the native call and a completion that arrives first joins the submit
-    /// result inside the entry.
-    pub(crate) completion_gate: Mutex<()>,
-    /// Set once Core accepted the close. Registration checks it under `state`.
-    pub(crate) closed: AtomicBool,
+    // An empty vector accepts insertions. None seals a bucket permanently.
+    pub(crate) buckets: [Bucket; 32],
     pub(crate) next_context: AtomicUsize,
+    pub(crate) public_owner: AtomicUsize,
+    pub(crate) draining: AtomicBool,
 }
-
-unsafe impl Send for CompletionOwner {}
-unsafe impl Sync for CompletionOwner {}

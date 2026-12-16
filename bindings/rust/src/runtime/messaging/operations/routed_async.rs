@@ -69,13 +69,11 @@ impl RequestOpStorage {
         owner.ensure_public_owner()?;
         let (entry, context) = owner.register_request()?;
         match submit_request_attempt(&mut operation, &entry, context) {
-            Ok(RequestAttempt::Admitted) => {
-                Ok(RequestSubmission {
-                    result: SubmitResult::Ok,
-                    admitted: Box::pin(std::future::ready(Ok(()))),
-                    reply: Box::pin(RequestReplyFuture::new(entry, Arc::clone(&owner), context)),
-                })
-            }
+            Ok(RequestAttempt::Admitted) => Ok(RequestSubmission {
+                result: SubmitResult::Ok,
+                admitted: Box::pin(std::future::ready(Ok(()))),
+                reply: Box::pin(RequestReplyFuture::new(entry, Arc::clone(&owner), context)),
+            }),
             Ok(RequestAttempt::Waiting) => Ok(RequestSubmission {
                 result: SubmitResult::Backpressured,
                 admitted: Box::pin(RequestAdmissionFuture {

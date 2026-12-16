@@ -10,12 +10,12 @@ mod message_storage;
 mod routed_handle;
 
 pub(crate) use completion_state::{
-    CompletionEntry, CompletionEntryKind, CompletionOutcome, CompletionOwner, EntryState,
-    OwnerState, Phase,
+    Bucket, CompletionEntry, CompletionEntryKind, CompletionOutcome, CompletionOwner, EntryState,
+    Phase,
 };
 pub(crate) use handle_storage::{
-    AtomicCounterStorage, ContextStorage, CoreUtilities, MonitorStorage, PollerSocketRegistration,
-    PollerStorage, SocketStorage, StopwatchStorage, ThreadStorage, TimerStorage,
+    AtomicCounterStorage, ContextStorage, CoreUtilities, MonitorStorage, PollerStorage,
+    SocketStorage, StopwatchStorage, ThreadStorage, TimerStorage,
 };
 pub(crate) use message_parts::MessageParts;
 pub(crate) use message_storage::{MessageStorage, NativeReceiveScratch};

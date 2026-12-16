@@ -4,28 +4,30 @@
 //! Only the winning transition delivers notifications. No native call or
 //! user wake runs inside a retried update.
 
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use atomic_take::AtomicTake;
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::task::{Poll, Waker};
 
 use crate::contracts::errors::errors::{
-    ConfigError, ConfigResult, RecvError, RequestError, RequestResult, SubmitError, SubmitResult,
-    ZlinkError,
+    ConfigError, RecvError, RequestError, RequestResult, SubmitError, SubmitResult, ZlinkError,
 };
 use crate::contracts::messaging::message::Message;
 use crate::internal::{
-    CompletionEntry, CompletionEntryKind, CompletionOutcome, CompletionOwner, EntryState,
-    OwnerState, Phase,
+    CompletionEntry, CompletionEntryKind, CompletionOutcome, CompletionOwner, EntryState, Phase,
 };
 use crate::native::ffi;
 use crate::runtime::errors::native_errors::{check_recv_rc, request_error_from_result};
 
 type Wakers = [Option<Waker>; 2];
+
+struct Capture {
+    wakers: Wakers,
+    early: bool,
+    detached: bool,
+}
 
 impl CompletionOutcome {
     fn request(result: Result<Vec<Message>, RequestError>) -> Self {
@@ -129,26 +131,47 @@ impl CompletionEntry {
         self.publish(completion_id, false);
     }
 
-    fn capture(&self, completion: &mut ffi::zlink_completion_t) -> Wakers {
+    fn capture(&self, completion: &mut ffi::zlink_completion_t) -> Capture {
         self.capture_outcome(completion_outcome(self.kind, completion))
     }
 
-    fn capture_outcome(&self, outcome: CompletionOutcome) -> Wakers {
-        let (wakers, waiter) = self.update(|s| match s.phase {
-            Phase::Submitting => {
-                s.phase = Phase::Early(outcome.clone());
-                ([None, None], None)
-            }
-            Phase::Waiting { id, .. } if outcome.matches_token(id) => {
-                (s.settle(outcome.clone()), s.waiter.take())
-            }
-            _ => ([None, None], None),
+    fn capture_outcome(&self, outcome: CompletionOutcome) -> Capture {
+        let (captured, waiter) = self.update(|s| {
+            let (wakers, waiter) = match s.phase {
+                Phase::Submitting => {
+                    s.phase = Phase::Early(outcome.clone());
+                    ([None, None], None)
+                }
+                Phase::Waiting { id, .. } if outcome.matches_token(id) => {
+                    (s.settle(outcome.clone()), s.waiter.take())
+                }
+                _ => ([None, None], None),
+            };
+            // The Future may already be submitting a new token as soon as
+            // this snapshot is visible. Retire only the captured attempt.
+            (
+                Capture {
+                    wakers,
+                    early: matches!(s.phase, Phase::Early(_)),
+                    detached: matches!(s.phase, Phase::Detached),
+                },
+                waiter,
+            )
         });
         Self::notify(waiter);
-        wakers
+        captured
     }
 
     pub(crate) fn poll_writable(&self, waker: &Waker) -> Poll<Result<(), SubmitError>> {
+        if self
+            .state
+            .load()
+            .writable_waker
+            .as_ref()
+            .is_some_and(|old| old.will_wake(waker))
+        {
+            return Poll::Pending;
+        }
         self.update(|s| {
             if let Phase::Ready(CompletionOutcome::Writable { result, .. }) = s.phase {
                 if result.is_ok() {
@@ -162,23 +185,44 @@ impl CompletionEntry {
     }
 
     pub(crate) fn poll_request(&self, waker: &Waker) -> Poll<Result<Vec<Message>, ZlinkError>> {
-        // Taking the payload is irreversible and must stay outside the CAS loop.
-        let result = self.update(|s| {
-            if let Some(error) = s.admission_failure {
-                return Poll::Ready(Err(error));
+        // Ready replies and repeated polls do not publish a new snapshot.
+        // If a completion wins the CAS, read its result instead of sleeping.
+        let mut state = self.state.load();
+        loop {
+            if let Some(error) = state.admission_failure {
+                return Poll::Ready(Err(error.into()));
             }
-            match &s.phase {
-                Phase::Ready(CompletionOutcome::Request(reply)) => Poll::Ready(Ok(reply.clone())),
+            match &state.phase {
+                Phase::Ready(CompletionOutcome::Request(reply)) => {
+                    return Poll::Ready(
+                        reply
+                            .take()
+                            .expect("live request outcome")
+                            .map_err(Into::into),
+                    );
+                }
                 Phase::Ready(CompletionOutcome::Writable {
                     result: Err(error), ..
-                }) => Poll::Ready(Err(*error)),
-                _ => {
-                    s.request_waker = Some(waker.clone());
-                    Poll::Pending
+                }) => {
+                    return Poll::Ready(Err((*error).into()));
                 }
+                _ => {}
             }
-        });
-        result.map(|reply| Ok(reply?.take().expect("live request outcome")?))
+            if state
+                .request_waker
+                .as_ref()
+                .is_some_and(|old| old.will_wake(waker))
+            {
+                return Poll::Pending;
+            }
+            let mut next = EntryState::clone(&state);
+            next.request_waker = Some(waker.clone());
+            let previous = self.state.compare_and_swap(&state, Arc::new(next));
+            if Arc::ptr_eq(&state, &previous) {
+                return Poll::Pending;
+            }
+            state = previous;
+        }
     }
 
     pub(crate) fn fail_admission(&self, error: SubmitError) -> bool {
@@ -263,6 +307,7 @@ impl CompletionEntry {
             let signal = Arc::new(AtomicU32::new(0));
             if !self.update(|s| {
                 if !pending(&s.phase) {
+                    s.waiter = None;
                     return false;
                 }
                 s.waiter = Some(signal.clone());
@@ -276,7 +321,10 @@ impl CompletionEntry {
                     hook();
                 }
             });
-            atomic_wait::wait(&signal, 0);
+            // A public owner can leave between the predicate and waiter CAS.
+            if pending(&self.state.load().phase) {
+                atomic_wait::wait(&signal, 0);
+            }
         }
     }
 
@@ -297,28 +345,53 @@ impl CompletionEntry {
     }
 }
 
+// A public poller never waits for an inline consumer. Blocking callers sleep
+// on their own result and recheck progress when the current driver leaves.
+struct Drain<'a>(&'a CompletionOwner);
+
+impl Drop for Drain<'_> {
+    fn drop(&mut self) {
+        self.0.draining.store(false, Ordering::SeqCst);
+        if self.0.public_owner.load(Ordering::SeqCst) == 0 {
+            self.0.wake_blocking_requests();
+        }
+    }
+}
+
 impl CompletionOwner {
     pub(crate) fn new(socket: *mut c_void) -> Arc<Self> {
+        let empty = Arc::new(Vec::new());
         Arc::new(Self {
             socket: socket as usize,
-            state: Mutex::new(OwnerState {
-                entries: HashMap::new(),
-                public_owner: None,
-            }),
-            completion_gate: Mutex::new(()),
-            closed: AtomicBool::new(false),
+            buckets: std::array::from_fn(|_| ArcSwapOption::from(Some(empty.clone()))),
             next_context: AtomicUsize::new(1),
+            public_owner: AtomicUsize::new(0),
+            draining: AtomicBool::new(false),
         })
     }
 
-    /// Allocates a never-reused opaque completion context for this socket.
     pub(crate) fn next_context(&self) -> *mut c_void {
-        self.next_context.fetch_add(1, Ordering::Relaxed) as *mut c_void
+        let mut id = self.next_context.load(Ordering::Relaxed);
+        loop {
+            let next = id.checked_add(1).expect("completion contexts exhausted");
+            match self.next_context.compare_exchange_weak(
+                id,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return id as *mut c_void,
+                Err(observed) => id = observed,
+            }
+        }
     }
 
-    /// Rejects a submit after Core accepted the close.
+    fn closed(&self) -> bool {
+        self.buckets[0].load().is_none()
+    }
+
     pub(crate) fn ensure_open(&self) -> Result<(), SubmitError> {
-        if self.closed.load(Ordering::Acquire) {
+        if self.closed() {
             Err(SubmitError::new(SubmitResult::Terminated, libc::ESHUTDOWN))
         } else {
             Ok(())
@@ -326,99 +399,133 @@ impl CompletionOwner {
     }
 
     pub(crate) fn ensure_public_owner(&self) -> Result<(), SubmitError> {
-        let state = self.state.lock().expect("completion owner");
-        if self.closed.load(Ordering::Acquire) {
-            Err(SubmitError::new(
-                SubmitResult::InvalidState,
-                libc::ESHUTDOWN,
-            ))
-        } else if state.public_owner.is_none() {
+        self.require_owner(SubmitResult::InvalidState)
+    }
+
+    fn require_owner(&self, closed: SubmitResult) -> Result<(), SubmitError> {
+        if self.closed() {
+            Err(SubmitError::new(closed, libc::ESHUTDOWN))
+        } else if self.public_owner.load(Ordering::Acquire) == 0 {
             Err(SubmitError::new(SubmitResult::InvalidState, libc::EBUSY))
         } else {
             Ok(())
         }
     }
 
-    pub(crate) fn register_request(
-        self: &Arc<Self>,
-    ) -> Result<(Arc<CompletionEntry>, *mut c_void), SubmitError> {
-        let entry = CompletionEntry::new(CompletionEntryKind::Request);
-        let context = self.next_context();
-        let mut state = self.state.lock().expect("completion owner");
-        if self.closed.load(Ordering::Acquire) {
-            return Err(SubmitError::new(
-                SubmitResult::InvalidState,
+    fn bucket(&self, key: usize) -> &crate::internal::Bucket {
+        &self.buckets[key % self.buckets.len()]
+    }
+
+    // Insert before entering Core. Closing exchanges each bucket for None,
+    // so an insertion either fails or is visible to the closer.
+    fn register(
+        &self,
+        key: usize,
+        kind: CompletionEntryKind,
+    ) -> Result<Arc<CompletionEntry>, SubmitError> {
+        let entry = CompletionEntry::new(kind);
+        let bucket = self.bucket(key);
+        let closed = || {
+            SubmitError::new(
+                if kind == CompletionEntryKind::Request {
+                    SubmitResult::InvalidState
+                } else {
+                    SubmitResult::Terminated
+                },
                 libc::ESHUTDOWN,
-            ));
+            )
+        };
+        let mut current = bucket.load();
+        loop {
+            let entries = current.as_ref().ok_or_else(closed)?;
+            let mut next = Vec::with_capacity(entries.len() + 1);
+            next.extend_from_slice(entries);
+            next.push((key, entry.clone()));
+            let previous = bucket.compare_and_swap(&current, Some(Arc::new(next)));
+            if previous
+                .as_ref()
+                .is_some_and(|old| Arc::ptr_eq(old, entries))
+            {
+                return if self.closed() {
+                    Err(closed())
+                } else {
+                    Ok(entry)
+                };
+            }
+            current = previous;
         }
-        state.entries.insert(context as usize, Arc::clone(&entry));
+    }
+
+    pub(crate) fn register_request(
+        &self,
+    ) -> Result<(Arc<CompletionEntry>, *mut c_void), SubmitError> {
+        let context = self.next_context();
+        let entry = self.register(context as usize, CompletionEntryKind::Request)?;
         Ok((entry, context))
     }
 
-    /// Registers the SEND entry behind `context` before the native submit, so
-    /// a WRITABLE record pulled before the submit returns finds it and joins
-    /// inside the entry. Without a public owner nobody can drain a wait token,
-    /// so submission is rejected before calling Core.
     pub(crate) fn register_send(
-        self: &Arc<Self>,
+        &self,
         context: *mut c_void,
     ) -> Result<Arc<CompletionEntry>, SubmitError> {
-        let mut state = self.state.lock().expect("completion owner");
-        if self.closed.load(Ordering::Acquire) {
-            return Err(SubmitError::new(SubmitResult::Terminated, libc::ESHUTDOWN));
-        }
-        if state.public_owner.is_none() {
-            return Err(SubmitError::new(SubmitResult::InvalidState, libc::EBUSY));
-        }
-        let entry = CompletionEntry::new(CompletionEntryKind::SendRetry);
-        state.entries.insert(context as usize, Arc::clone(&entry));
-        Ok(entry)
+        self.require_owner(SubmitResult::Terminated)?;
+        self.register(context as usize, CompletionEntryKind::SendRetry)
     }
 
-    /// Publishes the wait token Core just issued for a registered SEND entry.
-    /// The entry stays registered across repeated backpressure until the
-    /// waiter unregisters or detaches it.
     pub(crate) fn publish_send_token(
         &self,
         entry: &CompletionEntry,
         completion_id: u64,
     ) -> Result<(), SubmitError> {
-        {
-            let state = self.state.lock().expect("completion owner");
-            if self.closed.load(Ordering::Acquire) {
-                return Err(SubmitError::new(SubmitResult::Terminated, libc::ESHUTDOWN));
-            }
-            if state.public_owner.is_none() {
-                return Err(SubmitError::new(SubmitResult::InvalidState, libc::EBUSY));
-            }
-        }
+        self.require_owner(SubmitResult::Terminated)?;
         entry.publish_writable(completion_id);
         Ok(())
     }
 
     pub(crate) fn unregister(&self, user_context: *mut c_void) {
-        self.state
-            .lock()
-            .expect("completion owner")
-            .entries
-            .remove(&(user_context as usize));
+        let key = user_context as usize;
+        self.bucket(key).rcu(|snapshot| {
+            let entries = snapshot.as_ref()?;
+            let Some(i) = entries.iter().position(|(id, _)| *id == key) else {
+                return snapshot.clone();
+            };
+            let mut next = Vec::with_capacity(entries.len() - 1);
+            next.extend_from_slice(&entries[..i]);
+            next.extend_from_slice(&entries[i + 1..]);
+            Some(Arc::new(next))
+        });
     }
 
-    pub(crate) fn drain(self: &Arc<Self>) -> Result<usize, RecvError> {
-        let _completion = self
-            .completion_gate
-            .lock()
-            .expect("completion operation gate");
+    fn find(&self, key: usize) -> Option<Arc<CompletionEntry>> {
+        self.bucket(key)
+            .load()
+            .as_ref()?
+            .iter()
+            .find(|(id, _)| *id == key)
+            .map(|(_, entry)| entry.clone())
+    }
+
+    fn try_drain(&self, owner: usize) -> Option<Drain<'_>> {
+        if self.public_owner.load(Ordering::SeqCst) != owner
+            || self
+                .draining
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::Relaxed)
+                .is_err()
+        {
+            return None;
+        }
+        let drain = Drain(self);
+        (self.public_owner.load(Ordering::SeqCst) == owner).then_some(drain)
+    }
+
+    pub(crate) fn drain(&self, owner: usize) -> Result<usize, RecvError> {
+        let Some(drain) = self.try_drain(owner) else {
+            return Ok(0);
+        };
         let mut processed = 0;
         let mut wakers = Vec::new();
         let mut failure = None;
-        loop {
-            {
-                let state = self.state.lock().expect("completion owner");
-                if self.closed.load(Ordering::Acquire) || state.public_owner.is_none() {
-                    break;
-                }
-            }
+        while !self.closed() && self.public_owner.load(Ordering::Acquire) == owner {
             let mut completion = ffi::zlink_completion_t::empty();
             let rc = unsafe {
                 ffi::zlink_completion_recv(
@@ -442,7 +549,8 @@ impl CompletionOwner {
             );
             processed += 1;
         }
-        drop(_completion);
+
+        drop(drain);
         for waker in wakers {
             waker.wake();
         }
@@ -455,46 +563,43 @@ impl CompletionOwner {
         self: &Arc<Self>,
         entry: &Arc<CompletionEntry>,
     ) -> Result<Vec<Message>, ZlinkError> {
-        self.ensure_open()?;
-        let _completion = self
-            .completion_gate
-            .lock()
-            .expect("completion operation gate");
-        if self
-            .state
-            .lock()
-            .expect("completion owner")
-            .public_owner
-            .is_some()
-        {
-            drop(_completion);
-            return entry.wait_request().map_err(Into::into);
-        }
-
         while !entry.is_settled() {
-            let mut completion = ffi::zlink_completion_t::empty();
-            let rc = unsafe {
-                ffi::zlink_completion_recv(self.socket as *mut c_void, &mut completion, 0)
-            };
-            if rc == crate::contracts::errors::errors::RecvResult::NoData as i32 {
+            let Some(_drain) = self.try_drain(0) else {
+                entry.wait_for_result(|phase| {
+                    !matches!(phase, Phase::Ready(_))
+                        && (self.public_owner.load(Ordering::SeqCst) != 0
+                            || self.draining.load(Ordering::SeqCst))
+                });
                 continue;
-            }
-            if let Err(error) = check_recv_rc(rc) {
-                entry.detach();
-                return Err(error.into());
-            }
-            for waker in self
-                .capture_completion(&mut completion)
-                .into_iter()
-                .flatten()
-            {
-                waker.wake();
+            };
+            while !entry.is_settled() && self.public_owner.load(Ordering::SeqCst) == 0 {
+                if self.closed() {
+                    return entry.wait_request().map_err(Into::into);
+                }
+                let mut completion = ffi::zlink_completion_t::empty();
+                let rc = unsafe {
+                    ffi::zlink_completion_recv(self.socket as *mut c_void, &mut completion, 0)
+                };
+                if rc == crate::contracts::errors::errors::RecvResult::NoData as i32 {
+                    continue;
+                }
+                if let Err(error) = check_recv_rc(rc) {
+                    entry.detach();
+                    return Err(error.into());
+                }
+                for waker in self
+                    .capture_completion(&mut completion)
+                    .into_iter()
+                    .flatten()
+                {
+                    waker.wake();
+                }
             }
         }
         entry.wait_request().map_err(Into::into)
     }
 
-    fn capture_completion(&self, completion: &mut ffi::zlink_completion_t) -> [Option<Waker>; 2] {
+    fn capture_completion(&self, completion: &mut ffi::zlink_completion_t) -> Wakers {
         #[cfg(test)]
         BEFORE_COMPLETION_CAPTURE.with(|hook| {
             if let Some(hook) = hook.take() {
@@ -502,24 +607,21 @@ impl CompletionOwner {
             }
         });
         let context = completion.user_context as usize;
-        let entry = self
-            .state
-            .lock()
-            .expect("completion owner")
-            .entries
-            .get(&context)
-            .cloned();
+        let entry = self.find(context);
         if let Some(entry) = entry {
             let request_completion =
                 completion.kind == ffi::zlink_completion_kind_t::ZLINK_COMPLETION_REQUEST;
-            let wakers = entry.capture(completion);
-            if matches!(entry.state.load().phase, Phase::Early(_)) {
+            let captured = entry.capture(completion);
+            if captured.early {
                 entry.wait_for_result(|phase| matches!(phase, Phase::Early(_)));
             }
-            if request_completion || matches!(entry.state.load().phase, Phase::Detached) {
+            if request_completion
+                || captured.detached
+                || (captured.early && matches!(entry.state.load().phase, Phase::Detached))
+            {
                 self.unregister(context as *mut c_void);
             }
-            wakers
+            captured.wakers
         } else {
             // SEND contexts are registered before Core sees them and never
             // reused. An absent context has no submit left to join.
@@ -533,57 +635,48 @@ impl CompletionOwner {
         poller_owner: usize,
         acquire: impl FnOnce() -> Result<(), ConfigError>,
     ) -> Result<(), ConfigError> {
-        let _completion = self
-            .completion_gate
-            .lock()
-            .expect("completion operation gate");
-        let mut state = self.state.lock().expect("completion owner");
-        if self.closed.load(Ordering::Acquire) {
-            return Err(ConfigError::new(
-                ConfigResult::InvalidState,
-                libc::ESHUTDOWN,
-            ));
-        }
-        if state
-            .public_owner
-            .is_some_and(|owner| owner != poller_owner)
-        {
-            return Err(ConfigError::new(ConfigResult::InvalidState, libc::EBUSY));
-        }
-        state.public_owner = Some(poller_owner);
-        drop(state);
-        if let Err(error) = acquire() {
-            let mut state = self.state.lock().expect("completion owner");
-            if state.public_owner == Some(poller_owner) {
-                state.public_owner = None;
-            }
-            return Err(error);
-        }
+        acquire()?;
+        self.public_owner.store(poller_owner, Ordering::SeqCst);
         Ok(())
     }
 
     pub(crate) fn release_public_with(
-        self: &Arc<Self>,
+        &self,
         poller_owner: usize,
         release: impl FnOnce() -> Result<(), ConfigError>,
     ) -> Result<(), ConfigError> {
-        let _completion = self
-            .completion_gate
-            .lock()
-            .expect("completion operation gate");
-        let mut state = self.state.lock().expect("completion owner");
-        if state.public_owner != Some(poller_owner) {
-            return release();
-        }
-        drop(state);
         release()?;
-        state = self.state.lock().expect("completion owner");
-        state.public_owner = None;
+        self.release_public(poller_owner);
         Ok(())
     }
 
-    pub(crate) fn release_public(self: &Arc<Self>, poller_owner: usize) {
-        let _ = self.release_public_with(poller_owner, || Ok(()));
+    pub(crate) fn release_public(&self, poller_owner: usize) {
+        if self
+            .public_owner
+            .compare_exchange(poller_owner, 0, Ordering::SeqCst, Ordering::Relaxed)
+            .is_ok()
+        {
+            self.wake_blocking_requests();
+        }
+    }
+
+    fn wake_blocking_requests(&self) {
+        for bucket in &self.buckets {
+            if let Some(entries) = bucket.load().as_ref() {
+                for (_, entry) in entries.iter() {
+                    let state = entry.state.load();
+                    if matches!(
+                        state.phase,
+                        Phase::Waiting {
+                            writable: false,
+                            ..
+                        }
+                    ) {
+                        CompletionEntry::notify(state.waiter.clone());
+                    }
+                }
+            }
+        }
     }
 
     /// Calls Core close and settles the registry only after Core accepted it.
@@ -600,12 +693,12 @@ impl CompletionOwner {
     /// Fails every registered entry that Core has not delivered a record for.
     /// A record already delivered keeps its result.
     pub(crate) fn shutdown(self: &Arc<Self>) {
-        if self.closed.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let entries = std::mem::take(&mut self.state.lock().expect("completion owner").entries);
-        for entry in entries.into_values() {
-            entry.shutdown();
+        for bucket in &self.buckets {
+            if let Some(entries) = bucket.swap(None) {
+                for (_, entry) in entries.iter() {
+                    entry.shutdown();
+                }
+            }
         }
     }
 }
@@ -1128,7 +1221,7 @@ mod tests {
         let drainer = {
             let owner = Arc::clone(&owner);
             thread::spawn(move || {
-                let _gate = owner.completion_gate.lock().unwrap();
+                let _gate = owner.try_drain(1).unwrap();
                 let mut completion = ffi::zlink_completion_t::empty();
                 completion.user_context = context as *mut c_void;
                 completion.completion_id = 41;
@@ -1158,7 +1251,7 @@ mod tests {
             assert!(entry.detach());
         }
         let progressed = done_rx.recv_timeout(Duration::from_millis(500)).is_ok();
-        let gate_was_free = owner.completion_gate.try_lock().is_ok();
+        let gate_was_free = owner.try_drain(1).is_some();
         if !progressed {
             // Release a blocked drain so a regression can fail the test cleanly.
             entry.publish_writable(41);
@@ -1167,9 +1260,9 @@ mod tests {
         drainer.join().unwrap();
         assert!(
             progressed && gate_was_free,
-            "rejected SEND's WRITABLE did not release completion_gate"
+            "rejected SEND's WRITABLE did not release the consumer"
         );
-        assert!(owner.state.lock().unwrap().entries.is_empty());
+        assert!(owner.find(context).is_none());
     }
 }
 

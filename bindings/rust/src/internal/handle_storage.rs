@@ -1,15 +1,9 @@
-use std::cell::UnsafeCell;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 
 use crate::native::ffi;
-
-#[derive(Clone)]
-pub(crate) struct PollerSocketRegistration {
-    pub(crate) events: i16,
-    pub(crate) completion_owner: Option<Arc<super::CompletionOwner>>,
-}
 
 pub(crate) struct ContextStorage {
     pub(crate) handle: *mut c_void,
@@ -22,10 +16,9 @@ unsafe impl Sync for ContextStorage {}
 
 pub(crate) struct PollerStorage {
     pub(crate) handle: *mut c_void,
-    pub(crate) sockets: Mutex<HashMap<usize, PollerSocketRegistration>>,
-    // Poller is Send but not Sync, so a wait call can reuse this ABI scratch
-    // buffer without adding a mutex to every hot-path wait.
-    pub(crate) raw_events: UnsafeCell<Vec<ffi::zlink_poller_event_t>>,
+    pub(crate) sockets: arc_swap::ArcSwap<HashMap<usize, Arc<super::CompletionOwner>>>,
+    // A reentrant wait from a Waker must not alias the outer event slice.
+    pub(crate) raw_events: Cell<Vec<ffi::zlink_poller_event_t>>,
 }
 
 unsafe impl Send for PollerStorage {}
