@@ -35,10 +35,7 @@ fn main() {
         monitors.push(mon);
     }
 
-    let ready_timeout = common::resolve_multi_connect_ready_timeout();
-    for mon in &mut monitors {
-        common::wait_monitor_ready(mon, ready_timeout, "multi dealer-router client");
-    }
+    common::wait_monitors_ready(&mut monitors, 1, "multi dealer-router client");
     ctx.recalculate_auto_hwm().expect("recalculate auto hwm");
 
     let poller = Poller::new().expect("poller");

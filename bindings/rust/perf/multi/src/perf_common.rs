@@ -1133,47 +1133,34 @@ pub fn print_multi_auto_hwm_detail_from_monitor(
     );
 }
 
-pub fn wait_monitor_ready(mon: &mut SocketMonitor, timeout: Duration, name: &str) {
-    // The perf clients open the monitor before connect and wait after all
-    // sockets have been connected. Consume the monitor queue directly and
-    // also consult the public status snapshot for an event observed before the
-    // first non-blocking receive.
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        match mon.recv_with_flags(RecvFlags::DONT_WAIT) {
-            Ok(Some(event)) if event.is_connection_ready() => return,
-            Ok(Some(_)) | Ok(None) => {}
-            Err(error) => panic!("{name} monitor receive failed: {error}"),
+pub fn wait_monitors_ready(monitors: &mut [SocketMonitor], per_monitor: usize, name: &str) {
+    let deadline = Instant::now() + resolve_multi_connect_ready_timeout();
+    let poller = Poller::new().expect("ready poller");
+    let mut events = [PollEvent::default()];
+    for monitor in monitors {
+        poller
+            .add_monitor(monitor, POLLIN, 0)
+            .expect("monitor registration");
+        for _ in 0..per_monitor {
+            let wait = poll_timeout_until(deadline);
+            assert!(
+                wait > 0 && poller.wait(&mut events, wait).expect("monitor poll") > 0,
+                "{name} connection-ready timeout"
+            );
+            let event = monitor
+                .recv_with_flags(RecvFlags::DONT_WAIT)
+                .expect("monitor receive")
+                .expect("missing connection event");
+            assert!(
+                event.is_connection_ready(),
+                "{name} unexpected monitor event"
+            );
         }
-        if let Ok(status) = mon.status() {
-            if status.is_ready() {
-                return;
-            }
-        }
-        thread::yield_now();
+        poller
+            .remove_monitor(monitor)
+            .expect("remove ready monitor");
+        monitor.close().expect("close ready monitor");
     }
-    panic!("{name} connection-ready wait timed out after {:?}", timeout);
-}
-
-pub fn wait_monitor_ready_count(
-    mon: &mut SocketMonitor,
-    expected: usize,
-    timeout: Duration,
-    name: &str,
-) {
-    let deadline = Instant::now() + timeout;
-    let mut ready = 0usize;
-    while ready < expected && Instant::now() < deadline {
-        match mon.recv_with_flags(RecvFlags::DONT_WAIT) {
-            Ok(Some(event)) if event.is_connection_ready() => ready += 1,
-            Ok(Some(_)) | Ok(None) => thread::yield_now(),
-            Err(error) => panic!("{name} monitor receive failed: {error}"),
-        }
-    }
-    assert!(
-        ready >= expected,
-        "{name} connection-ready count {ready}/{expected} timed out after {timeout:?}"
-    );
 }
 
 fn perf_context_with_env(primary_env: &str) -> Context {

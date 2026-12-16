@@ -66,10 +66,9 @@ fn main() {
     }
     // CLIENT_READY proves the raw peers completed their side of connect. Confirm
     // the target-side event count before applying the connected-pipe HWM.
-    common::wait_monitor_ready_count(
-        &mut ready_monitor,
+    common::wait_monitors_ready(
+        std::slice::from_mut(&mut ready_monitor),
         settings.clients,
-        common::resolve_multi_connect_ready_timeout(),
         "multi stream server",
     );
     ctx.recalculate_auto_hwm().expect("recalculate auto hwm");

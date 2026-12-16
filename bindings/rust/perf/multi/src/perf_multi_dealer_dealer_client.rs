@@ -33,10 +33,7 @@ fn main() {
         monitors.push(mon);
     }
 
-    let ready_timeout = common::resolve_multi_connect_ready_timeout();
-    for monitor in &mut monitors {
-        common::wait_monitor_ready(monitor, ready_timeout, "multi dealer-dealer client");
-    }
+    common::wait_monitors_ready(&mut monitors, 1, "multi dealer-dealer client");
 
     println!("CLIENT_READY,{}", args.msg_size);
     io::stdout().flush().ok();

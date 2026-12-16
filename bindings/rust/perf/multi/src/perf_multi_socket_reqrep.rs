@@ -278,10 +278,7 @@ pub fn run_client(config: ReqRepConfig) {
         }
     }
 
-    let ready_timeout = common::resolve_multi_connect_ready_timeout();
-    for monitor in &mut monitors {
-        common::wait_monitor_ready(monitor, ready_timeout, "multi request client");
-    }
+    common::wait_monitors_ready(&mut monitors, 1, "multi request client");
     ctx.recalculate_auto_hwm().expect("recalculate auto hwm");
 
     let completion_poller = Poller::new().expect("request completion poller");
