@@ -1,3 +1,4 @@
+import type { SpotClosingDeadline } from './spot-closing';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { currentZLinkActorExecution } from '../actors/actor-execution-context';
 import { inspectRuntime } from '../internal-observation';
@@ -1251,7 +1252,9 @@ export class DefaultZLinkSpotManager {
               activation.spotId,
               undefined,
               ZLinkSpotCloseReason.HostShutdown,
-              deadline
+              deadline === undefined || signal === undefined
+                ? deadline
+                : { wallTime: deadline, signal }
             )
           ),
         // A confirmed discard already left the active list; its disposal still uses the backend.
@@ -1383,7 +1386,7 @@ export class DefaultZLinkSpotManager {
     spotId: RoutingId,
     signal?: AbortSignal,
     reason = ZLinkSpotCloseReason.ExplicitClose,
-    deadline?: Date,
+    deadline?: SpotClosingDeadline,
     beginUserAuthority?: (
       onCommitted: () => void
     ) => Promise<
@@ -1470,7 +1473,7 @@ export class DefaultZLinkSpotManager {
     spotId: RoutingId,
     operation: ZLinkTargetSpotCloseOperation,
     signal?: AbortSignal,
-    deadline?: Date
+    deadline?: SpotClosingDeadline
   ): Promise<boolean> {
     if (this.activations.resolve(meshName, spotId) !== operation.activation) return false;
     const seal = await this.beginCloseAuthority(meshName, spotId, operation, signal);

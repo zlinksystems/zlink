@@ -976,7 +976,16 @@ export class ZLinkSpotNodeRuntimeManager {
     await settle(
       entryActivations
         .reverse()
-        .map((activation) => awaitWithAbort(activation.dispose(deadline), signal))
+        .map((activation) =>
+          awaitWithAbort(
+            activation.dispose(
+              deadline === undefined || signal === undefined
+                ? deadline
+                : { wallTime: deadline, signal }
+            ),
+            signal
+          )
+        )
     );
     await settle(meshPumps.reverse().map((pump) => pump.dispose(signal)));
     await settle(

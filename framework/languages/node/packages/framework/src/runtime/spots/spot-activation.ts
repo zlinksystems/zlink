@@ -91,7 +91,7 @@ import type {
   ZLinkSpotBoundSessionRuntime
 } from './spot-runtime-ports';
 import type { ZLinkLocalSpotCreateResult } from './spot-manager-internal-contracts';
-import { invokeSpotClosing } from './spot-closing';
+import { invokeSpotClosing, type SpotClosingDeadline } from './spot-closing';
 
 export interface ZLinkSpotActivationLifecycleOptions {
   readonly timerClock?: ZLinkTimerClock;
@@ -906,7 +906,7 @@ export class ZLinkSpotActivationLifecycle {
   async cleanupClosedActivation(
     activation: ZLinkSpotActivation,
     reason = ZLinkSpotCloseReason.ExplicitClose,
-    deadline?: Date
+    deadline?: SpotClosingDeadline
   ): Promise<unknown> {
     return await this.cleanupActivation(
       activation,
@@ -1076,7 +1076,7 @@ export class ZLinkSpotActivationLifecycle {
     notifyClosing: boolean,
     signal?: AbortSignal,
     reason = ZLinkSpotCloseReason.ExplicitClose,
-    deadline?: Date,
+    deadline?: SpotClosingDeadline,
     owningLifecycle = false
   ): Promise<unknown> {
     throwIfAborted(signal);
@@ -1170,7 +1170,7 @@ export class ZLinkSpotActivationLifecycle {
       nativeDisposed: boolean;
       locationReleased: boolean;
     },
-    deadline?: Date,
+    deadline?: SpotClosingDeadline,
     owningLifecycle = false
   ): Promise<unknown> {
     const errors: unknown[] = [];

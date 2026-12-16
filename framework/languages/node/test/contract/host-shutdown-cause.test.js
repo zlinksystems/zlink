@@ -4,7 +4,7 @@ const test = require('node:test');
 const framework = require('../../packages/framework/dist/internal');
 const SHUTDOWN_DEADLINE_MS = 1000;
 
-test('host shutdown aborts only when the wall-clock deadline is reached', async (t) => {
+test('host shutdown expires at the caller deadline after wall clock moves back', async (t) => {
   const host = new framework.ZLinkFrameworkRuntimeHost({
     registration: framework.createFrameworkRegistration()
   });
@@ -21,6 +21,8 @@ test('host shutdown aborts only when the wall-clock deadline is reached', async 
   });
 
   let now = 100;
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => elapsed);
   t.mock.method(Date, 'now', () => now);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const scheduled = t.mock.method(globalThis, 'setTimeout');
@@ -38,18 +40,16 @@ test('host shutdown aborts only when the wall-clock deadline is reached', async 
     const onAbort = t.mock.fn();
     signal.addEventListener('abort', onAbort);
 
-    now = 120;
-    t.mock.timers.tick(50);
-    assert.equal(signal.aborted, false, 'shutdown aborted before the wall-clock deadline');
+    now = 20;
+    elapsed = 49;
+    t.mock.timers.tick(49);
+    assert.equal(signal.aborted, false);
     assert.equal(onAbort.mock.callCount(), 0);
     assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Draining);
-    assert.deepEqual(
-      scheduled.mock.calls.map(({ arguments: [, delay] }) => delay),
-      [50, 30]
-    );
 
-    now = 150;
-    t.mock.timers.tick(30);
+    elapsed = 50;
+    t.mock.timers.tick(1);
+    assert.equal(deadline.getTime(), 150);
     assert.equal(signal.aborted, true);
     assert.equal(onAbort.mock.callCount(), 1);
     assert.equal(signal.reason.name, 'DeadlineExceededError');

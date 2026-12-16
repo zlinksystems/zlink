@@ -61,7 +61,7 @@ import {
 import { createFreshProviderInstance } from './spot-provider';
 import { ZLinkSpotSerialTurnExecutor } from './spot-serial-turn-executor';
 import { ZLinkSpotSerialExecutor } from './spot-serial-executor';
-import { invokeSpotClosing } from './spot-closing';
+import { invokeSpotClosing, type SpotClosingDeadline } from './spot-closing';
 import { addEntrySpotTimerRegistrations, ZLinkSpotTimerRegistry } from './spot-timer';
 import { createEntrySpotContext } from './spot-context';
 import { ZLinkRoutedSpotPacketDispatch } from './spot-routed-spot-packet-dispatch';
@@ -322,7 +322,7 @@ export class ZLinkEntrySpotActivation {
     this.options.metrics?.recordSpotCount(this.options.spotNodeName, 'entry', 1);
   }
 
-  async dispose(deadline?: Date): Promise<void> {
+  async dispose(deadline?: SpotClosingDeadline): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
     const errors: unknown[] = [];
