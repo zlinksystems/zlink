@@ -492,7 +492,7 @@ def main() -> int:
 
     duration = read_env_nonnegative("PERF_SINGLE_DURATION_SECONDS", 5) or 5
     # doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1
-    default_timeout_sec = max(60, duration + 30)
+    default_timeout_sec = max(30, duration * 6 + 15)
     timeout_sec = max(1, parse_env_int("PERF_SINGLE_TIMEOUT_SECONDS", default_timeout_sec))
     configuration = env_get("PERF_CONFIGURATION") or "Release"
     pin_cpu = selected_pin_cpu(args.pin_cpu)
