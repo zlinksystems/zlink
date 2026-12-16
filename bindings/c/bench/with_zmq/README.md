@@ -6,6 +6,20 @@
 이 디렉터리의 목적은 각 라이브러리의 모든 API 변형을 시험하는 것이 아니라,
 패턴별로 같은 메시징 의미를 가진 경로만 비교하는 것이다.
 
+## Linux 실행
+
+시스템에 libzmq 4.3.5를 설치한다. Debian 및 Ubuntu에서는 `libzmq5` 또는
+`libzmq3-dev` 패키지를 사용한다. CMake는 설치된 라이브러리가 저장소의
+4.3.5 헤더와 일치하는지 확인한다.
+
+저장소 루트에서 다음 명령을 실행한다. 각 명령은 필요한 벤치를
+`bindings/c/build/bin`에 빌드한 뒤 실행한다.
+
+```bash
+bash bindings/c/bench/with_zmq/run_benchmarks.sh
+bash bindings/c/bench/with_zmq/run_benchmarks_multi.sh
+```
+
 ## 기본 원칙
 
 1. 같은 패턴이면 두 라이브러리는 같은 메시지 구조를 사용해야 한다.
@@ -121,6 +135,10 @@ multi 벤치는 실제 비교에 사용하는 split client/server 경로만 공�
   `bindings/c/perf/common/streamclient/` 구현을 직접 사용하는 것을 규칙으로 한다.
 - 따라서 `STREAM client` 는 local copy runner 를 두지 않고,
   `perf_stream_bench_client.hpp` / `perf_stream_client_options.hpp` 를 직접 쓴다.
+- 두 `STREAM server`는 완성된 패킷을 같은 연결로 에코한다.
+  libzmq 서버는 TCP에서 받은 조각을 routing ID별로 모아
+  공용 STREAM 프레임 길이에 따라 패킷을 복원한다. 두 서버는 같은 연결
+  요청 수를 처리하도록 listen backlog도 맞춘다.
 - `bindings/c/perf/multi/src/` 는 perf 전용 표면이고, `with_zmq` 의 공식 비교 구현을
   직접 소유하면 안 된다.
 - callback 기반 stream 변형은 제외한다.
